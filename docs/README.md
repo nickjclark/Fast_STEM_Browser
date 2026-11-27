@@ -1,29 +1,25 @@
-# Documents
+# Documentation
 
-Using and building the viewer:
+## User
 
-- [viewer.md](viewer.md): the user manual.
+- [viewer.md](viewer.md): user manual
 - [windows_build.md](windows_build.md), [mac_build.md](mac_build.md),
-  [linux_build.md](linux_build.md): building, installing and what to check on each system.
+  [linux_build.md](linux_build.md): building and installing
 
-Working on the code:
+## Developer
 
-- [code_map.md](code_map.md): where each part is in the code.
-- [engine_features.md](engine_features.md): the measurement, lattice and metadata engines.
-- [spectrum_engine.md](spectrum_engine.md): spectrum images.
-- `crates/pca/README.md`, `crates/save/README.md`, `crates/n2v_train/README.md`: each of those parts.
+- [code_map.md](code_map.md): code map
+- [engine_features.md](engine_features.md): measurement, lattice and metadata engines
+- [spectrum_engine.md](spectrum_engine.md): spectrum images
+- [n2v_plan.md](n2v_plan.md): Noise2Void and the trainer protocol
+- [crates/pca](../crates/pca/README.md), [crates/save](../crates/save/README.md),
+  [crates/n2v_train](../crates/n2v_train/README.md)
 
-Designs and plans, with the decisions made and the options set aside:
+## Design
 
-- [interface_design.md](interface_design.md): the main screen.
-- [tool_views.md](tool_views.md): what each tool shows while its settings are changed.
-- [4dstem_design.md](4dstem_design.md): 4D-STEM.
-- [bragg_design.md](bragg_design.md): the Bragg filter and lattice tools.
-- [n2v_plan.md](n2v_plan.md): Noise2Void, including how the viewer talks to its trainer.
-- `../PLANNING.md`: the first decisions, the experiments behind them, and the build order.
-- `../TODO.md`: the status list.
-
-[archive/](archive/) holds dated notes and reviews, kept for reference. The speed measurements,
-the checks of the numbers against other programs and the early experiments that
-`PLANNING.md` mentions (`docs/timings.md`, `docs/bench_results/`, `experiments/`) are kept
-outside the repository.
+- [interface_design.md](interface_design.md): main window
+- [tool_views.md](tool_views.md): tool views
+- [4dstem_design.md](4dstem_design.md): 4D-STEM
+- [bragg_design.md](bragg_design.md): Bragg filter and lattice tools
+- [PLANNING.md](../PLANNING.md): early decisions and experiments
+- [archive/](archive/): dated notes and reviews
