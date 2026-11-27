@@ -32,7 +32,7 @@ $flags = @(
 )
 
 # These apply to this build only: the terminal gets its own values back afterwards.
-$names = 'CARGO_TARGET_DIR', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'LIBTORCH'
+$names = 'CARGO_TARGET_DIR', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'LIBTORCH', 'CXXFLAGS', 'CC_SHELL_ESCAPED_FLAGS'
 $before = @{}
 foreach ($n in $names) { $before[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
 
@@ -49,6 +49,11 @@ try {
     if (Test-Path (Join-Path $env:LIBTORCH 'include')) {
         $flags += "--remap-path-prefix=$env:LIBTORCH=/libtorch"
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+        # Its C++ part too, or the folders of libtorch and of Rust's downloaded libraries stay in
+        # its error messages. Each flag is quoted, so paths may have spaces.
+        $env:CC_SHELL_ESCAPED_FLAGS = '1'
+        $env:CXXFLAGS = ($Project, $Target, $cargoHome, $rustupHome, $env:LIBTORCH, $HOME |
+            ForEach-Object { "'/d1trimfile:$($_.TrimEnd('\'))\'" }) -join ' '
         Push-Location (Join-Path $Project 'crates\n2v_train')
         try {
             cargo build --release --locked
