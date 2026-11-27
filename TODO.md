@@ -278,8 +278,8 @@ audit findings are done, except what is listed here.
 - [x] Mac build: reported fine by Nick, 2026-11-23
 - [x] Linux build on the Ubuntu PC
 - [ ] Ubuntu PC: run the checks in `docs/linux_build.md`
-- [ ] Linux, Wayland: the viewer doesn't give its window a name, so the dock may not match it to
-  the "STEM Viewer" menu entry (one line: set the window's app id)
+- [x] Linux, Wayland: the window now has the app id `stem-viewer`, matching the menu entry
+  (unchecked on screen)
 - [ ] Real first launch and slower-PC test on another machine (a first launch with empty driver
       caches didn't finish in 70 s in an artificial test on Windows)
 - [ ] Testers: unmanaged PCs or Teams screen share, as managed PCs block the unsigned program

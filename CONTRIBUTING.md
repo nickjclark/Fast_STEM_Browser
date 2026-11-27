@@ -40,3 +40,5 @@ Known failure: `tool_plots::tests::clicking_a_component_image_gives_its_number`.
 ## Pull requests
 
 Branch from `main` and open a pull request. One change per pull request.
+
+Releases: [docs/releasing.md](docs/releasing.md).

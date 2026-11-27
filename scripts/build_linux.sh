@@ -58,7 +58,7 @@ fi
 
 bin="$target/release/stem_browser"
 for f in "$bin" ${trainer:+"$trainer"}; do
-    if LC_ALL=C grep -aqF -e "/$USER" -e "$HOME" "$f"; then
+    if LC_ALL=C grep -aqF -e "/${USER:-$(id -un)}" -e "$HOME" "$f"; then
         echo "$(basename "$f") still contains the user name. Don't share it."
         exit 1
     fi

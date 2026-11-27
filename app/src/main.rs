@@ -1231,7 +1231,7 @@ fn main() -> eframe::Result {
     };
     let (w, h) = args.size.unwrap_or((1600.0, 1000.0));
     let mut opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([w, h]).with_title("STEM viewer prototype"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([w, h]).with_title("STEM viewer prototype").with_app_id("stem-viewer"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

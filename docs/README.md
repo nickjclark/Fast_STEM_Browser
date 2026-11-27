@@ -12,6 +12,7 @@
 - [engine_features.md](engine_features.md): measurement, lattice and metadata engines
 - [spectrum_engine.md](spectrum_engine.md): spectrum images
 - [n2v_plan.md](n2v_plan.md): Noise2Void and the trainer protocol
+- [releasing.md](releasing.md): making a release
 - [crates/pca](../crates/pca/README.md), [crates/save](../crates/save/README.md),
   [crates/n2v_train](../crates/n2v_train/README.md)
 

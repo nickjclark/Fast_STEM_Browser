@@ -8,7 +8,7 @@
 #               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # Then:         [LIBTORCH=<libtorch folder>] bash scripts/build_mac.sh
 #
-# The result is in ~/Library/Caches/stem-viewer/apps.
+# The result is in ~/Library/Caches/stem-viewer/apps. The version comes from app/Cargo.toml.
 
 set -euo pipefail
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || { echo "Run this on an Apple silicon Mac."; exit 1; }
@@ -51,18 +51,19 @@ fi
 
 bin="$target/release/stem_browser"
 for f in "$bin" ${trainer:+"$trainer"}; do
-    if LC_ALL=C grep -aq "/Users/$USER" "$f"; then
+    if LC_ALL=C grep -aq "/Users/${USER:-$(id -un)}" "$f"; then
         echo "$(basename "$f") still contains the user name. Don't share it."
         exit 1
     fi
 done
 
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$project/app/Cargo.toml" | head -1)"
 app="$base/apps/STEM Viewer.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/stem_browser"
 [ -n "$trainer" ] && cp "$trainer" "$app/Contents/MacOS/n2v_train"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -72,7 +73,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>org.stemviewer.prototype</string>
     <key>CFBundleExecutable</key><string>stem_browser</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
@@ -80,4 +81,5 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --deep --sign - "$app"
 echo "Built: $app"
-open -R "$app"
+# Shown in Finder, except on GitHub's build machines.
+[ -n "${CI:-}" ] || open -R "$app"

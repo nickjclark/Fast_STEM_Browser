@@ -1,0 +1,116 @@
+# Builds the viewer and the Noise2Void trainer for Windows, macOS and Linux when a version tag
+# (v0.1.0, ...) is pushed, and attaches them to a draft release to check and publish by hand.
+# Run it from the Actions tab (Run workflow) to build without making a release.
+#
+# The trainer is built against libtorch's small CPU package; users download the libraries they
+# need (NVIDIA or CPU) from the viewer itself, as its Noise2Void add-on.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: libtorch
+        shell: pwsh
+        run: |
+          curl.exe -sSfL -o "$env:RUNNER_TEMP\libtorch.zip" "https://download-r2.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-2.9.0%2Bcpu.zip"
+          tar -xf "$env:RUNNER_TEMP\libtorch.zip" -C "$env:RUNNER_TEMP"
+          "LIBTORCH=$env:RUNNER_TEMP\libtorch" >> $env:GITHUB_ENV
+      - name: Build
+        shell: pwsh
+        run: .\scripts\build_share.ps1 -Target "$env:RUNNER_TEMP\build"
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "Fast_STEM_Browser-${{ github.ref_name }}-windows-x64"
+          $dir = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory $dir | Out-Null
+          $r = "$env:RUNNER_TEMP\build\release"
+          foreach ($f in 'stem_browser.exe', 'n2v_train.exe', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
+              Copy-Item (Join-Path $r $f) $dir
+          }
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md $dir
+          Compress-Archive -Path $dir -DestinationPath "$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: "*.zip"
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: libtorch
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/libtorch.zip" "https://download-r2.pytorch.org/libtorch/cpu/libtorch-macos-arm64-2.9.0.zip"
+          unzip -q "$RUNNER_TEMP/libtorch.zip" -d "$RUNNER_TEMP"
+          echo "LIBTORCH=$RUNNER_TEMP/libtorch" >> "$GITHUB_ENV"
+      - name: Build
+        run: bash scripts/build_mac.sh
+      - name: Package
+        run: |
+          name="Fast_STEM_Browser-${{ github.ref_name }}-macos-arm64"
+          dir="$RUNNER_TEMP/$name"
+          mkdir "$dir"
+          cp -R "$HOME/Library/Caches/stem-viewer/apps/STEM Viewer.app" "$dir/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+          ditto -c -k --keepParent "$dir" "$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: "*.zip"
+
+  linux:
+    # The oldest Ubuntu GitHub offers: the program then runs on that and anything newer.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: libtorch
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/libtorch.zip" "https://download-r2.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-2.9.0%2Bcpu.zip"
+          unzip -q "$RUNNER_TEMP/libtorch.zip" -d "$RUNNER_TEMP"
+          echo "LIBTORCH=$RUNNER_TEMP/libtorch" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          bash scripts/build_linux.sh "$RUNNER_TEMP/out"
+      - name: Package
+        run: |
+          name="Fast_STEM_Browser-${{ github.ref_name }}-linux-x64"
+          dir="$RUNNER_TEMP/$name"
+          mkdir "$dir"
+          cp "$RUNNER_TEMP/out/stem_browser" "$RUNNER_TEMP/out/n2v_train" "$dir/"
+          cp scripts/install_linux.sh LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+          tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: "*.tar.gz"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            *.zip
+            *.tar.gz

@@ -48,7 +48,7 @@ Exec=/opt/stem-viewer/stem_browser %f
 Icon=image-x-generic
 Terminal=false
 Categories=Graphics;Viewer;
-StartupWMClass=stem_browser
+StartupWMClass=stem-viewer
 EOF
     chmod 644 "$desktop"
     echo "Installed: /opt/stem-viewer/stem_browser"
