@@ -230,11 +230,10 @@ Things only a person at the screen can check. Nick judges anything about the loo
       never built there: the trainer's C++ part, MPS, finding libraries through DYLD_LIBRARY_PATH
 - [x] Ubuntu PC: trainer built with the CPU-only package and checked on the processor, including
       drive.py and the viewer's real-trainer test (27 Nov)
-- [ ] By hand on the Ubuntu PC: the NVIDIA add-on download and training on the card
-      (`docs/linux_build.md`, check 10)
-- [ ] Shared computers: one add-on for every user, for people given the viewer. The viewer runs
-      as each user and can't write to a system folder; for now only the Ubuntu PC's install
-      script does it, from the build folder
+- [x] Ubuntu PC: the NVIDIA add-on and training on the card work (Nick, 27 Nov)
+- Set aside: an add-on shared by every user of a computer, for people given the viewer (the
+  viewer can't write to a system folder). People normally install it where they can write,
+  and the install script covers the Ubuntu PC from its build folder
 - [ ] `THIRD_PARTY_NOTICES.md` covers only the colour maps: add the fonts built into the window
       (egui's, under the OFL and Ubuntu font licences), libtorch's BSD notice for the trainer, and
       webpki-roots (CDLA-Permissive-2.0, used for the add-on download). Every other dependency is
