@@ -234,10 +234,9 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - Set aside: an add-on shared by every user of a computer, for people given the viewer (the
   viewer can't write to a system folder). People normally install it where they can write,
   and the install script covers the Ubuntu PC from its build folder
-- [ ] `THIRD_PARTY_NOTICES.md` covers only the colour maps: add the fonts built into the window
-      (egui's, under the OFL and Ubuntu font licences), libtorch's BSD notice for the trainer, and
-      webpki-roots (CDLA-Permissive-2.0, used for the add-on download). Every other dependency is
-      MIT, Apache-2.0, BSD, ISC, Zlib or Unicode
+- [x] `THIRD_PARTY_NOTICES.md`: fonts and PyTorch added; each release download gets every Rust
+      library's licence files added by `scripts/third_party.py`
+- [ ] `scripts/build_share.ps1`, `build_mac.sh`, `build_linux.sh` don't copy the notices
 - [ ] One download per system for new users, holding the viewer and the trainer (and on Windows
       Microsoft's C++ runtime, which `scripts/build_share.ps1` now puts beside the trainer)
 - [ ] The NVIDIA add-on keeps every library in the package (4.4 GB); the trainer was found to

@@ -40,7 +40,8 @@ jobs:
           foreach ($f in 'stem_browser.exe', 'n2v_train.exe', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') {
               Copy-Item (Join-Path $r $f) $dir
           }
-          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md $dir
+          Copy-Item LICENSE $dir
+          python scripts/third_party.py (Join-Path $dir THIRD_PARTY_NOTICES.md)
           Compress-Archive -Path $dir -DestinationPath "$name.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -65,7 +66,8 @@ jobs:
           dir="$RUNNER_TEMP/$name"
           mkdir "$dir"
           cp -R "$HOME/Library/Caches/stem-viewer/apps/STEM Viewer.app" "$dir/"
-          cp LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+          cp LICENSE "$dir/"
+          python3 scripts/third_party.py "$dir/THIRD_PARTY_NOTICES.md"
           ditto -c -k --keepParent "$dir" "$name.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -93,7 +95,8 @@ jobs:
           dir="$RUNNER_TEMP/$name"
           mkdir "$dir"
           cp "$RUNNER_TEMP/out/stem_browser" "$RUNNER_TEMP/out/n2v_train" "$dir/"
-          cp scripts/install_linux.sh LICENSE THIRD_PARTY_NOTICES.md "$dir/"
+          cp scripts/install_linux.sh LICENSE "$dir/"
+          python3 scripts/third_party.py "$dir/THIRD_PARTY_NOTICES.md"
           tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" "$name"
       - uses: actions/upload-artifact@v4
         with:
