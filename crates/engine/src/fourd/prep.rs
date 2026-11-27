@@ -1,0 +1,205 @@
+//! 4D filters: changes to the patterns themselves, before detectors, centre of mass, PCA, NMF
+//! and SSB.
+//!
+//! - Hot pixels: pattern pixels far brighter than their neighbours in the mean pattern, left out
+//!   like the file's mask.
+//! - Centre patterns: the bright disc drifts across the scan as the beam is scanned (descan).
+//!   Its centre of mass over the scan is fitted with a plane and each pattern is moved back by
+//!   the plane's whole-pixel shift there.
+//! - Bin: patterns binned 2 x 2.
+
+use rayon::prelude::*;
+
+use super::{Cell, Detector, Held, HeldData, com};
+
+/// Pattern pixels brighter in the mean pattern than `ratio` times the median of their eight
+/// neighbours (and than the median plus `ratio` times the pattern's typical spread).
+pub fn hot_pixels(mean: &[f32], det: [usize; 2], ratio: f32) -> Vec<bool> {
+    let (h, w) = (det[0], det[1]);
+    let mut sorted: Vec<f32> = mean.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(f32::total_cmp);
+    let spread = if sorted.is_empty() { 0.0 } else { (sorted[sorted.len() * 3 / 4] - sorted[sorted.len() / 4]).max(1e-6) };
+    (0..h * w)
+        .into_par_iter()
+        .map(|i| {
+            let (y, x) = (i / w, i % w);
+            let mut nb: Vec<f32> = Vec::with_capacity(8);
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (yy, xx) = (y as i64 + dy, x as i64 + dx);
+                    if (dy, dx) != (0, 0) && (0..h as i64).contains(&yy) && (0..w as i64).contains(&xx) {
+                        nb.push(mean[yy as usize * w + xx as usize]);
+                    }
+                }
+            }
+            nb.sort_by(f32::total_cmp);
+            let med = nb[nb.len() / 2];
+            mean[i] > med * ratio && mean[i] > med + ratio * spread
+        })
+        .collect()
+}
+
+/// The descan: a plane fitted to the centre of mass over `region` across the scan, as each scan
+/// position's shift (x, y) in held pattern pixels from the mean position.
+pub fn descan(held: &Held, region: &Detector) -> Vec<(f64, f64)> {
+    let c = com::com(held, region);
+    let [sh, sw] = held.scan;
+    let b = held.bin as f64;
+    let fit = |v: &[f32]| -> [f64; 3] {
+        // Least squares for v = a + bx x + by y, the scan centred so the terms are independent.
+        let (mx, my) = ((sw as f64 - 1.0) / 2.0, (sh as f64 - 1.0) / 2.0);
+        let (mut sv, mut sxv, mut syv, mut sxx, mut syy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for (i, val) in v.iter().enumerate() {
+            let (x, y) = ((i % sw) as f64 - mx, (i / sw) as f64 - my);
+            let val = *val as f64;
+            sv += val;
+            sxv += x * val;
+            syv += y * val;
+            sxx += x * x;
+            syy += y * y;
+        }
+        let n = v.len().max(1) as f64;
+        [sv / n, if sxx > 0.0 { sxv / sxx } else { 0.0 }, if syy > 0.0 { syv / syy } else { 0.0 }]
+    };
+    let (fx, fy) = (fit(&c.x), fit(&c.y));
+    let (mx, my) = ((sw as f64 - 1.0) / 2.0, (sh as f64 - 1.0) / 2.0);
+    (0..sh * sw)
+        .map(|i| {
+            let (x, y) = ((i % sw) as f64 - mx, (i / sw) as f64 - my);
+            ((fx[0] + fx[1] * x + fx[2] * y) / b, (fy[0] + fy[1] * x + fy[2] * y) / b)
+        })
+        .collect()
+}
+
+impl Held {
+    /// Each pattern moved back by its shift (x, y) in pattern pixels, rounded to whole pixels:
+    /// the pixel at p shows what was at p + shift. Pixels moved in from outside are 0.
+    pub fn shifted(&self, shift: &[(f64, f64)]) -> Held {
+        let n = self.n();
+        let (h, w) = (self.det[0], self.det[1]);
+        let s: Vec<(i64, i64)> = (0..n).map(|i| shift.get(i).map_or((0, 0), |v| (v.0.round() as i64, v.1.round() as i64))).collect();
+        fn go<T: Cell>(d: &[T], n: usize, h: usize, w: usize, s: &[(i64, i64)]) -> Vec<T> {
+            let mut out = vec![T::default(); d.len()];
+            out.par_chunks_mut(n.max(1)).enumerate().for_each(|(p, run)| {
+                let (py, px) = ((p / w) as i64, (p % w) as i64);
+                for (i, r) in run.iter_mut().enumerate() {
+                    let (sy, sx) = (py + s[i].1, px + s[i].0);
+                    if (0..h as i64).contains(&sy) && (0..w as i64).contains(&sx) {
+                        *r = d[(sy as usize * w + sx as usize) * n + i];
+                    }
+                }
+            });
+            out
+        }
+        let data = match &self.data {
+            HeldData::U8(d) => HeldData::U8(go(d, n, h, w, &s)),
+            HeldData::U16(d) => HeldData::U16(go(d, n, h, w, &s)),
+            HeldData::F32(d) => HeldData::F32(go(d, n, h, w, &s)),
+            HeldData::Rank(_) => HeldData::F32(go(&self.runs(), n, h, w, &s)),
+        };
+        Held::made(self.scan, self.det, self.bin, data)
+    }
+
+    /// The patterns binned `b` x `b` further.
+    pub fn binned(&self, b: usize) -> Held {
+        let b = b.max(1);
+        let n = self.n();
+        let (dh, dw) = (self.det[0] / b, self.det[1] / b);
+        let sum = |p: usize, run: &mut [f32]| {
+            let (oy, ox) = (p / dw, p % dw);
+            for y in oy * b..(oy + 1) * b {
+                for x in ox * b..(ox + 1) * b {
+                    self.add_run(y * self.det[1] + x, run);
+                }
+            }
+        };
+        fn fill<T: Cell>(dh: usize, dw: usize, n: usize, sum: &(dyn Fn(usize, &mut [f32]) + Sync)) -> Vec<T> {
+            let mut out = vec![T::default(); dh * dw * n];
+            out.par_chunks_mut(n.max(1)).enumerate().for_each_init(|| vec![0f32; n], |buf, (p, run)| {
+                buf.fill(0.0);
+                sum(p, buf);
+                for (o, v) in run.iter_mut().zip(buf.iter()) {
+                    *o = T::of(*v);
+                }
+            });
+            out
+        }
+        // 8-bit counts binned fit in 16 bits up to 16 x 16; anything else is kept in floats.
+        let data = match &self.data {
+            HeldData::U8(_) if b * b * 255 <= 65535 => HeldData::U16(fill(dh, dw, n, &sum)),
+            _ => HeldData::F32(fill(dh, dw, n, &sum)),
+        };
+        Held::made(self.scan, [dh, dw], self.bin * b, data)
+    }
+
+    /// Every pixel's run, written out as floats.
+    fn runs(&self) -> Vec<f32> {
+        let n = self.n();
+        let mut out = vec![0f32; self.det[0] * self.det[1] * n];
+        out.par_chunks_mut(n.max(1)).enumerate().for_each(|(p, run)| self.add_run(p, run));
+        out
+    }
+
+    /// Held data from its parts, the mean pattern worked out.
+    fn made(scan: [usize; 2], det: [usize; 2], bin: usize, data: HeldData) -> Held {
+        let n = scan[0] * scan[1];
+        fn means<T: Cell>(d: &[T], n: usize) -> Vec<f32> {
+            d.par_chunks(n.max(1)).map(|r| (r.iter().map(|v| v.f() as f64).sum::<f64>() / n.max(1) as f64) as f32).collect()
+        }
+        let mean = match &data {
+            HeldData::U8(d) => means(d, n),
+            HeldData::U16(d) => means(d, n),
+            HeldData::F32(d) => means(d, n),
+            HeldData::Rank(r) => r.mean_pattern(n),
+        };
+        Held { scan, det, bin, mean, data }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hot_pixel_is_found_and_its_neighbours_are_not() {
+        let mut m = vec![10f32; 400];
+        for (i, v) in m.iter_mut().enumerate() {
+            *v += (i % 7) as f32;
+        }
+        m[5 * 20 + 7] = 500.0;
+        let hot = hot_pixels(&m, [20, 20], 5.0);
+        assert_eq!(hot.iter().filter(|h| **h).count(), 1);
+        assert!(hot[5 * 20 + 7]);
+    }
+
+    #[test]
+    fn patterns_drifting_across_the_scan_are_centred_again() {
+        // A 6 x 7 scan of 16 x 16 patterns, each a bright 3 x 3 square that drifts one pixel
+        // right with each scan column.
+        let (scan, det) = ([6usize, 7usize], [16usize, 16usize]);
+        let n = 42;
+        let mut data = vec![0f32; 256 * n];
+        for i in 0..n {
+            let x0 = 3 + i % 7;
+            for y in 6..9 {
+                for x in x0..x0 + 3 {
+                    data[(y * 16 + x) * n + i] = 100.0;
+                }
+            }
+        }
+        let held = Held::from_f32(scan, det, data);
+        let region = Detector::ring(det, 8.0, 8.0, 0.0, 7.0);
+        let shift = descan(&held, &region);
+        let centred = held.shifted(&shift);
+        // Every pattern's square now sits in the same place: the first and last columns agree.
+        let a = centred.pattern(2, 0);
+        let b = centred.pattern(2, 6);
+        let diff: f32 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff < 1.0, "{diff}");
+        // Binned 2 x 2, each binned pixel is the sum of four.
+        let b2 = held.binned(2);
+        assert_eq!(b2.det, [8, 8]);
+        let (full, small) = (held.pattern(1, 1), b2.pattern(1, 1));
+        assert_eq!(small[3 * 8 + 3], full[6 * 16 + 6] + full[6 * 16 + 7] + full[7 * 16 + 6] + full[7 * 16 + 7]);
+    }
+}

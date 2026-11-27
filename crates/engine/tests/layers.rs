@@ -1,0 +1,820 @@
+//! Behaviour of the layer engine, with small test-only filters.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use browse_core::layers::engine::{Engine, Published, Source, ViewHint};
+use browse_core::layers::*;
+
+/// Adds its setting to every pixel and counts how often it ran.
+struct Add(Arc<AtomicUsize>, &'static str);
+
+impl Filter for Add {
+    fn id(&self) -> &'static str {
+        self.1
+    }
+    fn name(&self) -> &'static str {
+        self.1
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![ParamDef { label: "v", kind: Kind::Num { min: -100.0, max: 100.0, log: false, int: false, unit: Unit::None }, default: Value::Num(1.0), show_if: None }]
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(0)
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        cx.stop.check()?;
+        Ok(p.data.iter().map(|x| x + v[0].num() as f32).collect())
+    }
+}
+
+/// Takes `ms` per call unless cancelled.
+struct Slowish(u64, Arc<AtomicUsize>);
+
+impl Filter for Slowish {
+    fn id(&self) -> &'static str {
+        "slowish"
+    }
+    fn name(&self) -> &'static str {
+        "slowish"
+    }
+    fn params(&self, i: &ImageInfo) -> Vec<ParamDef> {
+        Add(self.1.clone(), "x").params(i)
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(self.0) {
+            cx.stop.check()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Ok(p.data.iter().map(|x| x + v[0].num() as f32).collect())
+    }
+}
+
+/// A fake slow layer standing in for patch-PCA or Noise2Void: each iteration adds 1.
+struct FakeSlow {
+    per_iter: Duration,
+    max: usize,
+}
+
+impl Filter for FakeSlow {
+    fn id(&self) -> &'static str {
+        "fake_slow"
+    }
+    fn name(&self) -> &'static str {
+        "fake slow"
+    }
+    fn params(&self, i: &ImageInfo) -> Vec<ParamDef> {
+        Add(Arc::new(AtomicUsize::new(0)), "x").params(i)
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
+        Ok(p.data.to_vec())
+    }
+    fn slow(&self) -> bool {
+        true
+    }
+    fn iterate(&self, p: &Plane, _: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
+        let mut cur = p.data.to_vec();
+        for _ in 0..self.max {
+            std::thread::sleep(self.per_iter);
+            cx.stop.check()?;
+            cur.iter_mut().for_each(|v| *v += 1.0);
+            emit(cur.clone());
+        }
+        Ok(())
+    }
+}
+
+fn source(w: usize, h: usize, id: u64) -> Arc<Source> {
+    let info = ImageInfo { w, h, scale: Some(0.1), unit: "nm".into(), channels: vec!["A".into()], channel: 0, ..Default::default() };
+    Arc::new(Source { id: (id, 0, 0), info, plane: Plane::new(w, h, vec![10.0; w * h]), path: PathBuf::new() })
+}
+
+fn engine(budget: usize) -> Engine {
+    Engine::new(budget, Box::new(|| {}))
+}
+
+/// Wait for a full-resolution result that satisfies `ok`.
+fn wait_full(e: &Engine, ok: impl Fn(&Published) -> bool) -> Published {
+    let t = Instant::now();
+    loop {
+        if let Some(p) = e.poll() {
+            if p.full && ok(&p) {
+                return p;
+            }
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn value(p: &Published) -> f32 {
+    p.plane.data[0]
+}
+
+fn layer(f: impl Filter + 'static, info: &ImageInfo, v: f64) -> Layer {
+    let mut l = Layer::new(Arc::new(f), info);
+    l.params[0] = Value::Num(v);
+    l
+}
+
+#[test]
+fn edit_recomputes_only_from_that_layer_up_and_original_is_untouched() {
+    let s = source(64, 64, 1);
+    let (a, b, c) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut st = Stack::default();
+    st.add(layer(Add(a.clone(), "a"), &s.info, 1.0));
+    let mid = st.add(layer(Add(b.clone(), "b"), &s.info, 2.0));
+    st.add(layer(Add(c.clone(), "c"), &s.info, 4.0));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    assert_eq!(value(&wait_full(&e, |p| p.plane.data[0] == 17.0)), 17.0);
+    assert_eq!((a.load(Ordering::SeqCst), b.load(Ordering::SeqCst), c.load(Ordering::SeqCst)), (1, 1, 1));
+    let i = st.index(mid).unwrap();
+    st.layers[i].params[0] = Value::Num(3.0);
+    e.submit(s.clone(), &st.layers, None, true);
+    assert_eq!(value(&wait_full(&e, |p| p.plane.data[0] == 18.0)), 18.0);
+    assert_eq!(a.load(Ordering::SeqCst), 1, "the layer below an edit must not run again");
+    assert_eq!(b.load(Ordering::SeqCst), 2);
+    assert_eq!(c.load(Ordering::SeqCst), 2);
+    assert!(s.plane.data.iter().all(|v| *v == 10.0), "the original must not change");
+}
+
+#[test]
+fn toggling_and_returning_uses_stored_results() {
+    let s = source(64, 64, 2);
+    let (a, b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut st = Stack::default();
+    st.add(layer(Add(a.clone(), "a"), &s.info, 1.0));
+    let top = st.add(layer(Add(b.clone(), "b"), &s.info, 2.0));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 13.0);
+    st.set_on(top, false);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 11.0);
+    st.set_on(top, true);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 13.0);
+    assert_eq!((a.load(Ordering::SeqCst), b.load(Ordering::SeqCst)), (1, 1), "nothing should have been recomputed");
+}
+
+#[test]
+fn reorder_changes_the_order_of_application() {
+    /// Doubles: the order of "add 1" and "double" is visible in the result.
+    struct Double;
+    impl Filter for Double {
+        fn id(&self) -> &'static str {
+            "double"
+        }
+        fn name(&self) -> &'static str {
+            "double"
+        }
+        fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+            vec![]
+        }
+        fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+            String::new()
+        }
+        fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+            Some(0)
+        }
+        fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
+            Ok(p.data.iter().map(|x| x * 2.0).collect())
+        }
+    }
+    let s = source(16, 16, 3);
+    let mut st = Stack::default();
+    let add = st.add(layer(Add(Arc::new(AtomicUsize::new(0)), "a"), &s.info, 1.0));
+    st.add(Layer::new(Arc::new(Double), &s.info));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 22.0);
+    st.move_to(add, 1);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 21.0);
+    st.remove(add);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 20.0);
+}
+
+#[test]
+fn stale_work_is_dropped_and_submit_never_blocks() {
+    let s = source(64, 64, 4);
+    let done = Arc::new(AtomicUsize::new(0));
+    let mut st = Stack::default();
+    let id = st.add(layer(Slowish(200, done.clone()), &s.info, 0.0));
+    let e = engine(1 << 30);
+    let mut worst = Duration::ZERO;
+    for k in 0..200 {
+        let i = st.index(id).unwrap();
+        st.layers[i].params[0] = Value::Num(k as f64);
+        let t = Instant::now();
+        e.submit(s.clone(), &st.layers, None, false);
+        worst = worst.max(t.elapsed());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 209.0);
+    assert!(worst < Duration::from_millis(20), "submit took {worst:?}");
+    assert_eq!(done.load(Ordering::SeqCst), 1, "only the newest request should finish");
+}
+
+#[test]
+fn memory_stays_within_the_budget_dropping_oldest() {
+    let s = source(256, 256, 5);
+    let n = Arc::new(AtomicUsize::new(0));
+    let mut st = Stack::default();
+    let id = st.add(layer(Add(n.clone(), "a"), &s.info, 0.0));
+    let budget = 256 * 256 * 4 * 3;
+    let e = engine(budget);
+    for k in 1..12 {
+        let i = st.index(id).unwrap();
+        st.layers[i].params[0] = Value::Num(k as f64);
+        e.submit(s.clone(), &st.layers, None, true);
+        wait_full(&e, |p| value(p) == 10.0 + k as f32);
+        assert!(e.cache_bytes() <= budget, "{} bytes", e.cache_bytes());
+    }
+    // The newest results are still there, the oldest are not.
+    let before = n.load(Ordering::SeqCst);
+    let i = st.index(id).unwrap();
+    st.layers[i].params[0] = Value::Num(10.0);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 20.0);
+    assert_eq!(n.load(Ordering::SeqCst), before, "a recent result should be reused");
+    st.layers[i].params[0] = Value::Num(1.0);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 11.0);
+    assert_eq!(n.load(Ordering::SeqCst), before + 1, "the oldest result should have been dropped");
+}
+
+#[test]
+fn large_image_gets_a_preview_then_the_full_result() {
+    let s = source(2048, 2048, 6);
+    let mut st = Stack::default();
+    st.add(layer(Add(Arc::new(AtomicUsize::new(0)), "a"), &s.info, 1.0));
+    let e = engine(1 << 30);
+    // Zoomed in: a full-resolution region first.
+    e.submit(s.clone(), &st.layers, Some(ViewHint { x0: 100.0, y0: 100.0, x1: 400.0, y1: 300.0 }), false);
+    let t = Instant::now();
+    let first = loop {
+        if let Some(p) = e.poll() {
+            break p;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_micros(200));
+    };
+    assert!(!first.full);
+    assert_eq!(first.step, 1);
+    assert!(first.rect[0] <= 100 && first.rect[2] >= 400 && first.rect[2] - first.rect[0] < 2048);
+    wait_full(&e, |p| p.plane.w == 2048 && value(p) == 11.0);
+    // Zoomed out, new setting: a reduced image first.
+    st.layers[0].params[0] = Value::Num(2.0);
+    e.submit(s.clone(), &st.layers, None, false);
+    let t = Instant::now();
+    let first = loop {
+        if let Some(p) = e.poll() {
+            break p;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_micros(200));
+    };
+    assert!(!first.full && first.step >= 2 && first.plane.w < 2048);
+    wait_full(&e, |p| p.plane.w == 2048 && value(p) == 12.0);
+}
+
+#[test]
+fn slow_layer_publishes_each_iteration_and_stops_keeping_the_latest() {
+    let s = source(64, 64, 7);
+    let n = Arc::new(AtomicUsize::new(0));
+    let mut st = Stack::default();
+    let slow = st.add(Layer::new(Arc::new(FakeSlow { per_iter: Duration::from_millis(15), max: 10_000 }), &s.info));
+    let above = st.add(layer(Add(n.clone(), "above"), &s.info, 100.0));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    // Not run yet: it passes its input through.
+    wait_full(&e, |p| value(p) == 110.0);
+    e.run_slow(slow);
+    // Each iteration reaches the view, through the layer above it.
+    let mut seen = Vec::new();
+    let t = Instant::now();
+    while seen.len() < 5 && t.elapsed() < Duration::from_secs(10) {
+        if let Some(p) = e.poll() {
+            if p.full && value(&p) > 110.0 {
+                seen.push(value(&p));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(seen.len() >= 5, "got {seen:?}");
+    assert!(seen.windows(2).all(|w| w[1] > w[0]), "{seen:?}");
+    assert!(e.slow_status(slow).unwrap().running);
+    // Editing the layer above works while it runs, and doesn't stop it.
+    let i = st.index(above).unwrap();
+    st.layers[i].params[0] = Value::Num(1000.0);
+    let t0 = Instant::now();
+    e.submit(s.clone(), &st.layers, None, true);
+    assert!(t0.elapsed() < Duration::from_millis(20));
+    wait_full(&e, |p| value(p) > 1010.0);
+    assert!(e.slow_status(slow).unwrap().running);
+    // Stop: the latest result stays.
+    e.stop_slow(slow);
+    let t = Instant::now();
+    while e.slow_status(slow).unwrap().running {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let done = e.slow_status(slow).unwrap();
+    assert!(done.iterations >= 5 && done.current);
+    let expect = 10.0 + done.iterations as f32 + 1000.0;
+    wait_full(&e, |p| value(p) == expect);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(e.slow_status(slow).unwrap().iterations, done.iterations, "it must really have stopped");
+}
+
+#[test]
+fn slow_layer_stops_when_a_layer_below_it_changes() {
+    let s = source(64, 64, 8);
+    let mut st = Stack::default();
+    let below = st.add(layer(Add(Arc::new(AtomicUsize::new(0)), "below"), &s.info, 1.0));
+    let slow = st.add(Layer::new(Arc::new(FakeSlow { per_iter: Duration::from_millis(5), max: 100_000 }), &s.info));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 11.0);
+    e.run_slow(slow);
+    let t = Instant::now();
+    while e.slow_status(slow).is_none_or(|x| x.iterations < 2) {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let i = st.index(below).unwrap();
+    st.layers[i].params[0] = Value::Num(5.0);
+    e.submit(s.clone(), &st.layers, None, true);
+    // Its old result no longer applies: the input shows through.
+    wait_full(&e, |p| value(p) == 15.0);
+    let t = Instant::now();
+    while e.slow_status(slow).is_some_and(|x| x.running) {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!e.slow_status(slow).unwrap().current);
+}
+
+#[test]
+fn stop_abandons_the_full_result_and_a_new_setting_starts_again() {
+    let s = source(64, 64, 9);
+    let done = Arc::new(AtomicUsize::new(0));
+    let mut st = Stack::default();
+    let id = st.add(layer(Slowish(400, done.clone()), &s.info, 1.0));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    let t = Instant::now();
+    while e.progress().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    e.stop_current();
+    let t = Instant::now();
+    while e.progress().is_some() {
+        assert!(t.elapsed() < Duration::from_millis(200), "stop should take effect at once");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(e.poll().is_none(), "a stopped result must not appear");
+    assert_eq!(done.load(Ordering::SeqCst), 0);
+    let i = st.index(id).unwrap();
+    st.layers[i].params[0] = Value::Num(2.0);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 12.0);
+}
+
+#[test]
+fn the_plotted_response_is_what_the_filter_does() {
+    use browse_core::layers::dsp::{self, BandShape};
+    // A cosine that is one exact frequency of the transform: the output is the gain times it.
+    let (w, h) = (256usize, 192usize);
+    let st = Stop::never();
+    for shape in [BandShape::Gaussian, BandShape::Butterworth(3)] {
+        for (fine, coarse) in [(Some(6.0), None), (None, Some(40.0)), (Some(6.0), Some(40.0))] {
+            for (kx, ky) in [(5usize, 0usize), (20, 9), (60, 40)] {
+                let img: Vec<f32> = (0..w * h)
+                    .map(|i| {
+                        let (x, y) = ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5);
+                        ((std::f64::consts::PI * kx as f64 * x / w as f64).cos() * (std::f64::consts::PI * ky as f64 * y / h as f64).cos()) as f32
+                    })
+                    .collect();
+                let out = dsp::bandpass(&img, w, h, fine, coarse, shape, &st).unwrap();
+                let f = ((kx as f64 / (2.0 * w as f64)).powi(2) + (ky as f64 / (2.0 * h as f64)).powi(2)).sqrt();
+                let g = dsp::band_gain(f, fine, coarse, shape) as f32;
+                let worst = img.iter().zip(&out).map(|(a, b)| (a * g - b).abs()).fold(0f32, f32::max);
+                assert!(worst < 2e-4, "{shape:?} {fine:?} {coarse:?} ({kx},{ky}): off by {worst}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mains_layer_keeps_its_measurement_while_strength_moves() {
+    // Pixels with no wobble: nothing is above the noise, so nothing is changed.
+    let (w, h) = (512usize, 256usize);
+    let data: Vec<f32> = (0..w * h).map(|i| ((i % w) as f32 * 0.7).sin() * ((i / w) as f32 * 0.5).cos() * 100.0 + 200.0).collect();
+    let mut info = ImageInfo { w, h, scale: Some(0.01), unit: "nm".into(), channels: vec!["A".into()], channel: 0, ..Default::default() };
+    info.timing.dwell_s = Some(5e-6);
+    info.timing.flyback_s = Some(500e-6);
+    let s = Arc::new(Source { id: (77, 0, 0), info: info.clone(), plane: Plane::new(w, h, data.clone()), path: PathBuf::new() });
+    let mut st = Stack::default();
+    let id = st.add(Layer::new(Registry::builtin().get("mains").unwrap(), &info));
+    let e = engine(1 << 30);
+    for k in 0..30 {
+        let i = st.index(id).unwrap();
+        st.layers[i].params[2] = Value::Num(0.2 + k as f64 * 0.02);
+        e.submit(s.clone(), &st.layers, None, false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    e.submit(s.clone(), &st.layers, None, true);
+    let p = wait_full(&e, |_| true);
+    assert_eq!(p.plane.w, w);
+    assert!(p.notes.iter().any(|(l, n)| *l == id && n.contains("50 Hz")), "the layer should say what it measured");
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+}
+
+#[test]
+fn the_mains_layer_asks_for_a_dwell_time_when_the_file_has_none() {
+    let s = source(64, 64, 78);
+    let mut st = Stack::default();
+    let id = st.add(Layer::new(Registry::builtin().get("mains").unwrap(), &s.info));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    let p = wait_full(&e, |_| true);
+    assert!(p.errors.iter().any(|(l, m)| *l == id && m.contains("dwell")), "{:?}", p.errors);
+    assert_eq!(value(&p), 10.0, "the image passes through unchanged");
+}
+
+fn video(n: usize, w: usize) -> Arc<browse_core::layers::video::VideoSource> {
+    let info = ImageInfo { w, h: w, channels: vec!["A".into()], ..Default::default() };
+    let data: Vec<f32> = (0..n).flat_map(|f| std::iter::repeat_n(f as f32, w * w)).collect();
+    Arc::new(browse_core::layers::video::VideoSource { file: (500 + n as u64, 0), info, nframes: n, data: Arc::new(data), path: PathBuf::new() })
+}
+
+/// Records the order frames are processed in (their value is the frame number).
+struct Order(Arc<Mutex<Vec<usize>>>, Duration);
+
+impl Filter for Order {
+    fn id(&self) -> &'static str {
+        "order"
+    }
+    fn name(&self) -> &'static str {
+        "order"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![]
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(0)
+    }
+    fn apply(&self, p: &Plane, _: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
+        let t = Instant::now();
+        while t.elapsed() < self.1 {
+            cx.stop.check()?;
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        self.0.lock().unwrap().push(p.data[0] as usize);
+        Ok(p.data.iter().map(|v| v + 1000.0).collect())
+    }
+}
+
+fn wait_video(v: &browse_core::layers::video::Video) -> browse_core::layers::video::VideoStatus {
+    let t = Instant::now();
+    loop {
+        let s = v.status().unwrap();
+        if s.finished && s.ms.is_some() {
+            return s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "{s:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_video_is_processed_from_the_current_frame_outward() {
+    use browse_core::layers::video::{Video, stack_key};
+    let src = video(21, 8);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let l = Layer::new(Arc::new(Order(log.clone(), Duration::ZERO)), &src.info);
+    let v = Video::new(2, 1 << 30, Box::new(|| {}));
+    v.start(src.clone(), std::slice::from_ref(&l), 10, stack_key(src.file, std::slice::from_ref(&l)), false);
+    let s = wait_video(&v);
+    assert_eq!((s.done, s.total, s.limit), (21, 21, None));
+    let order = log.lock().unwrap().clone();
+    assert_eq!(&order[..6], &[10, 11, 9, 12, 13, 8], "nearest first, frames ahead counted as nearer");
+    assert_eq!(v.frame(7).unwrap()[0], 1007.0);
+    assert!(src.data[7 * 64] == 7.0, "the original must not change");
+    assert_eq!(v.ready_runs(), vec![(0, 20)]);
+}
+
+#[test]
+fn jumping_to_an_unfinished_frame_puts_it_first() {
+    use browse_core::layers::video::{Video, stack_key};
+    let src = video(200, 8);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let l = Layer::new(Arc::new(Order(log.clone(), Duration::from_millis(4))), &src.info);
+    let v = Video::new(2, 1 << 30, Box::new(|| {}));
+    v.start(src.clone(), std::slice::from_ref(&l), 0, stack_key(src.file, std::slice::from_ref(&l)), false);
+    std::thread::sleep(Duration::from_millis(30));
+    v.set_focus(150);
+    let t = Instant::now();
+    while !v.is_ready(150) {
+        assert!(t.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(t.elapsed() < Duration::from_millis(40), "took {:?}", t.elapsed());
+    let done = log.lock().unwrap().len();
+    assert!(done < 40, "the jump must not wait for the queue ({done} frames done)");
+    v.cancel();
+    assert!(v.status().is_none());
+}
+
+#[test]
+fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
+    use browse_core::layers::video::{Video, stack_key};
+    let src = video(100, 16);
+    let frame = 16 * 16 * 4;
+    let l = Layer::new(Arc::new(Order(Arc::new(Mutex::new(Vec::new())), Duration::ZERO)), &src.info);
+    let v = Video::new(2, 12 * frame, Box::new(|| {}));
+    v.start(src.clone(), std::slice::from_ref(&l), 50, stack_key(src.file, std::slice::from_ref(&l)), false);
+    let s = wait_video(&v);
+    assert_eq!((s.done, s.limit), (12, Some(12)));
+    assert!(s.bytes <= s.budget);
+    assert!(v.is_ready(50) && v.is_ready(57) && !v.is_ready(20));
+    v.set_focus(20);
+    let t = Instant::now();
+    while !(v.is_ready(20) && v.is_ready(25) && v.status().unwrap().done == 12) {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!v.is_ready(50), "frames far from the position are dropped");
+    assert!(v.status().unwrap().bytes <= 12 * frame);
+}
+
+#[test]
+fn the_fake_slow_layer_is_not_in_the_add_menu() {
+    let r = Registry::builtin();
+    assert!(r.filters.iter().all(|f| f.id() != "fake_slow"));
+    assert_eq!(r.filters.iter().filter(|f| f.slow()).map(|f| f.id()).collect::<Vec<_>>(), ["patch_pca", "noise2void"]);
+    for id in ["gaussian", "median", "nlm", "fft", "mains", "wiener", "absf", "bragg", "flatten", "scanlines", "despike", "clahe", "sobel", "entropy", "mix"] {
+        assert!(r.get(id).is_some(), "{id}");
+    }
+}
+
+/// Fails on the frame whose pixels hold this value; adds 1 to the others.
+struct FailsOn(f32);
+impl Filter for FailsOn {
+    fn id(&self) -> &'static str {
+        "fails_on"
+    }
+    fn name(&self) -> &'static str {
+        "Fails"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
+        if p.data[0] == self.0 {
+            return Err(FilterError::Msg("failed".into()));
+        }
+        Ok(p.data.iter().map(|v| v + 1.0).collect())
+    }
+}
+
+#[test]
+fn a_frame_a_layer_failed_on_is_never_offered_for_saving() {
+    use browse_core::layers::video::{Video, VideoSource};
+    let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
+    let layers = vec![Layer::new(Arc::new(FailsOn(1.0)), &info)];
+    let src = VideoSource { file: (7, 0), info, nframes: 3, data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]), path: PathBuf::new() };
+    let v = Video::new(1, 1 << 20, Box::new(|| {}));
+    v.start(Arc::new(src), &layers, 0, 1, false);
+    let t = Instant::now();
+    while !v.status().is_some_and(|s| s.finished) {
+        assert!(t.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(v.frame(1).is_some(), "the frame is still shown");
+    assert!(v.finished_frame(1).is_none(), "but it must not be saved as processed");
+    assert!(v.finished_frame(0).is_some() && v.finished_frame(2).is_some());
+}
+
+/// Like patch-PCA: the first run gives a quick result and then the final one; a later run gives
+/// the final one straight away, from its stored fit.
+struct QuickThenFinal(Arc<AtomicUsize>);
+impl Filter for QuickThenFinal {
+    fn id(&self) -> &'static str {
+        "quick_then_final"
+    }
+    fn name(&self) -> &'static str {
+        "quick then final"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
+        Ok(p.data.to_vec())
+    }
+    fn slow(&self) -> bool {
+        true
+    }
+    fn iterate(&self, p: &Plane, _: &Params, _: &Cx, emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
+        if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+            emit(vec![1.0; p.data.len()]);
+            // Long enough for the quick result to be computed and cached.
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        emit(vec![2.0; p.data.len()]);
+        Ok(())
+    }
+}
+
+#[test]
+fn running_again_never_brings_back_the_quick_result_as_the_final_one() {
+    let s = source(32, 32, 77);
+    let mut st = Stack::default();
+    let slow = st.add(Layer::new(Arc::new(QuickThenFinal(Arc::new(AtomicUsize::new(0)))), &s.info));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 10.0);
+    e.run_slow(slow);
+    wait_full(&e, |p| value(p) == 2.0);
+    let wait_stopped = || {
+        let t = Instant::now();
+        while e.slow_status(slow).is_none_or(|x| x.running) {
+            assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait_stopped();
+    // The second run gives one result, the final one.
+    e.run_slow(slow);
+    let t = Instant::now();
+    while e.slow_status(slow).is_none_or(|x| x.running || x.iterations != 1) {
+        assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let want = e.result_key(&s, &st.layers);
+    let got = wait_full(&e, |p| p.key == want);
+    assert_eq!(value(&got), 2.0, "the quick result came back as the final one");
+}
+
+/// Gives one quick result, then waits to be stopped.
+struct QuickOnly;
+impl Filter for QuickOnly {
+    fn id(&self) -> &'static str {
+        "quick_only"
+    }
+    fn name(&self) -> &'static str {
+        "quick only"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
+        Ok(p.data.to_vec())
+    }
+    fn slow(&self) -> bool {
+        true
+    }
+    fn iterate_marked(&self, p: &Plane, _: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>, Quality)) -> Result<(), FilterError> {
+        emit(vec![1.0; p.data.len()], Quality::Interim);
+        while !cx.stop.stale() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(FilterError::Cancelled)
+    }
+}
+
+#[test]
+fn a_quick_result_is_shown_as_a_preview_and_never_as_final() {
+    let s = source(32, 32, 78);
+    let mut st = Stack::default();
+    let slow = st.add(Layer::new(Arc::new(QuickOnly), &s.info));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(&e, |p| value(p) == 10.0);
+    e.run_slow(slow);
+    let t = Instant::now();
+    loop {
+        if let Some(p) = e.poll() {
+            assert!(!(p.full && value(&p) == 1.0), "a quick result was published as final");
+            if value(&p) == 1.0 {
+                break;
+            }
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no preview arrived");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    e.stop_slow(slow);
+    let t = Instant::now();
+    while e.slow_status(slow).unwrap().running {
+        assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let x = e.slow_status(slow).unwrap();
+    assert!(x.current && x.iterations == 1 && !x.complete, "stopped on a quick result: {x:?}");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(200) {
+        if let Some(p) = e.poll() {
+            assert!(!(p.full && value(&p) == 1.0), "a quick result was published as final");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_quick_result_is_not_kept_as_a_frame_of_a_saved_video() {
+    use browse_core::layers::video::{ChannelStore, VideoSource, process_frame};
+    struct QuickThenStop;
+    impl Filter for QuickThenStop {
+        fn id(&self) -> &'static str { "quick_then_stop" }
+        fn name(&self) -> &'static str { "quick then stop" }
+        fn params(&self, _: &ImageInfo) -> Vec<ParamDef> { Vec::new() }
+        fn summary(&self, _: &Params, _: &ImageInfo) -> String { String::new() }
+        fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> { None }
+        fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> { Ok(p.data.to_vec()) }
+        fn slow(&self) -> bool { true }
+        fn iterate_marked(&self, p: &Plane, _: &Params, _: &Cx, emit: &mut dyn FnMut(Vec<f32>, Quality)) -> Result<(), FilterError> {
+            emit(vec![1.0; p.data.len()], Quality::Interim);
+            Ok(())
+        }
+    }
+    let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
+    let layers = vec![Layer::new(Arc::new(QuickThenStop), &info)];
+    let src = VideoSource { file: (9, 0), info, nframes: 1, data: Arc::new(vec![5.0, 5.0]), path: PathBuf::new() };
+    let (_, failure) = process_frame(&src, &layers, 0, &ChannelStore::default(), &Stop::never(), true).unwrap();
+    assert!(failure.is_some_and(|e| e.layer == "quick then stop"));
+}
+
+#[test]
+fn a_slow_layer_stops_when_no_layer_is_left() {
+    let s = source(32, 32, 78);
+    let mut st = Stack::default();
+    let slow = st.add(Layer::new(Arc::new(QuickOnly), &s.info));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    e.run_slow(slow);
+    let t = Instant::now();
+    while e.slow_status(slow).is_none_or(|x| !x.running || x.iterations == 0) {
+        assert!(t.elapsed() < Duration::from_secs(10), "it never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // What the window does when the only layer is deleted or switched off.
+    e.clear();
+    // Another image's run is left alone.
+    e.stop_slow_of((s.id.0 + 1, s.id.1));
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(e.slow_status(slow).is_some_and(|x| x.running));
+    e.stop_slow_of((s.id.0, s.id.1));
+    let t = Instant::now();
+    while e.slow_status(slow).is_some_and(|x| x.running) {
+        assert!(t.elapsed() < Duration::from_secs(3), "still running with no layer left");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}

@@ -1,0 +1,373 @@
+//! Display images: colour map, contrast and an optional burned-in scale bar, for PNG files
+//! and the clipboard.
+
+use std::path::{Path, PathBuf};
+
+use crate::font::{GLYPH_H, GLYPH_W, glyph};
+use crate::model::{Signal, to_f32};
+use crate::safe::{IfExists, write_atomic};
+use crate::{Job, SaveError, Stage};
+
+pub use colormaps::Colormap;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Contrast {
+    /// These values map to black and white.
+    Range { min: f32, max: f32 },
+    /// Percentiles of the frame, such as 0.1 and 99.9.
+    Percentile { low: f64, high: f64 },
+}
+
+impl Default for Contrast {
+    fn default() -> Self {
+        Contrast::Percentile { low: 0.1, high: 99.9 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+    #[default]
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+    TopRight,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarColour {
+    /// White with a thin black edge.
+    White,
+    /// Black with a thin white edge, as on screen.
+    #[default]
+    Black,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScaleBar {
+    pub corner: Corner,
+    pub colour: BarColour,
+    /// Length in the image's units; chosen automatically when `None`.
+    pub length: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    pub colormap: Colormap,
+    pub contrast: Contrast,
+    /// Brightness curve: 1 is linear.
+    pub gamma: f64,
+    pub scale_bar: Option<ScaleBar>,
+    /// Which frame of a series.
+    pub frame: usize,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        RenderOptions { colormap: Colormap::GREY, contrast: Contrast::default(), gamma: 1.0, scale_bar: None, frame: 0 }
+    }
+}
+
+/// An 8-bit image with alpha, top row first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RgbaImage {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+impl RgbaImage {
+    /// The image as a Windows device-independent bitmap (the clipboard's CF_DIB format):
+    /// 32-bit BGRA, bottom row first.
+    pub fn to_dib(&self) -> Vec<u8> {
+        let (w, h) = (self.width, self.height);
+        let mut out = Vec::with_capacity(40 + w * h * 4);
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&(w as i32).to_le_bytes());
+        out.extend_from_slice(&(h as i32).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        out.extend_from_slice(&((w * h * 4) as u32).to_le_bytes());
+        out.extend_from_slice(&[0u8; 16]); // resolution and palette fields
+        for row in self.rgba.chunks_exact(w * 4).rev() {
+            for p in row.chunks_exact(4) {
+                out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            }
+        }
+        out
+    }
+
+    /// The image as PNG bytes.
+    pub fn to_png(&self) -> Result<Vec<u8>, SaveError> {
+        let mut out = Vec::new();
+        encode_png(&mut out, self, None)?;
+        Ok(out)
+    }
+}
+
+/// Pixels per metre from a length unit, for the PNG's physical size.
+fn pixels_per_metre(scale: f64, unit: &str) -> Option<u32> {
+    let metres = match unit {
+        "m" => 1.0,
+        "mm" => 1e-3,
+        "µm" | "μm" | "um" => 1e-6,
+        "nm" => 1e-9,
+        "Å" | "A" => 1e-10,
+        "pm" => 1e-12,
+        _ => return None,
+    };
+    let v = 1.0 / (scale * metres);
+    (v.is_finite() && v >= 1.0 && v < u32::MAX as f64).then(|| v.round() as u32)
+}
+
+fn encode_png<W: std::io::Write>(w: W, im: &RgbaImage, ppm: Option<u32>) -> Result<(), SaveError> {
+    let err = |e: png::EncodingError| SaveError::Invalid(format!("Could not encode the PNG: {e}"));
+    let mut enc = png::Encoder::new(w, im.width as u32, im.height as u32);
+    let grey = im.rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]);
+    enc.set_color(if grey { png::ColorType::Grayscale } else { png::ColorType::Rgb });
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    if let Some(v) = ppm {
+        enc.set_pixel_dims(Some(png::PixelDimensions { xppu: v, yppu: v, unit: png::Unit::Meter }));
+    }
+    let mut writer = enc.write_header().map_err(err)?;
+    let body: Vec<u8> = if grey {
+        im.rgba.chunks_exact(4).map(|p| p[0]).collect()
+    } else {
+        im.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+    };
+    writer.write_image_data(&body).map_err(err)?;
+    writer.finish().map_err(err)?;
+    Ok(())
+}
+
+/// Render a frame to RGBA with the chosen colour map, contrast and scale bar.
+pub fn render(s: &Signal, opt: &RenderOptions) -> Result<RgbaImage, SaveError> {
+    s.validate()?;
+    let (_, h, w) = s.frame_shape()?;
+    let mut raw = Vec::new();
+    s.read_frame(opt.frame, &mut raw)?;
+    let mut values = Vec::new();
+    to_f32(s.pixel_type, &raw, &mut values);
+    drop(raw);
+
+    let (lo, hi) = match opt.contrast {
+        Contrast::Range { min, max } => (min, max),
+        Contrast::Percentile { low, high } => percentiles(&values, low, high)?,
+    };
+    if !(opt.gamma > 0.0) {
+        return Err(SaveError::Invalid("Gamma must be above zero".into()));
+    }
+    let lut = opt.colormap.lut();
+    let last = (lut.len() - 1) as f64;
+    let span = (hi - lo) as f64;
+    let mut rgba = vec![255u8; w * h * 4];
+    for (p, &v) in rgba.chunks_exact_mut(4).zip(&values) {
+        // A maximum below the minimum inverts the map.
+        let mut t = if span != 0.0 { (v - lo) as f64 / span } else { 0.0 };
+        t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+        if opt.gamma != 1.0 {
+            t = t.powf(opt.gamma);
+        }
+        let c = lut[(t * last).round() as usize];
+        p[..3].copy_from_slice(&c);
+    }
+    let mut im = RgbaImage { width: w, height: h, rgba };
+    if let Some(bar) = opt.scale_bar {
+        let x = &s.axes[s.axes.len() - 1];
+        draw_scale_bar(&mut im, x.scale, &x.units, &bar)?;
+    }
+    Ok(im)
+}
+
+/// Export a frame as PNG.
+pub fn export_png(path: &Path, s: &Signal, opt: &RenderOptions, if_exists: IfExists, job: &Job) -> Result<PathBuf, SaveError> {
+    job.report(0, 2, Stage::Writing);
+    job.check()?;
+    let im = render(s, opt)?;
+    job.report(1, 2, Stage::Writing);
+    job.check()?;
+    let x = &s.axes[s.axes.len() - 1];
+    let ppm = pixels_per_metre(x.scale, &x.units);
+    let done = write_atomic(path, if_exists, |f| encode_png(f, &im, ppm))?;
+    job.report(2, 2, Stage::Done);
+    Ok(done)
+}
+
+/// An image for the clipboard. Use `.rgba` with a clipboard library, or `.to_dib()` for the
+/// Windows clipboard directly.
+pub fn clipboard_image(s: &Signal, opt: &RenderOptions) -> Result<RgbaImage, SaveError> {
+    render(s, opt)
+}
+
+fn percentiles(values: &[f32], low: f64, high: f64) -> Result<(f32, f32), SaveError> {
+    // A regular sample of at most 2^20 values is enough for contrast.
+    let step = (values.len() >> 20).max(1);
+    let mut v: Vec<f32> = values.iter().step_by(step).copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return Err(SaveError::Invalid("The image has no finite values".into()));
+    }
+    v.sort_unstable_by(f32::total_cmp);
+    let at = |p: f64| v[((v.len() - 1) as f64 * (p / 100.0).clamp(0.0, 1.0)).round() as usize];
+    Ok((at(low), at(high)))
+}
+
+/// A round length near a fifth of the field: 1, 2 or 5 times a power of ten.
+fn nice_length(field: f64) -> f64 {
+    let target = field / 5.0;
+    let mag = 10f64.powf(target.log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).filter(|&v| v <= target * 1.0000001).last().unwrap_or(mag)
+}
+
+/// A readable label for a length, moving to a smaller or larger unit where that helps.
+pub fn length_label(v: f64, unit: &str) -> String {
+    let ladder: [(&str, f64); 5] = [("pm", 1e-12), ("nm", 1e-9), ("µm", 1e-6), ("mm", 1e-3), ("m", 1.0)];
+    let (canon, metres) = match unit {
+        "um" | "μm" => ("µm", 1e-6),
+        "Å" | "A" => ("Å", 1e-10),
+        u => (u, ladder.iter().find(|(n, _)| *n == u).map_or(0.0, |x| x.1)),
+    };
+    let tidy = |x: f64| {
+        let r = (x * 1000.0).round() / 1000.0;
+        if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
+    };
+    if metres == 0.0 || canon == "Å" {
+        return if canon.is_empty() { tidy(v) } else { format!("{} {canon}", tidy(v)) };
+    }
+    let m = v * metres;
+    let (name, f) = ladder.iter().rev().find(|(_, f)| m >= *f * 0.9999).copied().unwrap_or(ladder[0]);
+    format!("{} {name}", tidy(m / f))
+}
+
+fn draw_scale_bar(im: &mut RgbaImage, scale: f64, unit: &str, bar: &ScaleBar) -> Result<(), SaveError> {
+    if unit.is_empty() || !(scale > 0.0) {
+        return Err(SaveError::Invalid("This image has no calibration, so it can't have a scale bar".into()));
+    }
+    let (w, h) = (im.width, im.height);
+    let length = bar.length.unwrap_or_else(|| nice_length(scale * w as f64));
+    let bar_px = (length / scale).round() as usize;
+    if bar_px == 0 || bar_px >= w {
+        return Err(SaveError::Invalid(format!("A scale bar of {length} {unit} doesn't fit this image")));
+    }
+    let label = length_label(length, unit);
+    let size = (w.min(h) / 220).max(1); // text scale
+    let thick = (w.min(h) / 100).max(3);
+    let margin = (w.min(h) / 32).max(4);
+    let edge = size.max(1);
+    let (fg, bg) = match bar.colour {
+        BarColour::White => ([255u8, 255, 255], [0u8, 0, 0]),
+        BarColour::Black => ([0, 0, 0], [255, 255, 255]),
+    };
+    let text_w = label.chars().count() * (GLYPH_W + 1) * size;
+    let text_h = GLYPH_H * size;
+    let gap = size * 2;
+    let block_w = bar_px.max(text_w);
+    let block_h = text_h + gap + thick;
+    if block_w + 2 * margin > w || block_h + 2 * margin > h {
+        return Err(SaveError::Invalid("The image is too small for a scale bar".into()));
+    }
+    let left = match bar.corner {
+        Corner::BottomLeft | Corner::TopLeft => margin,
+        _ => w - margin - block_w,
+    };
+    let top = match bar.corner {
+        Corner::TopLeft | Corner::TopRight => margin,
+        _ => h - margin - block_h,
+    };
+    // The bar and its label line up at the block's outer end.
+    let at_left = matches!(bar.corner, Corner::BottomLeft | Corner::TopLeft);
+    let bar_x = if at_left { left } else { left + block_w - bar_px };
+    let bar_y = top + text_h + gap;
+    let text_x = if at_left { left } else { left + block_w - text_w };
+    // The label is white on a dark picture and black on a light one, with an edge of the other.
+    let light = light_box(im, text_x, top, text_w, text_h);
+    let (text_fg, text_bg) = if light { ([0u8, 0, 0], [255u8, 255, 255]) } else { ([255, 255, 255], [0, 0, 0]) };
+
+    // Draw the edges first, then the bar and text over them.
+    for pass in 0..2 {
+        let (colour, grow) = if pass == 0 { (bg, edge as isize) } else { (fg, 0) };
+        fill(im, bar_x as isize - grow, bar_y as isize - grow, bar_px as isize + 2 * grow, thick as isize + 2 * grow, colour);
+        let colour = if pass == 0 { text_bg } else { text_fg };
+        for (i, c) in label.chars().enumerate() {
+            let cols = glyph(c);
+            let gx = text_x + i * (GLYPH_W + 1) * size;
+            for (cx, col) in cols.iter().enumerate() {
+                for cy in 0..GLYPH_H {
+                    if col >> cy & 1 == 1 {
+                        fill(im, (gx + cx * size) as isize - grow, (top + cy * size) as isize - grow,
+                             size as isize + 2 * grow, size as isize + 2 * grow, colour);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Mean luminance over half in a box of the picture.
+fn light_box(im: &RgbaImage, x: usize, y: usize, w: usize, h: usize) -> bool {
+    let (x1, y1) = ((x + w).min(im.width), (y + h).min(im.height));
+    let (mut sum, mut n) = (0.0f64, 0usize);
+    for row in y..y1 {
+        for col in x..x1 {
+            let o = (row * im.width + col) * 4;
+            let p = &im.rgba[o..o + 3];
+            sum += (0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64) / 255.0;
+            n += 1;
+        }
+    }
+    n > 0 && sum / n as f64 > 0.5
+}
+
+fn fill(im: &mut RgbaImage, x: isize, y: isize, w: isize, h: isize, c: [u8; 3]) {
+    let (iw, ih) = (im.width as isize, im.height as isize);
+    let (x0, x1) = (x.max(0), (x + w).min(iw));
+    let (y0, y1) = (y.max(0), (y + h).min(ih));
+    for row in y0..y1 {
+        for col in x0..x1 {
+            let o = (row * iw + col) as usize * 4;
+            im.rgba[o..o + 3].copy_from_slice(&c);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Count the black and white pixels in a box.
+    fn black_white(im: &RgbaImage, x0: usize, y0: usize, x1: usize, y1: usize) -> (usize, usize) {
+        let (mut b, mut w) = (0, 0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                match &im.rgba[(y * im.width + x) * 4..][..3] {
+                    [0, 0, 0] => b += 1,
+                    [255, 255, 255] => w += 1,
+                    _ => {}
+                }
+            }
+        }
+        (b, w)
+    }
+
+    #[test]
+    fn the_scale_bar_is_black_and_its_label_stands_out() {
+        let bar = ScaleBar::default();
+        for (grey, label_black) in [(40u8, false), (220u8, true)] {
+            let mut im = RgbaImage { width: 800, height: 600, rgba: vec![grey; 800 * 600 * 4] };
+            draw_scale_bar(&mut im, 0.01, "nm", &bar).unwrap();
+            let (margin, thick) = (600 / 32, 600 / 100);
+            // The bar sits at the bottom left, black with a white edge.
+            let bar_y = 600 - margin - thick;
+            let (b, _) = black_white(&im, margin, bar_y, margin + 20, bar_y + thick);
+            assert_eq!(b, 20 * thick, "grey {grey}: the bar is black");
+            // The label, above the bar from its left end, is mostly the colour that stands out.
+            let size = 600 / 220;
+            let top = bar_y - size * 2 - GLYPH_H * size;
+            let (b, w) = black_white(&im, margin, top, margin + 60, top + GLYPH_H * size);
+            assert!(b > 0 && w > 0, "grey {grey}: text and its edge");
+            // The edge, wider than the strokes it surrounds, is the commoner of the two.
+            assert_eq!(w > b, label_black, "grey {grey}: black text with a white edge on a light picture");
+        }
+    }
+}

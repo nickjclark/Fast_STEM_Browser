@@ -1,0 +1,83 @@
+#!/bin/bash
+# Builds the viewer on an Apple silicon Mac as "STEM Viewer.app", with the Noise2Void trainer
+# inside it when LIBTORCH names an unzipped libtorch 2.9.0.
+# Folder paths from this Mac are removed from both programs, and the build stops with an error
+# if the user name is still in either. The build folder is outside Dropbox.
+#
+# Needs, once:  xcode-select --install
+#               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Then:         [LIBTORCH=<libtorch folder>] bash scripts/build_mac.sh
+#
+# The result is in ~/Library/Caches/stem-viewer/apps.
+
+set -euo pipefail
+[ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || { echo "Run this on an Apple silicon Mac."; exit 1; }
+
+project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+base="$HOME/Library/Caches/stem-viewer"
+target="$base/build-share"
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+
+# Folder paths to remove, as prefix=replacement. When several prefixes match a path, the last
+# one listed wins, in Rust and in C++ alike.
+maps=("$HOME=/home" "$target=/target" "$cargo_home=/cargo" "$rustup_home=/rustup" "$project=/src")
+# The encoded form allows spaces in paths (the Dropbox folder has them).
+sep=$'\x1f'
+flags=""
+for m in "${maps[@]}"; do flags+="${flags:+$sep}--remap-path-prefix=$m"; done
+
+unset RUSTFLAGS
+export CARGO_TARGET_DIR="$target"
+export CARGO_ENCODED_RUSTFLAGS="$flags"
+(cd "$project" && cargo build --release --locked -p browse_app)
+
+# The Noise2Void trainer, beside the program, when LIBTORCH names an unzipped libtorch 2.9.0
+# (users get libtorch's libraries from the viewer itself, as its add-on).
+trainer=""
+if [ -n "${LIBTORCH:-}" ] && [ -d "$LIBTORCH/include" ]; then
+    export LIBTORCH="$(cd "$LIBTORCH" && pwd)"
+    maps+=("$LIBTORCH=/libtorch")
+    export CARGO_ENCODED_RUSTFLAGS="$flags$sep--remap-path-prefix=$LIBTORCH=/libtorch"
+    # Its C++ part too, or libtorch's folder stays in its error messages. Shell quoting allows
+    # spaces in the paths.
+    export CC_SHELL_ESCAPED_FLAGS=1 CXXFLAGS=""
+    for m in "${maps[@]}"; do CXXFLAGS+=" $(printf '%q' "-ffile-prefix-map=$m")"; done
+    (cd "$project/crates/n2v_train" && cargo build --release --locked)
+    trainer="$target/release/n2v_train"
+else
+    echo "LIBTORCH not set: the Noise2Void trainer is left out."
+fi
+
+bin="$target/release/stem_browser"
+for f in "$bin" ${trainer:+"$trainer"}; do
+    if LC_ALL=C grep -aq "/Users/$USER" "$f"; then
+        echo "$(basename "$f") still contains the user name. Don't share it."
+        exit 1
+    fi
+done
+
+app="$base/apps/STEM Viewer.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$bin" "$app/Contents/MacOS/stem_browser"
+[ -n "$trainer" ] && cp "$trainer" "$app/Contents/MacOS/n2v_train"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>STEM Viewer</string>
+    <key>CFBundleDisplayName</key><string>STEM Viewer</string>
+    <key>CFBundleIdentifier</key><string>org.stemviewer.prototype</string>
+    <key>CFBundleExecutable</key><string>stem_browser</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --deep --sign - "$app"
+echo "Built: $app"
+open -R "$app"

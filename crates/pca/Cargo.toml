@@ -1,0 +1,12 @@
+[package]
+name = "pca_core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# Patch-PCA, multichannel patch-PCA, spectrum-image PCA and peak search. No GUI code.
+[dependencies]
+faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
+rayon = "1"
+rustfft = "6"

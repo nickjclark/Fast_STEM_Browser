@@ -1,0 +1,155 @@
+//! Toolkit-independent core of the browser prototype.
+
+pub mod columns;
+pub mod export;
+pub mod fourd;
+pub mod lattice;
+pub mod layers;
+pub mod listing;
+pub mod loader;
+pub mod measure;
+pub mod metadata;
+pub mod n2v;
+pub mod reader;
+pub mod sched;
+pub mod spectrum;
+pub mod thumb;
+
+pub use colormaps::{Colormap, Family, GPU_WIDTH};
+
+/// A round scale-bar length about a fifth of `field` (in `unit`), and its label, switching
+/// to a smaller unit when the number would be below 1.
+pub fn nice_scalebar(field: f64, unit: &str) -> (f64, String) {
+    let target = field / 5.0;
+    if !(target > 0.0) || !target.is_finite() {
+        return (0.0, String::new());
+    }
+    let mag = 10f64.powf(target.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).filter(|&s| s <= target).last().unwrap_or(mag);
+    let (v, u) = match unit {
+        "nm" if step < 1.0 => (step * 1000.0, "pm"),
+        "nm" if step >= 1000.0 => (step / 1000.0, "µm"),
+        "µm" | "um" if step < 1.0 => (step * 1000.0, "nm"),
+        "m" => {
+            // Velox stores metres: show nm or µm.
+            if step < 1e-6 { (step * 1e9, "nm") } else { (step * 1e6, "µm") }
+        }
+        _ => (step, unit),
+    };
+    let label = if v >= 1.0 { format!("{} {u}", (v * 1000.0).round() / 1000.0) } else { format!("{v:.3} {u}") };
+    (step, label)
+}
+
+/// Convert a length in the file's unit to a readable string, in pm, nm, µm or mm, whichever
+/// suits its size. A unit that isn't a length is kept as it is.
+pub fn fmt_len(v: f64, unit: &str) -> String {
+    let in_nm = match unit {
+        "m" => 1e9,
+        "mm" => 1e6,
+        "µm" | "μm" | "um" => 1e3,
+        "nm" => 1.0,
+        "Å" | "A" => 0.1,
+        "pm" => 1e-3,
+        _ => return format!("{v:.3} {unit}"),
+    };
+    let nm = v * in_nm;
+    let (v, u) = match nm.abs() {
+        a if a < 0.1 => (nm * 1e3, "pm"),
+        a if a < 1e3 => (nm, "nm"),
+        a if a < 1e6 => (nm * 1e-3, "µm"),
+        _ => (nm * 1e-6, "mm"),
+    };
+    format!("{v:.3} {u}")
+}
+
+#[cfg(test)]
+mod fmt_len_tests {
+    use super::fmt_len;
+
+    #[test]
+    fn lengths_read_in_a_unit_that_suits_them() {
+        assert_eq!(fmt_len(0.003, "µm"), "3.000 nm");
+        assert_eq!(fmt_len(0.05, "nm"), "50.000 pm");
+        assert_eq!(fmt_len(2.5e-9, "m"), "2.500 nm");
+        assert_eq!(fmt_len(1.5, "Å"), "0.150 nm");
+        assert_eq!(fmt_len(4.0, "µm"), "4.000 µm");
+        assert_eq!(fmt_len(3.0, "px"), "3.000 px");
+    }
+}
+
+/// Physical memory of this computer, in bytes.
+pub fn system_ram() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        return (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullTotalPhys);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let o = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+        return String::from_utf8_lossy(&o.stdout).trim().parse().ok();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb: u64 = t.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+}
+
+/// Memory that could still be taken for a job already holding `held` bytes, or `None` if the
+/// system doesn't say. Windows and Linux report what is free now, which already counts `held`.
+/// A Mac has no simple figure, so it uses the physical memory less `held`.
+pub fn memory_room(held: u64) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let _ = held;
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        return (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPageFile);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return system_ram().map(|r| r.saturating_sub(held));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = held;
+        let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb: u64 = t.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+}
+
+/// Main memory free now without anything moving to disk, or `None` if the system doesn't say.
+/// A Mac has no simple figure, so it uses the physical memory less `held` (bytes the caller
+/// knows are taken).
+pub fn memory_free(held: u64) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let _ = held;
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        return (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPhys);
+    }
+    #[cfg(not(windows))]
+    {
+        memory_room(held)
+    }
+}
+
+/// Lower the calling thread's priority, so background work never delays the window.
+/// `level`: 1 = slightly below normal (image loading), 2 = lowest (thumbnails).
+pub fn background_priority(level: i32) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+        SetThreadPriority(GetCurrentThread(), -level);
+    }
+    #[cfg(not(windows))]
+    let _ = level;
+}

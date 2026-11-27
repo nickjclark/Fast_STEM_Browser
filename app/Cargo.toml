@@ -1,0 +1,27 @@
+[package]
+name = "browse_app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# Thin UI over browse_core. egui/eframe with the wgpu backend (DirectX 12 / Vulkan / Metal).
+[[bin]]
+name = "stem_browser"
+path = "src/main.rs"
+
+[dependencies]
+browse_core = { path = "../crates/engine" }
+save_core = { path = "../crates/save" }
+rfd = "0.17"
+arboard = "3"
+pollster = "1"
+eframe = "0.37"   # default features: wgpu renderer (no OpenGL)
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.17"
+serde_json = "1"
+skrifa = "0.44"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
+

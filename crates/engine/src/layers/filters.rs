@@ -1,0 +1,1480 @@
+//! The built-in filters. Each is one small `Filter` implementation that calls a kernel; register
+//! new ones in `Registry::builtin`.
+
+use rayon::prelude::*;
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use super::dsp::{BandShape, Shape};
+use super::tool_data::{Chart, FftMask, Series, Table, ToolData};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, ParamDef, Params, Plane, Plot, Stop, Unit, Value, dsp, mains, restore, scanline, spectral};
+use crate::fmt_len;
+
+type Out = Result<Vec<f32>, FilterError>;
+
+#[allow(clippy::too_many_arguments)]
+fn num(label: &'static str, min: f64, max: f64, log: bool, int: bool, unit: Unit, default: f64) -> ParamDef {
+    ParamDef { label, kind: Kind::Num { min, max, log, int, unit }, default: Value::Num(default), show_if: None }
+}
+
+fn choice(label: &'static str, options: &'static [&'static str], default: usize) -> ParamDef {
+    ParamDef { label, kind: Kind::Choice(options), default: Value::Choice(default), show_if: None }
+}
+
+fn when(mut d: ParamDef, param: usize, values: &'static [usize]) -> ParamDef {
+    d.show_if = Some((param, values));
+    d
+}
+
+/// A length for display: calibrated when the image is, in pixels otherwise.
+pub fn show_len(v: f64, info: &ImageInfo) -> String {
+    if info.calibrated() { fmt_len(v, &info.unit) } else { format!("{v:.1} px") }
+}
+
+/// A period as a length and a spatial frequency: "0.25 nm · 4.00 /nm".
+pub fn show_period(v: f64, info: &ImageInfo) -> String {
+    match info.nm_per_px() {
+        Some(nm) => {
+            let d = v / info.px_len() * nm;
+            let text = |x: f64| if x >= 100.0 { format!("{x:.0}") } else if x >= 10.0 { format!("{x:.1}") } else if x >= 1.0 { format!("{x:.2}") } else { format!("{x:.3}") };
+            format!("{} nm · {} /nm", text(d), text(1.0 / d))
+        }
+        None => format!("{v:.1} px · {:.3} /px", 1.0 / v),
+    }
+}
+
+const SHAPES_2: &[&str] = &["Square", "Circle"];
+const SHAPES_3: &[&str] = &["Square", "Circle", "Gaussian"];
+
+/// A radius in pixels of the plane being processed.
+fn scaled_radius(r: f64, step: f64) -> usize {
+    (r / step).round() as usize
+}
+
+/// Window sizes are odd.
+fn odd(v: f64) -> usize {
+    (v.round() as usize).max(1) | 1
+}
+
+// ---------------------------------------------------------------- Gaussian
+
+pub struct Gaussian;
+
+impl Filter for Gaussian {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0]
+    }
+    fn group(&self) -> &'static str {
+        "Denoise"
+    }
+    fn id(&self) -> &'static str {
+        "gaussian"
+    }
+    fn name(&self) -> &'static str {
+        "Gaussian blur"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![num("Sigma", 0.3, 128.0, true, false, Unit::Px, 2.0)]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        format!("σ {:.1} px", v[0].num())
+    }
+    fn reach(&self, v: &Params, _: &ImageInfo) -> Option<usize> {
+        Some((4.0 * v[0].num() + 0.5) as usize)
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        // Decided on the full-size width, so a reduced preview and the full image agree.
+        if dsp::gaussian_is_global(v[0].num()) {
+            require_finite_for(p, "a Gaussian blur this wide")?;
+        }
+        Ok(dsp::gaussian(&p.data, p.w, p.h, v[0].num() / cx.step, cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- median
+
+pub struct Median;
+
+impl Filter for Median {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0]
+    }
+    fn group(&self) -> &'static str {
+        "Denoise"
+    }
+    fn id(&self) -> &'static str {
+        "median"
+    }
+    fn name(&self) -> &'static str {
+        "Median"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![
+            num("Radius", 1.0, 25.0, false, true, Unit::Px, 1.0),
+            choice("Window", SHAPES_2, 0),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let s = 2 * v[0].num() as usize + 1;
+        if v[1].choice() == 1 { format!("circle, {s} px across") } else { format!("{s} × {s} px") }
+    }
+    fn reach(&self, v: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(v[0].num() as usize)
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        Ok(dsp::median_shaped(&p.data, p.w, p.h, scaled_radius(v[0].num(), cx.step), Shape::from_choice(v[1].choice()), cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- non-local means
+
+pub struct NonLocalMeans;
+
+impl Filter for NonLocalMeans {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0, 1, 2]
+    }
+    fn group(&self) -> &'static str {
+        "Denoise"
+    }
+    fn id(&self) -> &'static str {
+        "nlm"
+    }
+    fn name(&self) -> &'static str {
+        "Non-local means"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![
+            num("Strength", 0.1, 3.0, false, false, Unit::None, 0.8),
+            num("Patch", 3.0, 11.0, false, true, Unit::Px, 5.0),
+            num("Search", 5.0, 31.0, false, true, Unit::Px, 11.0),
+            choice("Patch weighting", &["Even", "Gaussian"], 0),
+            choice("Search area", SHAPES_2, 0),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        format!("strength {:.2}, patch {}, search {}", v[0].num(), odd(v[1].num()), odd(v[2].num()))
+    }
+    /// None: the strength follows the noise measured over the whole input, so a region worked
+    /// out by itself would measure different noise and come out at a different strength.
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        require_finite_for(p, "Non-local means")?;
+        let sigma = restore::estimate_noise(&p.data, p.w, p.h);
+        let report = |f: f64| cx.report(f);
+        Ok(restore::nlm_shaped(&p.data, p.w, p.h, odd(v[1].num()) / 2, odd(v[2].num()) / 2, v[0].num() * sigma, sigma, v[3].choice() == 1, v[4].choice() == 1, cx.stop, &report)?)
+    }
+}
+
+// ---------------------------------------------------------------- FFT filter
+
+/// One NaN or infinite pixel would turn a Fourier transform's whole output into NaN.
+fn require_finite(p: &Plane) -> Result<(), FilterError> {
+    if p.data.par_iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(FilterError::Msg("Image has NaN or infinite values".into()))
+    }
+}
+
+/// For filters where one bad pixel would reach far beyond its neighbours.
+fn require_finite_for(p: &Plane, what: &str) -> Result<(), FilterError> {
+    if p.data.par_iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(FilterError::Msg(format!("Image has NaN or infinite values ({what})")))
+    }
+}
+
+pub struct FftFilter;
+
+const FFT_MODES: &[&str] = &["Low-pass", "High-pass", "Band-pass"];
+/// The FFT filter's settings.
+const FFT_KEEP: usize = 0;
+const FFT_SHARPNESS: usize = 1;
+const FFT_FINE: usize = 2;
+const FFT_COARSE: usize = 3;
+
+impl FftFilter {
+    /// Cut-off periods in pixels of the full image, and the response shape: Butterworth, whose
+    /// order is the Sharpness. A band given the wrong way round is taken in order.
+    fn cut(v: &Params, info: &ImageInfo) -> (Option<f64>, Option<f64>, BandShape) {
+        let px = info.px_len();
+        let mode = v[FFT_KEEP].choice();
+        let mut fine = (mode != 1).then(|| v[FFT_FINE].num() / px);
+        let mut coarse = (mode != 0).then(|| v[FFT_COARSE].num() / px);
+        if let (Some(f), Some(c)) = (fine, coarse) {
+            (fine, coarse) = (Some(f.min(c)), Some(f.max(c)));
+        }
+        let order = v[FFT_SHARPNESS].num().round().clamp(1.0, 8.0) as u32;
+        (fine, coarse, BandShape::Butterworth(order))
+    }
+}
+
+impl Filter for FftFilter {
+    fn main_settings(&self) -> &'static [usize] {
+        &[FFT_KEEP, FFT_FINE, FFT_COARSE, FFT_SHARPNESS]
+    }
+    fn range_pairs(&self) -> &'static [(usize, usize)] {
+        &[(FFT_FINE, FFT_COARSE)]
+    }
+    fn plot_in_row(&self) -> bool {
+        true
+    }
+    fn fft_overlay(&self) -> bool {
+        true
+    }
+    /// The filter's gain, for drawing over the FFT. Worked out from the settings alone.
+    fn tool_data(&self, _: &Plane, v: &Params, info: &ImageInfo, _: &Stop) -> Result<ToolData, FilterError> {
+        let (fine, coarse, shape) = Self::cut(v, info);
+        let rings = [fine, coarse].into_iter().flatten().filter(|d| *d >= 2.0).map(|d| 1.0 / d).collect();
+        let gain = Arc::new(move |f: f64| dsp::band_gain(f, fine, coarse, shape).clamp(0.0, 1.0));
+        Ok(ToolData { fft_mask: Some(FftMask { gain, rings }), ..Default::default() })
+    }
+    fn id(&self) -> &'static str {
+        "fft"
+    }
+    fn name(&self) -> &'static str {
+        "FFT filter"
+    }
+    fn group(&self) -> &'static str {
+        "FFT"
+    }
+    fn params(&self, info: &ImageInfo) -> Vec<ParamDef> {
+        let px = info.px_len();
+        let side = info.w.max(info.h).max(4) as f64;
+        let (min, max) = (2.0 * px, side * px);
+        vec![
+            choice("Keep", FFT_MODES, 2),
+            num("Sharpness", 1.0, 8.0, false, true, Unit::None, 2.0),
+            when(num("Smallest feature kept", min, max, true, false, Unit::Period, 4.0 * px), FFT_KEEP, &[0, 2]),
+            when(num("Largest feature kept", min, max, true, false, Unit::Period, side / 8.0 * px), FFT_KEEP, &[1, 2]),
+        ]
+    }
+    fn summary(&self, v: &Params, info: &ImageInfo) -> String {
+        let sharp = v[FFT_SHARPNESS].num().round();
+        let d = |x: f64| show_period(x, info).split(" · ").next().unwrap_or("").to_string();
+        let (a, b) = (v[FFT_FINE].num(), v[FFT_COARSE].num());
+        match v[FFT_KEEP].choice() {
+            0 => format!("keeps above {}, sharpness {sharp}", d(a)),
+            1 => format!("keeps below {}, sharpness {sharp}", d(b)),
+            _ => format!("keeps {} to {}, sharpness {sharp}", d(a.min(b)), d(a.max(b))),
+        }
+    }
+    fn plot(&self, v: &Params, info: &ImageInfo) -> Option<Plot> {
+        let (fine, coarse, shape) = Self::cut(v, info);
+        let cutoffs = [fine.map(|_| FFT_FINE), coarse.map(|_| FFT_COARSE)].into_iter().flatten().collect();
+        Some(Plot { cutoffs, response: Arc::new(move |f| dsp::band_gain(f, fine, coarse, shape).clamp(0.0, 1.0)) })
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        require_finite(p)?;
+        let (fine, coarse, shape) = Self::cut(v, cx.info);
+        Ok(dsp::bandpass(&p.data, p.w, p.h, fine.map(|d| d / cx.step), coarse.map(|d| d / cx.step), shape, cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- Wiener, ABSF
+
+/// What ABSF and Wiener show in the settings bar: the radial FFT, the measured noise, and the level the
+/// filter takes off at this strength, which is `factor` times the noise power.
+fn noise_data(p: &Plane, info: &ImageInfo, factor: f64, stop: &Stop) -> Result<ToolData, FilterError> {
+    require_finite(p)?;
+    let n = spectral::noise_profile(&p.data, p.w, p.h, stop)?;
+    let (per_cycle, unit) = info.nm_per_px().map_or((1.0, "cycles per pixel"), |nm| (1.0 / nm, "1/nm"));
+    let line = |y: &[f32], add: f32| n.freq.iter().zip(y).map(|(f, v)| [(*f as f64 * per_cycle) as f32, *v + add]).collect::<Vec<_>>();
+    // At a factor of 1 the two levels are one line, and the second would hide the first.
+    let same = (factor - 1.0).abs() < 1e-6;
+    let noise_name = if same { "Measured noise, taken off" } else { "Measured noise" };
+    let mut series = vec![Series { name: "FFT".into(), points: line(&n.power, 0.0) }, Series { name: noise_name.into(), points: line(&n.noise, 0.0) }];
+    if factor > 0.0 && !same {
+        series.push(Series { name: "Level taken off".into(), points: line(&n.noise, factor.log10() as f32) });
+    }
+    let chart = Chart { title: "FFT by spatial frequency".into(), x_label: format!("Spatial frequency ({unit})"), y_label: "Power (log10)".into(), series };
+    Ok(ToolData { charts: vec![chart], ..Default::default() })
+}
+
+pub struct Wiener;
+
+impl Filter for Wiener {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0]
+    }
+    fn details_tab(&self) -> Option<&'static str> {
+        Some("Noise")
+    }
+    /// Gain is `(P - strength x N) / P`, so the level taken off is `strength x N`.
+    fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
+        noise_data(p, info, v[0].num(), stop)
+    }
+    fn group(&self) -> &'static str {
+        "FFT"
+    }
+    fn id(&self) -> &'static str {
+        "wiener"
+    }
+    fn name(&self) -> &'static str {
+        "Wiener (FFT)"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![num("Strength", 0.0, 3.0, false, false, Unit::None, 1.0)]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        format!("strength {:.2}", v[0].num())
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        require_finite(p)?;
+        Ok(spectral::wiener(&p.data, p.w, p.h, v[0].num(), cx.stop)?)
+    }
+}
+
+pub struct Absf;
+
+impl Filter for Absf {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0]
+    }
+    fn details_tab(&self) -> Option<&'static str> {
+        Some("Noise")
+    }
+    /// It subtracts `strength x sqrt(pi / 4 x N)` from each amplitude, which squared is this power.
+    fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
+        noise_data(p, info, v[0].num().powi(2) * std::f64::consts::FRAC_PI_4, stop)
+    }
+    fn group(&self) -> &'static str {
+        "FFT"
+    }
+    fn id(&self) -> &'static str {
+        "absf"
+    }
+    fn name(&self) -> &'static str {
+        "ABSF (FFT background)"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![num("Strength", 0.0, 2.0, false, false, Unit::None, 1.0)]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        format!("strength {:.2}", v[0].num())
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        require_finite(p)?;
+        Ok(spectral::absf(&p.data, p.w, p.h, v[0].num(), cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- background flatten
+
+pub struct Flatten;
+
+const FLATTEN_METHODS: &[&str] = &["Fitted plane", "Polynomial", "Large Gaussian", "Rolling ball"];
+
+impl Filter for Flatten {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0, 1, 2, 3]
+    }
+    fn group(&self) -> &'static str {
+        "Background and scan"
+    }
+    fn id(&self) -> &'static str {
+        "flatten"
+    }
+    fn name(&self) -> &'static str {
+        "Background flatten"
+    }
+    // Averaged previews hide the dark noise pixels the ball rests on, and the full image is quick.
+    fn full_only(&self, v: &Params) -> bool {
+        v[0].choice() == 3
+    }
+    fn params(&self, info: &ImageInfo) -> Vec<ParamDef> {
+        let side = info.w.min(info.h).max(16) as f64;
+        let px = info.px_len();
+        vec![
+            choice("Method", FLATTEN_METHODS, 0),
+            when(num("Order", 2.0, 5.0, false, true, Unit::None, 2.0), 0, &[1]),
+            when(num("Sigma", 2.0, side, true, false, Unit::Px, (side / 8.0).max(2.0)), 0, &[2]),
+            when(num("Ball radius", 2.0 * px, side / 2.0 * px, true, false, Unit::Length, (side / 16.0).max(4.0) * px), 0, &[3]),
+        ]
+    }
+    fn summary(&self, v: &Params, info: &ImageInfo) -> String {
+        match v[0].choice() {
+            0 => "fitted plane".into(),
+            1 => format!("polynomial, order {}", v[1].num() as usize),
+            2 => format!("large Gaussian, σ {:.0} px", v[2].num()),
+            _ => format!("rolling ball, {}", show_len(v[3].num(), info)),
+        }
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        if v[0].choice() >= 2 {
+            require_finite_for(p, "this background method")?;
+        }
+        Ok(match v[0].choice() {
+            0 => dsp::flatten_poly(&p.data, p.w, p.h, 1, cx.stop)?,
+            1 => dsp::flatten_poly(&p.data, p.w, p.h, v[1].num() as usize, cx.stop)?,
+            2 => {
+                let bg = dsp::gaussian(&p.data, p.w, p.h, v[2].num() / cx.step, cx.stop)?;
+                cx.stop.check()?;
+                dsp::subtract_keep_mean(&p.data, &bg)
+            }
+            _ => {
+                // One grey level is 1/255 of the image's range, as for an 8-bit image in ImageJ.
+                // The ball's depth is in pixels, so in a reduced preview each counts `step` times.
+                let (l, u) = dsp::robust_range(&p.data);
+                let z = ((u - l) as f64 / 255.0 * cx.step).max(1e-30);
+                let radius = (v[3].num() / (cx.info.px_len() * cx.step)).max(1.0);
+                let bg = restore::rolling_ball(&p.data, p.w, p.h, radius, z, cx.stop)?;
+                cx.stop.check()?;
+                dsp::subtract_keep_mean(&p.data, &bg)
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------- scan lines
+
+/// What the last full-size run measured, for the window. It doesn't keep the image alive.
+struct LineFit {
+    input: Weak<Vec<f32>>,
+    key: (bool, bool, bool, u32),
+    offsets: Arc<Vec<f32>>,
+    shifts: Arc<Vec<f32>>,
+}
+
+#[derive(Default)]
+pub struct ScanLines {
+    last: Mutex<Option<LineFit>>,
+}
+
+impl ScanLines {
+    fn options(v: &Params) -> (bool, scanline::Options) {
+        (v[0].choice() == 1, scanline::Options { brightness: v[1].choice() == 1, shift: v[2].choice() == 1, strength: v[3].num() as f32 })
+    }
+
+    fn key(columns: bool, o: &scanline::Options) -> (bool, bool, bool, u32) {
+        (columns, o.brightness, o.shift, o.strength.to_bits())
+    }
+
+    fn keep(&self, p: &Plane, columns: bool, o: &scanline::Options, c: &scanline::Corrected) {
+        *self.last.lock().unwrap() = Some(LineFit { input: Arc::downgrade(&p.data), key: Self::key(columns, o), offsets: Arc::new(c.offsets.clone()), shifts: Arc::new(c.shifts.clone()) });
+    }
+
+    /// The brightness and shift of each line: from the last run if it was on this image with
+    /// these settings, otherwise measured now.
+    fn measured(&self, p: &Plane, columns: bool, o: scanline::Options, stop: &Stop) -> Result<(Arc<Vec<f32>>, Arc<Vec<f32>>), FilterError> {
+        let key = Self::key(columns, &o);
+        if let Some(f) = self.last.lock().unwrap().as_ref().filter(|f| f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))) {
+            return Ok((f.offsets.clone(), f.shifts.clone()));
+        }
+        require_finite_for(p, "Scan-line correction")?;
+        let c = scanline::correct(&p.data, p.w, p.h, columns, o, stop)?;
+        self.keep(p, columns, &o, &c);
+        Ok((Arc::new(c.offsets), Arc::new(c.shifts)))
+    }
+}
+
+/// Largest and typical size of a per-line change, and how many lines it moves.
+fn line_stats(v: &[f32], least: f32) -> (f32, f32, usize) {
+    let largest = v.iter().fold(0f32, |a, x| a.max(x.abs()));
+    let rms = (v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / v.len().max(1) as f64).sqrt() as f32;
+    (largest, rms, v.iter().filter(|x| x.abs() > least).count())
+}
+
+/// A number for a table, with more decimals the smaller it is.
+fn short_number(v: f64) -> String {
+    match v.abs() {
+        a if a >= 100.0 => format!("{v:.0}"),
+        a if a >= 1.0 => format!("{v:.2}"),
+        _ => format!("{v:.3}"),
+    }
+}
+
+/// What scan-line correction shows in the settings bar: each line's shift and brightness change.
+fn scan_data(offsets: &[f32], shifts: &[f32], columns: bool, o: &scanline::Options, info: &ImageInfo) -> ToolData {
+    if !o.brightness && !o.shift {
+        return ToolData::default();
+    }
+    let (scale, unit) = info.nm_per_px().map_or((1.0, "px"), |nm| (nm * 1000.0, "pm"));
+    let along = if columns { "Column" } else { "Line" };
+    let line = |v: &[f32], g: f64| v.iter().enumerate().map(|(i, x)| [i as f32, (*x as f64 * g) as f32]).collect::<Vec<_>>();
+    let (mut charts, mut rows) = (Vec::new(), Vec::new());
+    let count = |n: usize, of: usize| format!("{n} of {of}");
+    if o.shift {
+        charts.push(Chart {
+            title: format!("Shift removed from each {}", along.to_lowercase()),
+            x_label: along.into(),
+            y_label: format!("Shift ({unit})"),
+            series: vec![Series { name: "Shift".into(), points: line(shifts, scale) }],
+        });
+        let (most, rms, n) = line_stats(shifts, 1e-3);
+        let size = |x: f32| format!("{} {unit}", short_number(x as f64 * scale));
+        rows.push(vec!["Shift".to_string(), size(most), size(rms), count(n, shifts.len())]);
+    }
+    if o.brightness {
+        charts.push(Chart {
+            title: format!("Brightness removed from each {}", along.to_lowercase()),
+            x_label: along.into(),
+            y_label: "Brightness (image units)".into(),
+            series: vec![Series { name: "Brightness".into(), points: line(offsets, 1.0) }],
+        });
+        let (most, rms, n) = line_stats(offsets, 0.0);
+        rows.push(vec!["Brightness".to_string(), short_number(most as f64), short_number(rms as f64), count(n, offsets.len())]);
+    }
+    let columns_row = ["Removed", "Largest", "Typical (RMS)", if columns { "Columns changed" } else { "Lines changed" }].map(String::from).to_vec();
+    ToolData { charts, table: Some(Table { columns: columns_row, rows }), ..Default::default() }
+}
+
+const SCAN_DIR: &[&str] = &["Rows", "Columns"];
+const OFF_ON: &[&str] = &["Off", "On"];
+const SCAN_VIEW: &[&str] = &["Corrected", "What was removed"];
+
+impl Filter for ScanLines {
+    fn output_is_other_quantity(&self, v: &Params) -> bool {
+        v[4].choice() == 1
+    }
+    fn main_settings(&self) -> &'static [usize] {
+        &[1, 2, 3]
+    }
+    fn group(&self) -> &'static str {
+        "Background and scan"
+    }
+    fn details_tab(&self) -> Option<&'static str> {
+        Some("Lines")
+    }
+    /// From the layer's last full-size run, if it matches.
+    fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
+        let (columns, o) = Self::options(v);
+        if !o.brightness && !o.shift {
+            return Ok(scan_data(&[], &[], columns, &o, info));
+        }
+        let (offsets, shifts) = self.measured(p, columns, o, stop)?;
+        Ok(scan_data(&offsets, &shifts, columns, &o, info))
+    }
+    fn id(&self) -> &'static str {
+        "scanlines"
+    }
+    fn name(&self) -> &'static str {
+        "Scan-line correction"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![
+            choice("Fast scan", SCAN_DIR, 0),
+            choice("Brightness", OFF_ON, 1),
+            choice("Shift", OFF_ON, 1),
+            num("Strength", 0.0, 1.0, false, false, Unit::None, 1.0),
+            choice("Show", SCAN_VIEW, 0),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let parts = match (v[1].choice() == 1, v[2].choice() == 1) {
+            (true, true) => "brightness + shift",
+            (true, false) => "brightness",
+            (false, true) => "shift",
+            _ => "nothing",
+        };
+        let tail = if v[4].choice() == 1 { ", showing what was removed" } else { "" };
+        format!("{parts}, {:.0} %{tail}", v[3].num() * 100.0)
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        require_finite_for(p, "Scan-line correction")?;
+        let (columns, o) = Self::options(v);
+        let c = scanline::correct(&p.data, p.w, p.h, columns, o, cx.stop)?;
+        // A reduced preview's lines aren't the image's lines.
+        if cx.step == 1.0 {
+            self.keep(p, columns, &o, &c);
+        }
+        if v[4].choice() == 1 {
+            return Ok(p.data.par_iter().zip(c.image.par_iter()).map(|(a, b)| a - b).collect());
+        }
+        Ok(c.image)
+    }
+}
+
+// ---------------------------------------------------------------- mains noise
+
+/// How a measurement ended.
+#[derive(Clone)]
+enum MainsEnd {
+    Measured(Arc<mains::Measured>),
+    Stopped,
+    Crashed,
+}
+
+/// A measurement, running or finished. It carries on when a newer request arrives with the same
+/// input, so dragging Strength doesn't keep restarting it and later moves don't repeat it.
+#[derive(Clone)]
+struct MainsJob {
+    input: Plane,
+    timing: mains::Timing,
+    orders: Vec<u32>,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<AtomicU32>,
+    done: Arc<Mutex<Option<MainsEnd>>>,
+    /// Requests waiting for it. It is only ever stopped when there are none.
+    waiting: Arc<AtomicUsize>,
+}
+
+/// Counts a request as waiting for a job until it returns, however it returns.
+struct MainsWait(Arc<AtomicUsize>);
+
+impl Drop for MainsWait {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Finished measurements kept for reuse when nobody is waiting for them.
+const MAINS_KEPT: usize = 2;
+
+/// The window, a video run and a save can all be measuring different images at once, so each
+/// input has its own job.
+#[derive(Default)]
+pub struct Mains {
+    jobs: Mutex<Vec<MainsJob>>,
+}
+
+impl Mains {
+    /// The job for this input and timing, started if needed, with this request counted as
+    /// waiting for it.
+    fn join(&self, p: &Plane, t: mains::Timing, orders: &[u32]) -> (MainsJob, MainsWait) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let wait = |j: &MainsJob| {
+            j.waiting.fetch_add(1, Ordering::SeqCst);
+            MainsWait(j.waiting.clone())
+        };
+        if let Some(i) = jobs.iter().position(|j| Arc::ptr_eq(&j.input.data, &p.data) && j.timing == t && j.orders == orders) {
+            let j = jobs.remove(i);
+            let w = wait(&j);
+            jobs.push(j.clone());
+            return (j, w);
+        }
+        // Drop what nobody is waiting for, except the latest few finished results.
+        let mut kept = 0;
+        for i in (0..jobs.len()).rev() {
+            if jobs[i].waiting.load(Ordering::SeqCst) > 0 {
+                continue;
+            }
+            if jobs[i].done.lock().unwrap().is_some() && kept < MAINS_KEPT {
+                kept += 1;
+                continue;
+            }
+            jobs.remove(i).cancel.store(true, Ordering::Relaxed);
+        }
+        let j = MainsJob {
+            input: p.clone(),
+            timing: t,
+            orders: orders.to_vec(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(AtomicU32::new(0)),
+            done: Arc::new(Mutex::new(None)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+        };
+        let w = wait(&j);
+        let r = j.clone();
+        // Never on the caller's thread pool. A pool thread waiting inside the measurement can pick
+        // up the next request, which would then wait for the measurement beneath it on its own
+        // stack, for ever.
+        let started = std::thread::Builder::new().name("mains measure".into()).spawn(move || {
+            crate::background_priority(1);
+            // A crash here would otherwise end the whole program.
+            let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let stop = Stop::flag(r.cancel.clone());
+                let report = |f: f64| r.progress.store((f * 1000.0) as u32, Ordering::Relaxed);
+                let measure = || mains::measure(&r.input.data, r.input.w, r.input.h, r.timing, &r.orders, &stop, &report);
+                let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2);
+                match rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(|_| crate::background_priority(1)).build() {
+                    Ok(pool) => pool.install(measure),
+                    Err(_) => measure(),
+                }
+            }));
+            *r.done.lock().unwrap() = Some(match end {
+                Ok(Ok(m)) => MainsEnd::Measured(Arc::new(m)),
+                Ok(Err(_)) => MainsEnd::Stopped,
+                Err(_) => MainsEnd::Crashed,
+            });
+        });
+        if started.is_err() {
+            *j.done.lock().unwrap() = Some(MainsEnd::Crashed);
+        }
+        jobs.push(j.clone());
+        (j, w)
+    }
+
+    /// The measurement for this input and timing, starting it if needed.
+    fn measured(&self, p: &Plane, t: mains::Timing, orders: &[u32], cx: &Cx) -> Result<Arc<mains::Measured>, FilterError> {
+        self.wait_for(p, t, orders, cx.stop, &|f| cx.report(f * 0.8))
+    }
+
+    /// Wait for the measurement, which runs on its own thread and pool. `report` gets its progress.
+    fn wait_for(&self, p: &Plane, t: mains::Timing, orders: &[u32], stop: &Stop, report: &dyn Fn(f64)) -> Result<Arc<mains::Measured>, FilterError> {
+        let (job, _waiting) = self.join(p, t, orders);
+        loop {
+            if let Some(end) = job.done.lock().unwrap().clone() {
+                return match end {
+                    MainsEnd::Measured(m) => Ok(m),
+                    MainsEnd::Stopped => Err(FilterError::Cancelled),
+                    MainsEnd::Crashed => Err(FilterError::Msg("Measurement failed".into())),
+                };
+            }
+            stop.check()?;
+            report(job.progress.load(Ordering::Relaxed) as f64 / 1000.0);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+const MAINS_HZ: &[&str] = &["50 Hz", "60 Hz"];
+const MAINS_DIR: &[&str] = &["Sideways", "Sideways + vertical"];
+
+/// The timing and harmonics these settings ask for.
+fn mains_request(width: usize, v: &Params) -> Result<(mains::Timing, Vec<u32>), FilterError> {
+    let dwell = v[5].num() * 1e-6;
+    if dwell <= 0.0 {
+        return Err(FilterError::Msg("No dwell time in file".into()));
+    }
+    let orders: Vec<u32> = (0..3).filter(|k| v[1].choice() >> k & 1 == 1).map(|k| k + 1).collect();
+    if orders.is_empty() {
+        return Err(FilterError::Msg("No harmonic chosen".into()));
+    }
+    let mains_hz = if v[0].choice() == 1 { 60.0 } else { 50.0 };
+    let sync = v[7].choice() == 1;
+    let free = width as f64 * dwell + v[6].num() * 1e-6;
+    // With line sync, each line starts on the next mains cycle.
+    let line_s = if sync { (free * mains_hz).ceil() / mains_hz } else { free };
+    Ok((mains::Timing { dwell_s: dwell, line_s, sync, mains_hz }, orders))
+}
+
+/// Points along the wobble curve, and at most this many lines in the size plot.
+const WOBBLE_POINTS: usize = 1200;
+const SCAN_POINTS: usize = 1024;
+
+/// What mains correction shows in the settings bar: the wobble, its size along the scan, and the harmonics.
+fn mains_data(m: &mains::Measured, info: &ImageInfo) -> ToolData {
+    let (scale, unit) = info.nm_per_px().map_or((1.0, "px"), |nm| (nm * 1000.0, "pm"));
+    let len = |px: f64| if unit == "pm" { format!("{:.1} pm", px * scale) } else { format!("{px:.2} px") };
+    let mut charts = Vec::new();
+    if let Some(c) = m.wobble_curve(WOBBLE_POINTS) {
+        let line = |y: &[f32]| c.ms.iter().zip(y).map(|(t, v)| [*t, (*v as f64 * scale) as f32]).collect::<Vec<_>>();
+        // Harmonics first, so that each has the same colour on both plots.
+        let mut series: Vec<Series> = c.parts.iter().map(|(hz, y)| Series { name: format!("{hz:.0} Hz"), points: line(y) }).collect();
+        if c.parts.len() > 1 {
+            series.push(Series { name: "Total".into(), points: line(&c.total) });
+        }
+        let x_label = if m.timing.sync { "Time along a line (ms)" } else { "Time from the middle line (ms)" };
+        charts.push(Chart { title: "Measured wobble against time".into(), x_label: x_label.into(), y_label: format!("Sideways shift ({unit})"), series });
+    }
+    if !m.timing.sync {
+        let series: Vec<Series> = m
+            .size_along_scan(SCAN_POINTS)
+            .into_iter()
+            .map(|(hz, q)| Series { name: format!("{hz:.0} Hz"), points: q.into_iter().map(|p| [p[0], (p[1] as f64 * scale) as f32]).collect() })
+            .collect();
+        if !series.is_empty() {
+            charts.push(Chart { title: "Size of the wobble along the scan".into(), x_label: "Line".into(), y_label: format!("Size ({unit})"), series });
+        }
+    }
+    let rows = m
+        .harmonics
+        .iter()
+        .map(|g| {
+            vec![
+                format!("{:.0} Hz", g.hz),
+                if g.usable { "Yes".into() } else { "No".into() },
+                len(g.amp_px),
+                g.measured_hz.map_or("–".into(), |f| format!("{f:.2} Hz")),
+                format!("{:.1} ×", g.score),
+                if m.timing.sync { "–".into() } else if g.usable_v { len(g.amp_v_px) } else { "None found".into() },
+            ]
+        })
+        .collect();
+    let columns = ["Harmonic", "Corrected", "Sideways size", "Measured at", "Above nearby frequencies", "Vertical size"].map(String::from).to_vec();
+    let why: Vec<String> = m.harmonics.iter().filter(|g| !g.usable).map(|g| format!("{:.0} Hz: {}", g.hz, g.why.as_deref().unwrap_or("not measurable"))).collect();
+    ToolData { note: (!why.is_empty()).then(|| why.join("\n")), charts, table: Some(Table { columns, rows }), ..Default::default() }
+}
+
+fn mains_defaults(info: &ImageInfo) -> (f64, f64, usize) {
+    let t = &info.timing;
+    let dwell = t.dwell_s.unwrap_or(0.0);
+    // With a line time on record, take what is left of it after this image's pixels.
+    let fly = match t.line_s {
+        Some(l) if dwell > 0.0 => (l - info.w as f64 * dwell).max(0.0),
+        _ => t.flyback_s.unwrap_or(0.0),
+    };
+    (dwell * 1e6, fly * 1e6, t.line_sync.unwrap_or(false) as usize)
+}
+
+impl Filter for Mains {
+    fn output_is_other_quantity(&self, v: &Params) -> bool {
+        v[4].choice() == 1
+    }
+    fn main_settings(&self) -> &'static [usize] {
+        &[0, 1, 2]
+    }
+    fn details_tab(&self) -> Option<&'static str> {
+        Some("Wobble")
+    }
+    /// Uses the layer's finished measurement. Waits if it is still running.
+    fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
+        let (t, orders) = mains_request(p.w, v)?;
+        let m = self.wait_for(p, t, &orders, stop, &|_| {})?;
+        Ok(mains_data(&m, info))
+    }
+    fn id(&self) -> &'static str {
+        "mains"
+    }
+    fn name(&self) -> &'static str {
+        "Mains noise"
+    }
+    fn group(&self) -> &'static str {
+        "Background and scan"
+    }
+    fn full_only(&self, _: &Params) -> bool {
+        true
+    }
+    fn params(&self, info: &ImageInfo) -> Vec<ParamDef> {
+        let (dwell, fly, sync) = mains_defaults(info);
+        let typed = |label, max, suffix, default| ParamDef { label, kind: Kind::Typed { min: 0.0, max, suffix }, default: Value::Num(default), show_if: None };
+        vec![
+            choice("Mains", MAINS_HZ, 0),
+            ParamDef { label: "Harmonics", kind: Kind::Flags(&["× 1", "× 2", "× 3"]), default: Value::Choice(0b111), show_if: None },
+            num("Strength", 0.0, 1.0, false, false, Unit::None, 1.0),
+            choice("Direction", MAINS_DIR, 0),
+            choice("Show", &["Corrected", "What was removed"], 0),
+            typed("Dwell time", 10000.0, " µs", dwell),
+            typed("Flyback", 100000.0, " µs", fly),
+            choice("Line sync", &["Off", "On"], sync),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let hz = if v[0].choice() == 1 { 60 } else { 50 };
+        let list: Vec<String> = (0..3).filter(|k| v[1].choice() >> k & 1 == 1).map(|k| format!("{}", hz * (k + 1))).collect();
+        let tail = if v[4].choice() == 1 { ", showing what was removed" } else { "" };
+        format!("{} Hz, {:.0} %{tail}", list.join(", "), v[2].num() * 100.0)
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        let (t, orders) = mains_request(p.w, v)?;
+        let m = self.measured(p, t, &orders, cx)?;
+        let vertical = v[3].choice() == 1;
+        let fixed = mains::resample(&p.data, &m, v[2].num(), vertical, cx.stop)?;
+        cx.report(0.9);
+        let left = mains::residual(&fixed, &m, cx.stop)?;
+        cx.say(mains_note(&m, &left, cx.info, vertical, v[2].num()));
+        if v[4].choice() == 1 {
+            return Ok(p.data.par_iter().zip(fixed.par_iter()).map(|(a, b)| a - b).collect());
+        }
+        Ok(fixed)
+    }
+}
+
+/// What was measured, in words.
+fn mains_note(m: &mains::Measured, left: &[f64], info: &ImageInfo, vertical: bool, strength: f64) -> String {
+    let len = |px: f64| match info.nm_per_px() {
+        Some(nm) => format!("{:.1} pm", px * nm * 1000.0),
+        None => format!("{px:.2} px"),
+    };
+    let t = &m.timing;
+    let mut out = if t.sync {
+        format!("Line sync · {:.2} ms/line", t.line_s * 1e3)
+    } else {
+        format!("{:.3} ms/line · {:.3} cycles/line", t.line_s * 1e3, t.line_s * t.mains_hz)
+    };
+    for (g, l) in m.harmonics.iter().zip(left) {
+        out += &format!("\n{:.0} Hz: ", g.hz);
+        if g.usable {
+            out += &len(g.amp_px);
+            if let Some(f) = g.measured_hz {
+                out += &format!(" at {f:.2} Hz");
+            }
+            if strength > 0.0 {
+                out += &format!(", {} left", len(*l));
+            }
+        } else {
+            out += &format!("off, {}", g.why.as_deref().unwrap_or("not measurable"));
+        }
+    }
+    if !t.sync {
+        let found: Vec<String> = m.harmonics.iter().filter(|g| g.usable_v).map(|g| format!("{:.0} Hz {}", g.hz, len(g.amp_v_px))).collect();
+        let most = m.harmonics.iter().map(|g| g.amp_v_px).fold(0.0, f64::max);
+        out += &if found.is_empty() {
+            format!("\nVertical: none (≤ {})", len(most))
+        } else if vertical {
+            format!("\nVertical: {}", found.join(", "))
+        } else {
+            format!("\nVertical, off: {}", found.join(", "))
+        };
+    }
+    out
+}
+
+// ---------------------------------------------------------------- despike
+
+pub struct Despike;
+
+impl Filter for Despike {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0, 1]
+    }
+    fn group(&self) -> &'static str {
+        "Denoise"
+    }
+    fn id(&self) -> &'static str {
+        "despike"
+    }
+    fn name(&self) -> &'static str {
+        "Despike"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![
+            num("Threshold", 2.0, 30.0, false, false, Unit::None, 8.0),
+            num("Radius", 1.0, 5.0, false, true, Unit::Px, 1.0),
+            choice("Window", SHAPES_2, 0),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let s = 2 * v[1].num() as usize + 1;
+        format!("threshold {:.1}, {}{s} px", v[0].num(), if v[2].choice() == 1 { "circle " } else { "" })
+    }
+    fn reach(&self, v: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(v[1].num() as usize)
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        Ok(dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), v[1].num() as usize, Shape::from_choice(v[2].choice()), cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- CLAHE
+
+pub struct Clahe;
+
+impl Filter for Clahe {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0, 1]
+    }
+    fn group(&self) -> &'static str {
+        "Contrast and edges"
+    }
+    fn id(&self) -> &'static str {
+        "clahe"
+    }
+    fn name(&self) -> &'static str {
+        "CLAHE (local contrast)"
+    }
+    fn params(&self, info: &ImageInfo) -> Vec<ParamDef> {
+        let side = info.w.min(info.h).max(16) as f64;
+        vec![
+            num("Tile size", 8.0, side, true, true, Unit::Px, (side / 8.0).floor().max(8.0)),
+            num("Clip limit", 0.001, 0.2, true, false, Unit::None, 0.01),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        format!("tiles {} px, clip {:.3}", v[0].num() as usize, v[1].num())
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        let k = ((v[0].num() / cx.step).round() as usize).clamp(2, p.w.min(p.h).max(2));
+        let (l, u) = dsp::robust_range(&p.data);
+        let eq = restore::clahe(&p.data, p.w, p.h, l, u, k, k, v[1].num(), 256, cx.stop)?;
+        // Back to the image's own value range.
+        Ok(eq.par_iter().map(|t| l + t * (u - l)).collect())
+    }
+}
+
+// ---------------------------------------------------------------- Sobel
+
+pub struct Sobel;
+
+impl Filter for Sobel {
+    fn output_is_other_quantity(&self, _: &Params) -> bool {
+        true
+    }
+    fn group(&self) -> &'static str {
+        "Contrast and edges"
+    }
+    fn id(&self) -> &'static str {
+        "sobel"
+    }
+    fn name(&self) -> &'static str {
+        "Sobel edges"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![]
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        "edge strength".into()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(1)
+    }
+    fn apply(&self, p: &Plane, _: &Params, cx: &Cx) -> Out {
+        // A reduced preview has steeper steps per pixel: keep values comparable.
+        Ok(dsp::sobel(&p.data, p.w, p.h, 1.0 / cx.step as f32, cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- local entropy
+
+pub struct Entropy;
+
+impl Filter for Entropy {
+    fn output_is_other_quantity(&self, _: &Params) -> bool {
+        true
+    }
+    fn main_settings(&self) -> &'static [usize] {
+        &[0]
+    }
+    fn group(&self) -> &'static str {
+        "Contrast and edges"
+    }
+    fn id(&self) -> &'static str {
+        "entropy"
+    }
+    fn name(&self) -> &'static str {
+        "Local entropy"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![
+            num("Window", 3.0, 51.0, false, true, Unit::Px, 9.0),
+            choice("Shape", SHAPES_3, 0),
+            choice("Grey levels", &["32", "64", "128", "256"], 3),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let s = odd(v[0].num()).max(3);
+        format!("{} {s} px, {} levels", SHAPES_3[v[1].choice()].to_lowercase(), 32usize << v[2].choice())
+    }
+    /// None: the grey levels are set by the range of the whole input, so a region worked out by
+    /// itself would be binned differently.
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        let r = (odd(v[0].num()).max(3) / 2) as f64;
+        let r = ((r / cx.step).round() as usize).max(1);
+        Ok(dsp::entropy_shaped(&p.data, p.w, p.h, r, Shape::from_choice(v[1].choice()), 32usize << v[2].choice(), cx.stop)?)
+    }
+}
+
+// ---------------------------------------------------------------- channel mix
+
+pub struct ChannelMix;
+
+impl Filter for ChannelMix {
+    fn output_is_other_quantity(&self, _: &Params) -> bool {
+        true
+    }
+    fn main_settings(&self) -> &'static [usize] {
+        &[0]
+    }
+    fn group(&self) -> &'static str {
+        "Channels"
+    }
+    fn id(&self) -> &'static str {
+        "mix"
+    }
+    fn name(&self) -> &'static str {
+        "Channel mix"
+    }
+    fn available(&self, info: &ImageInfo) -> bool {
+        info.channels.len() > 1
+    }
+    fn params(&self, info: &ImageInfo) -> Vec<ParamDef> {
+        let mut w = vec![0.0; info.channels.len().max(1)];
+        w[info.channel.min(info.channels.len().saturating_sub(1))] = 1.0;
+        vec![ParamDef { label: "Weights", kind: Kind::Weights, default: Value::Weights(w), show_if: None }]
+    }
+    fn summary(&self, v: &Params, info: &ImageInfo) -> String {
+        let Value::Weights(w) = &v[0] else { return String::new() };
+        let parts: Vec<String> = w
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x != 0.0)
+            .map(|(k, x)| format!("{x:.2} {}", info.channels.get(k).map_or("?", |s| s.as_str())))
+            .collect();
+        if parts.is_empty() { "nothing".into() } else { parts.join(" + ") }
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(0)
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        let Value::Weights(ws) = &v[0] else { return Err(FilterError::Msg("bad settings".into())) };
+        let mut out = vec![0f32; p.w * p.h];
+        for (k, &g) in ws.iter().enumerate() {
+            if g == 0.0 {
+                continue;
+            }
+            cx.stop.check()?;
+            let g = g as f32;
+            // This image's own channel is the layer's input, so earlier layers count.
+            let other;
+            let src: &[f32] = if k == cx.info.channel {
+                &p.data
+            } else {
+                other = cx.channels.get(k).map_err(FilterError::Msg)?;
+                if (other.w, other.h) != (p.w, p.h) {
+                    let name = cx.info.channels.get(k).map_or("That channel", |s| s.as_str());
+                    return Err(FilterError::Msg(format!("{name} is {} × {} px, this image is {} × {}", other.w, other.h, p.w, p.h)));
+                }
+                &other.data
+            };
+            out.par_chunks_mut(p.w.max(1)).zip(src.par_chunks(p.w.max(1))).for_each(|(o, s)| {
+                for (a, b) in o.iter_mut().zip(s) {
+                    *a += g * *b;
+                }
+            });
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::NoChannels;
+    use super::*;
+
+    fn timing() -> mains::Timing {
+        mains::Timing { dwell_s: 1e-5, line_s: 128.0 * 1e-5 + 1e-4, sync: false, mains_hz: 50.0 }
+    }
+
+    fn noise(seed: u32) -> Plane {
+        let mut x = seed.wrapping_mul(2654435761) | 1;
+        let d = (0..128 * 128)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x >> 16) as f32
+            })
+            .collect();
+        Plane::new(128, 128, d)
+    }
+
+    /// A job that is not running, in a given state.
+    fn parked(seed: u32, waiting: usize, finished: bool) -> MainsJob {
+        MainsJob {
+            input: noise(seed),
+            timing: timing(),
+            orders: vec![1],
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(AtomicU32::new(0)),
+            done: Arc::new(Mutex::new(finished.then_some(MainsEnd::Stopped))),
+            waiting: Arc::new(AtomicUsize::new(waiting)),
+        }
+    }
+
+    #[test]
+    fn a_new_image_stops_only_what_nobody_is_waiting_for() {
+        let m = Mains::default();
+        let (wanted, unwanted, result) = (parked(1, 1, false), parked(2, 0, false), parked(3, 0, true));
+        m.jobs.lock().unwrap().extend([wanted.clone(), unwanted.clone(), result.clone()]);
+        let (new, _w) = m.join(&noise(4), timing(), &[1]);
+        assert!(!wanted.cancel.load(Ordering::Relaxed), "a job someone is waiting for was stopped");
+        assert!(unwanted.cancel.load(Ordering::Relaxed), "a job nobody wants kept running");
+        let jobs = m.jobs.lock().unwrap();
+        let has = |j: &MainsJob| jobs.iter().any(|x| Arc::ptr_eq(&x.cancel, &j.cancel));
+        assert!(has(&wanted) && has(&result) && has(&new) && !has(&unwanted));
+    }
+
+    #[test]
+    fn only_a_few_finished_results_are_kept() {
+        let m = Mains::default();
+        let old: Vec<MainsJob> = (0..5).map(|k| parked(k + 1, 0, true)).collect();
+        m.jobs.lock().unwrap().extend(old.iter().cloned());
+        let _new = m.join(&noise(9), timing(), &[1]);
+        assert_eq!(m.jobs.lock().unwrap().len(), MAINS_KEPT + 1);
+        // The newest are the ones kept.
+        assert!(!old[4].cancel.load(Ordering::Relaxed) && !old[3].cancel.load(Ordering::Relaxed) && old[2].cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn asking_again_for_the_same_image_reuses_its_job() {
+        let m = Mains::default();
+        let p = noise(5);
+        let (a, wa) = m.join(&p, timing(), &[1]);
+        let (b, wb) = m.join(&p, timing(), &[1]);
+        assert!(Arc::ptr_eq(&a.cancel, &b.cancel));
+        assert_eq!(a.waiting.load(Ordering::SeqCst), 2);
+        drop((wa, wb));
+        assert_eq!(a.waiting.load(Ordering::SeqCst), 0);
+    }
+
+    /// A lattice whose lines are moved and brightened by known, irregular amounts.
+    fn jittered() -> Plane {
+        let (w, h) = (160usize, 160usize);
+        let mut x = 77u32;
+        let mut rand = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let jitter: Vec<(f32, f32)> = (0..h).map(|_| (2.0 * rand(), 8.0 * rand())).collect();
+        let tau = std::f32::consts::TAU;
+        let d = (0..h).flat_map(|y| {
+            let (s, b) = jitter[y];
+            (0..w).map(move |i| 100.0 + b + 30.0 * ((i as f32 - s) * tau / 14.0).cos() + 12.0 * (y as f32 * tau / 23.0).cos())
+        });
+        Plane::new(w, h, d.collect())
+    }
+
+    fn scan_cx<'a>(info: &'a ImageInfo, step: f64, stop: &'a Stop, progress: &'a AtomicU32, note: &'a Mutex<Option<String>>) -> Cx<'a> {
+        Cx { info, step, stop, channels: &NoChannels, progress, note, slow: None, second: None }
+    }
+
+    #[test]
+    fn the_lines_window_shows_what_the_filter_measured() {
+        let f = ScanLines::default();
+        let info = ImageInfo { w: 160, h: 160, scale: Some(0.02), unit: "nm".into(), ..Default::default() };
+        let p = jittered();
+        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let (columns, o) = ScanLines::options(&v);
+        let want = scanline::correct(&p.data, p.w, p.h, columns, o, &Stop::never()).unwrap();
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert_eq!(d.charts.len(), 2);
+        let (shift, bright) = (&d.charts[0].series[0].points, &d.charts[1].series[0].points);
+        assert_eq!((shift.len(), bright.len()), (160, 160));
+        for y in 0..160 {
+            // 20 pm per pixel.
+            assert!((shift[y][1] - want.shifts[y] * 20.0).abs() < 1e-3);
+            assert_eq!(bright[y][1], want.offsets[y]);
+        }
+        assert!(want.shifts.iter().any(|v| v.abs() > 0.05), "the test image should have shifts");
+        assert!(d.charts[0].y_label.contains("pm"));
+        let t = d.table.unwrap();
+        assert_eq!((t.rows[0][0].as_str(), t.rows[1][0].as_str()), ("Shift", "Brightness"));
+    }
+
+    #[test]
+    fn the_lines_window_reuses_the_last_run() {
+        let f = ScanLines::default();
+        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+        let p = jittered();
+        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
+        // Mark the stored result: if the window measured again, the mark would be gone.
+        f.last.lock().unwrap().as_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
+        // A reduced preview must not replace it.
+        let small = Plane::new(80, 80, dsp::box_down(&p.data, 160, 160, 2).0);
+        f.apply(&small, &v, &scan_cx(&info, 2.0, &stop, &progress, &note)).unwrap();
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
+        // Another strength doesn't match, so it is measured.
+        let mut w = v.clone();
+        w[3] = Value::Num(0.5);
+        let d = f.tool_data(&p, &w, &info, &stop).unwrap();
+        assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
+    }
+
+    #[test]
+    fn the_lines_window_follows_its_settings() {
+        let f = ScanLines::default();
+        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+        let p = jittered();
+        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let stop = Stop::never();
+        v[0] = Value::Choice(1);
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert_eq!(d.charts[0].x_label, "Column");
+        v[2] = Value::Choice(0);
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert_eq!(d.charts.len(), 1);
+        assert_eq!(d.charts[0].series[0].name, "Brightness");
+        v[1] = Value::Choice(0);
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert!(d.charts.is_empty() && d.note.is_none());
+    }
+
+    #[test]
+    fn a_freed_image_is_not_taken_for_a_new_one() {
+        let f = ScanLines::default();
+        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let p = jittered();
+        f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
+        f.last.lock().unwrap().as_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
+        drop(p);
+        let other = jittered();
+        let d = f.tool_data(&other, &v, &info, &stop).unwrap();
+        assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
+    }
+
+    #[test]
+    fn the_noise_window_shows_the_level_each_filter_takes_off() {
+        let info = ImageInfo { w: 128, h: 128, scale: Some(0.05), unit: "nm".into(), ..Default::default() };
+        let p = noise(21);
+        let stop = Stop::never();
+        let level = |d: &ToolData, s: usize, i: usize| d.charts[0].series[s].points[i][1];
+        let wiener = Wiener.tool_data(&p, &vec![Value::Num(2.0)], &info, &stop).unwrap();
+        assert_eq!(wiener.charts[0].series.len(), 3);
+        assert!((level(&wiener, 2, 10) - level(&wiener, 1, 10) - 2f32.log10()).abs() < 1e-4);
+        let absf = Absf.tool_data(&p, &vec![Value::Num(2.0)], &info, &stop).unwrap();
+        assert!((level(&absf, 2, 10) - level(&absf, 1, 10) - std::f32::consts::PI.log10()).abs() < 1e-4);
+        // At strength 1 the Wiener level is the noise level: one line, named as both.
+        let one = Wiener.tool_data(&p, &vec![Value::Num(1.0)], &info, &stop).unwrap();
+        assert_eq!(one.charts[0].series.len(), 2);
+        assert_eq!(one.charts[0].series[1].name, "Measured noise, taken off");
+        // At no strength nothing is taken off.
+        assert_eq!(Wiener.tool_data(&p, &vec![Value::Num(0.0)], &info, &stop).unwrap().charts[0].series.len(), 2);
+        // The highest frequency is one cycle per two pixels, here 10 per nm.
+        let last = *wiener.charts[0].series[0].points.last().unwrap();
+        assert!((last[0] - 10.0).abs() < 1e-3);
+        assert!(wiener.charts[0].x_label.contains("1/nm"));
+    }
+
+    #[test]
+    fn the_fft_mask_is_what_the_filter_does() {
+        let f = FftFilter;
+        let (w, h) = (256usize, 256usize);
+        let info = ImageInfo { w, h, ..Default::default() };
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        for (mode, shape) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)] {
+            let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+            v[0] = Value::Choice(mode);
+            v[1] = Value::Choice(shape);
+            v[2] = Value::Num(6.0);
+            v[3] = Value::Num(40.0);
+            let empty = Plane::new(w, h, vec![0.0; w * h]);
+            let d = f.tool_data(&empty, &v, &info, &stop).unwrap();
+            let mask = d.fft_mask.unwrap();
+            assert_eq!(mask.rings.len(), if mode == 2 { 2 } else { 1 });
+            // A wave that fits the filter's mirrored edges exactly: only its height changes.
+            for k in [6usize, 20, 45, 90] {
+                let freq = k as f64 / (2.0 * w as f64);
+                let wave: Vec<f32> = (0..h).flat_map(|_| (0..w).map(move |x| (std::f64::consts::PI * k as f64 * (x as f64 + 0.5) / w as f64).cos() as f32)).collect();
+                let out = f.apply(&Plane::new(w, h, wave.clone()), &v, &Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None }).unwrap();
+                let top: f64 = wave.iter().zip(&out).map(|(a, b)| (*a * *b) as f64).sum();
+                let bottom: f64 = wave.iter().map(|a| (*a * *a) as f64).sum();
+                let measured = top / bottom;
+                assert!((measured - (mask.gain)(freq)).abs() < 0.01, "mode {mode} shape {shape} at {freq}: filter {measured}, mask {}", (mask.gain)(freq));
+            }
+        }
+    }
+
+    fn mains_params(info: &ImageInfo) -> Params {
+        let mut v: Params = Mains::default().params(info).into_iter().map(|d| d.default).collect();
+        v[5] = Value::Num(10.0);
+        v[6] = Value::Num(100.0);
+        v
+    }
+
+    #[test]
+    fn the_window_uses_the_finished_measurement() {
+        let m = Mains::default();
+        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
+        let (p, v) = (noise(7), mains_params(&info));
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        m.apply(&p, &v, &cx).unwrap();
+        let job = m.jobs.lock().unwrap()[0].clone();
+        let before = match job.done.lock().unwrap().clone() {
+            Some(MainsEnd::Measured(x)) => x,
+            _ => panic!("no measurement"),
+        };
+        let d = m.tool_data(&p, &v, &info, &stop).unwrap();
+        let jobs = m.jobs.lock().unwrap();
+        assert_eq!(jobs.len(), 1, "the window started another measurement");
+        assert!(Arc::ptr_eq(&jobs[0].cancel, &job.cancel));
+        match jobs[0].done.lock().unwrap().clone() {
+            Some(MainsEnd::Measured(x)) => assert!(Arc::ptr_eq(&x, &before)),
+            _ => panic!("the measurement is gone"),
+        }
+        let t = d.table.unwrap();
+        assert_eq!(t.rows.len(), 3);
+        assert_eq!((t.rows[0][0].as_str(), t.rows[2][0].as_str()), ("50 Hz", "150 Hz"));
+        // Random noise has no wobble: each harmonic says why it isn't corrected.
+        assert_eq!(d.note.unwrap().lines().count(), before.harmonics.iter().filter(|g| !g.usable).count());
+    }
+
+    #[test]
+    fn the_window_reports_settings_the_filter_cant_use() {
+        let m = Mains::default();
+        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
+        let mut v = mains_params(&info);
+        v[5] = Value::Num(0.0);
+        assert!(matches!(m.tool_data(&noise(8), &v, &info, &Stop::never()), Err(FilterError::Msg(_))));
+        assert!(m.jobs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_window_request_returns_and_leaves_the_measurement_running_for_others() {
+        let m = Mains::default();
+        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
+        let (p, v) = (noise(9), mains_params(&info));
+        let stopped = Stop::flag(Arc::new(AtomicBool::new(true)));
+        // Stopped from the start: it returns whether or not the measurement has finished.
+        match m.tool_data(&p, &v, &info, &stopped) {
+            Err(FilterError::Cancelled) | Ok(_) => {}
+            Err(FilterError::Msg(e)) => panic!("{e}"),
+        }
+        let job = m.jobs.lock().unwrap()[0].clone();
+        assert!(!job.cancel.load(Ordering::Relaxed));
+        assert_eq!(job.waiting.load(Ordering::SeqCst), 0);
+        assert!(m.tool_data(&p, &v, &info, &Stop::never()).is_ok());
+    }
+
+    /// The window's plain thread and a rayon pool ask for one image at once, which is how the two
+    /// meet in the program.
+    #[test]
+    fn the_window_and_the_pool_share_a_measurement() {
+        let m = Mains::default();
+        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
+        let (p, v) = (noise(10), mains_params(&info));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| assert!(m.tool_data(&p, &v, &info, &Stop::never()).is_ok()));
+            }
+            pool.install(|| {
+                (0..4).into_par_iter().for_each(|_| {
+                    let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+                    let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+                    assert!(m.apply(&p, &v, &cx).is_ok());
+                });
+            });
+        });
+        assert_eq!(m.jobs.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn requests_on_different_images_all_finish() {
+        let m = Mains::default();
+        let info = ImageInfo { w: 128, h: 128, ..Default::default() };
+        let images: Vec<Plane> = (1..=4).map(noise).collect();
+        std::thread::scope(|s| {
+            for p in &images {
+                let (m, info) = (&m, &info);
+                s.spawn(move || {
+                    let stop = Stop::flag(Arc::new(AtomicBool::new(false)));
+                    let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
+                    let cx = Cx { info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+                    assert!(m.measured(p, timing(), &[1], &cx).is_ok(), "a request was cancelled by another");
+                });
+            }
+        });
+    }
+}

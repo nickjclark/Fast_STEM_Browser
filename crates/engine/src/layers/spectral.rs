@@ -1,0 +1,946 @@
+//! Filters that change the amplitudes of the Fourier transform: ABSF, Wiener and the Bragg
+//! peak mask.
+//!
+//! An image's opposite edges rarely match, which puts a bright cross through its FFT. Before
+//! transforming, the image is split into a periodic part and a smooth part (Moisan 2011). Only
+//! the periodic part is filtered; the smooth part is added back unchanged.
+//!
+//! That removes the brightness step at the border but not the mismatch in a crystal lattice. So
+//! noise levels and peaks are measured on a tapered copy of the image, and the filter runs on the
+//! image with a border around it. In the border, the strongest lattice spots are continued past
+//! the edge and everything else is reflected. One filter pass then refines the border, a second
+//! gives the result, and the border is cropped off.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use rayon::prelude::*;
+use realfft::num_complex::Complex;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use rustfft::{Fft, FftPlanner};
+
+use super::dsp::{Res, crop, transpose};
+use super::{Cancelled, Stop};
+
+pub(crate) type C = Complex<f32>;
+
+struct Plans {
+    r2c: Arc<dyn RealToComplex<f32>>,
+    c2r: Arc<dyn ComplexToReal<f32>>,
+}
+
+fn real_plan(n: usize) -> Arc<Plans> {
+    type Store = (RealFftPlanner<f32>, HashMap<usize, Arc<Plans>>);
+    static P: OnceLock<Mutex<Store>> = OnceLock::new();
+    let mut g = P.get_or_init(|| Mutex::new((RealFftPlanner::new(), HashMap::new()))).lock().unwrap();
+    if let Some(p) = g.1.get(&n) {
+        return p.clone();
+    }
+    let p = Arc::new(Plans { r2c: g.0.plan_fft_forward(n), c2r: g.0.plan_fft_inverse(n) });
+    g.1.insert(n, p.clone());
+    p
+}
+
+fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
+    type Store = (FftPlanner<f32>, HashMap<(usize, bool), Arc<dyn Fft<f32>>>);
+    static P: OnceLock<Mutex<Store>> = OnceLock::new();
+    let mut g = P.get_or_init(|| Mutex::new((FftPlanner::new(), HashMap::new()))).lock().unwrap();
+    if let Some(p) = g.1.get(&(n, inverse)) {
+        return p.clone();
+    }
+    let p = if inverse { g.0.plan_fft_inverse(n) } else { g.0.plan_fft_forward(n) };
+    g.1.insert((n, inverse), p.clone());
+    p
+}
+
+/// The non-redundant half of a 2-D FFT of a real image, stored as `kx * h + ky` with
+/// kx in 0..=w/2 and ky in 0..h (above h/2 meaning negative frequencies).
+pub struct Spectrum {
+    pub nx: usize,
+    pub h: usize,
+    pub data: Vec<C>,
+}
+
+fn columns(a: &mut [C], h: usize, inverse: bool, stop: &Stop) -> Res<()> {
+    let f = complex_plan(h, inverse);
+    a.par_chunks_mut(h).try_for_each_init(
+        || vec![C::new(0.0, 0.0); f.get_inplace_scratch_len()],
+        |s, row| {
+            stop.check()?;
+            f.process_with_scratch(row, s);
+            Ok::<(), Cancelled>(())
+        },
+    )
+}
+
+pub fn rfft2(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Spectrum> {
+    let nx = w / 2 + 1;
+    let p = real_plan(w);
+    let mut rows = vec![C::new(0.0, 0.0); nx * h];
+    rows.par_chunks_mut(nx).enumerate().try_for_each_init(
+        || (vec![0f32; w], vec![C::new(0.0, 0.0); p.r2c.get_scratch_len()]),
+        |(t, s), (y, o)| {
+            stop.check()?;
+            t.copy_from_slice(&src[y * w..(y + 1) * w]);
+            p.r2c.process_with_scratch(t, o, s).expect("fft sizes");
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    let mut data = transpose(&rows, nx, h);
+    drop(rows);
+    columns(&mut data, h, false, stop)?;
+    Ok(Spectrum { nx, h, data })
+}
+
+/// As [`rfft2`], for a `w` x `h` image placed in the middle of an `n` x `n` square of zeros. Rows
+/// that are all zero are skipped.
+pub fn rfft2_padded(src: &[f32], w: usize, h: usize, n: usize, stop: &Stop) -> Res<Spectrum> {
+    let nx = n / 2 + 1;
+    let (x0, y0) = ((n - w) / 2, (n - h) / 2);
+    let p = real_plan(n);
+    let mut rows = vec![C::new(0.0, 0.0); nx * n];
+    rows[y0 * nx..(y0 + h) * nx].par_chunks_mut(nx).enumerate().try_for_each_init(
+        || (vec![0f32; n], vec![C::new(0.0, 0.0); p.r2c.get_scratch_len()]),
+        |(t, s), (y, o)| {
+            stop.check()?;
+            t.fill(0.0);
+            t[x0..x0 + w].copy_from_slice(&src[y * w..(y + 1) * w]);
+            p.r2c.process_with_scratch(t, o, s).expect("fft sizes");
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    let mut data = transpose(&rows, nx, n);
+    drop(rows);
+    columns(&mut data, n, false, stop)?;
+    Ok(Spectrum { nx, h: n, data })
+}
+
+pub fn irfft2(mut sp: Spectrum, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+    let nx = sp.nx;
+    columns(&mut sp.data, h, true, stop)?;
+    let mut rows = transpose(&sp.data, h, nx);
+    drop(sp);
+    let p = real_plan(w);
+    let g = 1.0 / (w * h) as f32;
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(w).zip(rows.par_chunks_mut(nx)).try_for_each_init(
+        || vec![C::new(0.0, 0.0); p.c2r.get_scratch_len()],
+        |s, (o, r)| {
+            stop.check()?;
+            r[0].im = 0.0;
+            if w % 2 == 0 {
+                r[nx - 1].im = 0.0;
+            }
+            p.c2r.process_with_scratch(r, o, s).expect("fft sizes");
+            for v in o.iter_mut() {
+                *v *= g;
+            }
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// Mean power at each spatial frequency, from a Hann-windowed central crop of up to 1024 px, so
+/// that the highest frequencies are in it whatever the image size. Returns frequencies in
+/// cycles per pixel and log10 of the power.
+pub fn radial_power(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
+    let n = w.min(h).min(1024);
+    if n < 8 {
+        return (vec![], vec![]);
+    }
+    let (x0, y0) = ((w - n) / 2, (h - n) / 2);
+    let hann: Vec<f32> = (0..n).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos()) as f32).collect();
+    let mean = (0..n).map(|y| src[(y + y0) * w + x0..(y + y0) * w + x0 + n].iter().map(|v| *v as f64).sum::<f64>()).sum::<f64>() / (n * n) as f64;
+    let mut c = vec![0f32; n * n];
+    c.par_chunks_mut(n).enumerate().for_each(|(y, o)| {
+        for (x, v) in o.iter_mut().enumerate() {
+            *v = (src[(y + y0) * w + x + x0] - mean as f32) * hann[x] * hann[y];
+        }
+    });
+    let Ok(sp) = rfft2(&c, n, n, &Stop::never()) else { return (vec![], vec![]) };
+    let m = n / 2;
+    let (mut sum, mut cnt) = (vec![0f64; m + 1], vec![0f64; m + 1]);
+    for kx in 0..sp.nx {
+        for ky in 0..n {
+            let sy = if ky > n / 2 { n - ky } else { ky };
+            let r = (((kx * kx + sy * sy) as f64).sqrt() + 0.5) as usize;
+            if r <= m {
+                sum[r] += sp.data[kx * n + ky].norm_sqr() as f64;
+                cnt[r] += 1.0;
+            }
+        }
+    }
+    let (mut f, mut p) = (Vec::with_capacity(m), Vec::with_capacity(m));
+    for r in 1..=m {
+        if cnt[r] > 0.0 {
+            f.push(r as f32 / n as f32);
+            p.push(((sum[r] / cnt[r]).max(1e-30)).log10() as f32);
+        }
+    }
+    (f, p)
+}
+
+/// Periodic-plus-smooth decomposition: returns (periodic, smooth), which add up to `src`.
+pub fn periodic_smooth(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<(Vec<f32>, Vec<f32>)> {
+    let mut v = vec![0f32; w * h];
+    for x in 0..w {
+        let d = src[(h - 1) * w + x] - src[x];
+        v[x] += d;
+        v[(h - 1) * w + x] -= d;
+    }
+    for y in 0..h {
+        let d = src[y * w + w - 1] - src[y * w];
+        v[y * w] += d;
+        v[y * w + w - 1] -= d;
+    }
+    let mut sp = rfft2(&v, w, h, stop)?;
+    drop(v);
+    let tau = 2.0 * std::f64::consts::PI;
+    let cx: Vec<f64> = (0..sp.nx).map(|k| 2.0 * (tau * k as f64 / w as f64).cos()).collect();
+    let cy: Vec<f64> = (0..h).map(|k| 2.0 * (tau * k as f64 / h as f64).cos()).collect();
+    let cyr = &cy;
+    sp.data.par_chunks_mut(h).zip(cx.par_iter()).for_each(|(row, a)| {
+        for (z, b) in row.iter_mut().zip(cyr) {
+            let d = a + b - 4.0;
+            *z = if d.abs() < 1e-12 { C::new(0.0, 0.0) } else { *z / d as f32 };
+        }
+    });
+    let s = irfft2(sp, w, h, stop)?;
+    let p = src.par_iter().zip(s.par_iter()).map(|(a, b)| a - b).collect();
+    Ok((p, s))
+}
+
+/// Ring of equal spatial frequency for each FFT bin (rings are one bin wide along the longer
+/// side of the image), and how many rings there are.
+#[derive(Clone, Copy)]
+struct Rings {
+    ax: f64,
+    ay: f64,
+    h: usize,
+    n: usize,
+}
+
+impl Rings {
+    fn new(w: usize, h: usize) -> Self {
+        let s = w.max(h) as f64;
+        Rings { ax: s / w as f64, ay: s / h as f64, h, n: (s * 0.5 * std::f64::consts::SQRT_2) as usize + 3 }
+    }
+    #[inline]
+    fn of(&self, kx: usize, ky: usize) -> usize {
+        let sy = if ky > self.h / 2 { self.h - ky } else { ky };
+        let (x, y) = (kx as f64 * self.ax, sy as f64 * self.ay);
+        ((x * x + y * y).sqrt() + 0.5) as usize
+    }
+}
+
+/// Bins with kx strictly between 0 and the last column stand for two bins of the full FFT.
+#[inline]
+fn weight(kx: usize, w: usize) -> f64 {
+    if kx == 0 || (w % 2 == 0 && kx == w / 2) { 1.0 } else { 2.0 }
+}
+
+/// Mean of `value(z)` in each ring, leaving out bins above `limit[ring]` if given.
+fn ring_mean(sp: &Spectrum, w: usize, r: Rings, limit: Option<&[f64]>, value: impl Fn(C) -> f64 + Sync) -> Vec<f64> {
+    let (sum, cnt) = sp
+        .data
+        .par_chunks(sp.h)
+        .enumerate()
+        .fold(
+            || (vec![0f64; r.n], vec![0f64; r.n]),
+            |(mut a, mut n), (kx, row)| {
+                let g = weight(kx, w);
+                for (ky, z) in row.iter().enumerate() {
+                    if kx == 0 && ky == 0 {
+                        continue;
+                    }
+                    let q = r.of(kx, ky);
+                    let v = value(*z);
+                    if limit.is_none_or(|l| v < l[q]) {
+                        a[q] += g * v;
+                        n[q] += g;
+                    }
+                }
+                (a, n)
+            },
+        )
+        .reduce(
+            || (vec![0f64; r.n], vec![0f64; r.n]),
+            |(mut a, mut n), (b, m)| {
+                for i in 0..r.n {
+                    a[i] += b[i];
+                    n[i] += m[i];
+                }
+                (a, n)
+            },
+        );
+    sum.iter().zip(&cnt).map(|(a, n)| if *n > 0.0 { a / n } else { 0.0 }).collect()
+}
+
+/// Mean power of the background in each ring, ignoring bright spots: the mean is recomputed
+/// twice over the bins below 4 x the current mean. For exponentially distributed noise power
+/// the truncated mean is 0.9254 of the true mean, which is corrected for.
+fn background_power(sp: &Spectrum, w: usize, r: Rings) -> Vec<f64> {
+    let power = |z: C| z.norm_sqr() as f64;
+    let mut m = ring_mean(sp, w, r, None, power);
+    for _ in 0..2 {
+        let limit: Vec<f64> = m.iter().map(|v| 4.0 * v).collect();
+        let t = ring_mean(sp, w, r, Some(&limit), power);
+        m = t.iter().zip(&m).map(|(a, b)| if *a > 0.0 { a / 0.9254 } else { *b }).collect();
+    }
+    m
+}
+
+/// Multiply every bin except the mean by `gain(kx, ky, z)`, transform back and restore the
+/// smooth part.
+fn apply_gain(mut sp: Spectrum, smooth: Option<Vec<f32>>, w: usize, h: usize, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
+    let dc = sp.data[0];
+    sp.data.par_chunks_mut(h).enumerate().try_for_each(|(kx, row)| {
+        stop.check()?;
+        for (ky, z) in row.iter_mut().enumerate() {
+            *z *= gain(kx, ky, *z);
+        }
+        Ok::<(), Cancelled>(())
+    })?;
+    sp.data[0] = dc;
+    let mut out = irfft2(sp, w, h, stop)?;
+    if let Some(s) = smooth {
+        out.par_iter_mut().zip(s.par_iter()).for_each(|(a, b)| *a += *b);
+    }
+    Ok(out)
+}
+
+/// Width of the border added around the image, in pixels.
+const EDGE_PAD: usize = 64;
+/// At most this many lattice spots are continued into the border.
+const EDGE_WAVES: usize = 64;
+/// A spot must be this far above the noise in the tapered FFT to be continued into the border.
+const EDGE_WAVE_RATIO: f64 = 16.0;
+
+/// The smallest size at or above `n` with only the factors 2, 3 and 5, which FFTs handle fastest.
+pub(crate) fn fft_size(n: usize) -> usize {
+    (n.max(1)..)
+        .find(|m| {
+            let mut v = *m;
+            for f in [2, 3, 5] {
+                while v % f == 0 {
+                    v /= f;
+                }
+            }
+            v == 1
+        })
+        .unwrap()
+}
+
+/// Index into `0..n` after reflecting about the image's edges.
+#[inline]
+fn reflect(i: isize, n: usize) -> usize {
+    let m = i.rem_euclid(2 * n as isize) as usize;
+    if m < n { m } else { 2 * n - 1 - m }
+}
+
+/// The image with its border: `w` x `h` with the image's top-left corner at (x0, y0).
+#[derive(Clone, Copy)]
+struct Bordered {
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+}
+
+impl Bordered {
+    fn new(w: usize, h: usize) -> Self {
+        let pad = EDGE_PAD.min(w.min(h) / 2);
+        let (bw, bh) = (fft_size(w + 2 * pad), fft_size(h + 2 * pad));
+        Bordered { w: bw, h: bh, x0: (bw - w) / 2, y0: (bh - h) / 2 }
+    }
+
+    /// The image with its border filled: the lattice `waves` continue past the edge, and what
+    /// they don't explain is reflected.
+    fn filled(&self, src: &[f32], w: usize, h: usize, waves: &[Wave]) -> Vec<f32> {
+        let tau = std::f64::consts::TAU;
+        let phases = |n: usize, o: usize, f: fn(&Wave) -> f64| -> Vec<Vec<C>> {
+            waves
+                .iter()
+                .map(|v| {
+                    (0..n)
+                        .map(|i| {
+                            let (s, c) = (tau * f(v) * (i as f64 - o as f64)).sin_cos();
+                            C::new(c as f32, s as f32)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let (px, py) = (phases(self.w, self.x0, |v| v.fx), phases(self.h, self.y0, |v| v.fy));
+        let cols: Vec<usize> = (0..self.w).map(|x| reflect(x as isize - self.x0 as isize, w)).collect();
+        // Bordered column of the reflected pixel, to look up its wave phases.
+        let back: Vec<usize> = cols.iter().map(|c| c + self.x0).collect();
+        let mut out = vec![0f32; self.w * self.h];
+        out.par_chunks_mut(self.w).enumerate().for_each(|(y, o)| {
+            let sy = reflect(y as isize - self.y0 as isize, h);
+            let row = &src[sy * w..(sy + 1) * w];
+            let inside_row = y >= self.y0 && y < self.y0 + h;
+            let here: Vec<C> = waves.iter().zip(&py).map(|(v, p)| v.c * p[y]).collect();
+            let there: Vec<C> = waves.iter().zip(&py).map(|(v, p)| v.c * p[sy + self.y0]).collect();
+            for (x, v) in o.iter_mut().enumerate() {
+                *v = row[cols[x]];
+                if inside_row && x >= self.x0 && x < self.x0 + w {
+                    continue;
+                }
+                let mut d = 0f32;
+                for k in 0..waves.len() {
+                    d += (here[k] * px[k][x]).re - (there[k] * px[k][back[x]]).re;
+                }
+                *v += d;
+            }
+        });
+        out
+    }
+
+    fn put_back(&self, big: &mut [f32], src: &[f32], w: usize) {
+        big.par_chunks_mut(self.w).skip(self.y0).zip(src.par_chunks(w)).for_each(|(o, s)| {
+            o[self.x0..self.x0 + w].copy_from_slice(s);
+        });
+    }
+
+    /// Filter the bordered image with `gain`, refining the border once, and crop it off.
+    /// `keep_smooth` restores the smooth part in the result. A mask that keeps only chosen spots
+    /// must not: that part holds the background near the edges, which would show as a smear there.
+    #[allow(clippy::too_many_arguments)]
+    fn run(&self, src: &[f32], w: usize, h: usize, waves: &[Wave], keep_smooth: bool, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
+        let pass = |x: &[f32], keep: bool| -> Res<Vec<f32>> {
+            let (p, s) = periodic_smooth(x, self.w, self.h, stop)?;
+            let sp = rfft2(&p, self.w, self.h, stop)?;
+            drop(p);
+            apply_gain(sp, keep.then_some(s), self.w, self.h, stop, &gain)
+        };
+        let mut x = self.filled(src, w, h, waves);
+        stop.check()?;
+        // A real lattice drifts away from the fitted one, so the border is refined once from the
+        // filter's own output. More passes cost time and barely change the result.
+        x = pass(&x, true)?;
+        self.put_back(&mut x, src, w);
+        let out = pass(&x, keep_smooth)?;
+        Ok(crop(&out, self.w, self.x0, self.y0, w, h))
+    }
+}
+
+/// One lattice spot: `Re(c exp(2 pi i (fx x + fy y)))`, with x and y in image pixels.
+struct Wave {
+    fx: f64,
+    fy: f64,
+    c: C,
+}
+
+/// How far a spot lies from its FFT bin along one axis, from the larger neighbour's amplitude.
+/// Exact for a pure wave under a Hann taper.
+fn bin_offset(mid: f32, below: f32, above: f32) -> f64 {
+    if mid <= 0.0 {
+        return 0.0;
+    }
+    let (n, sign) = if above >= below { (above, 1.0) } else { (below, -1.0) };
+    let a = (n / mid) as f64;
+    (sign * (2.0 * a - 1.0) / (a + 1.0)).clamp(-0.5, 0.5)
+}
+
+/// Response of a Hann taper of `n` samples to a wave `d` bins away from the bin measured.
+fn hann_response(n: usize, d: f64) -> Complex<f64> {
+    let tau = std::f64::consts::TAU;
+    (0..n).fold(Complex::new(0.0, 0.0), |sum, i| {
+        let g = 0.5 - 0.5 * (tau * (i as f64 + 0.5) / n as f64).cos();
+        let (s, c) = (tau * d * i as f64 / n as f64).sin_cos();
+        sum + Complex::new(g * c, g * s)
+    })
+}
+
+/// The strongest lattice spots of a tapered spectrum, with their exact frequencies and phases.
+fn lattice_waves(sp: &Spectrum, w: usize, h: usize) -> Vec<Wave> {
+    let peaks = find_peaks(sp, w, Rings::new(w, h), EDGE_WAVE_RATIO);
+    let at = |kx: isize, ky: isize| -> f32 {
+        let (kx, ky) = if kx < 0 { (-kx, -ky) } else { (kx, ky) };
+        if kx as usize >= sp.nx {
+            return 0.0;
+        }
+        sp.data[kx as usize * h + ky.rem_euclid(h as isize) as usize].norm()
+    };
+    peaks
+        .iter()
+        .take(EDGE_WAVES)
+        .map(|&(kx, ky, _)| {
+            let (x, y) = (kx as isize, ky);
+            let mid = at(x, y);
+            let dx = bin_offset(mid, at(x - 1, y), at(x + 1, y));
+            let dy = bin_offset(mid, at(x, y - 1), at(x, y + 1));
+            let z = sp.data[kx * h + ky.rem_euclid(h as isize) as usize];
+            let r = hann_response(w, dx) * hann_response(h, dy);
+            let c = Complex::new(z.re as f64, z.im as f64) * 2.0 / r;
+            Wave { fx: (kx as f64 + dx) / w as f64, fy: (ky as f64 + dy) / h as f64, c: C::new(c.re as f32, c.im as f32) }
+        })
+        .collect()
+}
+
+/// FFT of the image with its mean removed and a Hann taper applied, so that spots don't leak
+/// across the spectrum, and the factor by which the taper lowers the noise power.
+fn tapered(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<(Spectrum, f64)> {
+    let hann = |n: usize| -> Vec<f32> { (0..n).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * (i as f64 + 0.5) / n as f64).cos()) as f32).collect() };
+    let (hx, hy) = (hann(w), hann(h));
+    let mean = (src.par_iter().map(|v| *v as f64).sum::<f64>() / (w * h) as f64) as f32;
+    let mut c = vec![0f32; w * h];
+    c.par_chunks_mut(w).zip(src.par_chunks(w)).zip(hy.par_iter()).for_each(|((o, s), b)| {
+        for ((v, a), g) in o.iter_mut().zip(s).zip(&hx) {
+            *v = (a - mean) * g * b;
+        }
+    });
+    let power = |g: &[f32]| g.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / g.len() as f64;
+    Ok((rfft2(&c, w, h, stop)?, power(&hx) * power(&hy)))
+}
+
+/// Noise power in each ring of the bordered image's FFT, from the tapered spectrum. The noise
+/// comes from the image's own pixels, so its power per bin doesn't depend on the border.
+fn noise_rings(sp: &Spectrum, gain: f64, w: usize, h: usize, big: Rings, b: Bordered) -> Vec<f64> {
+    let mut m = background_power(sp, w, Rings::new(w, h));
+    if m.len() > 1 {
+        m[0] = m[1];
+    }
+    let to_image = w.max(h) as f64 / b.w.max(b.h) as f64;
+    let last = m.len() - 1;
+    (0..big.n)
+        .map(|q| {
+            let t = q as f64 * to_image;
+            let i = (t as usize).min(last);
+            let f = t - i as f64;
+            (m[i] * (1.0 - f) + m[(i + 1).min(last)] * f) / gain
+        })
+        .collect()
+}
+
+/// The FFT by spatial frequency with the noise level ABSF and Wiener measure from it.
+pub struct NoiseProfile {
+    /// Cycles per pixel.
+    pub freq: Vec<f32>,
+    /// log10 of the mean power in each ring, spots included.
+    pub power: Vec<f32>,
+    /// log10 of the noise power: the ring's background, leaving out bright spots.
+    pub noise: Vec<f32>,
+}
+
+/// Measure the noise as [`absf`] and [`wiener`] do, on the same tapered FFT and in the same units.
+pub fn noise_profile(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<NoiseProfile> {
+    let r = Rings::new(w, h);
+    let (sp, gain) = tapered(src, w, h, stop)?;
+    let total = ring_mean(&sp, w, r, None, |z| z.norm_sqr() as f64);
+    let noise = background_power(&sp, w, r);
+    stop.check()?;
+    let side = w.max(h);
+    let log = |v: f64| (v / gain).max(1e-30).log10() as f32;
+    let rings = 1..=(side / 2).min(r.n - 1);
+    Ok(NoiseProfile {
+        freq: rings.clone().map(|q| q as f32 / side as f32).collect(),
+        power: rings.clone().map(|q| log(total[q])).collect(),
+        noise: rings.map(|q| log(noise[q])).collect(),
+    })
+}
+
+/// Average background subtraction: subtract `strength` x the mean noise amplitude of each ring
+/// from every amplitude (not below zero), keeping the phases. The noise amplitude comes from
+/// the ring's background power, which leaves out bright spots: for noise with exponentially
+/// distributed power, mean amplitude = sqrt(pi / 4 x mean power).
+pub fn absf(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    let b = Bordered::new(w, h);
+    let r = Rings::new(b.w, b.h);
+    let (sp, gain) = tapered(src, w, h, stop)?;
+    let bg: Vec<f32> = noise_rings(&sp, gain, w, h, r, b).iter().map(|v| ((std::f64::consts::FRAC_PI_4 * v).sqrt() * strength) as f32).collect();
+    let waves = lattice_waves(&sp, w, h);
+    drop(sp);
+    stop.check()?;
+    b.run(src, w, h, &waves, true, stop, |kx, ky, z| {
+        let a = z.norm();
+        if a > 0.0 { ((a - bg[r.of(kx, ky)]) / a).max(0.0) } else { 0.0 }
+    })
+}
+
+/// Wiener filter with the noise power taken from the background of each ring:
+/// gain = max(P - strength x N, 0) / P.
+pub fn wiener(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    let b = Bordered::new(w, h);
+    let r = Rings::new(b.w, b.h);
+    let (sp, gain) = tapered(src, w, h, stop)?;
+    let noise: Vec<f64> = noise_rings(&sp, gain, w, h, r, b).iter().map(|v| v * strength).collect();
+    let waves = lattice_waves(&sp, w, h);
+    drop(sp);
+    stop.check()?;
+    b.run(src, w, h, &waves, true, stop, |kx, ky, z| {
+        let pw = z.norm_sqr() as f64;
+        if pw > 0.0 { ((pw - noise[r.of(kx, ky)]) / pw).max(0.0) as f32 } else { 0.0 }
+    })
+}
+
+/// Bins closer than this to the centre of the FFT are the image's slow variations.
+const CENTRE_RADIUS: f64 = 4.0;
+/// At most this many spots are used to continue the lattice into the border.
+const LATTICE_MAX_SPOTS: usize = 256;
+
+/// Local maxima of the power spectrum at least `threshold` x the ring's background, as
+/// (kx, signed ky, ratio), strongest first and at most [`LATTICE_MAX_SPOTS`]. Used only to fit
+/// the lattice that fills the border. It never decides what a filter keeps.
+fn find_peaks(sp: &Spectrum, w: usize, r: Rings, threshold: f64) -> Vec<(usize, isize, f64)> {
+    let h = sp.h;
+    let bg = background_power(sp, w, r);
+    let d = &sp.data;
+    let at = |kx: isize, ky: isize| -> f32 {
+        // Outside the stored half, use the conjugate-symmetric bin.
+        let (kx, ky) = if kx < 0 { (-kx, -ky) } else { (kx, ky) };
+        if kx as usize >= sp.nx {
+            return 0.0;
+        }
+        d[kx as usize * h + ky.rem_euclid(h as isize) as usize].norm_sqr()
+    };
+    let mut peaks: Vec<(usize, isize, f64)> = (0..sp.nx)
+        .into_par_iter()
+        .flat_map_iter(|kx| {
+            let at = &at;
+            let bg = &bg;
+            (0..h).filter_map(move |ky| {
+                let sy = if ky > h / 2 { ky as isize - h as isize } else { ky as isize };
+                // Each conjugate pair once.
+                if kx == 0 && sy <= 0 {
+                    return None;
+                }
+                let rad = ((kx as f64 * r.ax).powi(2) + (sy as f64 * r.ay).powi(2)).sqrt();
+                if rad < CENTRE_RADIUS {
+                    return None;
+                }
+                let v = d[kx * h + ky].norm_sqr();
+                let b = bg[r.of(kx, ky)];
+                if b <= 0.0 || (v as f64) < threshold * b {
+                    return None;
+                }
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if (dx != 0 || dy != 0) && at(kx as isize + dx, sy + dy) > v {
+                            return None;
+                        }
+                    }
+                }
+                Some((kx, sy, v as f64 / b))
+            })
+        })
+        .collect();
+    peaks.par_sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    peaks.truncate(LATTICE_MAX_SPOTS);
+    peaks
+}
+
+/// The FFT of an image, for placing spots on it by hand.
+pub struct SpotMap {
+    w: usize,
+    h: usize,
+    nx: usize,
+    rings: Rings,
+    power: Vec<f32>,
+    background: Vec<f64>,
+    /// Bins closer than this to the centre are never a spot.
+    centre: f64,
+}
+
+impl SpotMap {
+    /// From a centred `n` x `n` picture of FFT magnitudes. `centre` is the radius of the central
+    /// peak in its pixels.
+    pub fn from_magnitude(mag: &[f32], n: usize, centre: f64) -> Self {
+        let (nx, half) = (n / 2 + 1, (n / 2) as isize);
+        let mut data = vec![C::new(0.0, 0.0); nx * n];
+        data.par_chunks_mut(n).enumerate().for_each(|(kx, col)| {
+            for (ky, z) in col.iter_mut().enumerate() {
+                let fy = if ky as isize >= n as isize - half { ky as isize - n as isize } else { ky as isize };
+                let (px, py) = (kx as isize + half, fy + half);
+                if px < n as isize && py >= 0 && py < n as isize {
+                    *z = C::new(mag[py as usize * n + px as usize], 0.0);
+                }
+            }
+        });
+        let sp = Spectrum { nx, h: n, data };
+        let rings = Rings::new(n, n);
+        let background = background_power(&sp, n, rings);
+        let power = sp.data.par_iter().map(|z| z.norm_sqr()).collect();
+        SpotMap { w: n, h: n, nx, rings, power, background, centre }
+    }
+
+    pub fn new(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Self> {
+        let rings = Rings::new(w, h);
+        let (sp, _) = tapered(src, w, h, stop)?;
+        let background = background_power(&sp, w, rings);
+        stop.check()?;
+        let power = sp.data.par_iter().map(|z| z.norm_sqr()).collect();
+        Ok(SpotMap { w, h, nx: sp.nx, rings, power, background, centre: CENTRE_RADIUS })
+    }
+
+    /// The FFT bin within `reach` bins of (`bx`, `by`) that stands highest above the background
+    /// at its own spatial frequency, so that the bright centre of the FFT doesn't pull a click
+    /// towards it. Returned as cycles across the image, as the one of its mirror pair with
+    /// positive x. `None` if there is no bin there, or only the centre.
+    pub fn snap(&self, bx: f64, by: f64, reach: [f64; 2]) -> Option<[f64; 2]> {
+        self.snap_with_ratio(bx, by, reach).map(|q| q.0)
+    }
+
+    /// As [`SpotMap::snap`], with how many times the background's power the spot is.
+    pub fn snap_with_ratio(&self, bx: f64, by: f64, reach: [f64; 2]) -> Option<([f64; 2], f64)> {
+        let (rx, ry) = (reach[0].max(1.0), reach[1].max(1.0));
+        let (half_x, half_y) = ((self.w / 2) as isize, (self.h / 2) as isize);
+        let (x0, x1) = (((bx - rx).ceil() as isize).max(-half_x), ((bx + rx).floor() as isize).min(half_x));
+        let (y0, y1) = (((by - ry).ceil() as isize).max(-half_y), ((by + ry).floor() as isize).min(half_y));
+        let mut best: Option<(f64, f64, isize, isize)> = None;
+        for ky in y0..=y1 {
+            for kx in x0..=x1 {
+                let t = ((kx as f64 - bx) / rx).powi(2) + ((ky as f64 - by) / ry).powi(2);
+                if t > 1.0 {
+                    continue;
+                }
+                let (cx, cy) = if kx < 0 || (kx == 0 && ky < 0) { (-kx, -ky) } else { (kx, ky) };
+                if cx as usize >= self.nx {
+                    continue;
+                }
+                let radial = ((cx as f64 * self.rings.ax).powi(2) + (cy as f64 * self.rings.ay).powi(2)).sqrt();
+                if radial < self.centre {
+                    continue;
+                }
+                let iy = cy.rem_euclid(self.h as isize) as usize;
+                let b = self.background[self.rings.of(cx as usize, iy)];
+                if b <= 0.0 {
+                    continue;
+                }
+                let v = self.power[cx as usize * self.h + iy] as f64 / b;
+                if best.is_none_or(|q| v > q.0 || (v == q.0 && t < q.1)) {
+                    best = Some((v, t, cx, cy));
+                }
+            }
+        }
+        best.map(|q| ([q.2 as f64, q.3 as f64], q.0))
+    }
+}
+
+/// The FFT as a picture: log power of a tapered central square of at most `max` pixels, with zero
+/// frequency in the middle. Returns the pixels and the side of the square.
+pub fn fft_picture(src: &[f32], w: usize, h: usize, max: usize, stop: &Stop) -> Res<(Vec<f32>, usize)> {
+    let n = w.min(h).min(max) & !1;
+    if n < 8 {
+        return Ok((vec![], 0));
+    }
+    let c = crop(src, w, (w - n) / 2, (h - n) / 2, n, n);
+    let (sp, _) = tapered(&c, n, n, stop)?;
+    drop(c);
+    let half = (n / 2) as isize;
+    let mut out = vec![0f32; n * n];
+    out.par_chunks_mut(n).enumerate().for_each(|(py, row)| {
+        let fy = py as isize - half;
+        for (px, o) in row.iter_mut().enumerate() {
+            let fx = px as isize - half;
+            let (kx, ky) = if fx < 0 { (-fx, -fy) } else { (fx, fy) };
+            let z = sp.data[kx as usize * n + ky.rem_euclid(n as isize) as usize];
+            *o = (z.norm_sqr().max(1e-20)).log10();
+        }
+    });
+    Ok((out, n))
+}
+
+/// FFT peak mask: keep only soft discs of `radius` FFT bins around the chosen spots and their
+/// mirror images, and the image mean. The mask is 1 inside the radius and falls to 0 at
+/// 1.5 x radius. `spots` is `[bx, by, bx, by, ...]` in cycles across the full image, and `radius`
+/// is in bins of the full image. `bins` is how many bins of this image one bin of the full image
+/// is along x and y: 1 at full size, and about 1 for a reduced copy of the same field of view.
+pub fn bragg(src: &[f32], w: usize, h: usize, spots: &[f64], radius: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
+    let spots: Vec<f64> = spots.chunks_exact(2).flat_map(|q| [q[0], q[1], radius]).collect();
+    bragg_mask(src, w, h, &spots, &[], 0.5, bins, stop)
+}
+
+/// FFT apertures: soft discs around spots and their mirror images. With any spots in `keep`, only
+/// those discs and the image mean are kept; with none, everything is. Then the discs around the
+/// spots in `remove` are taken out. Each spot is `[bx, by, radius]`, the radius in bins of the
+/// full image. A disc is 1 inside its radius and falls to 0 at (1 + `soft`) x radius. Spots and
+/// `bins` are otherwise as for [`bragg`].
+///
+/// The fit of the lattice used to fill the border only extends the image past its edges. It has
+/// no say in which spots are kept.
+#[allow(clippy::too_many_arguments)]
+pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[f64], remove: &[f64], soft: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
+    if keep.is_empty() && !remove.is_empty() {
+        // Only removing: take away exactly what keeping those spots gives, apart from the mean.
+        // Filtering with the mask (1 - discs) instead would leave a few percent of each spot in
+        // the smooth part that is put back unfiltered.
+        let taken = bragg_mask(src, w, h, remove, &[], soft, bins, stop)?;
+        let mean = (src.iter().map(|v| *v as f64).sum::<f64>() / src.len().max(1) as f64) as f32;
+        return Ok(src.iter().zip(&taken).map(|(a, t)| a - (t - mean)).collect());
+    }
+    let (sp, _) = tapered(src, w, h, stop)?;
+    let waves = lattice_waves(&sp, w, h);
+    drop(sp);
+    stop.check()?;
+    let b = Bordered::new(w, h);
+    let (nx, bh) = (b.w / 2 + 1, b.h);
+    // The border makes the FFT finer, so a spot and its disc cover more bins.
+    let (ax, ay) = (b.w as f64 / w as f64 * bins[0], b.h as f64 / h as f64 * bins[1]);
+    let discs = |spots: &[f64]| stamp_discs(spots, soft.clamp(0.0, 2.0), [ax, ay], b.w, nx, bh);
+    if keep.is_empty() {
+        return Ok(src.to_vec());
+    }
+    let mask: Vec<f32> = if remove.is_empty() { discs(keep) } else { discs(keep).into_iter().zip(discs(remove)).map(|(k, r)| k * (1.0 - r)).collect() };
+    let mask = &mask;
+    // Only spots kept: the smooth part holds the background near the edges and is left out.
+    b.run(src, w, h, &waves, false, stop, |kx, ky, _| mask[kx * bh + ky])
+}
+
+/// Soft discs around `spots` (`[bx, by, radius]` each, and their mirrors) on the stored half of an
+/// FFT `bw` wide, `nx` x `bh`.
+fn stamp_discs(spots: &[f64], soft: f64, a: [f64; 2], bw: usize, nx: usize, bh: usize) -> Vec<f32> {
+    let (ax, ay) = (a[0], a[1]);
+    let mut mask = vec![0f32; nx * bh];
+    let b = (bw, bh);
+    for q in spots.chunks_exact(3) {
+        let radius = q[2].max(0.0);
+        let outer = radius * (1.0 + soft);
+        let (reach_x, reach_y) = ((outer * ax).ceil() as isize + 1, (outer * ay).ceil() as isize + 1);
+        let (cx, cy) = (q[0] * ax, q[1] * ay);
+        // Finer than this image can show, as on a reduced preview.
+        if cx.abs() > (b.0 / 2) as f64 || cy.abs() > (bh / 2) as f64 {
+            continue;
+        }
+        let (ix, iy) = (cx.round() as isize, cy.round() as isize);
+        for dy in -reach_y..=reach_y {
+            for dx in -reach_x..=reach_x {
+                let (mut kx, mut ky) = (ix + dx, iy + dy);
+                let d = (((kx as f64 - cx) / ax).powi(2) + ((ky as f64 - cy) / ay).powi(2)).sqrt();
+                let m = if d <= radius {
+                    1.0
+                } else if d >= outer {
+                    continue;
+                } else {
+                    let t = (d - radius) / (outer - radius);
+                    0.5 * (1.0 + (std::f64::consts::PI * t).cos())
+                } as f32;
+                // Stamp the bin, or its mirror if it falls in the half that is not stored.
+                if kx < 0 {
+                    (kx, ky) = (-kx, -ky);
+                }
+                if kx as usize >= nx {
+                    continue;
+                }
+                let i = kx as usize * bh + ky.rem_euclid(bh as isize) as usize;
+                if m > mask[i] {
+                    mask[i] = m;
+                }
+                // Along kx = 0 both of a mirror pair are stored.
+                if kx == 0 {
+                    let j = (-ky).rem_euclid(bh as isize) as usize;
+                    if m > mask[j] {
+                        mask[j] = m;
+                    }
+                }
+            }
+        }
+    }
+    mask
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn white(w: usize, h: usize, sigma: f32) -> Vec<f32> {
+        let mut x = 987654321u32;
+        let mut uniform = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32
+        };
+        (0..w * h)
+            .map(|_| {
+                let (a, b) = (uniform().max(1e-6), uniform());
+                sigma * (-2.0 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
+            })
+            .collect()
+    }
+
+    fn wave(w: usize, h: usize, bx: f32, by: f32) -> Vec<f32> {
+        (0..w * h).map(|i| (std::f32::consts::TAU * (bx * (i % w) as f32 / w as f32 + by * (i / w) as f32 / h as f32)).cos()).collect()
+    }
+
+    #[test]
+    fn a_click_snaps_to_the_spot_and_gives_it_as_cycles_across_the_image() {
+        for (w, h) in [(256usize, 256usize), (320, 180)] {
+            let mut a = white(w, h, 0.2);
+            for (o, v) in a.iter_mut().zip(wave(w, h, 31.0, -14.0)) {
+                *o += v;
+            }
+            let map = SpotMap::new(&a, w, h, &Stop::never()).unwrap();
+            assert_eq!(map.snap(33.0, -12.0, [4.0, 4.0]), Some([31.0, -14.0]), "{w} x {h}");
+            // Clicked on the mirror spot, it gives the same pair.
+            assert_eq!(map.snap(-30.0, 15.0, [3.0, 3.0]), Some([31.0, -14.0]), "{w} x {h}");
+        }
+    }
+
+    #[test]
+    fn a_click_is_not_pulled_to_the_bright_centre() {
+        let (w, h) = (256, 256);
+        // A strong slow variation, and a much weaker spot beside it.
+        let mut a = white(w, h, 0.05);
+        for (o, (s, v)) in a.iter_mut().zip(wave(w, h, 5.0, 0.0).iter().zip(wave(w, h, 12.0, 0.0))) {
+            *o += 40.0 * s + 0.5 * v;
+        }
+        let map = SpotMap::new(&a, w, h, &Stop::never()).unwrap();
+        assert_eq!(map.snap(11.0, 1.0, [4.0, 4.0]), Some([12.0, 0.0]));
+        // Only the centre in reach: nothing to select.
+        assert_eq!(map.snap(0.0, 0.0, [2.0, 2.0]), None);
+    }
+
+    #[test]
+    fn only_the_selected_spot_passes() {
+        let (w, h) = (256, 256);
+        let spots = [(30.0f32, 0.0f32), (15.0, 26.0), (-15.0, 26.0)];
+        let mut a = white(w, h, 0.05);
+        for s in spots {
+            for (o, v) in a.iter_mut().zip(wave(w, h, s.0, s.1)) {
+                *o += v;
+            }
+        }
+        let size = |d: &[f32], s: (f32, f32)| {
+            let sum: f32 = d.iter().zip(wave(w, h, s.0, s.1)).map(|(a, b)| a * b).sum();
+            2.0 * sum / (w * h) as f32
+        };
+        // Selected by its mirror image.
+        let o = bragg(&a, w, h, &[-15.0, -26.0], 3.0, [1.0, 1.0], &Stop::never()).unwrap();
+        assert!((size(&o, spots[1]) - 1.0).abs() < 0.05, "kept {}", size(&o, spots[1]));
+        assert!(size(&o, spots[0]).abs() < 0.02, "left {}", size(&o, spots[0]));
+        assert!(size(&o, spots[2]).abs() < 0.02, "left {}", size(&o, spots[2]));
+    }
+
+    #[test]
+    fn the_noise_level_of_white_noise_is_its_known_power() {
+        let (w, h, sigma) = (256, 192, 3.0f32);
+        let n = noise_profile(&white(w, h, sigma), w, h, &Stop::never()).unwrap();
+        // The transform isn't scaled, so white noise has sigma^2 x w x h power in each bin.
+        let want = ((sigma * sigma) as f64 * (w * h) as f64).log10() as f32;
+        let mut sorted = n.noise.clone();
+        sorted.sort_by(f32::total_cmp);
+        let middle = sorted[sorted.len() / 2];
+        assert!((middle - want).abs() < 0.03, "noise level {middle}, expected {want}");
+        assert_eq!(n.freq.len(), 128);
+        assert_eq!((n.freq[0], *n.freq.last().unwrap()), (1.0 / 256.0, 0.5));
+    }
+
+    #[test]
+    fn a_lattice_spot_raises_the_fft_but_not_the_noise_level() {
+        let (w, h) = (256, 256);
+        let mut a = white(w, h, 1.0);
+        let plain = noise_profile(&a, w, h, &Stop::never()).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                a[y * w + x] += 4.0 * (std::f32::consts::TAU * 32.0 * x as f32 / w as f32).cos();
+            }
+        }
+        let n = noise_profile(&a, w, h, &Stop::never()).unwrap();
+        let ring = n.freq.iter().position(|f| (*f - 32.0 / 256.0).abs() < 1e-6).unwrap();
+        assert!(n.power[ring] > n.noise[ring] + 0.5, "the spot should stand above the noise level");
+        assert!((n.noise[ring] - plain.noise[ring]).abs() < 0.15, "the spot moved the noise level");
+    }
+}

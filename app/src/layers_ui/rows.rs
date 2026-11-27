@@ -1,0 +1,273 @@
+//! The list of layers: one compact row each. Clicking a row opens it in place, with its main
+//! settings. The rest of the selected layer's settings are in the settings bar under the main view,
+//! also here.
+
+use std::sync::Arc;
+
+use browse_core::layers::{Filter, ImageInfo, Kind, ParamDef, Params};
+use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
+
+use super::{ORIGINAL, Show, draw_eye};
+use crate::routing::click_row;
+use crate::App;
+
+const ROW: f32 = 30.0;
+
+impl App {
+    pub(super) fn layer_rows(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
+        let p = self.pal;
+        let ids = self.layers.stacks.get(&k).map_or_else(Vec::new, |s| s.layers.iter().rev().map(|l| l.id).collect::<Vec<_>>());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if ids.is_empty() {
+            self.original_row(ui, info);
+            return;
+        }
+        let selection = self.layers.selection();
+        let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
+        let (mut toggled, mut deleted, mut chosen) = (None, None, None);
+        for (d, id) in ids.iter().enumerate() {
+            let st = &self.layers.stacks[&k];
+            let l = st.layers[st.index(*id).unwrap()].clone();
+            let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
+            rows.push(rect);
+            self.layers.rects.insert(format!("row{d}"), rect);
+            let selected = selection.contains(id);
+            let painter = ui.painter();
+            if self.layers.drag_row == Some(*id) {
+                painter.rect_filled(rect, 4.0, p.hover);
+            } else if selected {
+                painter.rect_filled(rect, 4.0, p.accent_bg);
+            } else if row.hovered() {
+                painter.rect_filled(rect, 4.0, p.hover);
+            }
+            for a in 0..3 {
+                for b in 0..2 {
+                    painter.circle_filled(Pos2::new(rect.left() + 6.0 + b as f32 * 4.0, rect.center().y - 4.0 + a as f32 * 4.0), 1.0, p.text3);
+                }
+            }
+            // Visibility.
+            let eye = Rect::from_center_size(Pos2::new(rect.left() + 27.0, rect.center().y), egui::vec2(22.0, 22.0));
+            let eye_r = ui.interact(eye, ui.scope_id().with(("eye", *id)), Sense::click());
+            draw_eye(ui.painter(), eye.center(), l.on, if eye_r.hovered() { p.text } else if l.on { p.text2 } else { p.text3 });
+            if eye_r.clicked() {
+                toggled = Some((*id, !l.on));
+            }
+            self.layers.rects.insert(format!("eye{d}"), eye);
+            // Delete.
+            let del = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
+            let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click());
+            if del_r.hovered() {
+                ui.painter().rect_filled(del, 3.0, p.line2);
+            }
+            ui.painter().text(del.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), if del_r.hovered() { p.text } else { p.text2 });
+            if del_r.clicked() {
+                deleted = Some(*id);
+            }
+            self.layers.rects.insert(format!("del{d}"), del);
+            // A slow layer's Run or Stop, and its progress.
+            let mut right = del.left() - 3.0;
+            if l.filter.slow() {
+                let status = self.layers.engine.slow_status(*id);
+                let running = status.is_some_and(|x| x.running && x.current);
+                let b = Rect::from_min_max(Pos2::new(right - 40.0, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
+                let button = egui::Button::new(RichText::new(if running { "Stop" } else { "Run" }).size(11.0));
+                if ui.put(b, button).clicked() {
+                    if running {
+                        self.layers.engine.stop_slow(*id);
+                    } else {
+                        self.layers.slow_issued.remove(id);
+                        self.layers.slow_want.insert(*id);
+                    }
+                }
+                right = b.left() - 3.0;
+                if running {
+                    let fraction = self.layers.engine.slow_detail(*id).map_or(0.0, |x| x.1);
+                    let y = rect.bottom() - 1.0;
+                    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(2.0, p.line2));
+                    ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.left() + rect.width() * fraction, y)], Stroke::new(2.0, p.accent));
+                }
+            }
+            // Name and short summary.
+            let x = rect.left() + 42.0;
+            let clip = ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right.max(x + 10.0), rect.bottom())));
+            let name = clip.layout_no_wrap(l.filter.name().to_string(), egui::FontId::proportional(12.5), if l.on { p.text } else { p.text3 });
+            let name_w = name.size().x;
+            clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
+            let has_run = l.filter.slow() && self.layers.engine.slow_status(*id).is_some();
+            let arrival = self.layers.follow.row_note(&l, has_run, self.layers.slow_want.contains(id));
+            let (sub, col) = match (self.layers.errors.get(id), arrival) {
+                (Some(e), _) => (e.clone(), p.warn),
+                (None, Some(t)) => (t.to_string(), p.warn),
+                (None, None) => (l.filter.summary(&l.params, info), p.text3),
+            };
+            clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), col);
+            if row.clicked() {
+                let m = ui.input(|i| i.modifiers);
+                chosen = Some((*id, m.command || m.ctrl, m.shift));
+            }
+            if row.drag_started() {
+                self.layers.drag_row = Some(*id);
+            }
+            // The one selected row opens here.
+            if self.layers.selected == Some(*id) {
+                self.layers.open_area = None;
+                self.open_row(ui, k);
+            }
+        }
+        self.original_row(ui, info);
+        // Dragging a row: show where it would land, and move it on release.
+        if let Some(id) = self.layers.drag_row {
+            if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                let slot = rows.iter().position(|r| pos.y < r.center().y).unwrap_or(rows.len());
+                let y = if slot < rows.len() { rows[slot].top() - 1.0 } else { rows[rows.len() - 1].bottom() + 1.0 };
+                let r = ui.max_rect();
+                ui.painter().line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], Stroke::new(2.0, p.accent));
+                if ui.input(|i| i.pointer.any_released()) {
+                    let n = ids.len();
+                    let cur = ids.iter().position(|x| *x == id).unwrap_or(0);
+                    let to_disp = if slot > cur { slot - 1 } else { slot };
+                    if to_disp != cur {
+                        self.layers.stacks.get_mut(&k).unwrap().move_to(id, n - 1 - to_disp);
+                        self.layers.dirty = true;
+                    }
+                    self.layers.drag_row = None;
+                }
+            }
+            if !ui.input(|i| i.pointer.any_down()) {
+                self.layers.drag_row = None;
+            }
+        }
+        if let Some((id, on)) = toggled {
+            self.layers.stacks.get_mut(&k).unwrap().set_on(id, on);
+            self.layers.dirty = true;
+        }
+        if let Some(id) = deleted {
+            self.layers.stacks.get_mut(&k).unwrap().remove(id);
+            let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
+            self.layers.set_selection(left);
+            self.layers.dirty = true;
+        } else if let Some((id, ctrl, shift)) = chosen {
+            let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
+            self.layers.set_selection(s);
+            self.layers.anchor = anchor;
+        }
+    }
+
+    /// The Original row at the bottom: the file's own image, which every layer starts from. It
+    /// can't be switched off, moved or deleted. Selecting it shows the image as it is in the file.
+    fn original_row(&mut self, ui: &mut egui::Ui, info: &ImageInfo) {
+        let p = self.pal;
+        let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
+        self.layers.note_rect("original", rect);
+        let selected = self.layers.original_selected();
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect, 4.0, p.accent_bg);
+        } else if row.hovered() {
+            painter.rect_filled(rect, 4.0, p.hover);
+        }
+        // A small picture frame where other rows have their eye.
+        let icon = Rect::from_center_size(Pos2::new(rect.left() + 27.0, rect.center().y), egui::vec2(14.0, 11.0));
+        painter.rect_stroke(icon, 1.5, Stroke::new(1.2, p.text2), egui::StrokeKind::Inside);
+        painter.line_segment([icon.left_bottom() + egui::vec2(2.0, -2.0), icon.center() + egui::vec2(0.0, 1.0)], Stroke::new(1.0, p.text2));
+        painter.line_segment([icon.center() + egui::vec2(0.0, 1.0), icon.right_bottom() + egui::vec2(-2.0, -2.0)], Stroke::new(1.0, p.text2));
+        let x = rect.left() + 42.0;
+        let clip = ui.painter().with_clip_rect(rect);
+        let name = clip.layout_no_wrap("Original".to_string(), egui::FontId::proportional(12.5), p.text);
+        let name_w = name.size().x;
+        clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
+        if let Some(c) = info.channels.get(info.channel).filter(|c| !c.is_empty()) {
+            clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(11.0), p.text3);
+        }
+        if row.clicked() {
+            let now = if selected { Vec::new() } else { vec![ORIGINAL] };
+            self.layers.set_selection(now);
+        }
+    }
+
+    /// The open row: its main settings.
+    fn open_row(&mut self, ui: &mut egui::Ui, k: (u64, usize)) {
+        let Some(mut o) = self.open_layer().filter(|o| o.k == k) else { return };
+        let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
+            self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Main)
+        });
+        self.layers.open_area = Some(inner.response.rect);
+        self.apply_settings(&o, inner.inner);
+    }
+
+    /// The selected layer, with what drawing its settings needs.
+    pub(crate) fn open_layer(&self) -> Option<OpenLayer> {
+        let id = self.layers.selected?;
+        let src = self.layers.source.as_ref()?;
+        let k = (src.id.0, src.id.1);
+        let st = self.layers.stacks.get(&k)?;
+        let l = &st.layers[st.index(id)?];
+        let info = src.info.clone();
+        Some(OpenLayer { k, id, filter: l.filter.clone(), defs: l.filter.params(&info), vals: l.params.clone(), info })
+    }
+
+    /// The selected layer has settings beyond its main ones, so the settings bar shows.
+    pub(crate) fn settings_bar_wanted(&self) -> bool {
+        self.open_layer().is_some_and(|o| o.has_more())
+    }
+
+    /// The settings bar under the main view: the selected layer's settings other than its main
+    /// ones, its plot and explanation, side by side.
+    pub(crate) fn settings_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(mut o) = self.open_layer() else { return };
+        let p = self.pal;
+        let out = egui::ScrollArea::vertical().id_salt("settings bar").auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(RichText::new(o.filter.name()).size(12.5).strong().color(p.text));
+            ui.add_space(4.0);
+            // After a run, the components first: what is tuned most then.
+            let (bc, bd, br) = self.component_row(ui, &mut o).unwrap_or_default();
+            let (c, d, r) = self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Bar);
+            let (ec, ed, er) = self.layer_tool_extras(ui, &mut o);
+            (c || ec || bc, d || ed || bd, r || er || br)
+        });
+        self.apply_settings(&o, out.inner);
+    }
+
+    /// Keep settings changed in the row or the bar.
+    pub(super) fn apply_settings(&mut self, o: &OpenLayer, (changed, dragging, released): (bool, bool, bool)) {
+        if changed {
+            if let Some(st) = self.layers.stacks.get_mut(&o.k) {
+                if let Some(j) = st.index(o.id) {
+                    st.layers[j].params = o.vals.clone();
+                    self.layers.dirty = true;
+                }
+            }
+        }
+        self.layers.dragging_slider |= dragging;
+        self.layers.released |= released;
+    }
+}
+
+/// The selected layer and what drawing its settings needs.
+#[derive(Clone)]
+pub(crate) struct OpenLayer {
+    pub k: (u64, usize),
+    pub id: u64,
+    pub filter: Arc<dyn Filter>,
+    pub defs: Vec<ParamDef>,
+    pub vals: Params,
+    pub info: ImageInfo,
+}
+
+impl OpenLayer {
+    /// Anything for the settings bar: settings beyond the main ones, a plot, the controls of a
+    /// slow filter, what the tool measured, a mask, or Bragg's spot list.
+    pub fn has_more(&self) -> bool {
+        // A filter with its plot in its row keeps everything there.
+        let in_row = self.filter.plot_in_row();
+        if self.filter.details_tab().is_some() || (self.filter.fft_overlay() && !in_row) || self.filter.id() == "bragg" {
+            return true;
+        }
+        let main = self.filter.main_settings();
+        let shown = |pi: usize| {
+            let d = &self.defs[pi];
+            !matches!(d.kind, Kind::Points) && d.show_if.is_none_or(|(c, a)| a.contains(&self.vals[c].choice()))
+        };
+        (0..self.defs.len()).any(|pi| !main.contains(&pi) && shown(pi)) || self.filter.slow() || (self.filter.plot(&self.vals, &self.info).is_some() && !in_row)
+    }
+}

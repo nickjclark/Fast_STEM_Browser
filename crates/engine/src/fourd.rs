@@ -1,0 +1,1243 @@
+//! 4D-STEM: a diffraction pattern at every scan position. The data is far larger than an image
+//! (one MoS2 scan here is 254 x 255 patterns of 515 x 515, 17 GB), so it is never read whole:
+//! frames are read one at a time, and the scan images come from one pass over all of them,
+//! spread over every core.
+//!
+//! Read so far:
+//! - HyperSpy and pyxem files (`.hspy`, `.hdf5`, `.h5`) whose signal has two navigation and two
+//!   signal axes, with each frame stored as it is or compressed with deflate (and shuffle).
+//! - Merlin `.mib` files of assembled frames (`U08`, `U16`, `U32`): each frame is a text header
+//!   and big-endian pixels. The scan's shape isn't in the file. Each header has the frame's time:
+//!   a row ends where the time to the next frame is much longer (the beam flying back), and the
+//!   frame before that gap, which also collects counts during the flyback, is left out. Frames
+//!   before the first regular row are left out too. Without such gaps, the scan is taken as
+//!   square when the number of frames is a square, else one row.
+
+use std::path::Path;
+
+use rayon::prelude::*;
+
+pub mod com;
+pub mod prep;
+pub mod reduce;
+pub mod ssb;
+
+use crate::layers::Stop;
+use crate::reader::{Px, hspy};
+
+/// One axis's step and unit, e.g. 0.04 "nm" or 0.25 "mrad". The unit is empty when the file
+/// gives none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub size: f64,
+    pub unit: String,
+}
+
+/// A 4D-STEM data set, open for reading.
+pub struct Cube {
+    /// Scan rows and columns.
+    pub scan: [usize; 2],
+    /// Detector rows and columns: the size of each diffraction pattern.
+    pub det: [usize; 2],
+    pub px: Px,
+    /// Scan step (along x) and pattern pixel size, if the file gives them.
+    pub scan_step: Option<Step>,
+    pub det_step: Option<Step>,
+    /// Pattern pixels to leave out, as the file marks them (pyxem's `data/mask`: the Merlin's
+    /// cross and hot pixels).
+    pub mask: Option<Vec<bool>>,
+    /// The frames come from a Merlin Quad (2 x 2 chips), whose pixels along the chips' inner
+    /// edges, a cross through the middle, are wider than the rest.
+    pub quad: bool,
+    /// The whole file, mapped into memory: every core reads its own frames from it at once
+    /// (reads through one Windows file handle wait for each other).
+    map: memmap2::Mmap,
+    frames: Frames,
+}
+
+/// Where each frame's bytes are.
+enum Frames {
+    /// One HDF5 chunk per frame, in scan order: its address and stored size, and the filters to
+    /// undo (shuffle, then deflate, as applied on writing).
+    Chunks { at: Vec<(u64, u64)>, deflate: bool, shuffle: bool },
+    /// Frames one after another: the first frame's pixels at `first`, the next `stride` bytes
+    /// on. Pixels big-endian when `big`. Scan row `y` starts at frame `skip + y * row` of the
+    /// file.
+    Strided { first: u64, stride: u64, big: bool, skip: usize, row: usize },
+}
+
+/// What one pass over every frame gives.
+pub struct Pass {
+    /// One scan image per detector, row-major, scan rows x columns.
+    pub images: Vec<Vec<f32>>,
+    /// The mean pattern, detector rows x columns.
+    pub mean: Vec<f32>,
+}
+
+/// A virtual detector: the detector pixels it collects, each with its weight.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detector {
+    pub pixels: Vec<(u32, f32)>,
+}
+
+impl Detector {
+    /// Every pixel whose centre is at least `r0` and less than `r1` pixels from (`cx`, `cy`):
+    /// a disc (bright field) when `r0` is 0, a ring (annular dark field) otherwise.
+    pub fn ring(det: [usize; 2], cx: f64, cy: f64, r0: f64, r1: f64) -> Self {
+        let (h, w) = (det[0], det[1]);
+        let mut pixels = Vec::new();
+        let (y0, y1) = (((cy - r1).floor().max(0.0)) as usize, ((cy + r1).ceil().max(0.0) as usize).min(h));
+        let (x0, x1) = (((cx - r1).floor().max(0.0)) as usize, ((cx + r1).ceil().max(0.0) as usize).min(w));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy);
+                if d >= r0 && d < r1 {
+                    pixels.push(((y * w + x) as u32, 1.0));
+                }
+            }
+        }
+        Detector { pixels }
+    }
+}
+
+impl Cube {
+    pub fn frames(&self) -> usize {
+        self.scan[0] * self.scan[1]
+    }
+
+    /// Read a file of frames one after another as a scan of `rows` x `cols` from frame `skip`,
+    /// every row `cols` frames long. Files of chunks keep their own shape.
+    pub fn set_scan(&mut self, rows: usize, cols: usize, skip: usize) {
+        if let Frames::Strided { skip: s, row, .. } = &mut self.frames {
+            (*s, *row) = (skip, cols);
+            self.scan = [rows, cols];
+        }
+    }
+
+    /// The mask on patterns binned `bin` x `bin`: the file's, and if `cross` is given, the rows
+    /// and columns within `cross` pixels of the pattern's middle (the Merlin Quad's cross; 1
+    /// takes the two middle rows and columns). A binned pixel is left out if any pixel in it is.
+    pub fn mask_binned(&self, bin: usize, cross: Option<usize>) -> Option<Vec<bool>> {
+        if self.mask.is_none() && cross.is_none_or(|c| c == 0) {
+            return None;
+        }
+        let bin = bin.max(1);
+        let (h, w) = (self.det[0], self.det[1]);
+        let (dh, dw) = (h / bin, w / bin);
+        let in_cross = |v: usize, side: usize| cross.is_some_and(|c| c > 0 && v + c >= side / 2 && v < side / 2 + c);
+        let mut out = vec![false; dh * dw];
+        for y in 0..dh * bin {
+            for x in 0..dw * bin {
+                if self.mask.as_ref().is_some_and(|m| m[y * w + x]) || in_cross(y, h) || in_cross(x, w) {
+                    out[(y / bin) * dw + x / bin] = true;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// `size` bytes of the file from `at`.
+    fn bytes_at(&self, at: u64, size: u64) -> Result<&[u8], String> {
+        let end = at.checked_add(size).filter(|e| *e <= self.map.len() as u64).ok_or("the file is shorter than its header says")?;
+        Ok(&self.map[at as usize..end as usize])
+    }
+
+    /// The pixel bytes of frame `i` (scan row-major), little-endian, filters undone: straight from
+    /// the file when they can be, else in `raw`. Reusing the buffers matters: 32 cores each
+    /// allocating a megabyte a frame wait for one another in the allocator.
+    fn raw<'a>(&'a self, i: usize, raw: &'a mut Vec<u8>, inflater: &mut flate2::Decompress) -> Result<&'a [u8], String> {
+        let n = self.det[0] * self.det[1] * self.px.bytes();
+        Ok(match &self.frames {
+            Frames::Chunks { at, deflate, shuffle } => {
+                let (addr, size) = *at.get(i).ok_or("no such frame")?;
+                let stored = self.bytes_at(addr, size)?;
+                if *deflate {
+                    raw.resize(n, 0);
+                    inflater.reset(true);
+                    let r = inflater.decompress(stored, raw, flate2::FlushDecompress::Finish).map_err(|e| format!("can't decompress frame {i}: {e}"))?;
+                    if inflater.total_out() < n as u64 || r == flate2::Status::BufError {
+                        return Err(format!("frame {i} holds {} bytes, not {n}", inflater.total_out()));
+                    }
+                } else {
+                    if stored.len() < n {
+                        return Err(format!("frame {i} holds {} bytes, not {n}", stored.len()));
+                    }
+                    raw.clear();
+                    raw.extend_from_slice(&stored[..n]);
+                }
+                if *shuffle && self.px.bytes() > 1 {
+                    *raw = unshuffle(raw, self.px.bytes());
+                }
+                raw
+            }
+            Frames::Strided { first, stride, big, skip, row } => {
+                if i >= self.frames() {
+                    return Err("no such frame".into());
+                }
+                let f = skip + (i / self.scan[1]) * row + i % self.scan[1];
+                let at = self.bytes_at(first + f as u64 * stride, n as u64)?;
+                if *big && self.px.bytes() > 1 {
+                    raw.clear();
+                    raw.extend_from_slice(at);
+                    for c in raw.chunks_exact_mut(self.px.bytes()) {
+                        c.reverse();
+                    }
+                    raw
+                } else {
+                    at
+                }
+            }
+        })
+    }
+
+    /// Frame `i` (scan row-major) into `s.f` as numbers, detector rows x columns.
+    fn decode(&self, i: usize, s: &mut Scratch) -> Result<(), String> {
+        let r = self.raw(i, &mut s.raw, &mut s.inflater)?;
+        to_f32_into(r, self.px, &mut s.f);
+        Ok(())
+    }
+
+    /// Frame `i` (scan row-major) as numbers, detector rows x columns.
+    pub fn frame(&self, i: usize) -> Result<Vec<f32>, String> {
+        let mut s = Scratch::new();
+        self.decode(i, &mut s)?;
+        Ok(s.f)
+    }
+
+    /// The pattern at scan row `y`, column `x`.
+    pub fn pattern(&self, y: usize, x: usize) -> Result<Vec<f32>, String> {
+        if y >= self.scan[0] || x >= self.scan[1] {
+            return Err("outside the scan".into());
+        }
+        self.frame(y * self.scan[1] + x)
+    }
+
+    /// Each pattern's total counts, as a scan image, from about `most` patterns spread over the
+    /// scan: each one fills the square of scan positions around it. What a 4D file shows as soon
+    /// as it opens, and its thumbnail; holding the file gives the exact totals.
+    pub fn coarse_sums(&self, most: usize, stop: &Stop) -> Result<Vec<f32>, String> {
+        let [sh, sw] = self.scan;
+        let step = ((sh * sw) as f64 / most.max(1) as f64).sqrt().ceil().max(1.0) as usize;
+        let (gh, gw) = (sh.div_ceil(step), sw.div_ceil(step));
+        let picked: Vec<f32> = (0..gh * gw)
+            .into_par_iter()
+            .map_init(Scratch::new, |sc, g| -> Result<f32, String> {
+                stop.check().map_err(|_| "stopped".to_string())?;
+                let (y, x) = ((g / gw) * step + step / 2, (g % gw) * step + step / 2);
+                self.decode(y.min(sh - 1) * sw + x.min(sw - 1), sc)?;
+                Ok(sc.f.iter().map(|v| *v as f64).sum::<f64>() as f32)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((0..sh * sw).map(|i| picked[(i / sw / step) * gw + (i % sw) / step]).collect())
+    }
+
+    /// Each pattern's total counts, as a scan image, from every pattern.
+    pub fn sums(&self, stop: &Stop) -> Result<Vec<f32>, String> {
+        let n = self.frames();
+        let mut out = vec![0f32; n];
+        out.par_chunks_mut(BLOCK).enumerate().try_for_each_init(Scratch::new, |sc, (k, part)| -> Result<(), String> {
+            stop.check().map_err(|_| "stopped".to_string())?;
+            for (j, o) in part.iter_mut().enumerate() {
+                self.decode(k * BLOCK + j, sc)?;
+                *o = sc.f.iter().map(|v| *v as f64).sum::<f64>() as f32;
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Every frame read once: each detector's scan image and the mean pattern. Scan rows are
+    /// shared out over the cores; `stop` ends it early with an error.
+    pub fn pass(&self, dets: &[Detector], stop: &Stop) -> Result<Pass, String> {
+        let [sh, sw] = self.scan;
+        let np = self.det[0] * self.det[1];
+        let nd = dets.len();
+        // Per row: its pixels of each image, and that row's sum of patterns.
+        let rows: Vec<(Vec<f32>, Vec<f64>)> = (0..sh)
+            .into_par_iter()
+            .map(|y| -> Result<(Vec<f32>, Vec<f64>), String> {
+                stop.check().map_err(|_| "stopped".to_string())?;
+                let mut img = vec![0f32; nd * sw];
+                let mut sum = vec![0f64; np];
+                let mut sc = Scratch::new();
+                for x in 0..sw {
+                    self.decode(y * sw + x, &mut sc)?;
+                    let f = &sc.f;
+                    for (s, v) in sum.iter_mut().zip(f) {
+                        *s += *v as f64;
+                    }
+                    for (k, d) in dets.iter().enumerate() {
+                        img[k * sw + x] = d.pixels.iter().map(|(p, wt)| f.get(*p as usize).copied().unwrap_or(0.0) * wt).sum();
+                    }
+                }
+                Ok((img, sum))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut images = vec![vec![0f32; sh * sw]; nd];
+        let mut total = vec![0f64; np];
+        for (y, (img, sum)) in rows.into_iter().enumerate() {
+            for k in 0..nd {
+                images[k][y * sw..(y + 1) * sw].copy_from_slice(&img[k * sw..(k + 1) * sw]);
+            }
+            for (t, s) in total.iter_mut().zip(&sum) {
+                *t += s;
+            }
+        }
+        let n = (sh * sw).max(1) as f64;
+        Ok(Pass { images, mean: total.iter().map(|t| (t / n) as f32).collect() })
+    }
+}
+
+/// Buffers for reading frames, kept by each core for a run of frames.
+struct Scratch {
+    raw: Vec<u8>,
+    f: Vec<f32>,
+    inflater: flate2::Decompress,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Scratch { raw: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true) }
+    }
+}
+
+/// Every frame held in memory, the patterns binned `bin` x `bin` if the full ones don't fit, so
+/// virtual images can follow a detector as it is dragged.
+///
+/// Held pixel by pixel: all of one pattern pixel's values over the scan sit together, in scan
+/// order. A detector's image is then a sum of whole runs of memory, one per pixel it collects,
+/// and moving a detector only adds and takes away the runs of the pixels its edge passes over.
+/// The mean pattern, and the matrix for PCA or NMF, are read the same way.
+pub struct Held {
+    pub scan: [usize; 2],
+    /// Pattern rows and columns after binning.
+    pub det: [usize; 2],
+    pub bin: usize,
+    /// The mean pattern, binned.
+    pub mean: Vec<f32>,
+    data: HeldData,
+}
+
+enum HeldData {
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+    F32(Vec<f32>),
+    /// Rebuilt from components: never written out, worked out where it is read.
+    Rank(Rank),
+}
+
+/// Data rebuilt from components: the mean pattern (PCA; zeros for NMF) plus each component's
+/// pattern times its scan map.
+struct Rank {
+    mean: Vec<f32>,
+    patterns: Vec<Vec<f32>>,
+    maps: Vec<Vec<f32>>,
+}
+
+impl Rank {
+    /// Pattern pixel `p` at scan position `i`.
+    fn at(&self, p: usize, i: usize) -> f32 {
+        self.mean[p] + self.patterns.iter().zip(&self.maps).map(|(pat, map)| pat[p] * map[i]).sum::<f32>()
+    }
+
+    /// The mean pattern over the scan.
+    fn mean_pattern(&self, n: usize) -> Vec<f32> {
+        let avg: Vec<f32> = self.maps.iter().map(|m| (m.iter().map(|v| *v as f64).sum::<f64>() / n.max(1) as f64) as f32).collect();
+        (0..self.mean.len()).map(|p| self.mean[p] + self.patterns.iter().zip(&avg).map(|(pat, a)| pat[p] * a).sum::<f32>()).collect()
+    }
+}
+
+/// Bytes per held pixel for data of type `px` binned `bin` x `bin`: the smallest type that holds
+/// the sums.
+fn held_bytes(px: Px, bin: usize) -> usize {
+    let most = match px {
+        Px::U8 => 255,
+        Px::U16 => 65535,
+        _ => return 4,
+    } * bin * bin;
+    if most <= 255 { 1 } else if most <= 65535 { 2 } else { 4 }
+}
+
+impl Cube {
+    /// Memory a held copy binned `bin` x `bin` takes.
+    pub fn held_size(&self, bin: usize) -> u64 {
+        let bin = bin.max(1);
+        (self.frames() * (self.det[0] / bin) * (self.det[1] / bin) * held_bytes(self.px, bin)) as u64
+    }
+
+    /// The least binning whose held copy fits in `room` bytes, or `None` if even 16 x 16 doesn't.
+    pub fn bin_for(&self, room: u64) -> Option<usize> {
+        [1, 2, 4, 8, 16].into_iter().find(|b| self.held_size(*b) <= room)
+    }
+
+    /// Read every frame into memory, binned `bin` x `bin`. `done` counts the frames read, for a
+    /// progress bar; `stop` ends it early with an error.
+    pub fn hold(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize) -> Result<Held, String> {
+        self.hold_with(bin, stop, done, None)
+    }
+
+    /// As [`Cube::hold`], also writing each pattern's total counts into `sums` (f32 bits, one per
+    /// scan position) as it goes, so the summed image can be shown while the file is read.
+    pub fn hold_with(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>) -> Result<Held, String> {
+        match held_bytes(self.px, bin.max(1)) {
+            1 => self.hold_as::<u8>(bin, stop, done, sums).map(|(d, h)| h.with(HeldData::U8(d))),
+            2 => self.hold_as::<u16>(bin, stop, done, sums).map(|(d, h)| h.with(HeldData::U16(d))),
+            _ => self.hold_as::<f32>(bin, stop, done, sums).map(|(d, h)| h.with(HeldData::F32(d))),
+        }
+    }
+
+    /// Holding goes a group of frames at a time, in two stages that overlap from one group to the
+    /// next. First every core unpacks frames into the group's buffer, frame after frame (8-bit
+    /// counts stay 8-bit), noting each one's total. Then every core takes its own range of pixels
+    /// and writes each pixel's run for the group in one piece. Writing the pixel-by-pixel layout straight from single frames scatters
+    /// 64-byte pieces over the whole of memory, which is slow on the processor's address
+    /// translation (and took twice as long).
+    fn hold_as<T: Cell>(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>) -> Result<(Vec<T>, Held), String> {
+        use std::sync::atomic::Ordering;
+        let bin = bin.max(1);
+        let n = self.frames();
+        let (dh, dw) = (self.det[0] / bin, self.det[1] / bin);
+        let per = dh * dw;
+        let mut data: Vec<T> = vec![T::default(); per * n];
+        let out = SharedOut(data.as_mut_ptr());
+        let group = (GROUP_BYTES / (per * std::mem::size_of::<T>()).max(1)).clamp(64, 8192).min(n.max(1));
+        let bytes = matches!(self.px, Px::U8);
+        // Stage one: frames g0.. of one group, unpacked into `buf` frame after frame.
+        let unpack = |g0: usize, buf: &mut [T]| -> Result<usize, String> {
+            let m = group.min(n - g0);
+            buf[..m * per].par_chunks_mut(per).enumerate().try_for_each_init(Scratch::new, |sc, (f, dst)| -> Result<(), String> {
+                stop.check().map_err(|_| "stopped".to_string())?;
+                let i = g0 + f;
+                let total = if bytes {
+                    // 8-bit counts are copied or binned as integers, never through floats.
+                    let r = self.raw(i, &mut sc.raw, &mut sc.inflater)?;
+                    bin_bytes_into(r, self.det[1], bin, dh, dw, dst);
+                    r.iter().map(|v| *v as u32).sum::<u32>() as f32
+                } else {
+                    self.decode(i, sc)?;
+                    bin_into(&sc.f, self.det[1], bin, dh, dw, dst);
+                    sc.f.iter().sum::<f32>()
+                };
+                if let Some(s) = sums.and_then(|s| s.get(i)) {
+                    s.store(total.to_bits(), Ordering::Relaxed);
+                }
+                Ok(())
+            })?;
+            Ok(m)
+        };
+        // Stage two: a group's `m` frames turned round into the held data. Tiles of TILE pixels x
+        // TILE frames each touch about 2 x TILE pages, which the processor's address translation
+        // keeps, and write pieces TILE values long.
+        let turn = |g0: usize, m: usize, buf: &[T]| {
+            (0..per.div_ceil(TILE)).into_par_iter().for_each(|t| {
+                let (p0, p1) = (t * TILE, ((t + 1) * TILE).min(per));
+                for f0 in (0..m).step_by(TILE) {
+                    let f1 = (f0 + TILE).min(m);
+                    for p in p0..p1 {
+                        // SAFETY: tile t alone writes pixels p0..p1, and only this group's stretch.
+                        let run = unsafe { std::slice::from_raw_parts_mut(out.at(p * n + g0 + f0), f1 - f0) };
+                        for (k, r) in run.iter_mut().enumerate() {
+                            *r = buf[(f0 + k) * per + p];
+                        }
+                    }
+                }
+            });
+            done.fetch_add(m, Ordering::Relaxed);
+        };
+        // The two stages overlap: one group turns round while the next unpacks.
+        let (mut a, mut b) = (vec![T::default(); group * per], vec![T::default(); group * per]);
+        let mut last: Option<(usize, usize)> = None;
+        for g0 in (0..n).step_by(group) {
+            let (ra, _) = rayon::join(|| unpack(g0, &mut a), || {
+                if let Some((p0, pm)) = last {
+                    turn(p0, pm, &b);
+                }
+            });
+            last = Some((g0, ra?));
+            std::mem::swap(&mut a, &mut b);
+        }
+        if let Some((p0, pm)) = last {
+            turn(p0, pm, &b);
+        }
+        let mean: Vec<f32> = data.par_chunks(n.max(1)).map(|run| (run.iter().map(|v| v.f() as f64).sum::<f64>() / n.max(1) as f64) as f32).collect();
+        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()) }))
+    }
+}
+
+/// The most a group of frames being held takes in memory.
+const GROUP_BYTES: usize = 1 << 30;
+
+/// Frames per block of the summed images, for one core.
+const BLOCK: usize = 64;
+/// Pixels, and frames, turned round together by one core when holding.
+const TILE: usize = 256;
+
+/// A pointer into the held data that every core writes its own part of.
+#[derive(Clone, Copy)]
+struct SharedOut<T>(*mut T);
+unsafe impl<T> Send for SharedOut<T> {}
+unsafe impl<T> Sync for SharedOut<T> {}
+impl<T> SharedOut<T> {
+    fn at(self, i: usize) -> *mut T {
+        // SAFETY: callers stay inside the allocation.
+        unsafe { self.0.add(i) }
+    }
+}
+
+/// A held pixel's type.
+trait Cell: Copy + Default + Send + Sync + 'static {
+    fn of(v: f32) -> Self;
+    fn f(self) -> f32;
+}
+impl Cell for u8 {
+    fn of(v: f32) -> Self {
+        v as u8
+    }
+    fn f(self) -> f32 {
+        self as f32
+    }
+}
+impl Cell for u16 {
+    fn of(v: f32) -> Self {
+        v as u16
+    }
+    fn f(self) -> f32 {
+        self as f32
+    }
+}
+impl Cell for f32 {
+    fn of(v: f32) -> Self {
+        v
+    }
+    fn f(self) -> f32 {
+        self
+    }
+}
+
+/// An 8-bit frame `w` wide binned `bin` x `bin` into `dst`, `dh` x `dw`, with integer sums.
+fn bin_bytes_into<T: Cell>(f: &[u8], w: usize, bin: usize, dh: usize, dw: usize, dst: &mut [T]) {
+    if bin == 1 {
+        for (d, v) in dst.iter_mut().zip(f) {
+            *d = T::of(*v as f32);
+        }
+        return;
+    }
+    let mut row = vec![0u32; dw];
+    for oy in 0..dh {
+        row.fill(0);
+        for y in oy * bin..(oy + 1) * bin {
+            for (x, v) in f[y * w..y * w + dw * bin].iter().enumerate() {
+                row[x / bin] += *v as u32;
+            }
+        }
+        for (d, v) in dst[oy * dw..(oy + 1) * dw].iter_mut().zip(&row) {
+            *d = T::of(*v as f32);
+        }
+    }
+}
+
+/// A frame `w` wide binned `bin` x `bin` into `dst`, `dh` x `dw`.
+fn bin_into<T: Cell>(f: &[f32], w: usize, bin: usize, dh: usize, dw: usize, dst: &mut [T]) {
+    if bin == 1 {
+        for (d, v) in dst.iter_mut().zip(f) {
+            *d = T::of(*v);
+        }
+        return;
+    }
+    let mut row = vec![0f32; dw];
+    for oy in 0..dh {
+        row.fill(0.0);
+        for y in oy * bin..(oy + 1) * bin {
+            for (x, v) in f[y * w..y * w + dw * bin].iter().enumerate() {
+                row[x / bin] += v;
+            }
+        }
+        for (d, v) in dst[oy * dw..(oy + 1) * dw].iter_mut().zip(&row) {
+            *d = T::of(*v);
+        }
+    }
+}
+
+/// Scan positions summed together by one core.
+const SPAN: usize = 4096;
+
+impl Held {
+    fn with(mut self, d: HeldData) -> Self {
+        self.data = d;
+        self
+    }
+
+    fn n(&self) -> usize {
+        self.scan[0] * self.scan[1]
+    }
+
+    /// Held data from numbers already pixel by pixel (`det` pixels, each a run over the scan).
+    #[cfg(test)]
+    pub(crate) fn from_f32(scan: [usize; 2], det: [usize; 2], data: Vec<f32>) -> Self {
+        let n = scan[0] * scan[1];
+        let mean = data.chunks(n).map(|r| r.iter().sum::<f32>() / n as f32).collect();
+        Held { scan, det, bin: 1, mean, data: HeldData::F32(data) }
+    }
+
+    /// Data rebuilt from components: `mean` (one value per pattern pixel; zeros for none) plus
+    /// each of `patterns` (on patterns `det`, binned `bin`) times its scan map in `maps`. Read
+    /// like any held data, it is never written out: a detector image from k components is k
+    /// sums.
+    pub fn rank(scan: [usize; 2], det: [usize; 2], bin: usize, mean: Vec<f32>, patterns: Vec<Vec<f32>>, maps: Vec<Vec<f32>>) -> Held {
+        let r = Rank { mean, patterns, maps };
+        let m = r.mean_pattern(scan[0] * scan[1]);
+        Held { scan, det, bin, mean: m, data: HeldData::Rank(r) }
+    }
+
+    /// Whether this is data rebuilt from components.
+    pub fn is_rebuilt(&self) -> bool {
+        matches!(self.data, HeldData::Rank(_))
+    }
+
+    /// Add pattern pixel `p`'s values over the scan to `out`, one per scan position.
+    pub(crate) fn add_run(&self, p: usize, out: &mut [f32]) {
+        let n = self.n();
+        if let HeldData::Rank(r) = &self.data {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o += r.at(p, i);
+            }
+            return;
+        }
+        fn add<T: Cell>(d: &[T], out: &mut [f32]) {
+            for (o, v) in out.iter_mut().zip(d) {
+                *o += v.f();
+            }
+        }
+        match &self.data {
+            HeldData::U8(d) => add(&d[p * n..(p + 1) * n], out),
+            HeldData::U16(d) => add(&d[p * n..(p + 1) * n], out),
+            HeldData::F32(d) => add(&d[p * n..(p + 1) * n], out),
+            HeldData::Rank(_) => {}
+        }
+    }
+
+    /// The pattern at scan row `y`, column `x`, binned.
+    pub fn pattern(&self, y: usize, x: usize) -> Vec<f32> {
+        let n = self.n();
+        let i = y.min(self.scan[0].saturating_sub(1)) * self.scan[1] + x.min(self.scan[1].saturating_sub(1));
+        let per = self.det[0] * self.det[1];
+        fn get<T: Cell>(d: &[T], n: usize, i: usize, per: usize) -> Vec<f32> {
+            (0..per).into_par_iter().map(|p| d[p * n + i].f()).collect()
+        }
+        match &self.data {
+            HeldData::U8(d) => get(d, n, i, per),
+            HeldData::U16(d) => get(d, n, i, per),
+            HeldData::F32(d) => get(d, n, i, per),
+            HeldData::Rank(r) => (0..per).into_par_iter().map(|p| r.at(p, i)).collect(),
+        }
+    }
+
+    /// Add `pixels` (pattern pixel, weight) to a scan image: a detector's image from zeros, or a
+    /// change to one when a detector moves (weights negative for pixels it leaves).
+    pub fn add_pixels(&self, image: &mut [f32], pixels: &[(u32, f32)]) {
+        let n = self.n();
+        fn add<T: Cell>(d: &[T], n: usize, image: &mut [f32], pixels: &[(u32, f32)]) {
+            image.par_chunks_mut(SPAN).enumerate().for_each(|(k, part)| {
+                let i0 = k * SPAN;
+                for (p, w) in pixels {
+                    let run = &d[*p as usize * n + i0..*p as usize * n + i0 + part.len()];
+                    for (a, v) in part.iter_mut().zip(run) {
+                        *a += w * v.f();
+                    }
+                }
+            });
+        }
+        let per = (self.det[0] * self.det[1]) as u32;
+        let good: Vec<(u32, f32)> = pixels.iter().copied().filter(|(p, _)| *p < per).collect();
+        match &self.data {
+            HeldData::U8(d) => add(d, n, image, &good),
+            HeldData::U16(d) => add(d, n, image, &good),
+            HeldData::F32(d) => add(d, n, image, &good),
+            HeldData::Rank(r) => {
+                // A detector over rebuilt data: its sum over the mean, plus each component's
+                // sum over its pattern times the component's map.
+                let c0: f32 = good.iter().map(|(p, w)| w * r.mean[*p as usize]).sum();
+                let ck: Vec<f32> = r.patterns.iter().map(|pat| good.iter().map(|(p, w)| w * pat[*p as usize]).sum()).collect();
+                image.par_iter_mut().enumerate().for_each(|(i, v)| {
+                    *v += c0 + ck.iter().zip(&r.maps).map(|(c, m)| c * m[i]).sum::<f32>();
+                });
+            }
+        }
+    }
+
+    /// Each scan position's sum over every pattern pixel.
+    pub fn totals(&self) -> Vec<f32> {
+        let per = (self.det[0] * self.det[1]) as u32;
+        let all: Vec<(u32, f32)> = (0..per).map(|p| (p, 1.0)).collect();
+        let mut img = vec![0f32; self.n()];
+        self.add_pixels(&mut img, &all);
+        img
+    }
+
+    /// Detector `to`'s scan image, made the quickest of three ways: from zeros; from `from`, the
+    /// image of another detector, by the pixels that differ; or, for a detector covering most of
+    /// the pattern, from `totals` (see [`Held::totals`]) less what it leaves out. Each reads the
+    /// data of as many pattern pixels as it adds.
+    pub fn image_of(&self, to: &Detector, from: Option<(&Detector, &[f32])>, totals: Option<&[f32]>) -> Vec<f32> {
+        let n = self.n();
+        if let HeldData::Rank(_) = self.data {
+            // Rebuilt data: a few sums, whatever the detector.
+            let mut img = vec![0f32; n];
+            self.add_pixels(&mut img, &to.pixels);
+            return img;
+        }
+        let per = self.det[0] * self.det[1];
+        let mut w = vec![0f32; per];
+        for (p, v) in &to.pixels {
+            if let Some(x) = w.get_mut(*p as usize) {
+                *x += v;
+            }
+        }
+        let left_out = w.iter().filter(|v| **v != 1.0).count();
+        let change = from.filter(|(_, img)| img.len() == n).map(|(d, img)| (change(d, to), img));
+        let direct = to.pixels.len();
+        let by_change = change.as_ref().map_or(usize::MAX, |(c, _)| c.len());
+        let by_totals = if totals.is_some_and(|t| t.len() == n) { left_out } else { usize::MAX };
+        if by_change <= direct && by_change <= by_totals {
+            let (c, img) = change.expect("there is a change");
+            let mut out = img.to_vec();
+            self.add_pixels(&mut out, &c);
+            out
+        } else if by_totals < direct {
+            let mut out = totals.expect("there are totals").to_vec();
+            let less: Vec<(u32, f32)> = w.iter().enumerate().filter(|(_, v)| **v != 1.0).map(|(p, v)| (p as u32, v - 1.0)).collect();
+            self.add_pixels(&mut out, &less);
+            out
+        } else {
+            let mut out = vec![0f32; n];
+            self.add_pixels(&mut out, &to.pixels);
+            out
+        }
+    }
+
+    /// Each detector's scan image. Detector pixels are in binned pattern pixels.
+    pub fn images(&self, dets: &[Detector]) -> Vec<Vec<f32>> {
+        dets.iter()
+            .map(|d| {
+                let mut img = vec![0f32; self.n()];
+                self.add_pixels(&mut img, &d.pixels);
+                img
+            })
+            .collect()
+    }
+}
+
+/// The change from detector `from` to detector `to`: pixels `to` gains with their weights, and
+/// pixels whose weight changes or goes, with the difference. Applied with `Held::add_pixels`.
+pub fn change(from: &Detector, to: &Detector) -> Vec<(u32, f32)> {
+    let mut m: std::collections::HashMap<u32, f32> = to.pixels.iter().copied().collect();
+    for (p, w) in &from.pixels {
+        *m.entry(*p).or_insert(0.0) -= w;
+    }
+    let mut out: Vec<(u32, f32)> = m.into_iter().filter(|(_, w)| *w != 0.0).collect();
+    out.sort_by_key(|(p, _)| *p);
+    out
+}
+
+/// Undo HDF5's shuffle filter: the first bytes of every element, then the second bytes, and so on.
+fn unshuffle(b: &[u8], size: usize) -> Vec<u8> {
+    let n = b.len() / size;
+    let mut out = vec![0u8; b.len()];
+    for k in 0..size {
+        for i in 0..n {
+            out[i * size + k] = b[k * n + i];
+        }
+    }
+    out
+}
+
+/// Little-endian pixels as numbers, into `out`.
+fn to_f32_into(b: &[u8], px: Px, out: &mut Vec<f32>) {
+    out.clear();
+    match px {
+        Px::U8 => out.extend(b.iter().map(|v| *v as f32)),
+        Px::I8 => out.extend(b.iter().map(|v| *v as i8 as f32)),
+        Px::U16 => out.extend(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as f32)),
+        Px::I16 => out.extend(b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32)),
+        Px::U32 => out.extend(b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32)),
+        Px::I32 => out.extend(b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32)),
+        Px::F32 => out.extend(b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))),
+        Px::F64 => out.extend(b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap()) as f32)),
+    }
+}
+
+/// The file mapped into memory, read-only.
+fn map_file(path: &Path) -> Result<memmap2::Mmap, String> {
+    let f = std::fs::File::open(path).map_err(err)?;
+    // Safe while nothing else writes to the file; a microscope file isn't changed once written.
+    unsafe { memmap2::Mmap::map(&f) }.map_err(err)
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Whether the file holds 4D-STEM data this module reads, without reading any frames.
+pub fn is_4d(path: &Path) -> bool {
+    open(path).is_ok()
+}
+
+/// Run heavy 4D work (holding, PCA, NMF, SSB, the 4D filters) on worker threads of its own,
+/// two fewer than the cores, so the window's own parallel work (drawing patterns, detector
+/// images) never waits behind it. Everything parallel inside `work` stays on these threads.
+pub fn in_background<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    in_background_with(None, work)
+}
+
+/// As [`in_background`], reporting how far it has got into `progress` (see [`report`]).
+pub fn in_background_with<R: Send>(progress: Option<std::sync::Arc<Progress>>, work: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).saturating_sub(2).max(1);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("4d-work-{i}")).build().ok()
+    });
+    let run = move || {
+        CURRENT.with(|c| *c.borrow_mut() = progress);
+        let r = work();
+        CURRENT.with(|c| *c.borrow_mut() = None);
+        r
+    };
+    match pool {
+        Some(p) => p.install(run),
+        None => run(),
+    }
+}
+
+/// Run work the window is waiting to show (a detector's image, the centre of mass) on worker
+/// threads of its own, half the cores, apart from the heavy 4D work and from the window's own
+/// parallel work, so neither waits behind it.
+pub fn for_the_view<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let n = (std::thread::available_parallelism().map_or(4, |v| v.get()) / 2).max(2);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("4d-view-{i}")).build().ok()
+    });
+    match pool {
+        Some(p) => p.install(work),
+        None => work(),
+    }
+}
+
+/// How far a background job has got: a fraction and what it is doing.
+#[derive(Default)]
+pub struct Progress {
+    frac: std::sync::atomic::AtomicU32,
+    what: std::sync::Mutex<String>,
+}
+
+impl Progress {
+    pub fn new() -> std::sync::Arc<Progress> {
+        std::sync::Arc::new(Progress::default())
+    }
+    /// The fraction done (0 to 1) and what it is doing.
+    pub fn get(&self) -> (f32, String) {
+        (f32::from_bits(self.frac.load(std::sync::atomic::Ordering::Relaxed)), self.what.lock().map(|w| w.clone()).unwrap_or_default())
+    }
+    fn set(&self, frac: f32, what: &str) {
+        self.frac.store(frac.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut w) = self.what.lock() {
+            if *w != what {
+                *w = what.to_string();
+            }
+        }
+    }
+}
+
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<std::sync::Arc<Progress>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Report how far the background job on this thread has got, if it is being watched.
+pub fn report(frac: f32, what: &str) {
+    CURRENT.with(|c| {
+        if let Some(p) = &*c.borrow() {
+            p.set(frac, what);
+        }
+    });
+}
+
+/// The bright disc of a mean pattern `det` (rows, columns): its centre (pixel centres at +0.5)
+/// and radius, in its own pixels. The disc is every pixel brighter than halfway between the
+/// background (the median) and the disc's level (the 99.5th percentile), so a few hot pixels
+/// don't set it; the centre is that area's centre of mass.
+pub fn bright_disc(mean: &[f32], det: [usize; 2]) -> Option<([f64; 2], f64)> {
+    let mut s: Vec<f32> = mean.iter().copied().filter(|v| v.is_finite()).collect();
+    if s.len() < 16 {
+        return None;
+    }
+    s.sort_by(f32::total_cmp);
+    let (bg, top) = (s[s.len() / 2], s[(s.len() - 1) * 995 / 1000]);
+    if !(top > bg) {
+        return None;
+    }
+    let t = 0.5 * (bg + top);
+    let (mut sx, mut sy, mut w, mut area) = (0.0, 0.0, 0.0, 0usize);
+    for (i, v) in mean.iter().enumerate() {
+        if *v > t {
+            let wt = 1.0;
+            sx += ((i % det[1]) as f64 + 0.5) * wt;
+            sy += ((i / det[1]) as f64 + 0.5) * wt;
+            w += wt;
+            area += 1;
+        }
+    }
+    (w > 0.0).then(|| ([sx / w, sy / w], (area as f64 / std::f64::consts::PI).sqrt()))
+}
+
+/// What the microscope recorded about a 4D-STEM scan, from the file Diamond's ePSIC writes
+/// beside the data (`name.hdf` beside `name_data.mib` or `name_data.hdf5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Microscope {
+    pub volts: Option<f64>,
+    /// Probe convergence semi-angle, radians.
+    pub semi_angle: Option<f64>,
+    /// Scan step, metres.
+    pub step_m: Option<f64>,
+    /// Defocus, metres.
+    pub defocus_m: Option<f64>,
+}
+
+/// The microscope's record for the 4D-STEM file at `path`, if there is one beside it.
+pub fn microscope(path: &Path) -> Microscope {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let base = stem.strip_suffix("_data").unwrap_or(stem);
+    let Some(dir) = path.parent() else { return Microscope::default() };
+    for name in [format!("{base}.hdf"), format!("{base}.hdf5")] {
+        let p = dir.join(&name);
+        if p == path || !p.is_file() {
+            continue;
+        }
+        let Ok(f) = hdf5_pure::File::open_streaming(&p) else { continue };
+        let num = |k: &str| f.dataset(&format!("metadata/{k}")).ok().and_then(|d| d.read_f64().ok()).and_then(|v| v.first().copied()).filter(|v| v.is_finite());
+        let m = Microscope {
+            volts: num("ht_value(V)").filter(|v| *v > 0.0),
+            semi_angle: num("convergence_semi-angle(rad)").filter(|v| *v > 0.0),
+            step_m: num("step_size(m)").filter(|v| *v > 0.0),
+            defocus_m: num("defocus(nm)").map(|v| v * 1e-9),
+        };
+        if m != Microscope::default() {
+            return m;
+        }
+    }
+    Microscope::default()
+}
+
+/// Open a 4D-STEM file.
+pub fn open(path: &Path) -> Result<Cube, String> {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mib")) {
+        return open_mib(path);
+    }
+    open_hdf5(path)
+}
+
+/// One Merlin frame header: its size, the frame's rows and columns, and its pixel type.
+fn mib_header(h: &[u8]) -> Result<(u64, [usize; 2], Px, bool), String> {
+    let text = String::from_utf8_lossy(h);
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.first().map(|s| s.trim()) != Some("MQ1") || parts.len() < 7 {
+        return Err("not a Merlin file".into());
+    }
+    let num = |i: usize| parts[i].trim().parse::<usize>().map_err(|_| format!("Merlin header field {i} reads {:?}", parts[i]));
+    let (size, w, h) = (num(2)? as u64, num(4)?, num(5)?);
+    let px = match parts[6].trim() {
+        "U08" => Px::U8,
+        "U16" => Px::U16,
+        "U32" => Px::U32,
+        other => return Err(format!("Merlin frames of type {other} (raw frames aren't read yet)")),
+    };
+    let quad = parts.get(7).is_some_and(|l| l.trim().trim_end_matches('G') == "2x2");
+    Ok((size, [h, w], px, quad))
+}
+
+fn open_mib(path: &Path) -> Result<Cube, String> {
+    let map = map_file(path)?;
+    let len = map.len() as u64;
+    let (hsize, det, px, quad) = mib_header(&map[..map.len().min(2048)])?;
+    let stride = hsize + (det[0] * det[1] * px.bytes()) as u64;
+    let n = usize::try_from(len / stride).map_err(err)?;
+    if n == 0 {
+        return Err("no whole frame in the file".into());
+    }
+    // Each frame's time, from its header, to find the rows.
+    let times: Vec<Option<f64>> = (0..n).into_par_iter().map(|i| {
+        let at = i as u64 * stride;
+        let h = &map[at as usize..(at + hsize.min(200)) as usize];
+        mib_time(h)
+    }).collect();
+    let (skip, row, scan) = match mib_rows(&times) {
+        Some((skip, row)) => (skip, row, [(n - skip) / row, row - 1]),
+        None => {
+            let side = (n as f64).sqrt().round() as usize;
+            (0, if side * side == n { side } else { n }, if side * side == n { [side, side] } else { [1, n] })
+        }
+    };
+    Ok(Cube { scan, det, px, scan_step: None, det_step: None, mask: None, quad, map, frames: Frames::Strided { first: hsize, stride, big: true, skip, row } })
+}
+
+/// A Merlin frame's time of day in seconds, from its header's tenth field
+/// (`2024-01-26 09:49:54.409794`).
+fn mib_time(h: &[u8]) -> Option<f64> {
+    let text = std::str::from_utf8(h).ok()?;
+    let t = text.split(',').nth(9)?.trim();
+    let clock = t.split(' ').nth(1)?;
+    let mut parts = clock.split(':');
+    let (hh, mm, ss) = (parts.next()?.parse::<f64>().ok()?, parts.next()?.parse::<f64>().ok()?, parts.next()?.parse::<f64>().ok()?);
+    Some(hh * 3600.0 + mm * 60.0 + ss)
+}
+
+/// The scan's rows from the frames' times: (frames before the first row, frames per row,
+/// including the flyback frame that ends each row). A row ends where the time to the next frame
+/// is over three times the usual; the commonest length between such gaps is the row. `None`
+/// without regular gaps.
+fn mib_rows(times: &[Option<f64>]) -> Option<(usize, usize)> {
+    let t: Vec<f64> = times.iter().copied().collect::<Option<Vec<f64>>>()?;
+    if t.len() < 8 {
+        return None;
+    }
+    let d: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).collect();
+    let mut sorted = d.clone();
+    sorted.sort_by(f64::total_cmp);
+    let usual = sorted[sorted.len() / 2];
+    if !(usual > 0.0) {
+        return None;
+    }
+    let gaps: Vec<usize> = d.iter().enumerate().filter(|(_, v)| **v > 3.0 * usual).map(|(i, _)| i).collect();
+    if gaps.len() < 3 {
+        return None;
+    }
+    let mut lengths: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for w in gaps.windows(2) {
+        *lengths.entry(w[1] - w[0]).or_default() += 1;
+    }
+    let (row, count) = lengths.into_iter().max_by_key(|(len, c)| (*c, *len))?;
+    if row < 2 || count < 2 {
+        return None;
+    }
+    // The first gap followed by a regular row: rows start just after it.
+    let first = gaps.windows(2).find(|w| w[1] - w[0] == row)?[0] + 1;
+    (first + row <= t.len()).then_some((first, row))
+}
+
+fn open_hdf5(path: &Path) -> Result<Cube, String> {
+    let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
+    let groups = f.group("Experiments").map_err(|_| "not a HyperSpy file".to_string())?.groups().map_err(err)?;
+    for g in groups {
+        let base = format!("Experiments/{g}");
+        let Ok(ds) = f.dataset(&format!("{base}/data")) else { continue };
+        let Ok(shape) = ds.shape() else { continue };
+        if shape.len() != 4 {
+            continue;
+        }
+        let axes: Vec<Option<hspy::Axis>> = (0..4).map(|i| hspy::axis(&f, &format!("{base}/axis-{i}"))).collect();
+        // Two scan axes, then two pattern axes; a file without axes is taken to be in that order.
+        if !axes.iter().enumerate().all(|(i, a)| a.as_ref().is_none_or(|a| a.navigate == (i < 2))) {
+            continue;
+        }
+        use hdf5_pure::DType as D;
+        let px = match ds.dtype().map_err(err)? {
+            D::U8 => Px::U8, D::I8 => Px::I8, D::U16 => Px::U16, D::I16 => Px::I16,
+            D::U32 => Px::U32, D::I32 => Px::I32, D::F32 => Px::F32, D::F64 => Px::F64,
+            d => return Err(format!("4D data of type {d}")),
+        };
+        if !crate::reader::little_endian(&ds.datatype().map_err(err)?) {
+            return Err("big-endian 4D data".into());
+        }
+        let side = |v: u64| usize::try_from(v).map_err(|_| "too large".to_string());
+        let (scan, det) = ([side(shape[0])?, side(shape[1])?], [side(shape[2])?, side(shape[3])?]);
+        let chunk = ds.chunk_shape().map_err(err)?.ok_or("4D data that isn't stored a frame at a time")?;
+        if chunk != [1, 1, shape[2], shape[3]] {
+            return Err(format!("4D data stored in chunks of {chunk:?}, not one frame each"));
+        }
+        let (mut deflate, mut shuffle) = (false, false);
+        for flt in ds.filter_pipeline().map_err(err)? {
+            match flt.id() {
+                hdf5_pure::FilterId::Deflate => deflate = true,
+                hdf5_pure::FilterId::Shuffle => shuffle = true,
+                other => return Err(format!("4D data compressed with {other:?}")),
+            }
+        }
+        let n = scan[0] * scan[1];
+        let mut at = vec![(0u64, 0u64); n];
+        let mut seen = vec![false; n];
+        for c in ds.chunks().map_err(err)? {
+            if c.filters().bypasses_pipeline() && (deflate || shuffle) {
+                return Err("4D data with frames stored both compressed and not".into());
+            }
+            let (y, x) = (side(c.offset[0])?, side(c.offset[1])?);
+            if y < scan[0] && x < scan[1] {
+                at[y * scan[1] + x] = (c.address, c.storage_size);
+                seen[y * scan[1] + x] = true;
+            }
+        }
+        if let Some(i) = seen.iter().position(|s| !s) {
+            return Err(format!("frame {i} of {n} was never written"));
+        }
+        let step = |a: &Option<hspy::Axis>| a.as_ref().filter(|a| a.scale.is_finite() && a.scale > 0.0 && !a.units.is_empty()).map(|a| Step { size: a.scale, unit: a.units.clone() });
+        // pyxem keeps its detector mask beside the data.
+        let mask = f.dataset("data/mask").ok().filter(|m| m.shape().is_ok_and(|s| s == [shape[2], shape[3]])).and_then(|m| m.read_raw().ok()).filter(|b| b.len() == det[0] * det[1]).map(|b| b.iter().map(|v| *v != 0).collect());
+        return Ok(Cube { scan, det, px, scan_step: step(&axes[1]), det_step: step(&axes[3]), mask, quad: false, map: map_file(path)?, frames: Frames::Chunks { at, deflate, shuffle } });
+    }
+    Err("no 4D-STEM data in file".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_the_same_however_it_is_made() {
+        // 5 x 7 scan positions of 6 x 6 patterns.
+        let (scan, det) = ([5, 7], [6, 6]);
+        let n = 35;
+        let data: Vec<f32> = (0..36 * n).map(|t| ((t * 37) % 23) as f32).collect();
+        let held = Held::from_f32(scan, det, data);
+        let totals = held.totals();
+        let direct = |d: &Detector| held.images(std::slice::from_ref(d)).remove(0);
+        let small = Detector::ring(det, 3.0, 3.0, 0.0, 1.5);
+        let mut big = Detector::ring(det, 3.0, 3.0, 0.5, 9.0);
+        big.pixels[3].1 = 0.25;
+        for (to, from) in [(&small, None), (&big, None), (&big, Some(&small)), (&small, Some(&big))] {
+            let want = direct(to);
+            let from_img = from.map(|f| direct(f));
+            let got = held.image_of(to, from.zip(from_img.as_deref()), Some(&totals));
+            for (a, b) in got.iter().zip(&want) {
+                assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn merlin_rows_are_found_from_the_frame_times() {
+        // 21 frames, then rows of 6 frames 0.6 ms apart, each followed by a 40 ms flyback.
+        let mut t = Vec::new();
+        let mut now = 0.0;
+        for i in 0..21 {
+            t.push(Some(now));
+            now += if i == 9 || i == 20 { 0.04 } else { 0.0006 };
+        }
+        for _ in 0..5 {
+            for k in 0..6 {
+                t.push(Some(now));
+                now += if k == 5 { 0.04 } else { 0.0006 };
+            }
+        }
+        assert_eq!(mib_rows(&t), Some((21, 6)));
+        // Evenly spaced: no rows found.
+        assert_eq!(mib_rows(&(0..50).map(|i| Some(i as f64 * 0.001)).collect::<Vec<_>>()), None);
+        assert_eq!(mib_time(b"MQ1,000001,00768,04,0512,0512,U08,   2x2,0F,2024-01-26 09:49:54.409794,0.0006"), Some(9.0 * 3600.0 + 49.0 * 60.0 + 54.409794));
+    }
+
+    #[test]
+    fn a_merlin_file_reads_frame_by_frame() {
+        // Four 3 x 2 frames of big-endian 16-bit pixels, each behind a 64-byte header.
+        let dir = std::env::temp_dir().join(format!("stem_mib_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.mib");
+        let mut bytes = Vec::new();
+        for f in 0..4u16 {
+            let mut h = format!("MQ1,{:06},00064,01,0002,0003,U16,   1x1,01,2024-01-26", f + 1).into_bytes();
+            h.resize(64, b' ');
+            bytes.extend(h);
+            for p in 0..6u16 {
+                bytes.extend((f * 100 + p * 300).to_be_bytes());
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let c = open(&path).unwrap();
+        assert_eq!((c.scan, c.det, c.px.bytes(), c.quad), ([2, 2], [3, 2], 2, false));
+        // The cross with a half-width of 1: on these 3 x 2 patterns, rows 0 and 1 and both
+        // columns, so every pixel.
+        let m = c.mask_binned(1, Some(1)).unwrap();
+        assert_eq!(m, vec![true, true, true, true, true, true]);
+        assert!(c.mask_binned(1, None).is_none());
+        assert_eq!(c.pattern(1, 0).unwrap(), vec![200.0, 500.0, 800.0, 1100.0, 1400.0, 1700.0]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(mib_header(b"HDR,").is_err());
+    }
+
+    #[test]
+    fn held_data_gives_the_same_images_and_patterns_as_the_file() {
+        // A 3 x 5 scan of 4 x 6 patterns, in a Merlin file: every value different.
+        let dir = std::env::temp_dir().join(format!("stem_held_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held.mib");
+        let mut bytes = Vec::new();
+        for f in 0..15u32 {
+            let mut h = format!("MQ1,{:06},00064,01,0006,0004,U16,   1x1", f + 1).into_bytes();
+            h.resize(64, b' ');
+            bytes.extend(h);
+            for p in 0..24u32 {
+                bytes.extend(((f * 31 + p * 7) % 1000).to_be_bytes()[2..].to_vec());
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let mut c = open(&path).unwrap();
+        c.set_scan(3, 5, 0);
+        let held = c.hold(1, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
+        for (y, x) in [(0, 0), (1, 3), (2, 4)] {
+            assert_eq!(held.pattern(y, x), c.pattern(y, x).unwrap());
+        }
+        let d = Detector::ring(c.det, 3.0, 2.0, 0.0, 1.6);
+        let pass = c.pass(std::slice::from_ref(&d), &Stop::never()).unwrap();
+        let sums = c.sums(&Stop::never()).unwrap();
+        assert_eq!(sums[7], c.frame(7).unwrap().iter().sum::<f32>());
+        // Coarse: from one pattern in each 2 x 2 square, the middle one.
+        let coarse = c.coarse_sums(4, &Stop::never()).unwrap();
+        assert_eq!((coarse[0], coarse[6]), (sums[6], sums[6]));
+        // Holding writes the exact totals.
+        let live: Vec<std::sync::atomic::AtomicU32> = (0..15).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
+        c.hold_with(1, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0), Some(&live)).unwrap();
+        assert_eq!(f32::from_bits(live[7].load(std::sync::atomic::Ordering::Relaxed)), sums[7]);
+        assert_eq!(held.images(std::slice::from_ref(&d))[0], pass.images[0]);
+        for (a, b) in held.mean.iter().zip(&pass.mean) {
+            assert!((a - b).abs() < 1e-3, "{a} {b}");
+        }
+        // Moving the detector by its change gives the moved detector's image.
+        let moved = Detector::ring(c.det, 3.5, 2.5, 0.5, 2.0);
+        let mut img = held.images(std::slice::from_ref(&d))[0].clone();
+        held.add_pixels(&mut img, &change(&d, &moved));
+        assert_eq!(img, held.images(&[moved])[0]);
+        // Binned 2 x 2: each pattern pixel is the sum of four.
+        let b2 = c.hold(2, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
+        let full = c.pattern(1, 2).unwrap();
+        assert_eq!(b2.det, [2, 3]);
+        assert_eq!(b2.pattern(1, 2)[0], full[0] + full[1] + full[6] + full[7]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shuffled_bytes_go_back_in_order() {
+        // Two 16-bit numbers, 0x0201 and 0x0403, shuffled: low bytes first, then high bytes.
+        assert_eq!(unshuffle(&[1, 3, 2, 4], 2), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_bright_disc_is_found_past_a_hot_pixel() {
+        // A 60 x 60 pattern: background 1, a disc of radius 10 at (35, 25) at 50, one pixel at 900.
+        let mut m: Vec<f32> = (0..3600).map(|i| {
+            let (x, y) = ((i % 60) as f64 + 0.5, (i / 60) as f64 + 0.5);
+            if (x - 35.0).hypot(y - 25.0) < 10.0 { 50.0 } else { 1.0 }
+        }).collect();
+        m[5 * 60 + 5] = 900.0;
+        let (c, r) = bright_disc(&m, [60, 60]).unwrap();
+        assert!((c[0] - 35.0).abs() < 0.3 && (c[1] - 25.0).abs() < 0.3, "{c:?}");
+        assert!((r - 10.0).abs() < 0.3, "{r}");
+    }
+
+    #[test]
+    fn a_disc_and_a_ring_collect_the_right_pixels() {
+        let disc = Detector::ring([10, 10], 5.0, 5.0, 0.0, 2.0);
+        // Centres within 2 of (5, 5): the 4 x 4 block from 3.5 to 6.5, less its corners at 2.12.
+        assert_eq!(disc.pixels.len(), 12);
+        let ring = Detector::ring([10, 10], 5.0, 5.0, 2.0, 3.0);
+        assert!(ring.pixels.iter().all(|(p, _)| !disc.pixels.iter().any(|(q, _)| q == p)));
+        // Off the edge, only the pixels inside count.
+        let corner = Detector::ring([10, 10], 0.0, 0.0, 0.0, 2.0);
+        assert_eq!(corner.pixels.len(), 3);
+    }
+}

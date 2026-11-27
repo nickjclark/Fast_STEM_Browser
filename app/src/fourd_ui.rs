@@ -1,0 +1,1970 @@
+//! 4D-STEM in the window. A 4D file opens like any image: what is shown is the scan image of a
+//! virtual detector (the summed counts until the frames are held), so the filters, measuring and
+//! the FFT work on it as on any image. Beside it, on the left of the main area, is the
+//! diffraction pattern: the mean pattern, or the one under the pointer on the scan image. The
+//! detectors are drawn on the pattern; the chosen one makes the scan image, which follows it
+//! while it is dragged.
+//!
+//! The frames are read into memory in the background as soon as the file is shown
+//! (`fourd::Cube::hold`), binned if they don't fit in half the free memory; the summed image
+//! sharpens while they are read. A detector change only adds and takes away the pattern pixels it
+//! gains and loses.
+//!
+//! PCA and NMF (`fourd::reduce`) run on the held data as it is (after the 4D filters) in the
+//! background. Choosing a component shows its map as the image and its pattern on the pattern
+//! side. Rebuilding from n components puts the rebuilt data (`Reduced::rebuilt`) in the held
+//! data's place, so detectors, centre of mass, SSB and the patterns all come from it.
+//!
+//! Centre of mass (`fourd::com`) over the chosen detector's area: x, y, its size, or integrated
+//! (iCoM), turned into the scan's axes by the turn with the least curl unless set by hand.
+//!
+//! 4D filters (`fourd::prep`), in the right column where the image filters are: hot pixels
+//! left out with the mask; patterns centred (descan) and binned 2 x 2 by making a new held copy
+//! from the one as read, in the background.
+//!
+//! SSB (`fourd::ssb`) in the background: the bright disc from the mean pattern, the turn from the
+//! centre of mass over it, the beam energy, convergence angle and scan step from the
+//! microscope's file beside the data (`fourd::microscope`) or as set in the bar.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use std::sync::{Arc, mpsc};
+
+use browse_core::fourd::com::{self, Com};
+use browse_core::fourd::reduce::{self, Method, Prepared, Reduced};
+use browse_core::fourd::{self, Cube, Detector, Held, Microscope, prep, ssb};
+use browse_core::layers::Stop;
+use browse_core::loader::{Loaded, loaded_from};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+
+use crate::App;
+use crate::display::{FftLimits, Slot};
+use crate::overlays::shapes::{self, ShapeKind, outline_colour};
+use crate::pane::PanZoom;
+
+/// Detector colours, in order.
+const COLOURS: [Color32; 6] = [
+    Color32::from_rgb(255, 196, 0),
+    Color32::from_rgb(0, 200, 255),
+    Color32::from_rgb(255, 80, 160),
+    Color32::from_rgb(120, 255, 90),
+    Color32::from_rgb(255, 120, 40),
+    Color32::from_rgb(190, 140, 255),
+];
+
+/// How near a rim or handle, in points, grabs it.
+const GRAB: f32 = 6.0;
+
+/// A virtual detector's shape, in pattern pixels of the full patterns (x right, y down).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DetShape {
+    /// Centre, inner and outer radius: a disc when the inner radius is 0.
+    Ring { c: [f64; 2], r0: f64, r1: f64 },
+    /// A rectangle or polygon, as the shape tools keep it.
+    Region(ShapeKind, Vec<[f64; 2]>),
+}
+
+impl DetShape {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            DetShape::Ring { r0, .. } if *r0 <= 0.0 => "Disc",
+            DetShape::Ring { .. } => "Ring",
+            DetShape::Region(k, _) => k.name(),
+        }
+    }
+
+    /// The pattern pixels it collects, on patterns `det` (binned `bin`) with `mask` pixels left out.
+    pub(crate) fn pixels(&self, det: [usize; 2], bin: usize, mask: Option<&[bool]>) -> Detector {
+        let b = bin.max(1) as f64;
+        let mut d = match self {
+            DetShape::Ring { c, r0, r1 } => Detector::ring(det, c[0] / b, c[1] / b, r0 / b, r1 / b),
+            DetShape::Region(k, pts) => {
+                let pts: Vec<[f64; 2]> = pts.iter().map(|p| [p[0] / b, p[1] / b]).collect();
+                let bb = shapes::bounds(*k, &pts);
+                let (x0, x1) = (bb[0].floor().max(0.0) as usize, (bb[2].ceil().max(0.0) as usize).min(det[1]));
+                let (y0, y1) = (bb[1].floor().max(0.0) as usize, (bb[3].ceil().max(0.0) as usize).min(det[0]));
+                let mut pixels = Vec::new();
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        if shapes::contains(*k, &pts, [x as f64 + 0.5, y as f64 + 0.5]) {
+                            pixels.push(((y * det[1] + x) as u32, 1.0));
+                        }
+                    }
+                }
+                Detector { pixels }
+            }
+        };
+        if let Some(m) = mask {
+            d.pixels.retain(|(p, _)| !m.get(*p as usize).copied().unwrap_or(false));
+        }
+        d
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Det {
+    pub shape: DetShape,
+    pub colour: usize,
+}
+
+/// What a click or drag on the pattern adds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NewDet {
+    Disc,
+    Ring,
+    Rect,
+    Polygon,
+}
+
+impl NewDet {
+    pub(crate) const ALL: [NewDet; 4] = [NewDet::Disc, NewDet::Ring, NewDet::Rect, NewDet::Polygon];
+    fn name(self) -> &'static str {
+        match self {
+            NewDet::Disc => "+ Disc",
+            NewDet::Ring => "+ Ring",
+            NewDet::Rect => "+ Rectangle",
+            NewDet::Polygon => "+ Polygon",
+        }
+    }
+}
+
+/// What a drag on the pattern has hold of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// The whole detector, last at this pattern position.
+    Move([f64; 2]),
+    Inner,
+    Outer,
+    /// A ring being drawn out: its outer rim, with the hole at half its size.
+    NewRing,
+    /// A rectangle's or polygon's handle.
+    Handle(usize),
+}
+
+/// The background reading of a file.
+struct Job {
+    done: Arc<AtomicUsize>,
+    total: usize,
+    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Result<Held, String>>,
+    /// Each pattern's total as it is read (f32 bits), starting from the coarse image.
+    live: Arc<Vec<AtomicU32>>,
+    shown_at: Instant,
+}
+
+/// A PCA or NMF run in the background.
+struct CompJob {
+    method: Method,
+    stop: Arc<AtomicBool>,
+    progress: Arc<fourd::Progress>,
+    rx: mpsc::Receiver<Result<(Arc<Prepared>, Reduced), String>>,
+}
+
+/// What makes the image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The chosen detector.
+    #[default]
+    Detector,
+    /// A component's map.
+    Component(usize),
+    /// The centre of mass over the chosen detector's area.
+    Com(ComKind),
+    /// Differential phase contrast from four quadrants of the chosen detector's area.
+    Dpc(ComKind),
+    /// The phase from SSB.
+    Ssb,
+}
+
+/// An SSB run in the background: the phase, the turn it used, and its first step for next time.
+struct SsbJob {
+    stop: Arc<AtomicBool>,
+    progress: Arc<fourd::Progress>,
+    rx: mpsc::Receiver<Result<(Vec<f32>, (f64, bool), Arc<ssb::Prepared>), String>>,
+    /// The settings it ran with.
+    key: SsbKey,
+}
+
+/// A guess at the probe's aberrations in the background: the optics found, SSB's first step, the
+/// turn used.
+type GuessJob = (Arc<AtomicBool>, mpsc::Receiver<Result<(ssb::Optics, Arc<ssb::Prepared>, (f64, bool)), String>>, Arc<fourd::Progress>);
+
+/// The held data as PCA and NMF's matrix (on the graphics card when there is one), made once by
+/// whichever comes first: the making in the background after reading, or a PCA or NMF.
+type MatrixCell = Arc<std::sync::OnceLock<Result<Arc<Prepared>, String>>>;
+
+/// What an SSB image depends on beyond its first step: beam energy, semi-angle, step, defocus,
+/// the turn and the other aberrations (as bits).
+type SsbKey = [u64; 11];
+
+/// What the chosen detector's pixels depend on: which detector, its shape, the held data, and
+/// the mask (the cross, its width, hot pixels).
+struct RegionFor {
+    active: usize,
+    shape: DetShape,
+    held: std::sync::Weak<Held>,
+    mask: (bool, usize, bool),
+}
+
+impl RegionFor {
+    fn same(&self, o: &RegionFor) -> bool {
+        self.active == o.active && self.shape == o.shape && self.held.ptr_eq(&o.held) && self.mask == o.mask
+    }
+}
+
+/// A scan image being made off the window's thread: for which detector and held data.
+struct ImageJob {
+    active: usize,
+    det: Arc<Detector>,
+    held: std::sync::Weak<Held>,
+    rx: mpsc::Receiver<Vec<f32>>,
+}
+
+/// The centre of mass being worked out off the window's thread: over which pixels, by quadrants
+/// or not, of which held data; it sends the result and the turn with the least curl.
+struct ComJob {
+    region: Arc<Detector>,
+    quadrants: bool,
+    held: std::sync::Weak<Held>,
+    rx: mpsc::Receiver<(Com, (f64, bool))>,
+}
+
+/// Drop something large (held data, the card's copy of it) on a thread of its own: freeing many
+/// gigabytes takes long enough to stall the window.
+fn drop_later<T: Send + 'static>(x: T) {
+    std::thread::spawn(move || drop(x));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComKind {
+    X,
+    Y,
+    Size,
+    Integrated,
+}
+
+impl ComKind {
+    const ALL: [ComKind; 4] = [ComKind::X, ComKind::Y, ComKind::Size, ComKind::Integrated];
+    fn name(self) -> &'static str {
+        match self {
+            ComKind::X => "x",
+            ComKind::Y => "y",
+            ComKind::Size => "Size",
+            ComKind::Integrated => "Integrated",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FourDUi {
+    /// The 4D file this is for.
+    key: Option<u64>,
+    cube: Option<Arc<Cube>>,
+    /// Where the reading thread puts the file once it is open.
+    cube_slot: Option<Arc<std::sync::Mutex<Option<Arc<Cube>>>>>,
+    held: Option<Arc<Held>>,
+    /// The held data as read, before the 4D filters that make a new copy.
+    raw_held: Option<Arc<Held>>,
+    /// The 4D filters: hot pixels left out, patterns centred, patterns binned 2 x 2.
+    pub hot: bool,
+    pub centre: bool,
+    /// Patterns binned b x b (1: not binned).
+    pub bin: usize,
+    /// Centring and binning as the held data has them.
+    applied: (bool, usize),
+    /// The held data after the 4D filters, before any rebuilding from components.
+    data_held: Option<Arc<Held>>,
+    /// Rebuild the data from the first `rebuild_n` components.
+    pub rebuild: bool,
+    pub rebuild_n: usize,
+    /// What the held data is rebuilt from now: the components' identity and how many.
+    rebuilt_for: Option<(usize, usize)>,
+    /// Hot pixels of the held data, worked out once for it.
+    hot_mask: Option<(usize, Vec<bool>)>,
+    prep_job: Option<(Arc<AtomicBool>, mpsc::Receiver<Result<(Held, (bool, usize)), String>>, Arc<fourd::Progress>)>,
+    job: Option<Job>,
+    note: Option<String>,
+    /// The summed image the file opened with, whose description the detector images share.
+    base: Option<Arc<Loaded>>,
+    pub dets: Vec<Det>,
+    /// The detector that makes the scan image.
+    pub active: usize,
+    pub tool: Option<NewDet>,
+    /// A polygon being clicked out: which detector.
+    open_poly: Option<usize>,
+    /// The detector pixels the image shown was made with, and from which detector.
+    made: Option<(usize, Arc<Detector>)>,
+    /// The chosen detector's pixels, kept while nothing they depend on changes.
+    region: Option<(RegionFor, Arc<Detector>)>,
+    image_job: Option<ImageJob>,
+    /// Each scan position's sum over the whole pattern, for detectors covering most of it; of
+    /// which held data. Made once off the window's thread.
+    totals: Option<(std::sync::Weak<Held>, Arc<Vec<f32>>)>,
+    totals_job: Option<(std::sync::Weak<Held>, mpsc::Receiver<Vec<f32>>)>,
+    com_job: Option<ComJob>,
+    image: Vec<f32>,
+    version: u64,
+    pub pz: PanZoom,
+    tex: Option<egui::TextureHandle>,
+    /// What the pattern texture shows: the scan position (or the mean), the held data's identity,
+    /// the look (as a hash).
+    tex_for: Option<(Option<[usize; 2]>, usize, u64)>,
+    /// The scan position whose pattern is shown (row, column); `None` for the mean.
+    pub pick: Option<[usize; 2]>,
+    grab: Option<(usize, Part)>,
+    pub source: Source,
+    /// The histogram of the pattern shown, over its automatic range, for its contrast control.
+    pub pat_hist: Vec<u32>,
+    /// What the image shown was made from, when it was a component.
+    shown_comp: Option<usize>,
+    /// The held data as a matrix, kept for further runs.
+    prepared: Option<MatrixCell>,
+    /// The matrix being made in the background: done yet, and how far it has got.
+    premaking: Option<(Arc<AtomicBool>, Arc<fourd::Progress>)>,
+    comps: Option<Arc<Reduced>>,
+    comp_job: Option<CompJob>,
+    comp_note: Option<String>,
+    /// Components asked for.
+    pub want: usize,
+    /// The components' pattern pictures, for the strip in the bar.
+    comp_tex: Vec<egui::TextureHandle>,
+    /// The image filters are shown and run on the virtual image.
+    pub filters: bool,
+    /// Measuring is on the pattern pane (the last pane pressed), not the scan image.
+    pub on_pattern: bool,
+    /// Whether the right column was open before the 4D file, to put back after it.
+    col_was: Option<bool>,
+    /// The bright disc's radius in full pattern pixels, for measuring in mrad.
+    pub disc_r: Option<f64>,
+    /// The Merlin Quad's cross left out, and its half-width in pixels.
+    pub cross: bool,
+    pub cross_width: usize,
+    /// The centre of mass, and the detector pixels it was made over.
+    com: Option<(Arc<Detector>, bool, Com)>,
+    /// The turn (degrees) and mirroring from the pattern's axes to the scan's; found when `None`.
+    pub turn: Option<(f64, bool)>,
+    /// What the CoM image shown was made with.
+    com_shown: Option<(ComKind, bool, u64, u64, bool)>,
+    /// The microscope's record, and the beam energy (kV), convergence semi-angle (mrad) and scan
+    /// step (pm) SSB uses, filled in from it.
+    mic: Microscope,
+    pub kv: f64,
+    pub mrad: f64,
+    pub step_pm: f64,
+    pub defocus_nm: f64,
+    /// Two-fold astigmatism (nm, degrees), three-fold astigmatism (nm, degrees), spherical
+    /// aberration (µm).
+    pub astig: (f64, f64),
+    pub trefoil: (f64, f64),
+    pub cs_um: f64,
+    ssb: Option<Arc<Vec<f32>>>,
+    /// SSB's first step, kept while the held data and mask stay the same.
+    ssb_prep: Option<Arc<ssb::Prepared>>,
+    /// The settings the SSB image was made with.
+    ssb_key: Option<SsbKey>,
+    ssb_job: Option<SsbJob>,
+    guess_job: Option<GuessJob>,
+    ssb_note: Option<String>,
+    ssb_shown: bool,
+}
+
+impl FourDUi {
+    /// Forget everything made from the held data, which has just changed.
+    fn forget_results(&mut self) {
+        self.rebuild = false;
+        self.rebuilt_for = None;
+        self.hot_mask = None;
+        self.made = None;
+        self.region = None;
+        self.image_job = None;
+        self.com_job = None;
+        drop_later(self.prepared.take());
+        self.comps = None;
+        self.comp_tex.clear();
+        self.com = None;
+        self.com_shown = None;
+        self.ssb_prep = None;
+        self.ssb_key = None;
+        self.ssb = None;
+        self.tex_for = None;
+        if !matches!(self.source, Source::Detector | Source::Com(_) | Source::Dpc(_)) {
+            self.source = Source::Detector;
+        }
+    }
+
+    /// The chosen detector's pattern pixels on the held data, the mask's left out; worked out
+    /// again only when the detector, the held data or the mask changes.
+    fn region(&mut self) -> Option<Arc<Detector>> {
+        let held = self.held.clone()?;
+        let d = self.dets.get(self.active)?;
+        let hot_on = self.hot && self.hot_mask.as_ref().is_some_and(|(b, _)| *b == held.bin);
+        let key = RegionFor { active: self.active, shape: d.shape.clone(), held: Arc::downgrade(&held), mask: (self.cross, self.cross_width, hot_on) };
+        if let Some((k, r)) = &self.region {
+            if k.same(&key) {
+                return Some(r.clone());
+            }
+        }
+        let mask = self.mask(held.bin);
+        let r = Arc::new(d.shape.pixels(held.det, held.bin, mask.as_deref()));
+        self.region = Some((key, r.clone()));
+        Some(r)
+    }
+
+    /// What an SSB image made now would depend on, beyond its first step.
+    fn ssb_settings(&self) -> SsbKey {
+        let t = self.turn.unwrap_or((f64::NAN, false));
+        [
+            self.kv.to_bits(),
+            self.mrad.to_bits(),
+            self.step_pm.to_bits(),
+            self.defocus_nm.to_bits(),
+            t.0.to_bits(),
+            t.1 as u64,
+            self.astig.0.to_bits(),
+            self.astig.1.to_bits(),
+            self.trefoil.0.to_bits(),
+            self.trefoil.1.to_bits(),
+            self.cs_um.to_bits(),
+        ]
+    }
+
+    /// The pattern pixels to leave out, on patterns binned `bin`: the file's mask, the cross, and
+    /// the hot pixels if they are left out.
+    fn mask(&self, bin: usize) -> Option<Vec<bool>> {
+        let file = self.cube.as_ref()?.mask_binned(bin, self.cross.then_some(self.cross_width));
+        let hot = self.hot_mask.as_ref().filter(|(b, _)| *b == bin && self.hot).map(|(_, m)| m);
+        match (file, hot) {
+            (Some(f), Some(h)) if f.len() == h.len() => Some(f.iter().zip(h).map(|(a, b)| *a || *b).collect()),
+            (None, Some(h)) => Some(h.clone()),
+            (f, _) => f,
+        }
+    }
+}
+
+/// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts.
+pub(crate) fn is_4d(l: &Loaded) -> bool {
+    let ext = l.path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("mib" | "hdf5" | "h5" | "hspy")) && l.meta.channels == ["Sum"]
+}
+
+/// A first bright-field disc and annular dark-field ring from the mean pattern's bright disc
+/// (`fourd::bright_disc`): the disc on it, the ring from 1.5 to 4 times its radius.
+fn first_detectors(mean: &[f32], det: [usize; 2], bin: usize) -> Vec<Det> {
+    let (c, r) = fourd::bright_disc(mean, det).unwrap_or(([det[1] as f64 / 2.0, det[0] as f64 / 2.0], (det[0].min(det[1]) as f64 / 8.0).max(2.0)));
+    let b = bin.max(1) as f64;
+    let (c, r) = ([c[0] * b, c[1] * b], r.max(2.0) * b);
+    vec![Det { shape: DetShape::Ring { c, r0: 0.0, r1: r }, colour: 0 }, Det { shape: DetShape::Ring { c, r0: r * 1.5, r1: r * 4.0 }, colour: 1 }]
+}
+
+impl App {
+    /// Once a frame: start reading a newly shown 4D file, take in what was read, and keep the
+    /// scan image in step with the chosen detector.
+    pub(crate) fn fourd_step(&mut self, ctx: &egui::Context) {
+        let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key));
+        let Some(s) = shown.filter(|s| is_4d(s) || self.fourd.key == Some(s.key)) else {
+            self.fourd_forget();
+            return;
+        };
+        if self.fourd.key != Some(s.key) {
+            self.fourd_forget();
+            self.fourd.col_was = Some(self.col.open);
+            self.col.open = false;
+            let f = &mut self.fourd;
+            f.key = Some(s.key);
+            f.base = Some(s.clone());
+            f.pz = PanZoom::default();
+            let (path, done, stop) = (s.path.clone(), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+            let (tx, rx) = mpsc::channel();
+            let total = s.meta.w * s.meta.h;
+            let live: Arc<Vec<AtomicU32>> = Arc::new(s.data.iter().take(total).map(|v| AtomicU32::new(v.to_bits())).collect());
+            let (d2, s2, c2, l2) = (done.clone(), stop.clone(), ctx.clone(), live.clone());
+            let cube_slot = Arc::new(std::sync::Mutex::new(None::<Arc<Cube>>));
+            let slot2 = cube_slot.clone();
+            std::thread::spawn(move || fourd::in_background(move || {
+                let r = hold_file(&path, &d2, &s2, &slot2, &l2);
+                let _ = tx.send(r);
+                c2.request_repaint();
+            }));
+            f.job = Some(Job { done, total, stop, rx, live, shown_at: Instant::now() });
+            if f.want == 0 {
+                f.want = 8;
+            }
+            (f.kv, f.mrad, f.step_pm) = (200.0, 20.0, 50.0);
+            f.cube_slot = Some(cube_slot);
+            return;
+        }
+        let f = &mut self.fourd;
+        if f.cube.is_none() {
+            if let Some(c) = f.cube_slot.as_ref().and_then(|m| m.lock().unwrap().clone()) {
+                // A Merlin Quad's raw frames have no mask of their own: the cross is left out.
+                (f.cross, f.cross_width) = (c.quad && c.mask.is_none(), 1);
+                if let Some(path) = f.base.as_ref().map(|b| b.path.clone()) {
+                    f.mic = fourd::microscope(&path);
+                    f.kv = f.mic.volts.map_or(f.kv, |v| v / 1e3);
+                    f.mrad = f.mic.semi_angle.map_or(f.mrad, |a| a * 1e3);
+                    f.step_pm = f.mic.step_m.or(c.scan_step.as_ref().filter(|s| s.unit == "nm").map(|s| s.size * 1e-9)).map_or(f.step_pm, |m| m * 1e12);
+                    f.defocus_nm = f.mic.defocus_m.map_or(0.0, |d| d * 1e9);
+                }
+                f.cube = Some(c);
+            }
+        }
+        if let Some(job) = &mut f.job {
+            if job.shown_at.elapsed() > Duration::from_millis(250) && job.done.load(Ordering::Relaxed) > 0 {
+                job.shown_at = Instant::now();
+                let sums: Vec<f32> = job.live.iter().map(|v| f32::from_bits(v.load(Ordering::Relaxed))).collect();
+                self.fourd_show(sums);
+                return;
+            }
+        }
+        let f = &mut self.fourd;
+        if let Some(job) = &f.job {
+            match job.rx.try_recv() {
+                Ok(Ok(held)) => {
+                    if f.dets.is_empty() {
+                        f.dets = first_detectors(&held.mean, held.det, held.bin);
+                        f.active = 0;
+                    }
+                    let held = Arc::new(held);
+                    f.disc_r = fourd::bright_disc(&held.mean, held.det).map(|(_, r)| r * held.bin as f64);
+                    f.raw_held = Some(held.clone());
+                    f.data_held = Some(held.clone());
+                    f.held = Some(held);
+                    f.applied = (false, 1);
+                    f.rebuilt_for = None;
+                    f.job = None;
+                    f.made = None;
+                }
+                Ok(Err(e)) => {
+                    f.note = Some(e);
+                    f.job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => f.job = None,
+            }
+        }
+        // The 4D filters: hot pixels for the held data, and a new copy when centring or binning
+        // changes.
+        if let Some(h) = &f.held {
+            if f.hot && f.hot_mask.as_ref().is_none_or(|(b, m)| *b != h.bin || m.len() != h.det[0] * h.det[1]) {
+                f.hot_mask = Some((h.bin, prep::hot_pixels(&h.mean, h.det, 5.0)));
+                f.made = None;
+                drop_later(f.prepared.take());
+                f.ssb_prep = None;
+                f.ssb_key = None;
+            }
+        }
+        if let Some((_, rx, _)) = &f.prep_job {
+            match rx.try_recv() {
+                Ok(Ok((held, applied))) => {
+                    let held = Arc::new(held);
+                    f.data_held = Some(held.clone());
+                    f.held = Some(held);
+                    f.rebuilt_for = None;
+                    f.applied = applied;
+                    f.prep_job = None;
+                    f.forget_results();
+                }
+                Ok(Err(e)) => {
+                    f.note = Some(e);
+                    f.prep_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => f.prep_job = None,
+            }
+        } else if let Some(raw) = f.raw_held.clone().filter(|_| (f.centre, f.bin.max(1)) != f.applied) {
+            let want = (f.centre, f.bin.max(1));
+            if want == (false, 1) {
+                // Nothing to make: back to the copy as read.
+                f.data_held = Some(raw.clone());
+                f.held = Some(raw);
+                f.rebuilt_for = None;
+                f.applied = want;
+                f.forget_results();
+            } else {
+                let stop = Arc::new(AtomicBool::new(false));
+                let (tx, rx) = mpsc::channel();
+                let progress = fourd::Progress::new();
+                let pg = progress.clone();
+                std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
+                    let r = (|| -> Result<(Held, (bool, usize)), String> {
+                        let mut h: Option<Held> = None;
+                        if want.0 {
+                            fourd::report(0.0, "Centring patterns");
+                            let (c, r) = fourd::bright_disc(&raw.mean, raw.det).ok_or("no bright disc to centre on")?;
+                            let disc = Detector::ring(raw.det, c[0], c[1], 0.0, r);
+                            h = Some(raw.shifted(&prep::descan(&raw, &disc)));
+                        }
+                        if want.1 > 1 {
+                            fourd::report(0.5, "Binning patterns");
+                            h = Some(h.as_ref().map_or_else(|| raw.binned(want.1), |x| x.binned(want.1)));
+                        }
+                        Ok((h.ok_or("nothing to do")?, want))
+                    })();
+                    let _ = tx.send(r);
+                }));
+                f.prep_job = Some((stop, rx, progress));
+            }
+        }
+        // Components arriving.
+        if let Some(job) = &f.comp_job {
+            match job.rx.try_recv() {
+                Ok(Ok((_prep, r))) => {
+                    f.comp_tex.clear();
+                    f.comps = Some(Arc::new(r));
+                    f.comp_job = None;
+                    f.comp_note = None;
+                    f.source = Source::Component(0);
+                    f.shown_comp = None;
+                }
+                Ok(Err(e)) => {
+                    f.comp_note = Some(e);
+                    f.comp_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => f.comp_job = None,
+            }
+        }
+        // PCA and NMF's matrix, made in the background once the data has settled.
+        if f.prepared.is_none() && f.data_held.is_some() && f.job.is_none() && f.prep_job.is_none() && f.comp_job.is_none() {
+            self.fourd_premake();
+        }
+        let f = &mut self.fourd;
+        if f.premaking.as_ref().is_some_and(|(d, _)| d.load(Ordering::Relaxed)) {
+            f.premaking = None;
+        }
+        // Each scan position's total, for big detectors, once for each held data read as is.
+        if let Some(h) = f.held.clone().filter(|h| !h.is_rebuilt()) {
+            let w = Arc::downgrade(&h);
+            if let Some((jw, rx)) = &f.totals_job {
+                match rx.try_recv() {
+                    Ok(t) => {
+                        if jw.ptr_eq(&w) {
+                            f.totals = Some((w.clone(), Arc::new(t)));
+                        }
+                        f.totals_job = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+                    Err(mpsc::TryRecvError::Disconnected) => f.totals_job = None,
+                }
+            }
+            let have = f.totals.as_ref().is_some_and(|(tw, _)| tw.ptr_eq(&w)) || f.totals_job.as_ref().is_some_and(|(jw, _)| jw.ptr_eq(&w));
+            if !have && f.job.is_none() {
+                let (tx, rx) = mpsc::channel();
+                let c2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let t = fourd::for_the_view(|| h.totals());
+                    let _ = tx.send(t);
+                    c2.request_repaint();
+                });
+                f.totals_job = Some((w, rx));
+            }
+        }
+        // A guess at the probe arriving: its settings filled in, then SSB with them.
+        let mut run_ssb = false;
+        if let Some((_, rx, _)) = &f.guess_job {
+            match rx.try_recv() {
+                Ok(Ok((o, prep, turn))) => {
+                    f.defocus_nm = o.defocus;
+                    f.astig = o.astig;
+                    f.trefoil = o.trefoil;
+                    f.cs_um = o.cs * 1e-3;
+                    f.turn = Some(turn);
+                    f.ssb_prep = Some(prep);
+                    f.guess_job = None;
+                    run_ssb = true;
+                }
+                Ok(Err(e)) => {
+                    f.ssb_note = Some(e);
+                    f.guess_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => f.guess_job = None,
+            }
+        }
+        if run_ssb {
+            self.fourd_ssb();
+            self.fourd.source = Source::Ssb;
+        }
+        let f = &mut self.fourd;
+        // SSB arriving.
+        if let Some(job) = &f.ssb_job {
+            match job.rx.try_recv() {
+                Ok(Ok((phase, turn, prep))) => {
+                    f.ssb = Some(Arc::new(phase));
+                    f.turn = Some(turn);
+                    f.ssb_prep = Some(prep);
+                    f.ssb_key = Some(job.key);
+                    f.ssb_job = None;
+                    f.ssb_note = None;
+                    f.source = Source::Ssb;
+                    f.ssb_shown = false;
+                }
+                Ok(Err(e)) => {
+                    f.ssb_note = Some(e);
+                    f.ssb_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
+                Err(mpsc::TryRecvError::Disconnected) => f.ssb_job = None,
+            }
+        }
+        if let (Source::Ssb, Some(phase)) = (f.source, f.ssb.clone()) {
+            // Settings changed since: run step two again (a tenth of a second).
+            if f.ssb_job.is_none() && f.ssb_key.is_some_and(|k| k != f.ssb_settings()) {
+                self.fourd_ssb();
+                return;
+            }
+            let f = &mut self.fourd;
+            if !f.ssb_shown {
+                f.ssb_shown = true;
+                f.made = None;
+                f.shown_comp = None;
+                f.com_shown = None;
+                self.fourd_show((*phase).clone());
+            }
+            return;
+        }
+        let f = &mut self.fourd;
+        f.ssb_shown = false;
+        // The centre of mass over the chosen detector's area.
+        let field = match f.source {
+            Source::Com(k) => Some((k, false)),
+            Source::Dpc(k) => Some((k, true)),
+            _ => None,
+        };
+        if let (Some((kind, quadrants)), Some(held)) = (field, f.held.clone()) {
+            let Some(region) = f.region() else { return };
+            let Some(d) = f.dets.get(f.active) else { return };
+            let w = Arc::downgrade(&held);
+            // A centre of mass finished off the window's thread.
+            if let Some(job) = &f.com_job {
+                match job.rx.try_recv() {
+                    Ok((c, turn)) => {
+                        if job.held.ptr_eq(&w) {
+                            f.com = Some((job.region.clone(), job.quadrants, c));
+                            if f.turn.is_none() {
+                                f.turn = Some(turn);
+                            }
+                            f.com_shown = None;
+                        }
+                        f.com_job = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(16)),
+                    Err(mpsc::TryRecvError::Disconnected) => f.com_job = None,
+                }
+            }
+            let fresh = f.com.as_ref().is_some_and(|(r, q, _)| (Arc::ptr_eq(r, &region) || **r == *region) && *q == quadrants) && f.turn.is_some();
+            if !fresh && f.com_job.is_none() {
+                // The quadrants meet at the detector's centre (a ring's), else at the bright disc's.
+                let b = held.bin as f64;
+                let centre = match &d.shape {
+                    DetShape::Ring { c, .. } => [c[0] / b, c[1] / b],
+                    _ => fourd::bright_disc(&held.mean, held.det).map_or([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], |(c, _)| c),
+                };
+                let (tx, rx) = mpsc::channel();
+                let (h2, r2, c2) = (held.clone(), region.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let out = fourd::for_the_view(|| {
+                        let c = if quadrants { com::dpc(&h2, &r2, centre) } else { com::com(&h2, &r2) };
+                        let turn = com::best_turn(&c.x, &c.y, h2.scan);
+                        (c, turn)
+                    });
+                    let _ = tx.send(out);
+                    c2.request_repaint();
+                });
+                f.com_job = Some(ComJob { region, quadrants, held: w, rx });
+            }
+            // Until then, the last one stays.
+            let Some((_, _, c)) = &f.com else { return };
+            let Some((deg, flip)) = f.turn else { return };
+            let key = (kind, quadrants, f.com.as_ref().map_or(0, |(r, _, _)| r.pixels.len() as u64), deg.to_bits(), flip);
+            if f.com_shown != Some(key) {
+                let (x, y) = com::turned(&c.x, &c.y, deg, flip);
+                let img = match kind {
+                    ComKind::X => x,
+                    ComKind::Y => y,
+                    ComKind::Size => x.iter().zip(&y).map(|(a, b)| a.hypot(*b)).collect(),
+                    ComKind::Integrated => com::integrate(&x, &y, held.scan),
+                };
+                f.com_shown = Some(key);
+                f.made = None;
+                f.shown_comp = None;
+                self.fourd_show(img);
+            }
+            return;
+        }
+        let f = &mut self.fourd;
+        // The data rebuilt from the first n components, in the held data's place.
+        let want_rebuilt = match (&f.comps, f.rebuild) {
+            (Some(r), true) => Some((Arc::as_ptr(r) as usize, f.rebuild_n.clamp(1, r.patterns.len().max(1)))),
+            _ => None,
+        };
+        if want_rebuilt != f.rebuilt_for {
+            f.held = match (want_rebuilt, &f.comps) {
+                (Some((_, n)), Some(r)) => Some(Arc::new(r.rebuilt(n))),
+                _ => f.data_held.clone(),
+            };
+            f.rebuilt_for = want_rebuilt;
+            f.hot_mask = None;
+            f.made = None;
+            f.region = None;
+            f.image_job = None;
+            f.com_job = None;
+            f.com = None;
+            f.com_shown = None;
+            f.ssb_prep = None;
+            f.ssb_key = None;
+            f.ssb = None;
+            f.tex_for = None;
+            if f.source == Source::Ssb {
+                f.source = Source::Detector;
+            }
+        }
+        // A component's map as the image.
+        if let (Source::Component(c), Some(r)) = (f.source, f.comps.clone()) {
+            if f.shown_comp != Some(c) {
+                if let Some(m) = r.maps.get(c) {
+                    f.shown_comp = Some(c);
+                    f.made = None;
+                    f.com_shown = None;
+                    self.fourd_show(m.clone());
+                }
+            }
+            return;
+        }
+        // The scan image follows the chosen detector. It is made off the window's thread; the
+        // image shown stays until the new one is ready, and changes meanwhile wait for it.
+        let (Some(held), Some(_)) = (f.held.clone(), f.base.clone()) else { return };
+        let Some(want) = f.region() else { return };
+        let w = Arc::downgrade(&held);
+        let n = held.scan[0] * held.scan[1];
+        if let Some(job) = &f.image_job {
+            match job.rx.try_recv() {
+                Ok(img) => {
+                    let (active, det, ok) = (job.active, job.det.clone(), job.held.ptr_eq(&w) && img.len() == n);
+                    f.image_job = None;
+                    if ok {
+                        f.image = img;
+                        f.made = Some((active, det));
+                        f.shown_comp = None;
+                        f.com_shown = None;
+                        let img = f.image.clone();
+                        self.fourd_show(img);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => f.image_job = None,
+            }
+        }
+        let f = &mut self.fourd;
+        let same = f.made.as_ref().is_some_and(|(i, m)| *i == f.active && (Arc::ptr_eq(m, &want) || **m == *want));
+        if same || f.image_job.is_some() {
+            return;
+        }
+        // From the image shown when it is a detector's (any detector's: only the pixels that
+        // differ are read), or from the totals, whichever reads less.
+        let from = f.made.as_ref().filter(|_| f.image.len() == n).map(|(_, d)| (d.clone(), f.image.clone()));
+        let totals = f.totals.as_ref().filter(|(tw, _)| tw.ptr_eq(&w)).map(|(_, t)| t.clone());
+        let (tx, rx) = mpsc::channel();
+        let (h2, d2, c2) = (held.clone(), want.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let img = fourd::for_the_view(|| h2.image_of(&d2, from.as_ref().map(|(d, i)| (&**d, i.as_slice())), totals.as_deref().map(|t| t.as_slice())));
+            let _ = tx.send(img);
+            c2.request_repaint();
+        });
+        f.image_job = Some(ImageJob { active: f.active, det: want, held: w, rx });
+    }
+
+    /// Show `data` (one value per scan position) as the file's image, as a new version of it.
+    fn fourd_show(&mut self, data: Vec<f32>) {
+        let f = &mut self.fourd;
+        let Some(base) = f.base.clone() else { return };
+        if data.len() != base.meta.w * base.meta.h {
+            return;
+        }
+        f.version += 1;
+        let mut meta = base.meta.clone();
+        if meta.scale.is_none() && f.step_pm > 0.0 && f.mic.step_m.is_some() {
+            (meta.scale, meta.unit) = (Some(f.step_pm / 1000.0), "nm".into());
+        }
+        let l = Arc::new(loaded_from(base.key, base.channel, base.path.clone(), meta, data, 1, f.version));
+        self.gpu.offer_first(&l);
+        self.shown = Some(l);
+    }
+
+    /// Start SSB on the held data: the bright disc from the mean pattern, the turn as set or from
+    /// the centre of mass over the disc.
+    fn fourd_ssb(&mut self) {
+        let f = &mut self.fourd;
+        let Some(held) = f.held.clone() else { return };
+        if let Some(j) = f.ssb_job.take() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        let mask = f.mask(held.bin);
+        let (turn, kv, mrad, step_pm, df) = (f.turn, f.kv, f.mrad, f.step_pm, f.defocus_nm);
+        let (astig, trefoil, cs_um) = (f.astig, f.trefoil, f.cs_um);
+        let prepared = f.ssb_prep.clone();
+        let key = f.ssb_settings();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let s2 = stop.clone();
+        let progress = fourd::Progress::new();
+        let pg = progress.clone();
+        std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
+            let r = (|| {
+                let st = Stop::flag(s2);
+                let b = held.bin as f64;
+                let (c, r) = fourd::bright_disc(&held.mean, held.det).ok_or("no bright disc in the mean pattern")?;
+                let turn = match turn {
+                    Some(t) => t,
+                    None => {
+                        let disc = Detector::ring(held.det, c[0], c[1], 0.0, r);
+                        let cm = com::com(&held, &disc);
+                        com::best_turn(&cm.x, &cm.y, held.scan)
+                    }
+                };
+                let prep = match prepared {
+                    Some(p) => p,
+                    None => Arc::new(ssb::prepare(&held, [c[0] * b, c[1] * b], r * b, mask.as_deref(), &st)?),
+                };
+                let optics = ssb::Optics {
+                    wavelength: ssb::wavelength_nm(kv * 1e3),
+                    semi_angle: mrad * 1e-3,
+                    step: step_pm * 1e-3,
+                    turn,
+                    defocus: df,
+                    astig,
+                    trefoil,
+                    cs: cs_um * 1e3,
+                };
+                let obj = ssb::run(&prep, &optics, &st)?;
+                Ok((obj.iter().map(|v| v.arg()).collect(), turn, prep))
+            })();
+            let _ = tx.send(r);
+        }));
+        f.ssb_job = Some(SsbJob { stop, rx, key, progress });
+        f.ssb_note = None;
+    }
+
+    /// Make PCA and NMF's matrix in the background, so they don't wait for it (on the graphics
+    /// card it takes some seconds to put the data there).
+    fn fourd_premake(&mut self) {
+        let f = &mut self.fourd;
+        let Some(held) = f.data_held.clone() else { return };
+        let mask = f.mask(held.bin);
+        let cell = f.prepared.get_or_insert_with(Default::default).clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let d2 = done.clone();
+        let progress = fourd::Progress::new();
+        let pg = progress.clone();
+        std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
+            let _ = cell.get_or_init(|| reduce::prepare(&held, held.bin, mask.as_deref(), &Stop::never()).map(Arc::new));
+            d2.store(true, Ordering::Relaxed);
+        }));
+        f.premaking = Some((done, progress));
+    }
+
+    /// Guess the probe's aberrations from the data, in the background.
+    fn fourd_guess(&mut self) {
+        let f = &mut self.fourd;
+        let Some(held) = f.held.clone() else { return };
+        if let Some((s, _, _)) = f.guess_job.take() {
+            s.store(true, Ordering::Relaxed);
+        }
+        let mask = f.mask(held.bin);
+        let (turn, kv, mrad, step_pm) = (f.turn, f.kv, f.mrad, f.step_pm);
+        let (trefoil, cs_um) = (f.trefoil, f.cs_um);
+        let prepared = f.ssb_prep.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let s2 = stop.clone();
+        let progress = fourd::Progress::new();
+        let pg = progress.clone();
+        std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
+            let r = (|| {
+                let st = Stop::flag(s2);
+                let b = held.bin as f64;
+                let (c, r) = fourd::bright_disc(&held.mean, held.det).ok_or("no bright disc in the mean pattern")?;
+                let turn = match turn {
+                    Some(t) => t,
+                    None => {
+                        let disc = Detector::ring(held.det, c[0], c[1], 0.0, r);
+                        let cm = com::com(&held, &disc);
+                        com::best_turn(&cm.x, &cm.y, held.scan)
+                    }
+                };
+                let prep = match prepared {
+                    Some(p) => p,
+                    None => Arc::new(ssb::prepare(&held, [c[0] * b, c[1] * b], r * b, mask.as_deref(), &st)?),
+                };
+                let optics = ssb::Optics { wavelength: ssb::wavelength_nm(kv * 1e3), semi_angle: mrad * 1e-3, step: step_pm * 1e-3, turn, defocus: 0.0, astig: (0.0, 0.0), trefoil, cs: cs_um * 1e3 };
+                let found = ssb::guess(&prep, &optics, &st, &|fr| fourd::report(fr, "Guessing the probe"))?;
+                Ok((found, prep, turn))
+            })();
+            let _ = tx.send(r);
+        }));
+        f.guess_job = Some((stop, rx, progress));
+        f.ssb_note = None;
+    }
+
+    /// Start PCA or NMF on the held data, `want` components.
+    fn fourd_reduce(&mut self, method: Method) {
+        let f = &mut self.fourd;
+        let Some(held) = f.data_held.clone() else { return };
+        if let Some(j) = f.comp_job.take() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        let mask = f.mask(held.bin);
+        let cell = f.prepared.get_or_insert_with(Default::default).clone();
+        let (k, stop) = (f.want.max(1), Arc::new(AtomicBool::new(false)));
+        let (tx, rx) = mpsc::channel();
+        let s2 = stop.clone();
+        let progress = fourd::Progress::new();
+        let pg = progress.clone();
+        std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
+            let st = Stop::flag(s2);
+            let r = (|| {
+                // At the data's own binning (binning is the Bin filter's choice); made here
+                // unless the background making has it, or is making it (then this waits).
+                let prep = cell.get_or_init(|| reduce::prepare(&held, held.bin, mask.as_deref(), &Stop::never()).map(Arc::new)).clone()?;
+                let r = reduce::run(&prep, method, k, &st)?;
+                Ok((prep, r))
+            })();
+            let _ = tx.send(r);
+        }));
+        f.comp_job = Some(CompJob { method, stop, rx, progress });
+        f.comp_note = None;
+    }
+
+    /// Drop everything held for the last 4D file, stopping its reading.
+    fn fourd_forget(&mut self) {
+        let f = &mut self.fourd;
+        if f.key.is_none() {
+            return;
+        }
+        if let Some(j) = f.job.take() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(j) = f.comp_job.take() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(j) = f.ssb_job.take() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        if let Some((s, _, _)) = f.prep_job.take() {
+            s.store(true, Ordering::Relaxed);
+        }
+        if let Some((s, _, _)) = f.guess_job.take() {
+            s.store(true, Ordering::Relaxed);
+        }
+        if let Some(open) = f.col_was.take() {
+            self.col.open = open;
+        }
+        let f = &mut self.fourd;
+        drop_later((f.held.take(), f.raw_held.take(), f.data_held.take(), f.prepared.take(), f.comps.take(), f.ssb_prep.take()));
+        *f = FourDUi { want: f.want, ..FourDUi::default() };
+    }
+
+    /// What the image shows: the chosen detector, or the summed counts until the patterns are held.
+    pub(crate) fn fourd_image_name(&self) -> Option<String> {
+        let f = &self.fourd;
+        if f.source == Source::Ssb && f.ssb_shown {
+            return Some("SSB phase".into());
+        }
+        if let (Source::Com(k), Some(_)) = (f.source, f.com_shown) {
+            return Some(match k {
+                ComKind::Integrated => "iCoM".into(),
+                k => format!("CoM {}", k.name().to_lowercase()),
+            });
+        }
+        if let (Source::Dpc(k), Some(_)) = (f.source, f.com_shown) {
+            return Some(match k {
+                ComKind::Integrated => "iDPC".into(),
+                k => format!("DPC {}", k.name().to_lowercase()),
+            });
+        }
+        if let (Some(c), Some(r)) = (f.shown_comp, &f.comps) {
+            let m = if r.method == Method::Pca { "PCA" } else { "NMF" };
+            return Some(format!("{m} {}", c + 1));
+        }
+        let from = f.rebuilt_for.map_or(String::new(), |(_, n)| format!("  ·  rebuilt from {n}"));
+        match (&f.held, f.made.as_ref().and_then(|(i, _)| f.dets.get(*i))) {
+            (Some(_), Some(d)) => Some(format!("{}{from}", d.shape.name())),
+            _ => Some("Sum".into()),
+        }
+    }
+
+    /// The image filters are hidden and not run: a 4D file is shown and its Filters switch is off.
+    pub(crate) fn filters_hidden(&self) -> bool {
+        self.fourd_on() && !self.fourd.filters
+    }
+
+    /// There are components to show in the strip.
+    pub(crate) fn fourd_has_components(&self) -> bool {
+        self.fourd.comps.is_some()
+    }
+
+    /// The 4D view is on: a 4D file is shown, as a plain image (not split or swapped).
+    pub(crate) fn fourd_on(&self) -> bool {
+        self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key)
+    }
+
+    /// The pattern pane, in `rect`: the pattern, the detectors on it, and their dragging.
+    pub(crate) fn fourd_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let p = self.pal;
+        let (look, map) = (self.disp.pattern, self.disp.shown(Slot::Pattern));
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        let f = &mut self.fourd;
+        let Some(held) = f.held.clone() else {
+            let text = match (&f.note, &f.job) {
+                (Some(e), _) => format!("Can't read the patterns: {e}"),
+                (None, Some(j)) => format!("Reading patterns  {:.0} %", 100.0 * j.done.load(Ordering::Relaxed) as f64 / j.total.max(1) as f64),
+                _ => String::new(),
+            };
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), p.text2);
+            return;
+        };
+        let full = [held.det[0] * held.bin, held.det[1] * held.bin];
+        f.pz.apply_fit(rect, full[1] as f32, full[0] as f32);
+        // The pattern: under the pointer on the scan image, or the chosen component's, or the mean.
+        let comp = match (f.source, &f.comps) {
+            (Source::Component(c), Some(r)) if f.pick.is_none() => r.patterns.get(c).map(|p| (p.clone(), r.det, r.method == Method::Pca)),
+            _ => None,
+        };
+        let lim = look.limits();
+        let look_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (look.log, lim.lo.to_bits(), lim.hi.to_bits(), lim.gamma.to_bits(), map).hash(&mut h);
+            h.finish()
+        };
+        let key = (f.pick, Arc::as_ptr(&held) as usize + comp.as_ref().map_or(0, |_| 1 + f.shown_comp.unwrap_or(0)), look_key);
+        if f.tex_for != Some(key) || f.tex.is_none() {
+            let (img, hist) = match comp {
+                Some((pat, det, signed)) => pattern_picture(&pat, det, if signed { Spread::Signed } else { Spread::Unsigned }, lim, map),
+                None => {
+                    let pat = match f.pick {
+                        Some([y, x]) => held.pattern(y, x),
+                        None => held.mean.clone(),
+                    };
+                    pattern_picture(&pat, held.det, Spread::Counts { log: look.log }, lim, map)
+                }
+            };
+            f.pat_hist = hist;
+            match &mut f.tex {
+                Some(t) => t.set(img, egui::TextureOptions::NEAREST),
+                None => f.tex = Some(ui.ctx().load_texture("4d pattern", img, egui::TextureOptions::NEAREST)),
+            }
+            f.tex_for = Some(key);
+        }
+        let pz = f.pz;
+        let to_scr = |q: [f64; 2]| pz.to_screen(rect, Vec2::new(q[0] as f32, q[1] as f32));
+        let to_pat = |q: Pos2| {
+            let v = pz.to_image(rect, q);
+            [v.x as f64, v.y as f64]
+        };
+        if let Some(t) = &f.tex {
+            let r = Rect::from_min_max(to_scr([0.0, 0.0]), to_scr([full[1] as f64, full[0] as f64]));
+            painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        // The detectors.
+        for (i, d) in f.dets.iter().enumerate() {
+            let c = COLOURS[d.colour % COLOURS.len()];
+            let w = if i == f.active { 2.2 } else { 1.3 };
+            match &d.shape {
+                DetShape::Ring { c: cen, r0, r1 } => {
+                    for r in [*r0, *r1].into_iter().filter(|r| *r > 0.0) {
+                        let rs = r as f32 * pz.zoom;
+                        painter.circle_stroke(to_scr(*cen), rs, Stroke::new(w + 2.0, outline_colour(c)));
+                        painter.circle_stroke(to_scr(*cen), rs, Stroke::new(w, c));
+                    }
+                    let q = to_scr(*cen);
+                    painter.line_segment([q - Vec2::new(4.0, 0.0), q + Vec2::new(4.0, 0.0)], Stroke::new(1.2, c));
+                    painter.line_segment([q - Vec2::new(0.0, 4.0), q + Vec2::new(0.0, 4.0)], Stroke::new(1.2, c));
+                }
+                DetShape::Region(k, pts) => shapes::draw(&painter, *k, pts, &to_scr, c, w, f.open_poly == Some(i), i == f.active),
+            }
+        }
+        let label = match (f.pick, f.source, &f.comps) {
+            (Some([y, x]), _, _) => format!("({x}, {y})"),
+            (None, Source::Component(c), Some(r)) => format!("{} {}", if r.method == Method::Pca { "PCA" } else { "NMF" }, c + 1),
+            _ => "Mean".into(),
+        };
+        painter.text(rect.left_top() + Vec2::new(8.0, 30.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.0), Color32::WHITE);
+        // Measuring, as on the image: the pattern's own measurements, and a measuring tool out
+        // takes presses before the detectors do.
+        let zoom = pz.zoom;
+        self.measure_draw_pattern(ui, rect, zoom, &to_scr);
+        if self.measure_input_pattern(ui, &resp, &to_pat, &to_scr) {
+            if !self.measure.took_right {
+                self.fourd_pattern_menu(&resp);
+            }
+            return;
+        }
+        let f = &mut self.fourd;
+        // A right-click on a detector takes it away; anywhere else it opens the menu.
+        let right_on_det = resp.secondary_clicked() && resp.interact_pointer_pos().and_then(|q| det_at(&f.dets, q, &to_scr, pz.zoom)).is_some();
+        // Dragging.
+        let press = ui.input(|i| i.pointer.press_origin());
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(q) = press.filter(|q| rect.contains(*q)) {
+                let at = to_pat(q);
+                f.grab = match f.tool {
+                    Some(NewDet::Polygon) | None => det_at(&f.dets, q, &to_scr, pz.zoom).map(|(i, part)| {
+                        f.active = i;
+                        f.source = Source::Detector;
+                        (i, if let Part::Move(_) = part { Part::Move(at) } else { part })
+                    }),
+                    Some(t) => {
+                        let shape = match t {
+                            NewDet::Disc => DetShape::Ring { c: at, r0: 0.0, r1: 1.0 },
+                            NewDet::Ring => DetShape::Ring { c: at, r0: 0.5, r1: 1.0 },
+                            _ => DetShape::Region(ShapeKind::Rect, vec![at, at]),
+                        };
+                        let part = match t {
+                            NewDet::Disc => Part::Outer,
+                            NewDet::Ring => Part::NewRing,
+                            _ => Part::Handle(2),
+                        };
+                        f.dets.push(Det { shape, colour: next_colour(&f.dets) });
+                        f.active = f.dets.len() - 1;
+                        f.source = Source::Detector;
+                        f.tool = None;
+                        Some((f.dets.len() - 1, part))
+                    }
+                };
+            }
+        }
+        if let Some((i, part)) = f.grab {
+            if let (Some(q), Some(d)) = (resp.interact_pointer_pos(), f.dets.get_mut(i)) {
+                let at = to_pat(q);
+                match (&mut d.shape, part) {
+                    (DetShape::Ring { c, .. }, Part::Move(last)) => {
+                        *c = [c[0] + at[0] - last[0], c[1] + at[1] - last[1]];
+                        f.grab = Some((i, Part::Move(at)));
+                    }
+                    (DetShape::Ring { c, r0, r1 }, Part::Outer) => {
+                        let r = (at[0] - c[0]).hypot(at[1] - c[1]).max(0.5);
+                        *r0 = r0.min(r - 0.5).max(0.0);
+                        *r1 = r;
+                    }
+                    (DetShape::Ring { c, r0, r1 }, Part::NewRing) => {
+                        let r = (at[0] - c[0]).hypot(at[1] - c[1]).max(1.0);
+                        (*r0, *r1) = (r * 0.5, r);
+                    }
+                    (DetShape::Ring { c, r0, r1 }, Part::Inner) => *r0 = (at[0] - c[0]).hypot(at[1] - c[1]).min(*r1 - 0.5).max(0.0),
+                    (DetShape::Region(_, pts), Part::Move(last)) => {
+                        shapes::translate(pts, [at[0] - last[0], at[1] - last[1]]);
+                        f.grab = Some((i, Part::Move(at)));
+                    }
+                    (DetShape::Region(k, pts), Part::Handle(h)) => shapes::move_handle(*k, pts, h, at),
+                    _ => {}
+                }
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                f.grab = None;
+            }
+        } else if resp.clicked() {
+            if let Some(q) = resp.interact_pointer_pos() {
+                let at = to_pat(q);
+                match (f.tool, f.open_poly) {
+                    (Some(NewDet::Polygon), None) => {
+                        f.dets.push(Det { shape: DetShape::Region(ShapeKind::Polygon, vec![at]), colour: next_colour(&f.dets) });
+                        f.open_poly = Some(f.dets.len() - 1);
+                    }
+                    (_, Some(i)) => {
+                        if let Some(DetShape::Region(_, pts)) = f.dets.get_mut(i).map(|d| &mut d.shape) {
+                            let closes = pts.len() >= 3 && to_scr(pts[0]).distance(q) <= GRAB * 1.5;
+                            if closes {
+                                f.open_poly = None;
+                                f.tool = None;
+                                f.active = i;
+                                f.source = Source::Detector;
+                            } else {
+                                pts.push(at);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some((i, _)) = det_at(&f.dets, q, &to_scr, pz.zoom) {
+                            f.active = i;
+                            f.source = Source::Detector;
+                        }
+                    }
+                }
+            }
+        } else if resp.secondary_clicked() {
+            if let Some((i, _)) = resp.interact_pointer_pos().and_then(|q| det_at(&f.dets, q, &to_scr, pz.zoom)) {
+                f.dets.remove(i);
+                f.made = None;
+                f.open_poly = None;
+                if f.active >= f.dets.len() {
+                    f.active = f.dets.len().saturating_sub(1);
+                } else if f.active > i {
+                    f.active -= 1;
+                }
+            }
+        }
+        if resp.double_clicked() && f.open_poly.is_some() {
+            f.open_poly = None;
+            f.tool = None;
+        }
+        // Pan and zoom when nothing is held and no tool is out.
+        let over = resp.hover_pos().and_then(|q| det_at(&f.dets, q, &to_scr, pz.zoom));
+        if f.grab.is_none() && f.tool.is_none() {
+            let pan = press.is_some_and(|q| det_at(&f.dets, q, &to_scr, pz.zoom).is_none());
+            f.pz.input(ui, &resp, rect, pan);
+        }
+        match over.map(|o| o.1) {
+            Some(Part::Inner | Part::Outer | Part::NewRing | Part::Handle(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
+            Some(Part::Move(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+            None if f.tool.is_some() => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+            None => {}
+        }
+        if !right_on_det && !self.measure.took_right {
+            self.fourd_pattern_menu(&resp);
+        }
+    }
+
+    /// The pattern's right-click menu: its contrast, colour map and view.
+    fn fourd_pattern_menu(&mut self, resp: &egui::Response) {
+        let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        config.show(|ui| {
+            ui.set_min_width(210.0);
+            ui.set_max_width(270.0);
+            let p = self.pal;
+            ui.label(RichText::new("Contrast").size(11.0).color(p.text3));
+            self.pattern_display(ui, true, false);
+            ui.label(RichText::new("Colour map").size(11.0).color(p.text3));
+            let now = self.disp.pattern.cmap;
+            egui::ComboBox::from_id_salt("pattern colour map").selected_text(now.name()).show_ui(ui, |ui| {
+                for (group, maps) in browse_core::Colormap::grouped(Slot::Pattern.family()) {
+                    ui.label(RichText::new(group).size(11.0).color(p.text3));
+                    for m in maps {
+                        let m = m.with_reversed(now.is_reversed());
+                        if ui.selectable_label(m == now, m.name()).clicked() {
+                            self.disp.pattern.cmap = m;
+                        }
+                    }
+                }
+            });
+            let mut reversed = now.is_reversed();
+            if ui.checkbox(&mut reversed, "Reverse").changed() {
+                self.disp.pattern.cmap = now.with_reversed(reversed);
+            }
+            ui.separator();
+            if ui.button("Reset view").clicked() {
+                self.fourd.pz.fit = true;
+                ui.close();
+            }
+        });
+    }
+
+    /// The patterns' display settings, in the Display section and the pattern's right-click menu.
+    /// Short, only the histogram with its handles; full, also Normal or Log and gamma; with
+    /// `with_map`, the colour map first.
+    pub(crate) fn pattern_display(&mut self, ui: &mut egui::Ui, full: bool, with_map: bool) {
+        let p = self.pal;
+        if with_map {
+            crate::cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Pattern);
+            ui.add_space(4.0);
+        }
+        if full {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!self.disp.pattern.log, "Normal").clicked() {
+                    self.disp.pattern.log = false;
+                }
+                if ui.selectable_label(self.disp.pattern.log, "Log").clicked() {
+                    self.disp.pattern.log = true;
+                }
+            });
+        }
+        if !self.fourd.pat_hist.is_empty() {
+            let l = self.disp.pattern.limits();
+            let strip = crate::display::Strip { map: self.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::display::even };
+            let id = if self.disp.pattern.log { "pattern log" } else { "pattern" };
+            let e = crate::display::histogram(ui, &p, id, &self.fourd.pat_hist, [l.lo, l.hi], Some(strip));
+            let t = self.disp.pattern.limits_mut();
+            if e.reset {
+                (t.lo, t.hi) = (0.0, 1.0);
+            } else if let Some(q) = e.moved {
+                (t.lo, t.hi) = (q[0], q[1]);
+            }
+        }
+        if !full {
+            return;
+        }
+        let t = self.disp.pattern.limits_mut();
+        let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
+        ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
+        crate::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
+    }
+
+    /// Follow the pointer over the scan image in `rect`, drawn with pan and zoom `pz`: the pattern
+    /// pane shows the pattern under it, or the mean when it is elsewhere.
+    pub(crate) fn fourd_pointer(&mut self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
+        let Some(held) = self.fourd.held.as_ref() else { return };
+        let q = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
+        let pick = q.and_then(|q| {
+            let v = pz.to_image(rect, q);
+            let (x, y) = (v.x.floor(), v.y.floor());
+            (x >= 0.0 && y >= 0.0 && (y as usize) < held.scan[0] && (x as usize) < held.scan[1]).then_some([y as usize, x as usize])
+        });
+        if pick.is_some() || q.is_none() {
+            self.fourd.pick = pick;
+        }
+    }
+
+    /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the
+    /// convergence angle give it, else pixels.
+    pub(crate) fn fourd_pattern_scale(&self) -> browse_core::measure::Scale {
+        match self.fourd.disc_r.filter(|r| *r > 0.0 && self.fourd.mrad > 0.0) {
+            Some(r) => browse_core::measure::Scale::square(self.fourd.mrad / r, "mrad"),
+            None => browse_core::measure::Scale::pixels(),
+        }
+    }
+
+    /// The 4D menus on the tools bar, where the image filters' menus are: Detectors, Decompose,
+    /// Phase and 4D filters. Laid out from the right-hand edge.
+    pub(crate) fn fourd_menus(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("4D filters", |ui| self.fourd_filters_menu(ui));
+        ui.menu_button("Phase", |ui| self.fourd_phase_menu(ui));
+        ui.menu_button("Decompose", |ui| self.fourd_decompose_menu(ui));
+        ui.menu_button("Detectors", |ui| self.fourd_detectors_menu(ui));
+    }
+
+    fn fourd_detectors_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let f = &mut self.fourd;
+        ui.set_min_width(280.0);
+        let ready = f.held.is_some();
+        ui.horizontal(|ui| {
+            for t in NewDet::ALL {
+                if ui.add_enabled(ready, egui::Button::selectable(f.tool == Some(t), t.name())).clicked() {
+                    f.tool = if f.tool == Some(t) { None } else { Some(t) };
+                    f.open_poly = None;
+                    ui.close();
+                }
+            }
+        });
+        if !f.dets.is_empty() {
+            ui.separator();
+        }
+        let mut remove = None;
+        for (i, d) in f.dets.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let c = COLOURS[d.colour % COLOURS.len()];
+                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 5.0, c);
+                if ui.selectable_label(f.active == i && f.source == Source::Detector, d.shape.name()).clicked() {
+                    f.active = i;
+                    f.source = Source::Detector;
+                }
+                if let DetShape::Ring { r0, r1, .. } = &d.shape {
+                    let text = if *r0 > 0.0 { format!("{r0:.1} – {r1:.1} px") } else { format!("{r1:.1} px") };
+                    ui.label(RichText::new(text).color(p.text2));
+                }
+                if ui.small_button("×").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            f.dets.remove(i);
+            f.made = None;
+            f.open_poly = None;
+            if f.active >= f.dets.len() {
+                f.active = f.dets.len().saturating_sub(1);
+            } else if f.active > i {
+                f.active -= 1;
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Centre of mass").color(p.text3));
+        ui.horizontal(|ui| {
+            let ready = ready && !f.dets.is_empty();
+            for k in ComKind::ALL {
+                if ui.add_enabled(ready, egui::Button::selectable(f.source == Source::Com(k), k.name())).clicked() {
+                    f.source = Source::Com(k);
+                }
+            }
+        });
+        ui.label(RichText::new("DPC, four quadrants").color(p.text3));
+        ui.horizontal(|ui| {
+            let ready = ready && !f.dets.is_empty();
+            for k in ComKind::ALL {
+                if ui.add_enabled(ready, egui::Button::selectable(f.source == Source::Dpc(k), k.name())).clicked() {
+                    f.source = Source::Dpc(k);
+                }
+            }
+        });
+        let mut auto = false;
+        if let Some((deg, flip)) = &mut f.turn {
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(deg).range(0.0..=360.0).speed(0.2).fixed_decimals(1).prefix("turn ").suffix("°"));
+                ui.checkbox(flip, "Mirror");
+                auto = ui.small_button("Auto").clicked();
+            });
+        }
+        if auto {
+            f.turn = None;
+        }
+    }
+
+    fn fourd_decompose_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let f = &mut self.fourd;
+        ui.set_min_width(260.0);
+        let ready = f.data_held.is_some() && f.comp_job.is_none();
+        let mut run = None;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(ready, egui::Button::new("PCA")).clicked() {
+                run = Some(Method::Pca);
+                ui.close();
+            }
+            if ui.add_enabled(ready, egui::Button::new("NMF")).clicked() {
+                run = Some(Method::Nmf);
+                ui.close();
+            }
+            ui.add(egui::DragValue::new(&mut f.want).range(1..=32).suffix(" components"));
+        });
+        if let (None, Some(e)) = (&f.comp_job, &f.comp_note) {
+            ui.label(RichText::new(e).color(p.warn));
+        }
+        if let Some(r) = f.comps.clone() {
+            let m = if r.method == Method::Pca { "PCA" } else { "NMF" };
+            let fit = r.misfit.map_or(String::new(), |m| format!("  ·  misfit {:.1} %", m * 100.0));
+            ui.label(RichText::new(format!("{m}  ·  {} × {} patterns{fit}", r.det[1], r.det[0])).color(p.text3));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut f.rebuild, "Rebuild from");
+                if f.rebuild_n == 0 {
+                    f.rebuild_n = r.patterns.len();
+                }
+                ui.add(egui::DragValue::new(&mut f.rebuild_n).range(1..=r.patterns.len().max(1)).suffix(" components"));
+            });
+        }
+        if let Some(m) = run {
+            self.fourd_reduce(m);
+        }
+    }
+
+    fn fourd_phase_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let f = &mut self.fourd;
+        ui.set_min_width(300.0);
+        let ready = f.held.is_some() && f.ssb_job.is_none() && f.guess_job.is_none();
+        let mut run = false;
+        let mut guess = false;
+        ui.horizontal(|ui| {
+            run = ui.add_enabled(ready, egui::Button::new("SSB")).clicked();
+            guess = ui.add_enabled(ready, egui::Button::new("Guess")).clicked();
+            if f.ssb.is_some() && ui.selectable_label(f.source == Source::Ssb, "Show phase").clicked() {
+                f.source = Source::Ssb;
+            }
+        });
+        if let (None, Some(e)) = (&f.ssb_job, &f.ssb_note) {
+            ui.label(RichText::new(e).color(p.warn));
+        }
+        ui.separator();
+        egui::Grid::new("ssb settings").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label("Beam");
+            ui.add(egui::DragValue::new(&mut f.kv).range(10.0..=1000.0).speed(1.0).suffix(" kV"));
+            ui.end_row();
+            ui.label("Convergence");
+            ui.add(egui::DragValue::new(&mut f.mrad).range(1.0..=100.0).speed(0.1).fixed_decimals(2).suffix(" mrad"));
+            ui.end_row();
+            ui.label("Scan step");
+            ui.add(egui::DragValue::new(&mut f.step_pm).range(1.0..=10000.0).speed(0.5).fixed_decimals(2).suffix(" pm"));
+            ui.end_row();
+            ui.label("Defocus");
+            ui.add(egui::DragValue::new(&mut f.defocus_nm).range(-1000.0..=1000.0).speed(0.1).fixed_decimals(1).suffix(" nm"));
+            ui.end_row();
+            ui.label("A1");
+            ui.add(egui::DragValue::new(&mut f.astig.0).range(-1000.0..=1000.0).speed(0.1).fixed_decimals(1).suffix(" nm"));
+            ui.add(egui::DragValue::new(&mut f.astig.1).range(-180.0..=180.0).speed(0.5).fixed_decimals(0).suffix("°"));
+            ui.end_row();
+            ui.label("A2");
+            ui.add(egui::DragValue::new(&mut f.trefoil.0).range(-10000.0..=10000.0).speed(1.0).fixed_decimals(0).suffix(" nm"));
+            ui.add(egui::DragValue::new(&mut f.trefoil.1).range(-180.0..=180.0).speed(0.5).fixed_decimals(0).suffix("°"));
+            ui.end_row();
+            ui.label("Cs");
+            ui.add(egui::DragValue::new(&mut f.cs_um).range(-10000.0..=10000.0).speed(0.5).fixed_decimals(1).suffix(" µm"));
+            ui.end_row();
+        });
+        if run {
+            self.fourd_ssb();
+            ui.close();
+        }
+        if guess {
+            self.fourd_guess();
+            ui.close();
+        }
+    }
+
+    fn fourd_filters_menu(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let f = &mut self.fourd;
+        ui.set_min_width(240.0);
+        let ready = f.raw_held.is_some() && f.prep_job.is_none();
+        ui.add_enabled(ready, egui::Checkbox::new(&mut f.hot, "Hot pixels"));
+        if let (true, Some((_, m))) = (f.hot, &f.hot_mask) {
+            ui.label(RichText::new(format!("{} found", m.iter().filter(|v| **v).count())).color(p.text3));
+        }
+        ui.add_enabled(ready, egui::Checkbox::new(&mut f.centre, "Centre patterns"));
+        ui.horizontal(|ui| {
+            ui.label("Bin");
+            for (b, name) in [(1usize, "Off"), (2, "2 × 2"), (4, "4 × 4")] {
+                if ui.add_enabled(ready, egui::Button::selectable(f.bin.max(1) == b, name)).clicked() {
+                    f.bin = b;
+                }
+            }
+        });
+        let before = (f.cross, f.cross_width);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut f.cross, "Cross");
+            if f.cross {
+                ui.add(egui::DragValue::new(&mut f.cross_width).range(1..=8).suffix(" px"));
+            }
+        });
+        if (f.cross, f.cross_width) != before {
+            // PCA, NMF and SSB need their first steps made again without those pixels.
+            f.prepared = None;
+            f.ssb_prep = None;
+            f.ssb_key = None;
+        }
+        ui.separator();
+        ui.checkbox(&mut f.filters, "Image filters on the virtual image");
+    }
+
+    /// Work going on in the background, at the bottom left of `rect`: how far it has got, with a
+    /// Stop button each.
+    pub(crate) fn fourd_jobs(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let f = &mut self.fourd;
+        let mut jobs: Vec<(f32, String, Arc<AtomicBool>)> = Vec::new();
+        if let Some(j) = &f.job {
+            jobs.push((j.done.load(Ordering::Relaxed) as f32 / j.total.max(1) as f32, "Reading patterns".into(), j.stop.clone()));
+        }
+        if let Some((stop, _, pg)) = &f.prep_job {
+            let (fr, what) = pg.get();
+            jobs.push((fr, what, stop.clone()));
+        }
+        if let Some(j) = &f.comp_job {
+            let (fr, what) = j.progress.get();
+            let name = if j.method == Method::Pca { "PCA" } else { "NMF" };
+            jobs.push((fr, if what.is_empty() { name.into() } else { what }, j.stop.clone()));
+        }
+        if let Some(j) = &f.ssb_job {
+            let (fr, what) = j.progress.get();
+            jobs.push((fr, if what.is_empty() { "SSB".into() } else { what }, j.stop.clone()));
+        }
+        if let Some((stop, _, pg)) = &f.guess_job {
+            let (fr, what) = pg.get();
+            jobs.push((fr, if what.is_empty() { "Guessing the probe".into() } else { what }, stop.clone()));
+        }
+        if let Some((_, pg)) = &f.premaking {
+            // Can't be stopped part-way: its Stop does nothing harmful.
+            let (fr, what) = pg.get();
+            let what = if what.is_empty() { "Making the matrix for PCA and NMF".to_string() } else { what };
+            jobs.push((fr, what, Arc::new(AtomicBool::new(false))));
+        }
+        if jobs.is_empty() {
+            return;
+        }
+        let h = 26.0 * jobs.len() as f32 + 8.0;
+        let area = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.bottom() - h - 8.0), egui::vec2(360.0_f32.min(rect.width() - 16.0), h));
+        ui.painter().rect_filled(area, 4.0, Color32::from_black_alpha(170));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink(4.0)), |ui| {
+            for (fr, what, stop) in jobs {
+                ui.horizontal(|ui| {
+                    ui.add(egui::ProgressBar::new(fr).desired_width(ui.available_width() - 50.0).text(RichText::new(format!("{what}  {:.0} %", fr * 100.0)).size(11.5)));
+                    if ui.small_button("Stop").clicked() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    }
+
+    /// The components as a strip in `rect`, scrolling left and right: each one's pattern, number
+    /// and share. Clicking one shows its map and pattern.
+    pub(crate) fn fourd_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let p = self.pal;
+        let f = &mut self.fourd;
+        let Some(r) = f.comps.clone() else { return };
+        ui.painter().rect_filled(rect, 0.0, p.bg2);
+        if f.comp_tex.len() != r.patterns.len() {
+            f.comp_tex = r.patterns.iter().enumerate().map(|(i, pat)| ui.ctx().load_texture(format!("4d comp {i}"), component_picture(pat, r.det, r.method == Method::Pca), egui::TextureOptions::LINEAR)).collect();
+        }
+        let side = (rect.height() - 22.0).max(24.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 3.0))), |ui| {
+            egui::ScrollArea::horizontal().id_salt("4d comps").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, t) in f.comp_tex.iter().enumerate() {
+                        let on = f.source == Source::Component(i);
+                        ui.vertical(|ui| {
+                            let (sq, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click());
+                            ui.painter().image(t.id(), sq, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            if on {
+                                ui.painter().rect_stroke(sq, 0.0, Stroke::new(2.0, p.accent), egui::StrokeKind::Outside);
+                            }
+                            if resp.clicked() {
+                                f.source = Source::Component(i);
+                            }
+                            ui.label(RichText::new(format!("{}  {:.1} %", i + 1, r.weight.get(i).copied().unwrap_or(0.0) * 100.0)).size(10.5).color(if on { p.text } else { p.text2 }));
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    /// A pane's own Fit and 1:1 (and Log, for the pattern), at its top right.
+    pub(crate) fn fourd_corner(&mut self, ui: &mut egui::Ui, rect: Rect, pattern: bool) {
+        let area = Rect::from_min_size(Pos2::new(rect.right() - if pattern { 150.0 } else { 90.0 }, rect.top() + 6.0), egui::vec2(if pattern { 144.0 } else { 84.0 }, 22.0));
+        let ppp = ui.ctx().pixels_per_point();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            if pattern {
+                ui.toggle_value(&mut self.disp.pattern.log, "Log");
+            }
+            if ui.small_button("1:1").clicked() {
+                if pattern {
+                    self.fourd.pz.actual_pixels(ppp);
+                } else {
+                    self.im.actual_pixels(ppp);
+                }
+            }
+            if ui.small_button("Fit").clicked() {
+                if pattern {
+                    self.fourd.pz.fit = true;
+                } else {
+                    self.im.fit = true;
+                }
+            }
+        });
+    }
+}
+
+/// Open and hold a 4D file, binned to fit in half the free memory. The opened file goes into
+/// `slot` as soon as it is open.
+fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<Arc<Cube>>>, live: &[AtomicU32]) -> Result<Held, String> {
+    let cube = Arc::new(fourd::open(path)?);
+    *slot.lock().unwrap() = Some(cube.clone());
+    let room = browse_core::memory_room(0).map_or(u64::MAX, |r| r / 2);
+    let bin = cube.bin_for(room).ok_or("too large to hold in memory, even binned 16 × 16")?;
+    let live = (live.len() == cube.frames()).then_some(live);
+    let held = cube.hold_with(bin, &Stop::flag(stop.clone()), done, live);
+    // The graphics card started now, so PCA and NMF don't wait for it.
+    let _ = fourd::reduce::card();
+    held
+}
+
+/// The colour not yet used by a detector, or the next in turn.
+fn next_colour(dets: &[Det]) -> usize {
+    (0..COLOURS.len()).find(|c| !dets.iter().any(|d| d.colour == *c)).unwrap_or(dets.len() % COLOURS.len())
+}
+
+/// The detector under screen point `q`, and which part: a rim or handle first, then inside.
+fn det_at(dets: &[Det], q: Pos2, to_scr: &dyn Fn([f64; 2]) -> Pos2, zoom: f32) -> Option<(usize, Part)> {
+    // Rims and handles of every detector come before insides, so a small detector inside a
+    // ring can still be reached; of those, the nearest.
+    let mut best: Option<(f32, usize, Part)> = None;
+    // A small detector's rims grab less, so its middle still moves it.
+    let mut offer = |d: f32, band: f32, i: usize, part: Part| {
+        if d <= band && best.is_none_or(|b| d < b.0) {
+            best = Some((d, i, part));
+        }
+    };
+    for (i, d) in dets.iter().enumerate() {
+        match &d.shape {
+            DetShape::Ring { c, r0, r1 } => {
+                let dist = q.distance(to_scr(*c));
+                let (s0, s1) = (*r0 as f32 * zoom, *r1 as f32 * zoom);
+                offer((dist - s1).abs(), GRAB.min((s1 - s0) * 0.35).max(1.5), i, Part::Outer);
+                if *r0 > 0.0 {
+                    offer((dist - s0).abs(), GRAB.min((s1 - s0) * 0.35).max(1.5), i, Part::Inner);
+                }
+            }
+            DetShape::Region(k, pts) => {
+                for (h, p) in shapes::handles(*k, pts).iter().enumerate() {
+                    offer(to_scr(*p).distance(q), GRAB, i, Part::Handle(h));
+                }
+            }
+        }
+    }
+    if let Some((_, i, part)) = best {
+        return Some((i, part));
+    }
+    for (i, d) in dets.iter().enumerate().rev() {
+        let inside = match &d.shape {
+            DetShape::Ring { c, r1, .. } => q.distance(to_scr(*c)) < *r1 as f32 * zoom,
+            DetShape::Region(k, pts) => {
+                let s: Vec<[f64; 2]> = pts.iter().map(|p| {
+                    let v = to_scr(*p);
+                    [v.x as f64, v.y as f64]
+                }).collect();
+                s.len() >= 2 && shapes::contains(*k, &s, [q.x as f64, q.y as f64])
+            }
+        };
+        if inside {
+            return Some((i, Part::Move([0.0, 0.0])));
+        }
+    }
+    None
+}
+
+/// How a pattern's values make its automatic range, 0 to 1, before black and white are set.
+#[derive(Clone, Copy, Debug)]
+enum Spread {
+    /// Counts: 0 to the 99.9th percentile, of their log if asked.
+    Counts { log: bool },
+    /// A PCA component's: minus to plus its largest size, zero in the middle.
+    Signed,
+    /// An NMF component's: its lowest to its highest.
+    Unsigned,
+}
+
+/// Bars in a pattern's histogram.
+const PATTERN_BARS: usize = 128;
+
+/// A pattern as a picture: its values on their automatic range (`spread`), black and white at
+/// `lim`'s fractions of it, bent by its gamma, through `map`. Also the histogram of the values
+/// over the automatic range, for the contrast control.
+fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim: FftLimits, map: browse_core::Colormap) -> (egui::ColorImage, Vec<u32>) {
+    let t: Vec<f32> = match spread {
+        Spread::Counts { log } => {
+            let v: Vec<f32> = pat.iter().map(|x| if log { x.max(0.0).ln_1p() } else { *x }).collect();
+            let mut s: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
+            let top = if s.is_empty() {
+                1.0
+            } else {
+                let k = ((s.len() - 1) as f64 * 0.999) as usize;
+                *s.select_nth_unstable_by(k, f32::total_cmp).1
+            };
+            let top = if top > 0.0 { top } else { 1.0 };
+            v.iter().map(|x| x / top).collect()
+        }
+        Spread::Signed => {
+            let m = pat.iter().fold(0f32, |a, v| a.max(v.abs())).max(1e-30);
+            pat.iter().map(|v| 0.5 + 0.5 * v / m).collect()
+        }
+        Spread::Unsigned => {
+            let (lo, hi) = pat.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+            let span = (hi - lo).max(1e-30);
+            pat.iter().map(|v| (v - lo) / span).collect()
+        }
+    };
+    // Black to white through the map, as a table: the same steps as the histogram's strip.
+    const STEPS: usize = 1024;
+    let lut: Vec<Color32> = (0..STEPS)
+        .map(|i| {
+            let f = (i as f32 / (STEPS - 1) as f32).powf(lim.gamma.max(0.01));
+            let c = map.rgb((f * (map.len() - 1) as f32).round() as usize);
+            Color32::from_rgb(c[0], c[1], c[2])
+        })
+        .collect();
+    let span = lim.hi - lim.lo;
+    let span = if span >= 0.0 { span.max(1e-6) } else { span.min(-1e-6) };
+    let mut hist = vec![0u32; PATTERN_BARS];
+    let pixels = t
+        .iter()
+        .map(|x| {
+            if x.is_finite() {
+                hist[((x.clamp(0.0, 1.0) * PATTERN_BARS as f32) as usize).min(PATTERN_BARS - 1)] += 1;
+            }
+            let f = (x - lim.lo) / span;
+            let f = if f.is_nan() { 0.0 } else { f.clamp(0.0, 1.0) };
+            lut[(f * (STEPS - 1) as f32) as usize]
+        })
+        .collect();
+    (egui::ColorImage::new([det[1], det[0]], pixels), hist)
+}
+
+/// A component's pattern as a grey picture: from its lowest to its highest value, or for a
+/// signed (PCA) one, zero in the middle grey.
+fn component_picture(pat: &[f32], det: [usize; 2], signed: bool) -> egui::ColorImage {
+    let (lo, hi) = pat.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+    let gray: Vec<u8> = if signed {
+        let m = lo.abs().max(hi.abs()).max(1e-30);
+        pat.iter().map(|v| (128.0 + v / m * 127.0).clamp(0.0, 255.0) as u8).collect()
+    } else {
+        let span = (hi - lo).max(1e-30);
+        pat.iter().map(|v| ((v - lo) / span * 255.0).clamp(0.0, 255.0) as u8).collect()
+    };
+    egui::ColorImage::from_gray([det[1], det[0]], &gray)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pattern_is_coloured_between_its_black_and_white() {
+        // 1000 pixels 0 to 999: the automatic white is the 99.9th percentile, 998.
+        let pat: Vec<f32> = (0..1000).map(|v| v as f32).collect();
+        let grey = browse_core::Colormap::GREY;
+        let full = FftLimits { lo: 0.0, hi: 1.0, gamma: 1.0 };
+        let (img, hist) = pattern_picture(&pat, [10, 100], Spread::Counts { log: false }, full, grey);
+        assert_eq!(hist.iter().sum::<u32>(), 1000);
+        assert_eq!(img.pixels[0], Color32::from_rgb(grey.rgb(0)[0], grey.rgb(0)[1], grey.rgb(0)[2]));
+        let top = grey.rgb(grey.len() - 1);
+        assert_eq!(img.pixels[999], Color32::from_rgb(top[0], top[1], top[2]));
+        // White at half the range: everything above it is white; inverted, black.
+        let (img, _) = pattern_picture(&pat, [10, 100], Spread::Counts { log: false }, FftLimits { lo: 0.0, hi: 0.5, gamma: 1.0 }, grey);
+        assert_eq!(img.pixels[600], img.pixels[999]);
+        let (img, _) = pattern_picture(&pat, [10, 100], Spread::Counts { log: false }, FftLimits { lo: 1.0, hi: 0.0, gamma: 1.0 }, grey);
+        assert_eq!(img.pixels[999], Color32::from_rgb(grey.rgb(0)[0], grey.rgb(0)[1], grey.rgb(0)[2]));
+        // A PCA component: zero in the middle of the map.
+        let (img, _) = pattern_picture(&[-2.0, 0.0, 2.0], [1, 3], Spread::Signed, full, grey);
+        let mid = grey.rgb(((grey.len() - 1) as f32 * 0.5).round() as usize);
+        let d = (img.pixels[1].r() as i32 - mid[0] as i32).abs();
+        assert!(d <= 1, "{:?} vs {mid:?}", img.pixels[1]);
+    }
+
+    #[test]
+    fn the_first_detectors_sit_on_the_bright_disc() {
+        // A 40 x 40 mean pattern with a bright disc of radius 5 at (25, 15).
+        let det = [40, 40];
+        let mean: Vec<f32> = (0..1600).map(|i| {
+            let (x, y) = ((i % 40) as f64 + 0.5, (i / 40) as f64 + 0.5);
+            if (x - 25.0).hypot(y - 15.0) < 5.0 { 100.0 } else { 1.0 }
+        }).collect();
+        let d = first_detectors(&mean, det, 2);
+        let DetShape::Ring { c, r0, r1 } = d[0].shape else { panic!() };
+        // In full pattern pixels: twice the binned ones. The faint background pulls the centre of
+        // mass a little toward the middle.
+        assert!((c[0] - 50.0).abs() < 4.0 && (c[1] - 30.0).abs() < 4.0, "{c:?}");
+        assert!(r0 == 0.0 && (r1 - 10.0).abs() < 1.0, "{r1}");
+        assert!(matches!(d[1].shape, DetShape::Ring { r0, .. } if r0 > r1));
+    }
+
+    #[test]
+    fn detectors_collect_the_pixels_inside_and_leave_masked_ones_out() {
+        let det = [10, 10];
+        let rect = DetShape::Region(ShapeKind::Rect, vec![[2.0, 3.0], [5.0, 5.0]]);
+        // Pixel centres from 2.5 to 4.5 across, 3.5 and 4.5 down: 3 x 2.
+        assert_eq!(rect.pixels(det, 1, None).pixels.len(), 6);
+        let mut mask = vec![false; 100];
+        mask[3 * 10 + 2] = true;
+        assert_eq!(rect.pixels(det, 1, Some(&mask)).pixels.len(), 5);
+        // Binned 2 x 2, the same rectangle covers fewer, larger pixels.
+        let disc = DetShape::Ring { c: [10.0, 10.0], r0: 0.0, r1: 4.0 };
+        assert_eq!(disc.pixels([10, 10], 2, None), Detector::ring([10, 10], 5.0, 5.0, 0.0, 2.0));
+    }
+
+    #[test]
+    fn rims_are_grabbed_before_insides() {
+        let dets = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 30.0 }, colour: 0 }, Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 0.0, r1: 5.0 }, colour: 1 }];
+        let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
+        assert_eq!(det_at(&dets, Pos2::new(80.0, 50.0), &to_scr, 1.0), Some((0, Part::Outer)));
+        assert_eq!(det_at(&dets, Pos2::new(60.0, 50.0), &to_scr, 1.0), Some((0, Part::Inner)));
+        assert_eq!(det_at(&dets, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
+        assert_eq!(det_at(&dets, Pos2::new(70.0, 50.0), &to_scr, 1.0), Some((0, Part::Move([0.0, 0.0]))));
+        assert_eq!(det_at(&dets, Pos2::new(95.0, 50.0), &to_scr, 1.0), None);
+    }
+}

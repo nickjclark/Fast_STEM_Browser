@@ -1,0 +1,38 @@
+[package]
+name = "browse_core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# Toolkit-independent part of the browser prototype: file reading, thumbnails and their
+# cache, background scheduling, folder listing and watching. No GUI code.
+[dependencies]
+colormaps = { path = "../colormaps" }
+hdf5-pure = "=0.48.0"
+openreadout-em = "=0.4.0"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+rayon = "1"
+faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
+memmap2 = "=0.9.12"
+flate2 = { version = "=1.1.11", features = ["zlib-rs"] }
+realfft = "3"
+rustfft = "6"
+pca_core = { path = "../pca" }
+save_core = { path = "../save" }
+gpu_core = { path = "../gpu" }
+bytemuck = "1"
+# TIFF files. All three were already in the build, for the clipboard and the DM reader.
+tiff = "=0.11.3"
+weezl = "=0.1.12"
+roxmltree = "=0.21.2"
+# The Noise2Void add-on: downloading libtorch from pytorch.org and unpacking its libraries.
+ureq = "=3.5.2"
+zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+rust-hdf5 = "=0.7.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Foundation"] }

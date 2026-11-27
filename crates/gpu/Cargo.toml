@@ -1,0 +1,13 @@
+[package]
+name = "gpu_core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# Large matrix products on the graphics card, through wgpu compute shaders (DirectX 12, Vulkan
+# or Metal: the same code on Windows, Linux and macOS). No window code.
+[dependencies]
+wgpu = "30"
+pollster = "1"
+bytemuck = "1"

@@ -1,0 +1,25 @@
+[package]
+name = "save_core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# Saving and exporting, with no GUI code. See README.md.
+[dependencies]
+colormaps = { path = "../colormaps" }
+rust-hdf5 = "=0.7.13"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+png = "0.18"
+rayon = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+bytemuck = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+# Only the test programs in examples/ read real microscope files.
+[dev-dependencies]
+hdf5-pure = "=0.48.0"
+openreadout-em = "=0.4.0"
+sha2 = "0.10"

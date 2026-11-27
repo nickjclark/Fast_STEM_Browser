@@ -1,0 +1,1004 @@
+//! Scripted checks of the layers (`--bench-layers`, `--bench-video`, `--bench-pca`). Nothing
+//! here runs unless one of those options is given. Kept beside the layers because the
+//! checks read the panel's own state.
+
+use super::*;
+
+impl App {
+    /// The scripted timing and control test (`--bench-layers`).
+    pub(crate) fn bench_layers_step(&mut self, ctx: &egui::Context) {
+        let Some(mut sc) = self.layers.script.take() else { return };
+        let done = self.run_script(&mut sc, ctx);
+        if done {
+            let text = serde_json::to_string_pretty(&serde_json::Value::Object(sc.res.clone())).unwrap();
+            let _ = std::fs::write(&sc.out, &text);
+            println!("{text}");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.layers.script = Some(sc);
+    }
+
+    pub(crate) fn run_script(&mut self, sc: &mut Script, ctx: &egui::Context) -> bool {
+        ctx.request_repaint();
+        let now = Instant::now();
+        let el = now.duration_since(sc.t).as_secs_f64();
+        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
+        let Some(src) = self.layers.source.clone() else { return false };
+        let k = (src.id.0, src.id.1);
+        match sc.step {
+            0 => {
+                // Wait for the image, then go through the filters one at a time.
+                if self.pending.is_none() && el > 0.5 {
+                    sc.res.insert("image".into(), format!("{} x {}", src.info.w, src.info.h).into());
+                    sc.next(1);
+                }
+            }
+            1 => {
+                let Some(f) = self.layers.reg.filters.get(sc.filter).cloned() else {
+                    sc.next(3);
+                    return false;
+                };
+                if !f.available(&src.info) {
+                    sc.filter += 1;
+                    return false;
+                }
+                let st = self.layers.stacks.entry(k).or_default();
+                st.layers.clear();
+                let l = Layer::new(f.clone(), &src.info);
+                // Drag the first slider visible with the default settings.
+                let defs = f.params(&src.info);
+                sc.param = defs.iter().enumerate().find_map(|(i, d)| {
+                    let shown = d.show_if.is_none_or(|(c, a)| a.contains(&l.params[c].choice()));
+                    match d.kind {
+                        Kind::Num { min, max, log, .. } if shown => Some((i, min, max, log)),
+                        _ => None,
+                    }
+                });
+                self.layers.selected = Some(st.add(l));
+                self.layers.dirty = true;
+                self.layers.dragging_slider = true;
+                sc.frames.clear();
+                sc.next(2);
+            }
+            2 => {
+                sc.frames.push(frame_ms);
+                let id = self.layers.selected.unwrap();
+                if let (Some((pi, min, max, log)), Some(st)) = (sc.param, self.layers.stacks.get_mut(&k)) {
+                    let i = st.index(id).unwrap();
+                    // A slow sweep through the middle of the range, new value every frame.
+                    let t = 0.5 + 0.2 * (el * 2.5).sin();
+                    let v = if log { (min.ln() + t * (max.ln() - min.ln())).exp() } else { min + t * (max - min) };
+                    let v = if matches!(st.layers[i].filter.params(&src.info)[pi].kind, Kind::Num { int: true, .. }) { v.round() } else { v };
+                    st.layers[i].params[pi] = Value::Num(v);
+                    self.layers.dirty = true;
+                    self.layers.dragging_slider = true;
+                }
+                if el > 1.2 {
+                    let name = self.layers.reg.filters[sc.filter].id();
+                    let fr: Vec<f64> = sc.frames.iter().skip(2).copied().collect();
+                    sc.res.insert(format!("drag_{name}"), json!({"frame_ms": stats_json(&fr), "slider": sc.param.is_some()}));
+                    self.layers.dragging_slider = false;
+                    self.layers.released = true;
+                    sc.filter += 1;
+                    sc.next(1);
+                }
+            }
+            3 => {
+                // Real pointer input on the real controls: a stack of three layers.
+                let st = self.layers.stacks.entry(k).or_default();
+                st.layers.clear();
+                for n in ["gaussian", "median", "flatten"] {
+                    let l = Layer::new(self.layers.reg.get(n).unwrap(), &src.info);
+                    self.layers.selected = Some(st.add(l));
+                }
+                self.layers.dirty = true;
+                sc.next(4);
+            }
+            4 if el > 0.4 => {
+                // Drag the top row (last applied) to the bottom.
+                let (Some(a), Some(b)) = (self.layers.rects.get("row0").copied(), self.layers.rects.get("row2").copied()) else { return false };
+                let from = a.center();
+                let to = Pos2::new(b.center().x, b.bottom() + 8.0);
+                sc.events = drag_events(from, to, 12);
+                sc.next(5);
+            }
+            5 if sc.events.is_empty() && el > 0.5 => {
+                let names: Vec<&str> = self.layers.stacks[&k].layers.iter().map(|l| l.filter.id()).collect();
+                sc.res.insert("reorder_top_row_to_bottom".into(), json!({"order_first_applied_first": names, "ok": names == ["flatten", "gaussian", "median"]}));
+                let e = self.layers.rects["eye0"].center();
+                sc.events = click_events(e);
+                sc.next(6);
+            }
+            6 if sc.events.is_empty() && el > 0.3 => {
+                // The eye of the top row (last applied, now "median") switched it off.
+                let off: Vec<&str> = self.layers.stacks[&k].layers.iter().filter(|l| !l.on).map(|l| l.filter.id()).collect();
+                sc.res.insert("eye_click".into(), json!({"switched_off": off, "ok": off == ["median"]}));
+                let e = self.layers.rects["del0"].center();
+                sc.events = click_events(e);
+                sc.next(7);
+            }
+            7 if sc.events.is_empty() && el > 0.3 => {
+                let names: Vec<&str> = self.layers.stacks[&k].layers.iter().map(|l| l.filter.id()).collect();
+                sc.res.insert("delete_click".into(), json!({"left": names, "ok": names == ["flatten", "gaussian"]}));
+                // Select the Gaussian (now the top row) and drag its slider with the pointer.
+                let id = self.layers.stacks[&k].layers[1].id;
+                self.layers.selected = Some(id);
+                sc.value0 = self.layers.stacks[&k].layers[1].params[0].num();
+                sc.next(8);
+            }
+            8 if el > 0.3 => {
+                let Some(r) = self.layers.rects.get("slider0").copied() else { return false };
+                sc.events = drag_events(Pos2::new(r.left() + r.width() * 0.3, r.center().y), Pos2::new(r.left() + r.width() * 0.7, r.center().y), 20);
+                sc.next(9);
+            }
+            9 if sc.events.is_empty() && el > 0.8 => {
+                let v = self.layers.stacks[&k].layers[1].params[0].num();
+                let full = self.layers.settled();
+                sc.res.insert("slider_drag_with_pointer".into(), json!({"sigma_before": sc.value0, "sigma_after": v, "ok": v != sc.value0, "full_result_after_release": full}));
+                let a = self.layers.rects["add"].center();
+                sc.value0 = self.layers.stacks[&k].layers.len() as f64;
+                sc.events = click_events_stay(a);
+                sc.next(10);
+            }
+            10 if sc.events.is_empty() && el > 0.3 => {
+                // The menu is open: click one of its items.
+                let Some(r) = self.layers.rects.get("add_sobel").copied() else {
+                    sc.res.insert("add_menu".into(), json!({"ok": false, "why": "menu did not open"}));
+                    sc.next(12);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(11);
+            }
+            11 if sc.events.is_empty() && el > 0.3 => {
+                let st = &self.layers.stacks[&k];
+                let top = st.layers.last().map(|l| l.filter.id());
+                sc.res.insert("add_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("sobel")}));
+                sc.events = click_events(self.layers.rects["view_Before"].center());
+                sc.next(12);
+            }
+            12 if sc.events.is_empty() && el > 0.2 => {
+                sc.res.insert("before_button".into(), json!({"ok": self.layers.cmp.mode == ViewMode::Before}));
+                self.layers.cmp.mode = ViewMode::After;
+                self.layers.rects.retain(|n, _| !n.starts_with("add_"));
+                sc.value0 = self.layers.stacks[&k].layers.len() as f64;
+                sc.events = click_events_stay(self.layers.rects["filters_menu"].center());
+                sc.next(14);
+            }
+            14 if sc.events.is_empty() && el > 0.25 => {
+                let Some(r) = self.layers.rects.get("add_wiener").copied() else {
+                    sc.res.insert("filters_menu".into(), json!({"ok": false, "why": "Filters menu did not open"}));
+                    sc.next(16);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(15);
+            }
+            15 if sc.events.is_empty() && el > 0.3 => {
+                let st = &self.layers.stacks[&k];
+                let top = st.layers.last().map(|l| l.filter.id());
+                sc.res.insert("filters_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("wiener")}));
+                sc.next(16);
+            }
+            16 => {
+                // The FFT filter: drag a cut-off line on its plot.
+                let st = self.layers.stacks.entry(k).or_default();
+                st.layers.clear();
+                let l = Layer::new(self.layers.reg.get("fft").unwrap(), &src.info);
+                sc.value0 = l.params[2].num();
+                self.layers.selected = Some(st.add(l));
+                self.layers.rects.remove("cut2");
+                self.layers.dirty = true;
+                sc.next(17);
+            }
+            17 if el > 0.5 => {
+                let Some(r) = self.layers.rects.get("cut2").copied() else {
+                    sc.res.insert("fft_plot_cutoff_drag".into(), json!({"ok": false, "why": "no cut-off line drawn"}));
+                    sc.next(19);
+                    return false;
+                };
+                sc.events = drag_events(r.center(), r.center() + Vec2::new(-40.0, 0.0), 12);
+                sc.next(18);
+            }
+            18 if sc.events.is_empty() && el > 0.6 => {
+                let v = self.layers.stacks[&k].layers[0].params[2].num();
+                let profile = self.layers.engine.profile_for(&src, &self.layers.stacks[&k].layers, self.layers.stacks[&k].layers[0].id).is_some_and(|q| !q.power.is_empty());
+                sc.res.insert("fft_plot_cutoff_drag".into(), json!({"period_before": sc.value0, "period_after": v, "ok": v > sc.value0, "radial_fft_drawn": profile, "full_result_after_release": self.layers.settled()}));
+                // The band's slider: its upper handle dragged right, past the end of the track. The
+                // sections above the filters are folded, as a user would, so that it is in view.
+                (self.col.info, self.col.small, self.col.display) = (false, false, false);
+                self.layers.rects.remove("range2");
+                sc.next(51);
+            }
+            51 if el > 0.4 => {
+                let Some(r) = self.layers.rects.get("range2").copied() else {
+                    sc.res.insert("fft_band_slider".into(), json!({"ok": false, "why": "no band slider in the row"}));
+                    (self.col.info, self.col.small, self.col.display) = (true, true, true);
+                    sc.next(19);
+                    return false;
+                };
+                let p = &self.layers.stacks[&k].layers[0].params;
+                sc.value0 = p[2].num();
+                sc.value1 = p[3].num();
+                let track = r.shrink2(Vec2::new(7.0, 0.0));
+                let to_t = |v: f64, d: &ParamDef| match d.kind {
+                    Kind::Num { min, max, .. } => ((v / min).ln() / (max / min).ln()) as f32,
+                    _ => 0.5,
+                };
+                let defs = self.layers.stacks[&k].layers[0].filter.params(&src.info);
+                let hx = track.left() + track.width() * to_t(sc.value1, &defs[3]);
+                sc.events = drag_events(Pos2::new(hx, r.center().y), Pos2::new(r.right() + 60.0, r.center().y), 12);
+                sc.next(50);
+            }
+            50 if sc.events.is_empty() && el > 0.6 => {
+                let l = &self.layers.stacks[&k].layers[0];
+                let (lo, hi) = (l.params[2].num(), l.params[3].num());
+                let max = match l.filter.params(&src.info)[3].kind {
+                    Kind::Num { max, .. } => max,
+                    _ => f64::NAN,
+                };
+                // No settings bar: everything is in the row.
+                let bar = self.settings_bar_wanted();
+                let ok = lo == sc.value0 && hi > sc.value1 && (hi - max).abs() < 1e-9 * max && !bar;
+                sc.res.insert("fft_band_slider".into(), json!({"smallest": [sc.value0, lo], "largest": [sc.value1, hi], "track_end": max, "settings_bar": bar, "ok": ok}));
+                (self.col.info, self.col.small, self.col.display) = (true, true, true);
+                sc.next(19);
+            }
+            19 => {
+                // The mains layer reports what it measured.
+                let st = self.layers.stacks.entry(k).or_default();
+                st.layers.clear();
+                self.layers.notes.clear();
+                let l = Layer::new(self.layers.reg.get("mains").unwrap(), &src.info);
+                self.layers.selected = Some(st.add(l));
+                self.layers.dirty = true;
+                sc.next(20);
+            }
+            20 => {
+                let id = self.layers.selected.unwrap();
+                let note = self.layers.notes.get(&id).cloned();
+                if note.is_some() || self.layers.errors.contains_key(&id) || el > 15.0 {
+                    sc.res.insert("mains_layer".into(), json!({"ok": note.is_some(), "note": note, "error": self.layers.errors.get(&id)}));
+                    sc.next(21);
+                }
+            }
+            21 => {
+                // Measuring with the pointer: Distance, dragged across the middle of the image.
+                self.layers.stacks.entry(k).or_default().layers.clear();
+                self.layers.deselect();
+                self.layers.dirty = true;
+                self.measure.tool = Some(crate::measure_ui::Tool::Distance);
+                sc.next(22);
+            }
+            22 if el > 0.4 => {
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                sc.value0 = self.im.zoom as f64;
+                sc.events = drag_events(r.center() - Vec2::new(100.0, 0.0), r.center() + Vec2::new(100.0, 0.0), 10);
+                sc.next(23);
+            }
+            23 if sc.events.is_empty() && el > 0.3 => {
+                let list = self.measure_list();
+                let got = list.first().map(|(_, p)| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]));
+                // 200 points of drag at this zoom; the drag starts a little after the press.
+                let want = 200.0 / sc.value0;
+                let ok = list.len() == 1 && list[0].0 == crate::measure_ui::Tool::Distance && got.is_some_and(|g| (g - want).abs() < 0.1 * want);
+                sc.res.insert("measure_distance_drag".into(), json!({"measurements": list.len(), "length_px": got, "expected_px": want, "ok": ok}));
+                sc.events = vec![vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }], vec![]];
+                sc.next(24);
+            }
+            24 if sc.events.is_empty() && el > 0.3 => {
+                let left = self.measure_list().len();
+                sc.res.insert("measure_delete_key".into(), json!({"left": left, "ok": left == 0}));
+                // Angle: the first arm dragged, then a click for the second.
+                self.measure.tool = Some(crate::measure_ui::Tool::Angle);
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                let mut ev = drag_events(r.center(), r.center() + Vec2::new(120.0, 0.0), 8);
+                ev.pop();
+                ev.extend(click_events_stay(r.center() + Vec2::new(0.0, -120.0)));
+                sc.events = ev;
+                sc.next(25);
+            }
+            25 if sc.events.is_empty() && el > 0.3 => {
+                let list = self.measure_list();
+                let angle = list.first().filter(|(t, p)| *t == crate::measure_ui::Tool::Angle && p.len() == 3).and_then(|(_, p)| browse_core::measure::angle_at(p[0], p[1], p[2], &browse_core::measure::Scale::pixels()));
+                sc.res.insert("measure_angle".into(), json!({"measurements": list.len(), "angle_deg": angle, "ok": list.len() == 1 && angle.is_some_and(|a| (a - 90.0).abs() < 5.0)}));
+                // A line profile dragged slowly: the panel under the image keeps its height.
+                self.measure.tool = Some(crate::measure_ui::Tool::Profile);
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                sc.value0 = self.layers.rects.get("measure_panel").map_or(0.0, |r| r.height() as f64);
+                sc.events = drag_events(r.center() + Vec2::new(-150.0, 60.0), r.center() + Vec2::new(150.0, 60.0), 60);
+                sc.next(36);
+            }
+            36 if sc.events.is_empty() && el > 0.3 => {
+                let h = self.layers.rects.get("measure_panel").map_or(0.0, |r| r.height() as f64);
+                let profiles = self.measure_list().iter().filter(|m| m.0 == crate::measure_ui::Tool::Profile).count();
+                sc.res.insert("measure_panel_keeps_height".into(), json!({"before": sc.value0, "after": h, "profiles": profiles, "ok": profiles == 1 && sc.value0 > 0.0 && (h - sc.value0).abs() < 2.0}));
+                // Right-click on the profile's line: its menu, then Delete.
+                sc.value0 = self.measure_list().len() as f64;
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                let at = r.center() + Vec2::new(20.0, 60.0);
+                let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+                sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
+                self.layers.rects.remove("measure_delete");
+                sc.next(37);
+            }
+            37 if sc.events.is_empty() && el > 0.3 => {
+                let Some(r) = self.layers.rects.get("measure_delete").copied() else {
+                    sc.res.insert("measure_right_click_delete".into(), json!({"ok": false, "why": "no menu"}));
+                    self.measure.tool = None;
+                    sc.next(26);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(38);
+            }
+            38 if sc.events.is_empty() && el > 0.3 => {
+                let left = self.measure_list().len() as f64;
+                sc.res.insert("measure_right_click_delete".into(), json!({"before": sc.value0, "after": left, "ok": left == sc.value0 - 1.0}));
+                self.measure.tool = None;
+                sc.next(39);
+            }
+            39 => {
+                // Distance on the FFT, swapped into the main area.
+                sc.value1 = self.measure_list().len() as f64;
+                self.swap_views();
+                self.measure.tool = Some(crate::measure_ui::Tool::Distance);
+                sc.next(40);
+            }
+            40 if el > 0.8 => {
+                let Some(&(part, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Fft(_))) else {
+                    sc.res.insert("measure_on_fft".into(), json!({"ok": false, "why": "no FFT in the main area"}));
+                    self.swap_views();
+                    self.measure.tool = None;
+                    sc.next(26);
+                    return false;
+                };
+                let crate::compare::Part::Fft(w) = part else { return false };
+                sc.value0 = self.fft.shown_of(w).map_or(0.0, |m| self.fft.view_of(&m).per_point(r) * 150.0);
+                sc.events = drag_events(r.center() + Vec2::new(-75.0, 40.0), r.center() + Vec2::new(75.0, 40.0), 10);
+                sc.next(41);
+            }
+            41 if sc.events.is_empty() && el > 0.3 => {
+                let on_fft = self.measure_on_fft();
+                let list = self.measure_list();
+                let got = list.first().map(|(_, p)| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]));
+                let want = sc.value0;
+                let ok = on_fft && list.len() == 1 && want > 0.0 && got.is_some_and(|g| (g - want).abs() < 0.1 * want);
+                self.swap_views();
+                self.measure.tool = None;
+                // The image's own measurements are a separate list.
+                let on_image = self.measure_list().len();
+                sc.res.insert("measure_on_fft".into(), json!({"measurements": list.len(), "g": got, "expected_g": want, "image_measurements": [sc.value1, on_image], "ok": ok && on_image as f64 == sc.value1}));
+                sc.next(42);
+            }
+            42 if el > 0.5 => {
+                // The small pane's zoom buttons: Fit, then 1:1.
+                let Some(r) = self.layers.rects.get("small_fft_Fit").copied() else {
+                    sc.res.insert("fft_zoom_buttons".into(), json!({"ok": false, "why": "no Fit button on the small pane"}));
+                    sc.next(26);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(43);
+            }
+            43 if sc.events.is_empty() && el > 0.3 => {
+                let small = self.drawn.iter().find(|d| !d.2 && matches!(d.0, crate::compare::Part::Fft(_))).map(|d| d.1);
+                let m = self.fft.shown_of(crate::compare::Which::Final);
+                let (Some(rect), Some(m)) = (small, m) else {
+                    sc.res.insert("fft_zoom_buttons".into(), json!({"ok": false, "why": "no FFT in the small pane"}));
+                    sc.next(26);
+                    return false;
+                };
+                let unit = crate::fft_pane::unit_of(&m);
+                let fit = self.fft.view_of(&m).span / (m.nyquist() * unit);
+                sc.value0 = fit;
+                sc.value1 = rect.width().min(rect.height()) as f64;
+                let Some(r) = self.layers.rects.get("small_fft_1:1").copied() else { return false };
+                sc.events = click_events(r.center());
+                sc.next(44);
+            }
+            44 if sc.events.is_empty() && el > 0.3 => {
+                let Some(m) = self.fft.shown_of(crate::compare::Which::Final) else { return false };
+                let ppp = self.ctx.pixels_per_point() as f64;
+                let v = self.fft.view_of(&m);
+                let per_sample = m.df * crate::fft_pane::unit_of(&m) * ppp;
+                let actual = v.span / (sc.value1 / 2.0) / per_sample;
+                let ok = (sc.value0 - 1.0).abs() < 1e-9 && (actual - 1.0).abs() < 0.02;
+                sc.res.insert("fft_zoom_buttons".into(), json!({"fit_span_over_nyquist": sc.value0, "one_to_one_points_per_sample": actual, "ok": ok}));
+                sc.next(60);
+            }
+            60 if el > 0.3 => {
+                // Region statistics with each shape, drawn with the pointer.
+                use crate::measure_ui::Tool;
+                use crate::overlays::shapes::ShapeKind;
+                self.measure_clear_for_script();
+                self.measure.tool = Some(Tool::Region(ShapeKind::Rect));
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let c = r.center();
+                sc.events = drag_events(c + Vec2::new(-200.0, -150.0), c + Vec2::new(-60.0, -50.0), 8);
+                sc.next(61);
+            }
+            61 if sc.events.is_empty() && el > 0.3 => {
+                use crate::measure_ui::Tool;
+                use crate::overlays::shapes::ShapeKind;
+                self.measure.tool = Some(Tool::Region(ShapeKind::Circle));
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let c = r.center();
+                // From the centre out to the rim.
+                sc.events = drag_events(c + Vec2::new(110.0, -100.0), c + Vec2::new(180.0, -100.0), 8);
+                sc.next(62);
+            }
+            62..=65 if sc.events.is_empty() && el > 0.5 => {
+                // A triangle clicked out corner by corner, closed on its first corner. The clicks are
+                // spaced out so that none counts as a double-click.
+                use crate::measure_ui::Tool;
+                use crate::overlays::shapes::ShapeKind;
+                self.measure.tool = Some(Tool::Region(ShapeKind::Polygon));
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let c = r.center();
+                let corners = [Vec2::new(-200.0, 40.0), Vec2::new(-60.0, 40.0), Vec2::new(-200.0, 140.0), Vec2::new(-200.0, 40.0)];
+                sc.events = click_events_stay(c + corners[(sc.step - 62) as usize]);
+                let next = sc.step + 1;
+                sc.next(next);
+            }
+            66 if sc.events.is_empty() && el > 0.5 => {
+                use crate::overlays::shapes::{self, ShapeKind};
+                let regions = self.measure_region_counts();
+                let of = |k: ShapeKind| regions.iter().find(|x| x.0 == k).cloned();
+                // The rectangle gives the pixel size of the picture the statistics read.
+                let area = |k: ShapeKind, pts: &[[f64; 2]]| -> f64 {
+                    let ring = shapes::outline(k, pts);
+                    let n = ring.len();
+                    (0..n).map(|i| ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1]).sum::<f64>().abs() / 2.0
+                };
+                let rect = of(ShapeKind::Rect);
+                let per = rect.as_ref().and_then(|(k, p, n)| n.map(|n| area(*k, p) / n.max(1) as f64));
+                let ratio = |k: ShapeKind| of(k).and_then(|(k, p, n)| Some(n? as f64 * per? / area(k, &p)));
+                let (rc, rp) = (ratio(ShapeKind::Circle), ratio(ShapeKind::Polygon));
+                let poly_corners = of(ShapeKind::Polygon).map(|x| x.1.len());
+                let close = |x: Option<f64>| x.is_some_and(|v| (v - 1.0).abs() < 0.08);
+                let ok = per.is_some_and(|v| v >= 0.9) && close(rc) && close(rp) && poly_corners == Some(3) && self.measure.tool.is_some();
+                sc.res.insert("shape_regions".into(), json!({"regions": regions.len(), "image_px_per_counted_px": per, "circle_count_over_area": rc, "polygon_count_over_area": rp, "polygon_corners": poly_corners, "ok": ok}));
+                // Drag the rectangle's far corner further out.
+                self.measure.tool = None;
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some((_, pts, _)) = rect else { sc.next(26); return false };
+                let to_scr = |q: [f64; 2]| self.im.to_screen(r, Vec2::new(q[0] as f32, q[1] as f32));
+                let corner = to_scr(pts[1]);
+                sc.value0 = (pts[1][0] - pts[0][0]).abs();
+                sc.events = drag_events(corner, corner + Vec2::new(40.0, 30.0), 6);
+                sc.next(67);
+            }
+            67 if sc.events.is_empty() && el > 0.3 => {
+                use crate::overlays::shapes::ShapeKind;
+                let regions = self.measure_region_counts();
+                let width = regions.iter().find(|x| x.0 == ShapeKind::Rect).map(|x| (x.1[1][0] - x.1[0][0]).abs());
+                let grew = width.is_some_and(|w| w > sc.value0 * 1.05);
+                sc.res.insert("shape_handle".into(), json!({"width_before": sc.value0, "width_after": width, "ok": grew}));
+                // Right-click inside the circle, then Delete.
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let at = r.center() + Vec2::new(110.0, -100.0);
+                let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+                sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
+                self.layers.rects.remove("measure_delete");
+                sc.value0 = regions.len() as f64;
+                sc.next(68);
+            }
+            68 if sc.events.is_empty() && el > 0.3 => {
+                let Some(r) = self.layers.rects.get("measure_delete").copied() else {
+                    sc.res.insert("shape_delete".into(), json!({"ok": false, "why": "no menu"}));
+                    sc.next(26);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(69);
+            }
+            69 if sc.events.is_empty() && el > 0.3 => {
+                use crate::overlays::shapes::ShapeKind;
+                let regions = self.measure_region_counts();
+                let circle_left = regions.iter().any(|x| x.0 == ShapeKind::Circle);
+                sc.res.insert("shape_delete".into(), json!({"before": sc.value0, "after": regions.len(), "ok": regions.len() as f64 == sc.value0 - 1.0 && !circle_left}));
+                self.measure_clear_for_script();
+                sc.next(26);
+            }
+            26 => {
+                // Patch-PCA: the Peaks view, and the peaks following Peak distance as its slider
+                // is dragged, without a run.
+                let st = self.layers.stacks.entry(k).or_default();
+                st.layers.clear();
+                let l = Layer::new(self.layers.reg.get("patch_pca").unwrap(), &src.info);
+                let id = st.add(l);
+                self.layers.set_selection(vec![id]);
+                self.layers.rects.retain(|n, _| !n.starts_with("view_") && !n.starts_with("slider"));
+                self.layers.dirty = true;
+                sc.next(27);
+            }
+            27 if el > 0.5 => {
+                let Some(r) = self.layers.rects.get("view_Peaks").copied() else {
+                    sc.res.insert("pca_peaks_view".into(), json!({"ok": false, "why": "no Peaks button on the bar"}));
+                    sc.next(31);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(28);
+            }
+            28 if sc.events.is_empty() && el > 1.0 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| m.points.len()));
+                let view = self.layers.cmp.mode == ViewMode::Layer(browse_core::layers::ViewKind::Marks);
+                sc.res.insert("pca_peaks_view".into(), json!({"peaks": n, "ok": view && n.is_some_and(|n| n > 0)}));
+                sc.value0 = n.unwrap_or(0) as f64;
+                let Some(r) = self.layers.rects.get("slider1").copied() else {
+                    sc.res.insert("pca_peaks_follow_distance".into(), json!({"ok": false, "why": "no Peak distance slider"}));
+                    sc.next(31);
+                    return false;
+                };
+                // Back to After, so that the drag has to open Peaks by itself.
+                self.layers.cmp.mode = ViewMode::After;
+                // Well to the right: a larger distance, so fewer peaks.
+                sc.events = drag_events(Pos2::new(r.left() + r.width() * 0.45, r.center().y), Pos2::new(r.left() + r.width() * 0.8, r.center().y), 12);
+                sc.next(29);
+            }
+            29 if sc.events.is_empty() && el > 1.0 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let st = &self.layers.stacks[&k];
+                let distance = st.layers[st.index(id).unwrap()].params[1].num();
+                let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| (m.points.len(), m.text.clone())));
+                let opened = self.layers.cmp.mode == ViewMode::Layer(browse_core::layers::ViewKind::Marks);
+                let ok = opened && !distance.is_nan() && n.as_ref().is_some_and(|(c, _)| (*c as f64) < sc.value0);
+                sc.res.insert("pca_peaks_follow_distance".into(), json!({"peaks_before": sc.value0, "distance_after": distance, "peaks_after": n.as_ref().map(|x| x.0), "label": n.map(|x| x.1), "peaks_view_opened": opened, "ok": ok}));
+                // Split image: the pointer over the left half, echoed in the right.
+                self.layers.cmp.mode = ViewMode::SplitImage;
+                sc.next(45);
+            }
+            45 if el > 0.5 => {
+                let halves: Vec<Rect> = self.drawn.iter().filter(|d| d.2).map(|d| d.1).collect();
+                let [a, b] = halves.as_slice() else {
+                    sc.res.insert("cursor_echo".into(), json!({"ok": false, "why": "no split", "panes": halves.len()}));
+                    sc.next(31);
+                    return false;
+                };
+                let at = a.left_top() + Vec2::new(a.width() * 0.3, a.height() * 0.6);
+                sc.value0 = (b.left() + a.width() * 0.3) as f64;
+                sc.value1 = at.y as f64;
+                sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![]];
+                sc.next(46);
+            }
+            46 if sc.events.is_empty() && el > 0.2 => {
+                let e = self.layers.rects.get("cursor_echo").copied().filter(|r| r.is_positive());
+                let ok = e.is_some_and(|r| (r.center().x as f64 - sc.value0).abs() < 1.5 && (r.center().y as f64 - sc.value1).abs() < 1.5);
+                sc.res.insert("cursor_echo".into(), json!({"echo": e.map(|r| [r.center().x, r.center().y]), "expected": [sc.value0, sc.value1], "ok": ok}));
+                self.layers.cmp.mode = ViewMode::After;
+                // Run Patch-PCA, for its component bar.
+                let id = self.layers.selected_one().unwrap_or(0);
+                self.layers.slow_want.insert(id);
+                self.layers.rects.remove("component_plot");
+                sc.next(47);
+            }
+            47 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let done = self.layers.engine.slow_status(id).is_some_and(|x| x.complete && !x.running);
+                let scree = self.layers.engine.slow_detail(id).map_or(0, |d| d.0.scree.len());
+                let plot = self.layers.rects.get("component_plot").copied();
+                if let (true, Some(r)) = (done && scree > 4 && el > 0.5, plot) {
+                    // The handle dragged to three components.
+                    let area = r.shrink2(Vec2::new(4.0, 6.0));
+                    let bw = area.width() / scree as f32;
+                    let from = Pos2::new(area.left() + 6.0 * bw, area.center().y);
+                    let to = Pos2::new(area.left() + 3.0 * bw, area.center().y);
+                    sc.value0 = scree as f64;
+                    sc.events = drag_events(from, to, 12);
+                    sc.next(48);
+                } else if el > 90.0 {
+                    sc.res.insert("component_handle".into(), json!({"ok": false, "why": "no component plot within 90 s", "finished": done, "scree": scree}));
+                    sc.next(31);
+                }
+            }
+            48 if sc.events.is_empty() && el > 0.5 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let st = &self.layers.stacks[&k];
+                let kept = st.layers[st.index(id).unwrap()].params[browse_core::layers::pca_layer::COMPONENTS_PARAM].num();
+                let plot = self.layers.rects.get("component_plot").map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
+                sc.res.insert("component_handle".into(), json!({"kept_after_drag": kept, "plot": plot, "ok": kept == 3.0}));
+                // A click on the second bar: that component's map.
+                let Some(r) = self.layers.rects.get("component_plot").copied() else { sc.next(31); return false };
+                let area = r.shrink2(Vec2::new(4.0, 6.0));
+                let bw = area.width() / sc.value0 as f32;
+                sc.events = click_events(Pos2::new(area.left() + 1.5 * bw, area.center().y));
+                sc.next(49);
+            }
+            49 if sc.events.is_empty() && el > 0.3 => {
+                let maps = self.layers.cmp.mode == ViewMode::Layer(browse_core::layers::ViewKind::Maps);
+                let c = self.layers.extras.map_component;
+                sc.res.insert("component_bar_click".into(), json!({"maps_view": maps, "component": c, "ok": maps && c == 1}));
+                self.layers.cmp.mode = ViewMode::After;
+                sc.next(31);
+            }
+            31 => {
+                // The Original row: a click shows the file's own image, a second goes back.
+                let Some(r) = self.layers.rects.get("original").copied() else {
+                    sc.res.insert("original_row".into(), json!({"ok": false, "why": "no Original row"}));
+                    sc.next(35);
+                    return false;
+                };
+                sc.events = click_events(r.center());
+                sc.next(32);
+            }
+            32 if sc.events.is_empty() && el > 0.3 => {
+                let (on, raw) = (self.layers.original_selected(), !self.layers.showing_result());
+                let r = self.layers.rects["original"];
+                sc.events = click_events(r.center());
+                sc.value0 = f64::from(u8::from(on && raw));
+                sc.next(33);
+            }
+            33 if sc.events.is_empty() && el > 0.3 => {
+                let back = !self.layers.original_selected() && self.layers.showing_result();
+                sc.res.insert("original_row".into(), json!({"shows_the_original": sc.value0 == 1.0, "second_click_goes_back": back, "ok": sc.value0 == 1.0 && back}));
+                sc.next(35);
+            }
+            35 => return true,
+            _ => {}
+        }
+        false
+    }
+
+    /// Scripted pointer events, delivered one per frame.
+    pub(crate) fn script_events(&mut self, raw: &mut egui::RawInput) {
+        if let Some(b) = &mut self.layers.video_bench {
+            if !b.events.is_empty() {
+                raw.events.extend(b.events.remove(0));
+            }
+        }
+        if let Some(sc) = &mut self.layers.script {
+            if let Some(ev) = sc.events.first().cloned() {
+                sc.events.remove(0);
+                raw.events.extend(ev);
+            }
+        }
+    }
+}
+
+pub(crate) fn click_events(p: Pos2) -> Vec<Vec<egui::Event>> {
+    let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    vec![vec![egui::Event::PointerMoved(p)], vec![egui::Event::PointerMoved(p)], vec![button(true)], vec![button(false)], vec![egui::Event::PointerMoved(p + Vec2::new(0.0, 400.0))]]
+}
+
+/// A click that leaves the pointer where it is (so a menu stays open).
+pub(crate) fn click_events_stay(p: Pos2) -> Vec<Vec<egui::Event>> {
+    let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    vec![vec![egui::Event::PointerMoved(p)], vec![egui::Event::PointerMoved(p)], vec![button(true)], vec![button(false)]]
+}
+
+pub(crate) fn drag_events(a: Pos2, b: Pos2, steps: usize) -> Vec<Vec<egui::Event>> {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut v = vec![vec![egui::Event::PointerMoved(a)], vec![egui::Event::PointerMoved(a)], vec![button(a, true)]];
+    for s in 1..=steps {
+        v.push(vec![egui::Event::PointerMoved(a + (b - a) * (s as f32 / steps as f32))]);
+    }
+    v.push(vec![egui::Event::PointerMoved(b)]);
+    v.push(vec![button(b, false)]);
+    v.push(vec![egui::Event::PointerMoved(b + Vec2::new(0.0, 300.0))]);
+    v
+}
+
+
+/// State of the scripted run.
+pub(crate) struct Script {
+    pub(crate) out: std::path::PathBuf,
+    pub(crate) step: u32,
+    pub(crate) t: Instant,
+    pub(crate) filter: usize,
+    pub(crate) param: Option<(usize, f64, f64, bool)>,
+    pub(crate) frames: Vec<f64>,
+    pub(crate) events: Vec<Vec<egui::Event>>,
+    pub(crate) value0: f64,
+    pub(crate) value1: f64,
+    pub(crate) res: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Script {
+    pub(crate) fn new(out: std::path::PathBuf) -> Self {
+        Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default() }
+    }
+    pub(crate) fn next(&mut self, s: u32) {
+        self.step = s;
+        self.t = Instant::now();
+    }
+}
+
+
+// ---------------------------------------------------------------- scripted video test
+
+/// `--bench-video`: how a video behaves once processed, and while it is being processed.
+pub(crate) struct VideoBench {
+    pub(crate) out: std::path::PathBuf,
+    pub(crate) step: u32,
+    pub(crate) t: Instant,
+    pub(crate) events: Vec<Vec<egui::Event>>,
+    pub(crate) res: serde_json::Map<String, serde_json::Value>,
+    pub(crate) frames: Vec<f64>,
+    pub(crate) wrong: usize,
+    pub(crate) badge: bool,
+    pub(crate) target: usize,
+}
+
+impl VideoBench {
+    pub(crate) fn new(out: std::path::PathBuf) -> Self {
+        VideoBench { out, step: 0, t: Instant::now(), events: vec![], res: Default::default(), frames: vec![], wrong: 0, badge: false, target: 0 }
+    }
+    pub(crate) fn next(&mut self, s: u32) {
+        self.step = s;
+        self.t = Instant::now();
+        self.frames.clear();
+        self.wrong = 0;
+    }
+}
+
+pub(crate) fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }
+}
+
+impl App {
+    pub(crate) fn bench_video_step(&mut self, ctx: &egui::Context) {
+        let Some(mut b) = self.layers.video_bench.take() else { return };
+        ctx.request_repaint();
+        let done = self.video_script(&mut b);
+        if done {
+            let text = serde_json::to_string_pretty(&serde_json::Value::Object(b.res.clone())).unwrap();
+            let _ = std::fs::write(&b.out, &text);
+            println!("{text}");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.layers.video_bench = Some(b);
+    }
+
+    pub(crate) fn video_script(&mut self, b: &mut VideoBench) -> bool {
+        let el = b.t.elapsed().as_secs_f64();
+        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
+        let Some(s) = self.shown.clone().filter(|s| s.complete && s.nframes > 1) else {
+            if el > 20.0 {
+                b.res.insert("error".into(), "no video on screen".into());
+                return true;
+            }
+            return false;
+        };
+        let nf = s.nframes;
+        let on_screen = self.layers.video_frame.as_ref().map(|v| v.frame);
+        match b.step {
+            0 => {
+                let st = self.layers.video_key.and_then(|_| self.layers.video.status());
+                if let Some(st) = st.filter(|x| x.finished && x.ms.is_some()) {
+                    b.res.insert("video".into(), json!({"frames": st.total, "size": format!("{} x {}", s.meta.w, s.meta.h), "layers": self.layers.source.as_ref().and_then(|x| self.layers.stacks.get(&(x.id.0, x.id.1))).map(|x| x.layers.iter().map(|l| l.filter.id()).collect::<Vec<_>>())}));
+                    b.res.insert("whole_video_ms".into(), st.ms.into());
+                    b.res.insert("memory_mb".into(), (st.bytes as f64 / (1u64 << 20) as f64).into());
+                    b.res.insert("memory_limit_gb".into(), (st.budget as f64 / (1u64 << 30) as f64).into());
+                    self.frame = 0;
+                    // With a layer selected the Up and Down keys belong to the layers.
+                    self.layers.deselect();
+                    b.next(1);
+                } else if el > 30.0 {
+                    b.res.insert("error".into(), "run did not finish".into());
+                    return true;
+                }
+            }
+            1 if on_screen == Some(0) && el > 0.1 => b.next(2),
+            2 => {
+                // Step through every frame with the Down key, one per window frame.
+                if b.frames.len() > 2 && on_screen != Some(self.frame) {
+                    b.wrong += 1;
+                }
+                b.frames.push(frame_ms);
+                if self.frame + 1 >= nf {
+                    let v: Vec<f64> = b.frames.iter().skip(3).copied().collect();
+                    b.res.insert("step_with_down_key".into(), json!({"frame_ms": stats_json(&v), "frames_not_on_screen": b.wrong}));
+                    self.frame = 0;
+                    self.fps = 0.0;
+                    self.playing = true;
+                    b.next(3);
+                } else if b.events.is_empty() {
+                    b.events.push(vec![key_event(egui::Key::ArrowDown, true), key_event(egui::Key::ArrowDown, false)]);
+                }
+            }
+            3 => {
+                b.frames.push(frame_ms);
+                if on_screen != Some(self.frame) && b.frames.len() > 2 {
+                    b.wrong += 1;
+                }
+                if el > 1.5 {
+                    self.playing = false;
+                    let v: Vec<f64> = b.frames.iter().skip(2).copied().collect();
+                    b.res.insert("playback_every_refresh".into(), json!({"frame_ms": stats_json(&v), "frames_not_on_screen": b.wrong}));
+                    self.fps = 30.0;
+                    self.frame = 0;
+                    b.events.push(vec![key_event(egui::Key::ArrowDown, true)]);
+                    b.next(4);
+                }
+            }
+            4 if el > 1.25 => {
+                b.events.push(vec![key_event(egui::Key::ArrowDown, false)]);
+                // One press, then 30 per second after the 0.25 s delay.
+                b.res.insert("hold_down_key_1_25_s".into(), json!({"frames_moved": self.frame, "expected_about": 31}));
+                b.next(5);
+            }
+            5 if el > 0.2 => {
+                // Change the stack, then jump to a frame that isn't ready.
+                let k = self.layers.source.as_ref().map(|x| (x.id.0, x.id.1));
+                if let Some(st) = k.and_then(|k| self.layers.stacks.get_mut(&k)) {
+                    if let Some(l) = st.layers.last_mut() {
+                        let defs = l.filter.params(&s_info(&s));
+                        if let Some(i) = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. })) {
+                            l.params[i] = Value::Num(l.params[i].num() * 1.07);
+                        }
+                    }
+                }
+                self.layers.dirty = true;
+                b.badge = false;
+                b.target = nf * 4 / 5;
+                b.next(6);
+            }
+            6 => {
+                self.frame = b.target;
+                b.t = Instant::now();
+                b.step = 7;
+            }
+            7 => {
+                b.badge |= self.layers.video_badge(self.frame).is_some();
+                if on_screen == Some(b.target) {
+                    b.res.insert("jump_to_unfinished_frame".into(), json!({"ms_until_on_screen": el * 1e3, "said_it_was_processing": b.badge}));
+                    self.playing = true;
+                    b.next(8);
+                } else if el > 10.0 {
+                    b.res.insert("jump_to_unfinished_frame".into(), json!({"error": "never arrived"}));
+                    return true;
+                }
+            }
+            8 => {
+                if on_screen != Some(self.frame) {
+                    b.wrong += 1;
+                }
+                b.frames.push(frame_ms);
+                if el > 1.0 {
+                    self.playing = false;
+                    b.res.insert("playback_during_processing".into(), json!({"window_frames": b.frames.len(), "frames_showing_something_else": b.wrong}));
+                    b.next(9);
+                }
+            }
+            9 => {
+                let st = self.layers.video.status();
+                if st.as_ref().is_some_and(|x| x.finished) || el > 15.0 {
+                    b.res.insert("second_run_ms".into(), st.and_then(|x| x.ms).into());
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+// ---------------------------------------------------------------- scripted patch-PCA test
+
+/// `--bench-pca` (use with `--layers patch_pca`): one automatic run, a new number of components,
+/// and on a video, that other frames are left alone until the whole video is asked for.
+pub(crate) struct PcaBench {
+    pub(crate) out: std::path::PathBuf,
+    pub(crate) step: u32,
+    pub(crate) t: Instant,
+    pub(crate) t0: Instant,
+    pub(crate) first: Option<f64>,
+    pub(crate) res: serde_json::Map<String, serde_json::Value>,
+    pub(crate) done: usize,
+}
+
+impl App {
+    pub(crate) fn bench_pca_step(&mut self, ctx: &egui::Context) {
+        let Some(mut b) = self.layers.pca_bench.take() else { return };
+        ctx.request_repaint();
+        if self.pca_script(&mut b) {
+            let text = serde_json::to_string_pretty(&serde_json::Value::Object(b.res.clone())).unwrap();
+            let _ = std::fs::write(&b.out, &text);
+            println!("{text}");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.layers.pca_bench = Some(b);
+    }
+
+    pub(crate) fn pca_script(&mut self, b: &mut PcaBench) -> bool {
+        let el = b.t.elapsed().as_secs_f64();
+        let Some(s) = self.shown.clone().filter(|s| s.complete) else { return el > 25.0 };
+        let Some(src) = self.layers.source.clone() else { return el > 25.0 };
+        let k = (src.id.0, src.id.1);
+        let Some(id) = self.layers.stacks.get(&k).and_then(|x| x.layers.iter().find(|l| l.filter.slow()).map(|l| l.id)) else { return el > 25.0 };
+        let status = self.layers.engine.slow_status(id);
+        let detail = self.layers.engine.slow_detail(id);
+        let frames = s.nframes;
+        match b.step {
+            0 => {
+                // The clock starts when the layer has been sent off.
+                if !self.layers.slow_want.contains(&id) && status.is_some() {
+                    b.t0 = Instant::now();
+                    b.t = Instant::now();
+                    b.step = 1;
+                } else if el > 20.0 {
+                    b.res.insert("error".into(), "never started".into());
+                    return true;
+                }
+            }
+            1 => {
+                let its = status.as_ref().map_or(0, |x| x.iterations);
+                if its > 0 && b.first.is_none() {
+                    b.first = Some(b.t0.elapsed().as_secs_f64());
+                }
+                if let Some(e) = detail.as_ref().and_then(|d| d.2.clone()) {
+                    b.res.insert("error".into(), e.into());
+                    return true;
+                }
+                if !status.as_ref().is_some_and(|x| x.running) && self.layers.settled() {
+                    let d = detail.unwrap().0;
+                    b.res.insert("image".into(), format!("{} x {}, {} frames", s.meta.w, s.meta.h, frames).into());
+                    b.res.insert("first_result_s".into(), b.first.into());
+                    b.res.insert("final_result_on_screen_s".into(), b.t0.elapsed().as_secs_f64().into());
+                    b.res.insert("automatic".into(), json!({"text": d.text, "values": d.values, "scree_points": d.scree.len(), "peaks": d.peaks.len()}));
+                    // Choose another number of components, as a click on the plot does.
+                    let n = if d.used > 3 { d.used - 2 } else { d.used + 2 };
+                    let st = self.layers.stacks.get_mut(&k).unwrap();
+                    let i = st.index(id).unwrap();
+                    st.layers[i].params[pca_layer::COMPONENTS_PARAM] = Value::Num(n as f64);
+                    self.layers.dirty = true;
+                    b.done = n;
+                    b.t = Instant::now();
+                    b.step = 2;
+                } else if el > 45.0 {
+                    b.res.insert("error".into(), "did not finish".into());
+                    return true;
+                }
+            }
+            2 if el > 0.01 => {
+                let used = detail.as_ref().map_or(0, |d| d.0.used);
+                if used == b.done && !status.as_ref().is_some_and(|x| x.running) && self.layers.settled() {
+                    b.res.insert("new_component_count".into(), json!({"components": used, "seconds": el}));
+                    if frames < 2 {
+                        return true;
+                    }
+                    // Another frame: nothing may start by itself.
+                    self.frame = (self.frame + 1) % frames;
+                    b.t = Instant::now();
+                    b.step = 3;
+                } else if el > 15.0 {
+                    b.res.insert("error".into(), "rebuild did not finish".into());
+                    return true;
+                }
+            }
+            3 if el > 0.6 => {
+                let st = self.layers.engine.slow_status(id);
+                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.frame)}));
+                // The button: run on the whole video.
+                let layers = self.layers.stacks[&k].layers.clone();
+                self.layers.engine.stop_slow(id);
+                self.layers.whole = Some(video::stack_key(k, &layers));
+                self.layers.dirty = true;
+                b.t = Instant::now();
+                b.step = 4;
+            }
+            4 => {
+                let v = self.layers.video.status();
+                if el > 4.0 || v.as_ref().is_some_and(|x| x.finished) {
+                    let before = v.as_ref().map_or(0, |x| x.done);
+                    self.layers.video.set_paused(true);
+                    b.done = before;
+                    b.res.insert("whole_video_after_4_s".into(), json!({"frames_done": before, "of": v.map(|x| x.total), "error": self.layers.video.status().and_then(|x| x.error)}));
+                    b.t = Instant::now();
+                    b.step = 5;
+                }
+            }
+            5 if el > 1.2 => {
+                let after = self.layers.video.status().map_or(0, |x| x.done);
+                // One frame may have been finishing when Stop was pressed.
+                b.res.insert("stop_keeps_frames".into(), json!({"at_stop": b.done, "1_s_later": after, "ok": after >= b.done && after <= b.done + 1 && after > 0}));
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}

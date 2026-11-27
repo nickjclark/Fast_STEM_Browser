@@ -1,0 +1,199 @@
+//! The graphics card: which one to use (an NVIDIA card through CUDA, a Mac's GPU, or none), libtorch
+//! settings tch-rs doesn't expose (src/shim.cpp), free memory, the card's name.
+
+use tch::{Device, Tensor};
+
+unsafe extern "C" {
+    fn shim_autocast_bf16(on: i32);
+    fn shim_allow_tf32(on: i32);
+    fn shim_tf32_allowed() -> i32;
+    fn shim_empty_cache();
+    fn shim_free_memory(free: *mut u64, total: *mut u64) -> i32;
+    fn shim_free_nvml(index: u32, free: *mut u64) -> i32;
+    fn shim_mem_stats(device: i32, allocated: *mut i64, reserved: *mut i64, peak: *mut i64);
+    fn shim_reset_peak(device: i32);
+    fn shim_device_name(index: u32, name: *mut u8, length: u32) -> i32;
+    fn shim_autocast_cuda(on: i32) -> i32;
+    fn shim_autocast_nesting(up: i32) -> i32;
+    fn shim_autocast_clear_cache();
+    fn shim_warn_once();
+    fn shim_load_cuda(why: *mut u8, length: u32) -> i32;
+    fn shim_synchronize(device: i32);
+}
+
+/// Loads libtorch's CUDA library if it is on the library path (PATH on Windows, LD_LIBRARY_PATH on Linux).
+/// The program links only libtorch's CPU part, so it runs with the CUDA or the CPU-only libraries; loading
+/// the CUDA one registers CUDA with libtorch. Call first, before anything asks libtorch about the card.
+pub fn load_cuda() -> Result<(), String> {
+    let mut b = [0u8; 512];
+    if unsafe { shim_load_cuda(b.as_mut_ptr(), b.len() as u32) } != 0 { return Ok(()); }
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    Err(String::from_utf8_lossy(&b[..n]).into_owned())
+}
+
+/// The device to work on: an NVIDIA card (CUDA), else a Mac's GPU (MPS), else the processor.
+pub fn pick_device() -> Device {
+    let d = Device::cuda_if_available();
+    if cuda_index(d).is_some() { return d; }
+    if tch::utils::has_mps() { return Device::Mps; }
+    Device::Cpu
+}
+
+/// "cuda", "mps" or "none", for the ready message.
+pub fn gpu_kind(dev: Device) -> &'static str {
+    match dev {
+        Device::Cuda(_) => "cuda",
+        Device::Mps => "mps",
+        _ => "none",
+    }
+}
+
+/// Each distinct libtorch warning written to standard error once.
+pub fn warn_once() {
+    unsafe { shim_warn_once() }
+}
+
+/// Restores the autocast state when dropped, also when the closure panics.
+struct AutocastGuard(i32);
+
+impl Drop for AutocastGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if shim_autocast_nesting(0) == 0 { shim_autocast_clear_cache(); }
+            shim_autocast_cuda(self.0);
+        }
+    }
+}
+
+/// Runs f with autocast on the card on or off (16-bit forward passes; see autocast_bf16). No effect without
+/// CUDA.
+pub fn autocast<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    if !tch::Cuda::is_available() { return f(); }
+    let _g = unsafe {
+        let prev = shim_autocast_cuda(on as i32);
+        shim_autocast_nesting(1);
+        AutocastGuard(prev)
+    };
+    f()
+}
+
+pub const GIB: f64 = (1u64 << 30) as f64;
+
+pub fn cuda_index(dev: Device) -> Option<i32> {
+    if let Device::Cuda(i) = dev { Some(i as i32) } else { None }
+}
+
+/// 16-bit autocast in bfloat16 rather than float16.
+pub fn autocast_bf16() {
+    unsafe { shim_autocast_bf16(1) }
+}
+
+pub fn allow_tf32(on: bool) {
+    unsafe { shim_allow_tf32(on as i32) }
+}
+
+pub fn tf32_allowed() -> bool {
+    unsafe { shim_tf32_allowed() != 0 }
+}
+
+/// Runs f with convolutions in full float32 (TF32 off), then puts the setting back.
+pub fn full_float32<T>(f: impl FnOnce() -> T) -> T {
+    let was = tf32_allowed();
+    allow_tf32(false);
+    let r = f();
+    allow_tf32(was);
+    r
+}
+
+/// Free GPU memory in bytes after releasing libtorch's cache, counting other programs: the driver's figure
+/// (NVML), or the smaller of it and CUDA's. On Windows CUDA's alone misses other programs. None off CUDA.
+pub fn free_memory(dev: Device) -> Option<f64> {
+    let i = cuda_index(dev)?;
+    let (mut c, mut t, mut n) = (0u64, 0u64, 0u64);
+    unsafe {
+        shim_empty_cache();
+        let cuda = shim_free_memory(&mut c, &mut t) == 0;
+        let nvml = shim_free_nvml(i as u32, &mut n) == 0;
+        match (cuda, nvml) {
+            (true, true) => Some(c.min(n) as f64),
+            (false, true) => Some(n as f64),
+            (true, false) => Some(c as f64),
+            _ => None,
+        }
+    }
+}
+
+/// Bytes allocated now and the peak since the last reset.
+pub fn allocated(dev: Device) -> (i64, i64) {
+    let (mut a, mut r, mut p) = (0, 0, 0);
+    if let Some(i) = cuda_index(dev) {
+        unsafe { shim_mem_stats(i, &mut a, &mut r, &mut p) }
+    }
+    (a, p)
+}
+
+pub fn reset_peak(dev: Device) {
+    if let Some(i) = cuda_index(dev) {
+        unsafe { shim_reset_peak(i) }
+    }
+}
+
+/// The card's name ("NVIDIA GeForce RTX 4080 SUPER"), "CUDA 0" when the driver doesn't say; on a Mac the
+/// chip's ("Apple M2 Pro GPU"); else "CPU".
+pub fn device_name(dev: Device) -> String {
+    if dev == Device::Mps { return mac_gpu_name(); }
+    let Some(i) = cuda_index(dev) else { return "CPU".into() };
+    let mut b = [0u8; 256];
+    if unsafe { shim_device_name(i as u32, b.as_mut_ptr(), b.len() as u32) } == 0 {
+        let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        if let Ok(s) = std::str::from_utf8(&b[..n]) {
+            if !s.trim().is_empty() {
+                return s.trim().to_string();
+            }
+        }
+    }
+    format!("CUDA {i}")
+}
+
+fn mac_gpu_name() -> String {
+    let chip = std::process::Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]).output().ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).unwrap_or_default();
+    if chip.is_empty() { "Apple GPU".into() } else { format!("{chip} GPU") }
+}
+
+pub fn sync(dev: Device) {
+    match dev {
+        Device::Cuda(i) => tch::Cuda::synchronize(i as i64),
+        Device::Mps => unsafe { shim_synchronize(0) },
+        _ => {}
+    }
+}
+
+/// NCHW tensor stored channels-last (NHWC strides); shape and values unchanged.
+pub fn channels_last(t: &Tensor) -> Tensor {
+    if t.dim() == 4 { t.permute([0, 2, 3, 1]).contiguous().permute([0, 3, 1, 2]) } else { t.shallow_clone() }
+}
+
+/// The text of a caught panic.
+pub fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
+    e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "unknown error".into())
+}
+
+/// Runs f, catching a GPU out-of-memory panic (any other panic carries on). The panic hook is silenced while
+/// it runs, so an expected out-of-memory doesn't fill the log.
+pub fn no_oom(f: impl FnOnce()) -> bool {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    std::panic::set_hook(hook);
+    match r {
+        Ok(()) => true,
+        Err(e) => {
+            if !panic_text(&*e).to_lowercase().contains("out of memory") {
+                std::panic::resume_unwind(e);
+            }
+            false
+        }
+    }
+}

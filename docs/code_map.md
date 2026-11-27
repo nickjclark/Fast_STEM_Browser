@@ -1,0 +1,71 @@
+# Where things are in the code
+
+## The window (`app/src/`)
+
+| To change... | Look in |
+|---|---|
+| **Where a panel goes, its size, or whether it can be resized or folded** | `layout.rs`: one line or block per panel |
+| The order of work in each frame | `main.rs`, the `ui` function |
+| The menu bar's contents | `main.rs`, `menu_bar`: one line per item |
+| **A menu command or keyboard shortcut** | `commands.rs`: add it to `Command`, and the compiler asks for its label, when it can run and what it does. Shortcuts are in `SHORTCUTS` |
+| The tools bar | `tools.rs`, `tools_bar` |
+| The status line and the main image area | `main_view.rs`, `status_bar` and `main_area` |
+| The file browser: folder bar, grid, list | `browser.rs`; going to folders, Back and Forward in `nav.rs` |
+| The browser's metadata filter | `meta_filter.rs` |
+| The 64 px tiles drawn while the browser is flung | `atlas.rs` |
+| The right column's sections, their headers, the FFT's drag handle, and the strips along the window's edges | `column.rs` |
+| The Info section, and reading facts from files in the background | `info.rs` |
+| The FFT pane, and the log-polar view | `fft_pane.rs`, `polar_view.rs` |
+| The filters panel | `layers_ui.rs` and `layers_ui/` |
+| Filters › Keep filters when changing image | `layers_ui/follow.rs` |
+| A selected filter's own views (Patch-PCA's Peaks, Components and Component maps) | `layers_ui/layer_views.rs` |
+| Bragg apertures on the FFT, and their list in the settings bar | `layers_ui/bragg_ui.rs` |
+| What a selected layer adds outside its settings: Bragg spot picking and the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
+| The settings bar under the main view, and a layer row's main settings | `layers_ui/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `layers_ui.rs` |
+| Comparison views (Before, After, Residual, splits) | `compare.rs` |
+| A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`pane.rs`); never pick a number |
+| **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
+| Rectangles, circles and polygons for every region tool (measuring, the FFT region) | `overlays/shapes.rs` |
+| Measuring and its panel under the image | `measure_ui.rs` |
+| Arrow keys | `routing.rs`, which decides what each arrow does where |
+| Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
+| The GPU image view and its shader | `view.rs` |
+| Colours, spacing and fonts | `style.rs` |
+| Saving and exporting | `save_ui.rs`, `pane_export.rs` |
+| Remembered settings and the Settings window | `prefs.rs` |
+| The layers kept with the remembered settings | `layers_ui/saved.rs` |
+| Command-line options | `args.rs` |
+| Scripted checks, benchmark and screenshots | `dev/` and `layers_ui/scripts.rs`. Nothing there runs unless its option is given |
+
+**Rules:**
+- A panel's drawing function draws into the space it is given. It never creates a panel:
+  that is `layout.rs`'s job.
+- Don't update program state only while something is being drawn, because panels can be hidden
+  or moved. Per-frame resets are in `start_drawing_images` in `main.rs`.
+- Tools have no shared frame. Each tool's own view is designed for that tool.
+- Never check a filter's id in shared code.
+
+## The engine (`crates/`)
+
+| To change... | Look in |
+|---|---|
+| A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs` |
+| Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
+| The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
+| Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |
+| Reading files | `engine/src/reader.rs` (EMD via hdf5-pure in streaming mode, DM3/DM4 via openreadout-em, series, compressed files, the cache-bypass test switch); HyperSpy in `reader/hspy.rs`; TIFF in `reader/tif.rs` (the `tiff` crate decodes, except pixels of 1 to 15 bits, which are unpacked there; Velox's XML is read with roxmltree) |
+| Thumbnails and their cache; the thumbnail queue | `engine/src/thumb.rs`; `sched.rs` |
+| Full images, read-ahead, shrunk copies | `engine/src/loader.rs` |
+| Listing folders, online-only files, folder watching | `engine/src/listing.rs` |
+| Spectrum images | `engine/src/spectrum/` |
+| Measuring, lattice fitting, metadata | `engine/src/measure.rs`, `lattice.rs`, `metadata.rs` |
+| 4D-STEM: reading MIB and HDF5, held data, virtual detectors | `engine/src/fourd.rs` (see `docs/4dstem_design.md`) |
+| 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs` |
+| Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
+| 4D-STEM in the window: the pattern, detectors and their dragging | `app/src/fourd_ui.rs` |
+| Noise2Void: the view (training, live image, presets, models) | `app/src/n2v_ui.rs` |
+| Noise2Void: settings and presets, the client that runs the trainer, the filter | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`); tests against a stand-in trainer in `engine/tests/n2v.rs` |
+| Noise2Void: the trainer program (libtorch), outside the workspace | `crates/n2v_train/` |
+| PCA | `pca/` |
+| Saving files | `save/`, and `engine/src/export.rs` |
+| Colour maps | `colormaps/` |

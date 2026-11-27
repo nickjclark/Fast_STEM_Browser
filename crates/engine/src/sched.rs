@@ -1,0 +1,238 @@
+//! Background thumbnail work. The UI says which files are on screen, which are just off
+//! screen (in the direction of travel first), and which others deserve a rough picture.
+//! Each time it does, the work still needed is put in order once:
+//!   1. on-screen files without any picture (cached thumbnail, else a rough one),
+//!   2. on-screen files with only a rough picture (full quality, then saved to the cache),
+//!   3. and 4. the same for the files just off screen,
+//!   5. rough pictures for the rest (the small previews shown while flinging).
+//! Workers take jobs from the front in constant time. Files that scroll away are simply no
+//! longer in the queue: stale work is dropped, not done. Online-only files are never opened.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use crate::listing::Entry;
+use crate::reader;
+use crate::thumb::{self, Cache, Thumb, ThumbMeta};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
+    Rough = 1,
+    Final = 2,
+}
+
+pub struct ThumbResult {
+    pub key: u64,
+    pub stage: Stage,
+    pub from_cache: bool,
+    pub result: Result<(Thumb, ThumbMeta), String>,
+    pub ms: f64,
+}
+
+struct Job {
+    e: Arc<Entry>,
+    stage: Stage,
+    on_screen: bool,
+}
+
+struct State {
+    /// On-screen and just-off-screen work, in order.
+    hi: VecDeque<Job>,
+    /// Rough pictures for the rest.
+    lo: VecDeque<Job>,
+    on_screen: HashSet<u64>,
+    near: HashSet<u64>,
+    done: HashMap<u64, Stage>,
+    /// Jobs being worked on, and whether each is for an on-screen file.
+    inflight: HashMap<u64, bool>,
+    stop: bool,
+}
+
+struct Shared {
+    m: Mutex<State>,
+    cv: Condvar,
+    cache: Arc<Cache>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+pub struct Scheduler {
+    sh: Arc<Shared>,
+    pub rx: Receiver<ThumbResult>,
+}
+
+/// While on-screen pictures are being made, at most this many jobs for other files, so the
+/// threads and the disk go to what is on screen.
+const OFF_SCREEN_WHILE_BUSY: usize = 4;
+
+impl Scheduler {
+    pub fn new(threads: usize, cache: Cache, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        let (tx, rx) = channel();
+        let sh = Arc::new(Shared {
+            m: Mutex::new(State {
+                hi: VecDeque::new(),
+                lo: VecDeque::new(),
+                on_screen: HashSet::new(),
+                near: HashSet::new(),
+                done: HashMap::new(),
+                inflight: HashMap::new(),
+                stop: false,
+            }),
+            cv: Condvar::new(),
+            cache: Arc::new(cache),
+            wake,
+        });
+        for i in 0..threads.max(1) {
+            let sh = sh.clone();
+            let tx = tx.clone();
+            std::thread::Builder::new().name(format!("thumb{i}")).spawn(move || worker(sh, tx)).unwrap();
+        }
+        Scheduler { sh, rx }
+    }
+
+    /// Called by the UI when what is on screen changes.
+    /// `full`: false while the list is flung, when only rough pictures are worth making.
+    pub fn want(&self, visible: Vec<Arc<Entry>>, near: Vec<Arc<Entry>>, rest: Vec<Arc<Entry>>, full: bool) {
+        let mut s = self.sh.m.lock().unwrap();
+        let need = |s: &State, e: &Entry, st: Stage| {
+            !e.online
+                && !s.inflight.contains_key(&e.key)
+                && match (st, s.done.get(&e.key)) {
+                    (Stage::Rough, None) => true,
+                    (Stage::Final, Some(Stage::Rough)) => true,
+                    _ => false,
+                }
+        };
+        let mut hi = VecDeque::new();
+        for (list, on) in [(&visible, true), (&near, false)] {
+            for st in [Stage::Rough, Stage::Final].into_iter().take(if full { 2 } else { 1 }) {
+                for e in list.iter() {
+                    if need(&s, e, st) {
+                        hi.push_back(Job { e: e.clone(), stage: st, on_screen: on });
+                    }
+                }
+            }
+        }
+        let lo: VecDeque<Job> = rest.iter().filter(|e| need(&s, e, Stage::Rough)).map(|e| Job { e: e.clone(), stage: Stage::Rough, on_screen: false }).collect();
+        let work = hi.len() + lo.len();
+        // (Empty sets while flinging: no full pictures are queued after rough ones either.)
+        s.on_screen = if full { visible.iter().map(|e| e.key).collect() } else { HashSet::new() };
+        s.near = if full { near.iter().map(|e| e.key).collect() } else { HashSet::new() };
+        s.hi = hi;
+        s.lo = lo;
+        drop(s);
+        if work > 0 {
+            self.sh.cv.notify_all();
+        }
+    }
+
+    /// The thumbnail store, to turn saving to disk on or off while running.
+    pub fn cache(&self) -> Arc<Cache> {
+        self.sh.cache.clone()
+    }
+
+    /// The UI dropped this picture; make it again if asked.
+    pub fn forget(&self, key: u64) {
+        self.sh.m.lock().unwrap().done.remove(&key);
+    }
+
+    /// Forget everything.
+    pub fn reset(&self) {
+        self.sh.m.lock().unwrap().done.clear();
+    }
+
+    pub fn busy(&self) -> usize {
+        self.sh.m.lock().unwrap().inflight.len()
+    }
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        self.sh.m.lock().unwrap().stop = true;
+        self.sh.cv.notify_all();
+    }
+}
+
+fn next_job(s: &mut State) -> Option<Job> {
+    let vis_busy = s.inflight.values().any(|&v| v);
+    let off_busy = s.inflight.values().filter(|&&v| !v).count();
+    loop {
+        let from_hi = !s.hi.is_empty();
+        let j = if from_hi { s.hi.front()? } else { s.lo.front()? };
+        // Skip jobs made stale by work finished since the queue was built.
+        let stale = s.inflight.contains_key(&j.e.key) || s.done.get(&j.e.key).is_some_and(|&d| d >= j.stage);
+        if stale {
+            if from_hi { s.hi.pop_front(); } else { s.lo.pop_front(); }
+            continue;
+        }
+        if !j.on_screen && vis_busy && off_busy >= OFF_SCREEN_WHILE_BUSY {
+            return None;
+        }
+        return if from_hi { s.hi.pop_front() } else { s.lo.pop_front() };
+    }
+}
+
+fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
+    crate::background_priority(2);
+    loop {
+        let job = {
+            let mut s = sh.m.lock().unwrap();
+            loop {
+                if s.stop {
+                    return;
+                }
+                if let Some(j) = next_job(&mut s) {
+                    s.inflight.insert(j.e.key, j.on_screen);
+                    break j;
+                }
+                s = sh.cv.wait(s).unwrap();
+            }
+        };
+        let (e, stage) = (job.e, job.stage);
+        let t = Instant::now();
+        let size = sh.cache.size;
+        // A bug or a malformed file must not kill the worker: a panic becomes an error.
+        let run = std::panic::AssertUnwindSafe(|| match stage {
+            Stage::Rough => match sh.cache.read(e.key, 0) {
+                Some(hit) => (Stage::Final, true, Ok(hit)),
+                None => (Stage::Rough, false, reader::open(&e.path, 0).and_then(|im| Ok((thumb::rough(&im, size)?, ThumbMeta::of(&im))))),
+            },
+            Stage::Final => {
+                let r = reader::open(&e.path, 0).and_then(|im| Ok((thumb::full(&im, size)?, ThumbMeta::of(&im).with_facts(&e.path))));
+                if let Ok((t, m)) = &r {
+                    sh.cache.write(e.key, 0, t, m);
+                }
+                (Stage::Final, false, r)
+            }
+        });
+        let (stage, from_cache, result) =
+            std::panic::catch_unwind(run).unwrap_or_else(|_| (Stage::Final, false, Err("unreadable (reader crashed)".into())));
+        // A failure is final: don't retry it.
+        let stage = if result.is_err() { Stage::Final } else { stage };
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let wake_all = {
+            let mut s = sh.m.lock().unwrap();
+            s.inflight.remove(&e.key);
+            let d = s.done.entry(e.key).or_insert(stage);
+            if stage > *d {
+                *d = stage;
+            }
+            // A rough picture of a file on or near the screen: its full one comes next.
+            if stage == Stage::Rough {
+                if s.on_screen.contains(&e.key) {
+                    s.hi.push_front(Job { e: e.clone(), stage: Stage::Final, on_screen: true });
+                } else if s.near.contains(&e.key) {
+                    s.hi.push_back(Job { e: e.clone(), stage: Stage::Final, on_screen: false });
+                }
+            }
+            // Off-screen work may have been held back while this on-screen job ran.
+            job.on_screen || stage == Stage::Rough
+        };
+        if wake_all {
+            sh.cv.notify_all();
+        }
+        let _ = tx.send(ThumbResult { key: e.key, stage, from_cache, result, ms });
+        (sh.wake)();
+    }
+}

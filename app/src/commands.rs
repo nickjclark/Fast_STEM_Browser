@@ -1,0 +1,271 @@
+//! Every menu command and keyboard shortcut, in one list. A menu item's label, shortcut and
+//! whether it can run now all come from here, and the key handler and Help › Keyboard shortcuts
+//! read the same list, so they can't disagree. The menus themselves are arranged by hand in
+//! `menu_bar`, one `self.item(ui, Command::...)` per item.
+//!
+//! The arrow keys aren't here: what they do depends on what was clicked last (`routing.rs`).
+
+use eframe::egui::{self, Key, Modifiers, RichText};
+
+use crate::{App, save_ui, style};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Command {
+    OpenFolder,
+    OpenFile,
+    TypePath,
+    Refresh,
+    Save,
+    ExportTiff,
+    ExportPng,
+    Quit,
+    Settings,
+    Fit,
+    ActualPixels,
+    NextChannel,
+    KeepLayers,
+    KeyboardShortcuts,
+    Back,
+    Forward,
+    Up,
+    PlayPause,
+    PrevFrame,
+    NextFrame,
+}
+
+/// A shortcut: the command, its keys, how they are written, and whether it works while typing
+/// in a text box.
+pub(crate) struct Shortcut {
+    pub command: Command,
+    pub mods: Modifiers,
+    pub key: Key,
+    pub text: &'static str,
+    pub while_typing: bool,
+}
+
+const fn sc(command: Command, mods: Modifiers, key: Key, text: &'static str, while_typing: bool) -> Shortcut {
+    Shortcut { command, mods, key, text, while_typing }
+}
+
+/// Every keyboard shortcut except the arrows. Written for Windows; `style::keys` shows them as a
+/// Mac writes them.
+pub(crate) const SHORTCUTS: &[Shortcut] = &[
+    sc(Command::OpenFolder, Modifiers::COMMAND, Key::O, "Ctrl+O", true),
+    sc(Command::TypePath, Modifiers::COMMAND, Key::L, "Ctrl+L", true),
+    sc(Command::Save, Modifiers::COMMAND, Key::S, "Ctrl+S", false),
+    sc(Command::Back, Modifiers::ALT, Key::ArrowLeft, "Alt+←", false),
+    sc(Command::Back, Modifiers::NONE, Key::Backspace, "Backspace", false),
+    sc(Command::Forward, Modifiers::ALT, Key::ArrowRight, "Alt+→", false),
+    sc(Command::Up, Modifiers::ALT, Key::ArrowUp, "Alt+↑", false),
+    sc(Command::PlayPause, Modifiers::NONE, Key::Space, "Space", false),
+    sc(Command::PrevFrame, Modifiers::NONE, Key::Comma, ",", false),
+    sc(Command::NextFrame, Modifiers::NONE, Key::Period, ".", false),
+];
+
+/// Keys that aren't commands, for the shortcuts window.
+const OTHER_KEYS: &[(&str, &str)] = &[
+    ("← →", "previous / next image, or nudge a setting"),
+    ("↑ ↓", "frames, grid rows or filters"),
+    ("Esc", "close a menu, deselect filters"),
+    ("Home End", "first / last image"),
+    ("Page Up / Down", "a screen of images"),
+    ("Enter", "open the subfolder picked out"),
+    ("mouse back / forward", "back / forward a folder"),
+    ("drag, wheel", "pan, zoom"),
+];
+
+impl Command {
+    /// What it does, for the shortcuts window.
+    fn description(self) -> &'static str {
+        match self {
+            Command::OpenFolder => "open a folder",
+            Command::OpenFile => "open a file",
+            Command::TypePath => "type or paste a path",
+            Command::Refresh => "list the folder again",
+            Command::Save => "save",
+            Command::ExportTiff => "export a TIFF",
+            Command::ExportPng => "export a PNG",
+            Command::Quit => "quit",
+            Command::Settings => "settings",
+            Command::Fit => "fit to window",
+            Command::ActualPixels => "actual pixels",
+            Command::NextChannel => "the file's next channel",
+            Command::KeepLayers => "keep filters when changing image",
+            Command::KeyboardShortcuts => "this list",
+            Command::Back => "back",
+            Command::Forward => "forward",
+            Command::Up => "up one folder",
+            Command::PlayPause => "play / pause a video",
+            Command::PrevFrame => "previous frame",
+            Command::NextFrame => "next frame",
+        }
+    }
+
+    /// The shortcut shown beside it in a menu: the first one listed.
+    fn shortcut(self) -> Option<&'static str> {
+        SHORTCUTS.iter().find(|s| s.command == self).map(|s| s.text)
+    }
+
+}
+
+impl App {
+    /// Its name in a menu, which for some depends on the state.
+    fn label(&self, c: Command) -> &'static str {
+        match c {
+            Command::OpenFolder => "Open Folder…",
+            Command::OpenFile => "Open File…",
+            Command::TypePath => "Type a Path",
+            Command::Refresh => "Refresh",
+            Command::Save => "Save…",
+            Command::ExportTiff => "Export TIFF…",
+            Command::ExportPng => "Export PNG…",
+            Command::Quit => "Quit",
+            Command::Settings => "Settings…",
+            Command::Fit => "Fit to window",
+            Command::ActualPixels => "Actual pixels",
+            Command::NextChannel => "Next channel",
+            Command::KeepLayers => "Keep filters when changing image",
+            Command::KeyboardShortcuts => "Keyboard shortcuts",
+            Command::Back => "Back",
+            Command::Forward => "Forward",
+            Command::Up => "Up",
+            Command::PlayPause if self.playing => "Pause",
+            Command::PlayPause => "Play",
+            Command::PrevFrame => "Previous frame",
+            Command::NextFrame => "Next frame",
+        }
+    }
+
+    /// For a command that is a tick box, whether it is on.
+    fn ticked(&self, c: Command) -> Option<bool> {
+        match c {
+            Command::KeepLayers => Some(self.layers.follow.on),
+            _ => None,
+        }
+    }
+
+    /// The image on screen is a video.
+    fn video_frames(&self) -> Option<usize> {
+        self.shown.as_ref().filter(|s| s.nframes > 1).map(|s| s.nframes)
+    }
+
+    /// Whether it can run now. A menu item that can't is greyed out, and its shortcut does nothing.
+    pub(crate) fn can(&self, c: Command) -> bool {
+        match c {
+            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::KeepLayers => true,
+            Command::Refresh => self.folder.is_some(),
+            Command::Save | Command::ExportTiff | Command::ExportPng => !self.save.busy() && self.shown_for_save().is_some(),
+            Command::Fit | Command::ActualPixels => self.shown.is_some(),
+            Command::NextChannel => self.shown.as_ref().is_some_and(|s| s.meta.channels.len() > 1),
+            Command::Back => !self.back.is_empty() || self.from.is_some(),
+            Command::Forward => !self.forward.is_empty(),
+            Command::Up => self.can_up(),
+            Command::PlayPause | Command::PrevFrame | Command::NextFrame => self.video_frames().is_some(),
+        }
+    }
+
+    pub(crate) fn run(&mut self, c: Command, ctx: &egui::Context) {
+        if !self.can(c) {
+            return;
+        }
+        match c {
+            Command::OpenFolder => self.pick_folder(),
+            Command::OpenFile => self.pick_file(),
+            Command::TypePath => {
+                self.show_side = true;
+                self.focus_path = true;
+            }
+            Command::Refresh => self.reload(),
+            Command::Save => self.open_save(save_ui::Kind::Hspy),
+            Command::ExportTiff => self.open_save(save_ui::Kind::Tiff),
+            Command::ExportPng => self.open_save(save_ui::Kind::Png),
+            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Settings => self.open_settings(),
+            Command::Fit => self.zoom_fit(),
+            Command::ActualPixels => self.zoom_actual(ctx.pixels_per_point()),
+            Command::NextChannel => self.next_channel(),
+            Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
+            Command::KeyboardShortcuts => self.show_keys = true,
+            Command::Back => self.go_back(),
+            Command::Forward => self.go_forward(),
+            Command::Up => self.go_up(),
+            Command::PlayPause => self.playing = !self.playing,
+            Command::PrevFrame | Command::NextFrame => {
+                let n = self.video_frames().unwrap_or(1);
+                self.playing = false;
+                self.frame = (self.frame + if c == Command::NextFrame { 1 } else { n - 1 }) % n;
+            }
+        }
+    }
+
+    /// A menu item for a command: its label, shortcut, tick and greyed-out state come from the
+    /// command. Choosing it runs the command and closes the menu.
+    pub(crate) fn item(&mut self, ui: &mut egui::Ui, c: Command) {
+        let label = self.label(c);
+        let enabled = self.can(c);
+        let resp = match self.ticked(c) {
+            Some(mut on) => ui.add_enabled(enabled, egui::Checkbox::new(&mut on, label)),
+            None => {
+                let mut b = egui::Button::new(label);
+                if let Some(s) = c.shortcut() {
+                    b = b.shortcut_text(style::keys(s));
+                }
+                ui.add_enabled(enabled, b)
+            }
+        };
+        if resp.clicked() {
+            self.run(c, ui.ctx());
+            ui.close();
+        }
+    }
+
+    /// Run the shortcut pressed, if any. Not while typing, except those marked for it.
+    pub(crate) fn shortcut_keys(&mut self, ctx: &egui::Context) {
+        let typing = ctx.text_edit_focused();
+        for s in SHORTCUTS {
+            if typing && !s.while_typing {
+                continue;
+            }
+            if ctx.input_mut(|i| i.consume_key(s.mods, s.key)) {
+                self.run(s.command, ctx);
+            }
+        }
+    }
+
+    /// Help › Keyboard shortcuts.
+    pub(crate) fn keys_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_keys;
+        egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Grid::new("keys").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                let rows = OTHER_KEYS.iter().copied().chain(SHORTCUTS.iter().map(|s| (s.text, s.command.description())));
+                for (k, v) in rows {
+                    ui.label(RichText::new(style::keys(k)).strong());
+                    ui.label(v);
+                    ui.end_row();
+                }
+            });
+        });
+        self.show_keys = open;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_shortcuts_share_keys() {
+        for (i, a) in SHORTCUTS.iter().enumerate() {
+            for b in &SHORTCUTS[i + 1..] {
+                assert!(!(a.key == b.key && a.mods == b.mods), "{} and {} share keys", a.text, b.text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_menu_shows_the_first_shortcut_of_a_command() {
+        assert_eq!(Command::Back.shortcut(), Some("Alt+←"));
+        assert_eq!(Command::Save.shortcut(), Some("Ctrl+S"));
+        assert_eq!(Command::Refresh.shortcut(), None);
+    }
+}

@@ -1,0 +1,58 @@
+# Build output. Best kept outside the project folder anyway (CARGO_TARGET_DIR).
+target/
+build-share/
+
+# Microscope data and results: never committed. Tests make their own small files.
+*.emd
+*.dm3
+*.dm4
+*.mib
+*.hdr
+*.ser
+*.emi
+*.mrc
+*.blo
+*.h5
+*.hdf5
+*.hspy
+*.zspy
+*.npy
+*.npz
+*.tif
+*.tiff
+*.png
+out/
+
+# Kept on Nick's machines only: early experiments, speed measurements and checks
+experiments/
+docs/timings.md
+docs/bench_results/
+
+# Noise2Void: libtorch, its add-on folder, trained models
+libtorch/
+Noise2Void add-on/
+*.safetensors
+*.pt
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Personal notes and settings, kept out of the shared project
+CLAUDE.local.md
+local_notes.md
+.claude/settings.local.json
+.vscode/
+.idea/
+*.code-workspace
+
+# Files the operating system or Dropbox leaves behind
+.DS_Store
+Thumbs.db
+desktop.ini
+.dropbox
+.dropbox.attr
+*.swp
+*~

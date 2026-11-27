@@ -1,0 +1,130 @@
+//! HyperSpy files: made here with the viewer's own writer, which uses HyperSpy's layout, and,
+//! when `HSPY_TEST_DIR` names a folder of files HyperSpy wrote with a `reference.json` of
+//! HyperSpy's own reading of them, checked against that.
+
+use std::path::{Path, PathBuf};
+
+use browse_core::{metadata, reader};
+use save_core::{Axis, Compression, Hdf5Options, IfExists, Job, Signal, save_hdf5};
+
+fn folder(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("stem_hspy_{}_{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const H: usize = 6;
+const W: usize = 8;
+const FRAMES: usize = 4;
+
+/// An image in nm and a series of frames in Å, in one file.
+fn write_two(path: &Path, compression: Compression) -> (Vec<f32>, Vec<u16>) {
+    let img: Vec<f32> = (0..H * W).map(|i| i as f32 * 0.5 - 3.0).collect();
+    let series: Vec<u16> = (0..FRAMES * H * W).map(|i| (i * 7) as u16).collect();
+    let mut a = Signal::image("HAADF", H, W, &img).calibrated(0.0125, "nm");
+    a.axes[0].offset = 1.5;
+    let mut b = Signal::series("Series", FRAMES, H, W, &series).calibrated(0.5, "Å");
+    b.axes[0] = Axis::new("time", 0.2, 0.0, "s", true);
+    let opt = Hdf5Options { compression, if_exists: IfExists::Replace, ..Hdf5Options::default() };
+    save_hdf5(path, &[a, b], &opt, &Job::new()).unwrap();
+    (img, series)
+}
+
+fn check_two(compression: Compression, name: &str) {
+    let p = folder(name).join("two.hspy");
+    let (img, series) = write_two(&p, compression);
+    assert!(reader::is_image_file(&p));
+
+    let a = reader::open(&p, 0).unwrap();
+    assert_eq!((a.w, a.h, a.frames), (W, H, 1));
+    assert_eq!(a.channels, ["HAADF", "Series"]);
+    assert_eq!((a.scale, a.unit.as_str()), (Some(0.0125), "nm"));
+    assert_eq!(a.frame().unwrap(), img);
+
+    let b = reader::open(&p, 1).unwrap();
+    assert_eq!((b.w, b.h, b.frames, b.channel), (W, H, FRAMES, 1));
+    assert_eq!((b.scale, b.unit.as_str()), (Some(0.5), "Å"));
+    let want: Vec<f32> = series.iter().map(|v| *v as f32).collect();
+    assert_eq!(b.frames_up_to(FRAMES).unwrap(), want);
+    assert_eq!(b.frames_range(2, 1).unwrap(), want[2 * H * W..3 * H * W]);
+    assert_eq!(b.raw_frames(0).unwrap().len(), FRAMES * H * W * 2);
+
+    let m = metadata::read(&p).unwrap();
+    assert_eq!(m.format, metadata::Format::Hspy);
+    assert_eq!(m.images.len(), 2);
+    assert_eq!(m.images[0].name.as_deref(), Some("HAADF"));
+    assert_eq!((m.images[0].pixel_size, m.images[0].unit.as_deref()), (Some([0.0125, 0.0125]), Some("nm")));
+    assert_eq!((m.images[1].width, m.images[1].height, m.images[1].frames), (W, H, FRAMES));
+
+    let tags = metadata::all_tags(&p).unwrap();
+    assert_eq!(tags.len(), 2);
+    assert!(tags[1].iter().any(|(k, v)| k == "metadata.General.title" && v == "Series"), "{:?}", tags[1]);
+}
+
+#[test]
+fn a_compressed_file_with_an_image_and_a_series_reads_back() {
+    check_two(Compression::default(), "gzip");
+}
+
+#[test]
+fn an_uncompressed_file_with_an_image_and_a_series_reads_back() {
+    check_two(Compression::None, "plain");
+}
+
+#[test]
+fn a_file_without_images_says_what_it_holds() {
+    let d = folder("spectra");
+    let p = d.join("si.hspy");
+    let cube: Vec<f32> = vec![1.0; 3 * 4 * 10];
+    let opt = Hdf5Options { if_exists: IfExists::Replace, ..Hdf5Options::default() };
+    save_hdf5(&p, &[Signal::spectrum_image("EELS", 3, 4, 10, &cube)], &opt, &Job::new()).unwrap();
+    assert_eq!(reader::open(&p, 0).err().as_deref(), Some("spectrum only"));
+    assert!(metadata::read(&p).unwrap().images.is_empty());
+}
+
+#[test]
+fn files_hyperspy_wrote_read_as_hyperspy_reads_them() {
+    let Some(dir) = std::env::var_os("HSPY_TEST_DIR").map(PathBuf::from) else {
+        eprintln!("HSPY_TEST_DIR not set: skipped");
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("reference.json")) else {
+        eprintln!("no reference.json in {}: skipped", dir.display());
+        return;
+    };
+    let reference: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for (name, r) in reference.as_object().unwrap() {
+        let p = PathBuf::from(r["path"].as_str().unwrap());
+        if !p.is_file() {
+            eprintln!("{name}: missing, skipped");
+            continue;
+        }
+        let im = reader::open(&p, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let shape: Vec<usize> = r["shape"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect();
+        let (frames, h, w) = match shape.as_slice() {
+            [h, w] => (1, *h, *w),
+            [n, h, w] => (*n, *h, *w),
+            s => panic!("{name}: shape {s:?}"),
+        };
+        assert_eq!((im.w, im.h, im.frames), (w, h, frames), "{name}");
+        assert_eq!(im.scale, r["scale"].as_f64(), "{name}");
+        assert_eq!(im.unit, r["units"].as_str().unwrap(), "{name}");
+        assert_eq!(im.channels[0], r["title"].as_str().unwrap(), "{name}");
+        let px = im.frames_up_to(frames).unwrap();
+        assert_eq!(px[0] as f64, r["first"].as_f64().unwrap(), "{name}");
+        assert_eq!(*px.last().unwrap() as f64, r["last"].as_f64().unwrap(), "{name}");
+        let sum: f64 = px.iter().map(|v| *v as f64).sum();
+        let want = r["sum"].as_f64().unwrap();
+        assert!((sum - want).abs() <= 1e-9 * want.abs().max(1.0) * px.len() as f64, "{name}: sum {sum} against {want}");
+        assert_eq!(metadata::read(&p).unwrap().images.len(), 1, "{name}");
+        eprintln!("{name}: matches HyperSpy");
+    }
+    // Files that hold no image are refused with a reason.
+    for (file, why) in [("spectrum.hspy", "spectrum only"), ("four_d.hspy", "4-D data")] {
+        let p = dir.join(file);
+        if p.is_file() {
+            assert_eq!(reader::open(&p, 0).err().as_deref(), Some(why), "{file}");
+        }
+    }
+}

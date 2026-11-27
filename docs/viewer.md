@@ -1,0 +1,1069 @@
+# STEM Viewer: user manual
+
+A fast viewer and workbench for STEM images and 4D-STEM scans: a file browser on the left, the
+image in the middle, and the FFT, display settings and live filters on the right.
+Where each part is in the code: [code_map.md](code_map.md).
+
+## Running it
+
+Building: [windows_build.md](windows_build.md), [mac_build.md](mac_build.md) and
+[linux_build.md](linux_build.md).
+
+With no folder on the command line the viewer opens nothing. Use **Open Folder** at the top left.
+A folder path opens that folder. A file path opens its folder with that file selected.
+
+Options:
+
+| Option | What it does |
+|---|---|
+| `--open DIR` | Folder to open at start |
+| `--recursive` | Include subfolders (same as the "Subfolders" tick box) |
+| `--list` | List view instead of the thumbnail grid |
+| `--light` | Light theme |
+| `--cmap ember` | The image's colour map, by name. Add `_r` to reverse it (`ember_r`). The default is torch |
+| `--select N` | Start on the N-th image |
+| `--columns 3` | Thumbnail columns in the grid, 1 to 4 |
+| `--size 1600x1000` | Window size |
+| `--cache DIR`, `--clear-cache` | Test switch: save thumbnails in this folder, and first delete the viewer's own thumbnails from it (other files are left alone). Without it they stay in memory unless saving is turned on in Settings |
+| `--verbose` | Print details such as the graphics adapter in use. Normal start-up prints nothing |
+| `--uncached` | Read pixels with Windows' file cache bypassed (a test switch, for timing) |
+| `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
+| `--bench out.json` | Run the timing script, save the results, quit |
+| `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
+| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `nlm`, `despike`, `patch_pca`, `fft`, `wiener`, `absf`, `bragg`, `flatten`, `scanlines`, `mains`, `clahe`, `sobel`, `entropy`, `mix`) |
+| `--before` | Start on the Before side |
+| `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
+| `--measure-demo` | Test switch: put one of each measurement on the first image shown, for screenshots |
+| `--bench-layers out.json` | Drag a slider on every filter, then test the Filters controls, the measuring tools (a distance dragged, Delete, an angle) a slow line-profile drag that must leave the measurements panel's height alone, a right-click Delete) Patch-PCA's Peaks view (opened from the bar, then Peak distance dragged from After, which must open Peaks by itself) and the Original row with scripted pointer input, save the results, quit |
+| `--select-name FILE` | Start on the file with this name |
+| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
+| `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
+| `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
+| `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
+| `--threads N` | Use at most N threads for background work, for a slower PC |
+| `--integrated` | Draw with the processor's built-in graphics instead of the graphics card |
+| `--software` | Draw without any graphics hardware, using Windows' software renderer (WARP) |
+
+Keys:
+
+| Key | What it does |
+|---|---|
+| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the filter's main setting. A particular slider: one step of that slider. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
+| ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
+| Esc | Close a menu, or deselect the filters and go back to browsing |
+| Home, End, Page Up, Page Down | Jump |
+| Ctrl+S | Save |
+| Space | Play / pause a video |
+| , and . | Previous / next frame of a video, wrapping round at the ends |
+| Ctrl+O | Open a folder |
+| Ctrl+L | Type or paste a path |
+| Alt+Left or Backspace | Back |
+| Alt+Right | Forward |
+| Alt+Up | Up one folder |
+| Enter | Open the subfolder picked out |
+
+**Where the arrows go.** The arrow keys act on whatever was clicked last. A thin coloured line
+shows where they are: down the left of the filters, round a slider, or under the comparison bar.
+Nothing extra is shown while they are on the images. Adding a filter from a menu leaves them where
+they were, so you can keep flicking through images. With no filter selected they always change
+image. A step is a hundredth of a slider's range (of the ratio on a logarithmic slider), or one
+for whole numbers; a setting on Auto starts from the value the program chose.
+
+Fit, 1:1, Before and After, grid or list, and the channel are visible controls, with no key. A menu item
+that can't do anything at the moment (Save with no image, Next channel on a one-channel file,
+Back with nowhere to go back to) is greyed out, and its shortcut does nothing.
+
+Mouse: drag the image to pan, use the wheel to zoom, double-click to fit. Help › Keyboard
+shortcuts lists the keys in the app.
+
+
+## What it does
+
+The main screen is described in `interface_design.md`:
+- a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
+  quit), **Image** (Fit, Actual pixels, Next channel), **Filters** (every filter, in its group, and
+  Keep filters when changing image) and **Help** (keyboard shortcuts);
+- the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders and
+  Newest switches, a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images
+  it glides to keep the current one in view, keeping up with a held key; the mouse wheel stops it;
+- a tools bar: on the left Fit, 1:1 (and, with the FFT in the main area, Reset and Region), Measure
+  and the channel when a file has several; in the
+  middle, while a filter is selected, the comparison views; on the right the filter menus;
+- the image in the middle, the largest thing on screen;
+- the right column, top to bottom: **Info**, the **FFT** (the image when they are swapped),
+  **Display** and **Filters**;
+- one status line: file, size, pixel size, the value under the pointer, the d-spacing over the FFT,
+  and video controls at its right.
+
+The window carries no explanatory text: no tooltips, captions or instructions, only names, numbers
+and short status and error messages. What each part does is in this manual.
+
+**Folding and resizing.** A thin strip runs down the inner side of the file browser and of the
+right column, between each and the image, with an arrow in a small rounded button at its middle.
+Click the left arrow to fold the file browser away or bring it back, and the right arrow for the
+right column; folded, the strip stays at the window's edge. Dragging a panel's inner edge resizes it; dragging it far enough in folds it.
+Each section of the right column folds to its header with a click on the header. The handle under
+the FFT drags it taller or shorter. All of this lasts for the session; with "Remember my folders and
+settings" on, whether the browser and the right column are open is kept.
+
+**Info** shows pixel size, image size, field of view, voltage, dwell time, detector, and the date
+and time the image was taken. The last four are read from the file in the background after the
+image is on screen (about 7 ms). A fact the file doesn't record is left out.
+
+**More** on Info's header lists everything the file records for the image (a few hundred values
+for a Velox or DM file), with a search box. Each row has a pin: click it to add that value to the
+short view, and click a filled pin to take it off. The key facts can be taken off the same way,
+and put back from the rows under them. Pins last for the session. Above the list, **This file
+holds** names the file's other channels and any spectrum images (each EELS cube's kind, scan size
+and energy range; EDS is mentioned but not read). The browser marks such files on their tile,
+for example "4 ch · EELS". Large blocks of numbers, such as
+the pixels, are given only by their length.
+
+Pressing in a pane makes it the active view, with a thin outline. **Display** edits the active
+view's colour map, limits and gamma; its header says which view that is, and it follows the image
+until the FFT is pressed. Folded open it shows the histogram; **More** on its header adds the colour
+map, Normal or Log for the FFT, the black and white points as numbers, and gamma. There is one set
+of settings for images and one for FFTs. The FFT's right-click menu also has its settings.
+
+**The histogram's handles.** Under the histogram are a colour strip, showing the colour each value
+gets, and two handles: dark for black (min) and light for white (max). Drag a handle, or anywhere
+nearer it than the other, to move it. Drag one past the other to invert the map; the image, the
+FFT, PNG files and copies all show it inverted. Double-click the histogram to go back to the
+defaults. A residual's two handles both set its one limit either side of zero. There are no Min and
+Max sliders.
+
+### Colour maps
+
+**Display** (with More) has a drop-down list of every map, each with its name and a gradient. They are grouped
+as Standard (Grey, Inferno, Viridis, Neutral), Warm, Pink and purple, Blue, Green and Multicolour.
+
+- **Trying a map:** hover over it, or move with the arrow keys, Page Up, Page Down, Home and End. It
+  shows on the image straight away, but nothing is chosen yet.
+- **Choosing:** click it or press Enter. **Esc**, or a click elsewhere, goes back to the map you had.
+  The current map has a tick.
+- **Reverse** runs the map the other way.
+- **Images and FFTs** each have their own map, torch by default.
+- **Residuals** each have their own too, iceburn by default. In the Residual view the list holds only
+  the 12 diverging maps, so a residual can't be put on any other kind.
+- **Saving:** PNG files and copies to the clipboard use the chosen map, reversed or not, and never one you are only
+  trying. TIFF and HyperSpy files hold the data, with no colour map. Thumbnails stay grey.
+- **Remembered:** with "Remember my folders and settings" on, the image's map is kept, including
+  Reverse. The FFT's and residuals' maps go back to their defaults at the next start.
+
+All the maps are in one table, `crates/colormaps`, which the screen, PNG files and the clipboard all
+read. `scripts/make_colormaps.py` writes it from the installed `cmasher` and `matplotlib` packages.
+Each map's position is its permanent number, so new maps are only ever added at the end. Colours are
+converted to 8 bits as matplotlib does it, which is also what the Python app shows.
+
+Changing the map changes one number sent to the GPU, so no filter is run again. Arrowing through 30
+maps with a filter on took a median of 0.5 ms per frame on this PC, 5.3 ms at the slowest. Making the GPU's table
+at start-up takes 0.4 ms.
+
+### The FFT
+
+- **It follows what the image shows.** It is worked out on its own thread with up to 8 cores. It
+  starts 70 ms after the file or frame stops changing, so a held key queues nothing. The last FFT
+  stays up until the next is ready. It doesn't update while a video plays. While it is of an
+  earlier image or frame, its caption says so and clicks on it are ignored.
+- **The recipe is the Python app's:** Hann window, 2x zero padding, the magnitude with no mean
+  removed. Black is the floor, white the brightest pixel outside a disc around the centre, gamma
+  0.3 on the data. The disc is the central peak and its first side lobes, and grows with the
+  padding. **Log** uses log10 of the magnitude, from the median to the same white.
+- **Large images are binned**, so the FFT covers the whole field: down to about 30 pm and so that
+  the padded size is at most 4096. The picture on the GPU is at most 2048 across, each pixel the
+  RMS of those it covers.
+- **Pan and zoom** are in reciprocal space, so the scale holds between magnifications. A
+  calibrated FFT opens showing up to 10 per nm from the centre to the pane's nearer edge (0.1 nm
+  spacings), whatever the magnification, so one lattice's spots land in the same place. An image
+  whose FFT doesn't reach that far opens on its whole FFT. An uncalibrated one opens on its central
+  36%. Reset view, in the right-click menu, goes back to the same.
+- **Zoom buttons.** The small pane has **Fit**, **1:1** and **Reset** in its bottom right corner.
+  With the FFT in the main area, the tools bar's Fit and 1:1 (and Image › Fit and Actual pixels)
+  zoom the FFT instead of the image, and a **Reset** button joins them. Fit shows the whole FFT,
+  out to the Nyquist frequency on the pane's shorter side; 1:1 puts one FFT sample on each pixel
+  of the screen, keeping the centre; Reset is the view it opens on. Pan and zoom are shared by
+  every pane showing an FFT.
+- **Right-click:** Window (Hann, Blackman, Off), Padding (None, 2x, 4x), Contrast, Display (Cartesian,
+  Log-polar), FFT from (Whole image, Rectangle, Circle), Rulers on image, Lines across the whole image, Clear
+  marks, Reset view, Swap. These change the display only and last for the session. The same menu
+  has **Copy FFT**, **Export FFT PNG…** and **Copy all panels** (see Saving).
+- **Swap** in a pane's corner, or in either pane's right-click menu, exchanges the image and the FFT.
+
+**Spot marks and rulers.** A click on the FFT marks the strongest spot nearby and its mirror, if
+its power is at least 10 times the background at that frequency. A click on a mark removes it.
+Each mark draws a ruler on the image: 9 lines at the true spacing, an arrow, and a label such as
+`0.277 nm · 32°`. The angle is the direction of the spot from the image's horizontal, anticlockwise.
+Drag a ruler to move it. Its lines are placed from the pixels within about 4.5 spacings of its
+centre, so they follow a drifting lattice. Lines closer than 4 screen pixels are left out, with a
+hint to zoom in. Marks belong to their image, last for the session in memory, and never reach a
+filter or a saved file.
+
+**FFT region.** The FFT's own controls switch it on: **Region** beside Fit, 1:1 and Reset in the
+small FFT pane's corner, or on the tools bar while the FFT is in the main area. Its shape is chosen
+under FFT from in the FFT's right-click menu: **Rectangle** (a square) or **Circle** (the disc
+inside that square, taken through a round window of the chosen kind, so the corners don't count).
+A polygon isn't offered: its sharp edge would put streaks across the FFT. The region is drawn on
+the image in the colour picked against the colour map, with a thin black or white outline. Drag
+inside it to slide it, or drag an edge or corner to resize it (32 px up to the image). The FFT
+follows live and says what it shows. The buttons in the pane's corner keep their text on one line
+and are left out, Region first, when the pane is too narrow for them. A region is padded to the size of the whole image's FFT, so their frequency
+bins line up. On another file it keeps its relative place and its size in nm, or its fraction of
+the image if either file is uncalibrated.
+
+**Log-polar.** Display › Log-polar in the FFT's right-click menu.
+- The picture has angle across (0 to 180 degrees only, no repeat, the same angle convention as the
+  rulers) and log |g| up. The central peak is left out. It uses the FFT's display settings,
+  window, padding and region, and shares the spot marks.
+- In the main area it has an **angle profile** and a **radial profile** along its edges, sharing
+  its axes. Drag on one profile to choose the band the other averages over; double-click to reset
+  it. The small pane shows only the picture.
+- **How the profiles are averaged.** Each pixel of the FFT's half-plane (0 up to 180 degrees) is
+  counted once, in one cell of the picture. The angle profile at an angle is the plain mean of the
+  magnitude over the FFT pixels at that angle within the chosen |g| band. The radial profile at a
+  |g| is the plain mean over the FFT pixels at that |g| within the chosen angle band, and is drawn
+  on a log scale. Because the mean is over FFT pixels and not over cells of the log scale, the log
+  spacing doesn't change the relative height of peaks.
+- A cell of the picture holds the RMS of its FFT pixels, so a small spot stays visible. Cells near
+  the centre that are smaller than an FFT pixel read the FFT directly.
+
+### Comparing
+
+While a filter is selected, the bar at the right of the tools bar offers After, Before, Residual,
+Split image and Split FFT. One filter compares its input with its output. Several compare the input
+of the lowest with the output of the highest. Before and After share one contrast, unless the
+filter's output is a different quantity. Residuals use a diverging colour map, `iceburn` unless you
+choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
+the final image. Click the bar, and Left and Right step through its views. **Saving and copying always use the final image**, whatever the view.
+
+In Split image and Split FFT, a small crosshair in the other half marks the point matching the
+pointer, so the same feature can be found on both sides.
+
+The original never stands in for a result that hasn't arrived. The label on each picture says when
+it is still working, is a quick preview, is still the previous result, or when a slow filter hasn't
+run on this frame.
+
+### Files it reads
+
+- **Velox EMD**: every image in the file is a channel; series as frames.
+- **DM3 and DM4**: images and stacks. Some DM stacks say "scale 1, no unit" in the usual place and
+  keep the real calibration in `ImageTags.plane info`; the viewer then uses that one.
+  **This deliberately differs from HyperSpy**, which reports 1 and no unit for these files.
+- **HyperSpy (`.hspy`)**, including the viewer's own saved files. Each image in the file is a
+  channel, named by its title. A series with one navigation axis is shown as frames. The pixel
+  size, unit, date, magnification and beam energy come from HyperSpy's metadata, and Info's full
+  view lists the metadata and original metadata. Spectra aren't shown ("spectrum only"); 4D-STEM
+  data opens as below. Compressed data, which is what HyperSpy writes by
+  default, is decompressed whole when the image opens, so a large compressed series is slower to
+  open than the same series in an EMD.
+- **TIFF (`.tif`, `.tiff`)**, including Velox's TIFF export and the viewer's own. Pages of the
+  same size are frames; preview pages are left out. A colour image opens as three channels: red,
+  green and blue. The pixel size comes from the Velox metadata in the file, else Thermo Fisher's
+  `[Scan] PixelWidth` text block (SEM and FIB images too), else ImageJ's unit and resolution.
+  Other TIFFs open uncalibrated. A Velox TIFF also gives the detector, beam energy,
+  magnification, date and time, dwell and line times (for the mains correction), and Info's full
+  view lists everything Velox wrote, laid out as for an EMD, with the TIFF tags under `TIFF.`.
+  ImageJ's value calibration is applied, so a 16-bit export from the viewer reads back as the
+  original values (32-bit floats). Uncompressed little-endian files are read straight from
+  disk; compressed, big-endian or colour ones, and stacks whose pages aren't stored one after
+  another, are decoded into memory when opened. Pixels of 1 to 15 bits (12-bit camera images,
+  for example) open as 8 or 16 bits, uncompressed or with LZW, Deflate or PackBits; with a
+  predictor, in tiles, or with reversed bit order they aren't read yet. Not read: 16-bit floats,
+  64-bit integers, CMYK and YCbCr colour.
+- **4D-STEM**: Merlin `.mib` files (frames already assembled: `U08`, `U16`, `U32`; the scan's
+  rows are found from the frames' times, each row ending where the beam flies back, and the
+  flyback frames and those before the first row are left out), and
+  HyperSpy or pyxem files (`.hspy`, `.hdf5`, `.h5`) with two scan and two pattern axes. See
+  4D-STEM below.
+- Not read: `.zspy`, HyperSpy's Zarr format (see `PLANNING.md`).
+
+### Channels and spectrum images
+
+- **Several channels in one file** (Velox detectors, EDS element maps, DM files with several
+  images): the browser marks the file "4 ch", the tools bar has a channel list, and Image › Next
+  channel steps through them. Info's full view lists every channel and marks the one shown.
+  Patch-PCA can denoise all channels together (Channels: All together), and Channel mix makes one
+  image from weighted channels. Filters belong to one file and channel; saving with filters saves
+  one channel.
+- **Spectrum images** (Velox EELS) aren't shown on screen yet. The browser marks a file holding
+  them "EELS" (and "EDS") after its channel count; the DF and element images stored with them open
+  as channels. Info's full view lists each EELS cube in plain words, for example "EELS core-loss:
+  100 × 100 px, 900 to 2149 eV, 2048 channels of 0.61 eV", and says when a file is incomplete. EDS
+  cubes are named but not read; DM spectrum images aren't read. The calculations behind a future
+  spectrum-image view are in `docs/spectrum_engine.md`.
+
+### 4D-STEM
+
+A 4D-STEM file is listed with the other files. Opening one shows two panes side by side: the
+diffraction pattern on the left and the scan image on the right. The right column starts
+collapsed (it comes back as it was for the next ordinary image). Drag the line between the
+panes to share the width differently.
+
+- **The scan image** is each pattern's total counts at first, then the image of the chosen
+  detector, component, centre of mass or SSB phase. Its label at the top left says which (Sum,
+  Disc, Ring, PCA 2, CoM x, SSB phase and so on).
+- **The pattern** is the one under the pointer on the scan image (its scan position at the top
+  left), the chosen component's, or the mean pattern. Wheel to zoom, drag to pan, double-click
+  to fit.
+- **Each pane has its own Fit and 1:1** at its top right; the pattern's also has **Log**. The
+  tools bar's Fit and 1:1 are hidden for a 4D file.
+- **The pattern's look**, as for the FFT: right-click the pattern (away from a detector) for
+  Normal or Log, the histogram with its black and white handles (double-click it to reset),
+  gamma, the colour map and Reset view. With the right column open, its Display section shows
+  the same for the pattern while the pattern pane was the last pressed, with the full colour-map
+  list. Black and white are fractions of each pattern's own range (0 to its 99.9th percentile),
+  so the look carries over as the pointer moves. A component's pattern uses the same map: a PCA
+  component's from minus to plus its largest value, an NMF component's from its lowest to its
+  highest. The components strip stays grey.
+- **Measuring** works on both panes, as it does on the FFT: the pane last pressed is the one
+  measured. On the pattern, Distance and Angle read in mrad once the bright disc and the
+  convergence angle are known (in pixels before), and a measuring tool out takes presses before
+  the detectors do.
+- **Reading:** the summed image opens at once, made from about 4000 patterns spread over the
+  scan (also the browser's thumbnail). Every pattern is then read into memory in the
+  background, and the summed image sharpens to the exact one as they arrive. If they don't fit
+  in half the free memory, they are binned 2 x 2, 4 x 4 and so on until they do. A 17 GB file
+  takes about 4 s on this PC.
+- **Work in the background** (reading, PCA, NMF, SSB, the 4D filters) shows at the bottom left
+  of the panes, each with a progress bar and **Stop**. It runs on worker threads of its own, so
+  the window carries on. Detector images and the centre of mass are made on threads of their
+  own too: the image on screen stays until the new one is ready.
+
+The 4D menus are on the tools bar, where the image filters' menus are for an ordinary image.
+
+- **Detectors:** **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
+  **+ Polygon** by clicking its corners, closed by clicking the first corner again or
+  double-clicking. A bright-field disc and an annular dark-field ring are placed from the mean
+  pattern's bright disc when the file has been read. The list picks the detector that makes the
+  image (clicking one on the pattern does too), and × deletes one.
+  - Drag a detector's inside to move it, its outer or inner rim to resize it, a rectangle's or
+    polygon's corner to reshape it. Right-click one to delete it.
+  - The image follows while you drag: each move only adds and takes away the pattern pixels the
+    detector gains and loses, about 10 ms on a 17 GB scan. A detector covering most of the
+    pattern (a wide ring) is made as each pattern's total less what it leaves out: 0.1 s for the
+    first ring on that scan, against 0.45 s summed directly.
+  - **Centre of mass:** **x**, **y**, **Size** or **Integrated** show the centre of mass of each
+    pattern over the chosen detector's area, in pattern pixels from its mean. It follows the
+    detector while it is dragged. The turn between the pattern's axes and the scan's (and
+    whether they are mirrored) is found as the one that leaves the field with the least curl;
+    it can be set by hand, and **Auto** finds it again. A turn and the same turn plus 180° look
+    alike but make an integrated image of opposite sign. **Integrated** (iCoM) is the phase whose
+    gradient the field is, from the field in Fourier space.
+  - **DPC, four quadrants:** the same four choices from a segmented detector made from the
+    patterns: the chosen detector's area split into four quadrants about the bright disc's centre
+    (a ring detector's own centre if it is a ring), right less left and bottom less top over
+    the total, so the patterns needn't be centred. It shares the centre of mass's turn.
+    **Integrated** is iDPC.
+- **Decompose:** **PCA** or **NMF**, with the number of components, on the held patterns as they
+  are after the 4D filters, at their own size (bin them with the Bin filter for speed). The
+  components appear in a strip under the panes that scrolls left and right: each one's pattern,
+  number and share (of the variance for PCA, of the counts for NMF). Click one to show its map
+  as the scan image and its pattern on the pattern pane; choosing a detector goes back. PCA's
+  patterns are grey at zero, lighter where positive and darker where negative; NMF's go from
+  black at their lowest to white.
+  - The large sums run on the graphics card when there is one (its name is shown with the
+    result), else on the processor. The data is put on the card in the background as soon as
+    it has been read ("Putting the data on the graphics card", with its progress; 4 s for a
+    17 GB scan), so PCA and NMF start at once. On a 17 GB scan, 8 components on the full 515 x 515 patterns take about 3 s (PCA) and 5.5 s (NMF)
+    on this PC's 16 GB card, which holds 11 GB of the data and has the rest sent across each
+    pass; a card that holds it all is faster. Binned 4 x 4: 0.3 s and 1.1 s. On the processor:
+    30 s and 35 s at full size.
+  - **Rebuild from** with a number puts the data rebuilt from that many components (PCA: the
+    mean pattern plus them; NMF: their sum) in place of the data: detectors, centre of mass,
+    SSB and the pattern under the pointer all come from it. Switch it off to go back.
+- **Phase:** **SSB** (single side-band ptychography) makes the phase image (about half a second
+  for a 17 GB scan); **Show phase** shows it again after another image. **Guess** works out the
+  probe's defocus, two-fold and three-fold astigmatism and spherical aberration from the data
+  (about 5 s for a 17 GB scan), fills them in and makes the phase with them. Three-fold
+  astigmatism and Cs are only changed if the guessed ones make a sharper phase than those
+  already set. Its settings are below:
+  beam energy, convergence semi-angle and scan step, filled in from the microscope's file
+  beside the data when there is one (Diamond's `name.hdf` beside `name_data.mib` or
+  `name_data.hdf5`, which also gives the scan image its scale in nm), and the aberrations
+  corrected: defocus, two-fold astigmatism (**A1**, size and angle), three-fold astigmatism
+  (**A2**, size and angle) and spherical aberration (**Cs**); angles are on the pattern's axes.
+  Signs depend on the microscope's conventions, so try them both ways. Changing any setting, or
+  the centre of mass's turn, redraws the phase in a fifth of a second or less. The bright disc
+  is found in the mean pattern.
+- **4D filters** change the patterns before everything else:
+  - **Hot pixels:** pixels of the mean pattern over five times brighter than their neighbours
+    are left out, like the file's mask; how many is shown.
+  - **Centre patterns:** the bright disc's drift across the scan (descan) is fitted with a plane
+    and each pattern moved back by it, in whole pixels.
+  - **Bin:** off, 2 × 2 or 4 × 4.
+  - **Cross:** leaves out the rows and columns through the middle of the pattern, where a
+    Merlin Quad's chips meet and the pixels are wider; its width is how many pixels either side
+    of the middle (1: the two middle rows and columns). On by itself for a Merlin Quad's MIB
+    file, which has no mask.
+  - **Image filters on the virtual image:** shows the image filters' menus and list again, and
+    runs them on the scan image. Off at first, so filters carried over from the last image
+    don't change a 4D image unseen.
+
+  Centring and binning make a new copy of the held patterns in the background (a second or two
+  for a 17 GB scan), so the file takes about twice the memory while they are on. Pixels the file
+  marks as bad (pyxem's mask: the Merlin's cross and hot pixels) are always left out of every
+  detector and of PCA, NMF and SSB.
+
+Design, timings and what is still to come: `docs/4dstem_design.md`.
+
+### Opening and moving between folders
+
+- **Open:** the Open Folder button at the top left, File > Open Folder (Ctrl+O), File > Open File,
+  or drop a file or folder on the window.
+- **Back, Forward, Up:** the buttons at the top of the left panel, Alt+Left, Alt+Right, Alt+Up,
+  Backspace (except while typing) and the mouse's back and forward buttons. Back and Forward
+  return to the file you had selected and the same scroll position. Up can go all the way to the
+  top of the drive.
+- **Path:** click part of the path to go there. Click the empty part or press Ctrl+L to type or
+  paste a path, then press Enter.
+- **Subfolders** come first in the grid and list. Click one and press Enter, or double-click it,
+  to open it. Left and Right step through images only.
+- A folder that is missing or can't be read shows a message saying so.
+- **Filter by metadata:** the button beside the filter box (All when off) lists Pixel size, Size,
+  Frames, Channel, Voltage (to the nearest kV) and Detector, each with the values found in the
+  folder so far and how many files have each. Picking one lists only those files. Pixel sizes
+  within 0.5 % of each other count as one, whatever unit the file uses. A file whose thumbnail
+  hasn't been made yet stays listed until it has; Voltage and Detector come with the finished
+  thumbnail, so thumbnails saved to disk by an earlier version don't have them until made
+  again. The choice lasts for the session.
+- **Lengths** (pixel size, field of view, the pointer's position) are shown in pm, nm, µm or mm,
+  whichever suits their size, whatever unit the file uses: 0.003 µm reads as 3.000 nm.
+
+### Settings
+
+**File > Settings** has the theme (Dark or Light) and the two options below.
+
+### What it saves on your computer
+
+Nothing, unless you turn it on in **File > Settings**. Thumbnails are kept in memory until the
+viewer closes. Both options are off to start with:
+
+- **Remember my folders and settings** keeps the last folder, view options and up to 10 recent
+  folders, adds File > Open Recent, and reopens the last folder at start-up if it still exists,
+  with the image you had selected. The filters on the image on screen when you closed go back on
+  that image, but only in the same build of the viewer (a rebuilt or updated program starts with
+  none), and only if every one of them still fits what its filter takes; otherwise there are no
+  filters at all. Slow filters such as Patch-PCA start by themselves when they come back.
+- **Save thumbnails to disk** makes folders you've seen before quicker to show. **Empty saved
+  thumbnails** deletes them.
+
+Noise2Void's **Save preset…** writes `n2v_presets.json` beside the settings file, and only then.
+Its add-on, when you install it, is a folder of its own (see Noise2Void). If it isn't beside the
+viewer, `n2v_addon.txt` beside the settings file says where it is; Remove deletes both.
+
+Turning an option off asks first, then deletes what it saved. Where the files are is listed here,
+not in the window:
+
+| | Windows | Mac | Linux |
+|---|---|---|---|
+| Settings | `%LOCALAPPDATA%\stem_browser_proto\settings.json` | `~/Library/Application Support/stem_browser_proto/settings.json` | `~/.config/stem_browser_proto/settings.json` (or under `$XDG_CONFIG_HOME`) |
+| Thumbnails | `%LOCALAPPDATA%\stem_browser_proto\thumbs\` | `~/Library/Caches/stem_browser_proto/thumbs/` | `~/.cache/stem_browser_proto/thumbs/` (or under `$XDG_CACHE_HOME`) |
+
+**Folder** in Settings (with either option on) shows where they are. **Change** picks another
+folder: the settings file goes in it as `settings.json` and the thumbnails in a `thumbs` folder
+inside it. The files already saved are moved there and deleted from the old place.
+**Default** moves them back. The chosen folder is recorded in a one-line file, `location.txt`,
+in the usual settings folder (`%LOCALAPPDATA%\stem_browser_proto\` on Windows), the only thing
+left there. If the chosen folder has gone, the viewer goes back to the usual places. Turning both
+options off deletes everything, wherever it is, and `location.txt` too.
+
+`--cache <folder>` is a test switch that saves thumbnails in that folder. Test and benchmark runs
+(`--screenshot`, `--bench` and similar) ignore saved settings.
+
+### How it stays fast
+
+**Nothing slow runs on the window's thread.**
+- Listing folders, reading files and making thumbnails happen on background threads at
+  lower priority, so the window always gets the CPU first.
+- All GPU work runs on the window's thread, inside its frames. Copies made from other
+  threads were measured to stall drawing by up to 140 ms. The loading threads only hand
+  images over; each frame copies at most 16 MB (or 2 ms) of read-ahead images. An image
+  someone is waiting for is copied at once if it is one frame or up to 64 MB. A longer series
+  gets its first frame at once and the rest in about 6 ms per frame. Until a frame arrives, the
+  nearest one is shown with a note, and playback waits for it.
+
+**Thumbnails.**
+- Order of work:
+  1. files on screen;
+  2. files just off screen, in the direction of scrolling, looking further ahead the faster
+     the list moves;
+  3. a rough picture of everything within 1,500 files.
+- While on-screen pictures are being made, at most 4 threads work on anything else.
+- Rough picture first: 2 rows of every block of rows, averaged along the row. Then full
+  quality: every pixel, block-averaged, read in large pieces without a full-size copy in
+  memory.
+- Full-quality thumbnails are saved to a cache keyed by path, size and modified time.
+- Files that scroll away are dropped from the queue, so no stale work piles up.
+
+**Flinging the list.**
+- Every file that has had any thumbnail also has a 64 px copy, packed into one shared
+  4096² texture (4,096 files).
+- While the list moves faster than 2,500 points/s:
+  - tiles are drawn from those small copies;
+  - no full-size thumbnail textures are made;
+  - background work is limited to small pictures that are still missing.
+- Full-quality ones follow within a few frames of stopping.
+- The small copies cover a folder of 516 files in 0.2–1.2 s after it opens.
+
+**Read-ahead.** While one image is shown, the next two and the previous one are read and
+copied to the GPU in the background. A key press then only swaps which GPU image is drawn.
+
+**Contrast, gamma and colour map are applied on the GPU, in a shader.**
+- The image's float32 pixels go to the GPU once; a contrast drag changes 64 bytes.
+- When zoomed out, each screen pixel averages up to 6 × 6 image pixels under it, so
+  lattices don't show false patterns.
+- Percentile limits come from a sorted sample of up to 262,144 pixels, made when the image
+  is read, so moving a slider is a table lookup.
+
+**Images over the GPU's 8,192 px limit** are split into 4096 px tiles (layers of one texture
+array).
+- Images 6,000 px or more across also keep a 4× shrunk copy. The view uses it when zoomed
+  out more than 4×, averaging up to 12 × 12 of its pixels per screen pixel.
+- Without it, the 9,000 and 16,384 px test lattices showed stripes at fit-to-window.
+
+**Series** (multi-frame files):
+- the tile shows a frame count ("100 fr");
+- the image shown has all its frames read, de-interleaving Velox's per-pixel frame order;
+- every frame goes into one texture array, so playing only changes which frame is drawn. The
+  array can hold as many frames as the graphics card allows (2,048 on this PC). A frame past that
+  is drawn on its own;
+- Play/Pause, a frame slider and a speed menu (5–60 fps, or one frame per screen refresh)
+  sit above the image;
+- read-ahead reads only the first frame of neighbouring series;
+- a series is capped at 2 GB as float32; longer ones show their first frames.
+
+Also:
+- **Until the image arrives**, its thumbnail is shown enlarged.
+- **Dropbox online-only files** get a cloud mark and are never opened, because opening one
+  would download it.
+- **Folder watching.** The open folder is listed again every second; a listing takes about
+  1 ms.
+  - A new file appears once its size and time stop changing between two listings.
+  - If the newest image was selected, the selection follows the newest file, for watching an
+    acquisition. This works with either sort order.
+  - If the selected file changes on disk, it is read again. Its filters are not carried over.
+- **Files holding several images** get one tile with a badge ("11 ch"). The channel menu
+  above the image uses Velox's display names (DF-A, HAADF, ...). DPC images are named by how
+  they were made, as in HyperSpy: iDPC, Filtered iDPC, dDPC, Filtered dDPC, A-C and B-D.
+  A name used by several images gets its detector added, as in "C (Zebra)", and anything still
+  repeated is numbered, as in "DF-S 2".
+
+### What tools add
+
+There is no separate window for a tool. Its comparisons are the views in the top bar (Before,
+After, Residual for what it removed, Split image, Split FFT), in the main area. What else it has
+is in the settings bar under the main view, or drawn on the FFT, while the filter is selected.
+
+- **FFT peak mask (Bragg):** while it is selected, the main area holds the FFT of its input on
+  the left (always Before) and the image on the right: After, or Before or Residual from the view
+  bar. Drag the line between them to give either more room (each keeps at least a fifth);
+  double-click it for equal halves. With Split image, Before and After share the right side, with
+  the cursor echo between them. Split FFT stays as it is. The filter starts with nothing placed and
+  leaves the image unchanged. Design and what is still to come: `docs/bragg_design.md`.
+  - **Placing**, on the FFT on the left. The settings bar chooses what a click places:
+    **+ Spot** (the usual), **+ Hexagon** or **+ Rectangle**. A click snaps to the spot under
+    it, to a fraction of a pixel. A hexagon is fitted to the FFT from that one spot, taking in
+    the other five at 60°; a rectangle takes two clicks on any two of its spots not in one line (01 and 11 do as
+    well as 01 and 10): the shortest basis they make is used, and "Second spot" shows under the
+    list until the second click. If the fit
+    fails, a perfect hexagon (or the two spots as they are) goes down instead and the reason is
+    shown under the list. After placing, the tool goes back to + Spot.
+  - **Moving**: drag an aperture to move it. Dragging any aperture of a lattice turns and
+    stretches the whole lattice so that spot follows the pointer. Dragging an aperture's rim sets
+    the shared radius, or that spot's or lattice's own radius if it has one. Right-click an aperture to delete the spot or lattice it
+    belongs to.
+  - **The list** in the settings bar has a row for each spot and lattice: its colour, shape,
+    spacing and direction, its aperture size (○, in FFT pixels: changing it gives that row its
+    own size; ↺ goes back to the shared Aperture), the order for a lattice (− and +; + also refits it out to the new
+    order), **Keep** or **Remove**, **Fit** for a lattice (refits it to the FFT from where it is
+    now, up to its order) and × to delete it. With two lattices, a line gives the twist between
+    them, the difference in spacing, and their moiré period and direction; **+ Moiré** adds the
+    moiré as a lattice of its own, to keep or remove like the others. **Duplicate** adds a
+    second copy of the filter just above with Keep and Remove swapped, so two lattices can be
+    split into two images. **Clear** removes everything.
+  - **Keep and Remove**: with anything on Keep, only the kept apertures (and the image's mean)
+    pass, less anything on Remove. With everything on Remove, the image passes less the removed
+    apertures. A removed aperture is drawn crossed through. Mirror spots always go with their
+    spot.
+  - **Aperture** (radius, in FFT pixels of the image) and **Softness** (how far past the radius
+    the edge fades, as a share of the radius) are the filter's main settings, in its row. The
+    outer ring of each aperture marks where it has faded to nothing.
+  - **Colours**: each spot or lattice has its own colour, chosen together with the others to
+    stand out from the FFT's colour map and from each other, with a thin black or white outline.
+    The moiré of the first two lattices is marked with small crosses in one more colour.
+  - Pointing at an aperture, or at a spot a click would snap to, shows its spacing and direction.
+  - **Find lattices** (an automatic search) is set aside: on real images it missed clear lattices
+    whose FFTs have streaks from scan noise. The results are in `docs/bragg_design.md`.
+- **Patch-PCA:** after a run, the component bar at the top (see Choosing components below), then
+  the settings, six example patches as measured and as rebuilt, and how many peaks the settings
+  find. The peaks themselves are in the Peaks view.
+- **Mains noise:** each harmonic with its size and whether it is corrected, and plots of the wobble
+  against time and its size along the scan. A harmonic that isn't corrected says why.
+- **Scan-line correction:** the largest and typical change, and plots of the shift and the
+  brightness removed from each line.
+- **ABSF and Wiener:** the FFT by spatial frequency, the noise level measured from its background,
+  and the level the filter takes off at the current strength.
+- **FFT filter:** on the FFT, the parts it removes are darkened and rings mark the cut-offs. They
+  follow the band. **Show on FFT** in its row hides them.
+
+### Videos with filters
+
+When a video has filters switched on, the whole video is processed in the background.
+- **Order.** It starts at the frame on screen and works outward, favouring the frames ahead.
+- **Watching.** Scrolling and playback run through finished frames. They wait at the edge of what
+  is ready, so the picture never switches between processed and original frames.
+- **Jumping** to an unfinished frame puts it first in the queue. Until it is ready, the last
+  processed frame stays on screen and a label at the top right says which frame is coming. If
+  nothing has been processed yet, the label says the original is showing.
+- **Progress** is the thin line under the frame slider: blue frames are finished. Hover over the
+  slider for the count. The Filters section also shows it.
+- **Changing a filter.** While a filter's slider is dragged, the current frame stays live and the
+  background work stops. It restarts from the current frame when the drag ends. Changing the
+  file, the channel or the stack cancels it.
+- **Keeping the window smooth.** The work runs at the lowest priority on at most half the cores.
+- **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller. If
+  the whole video doesn't fit, the frames around the current position are kept, and the frame
+  counter and Filters section say how many.
+
+### Saving
+
+**File › Save** writes a `.hspy` file, which opens with plain `hs.load`. **File › Export TIFF** and
+**Export PNG** write those formats. Right-click the image or the FFT to copy the panels, or the FFT
+alone, to the clipboard.
+
+- **With filters or Original.** With filters saves the result and stores the filter stack in the file
+  as its recipe. Original saves the data as recorded, in its own pixel type. Original can include
+  all the file's channels.
+- **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
+- **4D-STEM images** (a detector image, CoM, DPC, iDPC, SSB, a component) are saved as they are on
+  screen, under their name (for example `iDPC`), with the scan's pixel size. The 4D file isn't
+  read again. Original is the image before any filters.
+- **What is saved is fixed when you choose Save:** the image, frame, channel, filters and options.
+  Selecting something else while a dialog is open changes nothing.
+- **Videos with filters.** Every frame in the file is saved, including any past the 2 GB the viewer
+  holds. Frames not yet processed are processed as they are written, with progress.
+- **If a filter fails** on any frame, the save stops, names the filter and frame, and writes nothing.
+  A quick Patch-PCA preview is never saved: the full calculation runs instead.
+- **TIFF** is 32-bit float, which keeps the values, or 16-bit, which scales the data's range to
+  0–65535. **PNG** and the clipboard use the colour map and contrast
+  on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
+- **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
+  save leaves nothing behind.
+- **Closing the window during a save** asks whether to keep saving or stop and close. If the
+  program ends anyway, it stops the save and removes the temporary file.
+- **If a save can't run,** it says why and Save stays usable. An Original too large for the
+  memory stops with a message giving the size needed and the memory available.
+- **Files are never replaced silently.** The system's save dialog asks first. The file only
+  appears once it is complete.
+
+**Scale bars.** On screen, in saved PNGs and in pictures of the panes, the bar is black with a white
+edge, at the bottom left (bottom right on an FFT on its own). Its label sits above it, lined up with
+its outer end: white with a black edge over a dark part of the picture, black with a white edge
+over a light one.
+
+**Pictures of the panes.** Right-click the FFT for **Copy FFT** and **Export FFT PNG…**, and the
+image or the FFT for **Copy all panels**.
+
+- They show what the pane shows: its view, colour map, min, max, gamma, Normal or Log, Cartesian
+  or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
+- **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
+  the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
+- **Copy all panels** puts the image on the left and the FFT on the right, or the two halves of a
+  split, at one height: the image pixels on show, between 1000 and 2048. Panels in a comparison
+  are labelled Before, After or Residual.
+- The picture is drawn off the window's thread. An FFT PNG goes through the same safe route as
+  Save, and the system's save dialog asks before replacing a file.
+- While the picture is still being worked out, it says so and copies nothing.
+
+### Measuring
+
+**Measure** on the tools bar offers four tools. With one chosen, dragging on the image measures
+instead of panning. Esc, choosing the tool again, or a right-click away from any measurement
+gives panning back. A right-click on a measurement (its line, edge or an end) picks it and offers
+**Delete**.
+
+- **Distance:** drag a line. Its length (in pm, nm or µm, or pixels without a calibration) and
+  direction (0 to 180 degrees, anticlockwise from the horizontal, as the rulers) are shown on it.
+- **Angle:** drag the first arm from the corner, then click where the second arm goes.
+- **Line profile:** drag a line. The values along it are plotted in the measurements panel, in
+  the line's own colour, with axes: distance along the line in the image's unit, and value. The
+  width (lines averaged across it, one pixel apart) is set in its row. Hovering over the plot
+  marks the place on the image. The plot sits to the right of the list and takes most of the
+  panel's width; drag the panel's top edge for more height. With several profiles, numbered
+  buttons in their colours above the plot say which is plotted and switch between them;
+  choosing a profile in the list plots it too, and choosing anything else leaves the plot as
+  it is.
+  - **Spans:** drag across the plot to measure between two places. Each span is lettered, with
+    its length and the change in value under it. Drag an end to move that end, drag inside to
+    move the whole span, right-click it to delete it; **Clear spans** removes them all. A
+    profile can have any number. They are drawn on the profile's line in the image too: the
+    stretch wide, a tick at each end, and the letter.
+  **Copy the values** copies distance and value pairs as text for a
+  spreadsheet. Above the plot, the **strongest repeat along the line**: the period of the
+  profile's strongest wave (between two repeats and one every four samples), which over several
+  columns is their spacing along the line.
+- **Region statistics** (Rectangle region, Circle region, Polygon region): mean, standard
+  deviation, lowest and highest value and the number of pixels inside the shape (a pixel counts if
+  its centre is inside). Drag a rectangle from corner to corner, or a circle from its centre out to
+  its rim. Click a polygon's corners one by one and close it by clicking the first corner again or
+  double-clicking; Esc drops a polygon being drawn. Drag inside any region to move it; drag a
+  rectangle's corner, the circle's rim handle or a polygon's corner to reshape it. Right-click
+  inside a region for Delete. All region tools, the FFT region included, draw with the same shape
+  code (`app/src/overlays/shapes.rs`), which Bragg's apertures will use too.
+
+The ends of any measurement can be dragged afterwards, with or without a tool. Each is numbered
+and coloured; the panel under the image lists them with × to remove one (or Delete for the
+chosen one) and **Clear all** to remove every one on this image, and opens whenever the image
+has measurements or a tool is out. The plot takes exactly the panel's height, so dragging a
+profile never makes the panel taller. They are drawn into
+Copy all panels and the exported pictures as on screen. They belong to one image and channel, last for the
+session in memory and are never saved. Profiles and statistics read the pixels of what the main
+view shows: the original, or the filters' result, or Before in a comparison. In **Split image**
+both halves are measured: the chosen profile is plotted for Before (in the line's colour) and
+After (in the text colour) on one plot, and each half's box gives its own statistics.
+
+**On the FFT.** With the FFT in the main area (Swap, or Split FFT), Distance and Angle measure on
+the FFT instead. A distance reads as |g| (per nm, or per pixel without a calibration), the
+spacing d = 1/|g| it belongs to, and its direction; measured from the centre to a spot, d is that
+spot's lattice spacing. The FFT's measurements are a list of their own, kept apart from the
+image's, and the panel shows whichever is in the main area. Line profile and Region statistics
+work on the image only. Measuring happens in the main area only; the small pane shows the
+image's measurements without picking any out.
+
+### Patch-PCA
+
+**Filters › Patch-PCA**, or the Denoise menu on the tools bar, adds it as a filter and starts at once, fully automatic.
+
+- **Every number is a value or Auto:** patch size, peak distance, peak threshold and components.
+  Patch size is a length, in nm on a calibrated image (pixels without a calibration); Auto is
+  1 nm. The run uses the nearest odd number of pixels, so 1 nm at 0.01 nm per pixel is 101 px.
+  On Auto, the control shows the value chosen. Move its slider to set your own; click Auto to go
+  back.
+- **Peaks and patches.** It finds the atom columns on what comes into it, and cuts the patches
+  from the level chosen in **Patches from**: the original image unless you pick a filter below.
+  It does no smoothing of its own: put a Gaussian blur below it to smooth the peak search, and
+  the patches still come from the unblurred original.
+- **Seeing the peaks while tuning.** While the filter is selected the bar above the image has three
+  more views. **Peaks** shows what comes into the filter with every peak ringed, in a colour
+  picked to stand out against the colour map (green on torch). The rings follow Peak distance and
+  Peak threshold as you drag them, without waiting for a run; the label gives the number of peaks,
+  the distance, the threshold and, on Auto, the FFT spacing the distance came from. Starting to drag either of them opens Peaks, whatever view
+  was on screen, and it stays open after the drag. The run then uses exactly these peaks. On Auto, the peak
+  settings show the values chosen at once, without waiting for a run. Pointing at a peak
+  draws the square one patch covers round it, to judge Patch size against the columns. Zoomed
+  out too far for rings, every peak is a small dot.
+- **How the peaks are found.** The search runs on the image with its slowly varying background
+  taken off (a blur as wide as the lattice spacing, subtracted). Every point that is the brightest
+  within the peak distance is a candidate. Auto distance is 0.6 of the finest strong spacing in
+  the image's FFT (spots at least a fifth as strong as the strongest, between 0.15 and 0.70 nm,
+  plain second orders skipped). The threshold runs from 0 (every candidate) to 1 (about the
+  brightest tenth), measured from the background to the bright peaks; Auto is 0.25. On crystal it
+  changes little, as every column is bright; it removes peaks in vacuum and amorphous areas.
+  Details and the trials on real images: `docs/archive/overnight_2026-11-24.md`.
+- **Before** is the image the patches are cut from (Patches from), so Before, Residual and the
+  splits compare the result with what it was made from. Peaks shows the filter's own input.
+- **Components** fills the main area with the variance plot, the first 24 components and six
+  example patches, large; the small pane shows the result. Before a run it shows twelve patches
+  cut at the current Patch size around peaks spread through the image (from the filter's input),
+  to judge the size first, as the Python app's template-size step did. Click a component or the plot to keep
+  that many. **Component maps** shows the image the patches are cut from, dimmed, with a dot on
+  every patch coloured by how much of one component it has (the ends of the residual colour
+  map: more and less than the average patch), as in the Python app. The arrows at its top left
+  step through the first 24 components. Zoomed out, each patch is a small square, so all of
+  them still show.
+- **Leaving components out.** Right-click a component (in the Components view or the settings
+  bar) to leave it out of the result; right-click again to put it back. It is crossed out, and
+  the filter's row says how many are left out. **Centre spike fix** flattens the bright spot the
+  peak search leaves at the centre of the mean patch and the first component, over the radius
+  set (0 is off), as the Python app's "fix centre c1". Both rebuild from the same fit, without
+  running it again. Components left out stay with their own image when the filters follow you to
+  the next.
+- **Noise scaling** (Auto, Poisson, None) and **Sub-pixel alignment** (Off, On), from the Python
+  app's decompose step. Poisson suits counted electrons, None signed images such as iDPC; Auto is
+  Poisson for one channel with no negative values. Sub-pixel alignment centres each patch on its
+  column's intensity centroid (on the filter's input, over a third of the peak distance) before
+  the decomposition. Both need a new run.
+- **Patch shape** (Square, Round). Square is the Python app's. Round uses only the disc inside
+  each square: the corners, which hold parts of the next columns, are left out of the fit, and
+  each patch is pasted back through a round window that fades to nothing at the disc's edge.
+  The sample patches show the disc, and pointing at a peak in Peaks draws a circle instead of
+  the square. Needs a new run.
+- **A second pass** is a second Patch-PCA on top, with its own settings. It finds its peaks on the
+  first one's result and, from the original, cuts its patches, as the Python app's Refine step
+  did. **Add a second pass** in the settings bar puts one just above and opens its Peaks view.
+- **Channels.** A file with several channels also offers All together, which denoises them with
+  shared patch positions.
+- **Running.** It works in the background with a progress bar and Stop, which keeps the latest
+  result. On large images a quick result appears first.
+- **Choosing components.** After a run, the top of the settings bar holds the component bar:
+  - **The plot**, 1.3 times as wide as it is tall, shows each component's share of the variance
+    as a bar on a log scale. A thin line marks the automatic choice, and a white handle with the
+    count at the top right marks the number kept.
+  - **Drag on the plot** to move the handle. The image is rebuilt as it moves, from the same fit
+    (about 0.2 s at 4k).
+  - **Click a bar** to open Component maps on that component, with its picture.
+  - **The components** sit beside the plot in one row, each with its share. The row scrolls with
+    the handle, so the line between the kept components (bright, outlined) and the rest (dimmed)
+    stays in the middle as you drag. Click a component to keep up to it; right-click it to leave
+    it out.
+
+  In the settings bar the bar is 128 points tall, so it fits at the bar's starting height. The
+  Components view still has the full-width plot.
+- **Videos.** It runs on the current frame only. Moving to another frame shows a label saying it
+  has not run there. **Run on frame N** does that frame, and **Run on all N frames** does the whole
+  video in the background, with Stop and Resume. Finished frames are kept when stopped.
+- **Spectrum-image PCA** runs in the engine (`crates/engine/src/spectrum/`) but has no on-screen
+  tool yet.
+
+### Noise2Void
+
+Trains a denoising network on the image itself: no clean images needed.
+
+**The add-on.** Training needs PyTorch's libraries, which are too big to come with the viewer.
+The first time the view opens it offers them, as an add-on downloaded once from pytorch.org:
+
+| | Download | On disk |
+|---|---|---|
+| Windows, NVIDIA graphics card | 2.9 GB | 4.4 GB |
+| Windows, processor only | 196 MB | 261 MB |
+| Mac with Apple silicon (uses its graphics) | 72 MB | about 0.2 GB |
+| Linux, NVIDIA graphics card | 3.9 GB | about 5.5 GB |
+| Linux, processor only | 181 MB | about 0.3 GB |
+
+- It says which graphics card it found and suggests the matching add-on. An NVIDIA card needs
+  only its usual driver. Without one, training runs on the processor, much more slowly.
+- It goes into a `Noise2Void add-on` folder beside the viewer, or one you choose when the
+  viewer's folder can't be written to. Installing needs the download's size free as well, for
+  a while. Only the libraries are kept; each is checked against the package's own checksums.
+- **Settings › Noise2Void add-on** shows what is installed, its size and folder, and Remove.
+- The trainer program, `n2v_train` (`n2v_train.exe` on Windows), comes with the viewer.
+
+**Denoise › Noise2Void…** opens its view in the image area:
+
+- The image is split down the middle: the original on the left and the network's result on the
+  right, which updates about once a second while it trains. Drag the line to move the split.
+  Drag elsewhere to pan, scroll (or pinch) to zoom, and double-click to fit. On images larger
+  than 2048 × 2048 only the part on screen updates during training; the whole image follows at
+  the end. A part the result hasn't reached yet shows the original, dimmed. The settings bar and
+  measurements under the image are hidden while the view is open.
+- **Preset:** Quick (500 steps at a learning rate of 1e-3), Noise2Void (n2v_stem's: 1000 steps
+  at 1e-4), structN2V 5, DecoNoising, and structN2V 5 + DecoNoising. Every setting can be
+  changed; the preset then reads Custom. **Save preset…** keeps the settings under a name, in
+  `n2v_presets.json` beside the viewer's settings file. **Remove preset** deletes one of yours.
+- **Steps** is the most a run takes: Stop ends it sooner, keeping what it has learnt.
+  **Struct length** masks that many pixels along the scan line (structN2V), for noise that runs
+  along it; 1 is plain Noise2Void. **DecoNoising** needs a pixel size; **Output** then gives
+  the Denoised image (blurred back) or the Deconvolved one.
+- **More:** learning rate, batch, crop, seed, the share of rows held out for the held-out loss,
+  the DecoNoising widths and whether they are learnt, Average flips (the four flips of the
+  image denoised and averaged), and how often the image updates.
+- **Frames**, for a series or video: this frame, all of them, or a range. The view shows the
+  frame you're on.
+- **Train** starts from scratch, or **Train from model** from a loaded model. **Continue** runs a
+  further Steps from where the last run ended, with the learning rate starting again.
+- The progress bar gives the steps done and the time left. The loss plot shows the training loss
+  (averaged over 10 steps) and the held-out loss (every 100 steps), measured on rows the
+  training never sees. With DecoNoising the learnt widths are shown under it.
+- **Save model…** writes a `.safetensors` file with the settings, the losses and the pixel size
+  in its header. **Load model…** reads one and shows what it does to the image straight away;
+  it warns when the image's pixel size is more than 10 % from the model's.
+- **Add as filter** puts the model in the filter stack as a Noise2Void filter and closes the
+  view. It works like any slow filter: on the current frame, or **Run on all N frames**, and
+  its result saves like any other. The filter keeps its model for the session; a saved
+  stack recalls it without the model.
+- The trainer is a separate program, so a crash on the graphics card can't take the viewer
+  down, and Stop frees the card's memory.
+
+### Robustness
+
+- Compressed EMDs (e.g. written by HyperSpy or cropped elsewhere; one is in
+  `../../n2v_options/example_data`) are decompressed into memory when opened. Its pixels
+  match h5py.
+- A crash inside a reader becomes an "unreadable" tile instead of killing a background
+  thread.
+- Something the graphics card refuses no longer ends the program. The status line says so, and if
+  the card runs out of memory for a long series, it keeps fewer frames.
+- Every size a file declares is checked before memory is asked for, so a damaged file shows as
+  unreadable or truncated, including while reading ahead. Empty images and big-endian EMD files
+  are refused. A tile the file never wrote reads as 0.
+- Tiles say what they are when they can't be shown as an image: spectrum, complex, truncated
+  or unreadable.
+
+## Filters
+
+A stack of live filters on the image, like an editable history. The original data is never
+changed.
+
+**Using it** (Filters, on the right, under the FFT):
+- The **tools bar** has a menu per filter group (Denoise, FFT, Background, Contrast and
+  Channels), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
+  menu bar lists them all. A new filter goes on top.
+- The list reads from the top: the top filter is applied last.
+- Click a row to select it and open it in place, with its main settings. One row is open at a
+  time.
+- **The settings bar.** While a filter is selected, the rest of its settings appear in a bar under
+  the main view (under the image, or the FFT when they are swapped): its plot on
+  the left, the other settings side by side on the right, and for a slow filter its progress and
+  plots. Drag the bar's top edge to make it taller. It isn't there when nothing is selected, or
+  when the filter has nothing beyond its main settings. Ctrl-click or Shift-click selects several, without showing settings. Esc,
+  or a click on empty space in the panel, deselects.
+- The list always ends with an **Original** row: the image as it is in the file, which every filter
+  starts from. It can't be switched off, moved or deleted. Click it to see the original; click it
+  again or press Esc to go back.
+- Slow filters such as Patch-PCA have Run or Stop, and their progress, in the row.
+- The **eye** switches a filter off and on.
+- **Drag** a filter up or down to change the order. A line shows where it will land.
+- **×** deletes a filter.
+- To compare a filter's input and output, select it and use the view bar (see Comparing).
+- Each image and channel has its own stack, kept while the app is open. Save stores it in the
+  `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
+  at the next start. Stacks can't yet be applied to other files.
+
+**Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
+the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were
+using, with their settings and on/off state.
+
+- **An image with its own stack keeps it.** A copy you haven't changed or run is brought up to
+  date when you come back with different filters. Once you change it or run it, it is that image's
+  own.
+- **Settings stay valid on the new image.** Lengths keep their size in nm between calibrated
+  images, and their pixels if either image isn't calibrated. Every value is kept within the new
+  image's limits. A setting left at its automatic value is worked out again for the new image.
+- **Scan timing is never taken from another file.** The Mains filter uses what the new file
+  recorded. A time you typed goes on only to files that record none.
+- **Channel weights** go only to a file with the same channels, otherwise they reset. A filter the
+  image can't run, such as Channel mix on a single channel, arrives switched off, with "off: can't
+  run here" in its row. It comes back on at the next image that can run it.
+- **Hand-picked FFT spots stay with their own image.** The peak mask arrives with nothing placed,
+  so the image is unchanged until you place some. Going back to an image shows the spots picked there.
+- **Slow filters start once you stay.** Patch-PCA arrives without running, and its row says
+  "waiting". It starts after the image has been on screen for a second. If you
+  move away before it finishes, it stops, and starts again if you come back. A slow filter you
+  added yourself never starts by itself.
+- **Browsing stays fast.** Filters start once an image has been on screen for 70 ms, so a held key
+  starts no work, and what was running for the last image is dropped. A video's run on all its
+  frames waits until you have stayed on it for half a second.
+- The line under the settings shows how long the last preview and full result took. During a
+  long full-resolution result it becomes a progress bar with a **Stop** button, which keeps
+  the preview on screen.
+
+**Filters:**
+
+| Group | Filter | Settings | What it does |
+|---|---|---|---|
+| Denoise | Gaussian blur | Sigma | Same result as scipy's `gaussian_filter` |
+| | Median | Radius; square or circular window | Same result as scipy's `median_filter` |
+| | Non-local means | Strength, patch, search; even or Gaussian patch; square or circular search | Averages similar patches; noise level measured from the image |
+| | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
+| FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
+| | Wiener | Strength | Reduces each FFT amplitude according to the noise power at that spatial frequency |
+| | ABSF | Strength | Subtracts the average noise amplitude at each spatial frequency, leaving bright spots out of that average |
+| | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
+| Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
+| | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off; strength; show the result or what was removed | See below |
+| | Mains noise | 50 or 60 Hz; harmonics; strength; sideways or sideways + vertical; show the result or what was removed; dwell, flyback, line sync | See below |
+| Contrast and edges | CLAHE (local contrast) | Tile size, clip limit | Follows scikit-image's `equalize_adapthist`; the result is put back in the image's value range |
+| | Sobel edges | None | Edge strength |
+| | Local entropy | Window size; square, circular or Gaussian-weighted; 32–256 grey levels | Shannon entropy in the window |
+| Channels | Channel mix | A weight for each channel of the file | Weighted sum of the filter below and the file's other channels. Only offered for files with several channels |
+
+Window shapes are offered where they change the result in a useful way. Median and despike have
+no Gaussian-weighted window, because a weighted median would be many times slower. CLAHE's tiles
+stay rectangular, because it blends between neighbouring tiles on a grid.
+
+**FFT filter.**
+- Set aside: a sentence above the settings saying what they keep and remove. Nick asked for no
+  explanatory text in the window.
+- Everything is in its row in the filters list, and it has no settings bar: the plot, Keep
+  (Low-pass, High-pass, Band-pass), the band, Sharpness and Show on FFT.
+- The plot shows the image's radial FFT in grey and the filter's response in blue, against
+  spatial frequency in 1/nm. The part being removed is darkened. It is 84 points tall in the row.
+- **The band** is one slider with two handles: the smallest and the largest feature kept, shown
+  above it in nm. Drag a handle, or click the track to move the nearer one; the two never cross.
+  Low-pass and High-pass have one cut-off, so they show one ordinary slider. The blue lines on the
+  plot can be dragged too. Hover over the plot to read a frequency, its period and how much of it
+  is kept.
+- **Sharpness** (1 to 8, default 2) is the order of a Butterworth response: higher is a sharper
+  cut-off, with more ringing. Set aside: the Gaussian shape and the choice between the two (Nick:
+  the choice wasn't wanted). A Gaussian has one fixed sharpness, while the Butterworth order is a
+  sharpness setting in itself, so Butterworth was kept. The Gaussian code stays in `dsp.rs`.
+- A band typed the wrong way round (smallest above largest) is taken in order.
+- The FFT filter, Wiener, ABSF and the peak mask refuse an image with NaN or infinite pixels.
+  So do a Gaussian blur with a radius above 48 px, Background flatten by Large Gaussian or
+  Rolling ball, Non-local means and Scan-line correction. The other filters keep the damage near
+  the bad pixel.
+
+**Mains noise** removes a sideways wobble locked to the mains, which changes along each line, so
+the scan-line filter can't fix it.
+- It reads the dwell time, flyback and line sync from the file (DigiScan tags in DM files;
+  `DwellTime`, `LineTime` and `MainsLockOn` in Velox EMD files). Type them in if the file has none.
+- The text under the settings gives, for each harmonic, the amplitude in pm, the frequency
+  measured from the image and the amount left after correcting. A harmonic that is not clearly
+  above the noise is left alone, and the text says why.
+- Without line sync, each line meets the mains at a different phase. The filter measures the
+  shift of 8 segments of every line against its neighbours, follows the mains phase through the
+  frame and rebuilds the displacement at every pixel.
+- With line sync on, all lines wobble alike and comparing lines shows nothing. The filter then
+  measures the wobble against the lattice. This needs a lattice, and a line lasting at least one
+  mains cycle; otherwise the filter says it can't be measured. A wobble that repeats in fewer than
+  about 30 px along the line is too fast to measure this way and is left alone, with the reason.
+- A vertical wobble is measured too, and corrected only if you choose Sideways + vertical and
+  one is clearly present.
+- Its first result takes about 0.2 s at 4k with all threads. After that, moving Strength reuses
+  the measurement.
+
+**Scan-line correction** works along the fast-scan direction and has two independent parts:
+- **Brightness.** Compares each line's level (the mean of the middle half of its values) with a
+  smoothed median of its neighbours. Sharp
+  peaks in the 1-D spectrum of that series are regular atom rows and are kept; only the
+  irregular part is removed.
+- **Shift.** Cross-correlates each line with the two lines on each side, to a fraction of a
+  pixel, and moves it back. Slow trends and regular patterns are kept, so a tilted lattice is
+  not sheared straight. Lines that barely correlate with their neighbours, such as those
+  between atom rows, are left alone. The second line from each end uses the one line on either
+  side. The first and last lines have neighbours on one side only: their offset from the next
+  line is measured and the usual step between lines at that end is taken off.
+- **Where Shift doesn't help.** On 14 real HAADF images with known line errors added, Shift
+  removed them on 6, did nothing on 3, and left more error than was put in on 5, including both
+  15 Mx images.
+
+**How it stays live:**
+- All filter work runs on background threads at lower priority. The window only sends the new
+  settings and collects results.
+- A new setting cancels whatever was running, between rows of pixels.
+- While a slider moves you see a preview:
+  - zoomed in, the visible region at full resolution, for filters that only look at nearby
+    pixels;
+  - otherwise the whole image at reduced size (about 1,000 px across).
+- The full-resolution result starts when the slider is released, or after it has rested for
+  150 ms. It replaces the preview once it has been copied to the GPU, a few MB per frame.
+- Each filter's result is stored. Changing a filter recomputes only from that filter upward, and
+  switching a filter off or on usually needs no computing at all.
+- Stored results are limited to 4 GB, dropping the least recently used.
+
+**Adding a filter:** implement the `Filter` trait (`crates/engine/src/layers/filters.rs` has 14 short
+examples; Patch-PCA and the FFT peak mask are in `pca_layer.rs` and `bragg.rs`) and add one line to `Registry::builtin` in `crates/engine/src/layers/mod.rs`. Its controls,
+previews, caching and cancelling then work without further code.
+
+**Slow filters** (Patch-PCA, Noise2Void) use the same trait with `slow()` and
+`iterate()`. They run in the background with Run, Stop and progress in their row; each iteration
+updates the view through the filters above, and Stop keeps the latest result.
+`crates/engine/tests/layers.rs` also checks this with a fake slow filter that is in no menu.
+
+## Screenshots
+
+`docs/screenshots/` has fourteen window captures. They were taken before the main screen was
+redesigned, so they show the old layout:
+
+- dark grid;
+- online-only files;
+- light list;
+- an 11-channel file in inferno;
+- DM files in viridis with big tiles;
+- the 16k image (tiled);
+- a series with its controls;
+- `layers_after`, `layers_before`: a 4096² image with three filters, and its original;
+- `layers_scanlines_entropy`: scan-line correction and local entropy;
+- `layers_fft_filter`: the FFT filter with its plot;
+- `layers_mains`: the mains filter on `HAADF_15MX_0042.dm4`;
+- `video_layers`: a processed video, with the finished frames marked under the frame slider;
+- `layers_patch_pca`: Patch-PCA on Auto, with its plot.

@@ -1,0 +1,152 @@
+//! The layers of the image on screen, kept with the other settings while "Remember my folders and
+//! settings" is on, and put back on that image at the next start. Only the build that saved them
+//! puts them back: another build's filters may take other settings. Anything that doesn't fit
+//! what the filters take now means no layers at all, never some of them.
+
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use browse_core::layers::{ImageInfo, Kind, Layer, Registry, Value};
+use serde_json::json;
+
+use super::LayerPanel;
+
+type Json = serde_json::Value;
+
+/// Changes whenever the program is rebuilt: the size and time of its own file.
+pub(crate) fn build_stamp() -> Option<String> {
+    let m = std::env::current_exe().ok()?.metadata().ok()?;
+    let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", m.len(), t.as_nanos()))
+}
+
+/// Layers waiting for their image to come on screen.
+pub(crate) struct Waiting {
+    pub file: PathBuf,
+    /// As saved, to write back unchanged until they are put back.
+    pub raw: Json,
+}
+
+fn value_json(v: &Value) -> Json {
+    match v {
+        Value::Num(x) if x.is_nan() => json!("auto"),
+        Value::Num(x) => json!(x),
+        Value::Choice(c) => json!({ "choice": c }),
+        Value::Weights(w) => json!({ "weights": w }),
+    }
+}
+
+/// A saved setting, if it is one the filter takes now.
+fn value_from(j: &Json, kind: &Kind, default: &Value) -> Option<Value> {
+    let v = match default {
+        Value::Num(_) if j.as_str() == Some("auto") => Value::Num(f64::NAN),
+        Value::Num(_) => Value::Num(j.as_f64()?),
+        Value::Choice(_) => Value::Choice(usize::try_from(j["choice"].as_u64()?).ok()?),
+        Value::Weights(d) => {
+            let w: Vec<f64> = j["weights"].as_array()?.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
+            // Picked points are any number; weights are one per channel.
+            if !matches!(kind, Kind::Points) && w.len() != d.len() {
+                return None;
+            }
+            Value::Weights(w)
+        }
+    };
+    let fits = match (kind, &v) {
+        (Kind::Num { min, max, .. } | Kind::Typed { min, max, .. }, Value::Num(x)) => (*min..=*max).contains(x),
+        (Kind::Auto { min, max, .. }, Value::Num(x)) => x.is_nan() || (*min..=*max).contains(x),
+        (Kind::Choice(names), Value::Choice(c)) => *c < names.len(),
+        (Kind::Flags(names), Value::Choice(c)) => *c >> names.len() == 0,
+        (Kind::Level, Value::Choice(_)) => true,
+        (Kind::Weights | Kind::Points, Value::Weights(_)) => true,
+        _ => false,
+    };
+    fits.then_some(v)
+}
+
+/// The saved layers, made for `info`, or `None` if any of them doesn't fit.
+pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
+    raw["layers"]
+        .as_array()?
+        .iter()
+        .map(|l| {
+            let filter = reg.get(l["filter"].as_str()?)?;
+            let defs = filter.params(info);
+            let saved = l["settings"].as_array()?;
+            if saved.len() != defs.len() {
+                return None;
+            }
+            let params = saved.iter().zip(&defs).map(|(j, d)| value_from(j, &d.kind, &d.default)).collect::<Option<Vec<_>>>()?;
+            let mut layer = Layer::new(filter, info);
+            layer.params = params;
+            layer.on = l["on"].as_bool()?;
+            Some(layer)
+        })
+        .collect()
+}
+
+/// What `layers_from` reads, for these layers on this file.
+pub(crate) fn layers_json(file: &Path, layers: &[Layer], build: Option<String>) -> Json {
+    let list: Vec<Json> = layers.iter().map(|l| json!({ "filter": l.filter.id(), "on": l.on, "settings": l.params.iter().map(value_json).collect::<Vec<_>>() })).collect();
+    json!({ "build": build, "file": file.to_string_lossy(), "layers": list })
+}
+
+impl LayerPanel {
+    /// The layers to save: those of the image on screen, or the saved ones still waiting for it.
+    pub(crate) fn saved_json(&self) -> Json {
+        if let Some(w) = &self.waiting {
+            return w.raw.clone();
+        }
+        let Some(src) = self.source.as_ref() else { return Json::Null };
+        match self.stacks.get(&(src.id.0, src.id.1)).filter(|s| !s.layers.is_empty()) {
+            Some(st) => layers_json(&src.path, &st.layers, build_stamp()),
+            None => Json::Null,
+        }
+    }
+
+    /// Layers saved last time, to put back when their image comes on screen. Ignored unless this
+    /// is the build that saved them.
+    pub(crate) fn wait_for(&mut self, raw: &Json) {
+        let same_build = build_stamp().is_some_and(|b| raw["build"].as_str() == Some(b.as_str()));
+        if let (true, Some(file)) = (same_build, raw["file"].as_str()) {
+            self.waiting = Some(Waiting { file: PathBuf::from(file), raw: raw.clone() });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_come_back_as_saved_or_not_at_all() {
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let mut a = Layer::new(reg.get("patch_pca").unwrap(), &info);
+        a.params[1] = Value::Num(9.0);
+        a.on = false;
+        let b = Layer::new(reg.get(reg.filters[0].id()).unwrap(), &info);
+        let raw = layers_json(Path::new("x.emd"), &[a.clone(), b.clone()], Some("s".into()));
+        // Through text, as on disk.
+        let raw: Json = serde_json::from_str(&raw.to_string()).unwrap();
+        let back = layers_from(&raw, &reg, &info).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].filter.id(), "patch_pca");
+        assert!(!back[0].on);
+        for (x, y) in back[0].params.iter().zip(&a.params).chain(back[1].params.iter().zip(&b.params)) {
+            match (x, y) {
+                (Value::Num(p), Value::Num(q)) => assert!(p.to_bits() == q.to_bits()),
+                _ => assert_eq!(x, y),
+            }
+        }
+        // A filter that has gone, a setting more or fewer, or a value out of range: none at all.
+        let mut gone = raw.clone();
+        gone["layers"][1]["filter"] = json!("no_such_filter");
+        assert!(layers_from(&gone, &reg, &info).is_none());
+        let mut short = raw.clone();
+        short["layers"][0]["settings"].as_array_mut().unwrap().pop();
+        assert!(layers_from(&short, &reg, &info).is_none());
+        let mut wide = raw.clone();
+        wide["layers"][0]["settings"][1] = json!(1e9);
+        assert!(layers_from(&wide, &reg, &info).is_none());
+    }
+}

@@ -1,0 +1,1105 @@
+//! The basic numerical kernels. All work on row-major f32 images, run on the calling rayon
+//! pool and treat image edges as mirrored (scipy's "reflect" mode: d c b a | a b c d | d c b a).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use rayon::prelude::*;
+use realfft::num_complex::Complex;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+
+use super::{Cancelled, Stop};
+
+pub(crate) type Res<T> = Result<T, Cancelled>;
+
+/// Compile a loop for AVX-512 and AVX2 as well as the baseline, chosen when it runs.
+macro_rules! multiversion {
+    ($(#[$m:meta])* $v:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) $body:block) => {
+        $(#[$m])*
+        #[inline]
+        #[allow(clippy::too_many_arguments)]
+        $v fn $name($($a: $t),*) {
+            #[inline(always)]
+            #[allow(clippy::too_many_arguments)]
+            fn imp($($a: $t),*) $body
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx512f")]
+                #[allow(clippy::too_many_arguments)]
+                unsafe fn v512($($a: $t),*) { imp($($a),*) }
+                #[target_feature(enable = "avx2")]
+                #[allow(clippy::too_many_arguments)]
+                unsafe fn v256($($a: $t),*) { imp($($a),*) }
+                if std::arch::is_x86_feature_detected!("avx512f") {
+                    return unsafe { v512($($a),*) };
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    return unsafe { v256($($a),*) };
+                }
+            }
+            imp($($a),*)
+        }
+    };
+}
+pub(crate) use multiversion;
+
+/// Index `i` mirrored into 0..n (half-sample symmetric).
+#[inline]
+pub fn reflect(i: isize, n: usize) -> usize {
+    let p = 2 * n as isize;
+    let m = i.rem_euclid(p);
+    if m < n as isize { m as usize } else { (p - 1 - m) as usize }
+}
+
+/// Copy row `src` into `t` with `r` mirrored samples on each side.
+pub(crate) fn pad_row(src: &[f32], t: &mut [f32], r: usize) {
+    let n = src.len();
+    t[r..r + n].copy_from_slice(src);
+    for i in 0..r {
+        t[r - 1 - i] = src[reflect(-(i as isize) - 1, n)];
+        t[r + n + i] = src[reflect((n + i) as isize, n)];
+    }
+}
+
+// ---------------------------------------------------------------- Gaussian
+
+/// One half of scipy's Gaussian kernel (truncate = 4): weights for offsets 0..=radius.
+pub fn gaussian_half(sigma: f64) -> Vec<f64> {
+    let r = (4.0 * sigma + 0.5) as usize;
+    let k: Vec<f64> = (0..=r).map(|i| (-0.5 * (i * i) as f64 / (sigma * sigma)).exp()).collect();
+    let sum = k[0] + 2.0 * k[1..].iter().sum::<f64>();
+    k.into_iter().map(|v| v / sum).collect()
+}
+
+multiversion! {
+    fn add_pair(out: &mut [f32], a: &[f32], b: &[f32], k: f32) {
+        for ((o, x), y) in out.iter_mut().zip(a).zip(b) {
+            *o += k * (*x + *y);
+        }
+    }
+}
+
+multiversion! {
+    fn scale_into(out: &mut [f32], a: &[f32], k: f32) {
+        for (o, x) in out.iter_mut().zip(a) {
+            *o = k * *x;
+        }
+    }
+}
+
+/// Above this radius the Gaussian is applied through the DCT, whose cost does not depend on it.
+const GAUSS_DIRECT_MAX: usize = 48;
+
+/// Whether a blur of this width goes through the DCT, where one bad pixel reaches every output
+/// pixel. Narrower blurs only spread it over their own width.
+pub fn gaussian_is_global(sigma: f64) -> bool {
+    sigma > 0.0 && (4.0 * sigma + 0.5) as usize > GAUSS_DIRECT_MAX
+}
+
+/// Same result as `scipy.ndimage.gaussian_filter(img, sigma, mode="reflect", truncate=4)`.
+pub fn gaussian(src: &[f32], w: usize, h: usize, sigma: f64, stop: &Stop) -> Res<Vec<f32>> {
+    if sigma <= 0.0 {
+        return Ok(src.to_vec());
+    }
+    let half = gaussian_half(sigma);
+    let r = half.len() - 1;
+    if r == 0 {
+        return Ok(src.to_vec());
+    }
+    if r > GAUSS_DIRECT_MAX {
+        return gaussian_dct(src, w, h, &half, stop);
+    }
+    let k: Vec<f32> = half.iter().map(|v| *v as f32).collect();
+    let mut a = vec![0f32; w * h];
+    a.par_chunks_mut(w).enumerate().try_for_each_init(
+        || vec![0f32; w + 2 * r],
+        |t, (y, o)| {
+            stop.check()?;
+            pad_row(&src[y * w..(y + 1) * w], t, r);
+            scale_into(o, &t[r..r + w], k[0]);
+            for j in 1..=r {
+                add_pair(o, &t[r - j..r - j + w], &t[r + j..r + j + w], k[j]);
+            }
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    let mut out = vec![0f32; w * h];
+    let ar = &a;
+    out.par_chunks_mut(w).enumerate().try_for_each(|(y, o)| {
+        stop.check()?;
+        scale_into(o, &ar[y * w..(y + 1) * w], k[0]);
+        for j in 1..=r {
+            let u = reflect(y as isize - j as isize, h);
+            let d = reflect((y + j) as isize, h);
+            add_pair(o, &ar[u * w..(u + 1) * w], &ar[d * w..(d + 1) * w], k[j]);
+        }
+        Ok::<(), Cancelled>(())
+    })?;
+    Ok(out)
+}
+
+/// Response of a symmetric kernel to each DCT frequency of a length-`n` axis. With mirrored
+/// edges, convolving is exactly a multiplication by this.
+fn kernel_response(half: &[f64], n: usize) -> Vec<f64> {
+    (0..n)
+        .into_par_iter()
+        .map(|k| {
+            let th = std::f64::consts::PI * k as f64 / n as f64;
+            // cos(j th) by recurrence.
+            let (mut c0, mut c1) = (1.0f64, th.cos());
+            let step = 2.0 * c1;
+            let mut s = half[0];
+            for v in &half[1..] {
+                s += 2.0 * v * c1;
+                let c2 = step * c1 - c0;
+                c0 = c1;
+                c1 = c2;
+            }
+            s
+        })
+        .collect()
+}
+
+fn gaussian_dct(src: &[f32], w: usize, h: usize, half: &[f64], stop: &Stop) -> Res<Vec<f32>> {
+    let mut c = dct2(src, w, h, stop)?;
+    let (rx, ry) = (kernel_response(half, w), kernel_response(half, h));
+    let ryr = &ry;
+    c.par_chunks_mut(h).zip(rx.par_iter()).try_for_each(|(row, gx)| {
+        stop.check()?;
+        for (v, gy) in row.iter_mut().zip(ryr) {
+            *v = (*v as f64 * gx * gy) as f32;
+        }
+        Ok::<(), Cancelled>(())
+    })?;
+    idct2(c, w, h, stop)
+}
+
+// ---------------------------------------------------------------- window shapes
+
+/// The shape of a filter's window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Square,
+    Circle,
+    /// Every pixel of a square counts, weighted by a Gaussian (sigma = a quarter of its width).
+    Gaussian,
+}
+
+impl Shape {
+    pub fn from_choice(c: usize) -> Self {
+        [Shape::Square, Shape::Circle, Shape::Gaussian][c.min(2)]
+    }
+}
+
+/// For each row of a window of radius `r`, how far it reaches each side.
+fn half_widths(r: usize, shape: Shape) -> Vec<usize> {
+    (-(r as isize)..=r as isize)
+        .map(|dy| match shape {
+            Shape::Circle => (((r * r) as f64 - (dy * dy) as f64).sqrt() + 1e-9) as usize,
+            _ => r,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- median
+
+#[inline(always)]
+pub(crate) fn lo(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+#[inline(always)]
+pub(crate) fn hi(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+#[inline(always)]
+fn med3(a: f32, b: f32, c: f32) -> f32 {
+    hi(lo(a, b), lo(hi(a, b), c))
+}
+
+multiversion! {
+    /// 3 x 3 median of a row: sort each column of three, then the median is the median of
+    /// (largest minimum, median of medians, smallest maximum). `a`, `b`, `c` have one mirrored
+    /// sample at each end.
+    fn median3_row(a: &[f32], b: &[f32], c: &[f32], l: &mut [f32], m: &mut [f32], u: &mut [f32], out: &mut [f32]) {
+        let n = a.len();
+        for i in 0..n {
+            let (x, y, z) = (a[i], b[i], c[i]);
+            let (p, q) = (lo(x, y), hi(x, y));
+            let (q2, r) = (lo(q, z), hi(q, z));
+            l[i] = lo(p, q2);
+            m[i] = hi(p, q2);
+            u[i] = r;
+        }
+        let w = out.len();
+        let (l, m, u) = (&l[..w + 2], &m[..w + 2], &u[..w + 2]);
+        for x in 0..w {
+            let mx = hi(hi(l[x], l[x + 1]), l[x + 2]);
+            let md = med3(m[x], m[x + 1], m[x + 2]);
+            let mn = lo(lo(u[x], u[x + 1]), u[x + 2]);
+            out[x] = med3(mx, md, mn);
+        }
+    }
+}
+
+fn median3(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(w).enumerate().try_for_each_init(
+        || (vec![0f32; w + 2], vec![0f32; w + 2], vec![0f32; w + 2], vec![0f32; w + 2], vec![0f32; w + 2], vec![0f32; w + 2]),
+        |(a, b, c, l, m, u), (y, o)| {
+            stop.check()?;
+            let up = reflect(y as isize - 1, h);
+            let dn = reflect(y as isize + 1, h);
+            pad_row(&src[up * w..(up + 1) * w], a, 1);
+            pad_row(&src[y * w..(y + 1) * w], b, 1);
+            pad_row(&src[dn * w..(dn + 1) * w], c, 1);
+            median3_row(a, b, c, l, m, u, o);
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    Ok(out)
+}
+
+/// The `k`-th (from 0) set bit of `v`.
+#[inline(always)]
+fn select_bit<const BMI: bool>(v: u64, k: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if BMI {
+        return unsafe { std::arch::x86_64::_pdep_u64(1u64 << k, v) }.trailing_zeros();
+    }
+    let mut v = v;
+    for _ in 0..k {
+        v &= v - 1;
+    }
+    v.trailing_zeros()
+}
+
+/// Buffers reused between tiles.
+#[derive(Default)]
+struct MedianTile {
+    pairs: Vec<(f32, u32)>,
+    vals: Vec<f32>,
+    ranks: Vec<u16>,
+    bits: Vec<u64>,
+    pops: Vec<u8>,
+}
+
+/// Exact median of one tile. The tile and its surroundings are ranked once, so the window is
+/// a bit set of ranks: sliding it by a pixel flips 2 x (2r + 1) bits, whatever the data type.
+/// `out` starts at row `y0` of the image and has rows of `w`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn median_tile_impl<const BMI: bool>(src: &[f32], w: usize, h: usize, r: usize, spans: &[usize], x0: usize, x1: usize, y0: usize, y1: usize, out: &mut [f32], t: &mut MedianTile) {
+    let (tw, th) = (x1 - x0, y1 - y0);
+    let (rw, rh) = (tw + 2 * r, th + 2 * r);
+    let n = rw * rh;
+    t.pairs.clear();
+    for j in 0..rh {
+        let sy = reflect(y0 as isize + j as isize - r as isize, h);
+        let row = &src[sy * w..(sy + 1) * w];
+        for i in 0..rw {
+            let sx = reflect(x0 as isize + i as isize - r as isize, w);
+            t.pairs.push((row[sx], (j * rw + i) as u32));
+        }
+    }
+    t.pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    t.vals.clear();
+    t.vals.extend(t.pairs.iter().map(|p| p.0));
+    t.ranks.resize(n, 0);
+    for (rank, p) in t.pairs.iter().enumerate() {
+        t.ranks[p.1 as usize] = rank as u16;
+    }
+    let nw = n.div_ceil(64);
+    t.bits.resize(nw, 0);
+    t.pops.resize(nw, 0);
+    let target = (spans.iter().map(|s| 2 * s + 1).sum::<usize>() - 1) / 2;
+    let (ranks, vals) = (&t.ranks, &t.vals);
+    for oy in 0..th {
+        t.bits[..nw].fill(0);
+        t.pops[..nw].fill(0);
+        for (k, &s) in spans.iter().enumerate() {
+            let j = oy + k;
+            for &q in &ranks[j * rw + r - s..j * rw + r + s + 1] {
+                let q = q as usize;
+                t.bits[q >> 6] |= 1 << (q & 63);
+                t.pops[q >> 6] += 1;
+            }
+        }
+        let (mut wp, mut below) = (0usize, 0usize);
+        let o = &mut out[oy * w + x0..oy * w + x0 + tw];
+        for (ox, slot) in o.iter_mut().enumerate() {
+            if ox > 0 {
+                for (k, &s) in spans.iter().enumerate() {
+                    let j = oy + k;
+                    let a = ranks[j * rw + ox - 1 + r - s] as usize;
+                    let b = ranks[j * rw + ox + r + s] as usize;
+                    t.bits[a >> 6] &= !(1 << (a & 63));
+                    t.pops[a >> 6] -= 1;
+                    below -= ((a >> 6) < wp) as usize;
+                    t.bits[b >> 6] |= 1 << (b & 63);
+                    t.pops[b >> 6] += 1;
+                    below += ((b >> 6) < wp) as usize;
+                }
+            }
+            loop {
+                if below > target {
+                    wp -= 1;
+                    below -= t.pops[wp] as usize;
+                } else if below + t.pops[wp] as usize <= target {
+                    below += t.pops[wp] as usize;
+                    wp += 1;
+                } else {
+                    break;
+                }
+            }
+            let bit = select_bit::<BMI>(t.bits[wp], (target - below) as u32);
+            *slot = vals[wp * 64 + bit as usize];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "bmi2,popcnt")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn median_tile_bmi(src: &[f32], w: usize, h: usize, r: usize, spans: &[usize], x0: usize, x1: usize, y0: usize, y1: usize, out: &mut [f32], t: &mut MedianTile) {
+    median_tile_impl::<true>(src, w, h, r, spans, x0, x1, y0, y1, out, t)
+}
+
+/// Same result as `scipy.ndimage.median_filter(img, size=2*r+1, mode="reflect")`.
+pub fn median(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<Vec<f32>> {
+    median_shaped(src, w, h, r, Shape::Square, stop)
+}
+
+/// Median over a square or circular window (same as scipy's `median_filter` with that footprint).
+pub fn median_shaped(src: &[f32], w: usize, h: usize, r: usize, shape: Shape, stop: &Stop) -> Res<Vec<f32>> {
+    match (r, shape) {
+        (0, _) => return Ok(src.to_vec()),
+        (1, Shape::Square) => return median3(src, w, h, stop),
+        _ => {}
+    }
+    let spans = half_widths(r, shape);
+    let spans = &spans;
+    const TILE: usize = 64;
+    #[cfg(target_arch = "x86_64")]
+    let bmi = std::arch::is_x86_feature_detected!("bmi2") && std::arch::is_x86_feature_detected!("popcnt");
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(TILE * w).enumerate().try_for_each_init(MedianTile::default, |t, (b, chunk)| {
+        let y0 = b * TILE;
+        let y1 = (y0 + TILE).min(h);
+        let mut x0 = 0;
+        while x0 < w {
+            stop.check()?;
+            let x1 = (x0 + TILE).min(w);
+            #[cfg(target_arch = "x86_64")]
+            if bmi {
+                unsafe { median_tile_bmi(src, w, h, r, spans, x0, x1, y0, y1, chunk, t) };
+                x0 = x1;
+                continue;
+            }
+            median_tile_impl::<false>(src, w, h, r, spans, x0, x1, y0, y1, chunk, t);
+            x0 = x1;
+        }
+        Ok::<(), Cancelled>(())
+    })?;
+    Ok(out)
+}
+
+/// Same value as `numpy.median`, without sorting everything: count into bins in parallel, then
+/// sort only the bins holding the middle.
+pub fn np_median(v: &[f32]) -> f32 {
+    let n = v.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let (r0, r1) = ((n - 1) / 2, n / 2);
+    if n < 1 << 16 {
+        let mut s = v.to_vec();
+        s.sort_unstable_by(f32::total_cmp);
+        return ((s[r0] as f64 + s[r1] as f64) / 2.0) as f32;
+    }
+    let (mn, mx) = v
+        .par_chunks(1 << 14)
+        .map(|c| c.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &x| (lo(a, x), hi(b, x))))
+        .reduce(|| (f32::INFINITY, f32::NEG_INFINITY), |p, q| (lo(p.0, q.0), hi(p.1, q.1)));
+    if !(mx > mn) {
+        return mn;
+    }
+    const BINS: usize = 1 << 14;
+    let f = (BINS as f64 - 1.0) / (mx as f64 - mn as f64);
+    let bin = |x: f32| (((x as f64 - mn as f64) * f) as usize).min(BINS - 1);
+    let counts = v
+        .par_chunks(1 << 16)
+        .fold(
+            || vec![0u32; BINS],
+            |mut c, s| {
+                for &x in s {
+                    c[bin(x)] += 1;
+                }
+                c
+            },
+        )
+        .reduce(
+            || vec![0u32; BINS],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x += y;
+                }
+                a
+            },
+        );
+    let (mut seen, mut b0, mut before0, mut b1) = (0usize, 0, 0, 0);
+    let mut got0 = false;
+    for (i, &c) in counts.iter().enumerate() {
+        let c = c as usize;
+        if !got0 && seen + c > r0 {
+            (b0, before0, got0) = (i, seen, true);
+        }
+        if seen + c > r1 {
+            b1 = i;
+            break;
+        }
+        seen += c;
+    }
+    let mut mid: Vec<f32> = v.par_iter().copied().filter(|&x| (b0..=b1).contains(&bin(x))).collect();
+    mid.par_sort_unstable_by(f32::total_cmp);
+    ((mid[r0 - before0] as f64 + mid[r1 - before0] as f64) / 2.0) as f32
+}
+
+/// If the image holds counts, possibly scaled and offset, its zero level and the size of one
+/// count. At least 99% of the pixels must sit on the levels `base + n x unit`. Two levels with
+/// a non-zero base can't be told from a flat image with hot pixels, so they don't count.
+fn count_levels(src: &[f32]) -> Option<(f64, f64)> {
+    let step = (src.len() >> 18).max(1);
+    let mut s: Vec<f32> = src.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
+    if s.is_empty() {
+        return None;
+    }
+    s.par_sort_unstable_by(f32::total_cmp);
+    let need = (s.len() as f64 * 0.99).ceil() as usize;
+    if s.iter().filter(|v| v.fract() == 0.0).count() >= need {
+        return Some((s[s.len() / 1000] as f64, 1.0));
+    }
+    // Levels that recur; hot pixels and continuous data rarely do.
+    let mut levels: Vec<f64> = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let j = i + s[i..].partition_point(|v| *v <= s[i]);
+        if j - i >= 8 {
+            levels.push(s[i] as f64);
+        }
+        i = j;
+    }
+    if levels.len() < 2 || (levels.len() == 2 && levels[0] != 0.0) {
+        return None;
+    }
+    let (base, unit) = (levels[0], levels[1] - levels[0]);
+    let on = s.iter().filter(|v| {
+        let q = (**v as f64 - base) / unit;
+        (q - q.round()).abs() < 0.01
+    });
+    (on.count() >= need).then_some((base, unit))
+}
+
+/// The Python app's despike: replace pixels further than `k` x the median deviation from their
+/// 3 x 3 median by that median.
+pub fn despike(src: &[f32], w: usize, h: usize, k: f64, stop: &Stop) -> Res<Vec<f32>> {
+    despike_shaped(src, w, h, k, 1, Shape::Square, stop)
+}
+
+/// Despike against a local median of radius `r` and the given shape.
+///
+/// In sparse images most pixels equal their local median, so the median deviation is zero and
+/// can't set a threshold. Count images therefore also have a floor from counting noise: about
+/// the median deviation of Poisson noise at the local median, and never under one count. Other
+/// images whose median deviation is zero use the median of the non-zero deviations, unless
+/// fewer than 1% of pixels deviate: those are outliers and are replaced.
+#[allow(clippy::too_many_arguments)]
+pub fn despike_shaped(src: &[f32], w: usize, h: usize, k: f64, r: usize, shape: Shape, stop: &Stop) -> Res<Vec<f32>> {
+    let med = median_shaped(src, w, h, r, shape, stop)?;
+    let dev: Vec<f32> = src.par_iter().zip(med.par_iter()).map(|(a, b)| (a - b).abs()).collect();
+    stop.check()?;
+    let spread = np_median(&dev) as f64;
+    let levels = count_levels(src);
+    let global = if spread > 0.0 || levels.is_some() {
+        spread
+    } else {
+        let moved: Vec<f32> = dev.par_iter().copied().filter(|d| *d > 0.0).collect();
+        if moved.len() * 100 >= dev.len() { np_median(&moved) as f64 } else { 0.0 }
+    }
+    .max(1e-12);
+    stop.check()?;
+    let limit = |m: f32| -> f64 {
+        k * match levels {
+            Some((base, unit)) => global.max(unit * (0.55 * ((m as f64 - base) / unit).max(1.0).sqrt() + 0.45)),
+            None => global,
+        }
+    };
+    Ok(src.par_iter().zip(med.par_iter()).zip(dev.par_iter()).map(|((s, m), d)| if *d as f64 > limit(*m) { *m } else { *s }).collect())
+}
+
+// ---------------------------------------------------------------- Sobel
+
+multiversion! {
+    fn sobel_row(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32], gain: f32) {
+        let w = out.len();
+        let (a, b, c) = (&a[..w + 2], &b[..w + 2], &c[..w + 2]);
+        for x in 0..w {
+            let gx = (a[x + 2] - a[x]) + 2.0 * (b[x + 2] - b[x]) + (c[x + 2] - c[x]);
+            let gy = (c[x] - a[x]) + 2.0 * (c[x + 1] - a[x + 1]) + (c[x + 2] - a[x + 2]);
+            out[x] = (gx * gx + gy * gy).sqrt() * gain;
+        }
+    }
+}
+
+/// Edge strength, as `numpy.hypot(ndimage.sobel(img, 0), ndimage.sobel(img, 1))`, times `gain`.
+pub fn sobel(src: &[f32], w: usize, h: usize, gain: f32, stop: &Stop) -> Res<Vec<f32>> {
+    let mut out = vec![0f32; w * h];
+    out.par_chunks_mut(w).enumerate().try_for_each_init(
+        || (vec![0f32; w + 2], vec![0f32; w + 2], vec![0f32; w + 2]),
+        |(a, b, c), (y, o)| {
+            stop.check()?;
+            let up = reflect(y as isize - 1, h);
+            let dn = reflect(y as isize + 1, h);
+            pad_row(&src[up * w..(up + 1) * w], a, 1);
+            pad_row(&src[y * w..(y + 1) * w], b, 1);
+            pad_row(&src[dn * w..(dn + 1) * w], c, 1);
+            sobel_row(a, b, c, o, gain);
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- local entropy
+
+/// Grey levels used for local entropy.
+pub const ENTROPY_LEVELS: usize = 256;
+
+/// The 0.1 and 99.9 percentiles of every `step`-th pixel (at most about 2^18 pixels), so that
+/// a few hot pixels don't squeeze all the data into a few levels.
+pub fn robust_range(src: &[f32]) -> (f32, f32) {
+    let step = (src.len() >> 18).max(1);
+    let mut s: Vec<f32> = src.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
+    if s.is_empty() {
+        return (0.0, 1.0);
+    }
+    s.par_sort_unstable_by(f32::total_cmp);
+    let m = s.len() - 1;
+    (s[(m as f64 * 0.001) as usize], s[(m as f64 * 0.999) as usize])
+}
+
+/// Shannon entropy (bits) of the grey levels in a (2r+1)² window around each pixel, after
+/// quantising the image's robust range into 256 levels.
+pub fn entropy(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<Vec<f32>> {
+    entropy_shaped(src, w, h, r, Shape::Square, ENTROPY_LEVELS, stop)
+}
+
+/// Local entropy with a choice of window shape and number of grey levels.
+pub fn entropy_shaped(src: &[f32], w: usize, h: usize, r: usize, shape: Shape, levels: usize, stop: &Stop) -> Res<Vec<f32>> {
+    let (l, u) = robust_range(src);
+    let f = if u > l { levels as f32 / (u - l) } else { 0.0 };
+    let side = 2 * r + 1;
+    let (pw, ph) = (w + 2 * r, h + 2 * r);
+    // Quantised image with mirrored margins.
+    let mut q = vec![0u8; pw * ph];
+    q.par_chunks_mut(pw).enumerate().for_each(|(j, row)| {
+        let sy = reflect(j as isize - r as isize, h);
+        let s = &src[sy * w..(sy + 1) * w];
+        for (i, o) in row.iter_mut().enumerate() {
+            let sx = if i >= r && i < r + w { i - r } else { reflect(i as isize - r as isize, w) };
+            *o = (((s[sx] - l) * f) as i32).clamp(0, levels as i32 - 1) as u8;
+        }
+    });
+    stop.check()?;
+    let q = &q;
+    let mut out = vec![0f32; w * h];
+    if shape == Shape::Gaussian {
+        let sigma = side as f64 / 4.0;
+        let g: Vec<f64> = (0..side * side)
+            .map(|i| {
+                let (dy, dx) = ((i / side) as f64 - r as f64, (i % side) as f64 - r as f64);
+                (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp()
+            })
+            .collect();
+        let total: f64 = g.iter().sum();
+        let g = &g;
+        out.par_chunks_mut(w).enumerate().try_for_each_init(
+            || (vec![0f64; levels], Vec::with_capacity(side * side)),
+            |(wt, used): &mut (Vec<f64>, Vec<u8>), (y, o)| {
+                stop.check()?;
+                for (x, v) in o.iter_mut().enumerate() {
+                    for j in 0..side {
+                        let row = &q[(y + j) * pw + x..(y + j) * pw + x + side];
+                        for (i, &b) in row.iter().enumerate() {
+                            if wt[b as usize] == 0.0 {
+                                used.push(b);
+                            }
+                            wt[b as usize] += g[j * side + i];
+                        }
+                    }
+                    let mut e = 0f64;
+                    for &b in used.iter() {
+                        let p = wt[b as usize] / total;
+                        e -= p * p.log2();
+                        wt[b as usize] = 0.0;
+                    }
+                    used.clear();
+                    *v = e.max(0.0) as f32;
+                }
+                Ok::<(), Cancelled>(())
+            },
+        )?;
+        return Ok(out);
+    }
+    let spans = half_widths(r, shape);
+    let n: usize = spans.iter().map(|s| 2 * s + 1).sum();
+    let table: Vec<f64> = (0..=n).map(|c| if c == 0 { 0.0 } else { c as f64 * (c as f64).log2() }).collect();
+    let (log_n, nf) = ((n as f64).log2(), n as f64);
+    let (table, spans) = (&table, &spans);
+    out.par_chunks_mut(w).enumerate().try_for_each_init(
+        || vec![0u32; levels],
+        |counts, (y, o)| {
+            stop.check()?;
+            counts.fill(0);
+            for (k, &s) in spans.iter().enumerate() {
+                let j = y + k;
+                for &b in &q[j * pw + r - s..j * pw + r + s + 1] {
+                    counts[b as usize] += 1;
+                }
+            }
+            let mut e: f64 = counts.iter().map(|&c| table[c as usize]).sum();
+            for (x, v) in o.iter_mut().enumerate() {
+                if x > 0 {
+                    for (k, &s) in spans.iter().enumerate() {
+                        let j = y + k;
+                        let (a, b) = (q[j * pw + x - 1 + r - s] as usize, q[j * pw + x + r + s] as usize);
+                        if a != b {
+                            let (ca, cb) = (counts[a] as usize, counts[b] as usize);
+                            e += table[ca - 1] - table[ca] + table[cb + 1] - table[cb];
+                            counts[a] -= 1;
+                            counts[b] += 1;
+                        }
+                    }
+                }
+                *v = (log_n - e / nf).max(0.0) as f32;
+            }
+            Ok::<(), Cancelled>(())
+        },
+    )?;
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- DCT
+
+struct Dct {
+    n: usize,
+    r2c: Arc<dyn RealToComplex<f32>>,
+    c2r: Arc<dyn ComplexToReal<f32>>,
+    /// exp(-i pi k / 2n)
+    tw: Vec<Complex<f32>>,
+}
+
+#[derive(Default)]
+struct DctBuf {
+    v: Vec<f32>,
+    spec: Vec<Complex<f32>>,
+    s1: Vec<Complex<f32>>,
+    s2: Vec<Complex<f32>>,
+}
+
+impl Dct {
+    fn get(n: usize) -> Arc<Dct> {
+        type Plans = (RealFftPlanner<f32>, HashMap<usize, Arc<Dct>>);
+        static PLANS: OnceLock<Mutex<Plans>> = OnceLock::new();
+        let mut g = PLANS.get_or_init(|| Mutex::new((RealFftPlanner::new(), HashMap::new()))).lock().unwrap();
+        if let Some(d) = g.1.get(&n) {
+            return d.clone();
+        }
+        let r2c = g.0.plan_fft_forward(n);
+        let c2r = g.0.plan_fft_inverse(n);
+        let tw = (0..=n / 2)
+            .map(|k| {
+                let a = -std::f64::consts::PI * k as f64 / (2.0 * n as f64);
+                Complex::new(a.cos() as f32, a.sin() as f32)
+            })
+            .collect();
+        let d = Arc::new(Dct { n, r2c, c2r, tw });
+        g.1.insert(n, d.clone());
+        d
+    }
+
+    fn prepare(&self, b: &mut DctBuf) {
+        b.v.resize(self.n, 0.0);
+        b.spec.resize(self.n / 2 + 1, Complex::new(0.0, 0.0));
+        b.s1.resize(self.r2c.get_scratch_len(), Complex::new(0.0, 0.0));
+        b.s2.resize(self.c2r.get_scratch_len(), Complex::new(0.0, 0.0));
+    }
+
+    /// DCT-II with scipy's scaling (X[k] = 2 sum x[n] cos(pi k (2n+1) / 2N)), in place.
+    fn forward(&self, x: &mut [f32], b: &mut DctBuf) {
+        let n = self.n;
+        if n == 1 {
+            x[0] *= 2.0;
+            return;
+        }
+        for i in 0..n.div_ceil(2) {
+            b.v[i] = x[2 * i];
+        }
+        for i in 0..n / 2 {
+            b.v[n - 1 - i] = x[2 * i + 1];
+        }
+        self.r2c.process_with_scratch(&mut b.v, &mut b.spec, &mut b.s1).expect("fft sizes");
+        x[0] = 2.0 * b.spec[0].re;
+        for k in 1..=n / 2 {
+            let z = self.tw[k] * b.spec[k];
+            x[k] = 2.0 * z.re;
+            if k != n - k {
+                x[n - k] = -2.0 * z.im;
+            }
+        }
+    }
+
+    /// The exact inverse of [`Dct::forward`], in place.
+    fn inverse(&self, x: &mut [f32], b: &mut DctBuf) {
+        let n = self.n;
+        if n == 1 {
+            x[0] *= 0.5;
+            return;
+        }
+        b.spec[0] = Complex::new(x[0] * 0.5, 0.0);
+        for k in 1..=n / 2 {
+            let other = if k == n - k { x[k] } else { x[n - k] };
+            let z = Complex::new(x[k] * 0.5, -other * 0.5);
+            b.spec[k] = self.tw[k].conj() * z;
+        }
+        if n % 2 == 0 {
+            b.spec[n / 2].im = 0.0;
+        }
+        self.c2r.process_with_scratch(&mut b.spec, &mut b.v, &mut b.s2).expect("fft sizes");
+        let g = 1.0 / n as f32;
+        for i in 0..n.div_ceil(2) {
+            x[2 * i] = b.v[i] * g;
+        }
+        for i in 0..n / 2 {
+            x[2 * i + 1] = b.v[n - 1 - i] * g;
+        }
+    }
+}
+
+/// Swap rows and columns: `src` has rows of `w`, the result has rows of `h`.
+pub(crate) fn transpose<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h: usize) -> Vec<T> {
+    const BLOCK: usize = 32;
+    let mut dst = vec![T::default(); w * h];
+    dst.par_chunks_mut(BLOCK * h).enumerate().for_each(|(b, chunk)| {
+        let cols = chunk.len() / h;
+        for y in 0..h {
+            let s = &src[y * w + b * BLOCK..y * w + b * BLOCK + cols];
+            for (c, v) in s.iter().enumerate() {
+                chunk[c * h + y] = *v;
+            }
+        }
+    });
+    dst
+}
+
+fn each_row(a: &mut [f32], n: usize, inverse: bool, stop: &Stop) -> Res<()> {
+    let d = Dct::get(n);
+    a.par_chunks_mut(n).try_for_each_init(
+        || {
+            let mut b = DctBuf::default();
+            d.prepare(&mut b);
+            b
+        },
+        |b, row| {
+            stop.check()?;
+            if inverse { d.inverse(row, b) } else { d.forward(row, b) }
+            Ok::<(), Cancelled>(())
+        },
+    )
+}
+
+/// 2-D DCT-II (same values as `scipy.fft.dctn(img, type=2)`). The result is stored with rows
+/// along y: element `kx * h + ky`. A DCT treats the edges as mirrored, so there are no streaks
+/// from opposite edges of the image not matching.
+pub fn dct2(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+    let mut a = src.to_vec();
+    each_row(&mut a, w, false, stop)?;
+    let mut b = transpose(&a, w, h);
+    drop(a);
+    each_row(&mut b, h, false, stop)?;
+    Ok(b)
+}
+
+/// Inverse of [`dct2`].
+pub fn idct2(mut c: Vec<f32>, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+    each_row(&mut c, h, true, stop)?;
+    let mut a = transpose(&c, h, w);
+    drop(c);
+    each_row(&mut a, w, true, stop)?;
+    Ok(a)
+}
+
+// ---------------------------------------------------------------- band-pass
+
+/// Shape of the band-pass response.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BandShape {
+    /// Amplitude 1 / sqrt(1 + (f / fc)^(2 order)).
+    Butterworth(u32),
+    /// Low-pass exp(-ln2 (f / fc)²); high-pass is one minus that; band-pass is the difference
+    /// of two low-passes (difference of Gaussians).
+    Gaussian,
+}
+
+/// Gain of the band-pass at a spatial frequency, in cycles per pixel, for cut-off periods in
+/// pixels. Used for the plot; `bandpass` computes the same thing faster for a whole image.
+pub fn band_gain(f: f64, fine: Option<f64>, coarse: Option<f64>, shape: BandShape) -> f64 {
+    let f2 = f * f;
+    match shape {
+        BandShape::Butterworth(n) => {
+            let low = fine.map_or(1.0, |d| 1.0 / (1.0 + (f2 * d * d).powi(n as i32)).sqrt());
+            let high = coarse.map_or(1.0, |d| if f2 > 0.0 { 1.0 / (1.0 + (1.0 / (f2 * d * d)).powi(n as i32)).sqrt() } else { 0.0 });
+            low * high
+        }
+        BandShape::Gaussian => {
+            let l2 = std::f64::consts::LN_2;
+            (fine.map_or(1.0, |d| (-l2 * f2 * d * d).exp()) - coarse.map_or(0.0, |d| (-l2 * f2 * d * d).exp())).max(0.0)
+        }
+    }
+}
+
+/// Squared frequency (cycles per pixel) of each DCT index along an axis of length `n`.
+fn freq2(n: usize) -> Vec<f64> {
+    (0..n).map(|k| (k as f64 / (2.0 * n as f64)).powi(2)).collect()
+}
+
+multiversion! {
+    fn butter_row(row: &mut [f32], fy: &[f64], fx: f64, lp: f64, hp: f64, order: i32) {
+        for (v, f) in row.iter_mut().zip(fy) {
+            let f2 = fx + *f;
+            let mut g = 1.0f64;
+            if lp > 0.0 {
+                let q = f2 * lp;
+                let mut p = 1.0;
+                for _ in 0..order { p *= q; }
+                g /= (1.0 + p).sqrt();
+            }
+            if hp > 0.0 {
+                let q = 1.0 / (f2 * hp);
+                let mut p = 1.0;
+                for _ in 0..order { p *= q; }
+                g /= (1.0 + p).sqrt();
+            }
+            *v = (*v as f64 * g) as f32;
+        }
+    }
+}
+
+/// Filter by spatial frequency. `fine`: detail finer than this period (pixels) is removed;
+/// `coarse`: features coarser than this are removed. Either may be absent (low-pass or
+/// high-pass). The response is 1/sqrt(2) (Butterworth) or 1/2 (Gaussian) at a cut-off, and the
+/// image mean is always kept. The gain is never negative: if a Gaussian band's cut-offs are
+/// crossed, only the mean is left.
+pub fn bandpass(src: &[f32], w: usize, h: usize, fine: Option<f64>, coarse: Option<f64>, shape: BandShape, stop: &Stop) -> Res<Vec<f32>> {
+    let mut c = dct2(src, w, h, stop)?;
+    let dc = c[0];
+    let (fx, fy) = (freq2(w), freq2(h));
+    let lp = fine.map_or(0.0, |d| d * d);
+    let hp = coarse.map_or(0.0, |d| d * d);
+    let fyr = &fy;
+    c.par_chunks_mut(h).zip(fx.par_iter()).try_for_each(|(row, f)| {
+        stop.check()?;
+        match shape {
+            BandShape::Butterworth(n) => butter_row(row, fyr, *f, lp, hp, n as i32),
+            BandShape::Gaussian => {
+                let l2 = std::f64::consts::LN_2;
+                for (v, q) in row.iter_mut().zip(fyr) {
+                    let f2 = *f + *q;
+                    let keep = if lp > 0.0 { (-l2 * f2 * lp).exp() } else { 1.0 };
+                    let drop = if hp > 0.0 { (-l2 * f2 * hp).exp() } else { 0.0 };
+                    *v = (*v as f64 * (keep - drop).max(0.0)) as f32;
+                }
+            }
+        }
+        Ok::<(), Cancelled>(())
+    })?;
+    c[0] = dc;
+    idct2(c, w, h, stop)
+}
+
+// ---------------------------------------------------------------- polynomial background
+
+/// Solve a linear system by Gaussian elimination with partial pivoting.
+fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    for i in 0..n {
+        let p = (i..n).max_by(|&x, &y| a[x][i].abs().total_cmp(&a[y][i].abs())).unwrap();
+        a.swap(i, p);
+        b.swap(i, p);
+        let d = a[i][i];
+        if d.abs() < 1e-300 {
+            continue;
+        }
+        for r in i + 1..n {
+            let f = a[r][i] / d;
+            if f != 0.0 {
+                for c in i..n {
+                    a[r][c] -= f * a[i][c];
+                }
+                b[r] -= f * b[i];
+            }
+        }
+    }
+    for i in (0..n).rev() {
+        let mut v = b[i];
+        for c in i + 1..n {
+            v -= a[i][c] * b[c];
+        }
+        b[i] = if a[i][i].abs() < 1e-300 { 0.0 } else { v / a[i][i] };
+    }
+    b
+}
+
+/// Legendre polynomials P0..=Pn at t in [-1, 1]. They keep the fit well conditioned.
+fn legendre(t: f64, n: usize, out: &mut [f64]) {
+    out[0] = 1.0;
+    if n >= 1 {
+        out[1] = t;
+    }
+    for k in 2..=n {
+        out[k] = ((2 * k - 1) as f64 * t * out[k - 1] - (k - 1) as f64 * out[k - 2]) / k as f64;
+    }
+}
+
+/// Subtract a least-squares polynomial of total degree `order` in x and y, fitted on every
+/// s-th pixel with s = max(1, min(h, w) // 128), and add its mean back. Order 1 is the Python
+/// app's "flatten".
+pub fn flatten_poly(src: &[f32], w: usize, h: usize, order: usize, stop: &Stop) -> Res<Vec<f32>> {
+    let s = (w.min(h) / 128).max(1);
+    let terms: Vec<(usize, usize)> = (0..=order).flat_map(|i| (0..=order - i).map(move |j| (i, j))).collect();
+    let nt = terms.len();
+    let coord = |v: usize, n: usize| if n > 1 { 2.0 * v as f64 / (n - 1) as f64 - 1.0 } else { 0.0 };
+    let table = |n: usize| -> Vec<f64> {
+        let mut t = vec![0f64; n * (order + 1)];
+        for (v, c) in t.chunks_mut(order + 1).enumerate() {
+            legendre(coord(v, n), order, c);
+        }
+        t
+    };
+    let (px, py) = (table(w), table(h));
+    let ys: Vec<usize> = (0..h).step_by(s).collect();
+    let (ata, atb) = ys
+        .par_iter()
+        .fold(
+            || (vec![0f64; nt * nt], vec![0f64; nt], vec![0f64; nt]),
+            |(mut m, mut v, mut b), &y| {
+                for x in (0..w).step_by(s) {
+                    let val = src[y * w + x] as f64;
+                    if !val.is_finite() {
+                        continue;
+                    }
+                    for (t, &(i, j)) in terms.iter().enumerate() {
+                        b[t] = px[x * (order + 1) + i] * py[y * (order + 1) + j];
+                    }
+                    for a in 0..nt {
+                        v[a] += b[a] * val;
+                        for c in a..nt {
+                            m[a * nt + c] += b[a] * b[c];
+                        }
+                    }
+                }
+                (m, v, b)
+            },
+        )
+        .map(|(m, v, _)| (m, v))
+        .reduce(
+            || (vec![0f64; nt * nt], vec![0f64; nt]),
+            |(mut m, mut v), (n, u)| {
+                m.iter_mut().zip(&n).for_each(|(p, q)| *p += q);
+                v.iter_mut().zip(&u).for_each(|(p, q)| *p += q);
+                (m, v)
+            },
+        );
+    stop.check()?;
+    let mut a = vec![vec![0f64; nt]; nt];
+    for i in 0..nt {
+        for j in i..nt {
+            a[i][j] = ata[i * nt + j];
+            a[j][i] = ata[i * nt + j];
+        }
+    }
+    let coef = solve(a, atb);
+    let (terms, coef, px, py) = (&terms, &coef, &px, &py);
+    let mut out = vec![0f32; w * h];
+    let total: f64 = out
+        .par_chunks_mut(w)
+        .enumerate()
+        .map_init(
+            || vec![0f64; order + 1],
+            |by_x, (y, o)| {
+                if stop.stale() {
+                    return 0.0;
+                }
+                by_x.fill(0.0);
+                for (t, &(i, j)) in terms.iter().enumerate() {
+                    by_x[i] += coef[t] * py[y * (order + 1) + j];
+                }
+                let mut sum = 0.0;
+                for (x, v) in o.iter_mut().enumerate() {
+                    let p = &px[x * (order + 1)..(x + 1) * (order + 1)];
+                    let fit: f64 = p.iter().zip(by_x.iter()).map(|(a, b)| a * b).sum();
+                    let f = fit as f32;
+                    sum += f as f64;
+                    *v = src[y * w + x] - f;
+                }
+                sum
+            },
+        )
+        .sum();
+    stop.check()?;
+    let mean = (total / (w * h) as f64) as f32;
+    out.par_iter_mut().for_each(|v| *v += mean);
+    Ok(out)
+}
+
+/// Subtract a background image and add its mean back.
+pub fn subtract_keep_mean(src: &[f32], bg: &[f32]) -> Vec<f32> {
+    let mean = (bg.par_iter().map(|v| *v as f64).sum::<f64>() / bg.len().max(1) as f64) as f32;
+    src.par_iter().zip(bg.par_iter()).map(|(a, b)| a - b + mean).collect()
+}
+
+// ---------------------------------------------------------------- resizing
+
+/// Average blocks of `k` x `k` pixels. The last row and column of blocks may be partial.
+pub fn box_down(src: &[f32], w: usize, h: usize, k: usize) -> (Vec<f32>, usize, usize) {
+    let (nw, nh) = (w.div_ceil(k), h.div_ceil(k));
+    let mut out = vec![0f32; nw * nh];
+    out.par_chunks_mut(nw).enumerate().for_each_init(
+        || vec![0f32; nw],
+        |acc, (j, o)| {
+            acc.fill(0.0);
+            let (y0, y1) = (j * k, ((j + 1) * k).min(h));
+            for y in y0..y1 {
+                let row = &src[y * w..(y + 1) * w];
+                for (a, c) in acc.iter_mut().zip(row.chunks(k)) {
+                    *a += c.iter().sum::<f32>();
+                }
+            }
+            let ny = (y1 - y0) as f32;
+            for (x, (v, a)) in o.iter_mut().zip(acc.iter()).enumerate() {
+                let nx = (((x + 1) * k).min(w) - x * k) as f32;
+                *v = *a / (ny * nx);
+            }
+        },
+    );
+    (out, nw, nh)
+}
+
+/// Copy the rectangle (x0, y0, cw, ch).
+pub fn crop(src: &[f32], w: usize, x0: usize, y0: usize, cw: usize, ch: usize) -> Vec<f32> {
+    let mut out = vec![0f32; cw * ch];
+    out.par_chunks_mut(cw).enumerate().for_each(|(j, o)| {
+        let a = (y0 + j) * w + x0;
+        o.copy_from_slice(&src[a..a + cw]);
+    });
+    out
+}

@@ -1,0 +1,13 @@
+[workspace]
+members = ["app", "crates/colormaps", "crates/engine", "crates/gpu", "crates/pca", "crates/save"]
+exclude = ["experiments", "crates/n2v_train"]
+resolver = "3"
+
+[profile.release]
+debug = false
+
+# Fast enough to use while developing (image decoding loops are slow unoptimised).
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,290 @@
+//! A processed save covers every frame in the file, even those the viewer did not keep in memory.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use browse_core::export::{self, Format, Look, Request, What};
+use browse_core::layers::*;
+use rust_hdf5::H5File;
+use save_core::IfExists;
+
+const H: usize = 6;
+const W: usize = 8;
+
+fn pixel(frame: usize, y: usize, x: usize) -> f32 {
+    (frame * 1000 + y * 10 + x) as f32
+}
+
+/// A small Velox-style EMD: (rows, columns, frames).
+fn write_emd(path: &Path, frames: usize, chunked: bool) {
+    let f = H5File::create(path).unwrap();
+    let images = f.create_group("Data").unwrap().create_group("Image").unwrap();
+    let g = images.create_group("image0").unwrap();
+    // A second channel: the first one's pixels plus 5000.
+    let d: Vec<f32> = (0..H).flat_map(|y| (0..W).flat_map(move |x| (0..frames).map(move |k| pixel(k, y, x) + 5000.0))).collect();
+    images.create_group("image1").unwrap().new_dataset::<f32>().shape([H, W, frames]).create("Data").unwrap().write_raw(&d).unwrap();
+    if chunked {
+        let ds = g.new_dataset::<f32>().shape([H, W, frames]).chunk(&[H, W, 1]).create("Data").unwrap();
+        for k in 0..frames {
+            let d: Vec<f32> = (0..H).flat_map(|y| (0..W).map(move |x| pixel(k, y, x))).collect();
+            let bytes: Vec<u8> = d.iter().flat_map(|v| v.to_le_bytes()).collect();
+            ds.write_chunk_at(&[0, 0, k], &bytes).unwrap();
+        }
+    } else {
+        let d: Vec<f32> = (0..H).flat_map(|y| (0..W).flat_map(move |x| (0..frames).map(move |k| pixel(k, y, x)))).collect();
+        g.new_dataset::<f32>().shape([H, W, frames]).create("Data").unwrap().write_raw(&d).unwrap();
+    }
+    f.close().unwrap();
+}
+
+/// Adds 100, and fails on the frame whose first pixel is `fail_on`.
+struct Plus100 {
+    fail_on: Option<f32>,
+}
+
+impl Filter for Plus100 {
+    fn id(&self) -> &'static str {
+        "plus_100"
+    }
+    fn name(&self) -> &'static str {
+        "Plus 100"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(0)
+    }
+    fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
+        if self.fail_on == Some(p.data[0]) {
+            return Err(FilterError::Msg("no peaks found".into()));
+        }
+        Ok(p.data.iter().map(|v| v + 100.0).collect())
+    }
+}
+
+/// A request as the viewer makes it when only the first `held` frames fit in memory.
+fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option<f32>) -> Request {
+    let info = ImageInfo { w: W, h: H, channels: vec!["image".into()], ..Default::default() };
+    let data: Vec<f32> = (0..held).flat_map(|k| (0..H).flat_map(move |y| (0..W).map(move |x| pixel(k, y, x)))).collect();
+    let layers = vec![Layer::new(Arc::new(Plus100 { fail_on }), &info)];
+    Request {
+        path: out.to_path_buf(),
+        if_exists: IfExists::Refuse,
+        format,
+        what: What::Processed,
+        all_channels: false,
+        file: file.to_path_buf(),
+        file_key: 1,
+        channel: 0,
+        frame: 0,
+        nframes: held,
+        info,
+        data: Arc::new(data),
+        layers,
+        finished: vec![None; held],
+        look: Look { colormap: browse_core::Colormap::GREY, lo: 0.0, hi: 1.0, gamma: 1.0, scale_bar: false, percentiles: None },
+        threads: 2,
+        made: None,
+    }
+}
+
+fn run(r: &Request) -> Result<export::Outcome, String> {
+    export::run(r, Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new((0.0, String::new()))))
+}
+
+fn folder(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("stem_save_frames_{}_{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn check_all_frames(chunked: bool, name: &str) {
+    let d = folder(name);
+    let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
+    write_emd(&file, 5, chunked);
+    run(&request(&file, &out, 2, Format::Hspy, None)).unwrap();
+    let f = hdf5_pure::File::open(&out).unwrap();
+    let ds = f.dataset("Experiments/000_image/data").unwrap();
+    assert_eq!(ds.shape().unwrap(), vec![5, H as u64, W as u64], "every frame in the file must be saved");
+    let raw = ds.read_raw().unwrap();
+    let got: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    let want: Vec<f32> = (0..5).flat_map(|k| (0..H).flat_map(move |y| (0..W).map(move |x| pixel(k, y, x) + 100.0))).collect();
+    assert_eq!(got, want);
+    drop(f);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_processed_save_covers_frames_beyond_those_in_memory() {
+    check_all_frames(false, "plain");
+}
+
+#[test]
+fn a_processed_save_covers_frames_beyond_those_in_memory_when_chunked() {
+    check_all_frames(true, "chunked");
+}
+
+#[test]
+fn a_processed_save_is_titled_with_the_channel_name() {
+    let d = folder("title");
+    let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
+    write_emd(&file, 2, false);
+    let mut r = request(&file, &out, 2, Format::Hspy, None);
+    r.info.channels = vec!["Filtered iDPC".into(), "HAADF".into()];
+    run(&r).unwrap();
+    let f = hdf5_pure::File::open(&out).unwrap();
+    assert!(f.dataset("Experiments/000_Filtered iDPC/data").is_ok(), "the save should carry the channel's name");
+    drop(f);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_layer_failing_on_a_frame_not_in_memory_stops_the_save_and_writes_nothing() {
+    let d = folder("fails");
+    let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
+    write_emd(&file, 5, false);
+    let e = run(&request(&file, &out, 2, Format::Hspy, Some(pixel(4, 0, 0)))).err().expect("the save must stop");
+    assert!(e.contains("Plus 100") && e.contains("frame 5 of 5") && e.contains("no peaks found"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|x| x.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("in.emd")], "nothing may be left behind");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Replaces the image with the file's other channel.
+struct UsesOtherChannel;
+
+impl Filter for UsesOtherChannel {
+    fn id(&self) -> &'static str {
+        "uses_other"
+    }
+    fn name(&self) -> &'static str {
+        "Uses other channel"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn summary(&self, _: &Params, _: &ImageInfo) -> String {
+        String::new()
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, _: &Plane, _: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
+        cx.channels.get(1).map(|p| p.data.to_vec()).map_err(FilterError::Msg)
+    }
+}
+
+#[test]
+fn a_layer_using_another_channel_gets_the_same_frame_beyond_those_in_memory() {
+    let d = folder("channels");
+    let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
+    write_emd(&file, 5, false);
+    let mut r = request(&file, &out, 2, Format::Hspy, None);
+    r.layers = vec![Layer::new(Arc::new(UsesOtherChannel), &r.info)];
+    run(&r).unwrap();
+    let f = hdf5_pure::File::open(&out).unwrap();
+    let raw = f.dataset("Experiments/000_image/data").unwrap().read_raw().unwrap();
+    let got: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    let want: Vec<f32> = (0..5).flat_map(|k| (0..H).flat_map(move |y| (0..W).map(move |x| pixel(k, y, x) + 5000.0))).collect();
+    assert_eq!(got, want);
+    drop(f);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn viewer_and_saved_file_read_the_same_calibration_from_a_velox_file() {
+    let d = folder("calibration");
+    let file = d.join("in.emd");
+    {
+        let f = H5File::create(&file).unwrap();
+        let g = f.create_group("Data").unwrap().create_group("Image").unwrap().create_group("image0").unwrap();
+        let data: Vec<f32> = vec![0.0; H * W];
+        g.new_dataset::<f32>().shape([H, W]).create("Data").unwrap().write_raw(&data).unwrap();
+        let md = br#"{"BinaryResult":{"PixelSize":{"width":"2e-10","height":"3e-10"},"PixelUnitX":"m","Offset":{"x":"1e-9","y":"-1e-9"}}}"#;
+        let mut column = md.to_vec();
+        column.resize(200, 0);
+        g.new_dataset::<u8>().shape([200, 1]).create("Metadata").unwrap().write_raw(&column).unwrap();
+        f.close().unwrap();
+    }
+    let viewer = browse_core::reader::open(&file, 0).unwrap();
+    let saved = export::source_info(&file, 0).unwrap();
+    assert_eq!(viewer.unit, "m");
+    let pixel = viewer.scale.unwrap();
+    assert!((pixel * 1e9 - saved.x.scale).abs() < 1e-9 && saved.x.unit == "nm", "{pixel} m against {} {}", saved.x.scale, saved.x.unit);
+    assert!((saved.y.scale - 0.3).abs() < 1e-9 && (saved.x.offset - 1.0).abs() < 1e-9 && (saved.y.offset + 1.0).abs() < 1e-9);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_tiff_of_a_processed_stack_has_every_frame() {
+    let d = folder("tiff");
+    let (file, out) = (d.join("in.emd"), d.join("out.tif"));
+    write_emd(&file, 5, false);
+    run(&request(&file, &out, 2, Format::Tiff { sixteen_bit: false }, None)).unwrap();
+    // 5 frames of float32, after the header and directories.
+    let size = std::fs::metadata(&out).unwrap().len() as usize;
+    assert!(size >= 5 * H * W * 4, "only {size} bytes");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
+    use browse_core::{Colormap, GPU_WIDTH};
+    let d = folder("colours");
+    let file = d.join("in.emd");
+    write_emd(&file, 1, false);
+    let table = Colormap::gpu_table();
+    let (lo, hi) = (100.0f32, 157.0f32);
+    for m in [Colormap::GREY, Colormap::INFERNO, Colormap::TORCH, Colormap::TORCH.with_reversed(true), Colormap::from_key("ember_r").unwrap()] {
+        let mut r = request(&file, &d.join("unused.png"), 1, Format::Clipboard, None);
+        r.look = Look { colormap: m, lo, hi, gamma: 1.0, scale_bar: false, percentiles: None };
+        let im = run(&r).unwrap().image.expect("a picture for the clipboard");
+        assert_eq!((im.width, im.height), (W, H));
+        let row = &table[(m.gpu_row() * GPU_WIDTH * 4) as usize..][..(GPU_WIDTH * 4) as usize];
+        for y in 0..H {
+            for x in 0..W {
+                // The entry the screen's shader picks for this pixel.
+                let t = (pixel(0, y, x) + 100.0 - lo) / (hi - lo);
+                let k = (t * 255.0 + 0.5) as usize * 4;
+                assert_eq!(&im.rgba[(y * W + x) * 4..][..3], &row[k..k + 3], "{} at {x},{y}", m.key());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_image_made_from_a_4d_file_saves_from_memory_under_its_name() {
+    // The MIB file doesn't exist: nothing may be read from it.
+    let d = folder("made");
+    let (file, out) = (d.join("scan.mib"), d.join("out.hspy"));
+    for what in [What::Original, What::Processed] {
+        let _ = std::fs::remove_file(&out);
+        let mut r = request(&file, &out, 1, Format::Hspy, None);
+        r.what = what;
+        if what == What::Original {
+            r.layers.clear();
+        }
+        r.info.channels = vec!["Sum".into()];
+        r.info.scale = Some(0.25);
+        r.info.unit = "nm".into();
+        r.made = Some("iDPC".into());
+        run(&r).unwrap_or_else(|e| panic!("{what:?}: {e}"));
+        let f = hdf5_pure::File::open(&out).unwrap();
+        let ds = f.dataset("Experiments/000_iDPC/data").unwrap_or_else(|_| panic!("{what:?}: saved under its name"));
+        let got: Vec<f32> = ds.read_raw().unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let add = if what == What::Processed { 100.0 } else { 0.0 };
+        let want: Vec<f32> = (0..H).flat_map(|y| (0..W).map(move |x| pixel(0, y, x) + add)).collect();
+        assert_eq!(got, want, "{what:?}");
+        drop(f);
+        let back = export::source_info(&out, 0).unwrap();
+        assert!((back.x.scale - 0.25).abs() < 1e-9 && back.x.unit == "nm", "{what:?}: {} {}", back.x.scale, back.x.unit);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

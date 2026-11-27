@@ -1,0 +1,297 @@
+//! Full images for the main view, read in the background, with read-ahead: while one image
+//! is shown, the next and previous ones are read into memory, so flicking shows them at once.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::reader;
+use crate::thumb::ThumbMeta;
+
+pub struct Loaded {
+    pub key: u64,
+    pub channel: usize,
+    pub path: PathBuf,
+    pub meta: ThumbMeta,
+    /// `nframes` frames, one after another.
+    pub data: Arc<Vec<f32>>,
+    pub nframes: usize,
+    /// For images 6000 px or more across: every frame box-averaged 4 x 4, used when zoomed
+    /// far out so the GPU averages enough pixels to avoid false patterns.
+    pub small: Vec<f32>,
+    pub small_wh: (usize, usize),
+    /// False when only the first frame of a series was read (read-ahead); the full series is
+    /// read when the file is the one shown.
+    pub complete: bool,
+    /// Read because it is the image shown (not read-ahead): copy it to the GPU at full speed.
+    pub shown_now: bool,
+    /// Sorted sample of the pixel values (at most 2^18), for instant percentile contrast.
+    pub sorted: Vec<f32>,
+    /// 256-bin histogram between the 0.05 and 99.95 percentiles.
+    pub hist: Vec<u32>,
+    pub hist_range: (f32, f32),
+    pub read_ms: f64,
+    pub stats_ms: f64,
+    /// 0 for a file's own pixels. A 4D-STEM file's image changes with its virtual detector:
+    /// each new one has a new version, so nothing takes it for the one before.
+    pub version: u64,
+}
+
+impl Loaded {
+    pub fn percentile(&self, p: f64) -> f32 {
+        if self.sorted.is_empty() {
+            return 0.0;
+        }
+        let i = ((self.sorted.len() - 1) as f64 * (p / 100.0).clamp(0.0, 1.0)).round() as usize;
+        self.sorted[i]
+    }
+    pub fn bytes(&self) -> usize {
+        self.data.len() * 4
+    }
+}
+
+/// key, channel, path, and whether to read all frames of a series (only for the image shown).
+pub type Req = (u64, usize, PathBuf, bool);
+
+/// Most memory a series may take (as float32); longer series show their first frames only.
+pub const MAX_SERIES_BYTES: usize = 2 << 30;
+
+struct State {
+    want: Vec<Req>,
+    have: HashMap<(u64, usize), Result<Arc<Loaded>, String>>,
+    inflight: HashSet<(u64, usize)>,
+    stop: bool,
+}
+
+struct Shared {
+    m: Mutex<State>,
+    cv: Condvar,
+    budget: usize,
+    wake: Box<dyn Fn() + Send + Sync>,
+    /// Called on the loading thread with each new image (e.g. to copy it to the GPU there).
+    hook: Mutex<Option<Box<dyn Fn(&Arc<Loaded>) + Send + Sync>>>,
+}
+
+pub struct Loader {
+    sh: Arc<Shared>,
+}
+
+impl Loader {
+    /// `budget`: bytes of images to keep in memory.
+    pub fn new(threads: usize, budget: usize, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        let sh = Arc::new(Shared {
+            m: Mutex::new(State { want: vec![], have: HashMap::new(), inflight: HashSet::new(), stop: false }),
+            cv: Condvar::new(),
+            budget,
+            wake,
+            hook: Mutex::new(None),
+        });
+        for i in 0..threads.max(1) {
+            let sh = sh.clone();
+            std::thread::Builder::new().name(format!("load{i}")).spawn(move || worker(sh)).unwrap();
+        }
+        Loader { sh }
+    }
+
+    /// The image to show first, then the ones to read ahead, most likely first.
+    pub fn want(&self, list: Vec<Req>) {
+        let mut s = self.sh.m.lock().unwrap();
+        s.want = list;
+        evict(&mut s, self.sh.budget);
+        drop(s);
+        self.sh.cv.notify_all();
+    }
+
+    pub fn get(&self, key: u64, channel: usize) -> Option<Result<Arc<Loaded>, String>> {
+        self.sh.m.lock().unwrap().have.get(&(key, channel)).cloned()
+    }
+
+    pub fn set_hook(&self, f: Box<dyn Fn(&Arc<Loaded>) + Send + Sync>) {
+        *self.sh.hook.lock().unwrap() = Some(f);
+    }
+
+    /// Images currently held in memory.
+    pub fn held(&self) -> Vec<(u64, usize)> {
+        self.sh.m.lock().unwrap().have.keys().copied().collect()
+    }
+
+    pub fn clear(&self) {
+        self.sh.m.lock().unwrap().have.clear();
+    }
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.sh.m.lock().unwrap().stop = true;
+        self.sh.cv.notify_all();
+    }
+}
+
+/// Drop images not wanted any more, furthest-down-the-list first, until under budget.
+fn evict(s: &mut State, budget: usize) {
+    let rank: HashMap<(u64, usize), usize> = s.want.iter().enumerate().map(|(i, r)| ((r.0, r.1), i)).collect();
+    let total = |s: &State| s.have.values().map(|r| r.as_ref().map_or(0, |l| l.bytes())).sum::<usize>();
+    while total(s) > budget {
+        let Some(k) = s.have.keys().copied().max_by_key(|k| rank.get(k).copied().unwrap_or(usize::MAX)) else { break };
+        if rank.get(&k) == Some(&0) {
+            break; // never drop the one being shown
+        }
+        s.have.remove(&k);
+    }
+}
+
+fn load(key: u64, channel: usize, path: PathBuf, all: bool) -> Result<Loaded, String> {
+    let t = Instant::now();
+    let im = reader::open(&path, channel)?;
+    let plane = (im.w * im.h * 4).max(1);
+    let nframes = if all { im.frames.min((MAX_SERIES_BYTES / plane).max(1)) } else { 1 };
+    let data = im.frames_up_to(nframes)?;
+    let complete = all || im.frames == 1;
+    let read_ms = t.elapsed().as_secs_f64() * 1e3;
+    let mut l = loaded_from(key, channel, path, ThumbMeta::of(&im), data, nframes, 0);
+    l.complete = complete;
+    l.shown_now = all;
+    l.read_ms = read_ms;
+    Ok(l)
+}
+
+/// An image from pixels already in memory, `nframes` frames of `meta.w` x `meta.h`, with its
+/// statistics worked out.
+pub fn loaded_from(key: u64, channel: usize, path: PathBuf, meta: ThumbMeta, data: Vec<f32>, nframes: usize, version: u64) -> Loaded {
+    let (w, h) = (meta.w, meta.h);
+    let t = Instant::now();
+    let step = (data.len() >> 18).max(1);
+    let mut sorted: Vec<f32> = data.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let pick = |p: f64| if sorted.is_empty() { 0.0 } else { sorted[((sorted.len() - 1) as f64 * p) as usize] };
+    let (lo, hi) = (pick(0.0005), pick(0.9995));
+    let hi = if hi > lo { hi } else { lo + 1.0 };
+    let mut hist = vec![0u32; 256];
+    for v in &sorted {
+        let b = ((v - lo) / (hi - lo) * 256.0) as isize;
+        if (0..256).contains(&b) {
+            hist[b as usize] += 1;
+        }
+    }
+    let stats_ms = t.elapsed().as_secs_f64() * 1e3;
+    let (small, small_wh) = shrink4(&data, w, h, nframes);
+    Loaded { key, channel, path, meta, data: Arc::new(data), nframes, complete: true, shown_now: true, small, small_wh, sorted, hist, hist_range: (lo, hi), read_ms: 0.0, stats_ms, version }
+}
+
+/// 4 x 4 box average of every frame, for images 6000 px or more across (else empty).
+pub fn shrink4(data: &[f32], w: usize, h: usize, nframes: usize) -> (Vec<f32>, (usize, usize)) {
+    if w.max(h) < 6000 {
+        return (Vec::new(), (0, 0));
+    }
+    let (sw, sh) = (w.div_ceil(4), h.div_ceil(4));
+    let mut out = vec![0f32; sw * sh * nframes];
+    // One row of the shrunk copy at a time, on all cores: this also runs on the window's thread.
+    out.par_chunks_mut(sw).enumerate().for_each(|(j, dst)| {
+        let (f, row) = (j / sh, j % sh);
+        let src = &data[f * w * h..(f + 1) * w * h];
+        let mut cnt = vec![0u8; sw];
+        for y in row * 4..((row + 1) * 4).min(h) {
+            for (x, v) in src[y * w..(y + 1) * w].iter().enumerate() {
+                dst[x / 4] += *v;
+                cnt[x / 4] += 1;
+            }
+        }
+        for (d, c) in dst.iter_mut().zip(cnt) {
+            *d /= c.max(1) as f32;
+        }
+    });
+    (out, (sw, sh))
+}
+
+fn worker(sh: Arc<Shared>) {
+    crate::background_priority(1);
+    loop {
+        let (key, ch, path, all) = {
+            let mut s = sh.m.lock().unwrap();
+            loop {
+                if s.stop {
+                    return;
+                }
+                // Not read yet, or only its first frame was read and the whole series is wanted now.
+                let next = s
+                    .want
+                    .iter()
+                    .find(|r| {
+                        !s.inflight.contains(&(r.0, r.1))
+                            && match s.have.get(&(r.0, r.1)) {
+                                None => true,
+                                Some(Ok(l)) => r.3 && !l.complete,
+                                Some(Err(_)) => false,
+                            }
+                    })
+                    .cloned();
+                if let Some(r) = next {
+                    s.inflight.insert((r.0, r.1));
+                    break r;
+                }
+                s = sh.cv.wait(s).unwrap();
+            }
+        };
+        let r = std::panic::catch_unwind(|| load(key, ch, path, all))
+            .unwrap_or_else(|_| Err("unreadable (reader crashed)".into()))
+            .map(Arc::new);
+        let kept = {
+            let mut s = sh.m.lock().unwrap();
+            s.inflight.remove(&(key, ch));
+            // Still wanted? Otherwise it was stale: drop it.
+            if s.want.iter().any(|w| w.0 == key && w.1 == ch) {
+                s.have.insert((key, ch), r.clone());
+                evict(&mut s, sh.budget);
+                true
+            } else {
+                false
+            }
+        };
+        // Tell the hook (after it is in `have`, so anything checking what is held sees it).
+        if let (true, Ok(l)) = (kept, &r) {
+            if let Some(h) = sh.hook.lock().unwrap().as_ref() {
+                h(l);
+            }
+        }
+        (sh.wake)();
+    }
+}
+
+#[cfg(test)]
+mod shrink_tests {
+    use super::shrink4;
+
+    /// The same sum, one pixel at a time.
+    fn plain(data: &[f32], w: usize, h: usize, nframes: usize) -> Vec<f32> {
+        let (sw, sh) = (w.div_ceil(4), h.div_ceil(4));
+        let mut out = vec![0f32; sw * sh * nframes];
+        for f in 0..nframes {
+            let mut cnt = vec![0u8; sw * sh];
+            for y in 0..h {
+                for x in 0..w {
+                    let i = f * sw * sh + (y / 4) * sw + x / 4;
+                    out[i] += data[(f * h + y) * w + x];
+                    cnt[(y / 4) * sw + x / 4] += 1;
+                }
+            }
+            for (d, c) in out[f * sw * sh..(f + 1) * sw * sh].iter_mut().zip(cnt) {
+                *d /= c.max(1) as f32;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_shrunk_copy_is_exact_for_any_size_and_frame_count() {
+        for (w, h, n) in [(6000, 9, 1), (6001, 7, 2), (6003, 13, 3), (5, 6002, 2)] {
+            let data: Vec<f32> = (0..w * h * n).map(|i| ((i * 2654435761) % 65536) as f32 / 7.0).collect();
+            let (out, (sw, sh)) = shrink4(&data, w, h, n);
+            assert_eq!((sw, sh), (w.div_ceil(4), h.div_ceil(4)));
+            assert_eq!(out, plain(&data, w, h, n), "{w} x {h} x {n}");
+        }
+        assert_eq!(shrink4(&[1.0; 16], 4, 4, 1).1, (0, 0));
+    }
+}

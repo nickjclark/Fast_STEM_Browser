@@ -1,0 +1,583 @@
+//! The main area of the window, and the status line under it.
+
+use browse_core::loader::Loaded;
+use browse_core::{fmt_len, nice_scalebar};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense};
+
+use std::sync::Arc;
+
+use crate::compare::{self, Part, ViewMode, Which};
+use browse_core::layers::ViewKind;
+use crate::display::Active;
+use crate::display::Slot;
+use crate::overlays::{ImagePane, Shown};
+use crate::view::{self, MODE_DIVERGING, MODE_PLAIN};
+use crate::{App, pane};
+
+impl App {
+    /// What the main area and the small pane show now.
+    pub(crate) fn parts(&self) -> (Vec<Part>, Part) {
+        compare::layout_beside(self.layers.cmp.probe.is_some(), self.layers.cmp.mode, self.swapped, self.layers.fft_beside())
+    }
+
+    pub(crate) fn main_area(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let (parts, _) = self.parts();
+        if self.layers.cmp.probe.is_some() && self.layers.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
+            self.tiles_view(ui, rect);
+            return;
+        }
+        if let (true, [Part::Image(w)]) = (self.fourd_on(), parts.as_slice()) {
+            // A 4D-STEM file: its pattern on the left, the scan image on the right, each with its
+            // own Fit and 1:1; the components in a strip under both when there are some.
+            let w = *w;
+            let strip = if self.fourd_has_components() { 96.0 } else { 0.0 };
+            let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
+            let mid = beside_mid(panes, self.beside_split);
+            let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
+            let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
+            // Measuring goes to the pane last pressed.
+            if let Some(q) = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None }) {
+                if a.contains(q) {
+                    self.fourd.on_pattern = true;
+                } else if b.contains(q) {
+                    self.fourd.on_pattern = false;
+                }
+            }
+            self.fourd_pattern(ui, a);
+            let sb = self.slots.slot("main right");
+            self.draw_part(ui, b, Part::Image(w), true, sb, 0);
+            let pz = self.im;
+            self.fourd_pointer(ui, b, &pz);
+            if let Some(name) = self.fourd_image_name() {
+                self.part_label(ui, b, Which::Final, &name);
+            }
+            self.fourd_corner(ui, a, true);
+            self.fourd_corner(ui, b, false);
+            self.beside_divider(ui, panes, mid);
+            self.fourd_jobs(ui, panes);
+            if strip > 0.0 {
+                self.fourd_strip(ui, Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max));
+            }
+            self.layers.note_rect("cursor_echo", Rect::NOTHING);
+        } else if let [fft, left, right] = parts.as_slice() {
+            // The FFT beside a split (Bragg): the FFT on the left, the two halves sharing the right.
+            let mid = beside_mid(rect, self.beside_split);
+            let f = Rect::from_min_max(rect.min, Pos2::new(mid - 1.0, rect.bottom()));
+            let rest = Rect::from_min_max(Pos2::new(mid + 1.0, rect.top()), rect.max);
+            let m2 = rest.center().x;
+            let (a, b) = (Rect::from_min_max(rest.min, Pos2::new(m2 - 1.0, rest.bottom())), Rect::from_min_max(Pos2::new(m2 + 1.0, rest.top()), rest.max));
+            let (sf, sa, sb) = (self.slots.slot("main left"), self.slots.slot("main right"), self.slots.slot("main third"));
+            self.draw_part(ui, f, *fft, true, sf, 0);
+            self.draw_part(ui, a, *left, true, sa, 0);
+            self.draw_part(ui, b, *right, true, sb, 1);
+            self.beside_divider(ui, rect, mid);
+            self.part_label(ui, f, Which::Before, "Before");
+            self.part_label(ui, a, Which::Before, "Before");
+            self.part_label(ui, b, Which::After, "After");
+            if let Some(e) = ui.input(|i| i.pointer.hover_pos()).and_then(|q| echo_point(q, a, b)) {
+                self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
+                crosshair(ui, e);
+            } else {
+                self.layers.note_rect("cursor_echo", Rect::NOTHING);
+            }
+        } else if let [left, right] = parts.as_slice() {
+            // An FFT beside an image (Bragg): the divider can be dragged, and the right half says
+            // which version it is. Two of the same kind always get equal halves.
+            let beside = matches!((left, right), (Part::Fft(_), Part::Image(_)));
+            let mid = if beside { beside_mid(rect, self.beside_split) } else { rect.center().x };
+            let (a, b) = (Rect::from_min_max(rect.min, Pos2::new(mid - 1.0, rect.bottom())), Rect::from_min_max(Pos2::new(mid + 1.0, rect.top()), rect.max));
+            let (sa, sb) = (self.slots.slot("main left"), self.slots.slot("main right"));
+            self.draw_part(ui, a, *left, true, sa, 0);
+            self.draw_part(ui, b, *right, true, sb, 1);
+            if beside {
+                self.beside_divider(ui, rect, mid);
+            }
+            let name = |p: &Part| match p {
+                Part::Image(Which::Before) | Part::Fft(Which::Before) => ("Before", Which::Before),
+                Part::Image(Which::Residual) | Part::Fft(Which::Residual) => ("Residual", Which::Residual),
+                _ => ("After", Which::After),
+            };
+            let (ln, lw) = name(left);
+            let (rn, rw) = if beside { name(right) } else { ("After", Which::After) };
+            self.part_label(ui, a, lw, ln);
+            self.part_label(ui, b, rw, rn);
+            // The pointer's place, echoed in the other half: only between two of the same kind.
+            if let Some(e) = ui.input(|i| i.pointer.hover_pos()).filter(|_| !beside).and_then(|q| echo_point(q, a, b)) {
+                self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
+                crosshair(ui, e);
+            } else {
+                self.layers.note_rect("cursor_echo", Rect::NOTHING);
+            }
+        } else {
+            let s = self.slots.slot("main left");
+            self.draw_part(ui, rect, parts[0], true, s, 0);
+            if self.layers.original_selected() {
+                self.part_label(ui, rect, Which::Final, "Original");
+            } else if let (Some(text), Part::Image(_)) = (self.layer_view_label(), parts[0]) {
+                self.part_label(ui, rect, Which::Before, &text);
+                self.map_controls(ui, rect);
+            } else {
+            match parts[0] {
+                Part::Image(Which::Before) | Part::Fft(Which::Before) => self.part_label(ui, rect, Which::Before, "Before"),
+                Part::Image(Which::After) | Part::Fft(Which::After) => self.part_label(ui, rect, Which::After, "After"),
+                Part::Image(Which::Residual) | Part::Fft(Which::Residual) => self.part_label(ui, rect, Which::Residual, "Residual"),
+                _ => {}
+            }
+            }
+        }
+        self.swap_button(ui, rect);
+    }
+
+    /// The line between the FFT and the image (Bragg), at `mid`: drag it to share the width
+    /// differently, double-click it for equal halves.
+    fn beside_divider(&mut self, ui: &egui::Ui, rect: Rect, mid: f32) {
+        let grip = Rect::from_x_y_ranges(mid - 4.0..=mid + 4.0, rect.y_range());
+        let r = ui.interact(grip, ui.scope_id().with("beside divider"), Sense::click_and_drag());
+        if let (true, Some(q)) = (r.dragged(), r.interact_pointer_pos()) {
+            self.beside_split = beside_share(rect, q.x);
+        }
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if r.double_clicked() {
+            self.beside_split = 0.5;
+        }
+        let c = if r.hovered() || r.dragged() { Color32::from_gray(200) } else { Color32::from_gray(90) };
+        ui.painter().line_segment([Pos2::new(mid, rect.top()), Pos2::new(mid, rect.bottom())], egui::Stroke::new(2.0, c));
+    }
+
+    /// A small label saying which version a picture is, and if it isn't the finished result, what
+    /// it is instead. It sits below the caption row.
+    fn part_label(&self, ui: &egui::Ui, rect: Rect, which: Which, name: &str) {
+        let text = match self.layers.compare_note(which) {
+            Some(note) => format!("{name}  ·  {note}"),
+            None => name.to_string(),
+        };
+        let painter = ui.painter_at(rect);
+        let g = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+        let r = Rect::from_min_size(rect.left_top() + egui::vec2(6.0, 30.0), g.size() + egui::vec2(10.0, 5.0));
+        painter.rect_filled(r, 3.0, Color32::from_black_alpha(170));
+        painter.galley(r.min + egui::vec2(5.0, 2.0), g, Color32::WHITE);
+    }
+
+    /// One picture: an image or an FFT, in `rect`. `side` is the half of a split.
+    pub(crate) fn draw_part(&mut self, ui: &mut egui::Ui, rect: Rect, part: Part, in_main: bool, slot: usize, side: usize) {
+        self.drawn.push((part, rect, in_main));
+        match part {
+            Part::Image(w) => self.image_in(ui, rect, in_main, w, slot, side),
+            Part::Fft(w) if self.fft.polar.on => self.polar_in(ui, rect, slot, w, in_main, side),
+            Part::Fft(w) => self.fft_in(ui, rect, slot, w, in_main),
+        }
+    }
+
+    /// The image in `rect`, with its own pan and zoom: the main area's, or the small pane's.
+    pub(crate) fn image_in(&mut self, ui: &mut egui::Ui, rect: Rect, in_main: bool, which: Which, slot: usize, side: usize) {
+        let sel = self.sel_entry().cloned();
+        {
+            let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+            if resp.is_pointer_button_down_on() {
+                self.disp.active = Active::Image;
+            }
+            let ppp = ui.ctx().pixels_per_point();
+            let Some(e) = sel else {
+                self.empty_view(ui, rect);
+                self.pane_outline(ui, rect, Active::Image);
+                return;
+            };
+            let shown = self.shown.clone().filter(|s| s.key == e.key && s.channel == self.channel);
+            let Some(s) = shown else {
+                // Not read yet: show the thumbnail at once, sharpen when the image arrives.
+                if let Some(tex) = self.tiles.get(&e.key).and_then(|t| t.tex.as_ref()) {
+                    let [tw, th] = tex.size();
+                    let sc = (rect.width() / tw as f32).min(rect.height() / th as f32);
+                    let r2 = Rect::from_center_size(rect.center(), egui::vec2(tw as f32 * sc, th as f32 * sc));
+                    ui.painter().image(tex.id(), r2, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                let msg = if e.online {
+                    "Online-only file".to_string()
+                } else if let Some(Err(er)) = self.loader.get(e.key, self.channel) {
+                    format!("Can't show: {er}")
+                } else {
+                    "Reading…".to_string()
+                };
+                let g = ui.painter().layout_no_wrap(msg, egui::FontId::proportional(12.0), Color32::WHITE);
+                let br = Rect::from_min_size(rect.right_bottom() - g.size() - egui::vec2(24.0, 20.0), g.size() + egui::vec2(12.0, 6.0));
+                ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(150));
+                ui.painter().galley(br.min + egui::vec2(6.0, 3.0), g, Color32::WHITE);
+                self.pane_outline(ui, rect, Active::Image);
+                return;
+            };
+            let (w, h) = (s.meta.w as f32, s.meta.h as f32);
+            let mut view = if in_main { self.im } else { self.im_small };
+            view.apply_fit(rect, w, h);
+            let nm = crate::layers_ui::nm_of(&s);
+            let held = self.image_tools_input(ui, &resp, &ImagePane { rect, view: &view, w: s.meta.w, h: s.meta.h, nm_per_px: nm, main: in_main });
+            view.input(ui, &resp, rect, !held);
+            view.apply_fit(rect, w, h);
+            if in_main {
+                self.im = view;
+            } else {
+                self.im_small = view;
+            }
+            let origin = view.origin(rect);
+            let zoom = view.zoom;
+            if which == Which::Final || in_main {
+                self.layers_view_changed(&s, rect, origin, zoom);
+            }
+            let frame_now = self.frame.min(s.nframes.saturating_sub(1));
+            let raw = s.clone();
+            // What to draw. A version whose result hasn't arrived shows no picture: the file's image
+            // is still handed over, undrawn, so that GPU copies keep moving.
+            let is_source = self.layers.cmp.is_source(which);
+            let (s, draw_frame, plane, pixels, hide_base) = match self.layers.cmp.side(which) {
+                Some(_) if is_source => {
+                    let (plane, pixels) = compare::raw_pixels(&raw, frame_now, nm);
+                    (raw.clone(), frame_now, plane, pixels, false)
+                }
+                Some(q) => {
+                    let found = self.layers.cmp.pixels_of(which, &raw, frame_now, nm);
+                    let hide = q.full.is_none();
+                    let (plane, pixels) = found.unwrap_or_else(|| compare::raw_pixels(&raw, frame_now, nm));
+                    let (img, fr) = match &q.full {
+                        Some(f) if Arc::ptr_eq(f, &raw) => (f.clone(), q.frame),
+                        Some(f) => (f.clone(), 0),
+                        None => (raw.clone(), frame_now),
+                    };
+                    (img, fr, plane, pixels, hide)
+                }
+                None => {
+                    let (plane, pixels) = self.layers.final_pixels(&raw, frame_now);
+                    (self.layers.base_image(&raw), self.frame, plane, pixels, false)
+                }
+            };
+            let nm_per_px = pixels.nm_per_px;
+            // A frame past what the card holds is drawn on its own.
+            let mut past = false;
+            // How values become colours here, to pick the scale bar label's colour.
+            let looks_like;
+            {
+                let d = self.layers.stats_for(which, &s);
+                let look = self.disp.image;
+                let colouring = if which == Which::Residual {
+                    let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
+                    pane::Colouring { lo: -limit, hi: limit, gamma: look.residual.gamma, cmap: self.disp.shown(Slot::ImageResidual).gpu_row(), mode: MODE_DIVERGING }
+                } else {
+                    pane::Colouring { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, cmap: self.disp.shown(Slot::Image).gpu_row(), mode: MODE_PLAIN }
+                };
+                let shown_map = self.disp.shown(if which == Which::Residual { Slot::ImageResidual } else { Slot::Image });
+                looks_like = (colouring.lo, colouring.hi, colouring.gamma, shown_map);
+                let u = pane::uniforms(&self.gpu, &s, draw_frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
+                let overlay = match self.layers.cmp.side(which) {
+                    // The file's own image is already exact on any frame.
+                    Some(_) if is_source => None,
+                    Some(q) => q.overlay(&u, zoom * ppp),
+                    None => self.layers.overlay(&u, zoom * ppp),
+                };
+                // Nothing larger than the card allows is ever asked of it.
+                let overlay = overlay.filter(|o| self.gpu.fits(o.w, o.h));
+                let overlay = match overlay {
+                    None if !hide_base && Arc::ptr_eq(&s, &raw) => {
+                        let o = self.frame_past_gpu(&raw, draw_frame, &u);
+                        past = o.is_some();
+                        o
+                    }
+                    o => o,
+                };
+                let nothing = hide_base && overlay.is_none();
+                let primary = !self.primary_drawn;
+                self.primary_drawn = true;
+                pane::paint_part(ui, rect, slot, &s, u, overlay, primary, hide_base);
+                if nothing {
+                    let text = if self.layers.compare_note(which).is_some_and(|n| n.contains("stopped")) { "Not worked out: stopped" } else { "Working out…" };
+                    ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), self.pal.text3);
+                }
+            }
+            // The frame really on screen.
+            let want = self.frame.min(s.nframes.saturating_sub(1));
+            let held = self.gpu.frames_held(&s);
+            let drawn = if past { want } else { self.gpu.drawn_frame(view::gpu_id(&s), want).min(held - 1) };
+            // Pixel under the pointer.
+            if let Some(ptr) = resp.hover_pos() {
+                let q = (ptr - origin) / zoom;
+                if q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h {
+                    let (x, y) = (q.x as usize, q.y as usize);
+                    let v = match self.layers.cmp.side(which) {
+                        Some(_) if is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
+                        Some(q) => q.value_at(x, y),
+                        None => Some(self.layers.value_at(x, y).unwrap_or(s.data[drawn * s.meta.w * s.meta.h + y * s.meta.w + x])),
+                    };
+                    if let Some(v) = v {
+                        self.hover = Some((x, y, v));
+                    }
+                }
+            }
+            if which == Which::Before && in_main {
+                self.layer_view_draw(ui, rect, origin, zoom);
+            }
+            let shown = (!hide_base).then_some(Shown { side, plane, pixels: &pixels });
+            self.image_tools_draw(ui, &ImagePane { rect, view: &view, w: s.meta.w, h: s.meta.h, nm_per_px, main: in_main }, shown);
+            // Says so when the frame asked for is not on screen yet.
+            if which == Which::Final {
+                let arriving = (drawn != want).then(|| {
+                    if want >= held {
+                        format!("Frame {} too large for the GPU  ·  showing {}", want + 1, drawn + 1)
+                    } else {
+                        format!("Frame {} loading  ·  showing {}", want + 1, drawn + 1)
+                    }
+                });
+                if let Some(t) = self.layers.video_badge(self.frame).or(arriving) {
+                    let g = ui.painter().layout_no_wrap(t, egui::FontId::proportional(12.0), Color32::WHITE);
+                    let br = Rect::from_min_size(Pos2::new(rect.right() - g.size().x - 24.0, rect.top() + 10.0), g.size() + egui::vec2(12.0, 6.0));
+                    ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(180));
+                    ui.painter().galley(br.min + egui::vec2(6.0, 3.0), g, Color32::WHITE);
+                }
+            }
+            let light = |area: Rect| light_under(&pixels, origin, zoom, area, looks_like);
+            scale_bar(ui, rect, &s.meta.unit, s.meta.scale, zoom, &light);
+            self.pane_outline(ui, rect, Active::Image);
+            // A right-click a measuring tool used doesn't open the image's menu.
+            if !self.measure.took_right {
+                resp.context_menu(|ui| {
+                    if ui.button("Swap with the FFT").clicked() {
+                        self.swap_views();
+                        ui.close();
+                    }
+                    if ui.button("Copy all panels").clicked() {
+                        self.save.ask(crate::pane_export::Wanted::CopyAll);
+                        ui.close();
+                    }
+                });
+            }
+        }
+    }
+
+    /// A frame past what the graphics card holds, drawn on its own over the image. `None` if the
+    /// frame is on the card, or is too large for a single texture.
+    fn frame_past_gpu(&mut self, raw: &Arc<Loaded>, frame: usize, u: &view::Uniforms) -> Option<view::Overlay> {
+        let f = frame.min(raw.nframes.saturating_sub(1));
+        let (w, h) = (raw.meta.w, raw.meta.h);
+        if f < self.gpu.frames_held(raw) || !self.gpu.fits(w, h) {
+            return None;
+        }
+        let id = (raw.key, raw.channel, f);
+        if self.past_frame.as_ref().is_none_or(|x| x.0 != id) {
+            self.past_frame = Some((id, Arc::new(raw.data[f * w * h..(f + 1) * w * h].to_vec())));
+        }
+        let data = self.past_frame.as_ref()?.1.clone();
+        let mut o = *u;
+        o.w = w as u32;
+        o.h = h as u32;
+        o.ts = w.max(h).max(1) as u32;
+        o.ntx = 1;
+        o.frame = 0;
+        o.ntiles = 1;
+        o.sf = 0;
+        o.sw = 0;
+        o.sh = 0;
+        Some(view::Overlay { w, h, data, version: compare::raw_id(raw, f), u: o })
+    }
+
+    /// One line at the bottom: what the file is and what is under the pointer. Video controls sit
+    /// at its right, so that they never take space from the image.
+    pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.transport(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let small = |s: String, c: Color32| RichText::new(s).size(11.5).color(c);
+                let sel = self.sel_entry().cloned();
+                if let Some(e) = &sel {
+                    let room = (ui.available_width() * 0.34).clamp(90.0, 340.0);
+                    ui.allocate_ui(egui::vec2(room, 20.0), |ui| {
+                        ui.add(egui::Label::new(small(e.name.clone(), p.text)).truncate()).on_hover_text(e.name.clone());
+                    });
+                }
+                if let Some(s) = self.shown.as_ref().filter(|s| sel.as_ref().is_some_and(|e| e.key == s.key)) {
+                    ui.label(small(format!("{} × {} px", s.meta.w, s.meta.h), p.text2));
+                    let pixel = s.meta.scale.map_or("not calibrated".to_string(), |sc| format!("{} per pixel", fmt_len(sc, &s.meta.unit)));
+                    ui.label(small(pixel, p.text2));
+                }
+                if let (Some(s), Some((x, y, v))) = (&self.shown, self.hover) {
+                    let mut t = format!("x {x}  y {y}");
+                    if let Some(sc) = s.meta.scale {
+                        t += &format!("   {} , {}", fmt_len(x as f64 * sc, &s.meta.unit), fmt_len(y as f64 * sc, &s.meta.unit));
+                    }
+                    t += &format!("   value {}", if v.abs() >= 1e5 || (v != 0.0 && v.abs() < 1e-2) { format!("{v:.4e}") } else { format!("{v:.2}") });
+                    ui.label(small(t, p.text));
+                }
+                if let Some(h) = self.fft.hover {
+                    ui.label(small(reciprocal_text(h.g, h.calibrated), p.text));
+                }
+                if self.gpu.refused.load(std::sync::atomic::Ordering::Relaxed) {
+                    ui.label(small("GPU refused part of the image".into(), p.warn));
+                }
+            });
+        });
+    }
+
+    /// Play, frame and speed controls for a series. Laid out right to left.
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let sel = self.sel_entry().cloned();
+        let Some(s) = self.shown.clone().filter(|s| sel.as_ref().is_some_and(|e| e.key == s.key)) else { return };
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if s.meta.frames > 1 {
+            let fps_name = |v: f32| if v == 0.0 { "every refresh".to_string() } else { format!("{v:.0} fps") };
+            egui::ComboBox::from_id_salt("fps").selected_text(fps_name(self.fps)).show_ui(ui, |ui| {
+                for v in [5.0, 10.0, 30.0, 60.0, 0.0] {
+                    ui.selectable_value(&mut self.fps, v, fps_name(v));
+                }
+            });
+            let nf = s.nframes.max(1);
+            let mut f = self.frame.min(nf - 1);
+            let read = if s.nframes < s.meta.frames { format!("  ({} read)", s.nframes) } else { String::new() };
+            ui.label(RichText::new(format!("{} / {}{read}{}", f + 1, s.meta.frames, self.layers.video_label())).size(11.5).color(p.text2));
+            ui.spacing_mut().slider_width = 170.0;
+            let frames = ui.add(egui::Slider::new(&mut f, 0..=nf - 1).show_value(false));
+            if frames.changed() {
+                self.frame = f;
+                self.playing = false;
+                self.layers_step(&ui.ctx().clone());
+            }
+            self.layers.draw_frame_bar(ui, &frames, nf, &p);
+            if ui.small_button(if self.playing { "Pause" } else { "Play" }).clicked() {
+                self.playing = !self.playing;
+            }
+        }
+    }
+}
+
+/// The narrowest either side of the FFT-and-image divider may get, as a share of the width.
+const BESIDE_MIN: f32 = 0.2;
+
+/// Where the divider sits in `rect` for a share `s` of the width.
+fn beside_mid(rect: Rect, s: f32) -> f32 {
+    rect.left() + rect.width() * s.clamp(BESIDE_MIN, 1.0 - BESIDE_MIN)
+}
+
+/// The share of the width for a divider dragged to `x`.
+fn beside_share(rect: Rect, x: f32) -> f32 {
+    if rect.width() > 0.0 { ((x - rect.left()) / rect.width()).clamp(BESIDE_MIN, 1.0 - BESIDE_MIN) } else { 0.5 }
+}
+
+/// Where a pointer at `q` over one half of a split, `a` or `b`, falls in the other. Both halves
+/// are the same size and show the same view, so it is the same place relative to the half.
+pub(crate) fn echo_point(q: Pos2, a: Rect, b: Rect) -> Option<Pos2> {
+    if a.contains(q) {
+        Some(b.min + (q - a.min))
+    } else if b.contains(q) {
+        Some(a.min + (q - b.min))
+    } else {
+        None
+    }
+}
+
+/// A small crosshair, white on a dark edge, with a gap at its centre.
+fn crosshair(ui: &egui::Ui, at: Pos2) {
+    let painter = ui.painter();
+    for (w, c) in [(3.0, Color32::from_black_alpha(190)), (1.2, Color32::WHITE)] {
+        let s = egui::Stroke::new(w, c);
+        for d in [egui::vec2(1.0, 0.0), egui::vec2(-1.0, 0.0), egui::vec2(0.0, 1.0), egui::vec2(0.0, -1.0)] {
+            painter.line_segment([at + d * 3.0, at + d * 10.0], s);
+        }
+    }
+}
+
+/// A point of the FFT in words: |g|, the d-spacing, and the direction from the image's horizontal.
+pub(crate) fn reciprocal_text(g: [f64; 2], calibrated: bool) -> String {
+    let size = g[0].hypot(g[1]);
+    let (per, len) = if calibrated { ("/nm", "nm") } else { ("/px", "px") };
+    if size <= 0.0 {
+        return format!("|g| 0 {per}");
+    }
+    let angle = browse_core::layers::fft_view::angle_deg(g);
+    format!("|g| {size:.3} {per}   d {:.4} {len}   {angle:.1}°", 1.0 / size)
+}
+
+/// A scale bar at the bottom left of `rect`.
+/// Whether the image is light under `area` (screen points), as it is coloured on screen: the mean
+/// luminance of a grid of samples, through the contrast, gamma and colour map in `look`.
+fn light_under(pixels: &browse_core::layers::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: (f32, f32, f32, browse_core::Colormap)) -> bool {
+    let (lo, hi, gamma, map) = look;
+    let n = map.len().max(1);
+    let (mut sum, mut count) = (0.0f32, 0usize);
+    for j in 0..4 {
+        for i in 0..8 {
+            let q = Pos2::new(area.left() + area.width() * (i as f32 + 0.5) / 8.0, area.top() + area.height() * (j as f32 + 0.5) / 4.0);
+            let v = (q - origin) / zoom;
+            if v.x < 0.0 || v.y < 0.0 {
+                continue;
+            }
+            let (x, y) = (v.x as usize / pixels.step.max(1), v.y as usize / pixels.step.max(1));
+            if x >= pixels.w || y >= pixels.h {
+                continue;
+            }
+            let Some(&val) = pixels.data.get(pixels.offset + y * pixels.w + x) else { continue };
+            if !val.is_finite() {
+                continue;
+            }
+            let t = if hi > lo { ((val - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
+            let c = map.rgb(((t.powf(gamma.max(1e-3)) * (n - 1) as f32).round() as usize).min(n - 1));
+            sum += (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) / 255.0;
+            count += 1;
+        }
+    }
+    count > 0 && sum / count as f32 > 0.5
+}
+
+/// Text with a one-point outline in `edge` all round it.
+fn outlined_text(painter: &egui::Painter, at: Pos2, text: &str, font: egui::FontId, fill: Color32, edge: Color32) {
+    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+        painter.text(at + egui::vec2(dx, dy), egui::Align2::LEFT_BOTTOM, text, font.clone(), edge);
+    }
+    painter.text(at, egui::Align2::LEFT_BOTTOM, text, font, fill);
+}
+
+/// A scale bar at the bottom left of `rect`: a black bar with a white edge, its label above it
+/// from the bar's left end, white on a dark image and black on a light one (`light` tells which,
+/// for the area the label covers), each with an edge of the other colour.
+pub(crate) fn scale_bar(ui: &egui::Ui, rect: Rect, unit: &str, scale: Option<f64>, zoom: f32, light: &dyn Fn(Rect) -> bool) {
+    let Some(sc) = scale else { return };
+    let field = rect.width() as f64 / zoom as f64 * sc;
+    let (len, label) = nice_scalebar(field, unit);
+    if len <= 0.0 {
+        return;
+    }
+    let px = (len / sc) as f32 * zoom;
+    let painter = ui.painter_at(rect);
+    let font = egui::FontId::proportional(17.0);
+    let size = painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size();
+    let base = rect.left_bottom() + egui::vec2(20.0, -20.0);
+    let bar = Rect::from_min_size(base + egui::vec2(0.0, -6.0), egui::vec2(px, 6.0));
+    painter.rect_filled(bar.expand(1.5), 1.0, Color32::WHITE);
+    painter.rect_filled(bar, 0.0, Color32::BLACK);
+    let at = Pos2::new(bar.left(), bar.top() - 4.0);
+    let (fill, edge) = if light(Rect::from_min_size(at - egui::vec2(0.0, size.y), size)) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
+    outlined_text(&painter, at, &label, font, fill, edge);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fft_and_image_divider_stays_inside_the_area() {
+        let r = Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(1100.0, 500.0));
+        assert_eq!(beside_mid(r, 0.5), 600.0);
+        assert_eq!(beside_share(r, 800.0), 0.7);
+        // Dragged right to the edge, each side keeps a fifth.
+        assert_eq!(beside_share(r, 1090.0), 0.8);
+        assert_eq!(beside_mid(r, 0.0), 300.0);
+    }
+
+    #[test]
+    fn the_echo_is_at_the_same_place_in_the_other_half() {
+        let a = Rect::from_min_max(Pos2::new(0.0, 20.0), Pos2::new(99.0, 220.0));
+        let b = Rect::from_min_max(Pos2::new(101.0, 20.0), Pos2::new(200.0, 220.0));
+        assert_eq!(echo_point(Pos2::new(10.0, 50.0), a, b), Some(Pos2::new(111.0, 50.0)));
+        assert_eq!(echo_point(Pos2::new(150.0, 60.0), a, b), Some(Pos2::new(49.0, 60.0)));
+        assert_eq!(echo_point(Pos2::new(100.0, 60.0), a, b), None);
+    }
+}
