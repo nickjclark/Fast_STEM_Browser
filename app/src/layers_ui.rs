@@ -1796,7 +1796,7 @@ fn s_info(s: &Loaded) -> ImageInfo {
 pub(crate) fn opens_on(filter_id: &str) -> ViewMode {
     match filter_id {
         "gaussian" | "median" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" => ViewMode::SplitImage,
-        "fft" | "wiener" | "absf" => ViewMode::SplitFft,
+        "fft" | "fourier_noise" => ViewMode::SplitFft,
         "flatten" => ViewMode::Residual,
         _ => ViewMode::After,
     }

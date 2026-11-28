@@ -180,8 +180,11 @@ fn absf_keeps_weak_reflections_beside_strong_ones() {
         let kept = component(&o, n, wx, wy) / component(&a, n, wx, wy);
         let err = |x: &[f32]| (x.iter().zip(&clean).map(|(p, q)| (*p as f64 - q).powi(2)).sum::<f64>() / (n * n) as f64).sqrt();
         println!("weak spot {weak}: {:.1} % kept, error against the clean image {:.3} before, {:.3} after", kept * 100.0, err(&a), err(&o));
-        assert!(kept > 0.6, "{weak}: kept {kept}");
-        assert!(err(&o) < 0.5 * err(&a), "noise must still be reduced");
+        // Since the noise level is scaled to the bordered FFT (28 Nov) the whole noise comes off:
+        // the error falls to 0.14 of 0.6, against 0.26 before, and the faintest spot, at the noise
+        // floor, keeps 54 % instead of 67 %.
+        assert!(kept > if weak < 0.03 { 0.45 } else { 0.8 }, "{weak}: kept {kept}");
+        assert!(err(&o) < 0.3 * err(&a), "noise must still be reduced");
     }
 }
 
@@ -353,11 +356,14 @@ fn fft_filters_refuse_nan_and_infinite_pixels() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let mut a = clean.clone();
         a[5 * n + 7] = bad;
-        for id in ["fft", "wiener", "absf", "bragg"] {
+        for (id, method) in [("fft", 0), ("fourier_noise", 0), ("fourier_noise", 1), ("bragg", 0)] {
             // The peak mask looks at the pixels only once a spot is selected.
             let (out, _) = run(id, &Plane::new(n, n, a.clone()), (n, n), 1.0, |v| {
                 if id == "bragg" {
                     v[bragg::OBJECTS] = spots_value(&[10.0, 3.0], n, n);
+                }
+                if id == "fourier_noise" {
+                    v[1] = Value::Choice(method);
                 }
             });
             let got = match &out {
@@ -371,7 +377,7 @@ fn fft_filters_refuse_nan_and_infinite_pixels() {
             }
         }
     }
-    assert!(run("absf", &Plane::new(n, n, clean), (n, n), 1.0, |_| {}).0.is_ok());
+    assert!(run("fourier_noise", &Plane::new(n, n, clean), (n, n), 1.0, |v| v[1] = Value::Choice(1)).0.is_ok());
 }
 
 // ---------------------------------------------------------------- A15 mains with line sync

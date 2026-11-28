@@ -459,8 +459,7 @@ impl Registry {
         r.add(pca_layer::PatchPca::default());
         r.add(crate::n2v::filter::Noise2Void::default());
         r.add(filters::FftFilter);
-        r.add(filters::Wiener);
-        r.add(filters::Absf);
+        r.add(filters::FourierNoise);
         r.add(bragg::Bragg);
         r.add(filters::Flatten);
         r.add(filters::ScanLines::default());

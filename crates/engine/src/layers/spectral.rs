@@ -183,32 +183,45 @@ pub fn radial_power(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
 
 /// Periodic-plus-smooth decomposition: returns (periodic, smooth), which add up to `src`.
 pub fn periodic_smooth(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<(Vec<f32>, Vec<f32>)> {
-    let mut v = vec![0f32; w * h];
-    for x in 0..w {
-        let d = src[(h - 1) * w + x] - src[x];
-        v[x] += d;
-        v[(h - 1) * w + x] -= d;
-    }
-    for y in 0..h {
-        let d = src[y * w + w - 1] - src[y * w];
-        v[y * w] += d;
-        v[y * w + w - 1] -= d;
-    }
-    let mut sp = rfft2(&v, w, h, stop)?;
-    drop(v);
-    let tau = 2.0 * std::f64::consts::PI;
-    let cx: Vec<f64> = (0..sp.nx).map(|k| 2.0 * (tau * k as f64 / w as f64).cos()).collect();
-    let cy: Vec<f64> = (0..h).map(|k| 2.0 * (tau * k as f64 / h as f64).cos()).collect();
-    let cyr = &cy;
-    sp.data.par_chunks_mut(h).zip(cx.par_iter()).for_each(|(row, a)| {
-        for (z, b) in row.iter_mut().zip(cyr) {
-            let d = a + b - 4.0;
-            *z = if d.abs() < 1e-12 { C::new(0.0, 0.0) } else { *z / d as f32 };
-        }
-    });
-    let s = irfft2(sp, w, h, stop)?;
+    let s = irfft2(smooth_spectrum(src, w, h), w, h, stop)?;
     let p = src.par_iter().zip(s.par_iter()).map(|(a, b)| a - b).collect();
     Ok((p, s))
+}
+
+/// The FFT of the smooth part, without a 2-D transform. The smooth part solves a Poisson equation
+/// whose source is nonzero only along the edges: d, the jumps from the bottom row to the top, on
+/// the top and bottom rows; e, the jumps from the right column to the left, on the side columns.
+/// So its spectrum is (D(kx) (1 - e^(2 pi i ky / h)) + E(ky) (1 - e^(2 pi i kx / w))) over
+/// 2 cos(2 pi kx / w) + 2 cos(2 pi ky / h) - 4, with D and E their 1-D FFTs; zero at the mean.
+/// It took as long as two 2-D FFTs before.
+fn smooth_spectrum(src: &[f32], w: usize, h: usize) -> Spectrum {
+    let nx = w / 2 + 1;
+    let mut d: Vec<f32> = (0..w).map(|x| src[(h - 1) * w + x] - src[x]).collect();
+    let mut dk = vec![C::new(0.0, 0.0); nx];
+    real_plan(w).r2c.process(&mut d, &mut dk).expect("fft sizes");
+    let mut ek: Vec<C> = (0..h).map(|y| C::new(src[y * w + w - 1] - src[y * w], 0.0)).collect();
+    complex_plan(h, false).process(&mut ek);
+    let turn = |k: usize, n: usize| {
+        let a = std::f64::consts::TAU * k as f64 / n as f64;
+        (a.cos(), a.sin())
+    };
+    let wy: Vec<(f64, f64)> = (0..h).map(|k| turn(k, h)).collect();
+    let mut data = vec![C::new(0.0, 0.0); nx * h];
+    data.par_chunks_mut(h).enumerate().for_each(|(kx, col)| {
+        let (cx, sx) = turn(kx, w);
+        let dx = Complex::new(dk[kx].re as f64, dk[kx].im as f64);
+        for (ky, z) in col.iter_mut().enumerate() {
+            let (cy, sy) = wy[ky];
+            let den = 2.0 * cx + 2.0 * cy - 4.0;
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let e = Complex::new(ek[ky].re as f64, ek[ky].im as f64);
+            let v = dx * Complex::new(1.0 - cy, -sy) + e * Complex::new(1.0 - cx, -sx);
+            *z = C::new((v.re / den) as f32, (v.im / den) as f32);
+        }
+    });
+    Spectrum { nx, h, data }
 }
 
 /// Ring of equal spatial frequency for each FFT bin (rings are one bin wide along the longer
@@ -291,23 +304,22 @@ fn background_power(sp: &Spectrum, w: usize, r: Rings) -> Vec<f64> {
     m
 }
 
-/// Multiply every bin except the mean by `gain(kx, ky, z)`, transform back and restore the
-/// smooth part.
-fn apply_gain(mut sp: Spectrum, smooth: Option<Vec<f32>>, w: usize, h: usize, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
-    let dc = sp.data[0];
-    sp.data.par_chunks_mut(h).enumerate().try_for_each(|(kx, row)| {
+/// From the image's spectrum `f` and its smooth part's `s`: the periodic part's spectrum (f - s),
+/// every bin but the mean multiplied by `gain(kx, ky, bin)`, the smooth part added back if `keep`,
+/// transformed back. One inverse FFT, as the smooth part's spatial copy is never needed.
+fn filtered(mut f: Spectrum, s: &Spectrum, keep: bool, w: usize, h: usize, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
+    f.data.par_chunks_mut(h).zip(s.data.par_chunks(h)).enumerate().try_for_each(|(kx, (col, sm))| {
         stop.check()?;
-        for (ky, z) in row.iter_mut().enumerate() {
-            *z *= gain(kx, ky, *z);
+        for (ky, (z, b)) in col.iter_mut().zip(sm).enumerate() {
+            if kx == 0 && ky == 0 {
+                continue;
+            }
+            let per = *z - *b;
+            *z = per * gain(kx, ky, per) + if keep { *b } else { C::new(0.0, 0.0) };
         }
         Ok::<(), Cancelled>(())
     })?;
-    sp.data[0] = dc;
-    let mut out = irfft2(sp, w, h, stop)?;
-    if let Some(s) = smooth {
-        out.par_iter_mut().zip(s.par_iter()).for_each(|(a, b)| *a += *b);
-    }
-    Ok(out)
+    irfft2(f, w, h, stop)
 }
 
 /// Width of the border added around the image, in pixels.
@@ -332,6 +344,16 @@ pub(crate) fn fft_size(n: usize) -> usize {
         .unwrap()
 }
 
+/// The same, and even, so the real FFT along the rows works on half its length: a 2048 px image
+/// with its border was 2187 = 3^7 across, an FFT a third slower than one of 2250.
+fn fft_size_even(n: usize) -> usize {
+    let mut m = fft_size(n);
+    while m % 2 == 1 {
+        m = fft_size(m + 1);
+    }
+    m
+}
+
 /// Index into `0..n` after reflecting about the image's edges.
 #[inline]
 fn reflect(i: isize, n: usize) -> usize {
@@ -351,7 +373,7 @@ struct Bordered {
 impl Bordered {
     fn new(w: usize, h: usize) -> Self {
         let pad = EDGE_PAD.min(w.min(h) / 2);
-        let (bw, bh) = (fft_size(w + 2 * pad), fft_size(h + 2 * pad));
+        let (bw, bh) = (fft_size_even(w + 2 * pad), fft_size_even(h + 2 * pad));
         Bordered { w: bw, h: bh, x0: (bw - w) / 2, y0: (bh - h) / 2 }
     }
 
@@ -410,10 +432,8 @@ impl Bordered {
     #[allow(clippy::too_many_arguments)]
     fn run(&self, src: &[f32], w: usize, h: usize, waves: &[Wave], keep_smooth: bool, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
         let pass = |x: &[f32], keep: bool| -> Res<Vec<f32>> {
-            let (p, s) = periodic_smooth(x, self.w, self.h, stop)?;
-            let sp = rfft2(&p, self.w, self.h, stop)?;
-            drop(p);
-            apply_gain(sp, keep.then_some(s), self.w, self.h, stop, &gain)
+            let f = rfft2(x, self.w, self.h, stop)?;
+            filtered(f, &smooth_spectrum(x, self.w, self.h), keep, self.w, self.h, stop, &gain)
         };
         let mut x = self.filled(src, w, h, waves);
         stop.check()?;
@@ -496,9 +516,13 @@ fn tapered(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<(Spectrum, f64)>
     Ok((rfft2(&c, w, h, stop)?, power(&hx) * power(&hy)))
 }
 
-/// Noise power in each ring of the bordered image's FFT, from the tapered spectrum. The noise
-/// comes from the image's own pixels, so its power per bin doesn't depend on the border.
+/// Noise power in each ring of the bordered image's FFT, from the tapered spectrum of the image.
+/// The border is filled with the image's own pixels, reflected, so it carries the same noise per
+/// pixel, and the noise power per bin grows with the number of pixels transformed: the image's
+/// level is scaled by the bordered area over the image's. Without that, the filters took off a
+/// quarter of the noise at 128 px (its border doubles each side) and 88 % at 2048 px.
 fn noise_rings(sp: &Spectrum, gain: f64, w: usize, h: usize, big: Rings, b: Bordered) -> Vec<f64> {
+    let area = (b.w * b.h) as f64 / (w * h) as f64;
     let mut m = background_power(sp, w, Rings::new(w, h));
     if m.len() > 1 {
         m[0] = m[1];
@@ -510,7 +534,7 @@ fn noise_rings(sp: &Spectrum, gain: f64, w: usize, h: usize, big: Rings, b: Bord
             let t = q as f64 * to_image;
             let i = (t as usize).min(last);
             let f = t - i as f64;
-            (m[i] * (1.0 - f) + m[(i + 1).min(last)] * f) / gain
+            (m[i] * (1.0 - f) + m[(i + 1).min(last)] * f) * area / gain
         })
         .collect()
 }
@@ -926,6 +950,68 @@ mod tests {
         assert!((middle - want).abs() < 0.03, "noise level {middle}, expected {want}");
         assert_eq!(n.freq.len(), 128);
         assert_eq!((n.freq[0], *n.freq.last().unwrap()), (1.0 / 256.0, 0.5));
+    }
+
+    #[test]
+    fn the_smooth_part_s_spectrum_is_the_2d_one() {
+        // The way it was done before: the edge jumps as an image, its 2-D FFT, divided.
+        for (w, h) in [(64, 48), (45, 70), (128, 128)] {
+            let src: Vec<f32> = white(w, h, 2.0).iter().enumerate().map(|(i, v)| v + (i % w) as f32 * 0.3 + (i / w) as f32 * 0.1).collect();
+            let mut v = vec![0f32; w * h];
+            for x in 0..w {
+                let d = src[(h - 1) * w + x] - src[x];
+                v[x] += d;
+                v[(h - 1) * w + x] -= d;
+            }
+            for y in 0..h {
+                let d = src[y * w + w - 1] - src[y * w];
+                v[y * w] += d;
+                v[y * w + w - 1] -= d;
+            }
+            let mut want = rfft2(&v, w, h, &Stop::never()).unwrap();
+            let tau = std::f64::consts::TAU;
+            for kx in 0..want.nx {
+                for ky in 0..h {
+                    let d = 2.0 * (tau * kx as f64 / w as f64).cos() + 2.0 * (tau * ky as f64 / h as f64).cos() - 4.0;
+                    let z = &mut want.data[kx * h + ky];
+                    *z = if d.abs() < 1e-12 { C::new(0.0, 0.0) } else { *z / d as f32 };
+                }
+            }
+            let got = smooth_spectrum(&src, w, h);
+            let scale = want.data.iter().map(|z| z.norm()).fold(0f32, f32::max);
+            let worst = got.data.iter().zip(&want.data).map(|(a, b)| (a - b).norm()).fold(0f32, f32::max);
+            assert!(worst < 1e-4 * scale, "{w} x {h}: {worst} of {scale}");
+        }
+    }
+
+    #[test]
+    fn the_filters_take_off_the_same_share_of_noise_at_any_size() {
+        // On white noise with the noise level exact, Wiener at strength 1 leaves
+        // E[(x - 1)^2 / x; x > 1] = E1(1) = 0.219 of the variance (x = P / N exponential). Before the
+        // level was scaled to the bordered area, 128 px kept far more than 2048 px did.
+        let var = |v: &[f32]| {
+            let m = v.iter().map(|x| *x as f64).sum::<f64>() / v.len() as f64;
+            v.iter().map(|x| (*x as f64 - m).powi(2)).sum::<f64>() / v.len() as f64
+        };
+        let mut kept = vec![];
+        for n in [128, 512, 2048] {
+            let a = white(n, n, 3.0);
+            let o = wiener(&a, n, n, 1.0, &Stop::never()).unwrap();
+            kept.push(var(&o) / var(&a));
+        }
+        // Measured 0.175, 0.154, 0.191: the background estimate errs a little high.
+        for k in &kept {
+            assert!((0.12..0.26).contains(k), "share kept {kept:?}");
+        }
+        let spread = kept.iter().cloned().fold(f64::MIN, f64::max) - kept.iter().cloned().fold(f64::MAX, f64::min);
+        assert!(spread < 0.06, "share kept {kept:?}");
+        // ABSF at strength 1 takes off the mean noise amplitude: less than Wiener at 1, the same at
+        // every size.
+        let absf_kept: Vec<f64> = [128, 2048].iter().map(|&n| {
+            let a = white(n, n, 3.0);
+            var(&absf(&a, n, n, 1.0, &Stop::never()).unwrap()) / var(&a)
+        }).collect();
+        assert!((absf_kept[0] - absf_kept[1]).abs() < 0.05, "ABSF share kept {absf_kept:?}");
     }
 
     #[test]

@@ -55,8 +55,8 @@ fn refusing() -> Vec<(&'static str, &'static str, Set)> {
         ("scanlines", "default", |_| {}),
         ("patch_pca", "default", |_| {}),
         ("fft", "default", |_| {}),
-        ("wiener", "default", |_| {}),
-        ("absf", "default", |_| {}),
+        ("fourier_noise", "Wiener", |_| {}),
+        ("fourier_noise", "ABSF", |v| v[1] = Value::Choice(1)),
         ("bragg", "default", |v| v[bragg::OBJECTS] = bragg::to_value(&[bragg::Object::spot([32.0 / N as f64, 0.0], true)])),
     ]
 }

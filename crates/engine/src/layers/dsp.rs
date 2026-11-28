@@ -787,14 +787,20 @@ impl Dct {
 
 /// Swap rows and columns: `src` has rows of `w`, the result has rows of `h`.
 pub(crate) fn transpose<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h: usize) -> Vec<T> {
-    const BLOCK: usize = 32;
+    // A task per 16 columns (70 at 2048 px with an FFT border, against 35 of 32 before), each in
+    // tiles of 64 rows, so both what is read and what is written stay in the core's cache.
+    const BLOCK: usize = 16;
+    const TILE: usize = 64;
     let mut dst = vec![T::default(); w * h];
     dst.par_chunks_mut(BLOCK * h).enumerate().for_each(|(b, chunk)| {
-        let cols = chunk.len() / h;
-        for y in 0..h {
-            let s = &src[y * w + b * BLOCK..y * w + b * BLOCK + cols];
-            for (c, v) in s.iter().enumerate() {
-                chunk[c * h + y] = *v;
+        let (cols, x0) = (chunk.len() / h, b * BLOCK);
+        for y0 in (0..h).step_by(TILE) {
+            let y1 = (y0 + TILE).min(h);
+            for c in 0..cols {
+                let out = &mut chunk[c * h + y0..c * h + y1];
+                for (k, o) in out.iter_mut().enumerate() {
+                    *o = src[(y0 + k) * w + x0 + c];
+                }
             }
         }
     });

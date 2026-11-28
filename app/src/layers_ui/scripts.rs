@@ -166,7 +166,7 @@ impl App {
                 sc.next(14);
             }
             14 if sc.events.is_empty() && el > 0.25 => {
-                let Some(r) = self.layers.rects.get("add_wiener").copied() else {
+                let Some(r) = self.layers.rects.get("add_fourier_noise").copied() else {
                     sc.res.insert("filters_menu".into(), json!({"ok": false, "why": "Filters menu did not open"}));
                     sc.next(16);
                     return false;
@@ -177,7 +177,7 @@ impl App {
             15 if sc.events.is_empty() && el > 0.3 => {
                 let st = &self.layers.stacks[&k];
                 let top = st.layers.last().map(|l| l.filter.id());
-                sc.res.insert("filters_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("wiener")}));
+                sc.res.insert("filters_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("fourier_noise")}));
                 sc.next(16);
             }
             16 => {

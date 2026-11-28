@@ -76,11 +76,13 @@ Speed (Nick: speed over exact match)
       on a processor without bfloat16 (speed list)
 - [x] Patch-PCA's large-patch products in 32-bit, and split by result across cores: 34,759
       patches of 125 px took 10.3 s on 32 threads, now 2.5 s (`crates/pca/README.md`)
-- [ ] Wiener and ABSF bordered to a size the FFT does fast
+- [x] Wiener and ABSF bordered to a size the FFT does fast: an even one, the smooth part's
+      spectrum worked out from the edges (2 FFTs a pass instead of 4), a finer transpose. 2048 px:
+      167 to 96 ms; 4096 px: 471 to 314 ms
 
 Filters
-- [ ] Wiener and ABSF as one radial Fourier filter, Amplitude (ABSF) or Power (Wiener), its other
-      settings in the bottom bar
+- [x] Wiener and ABSF as one radial Fourier filter, Amplitude (ABSF) or Power (Wiener), its other
+      settings in the bottom bar: Wiener / ABSF, Method
 - [ ] A real-space Wiener filter (local mean and variance in a window) among the ordinary filters
 - [ ] Patch-PCA: automatic size 0.8 nm where 1 nm would be over about 64 px; the size in pixels
       under the slider; the slider in the bottom bar, not the side panel. Its view still needs
@@ -284,9 +286,10 @@ Things only a person at the screen can check. Nick judges anything about the loo
       components left out, Centre spike fix, Noise scaling, Sub-pixel alignment, second pass
 - [x] FFT peak mask (Bragg) rebuilt: spots, hexagons and rectangles placed by hand, orders, Fit,
       Keep and Remove, twist and moiré, Duplicate (`docs/bragg_design.md`)
-- [ ] Wiener and ABSF remove too little noise, by an amount that depends on image size (25 % of the
+- [x] Wiener and ABSF remove too little noise, by an amount that depends on image size (25 % of the
       true noise level at 128 px, 88 % at 2048 px). Caused by the FFT edge fix; Nick: a bug from
-      the padding
+      the padding. Fixed 28 Nov: the noise measured on the image is scaled to the bordered
+      FFT's area; the same share now comes off at 128, 512 and 2048 px
 - [ ] Bragg: the scripted window check has no steps for it yet
 - [ ] Bragg: lattice labels on the image (spacings are in the list)
 - [ ] Patch-PCA: flick through components one at a time with the eigen-template large

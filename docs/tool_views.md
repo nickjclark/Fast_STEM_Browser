@@ -69,9 +69,10 @@ input under the filter's response in the settings bar, with the cut-offs dragged
 the mask and its rings over the FFT; Shape and Order set the falloff. Missing: nothing from the
 spec; Nick to judge whether the plot belongs in the main area while the layer is selected.
 
-### Wiener and ABSF
-Setting: Strength. Want: the radial profile with the noise level they measured (built, in the
-settings bar); Split FFT; Residual. Nick: Wiener is probably an ordinary filter; ABSF undecided.
+### Wiener / ABSF
+One filter since 28 Nov (Nick: the same idea on the power or the amplitude). Settings: Strength;
+Method, Power (Wiener) or Amplitude (ABSF), in the bottom bar. Want: the radial profile with the
+noise level it measured (built, in the settings bar); Split FFT (opens on it); Residual.
 
 ### FFT peak mask (Bragg)
 Rebuilt 25 Nov (`docs/bragg_design.md`): the FFT of its input beside the image, apertures placed
@@ -120,8 +121,7 @@ Split FFT) now do what a tool window's Removed and FFT views did.
 | Non-local means | Strength, patch, search, patch weighting, search shape | The noise level is measured and can't be seen or typed in. Patch and search are not scaled on a reduced preview, so the preview can differ from the result | The measured noise level, shown. A region to test settings on |
 | Patch-PCA | Patch size (nm), peak distance, threshold, components, channels, Patches from, components left out, centre spike fix, noise scaling, sub-pixel alignment, patch shape; a second pass as a second filter | Exact or fast solver. Which channel places the patches | Add or remove peaks by hand. Flicking through components one at a time |
 | FFT filter | Keep, the band, Sharpness, Show on FFT | Masks that aren't rings: wedges, or notches at chosen spots. Separate x and y cut-offs | Drag the cut-off rings on the 2D FFT. They can only be dragged on the plot |
-| Wiener | Strength | One slider hides real choices. The noise estimate is fixed (ring background, leaving out spots above 4 x the mean), as are the ring width and the lowest gain | Choose or draw the noise curve on the plot. Protect chosen spots |
-| ABSF | Strength | As Wiener: the noise estimate and ring width are fixed. There is no limit on how far an amplitude can be cut | As Wiener |
+| Wiener / ABSF | Strength, Method (Power or Amplitude) | The noise estimate is fixed (ring background, leaving out spots above 4 x the mean), as are the ring width and the lowest gain. Amplitude has no limit on how far an amplitude can be cut | Choose or draw the noise curve on the plot. Protect chosen spots |
 | FFT peak mask (Bragg) | Aperture (shared, or per spot or lattice), Softness, spots and lattices with orders, Keep or Remove | The image mean is always kept, with no way to leave it out | Lattice labels on the image |
 | Background flatten | Method, order, sigma, ball radius | Sigma is in px only. Fitting only part of the image, leaving out features. Output the background instead of the corrected image | Draw the region to fit (Residual shows the background) |
 | Scan-line correction | Direction, brightness, shift, strength, show | One Strength covers both corrections. Fixed: largest shift (6 px), trend windows, the test for regular patterns, the correlation a line needs to be moved | Exclude lines by hand on the plot. See which lines were left alone and why |

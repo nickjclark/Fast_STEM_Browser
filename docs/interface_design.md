@@ -91,7 +91,7 @@ Tools that need one, none designed yet:
 - Bragg mask
 - Lattice fitting
 - Patch-PCA
-- ABSF and Wiener
+- Wiener / ABSF
 - Mains noise
 - Scan lines
 - Noise2Void
@@ -254,8 +254,7 @@ These show as soon as a row is opened. Everything else is in the settings bar. F
 | Despike | Threshold, Radius | Window |
 | Patch-PCA | Patch size, Components | Peak distance and threshold, Channels, Patches from, scree plot, run on all frames |
 | FFT filter | Everything in the row: the plot, Keep, the band, Sharpness, Show on FFT | No settings bar |
-| Wiener | Strength | |
-| ABSF | Strength | |
+| Wiener / ABSF | Strength | Method |
 | FFT peak mask (Bragg) | Aperture, Softness | Spots and lattices placed on the FFT, and their list |
 | Background flatten | Method, and the one setting that method uses | |
 | Scan-line correction | Brightness, Shift, Strength | Fast scan, Show |

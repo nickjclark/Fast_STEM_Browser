@@ -279,9 +279,9 @@ impl Filter for FftFilter {
     }
 }
 
-// ---------------------------------------------------------------- Wiener, ABSF
+// ---------------------------------------------------------------- Wiener / ABSF
 
-/// What ABSF and Wiener show in the settings bar: the radial FFT, the measured noise, and the level the
+/// What Wiener / ABSF shows in the settings bar: the radial FFT, the measured noise, and the level the
 /// filter takes off at this strength, which is `factor` times the noise power.
 fn noise_data(p: &Plane, info: &ImageInfo, factor: f64, stop: &Stop) -> Result<ToolData, FilterError> {
     require_finite(p)?;
@@ -299,77 +299,51 @@ fn noise_data(p: &Plane, info: &ImageInfo, factor: f64, stop: &Stop) -> Result<T
     Ok(ToolData { charts: vec![chart], ..Default::default() })
 }
 
-pub struct Wiener;
+/// Wiener and ABSF, one filter (Nick, 28 Nov): both measure the noise in each ring of the FFT and
+/// take it off every bin, Wiener from the power (gain `(P - strength x N) / P`), ABSF from the
+/// amplitude (`strength x sqrt(pi / 4 x N)` off each amplitude, keeping the phase).
+pub struct FourierNoise;
 
-impl Filter for Wiener {
+/// The setting choosing Wiener (0) or ABSF (1).
+pub const FOURIER_METHOD: usize = 1;
+const FOURIER_METHODS: &[&str] = &["Power (Wiener)", "Amplitude (ABSF)"];
+
+impl Filter for FourierNoise {
     fn main_settings(&self) -> &'static [usize] {
         &[0]
     }
     fn details_tab(&self) -> Option<&'static str> {
         Some("Noise")
     }
-    /// Gain is `(P - strength x N) / P`, so the level taken off is `strength x N`.
+    /// The level taken off, as a multiple of the noise power: the strength for Wiener; for ABSF,
+    /// whose amplitude subtracted squared is this power, `strength^2 x pi / 4`.
     fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
-        noise_data(p, info, v[0].num(), stop)
+        let s = v[0].num();
+        noise_data(p, info, if v[FOURIER_METHOD].choice() == 1 { s * s * std::f64::consts::FRAC_PI_4 } else { s }, stop)
     }
     fn group(&self) -> &'static str {
         "FFT"
     }
     fn id(&self) -> &'static str {
-        "wiener"
+        "fourier_noise"
     }
     fn name(&self) -> &'static str {
-        "Wiener (FFT)"
+        "Wiener / ABSF"
     }
     fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
-        vec![num("Strength", 0.0, 3.0, false, false, Unit::None, 1.0)]
+        vec![num("Strength", 0.0, 3.0, false, false, Unit::None, 1.0), choice("Method", FOURIER_METHODS, 0)]
     }
     fn summary(&self, v: &Params, _: &ImageInfo) -> String {
-        format!("strength {:.2}", v[0].num())
+        let m = if v[FOURIER_METHOD].choice() == 1 { "amplitude" } else { "power" };
+        format!("{m}, strength {:.2}", v[0].num())
     }
     fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
         None
     }
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         require_finite(p)?;
-        Ok(spectral::wiener(&p.data, p.w, p.h, v[0].num(), cx.stop)?)
-    }
-}
-
-pub struct Absf;
-
-impl Filter for Absf {
-    fn main_settings(&self) -> &'static [usize] {
-        &[0]
-    }
-    fn details_tab(&self) -> Option<&'static str> {
-        Some("Noise")
-    }
-    /// It subtracts `strength x sqrt(pi / 4 x N)` from each amplitude, which squared is this power.
-    fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
-        noise_data(p, info, v[0].num().powi(2) * std::f64::consts::FRAC_PI_4, stop)
-    }
-    fn group(&self) -> &'static str {
-        "FFT"
-    }
-    fn id(&self) -> &'static str {
-        "absf"
-    }
-    fn name(&self) -> &'static str {
-        "ABSF (FFT background)"
-    }
-    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
-        vec![num("Strength", 0.0, 2.0, false, false, Unit::None, 1.0)]
-    }
-    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
-        format!("strength {:.2}", v[0].num())
-    }
-    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
-        None
-    }
-    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
-        require_finite(p)?;
-        Ok(spectral::absf(&p.data, p.w, p.h, v[0].num(), cx.stop)?)
+        let s = v[0].num();
+        Ok(if v[FOURIER_METHOD].choice() == 1 { spectral::absf(&p.data, p.w, p.h, s, cx.stop)? } else { spectral::wiener(&p.data, p.w, p.h, s, cx.stop)? })
     }
 }
 
@@ -1337,17 +1311,17 @@ mod tests {
         let p = noise(21);
         let stop = Stop::never();
         let level = |d: &ToolData, s: usize, i: usize| d.charts[0].series[s].points[i][1];
-        let wiener = Wiener.tool_data(&p, &vec![Value::Num(2.0)], &info, &stop).unwrap();
+        let wiener = FourierNoise.tool_data(&p, &vec![Value::Num(2.0), Value::Choice(0)], &info, &stop).unwrap();
         assert_eq!(wiener.charts[0].series.len(), 3);
         assert!((level(&wiener, 2, 10) - level(&wiener, 1, 10) - 2f32.log10()).abs() < 1e-4);
-        let absf = Absf.tool_data(&p, &vec![Value::Num(2.0)], &info, &stop).unwrap();
+        let absf = FourierNoise.tool_data(&p, &vec![Value::Num(2.0), Value::Choice(1)], &info, &stop).unwrap();
         assert!((level(&absf, 2, 10) - level(&absf, 1, 10) - std::f32::consts::PI.log10()).abs() < 1e-4);
         // At strength 1 the Wiener level is the noise level: one line, named as both.
-        let one = Wiener.tool_data(&p, &vec![Value::Num(1.0)], &info, &stop).unwrap();
+        let one = FourierNoise.tool_data(&p, &vec![Value::Num(1.0), Value::Choice(0)], &info, &stop).unwrap();
         assert_eq!(one.charts[0].series.len(), 2);
         assert_eq!(one.charts[0].series[1].name, "Measured noise, taken off");
         // At no strength nothing is taken off.
-        assert_eq!(Wiener.tool_data(&p, &vec![Value::Num(0.0)], &info, &stop).unwrap().charts[0].series.len(), 2);
+        assert_eq!(FourierNoise.tool_data(&p, &vec![Value::Num(0.0), Value::Choice(0)], &info, &stop).unwrap().charts[0].series.len(), 2);
         // The highest frequency is one cycle per two pixels, here 10 per nm.
         let last = *wiener.charts[0].series[0].points.last().unwrap();
         assert!((last[0] - 10.0).abs() < 1e-3);

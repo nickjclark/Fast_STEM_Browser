@@ -1,5 +1,6 @@
 //! Timings of every filter through the real engine, on real images of about 1k, 2k and 4k:
 //!   cargo run --release -p browse_core --example layers_bench -- out.json <folder> [<folder> ...]
+//!   [--threads N] [--size 2048] [--filters wiener,absf]
 //!
 //! Folders are searched (with subfolders) for square images. Online-only files are never opened.
 
@@ -62,6 +63,12 @@ fn main() {
         only = a.get(i + 1).and_then(|v| v.parse::<usize>().ok());
         a.drain(i..=i + 1);
     }
+    // --filters wiener,absf: only these filters.
+    let mut ids: Option<Vec<String>> = None;
+    if let Some(i) = a.iter().position(|x| x == "--filters") {
+        ids = a.get(i + 1).map(|v| v.split(',').map(str::to_string).collect());
+        a.drain(i..=i + 1);
+    }
     let out = PathBuf::from(&a[0]);
     // Find one local image of each size, and one with several channels if there is one.
     let mut found: Vec<(usize, PathBuf)> = vec![];
@@ -102,7 +109,7 @@ fn main() {
         let src = load(path, *size as u64);
         let mix = multi.iter().find(|m| m.0 == *size).map(|m| load(&m.1, *size as u64 + 1));
         let mut table = serde_json::Map::new();
-        for f in &reg.filters {
+        for f in reg.filters.iter().filter(|f| ids.as_ref().is_none_or(|v| v.iter().any(|i| i == f.id()))) {
             let s = if f.id() == "mix" {
                 match &mix {
                     Some(m) => m.clone(),

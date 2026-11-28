@@ -239,7 +239,7 @@ the final image. Click the bar, and Left and Right step through its views. **Sav
 Selecting a filter opens it on the view that suits it:
 - Split image: Gaussian, Median, Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
   correction, Mains noise, CLAHE.
-- Split FFT: the FFT filter, Wiener, ABSF.
+- Split FFT: the FFT filter, Wiener / ABSF.
 - Residual: Background flatten.
 - After: the FFT peak mask (its own layout), Sobel, Local entropy, Channel mix.
 
@@ -634,8 +634,8 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
   against time and its size along the scan. A harmonic that isn't corrected says why.
 - **Scan-line correction:** the largest and typical change, and plots of the shift and the
   brightness removed from each line.
-- **ABSF and Wiener:** the FFT by spatial frequency, the noise level measured from its background,
-  and the level the filter takes off at the current strength.
+- **Wiener / ABSF:** the FFT by spatial frequency, the noise level measured from its background,
+  and the level the filter takes off at the current strength and method.
 - **FFT filter:** on the FFT, the parts it removes are darkened and rings mark the cut-offs. They
   follow the band. **Show on FFT** in its row hides them.
 
@@ -1001,8 +1001,7 @@ using, with their settings and on/off state.
 | | Non-local means | Strength, patch, search; even or Gaussian patch; square or circular search | Averages similar patches; noise level measured from the image |
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
-| | Wiener | Strength | Reduces each FFT amplitude according to the noise power at that spatial frequency |
-| | ABSF | Strength | Subtracts the average noise amplitude at each spatial frequency, leaving bright spots out of that average |
+| | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
@@ -1033,7 +1032,7 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   the choice wasn't wanted). A Gaussian has one fixed sharpness, while the Butterworth order is a
   sharpness setting in itself, so Butterworth was kept. The Gaussian code stays in `dsp.rs`.
 - A band typed the wrong way round (smallest above largest) is taken in order.
-- The FFT filter, Wiener, ABSF and the peak mask refuse an image with NaN or infinite pixels.
+- The FFT filter, Wiener / ABSF and the peak mask refuse an image with NaN or infinite pixels.
   So do a Gaussian blur with a radius above 48 px, Background flatten by Large Gaussian or
   Rolling ball, Non-local means and Scan-line correction. The other filters keep the damage near
   the bad pixel.
