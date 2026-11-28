@@ -516,6 +516,9 @@ options off deletes everything, wherever it is, and `location.txt` too.
   memory.
 - Full-quality thumbnails are saved to a cache keyed by path, size and modified time.
 - Files that scroll away are dropped from the queue, so no stale work piles up.
+- **4D-STEM files** show a 4D sign until their thumbnail is made: MIB files at once, HDF5 files
+  once their header has been read. Their thumbnail is the summed image from about 4000 patterns,
+  made in one go (0.5 to 0.8 s for a 3 to 17 GB file on this PC).
 
 **Flinging the list.**
 - Every file that has had any thumbnail also has a 64 px copy, packed into one shared

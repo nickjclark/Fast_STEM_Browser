@@ -7,6 +7,8 @@
 //!   5. rough pictures for the rest (the small previews shown while flinging).
 //! Workers take jobs from the front in constant time. Files that scroll away are simply no
 //! longer in the queue: stale work is dropped, not done. Online-only files are never opened.
+//! A 4D-STEM file is noted as such before its picture is made (`Scheduler::is_4d`), and gets its
+//! full picture at once: both reads of 4096 patterns would give the same image.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -47,6 +49,8 @@ struct State {
     done: HashMap<u64, Stage>,
     /// Jobs being worked on, and whether each is for an on-screen file.
     inflight: HashMap<u64, bool>,
+    /// Files found to be 4D-STEM data.
+    fourd: HashSet<u64>,
     stop: bool,
 }
 
@@ -77,6 +81,7 @@ impl Scheduler {
                 near: HashSet::new(),
                 done: HashMap::new(),
                 inflight: HashMap::new(),
+                fourd: HashSet::new(),
                 stop: false,
             }),
             cv: Condvar::new(),
@@ -145,6 +150,20 @@ impl Scheduler {
     pub fn busy(&self) -> usize {
         self.sh.m.lock().unwrap().inflight.len()
     }
+
+    /// The file is 4D-STEM data: known from a `.mib` name, or once a worker has looked inside.
+    pub fn is_4d(&self, e: &Entry) -> bool {
+        has_ext(&e.path, &["mib"]) || self.sh.m.lock().unwrap().fourd.contains(&e.key)
+    }
+}
+
+fn has_ext(path: &std::path::Path, exts: &[&str]) -> bool {
+    path.extension().and_then(|x| x.to_str()).is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w)))
+}
+
+/// A 4D-STEM file, found without reading its frames (an HDF5 file's header, a MIB file's name).
+fn looks_4d(path: &std::path::Path) -> bool {
+    has_ext(path, &["mib"]) || (has_ext(path, &["hdf5", "h5", "hspy"]) && crate::fourd::is_4d(path))
 }
 
 impl Drop for Scheduler {
@@ -209,18 +228,24 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
         let t = Instant::now();
         let size = sh.cache.size;
         // A bug or a malformed file must not kill the worker: a panic becomes an error.
+        let full = || {
+            let r = reader::open(&e.path, 0).and_then(|im| Ok((thumb::full(&im, size)?, ThumbMeta::of(&im).with_facts(&e.path))));
+            if let Ok((t, m)) = &r {
+                sh.cache.write(e.key, 0, t, m);
+            }
+            (Stage::Final, false, r)
+        };
         let run = std::panic::AssertUnwindSafe(|| match stage {
             Stage::Rough => match sh.cache.read(e.key, 0) {
                 Some(hit) => (Stage::Final, true, Ok(hit)),
+                None if looks_4d(&e.path) => {
+                    sh.m.lock().unwrap().fourd.insert(e.key);
+                    (sh.wake)();
+                    full()
+                }
                 None => (Stage::Rough, false, reader::open(&e.path, 0).and_then(|im| Ok((thumb::rough(&im, size)?, ThumbMeta::of(&im))))),
             },
-            Stage::Final => {
-                let r = reader::open(&e.path, 0).and_then(|im| Ok((thumb::full(&im, size)?, ThumbMeta::of(&im).with_facts(&e.path))));
-                if let Ok((t, m)) = &r {
-                    sh.cache.write(e.key, 0, t, m);
-                }
-                (Stage::Final, false, r)
-            }
+            Stage::Final => full(),
         });
         let (stage, from_cache, result) =
             in_thumb_pool(|| std::panic::catch_unwind(run)).unwrap_or_else(|_| (Stage::Final, false, Err("unreadable (reader crashed)".into())));
@@ -250,5 +275,24 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
         }
         let _ = tx.send(ThumbResult { key: e.key, stage, from_cache, result, ms });
         (sh.wake)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_4d_file_is_known_from_its_name_or_its_header() {
+        let dir = std::env::temp_dir().join(format!("stem_sched_4d_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A MIB file by its name alone, any case: nothing is read.
+        assert!(looks_4d(&dir.join("scan.MIB")));
+        // An HDF5 file only if its header says so: this one isn't HDF5 at all.
+        let h = dir.join("image.hdf5");
+        std::fs::write(&h, b"not hdf5").unwrap();
+        assert!(!looks_4d(&h));
+        assert!(!looks_4d(&dir.join("image.tif")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

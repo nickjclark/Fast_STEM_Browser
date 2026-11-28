@@ -56,7 +56,9 @@ Quick changes
 - [x] The FFT's and residuals' colour maps remembered like the image's
 - [x] The name filter hiding the shown file: its image and the title stay, the arrow keys go on
       from where it would be; no message
-- [ ] 4D thumbnails: a 4D icon until made; a faster way to make them for each file type
+- [x] 4D thumbnails: a 4D icon until made; a faster way to make them for each file type. Made in
+      one read instead of two (rough and full were the same 4096 patterns); 0.5-0.8 s a file here
+      already. On a share it is the 4096 reads that cost: measure there (speed list)
 - [ ] A selected filter opens on the view that suits it
 
 Speed (Nick: speed over exact match)

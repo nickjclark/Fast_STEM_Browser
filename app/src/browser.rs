@@ -6,6 +6,14 @@ use super::*;
 pub(crate) const MAX_COLUMNS: usize = 4;
 
 /// Short label for files the browser cannot show as an image.
+/// A 4D-STEM file's tile before its picture is made: "4D" in a rounded frame, `size` the text's.
+fn fourd_icon(pt: &egui::Painter, at: Pos2, size: f32, c: Color32) {
+    let g = pt.layout_no_wrap("4D".into(), egui::FontId::proportional(size), c);
+    let r = Rect::from_center_size(at, g.size() + egui::vec2(size * 0.6, size * 0.2));
+    pt.rect_stroke(r, size * 0.25, Stroke::new((size / 12.0).max(1.0), c), StrokeKind::Inside);
+    pt.galley(r.center() - g.size() / 2.0, g, c);
+}
+
 pub(crate) fn err_label(e: &str) -> &str {
     if e.contains("spectrum") {
         "spectrum"
@@ -215,6 +223,8 @@ impl App {
                             pt.text(img_r.center() + egui::vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "online only", egui::FontId::proportional(11.0), p.text3);
                         } else if let Some(er) = err {
                             pt.text(img_r.center(), egui::Align2::CENTER_CENTER, er, egui::FontId::proportional(12.0), p.text3);
+                        } else if t.is_none_or(|t| t.tex.is_none()) && self.atlas.uv(e.key).is_none() && self.sched.is_4d(&e) {
+                            fourd_icon(pt, img_r.center(), 26.0, p.text3);
                         }
                         if let Some(b) = badge {
                             let g = pt.layout_no_wrap(b, egui::FontId::proportional(10.5), Color32::WHITE);
@@ -344,6 +354,8 @@ impl App {
                     pt.image(self.atlas.tex.id(), ic, uv, Color32::WHITE);
                 } else if e.online {
                     pt.text(ic.center(), egui::Align2::CENTER_CENTER, "☁", egui::FontId::proportional(15.0), p.text3);
+                } else if self.sched.is_4d(&e) {
+                    fourd_icon(pt, ic.center(), 11.0, p.text3);
                 }
                 let meta = t.and_then(|t| t.meta.as_ref());
                 let (badge, err) = self.tile_badges(&e);
