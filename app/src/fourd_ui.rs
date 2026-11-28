@@ -384,6 +384,8 @@ pub(crate) struct FourDUi {
     /// The settings the SSB image was made with.
     ssb_key: Option<SsbKey>,
     ssb_job: Option<SsbJob>,
+    /// The mask changed while the SSB phase was shown: it is made again.
+    ssb_again: bool,
     guess_job: Option<GuessJob>,
     ssb_note: Option<String>,
     ssb_shown: bool,
@@ -397,6 +399,18 @@ impl FourDUi {
         for s in stops.into_iter().flatten() {
             s.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// The pixels left out changed (hot pixels, the cross): PCA, NMF and SSB's first steps are made
+    /// again without them, and an SSB phase on screen is made again rather than staying as if
+    /// current.
+    fn mask_changed(&mut self) {
+        self.stop_data_jobs();
+        self.made = None;
+        drop_later(self.prepared.take());
+        self.ssb_prep = None;
+        self.ssb_key = None;
+        self.ssb_again = self.source == Source::Ssb;
     }
 
     /// Forget everything made from the held data, which has just changed.
@@ -653,11 +667,7 @@ impl App {
             let stale = if f.hot { f.hot_mask.as_ref().is_none_or(|(b, m)| *b != h.bin || m.len() != h.det[0] * h.det[1]) } else { f.hot_mask.is_some() };
             if stale {
                 f.hot_mask = f.hot.then(|| (h.bin, prep::hot_pixels(&h.mean, h.det, 5.0)));
-                f.stop_data_jobs();
-                f.made = None;
-                drop_later(f.prepared.take());
-                f.ssb_prep = None;
-                f.ssb_key = None;
+                f.mask_changed();
             }
         }
         // Stop on centring or binning: the filters go back to what the data has.
@@ -824,8 +834,9 @@ impl App {
             }
         }
         if let (Source::Ssb, Some(phase)) = (f.source, f.ssb.clone()) {
-            // Settings changed since: run step two again (a tenth of a second).
-            if f.ssb_job.is_none() && f.ssb_key.is_some_and(|k| k != f.ssb_settings()) {
+            // Settings changed since: run step two again (a tenth of a second); the mask: both.
+            if f.ssb_job.is_none() && (f.ssb_again || f.ssb_key.is_some_and(|k| k != f.ssb_settings())) {
+                f.ssb_again = false;
                 self.fourd_ssb();
                 return;
             }
@@ -1797,11 +1808,7 @@ impl App {
             }
         });
         if (f.cross, f.cross_width) != before {
-            // PCA, NMF and SSB need their first steps made again without those pixels.
-            f.stop_data_jobs();
-            drop_later(f.prepared.take());
-            f.ssb_prep = None;
-            f.ssb_key = None;
+            f.mask_changed();
         }
         ui.separator();
         ui.checkbox(&mut f.filters, "Image filters on the virtual image");
