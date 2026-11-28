@@ -19,7 +19,7 @@ use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
 
-use super::dsp::{Res, crop, transpose};
+use super::dsp::{Res, crop, transpose, zeros};
 use super::{Cancelled, Stop};
 
 pub(crate) type C = Complex<f32>;
@@ -53,6 +53,30 @@ pub(crate) fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
     p
 }
 
+/// Most threads a 2-D FFT runs on. Its stages wait on memory, and on a 16-core Ryzen 9950X more
+/// threads made it slower: a 2250 px FFT took 4.0 ms on 8 threads and 5.2 to 6.7 ms on 32, a
+/// 1024 px one 0.7 against 1.9 ms (`examples/fft_speed.rs`).
+const FFT_THREADS: usize = 8;
+
+/// The FFTs' own threads, at the filters' priority.
+fn fft_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).min(FFT_THREADS);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("fft-{i}")).start_handler(|_| crate::background_priority(1)).build().ok()
+    })
+    .as_ref()
+}
+
+/// `f` on the FFT threads when the caller's pool has more threads than they do. A smaller pool,
+/// as when the user limits the threads, keeps its own.
+fn on_fft_threads<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    match fft_pool() {
+        Some(p) if rayon::current_num_threads() > p.current_num_threads() => p.install(f),
+        _ => f(),
+    }
+}
+
 /// The non-redundant half of a 2-D FFT of a real image, stored as `kx * h + ky` with
 /// kx in 0..=w/2 and ky in 0..h (above h/2 meaning negative frequencies).
 pub struct Spectrum {
@@ -74,9 +98,13 @@ fn columns(a: &mut [C], h: usize, inverse: bool, stop: &Stop) -> Res<()> {
 }
 
 pub fn rfft2(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Spectrum> {
+    on_fft_threads(|| rfft2_here(src, w, h, stop))
+}
+
+fn rfft2_here(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Spectrum> {
     let nx = w / 2 + 1;
     let p = real_plan(w);
-    let mut rows = vec![C::new(0.0, 0.0); nx * h];
+    let mut rows = zeros::<C>(nx * h);
     rows.par_chunks_mut(nx).enumerate().try_for_each_init(
         || (vec![0f32; w], vec![C::new(0.0, 0.0); p.r2c.get_scratch_len()]),
         |(t, s), (y, o)| {
@@ -95,10 +123,14 @@ pub fn rfft2(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Spectrum> {
 /// As [`rfft2`], for a `w` x `h` image placed in the middle of an `n` x `n` square of zeros. Rows
 /// that are all zero are skipped.
 pub fn rfft2_padded(src: &[f32], w: usize, h: usize, n: usize, stop: &Stop) -> Res<Spectrum> {
+    on_fft_threads(|| rfft2_padded_here(src, w, h, n, stop))
+}
+
+fn rfft2_padded_here(src: &[f32], w: usize, h: usize, n: usize, stop: &Stop) -> Res<Spectrum> {
     let nx = n / 2 + 1;
     let (x0, y0) = ((n - w) / 2, (n - h) / 2);
     let p = real_plan(n);
-    let mut rows = vec![C::new(0.0, 0.0); nx * n];
+    let mut rows = zeros::<C>(nx * n);
     rows[y0 * nx..(y0 + h) * nx].par_chunks_mut(nx).enumerate().try_for_each_init(
         || (vec![0f32; n], vec![C::new(0.0, 0.0); p.r2c.get_scratch_len()]),
         |(t, s), (y, o)| {
@@ -115,7 +147,11 @@ pub fn rfft2_padded(src: &[f32], w: usize, h: usize, n: usize, stop: &Stop) -> R
     Ok(Spectrum { nx, h: n, data })
 }
 
-pub fn irfft2(mut sp: Spectrum, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+pub fn irfft2(sp: Spectrum, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+    on_fft_threads(|| irfft2_here(sp, w, h, stop))
+}
+
+fn irfft2_here(mut sp: Spectrum, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
     let nx = sp.nx;
     columns(&mut sp.data, h, true, stop)?;
     let mut rows = transpose(&sp.data, h, nx);
@@ -206,7 +242,7 @@ fn smooth_spectrum(src: &[f32], w: usize, h: usize) -> Spectrum {
         (a.cos(), a.sin())
     };
     let wy: Vec<(f64, f64)> = (0..h).map(|k| turn(k, h)).collect();
-    let mut data = vec![C::new(0.0, 0.0); nx * h];
+    let mut data = zeros::<C>(nx * h);
     data.par_chunks_mut(h).enumerate().for_each(|(kx, col)| {
         let (cx, sx) = turn(kx, w);
         let dx = Complex::new(dk[kx].re as f64, dk[kx].im as f64);
@@ -395,6 +431,10 @@ impl Bordered {
                 .collect()
         };
         let (px, py) = (phases(self.w, self.x0, |v| v.fx), phases(self.h, self.y0, |v| v.fy));
+        // The x phases column by column, every wave's together, so the sum over waves at a pixel
+        // reads one run of memory: 18 ms instead of 30 at 2048 px on 2 threads.
+        let nw = waves.len();
+        let pxt: Vec<C> = (0..self.w).flat_map(|x| px.iter().map(move |p| p[x])).collect();
         let cols: Vec<usize> = (0..self.w).map(|x| reflect(x as isize - self.x0 as isize, w)).collect();
         // Bordered column of the reflected pixel, to look up its wave phases.
         let back: Vec<usize> = cols.iter().map(|c| c + self.x0).collect();
@@ -410,9 +450,10 @@ impl Bordered {
                 if inside_row && x >= self.x0 && x < self.x0 + w {
                     continue;
                 }
+                let (a, b) = (&pxt[x * nw..(x + 1) * nw], &pxt[back[x] * nw..(back[x] + 1) * nw]);
                 let mut d = 0f32;
-                for k in 0..waves.len() {
-                    d += (here[k] * px[k][x]).re - (there[k] * px[k][back[x]]).re;
+                for k in 0..nw {
+                    d += here[k].re * a[k].re - here[k].im * a[k].im - (there[k].re * b[k].re - there[k].im * b[k].im);
                 }
                 *v += d;
             }
@@ -673,7 +714,7 @@ impl SpotMap {
     /// peak in its pixels.
     pub fn from_magnitude(mag: &[f32], n: usize, centre: f64) -> Self {
         let (nx, half) = (n / 2 + 1, (n / 2) as isize);
-        let mut data = vec![C::new(0.0, 0.0); nx * n];
+        let mut data = zeros::<C>(nx * n);
         data.par_chunks_mut(n).enumerate().for_each(|(kx, col)| {
             for (ky, z) in col.iter_mut().enumerate() {
                 let fy = if ky as isize >= n as isize - half { ky as isize - n as isize } else { ky as isize };

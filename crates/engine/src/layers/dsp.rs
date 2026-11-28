@@ -875,12 +875,21 @@ impl Dct {
 }
 
 /// Swap rows and columns: `src` has rows of `w`, the result has rows of `h`.
+/// `n` copies of `T::default()`, written by every core. `vec![x; n]` writes them on one core
+/// unless `x` is a plain zero number: for the FFTs' complex arrays that was a third of each
+/// transform's time on many cores.
+pub(crate) fn zeros<T: Copy + Default + Send + Sync>(n: usize) -> Vec<T> {
+    let mut v = Vec::with_capacity(n);
+    v.par_extend(rayon::iter::repeat_n(T::default(), n));
+    v
+}
+
 pub(crate) fn transpose<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h: usize) -> Vec<T> {
     // A task per 16 columns (70 at 2048 px with an FFT border, against 35 of 32 before), each in
     // tiles of 64 rows, so both what is read and what is written stay in the core's cache.
     const BLOCK: usize = 16;
     const TILE: usize = 64;
-    let mut dst = vec![T::default(); w * h];
+    let mut dst = zeros::<T>(w * h);
     dst.par_chunks_mut(BLOCK * h).enumerate().for_each(|(b, chunk)| {
         let (cols, x0) = (chunk.len() / h, b * BLOCK);
         for y0 in (0..h).step_by(TILE) {

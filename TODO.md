@@ -528,8 +528,8 @@ processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
       from the file cache and from disk (`--uncached`), and thumbnails a second. Decides: whether
       reading in pieces or decoding in parallel pays (files item 7 of the review)
 - [ ] Filters at 2048² and 4096² on 2, 4 and all threads (`layers_bench --threads N`). Decides
-      which filters to work on next: Wiener / ABSF (2048², Ryzen 9 9950X, 28 Nov 2026: 99 ms on
-      32 threads, 164 ms on 2), the Gaussian local entropy, non-local means at large settings,
+      which filters to work on next: Wiener / ABSF (2048², Ryzen 9 9950X, 28 Nov 2026: 76 ms on
+      32 threads, 144 ms on 2), the Gaussian local entropy, non-local means at large settings,
       Patch-PCA with large patches
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
       threads. Decides: whether the FFT should be skipped when nothing shows it
