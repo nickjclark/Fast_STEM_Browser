@@ -1,5 +1,5 @@
 //! Where tools used with the mouse on the image or the FFT plug in: today the rulers, the FFT
-//! region and the FFT spot marks. To add a tool, write it in its own file and add one line to each
+//! region, the FFT spot marks and Strain (GPA)'s reference area. To add a tool, write it in its own file and add one line to each
 //! list below that it needs. Earlier lines get the mouse first.
 //!
 //! The same code draws the main area, the small pane and both halves of a split, so a tool that
@@ -39,8 +39,10 @@ pub(crate) struct Shown<'a> {
 impl App {
     /// A press or drag on the image. True if a tool took it, so that the image doesn't pan.
     pub(crate) fn image_tools_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
-        // A measurement is picked up first, then a ruler on top of the region.
-        self.measure_input(ui, resp, pane)
+        // The reference area being drawn first (only once Area is chosen), then a measurement,
+        // then a ruler on top of the region.
+        self.gpa_reference_input(ui, resp, pane)
+            || self.measure_input(ui, resp, pane)
             || self.drag_rulers(resp, pane.view, pane.rect, pane.w as f32, pane.h as f32)
             || self.drag_region(ui, resp, pane.view, pane.rect, pane.w, pane.h, pane.nm_per_px)
     }
@@ -49,6 +51,7 @@ impl App {
     /// picture yet.
     pub(crate) fn image_tools_draw(&mut self, ui: &egui::Ui, pane: &ImagePane, shown: Option<Shown>) {
         self.draw_region(ui, pane.rect, pane.view, pane.w, pane.h, pane.nm_per_px);
+        self.gpa_reference_draw(ui, pane);
         // Rulers read the pixels under them, so they need this version's own.
         if let Some(s) = &shown {
             self.draw_rulers(ui, pane.rect, pane.view, s.side, s.plane, s.pixels, pane.nm_per_px);

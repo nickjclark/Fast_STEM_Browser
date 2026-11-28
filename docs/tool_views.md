@@ -83,8 +83,9 @@ real WS2 image it picked 106 spots.
 
 ### Strain (GPA)
 Settings: Output, Mask, Axes; its two spots come from a Bragg lattice. Maps (built 28 Nov): every
-map at once, strain and rotation in a diverging map, shear in OKLCH with its key. Missing: a
-reference area drawn on the image; the main view in a diverging map for strain.
+map at once, strain and rotation in a diverging map, shear in OKLCH with its key. Reference:
+Whole image, or an Area drawn on the image (built 28 Nov). Missing: the main view in a diverging
+map for strain.
 
 ### Background flatten
 Settings: Method and its one setting. Want: the background it takes off, as an image (Residual

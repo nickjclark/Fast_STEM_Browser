@@ -97,6 +97,8 @@ fn ask(filter: &dyn Filter, input: &Plane, vals: &Params, info: &ImageInfo, stop
 pub(crate) struct LayerTools {
     /// Bragg filtering on the FFT.
     pub(crate) bragg: super::bragg_ui::BraggUi,
+    /// Strain (GPA)'s reference area being drawn.
+    pub(crate) gpa: super::gpa_ui::GpaUi,
     data: Option<Arc<ShownData>>,
     data_job: Option<DataJob>,
     /// `data` is for the layer as it is now.
@@ -234,6 +236,9 @@ impl App {
         let mut dragging = false;
         if o.filter.id() == "bragg" {
             edited |= self.bragg_rows(ui, o);
+        }
+        if o.filter.id() == "gpa" {
+            edited |= self.gpa_rows(ui, o);
         }
         if o.filter.fft_overlay() {
             ui.add_space(6.0);

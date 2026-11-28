@@ -1064,7 +1064,7 @@ using, with their settings and on/off state.
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
-| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice. See below |
+| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
@@ -1087,6 +1087,10 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   0.1 showed the network of domain walls.
 - **Axes** turns x and y (degrees, towards y) for εxx, εyy and εxy; the other maps don't depend
   on it.
+- **Reference**, in the settings bar: strain is against the typical lattice of the **Whole image**,
+  or of an **Area**: choose Area, then drag a rectangle on the image (the drag after that pans
+  again). The area is drawn on the image, labelled Reference, while the filter is selected;
+  choose Area again to draw another, Whole image to go back.
 - **Maps** on the view bar shows every map at once at up to 512 px: the strains and rotation in a
   diverging map from minus to plus the limit in each label (the 99th percentile of its size), and
   the shear in colour, with its key: the hue is the direction of greatest shear, once round every

@@ -21,6 +21,7 @@ use crate::{App, Args, stats_json, view};
 
 pub(crate) mod follow;
 mod bragg_ui;
+mod gpa_ui;
 mod rows;
 pub(crate) mod saved;
 mod scripts;

@@ -149,8 +149,9 @@ Strain (GPA)
       shear in OKLCH (hue its direction, once round per 90 degrees, lightness its size) with a
       key; tried on a twisted WS2 bilayer (`examples/gpa_check.rs`): Mask 0.2 was swamped by
       noise, 0.08 to 0.1 showed the domain-wall network, so the default is now 0.1
-- [ ] GPA still to do: a reference area drawn by hand; the main view in a diverging map for strain
-      (now only in the Maps view)
+- [x] GPA reference area: Reference, Whole image or an Area dragged on the image (28 Nov)
+- [ ] GPA still to do: the main view in a diverging map for strain (now only in the Maps view);
+      a choice for Nick, as the colour map would change by itself
 
 Getting results out
 - [x] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles
