@@ -572,7 +572,8 @@ impl Filter for ScanLines {
         vec![
             choice("Fast scan", SCAN_DIR, 0),
             choice("Brightness", OFF_ON, 1),
-            choice("Shift", OFF_ON, 1),
+            // Off by default: on real atomic images it helps on some and harms others (TODO.md).
+            choice("Shift", OFF_ON, 0),
             num("Strength", 0.0, 1.0, false, false, Unit::None, 1.0),
             choice("Show", SCAN_VIEW, 0),
         ]
@@ -1240,12 +1241,19 @@ mod tests {
         Cx { info, step, stop, channels: &NoChannels, progress, note, slow: None, second: None }
     }
 
+    /// The defaults with Shift on (it is off by default).
+    fn shift_on(f: &ScanLines, info: &ImageInfo) -> Params {
+        let mut v: Params = f.params(info).into_iter().map(|d| d.default).collect();
+        v[2] = Value::Choice(1);
+        v
+    }
+
     #[test]
     fn the_lines_window_shows_what_the_filter_measured() {
         let f = ScanLines::default();
         let info = ImageInfo { w: 160, h: 160, scale: Some(0.02), unit: "nm".into(), ..Default::default() };
         let p = jittered();
-        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let v = shift_on(&f, &info);
         let (columns, o) = ScanLines::options(&v);
         let want = scanline::correct(&p.data, p.w, p.h, columns, o, &Stop::never()).unwrap();
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
@@ -1270,7 +1278,7 @@ mod tests {
         let f = ScanLines::default();
         let info = ImageInfo { w: 160, h: 160, ..Default::default() };
         let p = jittered();
-        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let v = shift_on(&f, &info);
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
         // Mark the stored result: if the window measured again, the mark would be gone.
@@ -1294,7 +1302,7 @@ mod tests {
         let f = ScanLines::default();
         let info = ImageInfo { w: 160, h: 160, ..Default::default() };
         let p = jittered();
-        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let mut v = shift_on(&f, &info);
         let stop = Stop::never();
         v[0] = Value::Choice(1);
         let d = f.tool_data(&p, &v, &info, &stop).unwrap();
@@ -1312,7 +1320,7 @@ mod tests {
     fn a_freed_image_is_not_taken_for_a_new_one() {
         let f = ScanLines::default();
         let info = ImageInfo { w: 160, h: 160, ..Default::default() };
-        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let v = shift_on(&f, &info);
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         let p = jittered();
         f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();

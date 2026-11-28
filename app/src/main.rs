@@ -168,6 +168,9 @@ struct App {
 
     // selection and view
     sel: Option<usize>,
+    /// The file on screen while the name or metadata filter hides it, and the place in `order`
+    /// where it would be: it stays shown, and the arrow keys go on from that place.
+    held: Option<(Arc<Entry>, usize)>,
     channel: usize,
     shown: Option<Arc<Loaded>>,
     pending: Option<(u64, usize, Instant, bool)>,
@@ -384,6 +387,7 @@ impl App {
             list_ms: 0.0,
             open_at: None,
             sel: None,
+            held: None,
             channel: 0,
             shown: None,
             pending: None,
@@ -461,9 +465,13 @@ impl App {
         self.view_rows = 0..0;
         self.reorder();
         self.sel = None;
+        self.held = None;
         if keep_sel {
             if let Some(p) = sel_key {
                 self.sel = self.order.iter().position(|&i| self.files[i].path == p);
+                if self.sel.is_none() {
+                    self.hold_hidden(|e| e.path == p);
+                }
             }
         }
         // Drop pictures of files no longer listed (their keys changed or they are gone).
@@ -487,11 +495,25 @@ impl App {
         self.list_gen += 1;
     }
 
-    /// Sort or filter the list again, staying on the selected file while it is still listed.
+    /// Sort or filter the list again, staying on the selected file. One the filter hides stays on
+    /// screen (`held`).
     fn reorder_keeping_selection(&mut self) {
         let key = self.sel_entry().map(|e| e.key);
         self.reorder();
         self.sel = key.and_then(|k| self.order.iter().position(|&i| self.files[i].key == k));
+        self.held = None;
+        if let (Some(k), None) = (key, self.sel) {
+            self.hold_hidden(|e| e.key == k);
+        }
+    }
+
+    /// Keep the file `is` picks (in the folder but not listed) as the one on screen, with the place
+    /// in the list where it would be.
+    fn hold_hidden(&mut self, is: impl Fn(&Entry) -> bool) {
+        let Some(fi) = self.files.iter().position(|e| is(e)) else { return };
+        let mtimes: Vec<u64> = self.files.iter().map(|e| e.mtime).collect();
+        let at = place_in(&self.order, &mtimes, fi, self.newest_first);
+        self.held = Some((self.files[fi].clone(), at));
     }
 
     /// Show `l` in place of the image shown. A large one left (a series of up to 2 GB, often no
@@ -516,7 +538,7 @@ impl App {
     }
 
     fn sel_entry(&self) -> Option<&Arc<Entry>> {
-        self.sel.and_then(|s| self.order.get(s)).map(|&i| &self.files[i])
+        self.sel.and_then(|s| self.order.get(s)).map(|&i| &self.files[i]).or(self.held.as_ref().map(|h| &h.0))
     }
 
     fn entry_at(&self, pos: usize) -> Option<&Arc<Entry>> {
@@ -533,6 +555,7 @@ impl App {
         let same_file = self.sel == Some(pos);
         self.gpu.refused.store(false, Ordering::Relaxed);
         self.sel = Some(pos);
+        self.held = None;
         self.sel_dir = None;
         if !same_file {
             let key = self.entry_at(pos).map(|e| e.key);
@@ -1006,22 +1029,27 @@ impl App {
             _ => {}
         }
         if n > 0 {
-            let s = self.sel.unwrap_or(0) as isize;
+            // A file the filter hides sits between two listed ones: forward from the one before
+            // its place, back from the one after.
+            let (fwd, back) = match &self.held {
+                Some((_, at)) => (*at as isize - 1, *at as isize),
+                None => (self.sel.unwrap_or(0) as isize, self.sel.unwrap_or(0) as isize),
+            };
             let page = self.visible.len().max(1) as isize;
             let target = match action {
-                Action::NextImage => Some(s + 1),
-                Action::PrevImage => Some(s - 1),
-                Action::RowDown => Some(s + cols as isize),
-                Action::RowUp => Some(s - cols as isize),
+                Action::NextImage => Some(fwd + 1),
+                Action::PrevImage => Some(back - 1),
+                Action::RowDown => Some(fwd + cols as isize),
+                Action::RowUp => Some(back - cols as isize),
                 _ if home => Some(0),
                 _ if end => Some(n as isize - 1),
-                _ if pd => Some(s + page),
-                _ if pu => Some(s - page),
+                _ if pd => Some(fwd + page),
+                _ if pu => Some(back - page),
                 _ => None,
             };
             if let Some(t) = target {
                 let t = t.clamp(0, n as isize - 1) as usize;
-                if Some(t) != self.sel {
+                if Some(t) != self.sel || self.held.is_some() {
                     self.select(t);
                 }
             }
@@ -1046,6 +1074,14 @@ impl App {
             self.pending_frames = 0;
         }
     }
+}
+
+/// Where file `fi` of the folder (file times `mtimes`) would be in the listed `order`: how many
+/// listed files come before it. `order` keeps the folder's order, or newest first with ties in the
+/// folder's order.
+fn place_in(order: &[usize], mtimes: &[u64], fi: usize, newest_first: bool) -> usize {
+    let before = |i: usize| if newest_first { (mtimes[i], fi) > (mtimes[fi], i) } else { i < fi };
+    order.iter().filter(|&&i| before(i)).count()
 }
 
 // ---------------------------------------------------------------- drawing
@@ -1354,6 +1390,22 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use crate::args::cache_base;
+
+    #[test]
+    fn a_hidden_file_keeps_its_place_between_the_listed_ones() {
+        // Files 0..6; the filter lists 0, 2, 5.
+        let mtimes = [10, 50, 30, 30, 20, 40];
+        let order = [0, 2, 5];
+        // Folder order: file 3 hidden comes after 0 and 2, so Right goes to 5 (place 2).
+        assert_eq!(place_in(&order, &mtimes, 3, false), 2);
+        assert_eq!(place_in(&order, &mtimes, 1, false), 1);
+        // Newest first the list is 5 (40), 2 (30), 0 (10). File 3 (30) ties with 2 and comes after
+        // it, file 1 (50) is first, file 4 (20) comes before 0.
+        let newest = [5, 2, 0];
+        assert_eq!(place_in(&newest, &mtimes, 3, true), 2);
+        assert_eq!(place_in(&newest, &mtimes, 1, true), 0);
+        assert_eq!(place_in(&newest, &mtimes, 4, true), 2);
+    }
 
     #[test]
     fn the_browser_glides_to_the_selection_in_about_a_tenth_of_a_second() {

@@ -1618,9 +1618,9 @@ impl App {
                     }
                 }
             });
-            let mut reversed = now.is_reversed();
-            if ui.checkbox(&mut reversed, "Reverse").changed() {
-                self.disp.pattern.cmap = now.with_reversed(reversed);
+            let mut inverted = self.disp.inverted(Slot::Pattern);
+            if ui.checkbox(&mut inverted, "Reverse").changed() {
+                self.disp.toggle_reverse(Slot::Pattern);
             }
             ui.separator();
             if ui.button("Reset view").clicked() {

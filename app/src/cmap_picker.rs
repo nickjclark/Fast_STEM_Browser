@@ -132,21 +132,21 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, picker: &mut Picker, disp: &mut Display,
     if picker.open.as_ref().is_some_and(|o| o.slot != slot) {
         picker.close(disp);
     }
-    let mut committed = disp.map(slot);
-    let mut reversed = committed.is_reversed();
+    let mut inverted = disp.inverted(slot);
     let shown = disp.shown(slot);
     let is_open = picker.is_open();
     let button = ui
         .horizontal(|ui| {
             let b = button(ui, p, shown, is_open);
-            ui.checkbox(&mut reversed, "Reverse");
+            ui.checkbox(&mut inverted, "Reverse");
             b
         })
         .inner;
-    if reversed != committed.is_reversed() {
-        committed = committed.with_reversed(reversed);
-        *disp.map_mut(slot) = committed;
+    if inverted != disp.inverted(slot) {
+        disp.toggle_reverse(slot);
     }
+    let committed = disp.map(slot);
+    let reversed = committed.is_reversed();
     if button.clicked() {
         if is_open {
             picker.close(disp);

@@ -141,14 +141,15 @@ as Standard (Grey, Inferno, Viridis, Neutral), Warm, Pink and purple, Blue, Gree
   shows on the image straight away, but nothing is chosen yet.
 - **Choosing:** click it or press Enter. **Esc**, or a click elsewhere, goes back to the map you had.
   The current map has a tick.
-- **Reverse** runs the map the other way.
 - **Images and FFTs** each have their own map, torch by default.
 - **Residuals** each have their own too, iceburn by default. In the Residual view the list holds only
   the 12 diverging maps, so a residual can't be put on any other kind.
 - **Saving:** PNG files and copies to the clipboard use the chosen map, reversed or not, and never one you are only
   trying. TIFF and HyperSpy files hold the data, with no colour map. Thumbnails stay grey.
-- **Remembered:** with "Remember my folders and settings" on, the image's map is kept, including
-  Reverse. The FFT's and residuals' maps go back to their defaults at the next start.
+- **Remembered:** with "Remember my folders and settings" on, the image's, the FFT's and the
+  residuals' maps are kept, including Reverse.
+- **Reverse** is ticked whenever the picture is the other way round, by Reverse or by the
+  histogram's handles dragged past each other. Unticking it puts the handles back.
 
 All the maps are in one table, `crates/colormaps`, which the screen, PNG files and the clipboard all
 read. `scripts/make_colormaps.py` writes it from the installed `cmasher` and `matplotlib` packages.
@@ -993,7 +994,7 @@ using, with their settings and on/off state.
 | | ABSF | Strength | Subtracts the average noise amplitude at each spatial frequency, leaving bright spots out of that average |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
-| | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off; strength; show the result or what was removed | See below |
+| | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
 | | Mains noise | 50 or 60 Hz; harmonics; strength; sideways or sideways + vertical; show the result or what was removed; dwell, flyback, line sync | See below |
 | Contrast and edges | CLAHE (local contrast) | Tile size, clip limit | Follows scikit-image's `equalize_adapthist`; the result is put back in the image's value range |
 | | Sobel edges | None | Edge strength |
@@ -1056,7 +1057,7 @@ the scan-line filter can't fix it.
   between atom rows, are left alone. The second line from each end uses the one line on either
   side. The first and last lines have neighbours on one side only: their offset from the next
   line is measured and the usual step between lines at that end is taken off.
-- **Where Shift doesn't help.** On 14 real HAADF images with known line errors added, Shift
+- **Shift is off by default.** On 14 real HAADF images with known line errors added, Shift
   removed them on 6, did nothing on 3, and left more error than was put in on 5, including both
   15 Mx images.
 

@@ -414,6 +414,7 @@ impl App {
 
     fn clear_shown(&mut self) {
         self.sel = None;
+        self.held = None;
         self.shown = None;
         self.pending = None;
         self.playing = false;

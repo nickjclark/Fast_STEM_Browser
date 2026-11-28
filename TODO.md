@@ -14,65 +14,204 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       own view (`docs/tool_views.md`). Decisions waiting for this pass are marked "(tool pass)" below
 - [ ] Finish the Mac checklist (`docs/mac_build.md`), and try the main screen on the Mac
 
+- [ ] Review of 28 Nov (`docs/archive/review_2026-11-28.md`): its changes are on the branch
+      `review-2026-11-28`. Test it on the Mac and the Ubuntu PC (`../STEM_Viewer_testing/`, outside
+      git), try its four new checks in the window, then merge into `main`. Then choose what to fix
+      from its list
+- [ ] Second round of 28 Nov, also on `review-2026-11-28` (six more reviews in
+      `docs/archive/review_2026-11-28/reaudit_*.md`). To try in the window:
+      - Noise2Void: Train / Stop and Use as filter as large buttons at the foot of the panel
+      - 4D: both panes the sum at first; click or drag on either pane picks what the other shows;
+        Sum at each pane's top right goes back; right or middle drag pans; a click on the scan
+        image while the patterns are read shows that pattern
+      - the welcome when nothing is open, the window's title, no Swap over empty panes
+      - a network folder that drops for a moment (the list should stay, with a line saying so)
 - [ ] Audit of 26 Nov (`docs/archive/audit_2026-11-26.md`): choose what to fix. Nothing in the code was
       changed for it
 - [ ] Noise2Void: try the view and the filter (`docs/viewer.md`, Noise2Void). Confirm or change
       the **Guess** points in `docs/n2v_plan.md`
-- [ ] A test that fails at the 26 Nov commit too, not from the N2V work:
+- [x] A test that failed at the 26 Nov commit too:
       `tool_plots::tests::clicking_a_component_image_gives_its_number` (egui: "Dropped
-      TexturesDelta with 1 unapplied deltas")
+      TexturesDelta with 1 unapplied deltas"). The test now clears the textures egui hands back
+      (28 Nov, on `review-2026-11-28`); the clicks it checks were right
+
+## Build list from Nick's answers (28 Nov)
+
+Nick answered the open decisions and the missing-features list on 28 Nov. In this order:
+
+Research first, a short note for Nick before building
+- [ ] 4D turn: read it from the metadata (the file and the folder 094941 came from); Nick expects
+      the whole bright disc to be right; working it out from the patterns only as the fallback,
+      and the window says which was used
+- [ ] Noise2Void on files with several channels and on spectrum images: what Nick's Noise2Void
+      code does
+- [ ] The EELS offset (Velox stores zero counts at about 100) and count weighting: do what
+      HyperSpy does, offset taken off before PCA
+- [ ] One design for Compare (two files) and several channels on screen (side by side and
+      overlay); Compare is built after Nick has seen it
+
+Quick changes
+- [x] Scan-line Shift off by default; it needs a rework (doesn't work well on atomic images)
+- [x] Reverse stays, kept in step with the histogram handles (removed only if its room is needed)
+- [x] The FFT's and residuals' colour maps remembered like the image's
+- [x] The name filter hiding the shown file: its image and the title stay, the arrow keys go on
+      from where it would be; no message
+- [ ] 4D thumbnails: a 4D icon until made; a faster way to make them for each file type
+- [ ] A selected filter opens on the view that suits it
+
+Speed (Nick: speed over exact match)
+- [ ] Noise2Void denoising in bfloat16 where the card supports it
+- [ ] Patch-PCA's large-patch products in 32-bit
+- [ ] Wiener and ABSF bordered to a size the FFT does fast
+
+Filters
+- [ ] Wiener and ABSF as one radial Fourier filter, Amplitude (ABSF) or Power (Wiener), its other
+      settings in the bottom bar
+- [ ] A real-space Wiener filter (local mean and variance in a window) among the ordinary filters
+- [ ] Patch-PCA: automatic size 0.8 nm where 1 nm would be over about 64 px; the size in pixels
+      under the slider; the slider in the bottom bar, not the side panel. Its view still needs
+      work (with Nick, in the filter pass)
+- [ ] Patch-PCA: a component left out stays out after a refit only if a new component matches it
+- [ ] Crop, bin and rotate in the filter list; filters above them work on the smaller image;
+      comparisons and positions follow
+
+Bragg
+- [ ] One filter with an Output choice (Lattice 1, Lattice 2, ..., the rest); its view shows each
+      output; Save writes each
+- [ ] Rectangle and polygon apertures drawn on the FFT
+- [ ] A fitted lattice sets Patch-PCA's Peak distance by default (unless set by hand); measuring
+      offers its spacings and angle
+- [ ] Keep filters: the lattice comes to the next image with the filter off until Fit; each
+      image's spots and lattices kept until the viewer closes; Fit easier to find
+
+FFT
+- [ ] Radial and angle profiles under the ordinary FFT in the main area, as log-polar has
+- [ ] The FFT follows a playing video, never slowing it
+
+Scale
+- [ ] Measure › Set scale: an FFT spot or Bragg lattice and its known spacing, a line of known
+      length, or a typed pixel size; for this image or every image in the folder at the same
+      magnification; saved files carry it
+- [ ] An image without a scale shows "Unknown scale" in the scale bar's place, in the contrast
+      colour; clicking it opens Set scale
+
+Undo
+- [ ] Undo and Redo (Ctrl+Z, Ctrl+Y) for filters, Bragg spots and lattices, measurements, crops
+      and scales; each image keeps its history until the viewer closes
+
+Strain (GPA)
+- [ ] From two spots of a Bragg lattice, against a reference area: strain along the two spot
+      directions; or exx, eyy, exy and rotation (axes can be turned); or hydrostatic strain,
+      maximum shear and rotation. Shear in OKLCH: hue its direction (once round per 90 degrees),
+      lightness its size, with a key
+
+Getting results out
+- [ ] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles
+- [ ] Figures: a chosen size, colour bar, panel labels, fonts and line widths; PNG, TIFF, SVG/PDF
+- [ ] Batch: the filter stack over a folder or chosen files, saved with a naming rule (last)
+
+Noise2Void
+- [ ] The three ways of working, each easy to follow, choosing sets of images and videos included:
+      train on one image and apply to many; train on each image and apply to itself; train on a
+      set and apply to it and others. Thousands of frames at a time must be fast
+- [ ] Fast everywhere: training on the processor and on a Mac too (images up to 4096 px, mostly
+      smaller)
+- [ ] A time estimate before Train, from earlier runs on that computer, updated while training
+- [ ] Offline computers: install the add-on from a downloaded file, or copy its folder; the
+      manual's steps very short
+
+Spectrum images
+- [ ] The image in the main area, the spectrum in the bar under it; picks as in 4D (click a pixel,
+      drag a rectangle, Sum)
+- [ ] Files with several parts: a second list under the browser shows the file's channels,
+      spectrum images and series, with thumbnails
+- [ ] The energy table only when it fits in half the free memory, made smaller (running totals
+      every few channels) and as fast as possible
+
+Set aside (Nick, 28 Nov), kept for later
+- Aligning and averaging series: no test data, and most series have something moving. Lining up a
+  video's frames without averaging could come later
+- Saved work between sessions (filters, lattices, measurements): it would need pruning and checks
+  that the images still exist, could grow large, and would break as the program changes. An
+  option to keep it in the settings folder if it comes back
+- A node tree for filters: branching stacks, channels used as masks for others, mix sliders. A
+  large rework; to think through as an optional advanced mode of the filter panel
+- A column finder exact enough for column-based strain: GPA doesn't need one
+
+Rules from Nick for this work: short labels, no explanations or caveats in the program; nothing
+built without data or a reason to test it.
 
 ## Decisions for Nick
 
 Patch-PCA
-- [ ] The automatic patch size (1 nm, as in the Python app) gave 123 px on a 12 Mx image. Keep it?
-- [ ] Components left out are kept by number when the layer runs again with new peak or patch
+- [x] The automatic patch size (1 nm, as in the Python app) gave 123 px on a 12 Mx image. Keep it?
+      Nick: 0.8 nm for the largest (build list)
+- [x] Components left out are kept by number when the layer runs again with new peak or patch
       settings, so "component 2" can be a different pattern. Should a new fit clear the list?
+      Nick: probably, but tricky; kept only if a new component matches (build list)
 - [x] Should the Peaks view open by itself while a peak setting is dragged? Yes (Nick): it does
 
 Filters (tool pass)
-- [ ] Scan-line Shift is on by default and unreliable: on 14 real images with known errors it
+- [x] Scan-line Shift is on by default and unreliable: on 14 real images with known errors it
       removed them on 6, did nothing on 3 and made 5 worse (`docs/timings.md`). Off by default
-      until reworked?
-- [ ] What Wiener and ABSF should be. Nick: Wiener is probably an ordinary filter; ABSF undecided
-- [ ] Crop, bin and rotate change the image size, so they can't be ordinary filters: a separate
-      geometry step before the filter stack?
-- [ ] Should a selected filter open on the view that suits it (as Bragg opens on the FFT)?
+      until reworked? Nick: yes (build list)
+- [x] What Wiener and ABSF should be. Nick: one radial Fourier filter with Amplitude or Power, and
+      a real-space Wiener as well (build list)
+- [x] Crop, bin and rotate change the image size, so they can't be ordinary filters: a separate
+      geometry step before the filter stack? Nick: in the list; filters above work on the
+      smaller image (build list)
+- [x] Should a selected filter open on the view that suits it (as Bragg opens on the FFT)? Nick:
+      yes (build list)
 
 Bragg (`docs/bragg_design.md`)
-- [ ] Splitting two lattices: a duplicated filter with Keep and Remove swapped (built), or one
-      filter giving both images?
-- [ ] Aperture shapes: circles only, or also the rectangle and polygon tools on the FFT?
-- [ ] Should a lattice found in Bragg be offered to other tools (Patch-PCA's peak distance,
-      measuring)?
-- [ ] Should a fitted lattice go with Keep filters when changing image? Hand-picked spots don't
+- [x] Splitting two lattices: a duplicated filter with Keep and Remove swapped (built), or one
+      filter giving both images? Nick: one filter (build list); branching filters set aside
+- [x] Aperture shapes: circles only, or also the rectangle and polygon tools on the FFT? Nick:
+      rectangles and polygons too
+- [x] Should a lattice found in Bragg be offered to other tools (Patch-PCA's peak distance,
+      measuring)? Nick: as an option, and to set the default
+- [x] Should a fitted lattice go with Keep filters when changing image? Nick: yes, with the
+      filter off until Fit; spots remembered per image for the session
 
 Display and FFT
-- [ ] Is Reverse still needed, now the min and max handles can be dragged past each other?
-- [ ] Should the FFT's and residuals' colour maps be remembered too, like the image's?
-- [ ] The FFT doesn't update during video playback, only when it stops. Should it?
-- [ ] Where the FFT's radial and angular profiles go in the window (the log-polar view has them
-      in the main area now)
-- [ ] Pixel size from a known lattice spacing on the FFT: Nick asked why; explain the use
+- [x] Is Reverse still needed, now the min and max handles can be dragged past each other? Nick:
+      keep it unless its room is needed
+- [x] Should the FFT's and residuals' colour maps be remembered too, like the image's? Nick: yes
+- [x] The FFT doesn't update during video playback, only when it stops. Should it? Nick: yes
+- [x] Where the FFT's radial and angular profiles go in the window (the log-polar view has them
+      in the main area now). Nick: under the ordinary FFT too
+- [x] Pixel size from a known lattice spacing on the FFT. Nick: yes, in Measure, with a typed
+      pixel size and "Unknown scale" until set
 
 Browser
-- [ ] When the name filter hides the selected file, should its image stay on screen?
+- [x] When the name filter hides the selected file, should its image stay on screen? Nick: yes,
+      with no message
 
 Noise2Void (`PLANNING.md`, Noise2Void and GPU)
-- [ ] Typical image sizes for N2V (affects how practical training on the user's GPU, or CPU, is)
-- [ ] The libtorch download on first use: where it goes, how it is updated, what happens offline
+- [x] Denoising in float32 (now), TF32 (1.2x faster, values change by up to 0.006) or bfloat16
+      (1.9x, up to 0.37)? Nick: speed over exact match, bfloat16
+- [x] Typical image sizes for N2V. Nick: up to 4096 px, mostly smaller; single images most often,
+      thousands of frames for sets of videos; the processor and the Mac must be fast too
+- [x] The libtorch download on first use: what happens offline. Nick: install from a file, or copy
+      the folder
 
 4D-STEM (`docs/4dstem_design.md`)
-- [ ] 4D files show in the browser like any other, with the summed counts as the thumbnail (a few
-      seconds each to make). Is that right?
+- [ ] The turn found from the centre of mass depends on the detector: on 094941, 48.6° and
+      mirrored over a 40 px disc, 84.9° and not mirrored over the whole bright disc (the first
+      detector the window gives). SSB uses it. Which is right? Nick: it should come from the
+      metadata; the whole bright disc is probably right. Research first (build list)
+- [x] 4D files show in the browser like any other, with the summed counts as the thumbnail (a few
+      seconds each to make). Is that right? Nick: yes, at the lowest priority, with a 4D icon
+      until made
 
 Channels and spectrum images (`docs/spectrum_engine.md`)
-- [ ] Several channels on screen: side by side, overlay, or both?
-- [ ] Spectrum images: image in the main area and the spectrum in the settings bar, as proposed?
-- [ ] How much memory the energy table may use by default (at full resolution it is twice the size
-      of a 16-bit cube, and it is what makes dragging the energy window instant)
-- [ ] PCA on raw EELS values or on counts: Velox stores zero counts at about 100 on the raw scale,
-      which Poisson weighting treats as counts. It may be why the automatic count fails
+- [ ] Several channels on screen: side by side, overlay, or both? Nick: both; needs thought, and
+      probably the node tree later. Designed together with Compare (build list)
+- [x] Spectrum images: image in the main area and the spectrum in the settings bar, as proposed?
+      Nick: yes, with a list of the file's parts under the browser
+- [x] How much memory the energy table may use by default. Nick: only if it fits in half the free
+      memory; make it smaller and the sums as fast as possible
+- [x] PCA on raw EELS values or on counts. Nick: do what HyperSpy does; the offset taken off
 
 ## By hand
 
@@ -140,7 +279,8 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - [ ] Despike's marks of the pixels replaced, and Gaussian's ring on the FFT (both small)
 - [ ] More options on filters that need them: list in `docs/tool_views.md`, What each filter lacks
 - [ ] Better scan-line correction: only 24-36 % of the error removed on tight aligned lattices, and
-      its effect is hard to judge
+      its effect is hard to judge. Shift needs a rework (Nick, 28 Nov: it doesn't work well on
+      atomic images); off by default meanwhile
 - [ ] Mains noise: test on a real line-synced image (0 of 593 local images); handle a harmonic that
       coincides with lattice rows; it assumes the fast scan runs along the rows
 - [ ] Channel mix refuses channels of different sizes (it says so in its row)
@@ -271,6 +411,88 @@ audit findings are done, except what is listed here.
 - [ ] Tests to check for and add: reader layouts agree, viewer and saved calibration match, saved
       frame count, no files written by default, Mac and Linux checks
 
+## Left from the reviews of 28 Nov
+
+The first review's lists (`docs/archive/review_2026-11-28.md`, "Not fixed yet") and the second round's
+notes (`docs/archive/review_2026-11-28/reaudit_*.md`) hold the detail, with file and line. What is
+left, most important first:
+
+Freezes and progress (`reaudit_freezes_progress.md`)
+- [ ] A large image not yet on the card is copied in one frame: 0.15-0.4 s at 16k. Show the shrunk
+      copy first, then copy in bands
+- [ ] Opening a series shows only "Reading…" until every frame is read, and reads can't be
+      stopped (the loader, the first review's bug 1): read the first frame first, a bar with
+      frames read, a stop per request
+- [ ] Measurements, the 4 x 4 shrunk copy of a full result, iCoM/iDPC, and Noise2Void's whole
+      pictures are worked out on the window's thread (15-400 ms on big images)
+- [ ] 4D progress: reading steps per 1 GB group and sits at 100 %, never says it is binning to
+      fit; SSB's bar sits at 0 % (progress is kept per thread); PCA and NMF stop reporting part-way;
+      failures show only inside the menus
+- [ ] Slow filters that report nothing (Wiener, ABSF, Median, local entropy, scan-line, despike,
+      CLAHE, FFT filter) leave the bar at 0 % until they finish; Patch-PCA's stage names are
+      thrown away; no time left anywhere but Noise2Void training
+- [ ] Moving to another folder keeps the old folder's files on screen until the new listing
+      arrives
+- [ ] Peaks and Component maps draw up to 200,000 dots a frame
+
+Bugs and safety
+- [ ] On a Mac the 4D hold is sized from total memory, not free memory (`lib.rs` `memory_free`)
+- [ ] Noise2Void: Train after a run starts from scratch, Load model replaces, and Quit closes, all
+      without asking about a model not saved (`reaudit_workflow.md`, item 4)
+- [ ] Quit asks about nothing but a save: not training, an all-frames run or 4D results
+- [ ] The folder watcher moves the selection to a new file whatever you are doing
+- [ ] Patch-PCA's and scan-line correction's stored results hold one entry shared by every layer,
+      video and save (`reaudit_filters.md`, bug 1)
+- [ ] Two units tables disagree on Angstrom spellings, so filters treat some calibrated files as
+      uncalibrated (`reaudit_filters.md`, bug 2)
+- [ ] HyperSpy files named `.hdf5` or `.h5` can't be saved from, and Info is empty for them
+      (`reaudit_engine_files_4d.md`, bug 2)
+- [ ] The release workflow runs no tests (`reaudit_crates_tests_build.md`, bug 4)
+
+Repetition and organisation (each note's "the rest" list): the 4D background-job plumbing (eight
+near-identical blocks), every overlay drawn twice (screen and pictures), colouring written five
+times, Velox metadata read in four copies, statistics and units tables in several places,
+`App` with 103 fields.
+
+## Speed on other computers, to choose what to optimise
+
+Not tests (they pass or fail): timings, to find what is slow where. Each line names what to time,
+on which kinds of computer, and what the answer decides. Run on: this PC (9950X, RTX 5090, done
+28 Nov, `docs/archive/review_2026-11-28.md`); the other Windows PC; the Mac (Apple silicon, its own
+GPU); the Ubuntu PC (NVIDIA); and as a weak PC: the same machines with `--threads 2` and `4`, the
+processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
+`../STEM_Viewer_testing/` (`speed_check.ps1` / `.sh`, `n2v_speed.py`) does most of it; the rest is
+`--bench`, `--bench-layers` and the timing programs in `crates/engine/examples/`.
+
+- [ ] Browsing: the time to show the next image (`--bench`) for 1k, 4k and 16k EMD, DM4 and TIFF,
+      from the file cache and from disk (`--uncached`), and thumbnails a second. Decides: whether
+      reading in pieces or decoding in parallel pays (files item 7 of the review)
+- [ ] Filters at 2048² and 4096² on 2, 4 and all threads (`layers_bench --threads N`). Decides
+      which filters to work on next: Wiener and ABSF (9 FFTs, barely faster with more threads), the
+      Gaussian local entropy, non-local means at large settings, Patch-PCA with large patches
+- [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
+      threads. Decides: whether the FFT should be skipped when nothing shows it
+- [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
+      drag step on each pane, CoM, PCA and NMF (card and processor, 4 and all threads), SSB, Guess
+      (`fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`). On the Mac, PCA and NMF on its GPU
+      through wgpu, never timed yet. With 16 GB of memory: which binning is held, and is there
+      paging. Decides: AVX2 products for the processor, f32 or f64, the Mac's GPU path
+- [ ] 4D from a network share (`FOURD_HANDLES=1` on a local disk shows the same reading path):
+      open and hold times. Decides: whether reading in larger blocks pays on a share
+- [ ] Noise2Void: denoise 512² to 4096² and with Average flips, and one training step, on CUDA, the
+      Mac's GPU, and the processor with 2, 4 and 8 threads (`n2v_speed.py`). Decides: float32, TF32
+      or bfloat16; whether flips go as one batch; whether training on the processor is offered at all
+- [ ] Patch-PCA at 2048² with 25 px and 123 px patches, 2, 4 and all threads. Decides: f32 for the
+      randomised fit (about twice as fast, estimate)
+- [ ] Saving: 16-bit TIFF and compressed HSPY of a 4k image, a 16k image and a 100-frame series;
+      peak memory as well as time. Decides: converting in blocks (16k float to 16-bit TIFF needs
+      about 3.5 GB extra now, estimate)
+- [ ] Drawing: frame time at 4k zoomed out, video playback frames a second at 2k and 4k, with the
+      card, `--integrated` and `--software`. Decides: whether the shader's averaging needs a
+      cheaper path for weak graphics
+- [ ] Start-up time from double-click to the first image, first launch and later. Decides: what
+      to load later
+
 ## Platforms and sharing
 
 - [x] Mac build: reported fine by Nick, 2026-11-23
@@ -278,6 +500,8 @@ audit findings are done, except what is listed here.
 - [ ] Ubuntu PC: run the checks in `docs/linux_build.md`
 - [x] Linux, Wayland: the window now has the app id `stem-viewer`, matching the menu entry
   (unchecked on screen)
+- [ ] Run the release workflow from the Actions tab on `review-2026-11-28`: the share scripts'
+      check was fixed on 28 Nov, and a failing job's log now names what was left
 - [ ] Real first launch and slower-PC test on another machine (a first launch with empty driver
       caches didn't finish in 70 s in an artificial test on Windows)
 - [ ] Testers: unmanaged PCs or Teams screen share, as managed PCs block the unsigned program

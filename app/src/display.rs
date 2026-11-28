@@ -144,6 +144,37 @@ impl Display {
         }
     }
 
+    /// Black dragged past white on the slot's histogram (a residual has one limit, never crossed).
+    fn crossed(&self, s: Slot) -> bool {
+        match s {
+            Slot::Image => self.image.hi_pct < self.image.lo_pct,
+            Slot::Fft => self.fft.limits().hi < self.fft.limits().lo,
+            Slot::Pattern => self.pattern.limits().hi < self.pattern.limits().lo,
+            Slot::ImageResidual | Slot::FftResidual => false,
+        }
+    }
+
+    /// Shown the other way round: the map reversed or the handles crossed, not both. What the
+    /// Reverse tick shows.
+    pub fn inverted(&self, s: Slot) -> bool {
+        self.map(s).is_reversed() != self.crossed(s)
+    }
+
+    /// Reverse ticked or unticked: crossed handles are put back the right way round, otherwise the
+    /// map is reversed, so the two never cancel out.
+    pub fn toggle_reverse(&mut self, s: Slot) {
+        let swap = |t: &mut FftLimits| std::mem::swap(&mut t.lo, &mut t.hi);
+        match s {
+            Slot::Image if self.crossed(s) => std::mem::swap(&mut self.image.lo_pct, &mut self.image.hi_pct),
+            Slot::Fft if self.crossed(s) => swap(self.fft.limits_mut()),
+            Slot::Pattern if self.crossed(s) => swap(self.pattern.limits_mut()),
+            _ => {
+                let m = self.map_mut(s);
+                *m = m.with_reversed(!m.is_reversed());
+            }
+        }
+    }
+
     /// The map to draw with: the one being tried, if any, otherwise the chosen one.
     pub fn shown(&self, s: Slot) -> Colormap {
         match self.preview {
@@ -400,6 +431,32 @@ pub(crate) fn gamma_row(ui: &mut egui::Ui, p: &Pal, gamma: &mut f32, range: std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_and_crossed_handles_are_one_setting() {
+        let mut d = Display::new(Colormap::TORCH);
+        assert!(!d.inverted(Slot::Image));
+        // Ticking Reverse with the handles the right way round reverses the map.
+        d.toggle_reverse(Slot::Image);
+        assert!(d.inverted(Slot::Image) && d.image.cmap.is_reversed());
+        d.toggle_reverse(Slot::Image);
+        assert!(!d.inverted(Slot::Image) && !d.image.cmap.is_reversed());
+        // Handles dragged past each other tick Reverse; unticking puts them back, map unchanged.
+        (d.image.lo_pct, d.image.hi_pct) = (99.5, 0.5);
+        assert!(d.inverted(Slot::Image));
+        d.toggle_reverse(Slot::Image);
+        assert!(!d.inverted(Slot::Image) && !d.image.cmap.is_reversed());
+        assert_eq!((d.image.lo_pct, d.image.hi_pct), (0.5, 99.5));
+        // The same for the FFT, on the scale in use.
+        d.fft.log = true;
+        (d.fft.logged.lo, d.fft.logged.hi) = (1.0, 0.0);
+        assert!(d.inverted(Slot::Fft));
+        d.toggle_reverse(Slot::Fft);
+        assert!(!d.inverted(Slot::Fft) && (d.fft.logged.lo, d.fft.logged.hi) == (0.0, 1.0));
+        // A residual has no handles to cross: only its map turns.
+        d.toggle_reverse(Slot::ImageResidual);
+        assert!(d.inverted(Slot::ImageResidual));
+    }
 
     #[test]
     fn dragging_black_past_white_inverts_the_map() {

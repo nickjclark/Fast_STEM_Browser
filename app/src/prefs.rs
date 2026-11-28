@@ -366,10 +366,20 @@ impl App {
         }
         self.show_side = flag("side_bar").unwrap_or(self.show_side);
         self.col.open = flag("right_column").unwrap_or(self.col.open);
+        let map = |k: &str, family: Family| view[k].as_str().and_then(Colormap::from_key).filter(|c| c.family() == family);
         if self.args.cmap.is_none() {
-            if let Some(c) = view["colormap"].as_str().and_then(Colormap::from_key).filter(|c| c.family() == Family::Sequential) {
+            if let Some(c) = map("colormap", Family::Sequential) {
                 self.disp.image.cmap = c;
             }
+        }
+        if let Some(c) = map("fft_colormap", Family::Sequential) {
+            self.disp.fft.cmap = c;
+        }
+        if let Some(c) = map("residual_colormap", Family::Diverging) {
+            self.disp.image.residual.cmap = c;
+        }
+        if let Some(c) = map("fft_residual_colormap", Family::Diverging) {
+            self.disp.fft.residual.cmap = c;
         }
         if !self.args.light && flag("dark") == Some(false) {
             self.pal = style::LIGHT;
@@ -416,6 +426,9 @@ impl App {
                 "side_bar": self.show_side,
                 "right_column": self.col.open,
                 "colormap": self.disp.image.cmap.key(),
+                "fft_colormap": self.disp.fft.cmap.key(),
+                "residual_colormap": self.disp.image.residual.cmap.key(),
+                "fft_residual_colormap": self.disp.fft.residual.cmap.key(),
                 "dark": self.pal.dark,
             },
         });
