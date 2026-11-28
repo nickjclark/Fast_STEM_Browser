@@ -388,7 +388,10 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - [ ] Which metadata a saved `.hspy` must carry for HyperSpy and the Python app
 - [ ] Old "no unit" shown for stacks already in the saved-thumbnail cache
 - [ ] SER/EMI and MRC: check against reference readers
-- [ ] Compressed files are decompressed whole each time they are opened, thumbnails included
+- [ ] Compressed files are decompressed whole each time they are opened (a thumbnail now opens
+      them once, not twice: 28 Nov). Measured 28 Nov: 4 to 30 ms for the test files (a 2048 px
+      image 8 ms, a 9-frame series 30 ms), so decompressing on several threads is set aside: a few
+      milliseconds for the work
 - [ ] Images above about 32,000 px per side: the shrunk copy is over the GPU limit and skipped, so
       zooming out that far shows false patterns
 - [ ] The thumbnail cache is never trimmed
@@ -532,19 +535,21 @@ processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
       32 threads, 144 ms on 2), the Gaussian local entropy, non-local means at large settings,
       Patch-PCA with large patches
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
-      threads. Decides: whether the FFT should be skipped when nothing shows it
+      threads. (Skipped when nothing shows it since 28 Nov: no measurement needed for that)
 - [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
       drag step on each pane, CoM, PCA and NMF (card and processor, 4 and all threads), SSB, Guess
       (`fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`). On the Mac, PCA and NMF on its GPU
       through wgpu, never timed yet. With 16 GB of memory: which binning is held, and is there
-      paging. Decides: AVX2 products for the processor, f32 or f64, the Mac's GPU path
+      paging. Decides: f32 or f64, the Mac's GPU path. AVX2 products done 28 Nov: processor-only
+      PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s on the 9950X; the turn with least curl in
+      under 1 ms instead of 70
 - [ ] 4D from a network share (`FOURD_HANDLES=1` on a local disk shows the same reading path):
       open and hold times. Decides: whether reading in larger blocks pays on a share
 - [ ] Noise2Void: denoise 512² to 4096² and with Average flips, and one training step, on CUDA, the
       Mac's GPU, and the processor with 2, 4 and 8 threads (`n2v_speed.py`). Decides: float32, TF32
       or bfloat16; whether flips go as one batch; whether training on the processor is offered at all
-- [ ] Patch-PCA at 2048² with 25 px and 123 px patches, 2, 4 and all threads. Decides: f32 for the
-      randomised fit (about twice as fast, estimate)
+- [x] Patch-PCA at 2048² with 25 px and 123 px patches, 2, 4 and all threads: f32 for the
+      randomised fit built 28 Nov (10.3 to 2.5 s on 32 threads, `crates/pca/README.md`)
 - [ ] Saving: 16-bit TIFF and compressed HSPY of a 4k image, a 16k image and a 100-frame series;
       peak memory as well as time. Decides: converting in blocks (16k float to 16-bit TIFF needs
       about 3.5 GB extra now, estimate)
