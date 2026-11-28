@@ -101,7 +101,9 @@ Filters
       (1) done 28 Nov: `Filter::output_info` (size and pixel size after it) and `apply_plane`;
       the engine, slow layers and frame-by-frame work give each layer its own input's size and
       pixel size (`layers::infos`), tested with a test-only bin (`tests/sizes.rs`); no region
-      previews past a size change; (2) the window drawing, measuring and
+      previews past a size change. Where the window assumes the original's size (about 40
+      places, six would crash) and a way through: `docs/archive/crop_bin_rotate_window_2026-11-28.md`;
+      (2) the window drawing, measuring and
       FFT-ing the result at its own size, positions on the image below mapped through the
       layer; (3) Before/Residual/Split for a size-changing layer showing its input with the crop
       drawn on it; (4) saves at the result's size with its pixel size. Each step with tests
