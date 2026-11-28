@@ -48,7 +48,7 @@ Keys:
 
 | Key | What it does |
 |---|---|
-| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the filter's main setting. A particular slider: one step of that slider. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
+| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the filter's main setting. A particular slider: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
 | Esc | Close a menu, or deselect the filters and go back to browsing |
 | Home, End, Page Up, Page Down | Jump |
