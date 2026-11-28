@@ -93,6 +93,9 @@ pub struct FftPane {
     changed: Instant,
     /// Playing, or an arrow key is held: the FFT isn't being updated.
     moving: bool,
+    /// The FFTs asked for last, `None` with no image to ask for: one drawn that isn't among them
+    /// asks for another frame.
+    pub(crate) asked: Option<Vec<Which>>,
     /// The Before FFT of the current image, which a residual's spots and After's contrast use.
     before_key: Option<u64>,
     /// One view for calibrated images, one for the rest.
@@ -150,6 +153,7 @@ impl FftPane {
             place: 0,
             changed: Instant::now(),
             moving: false,
+            asked: None,
             before_key: None,
             views: [None, None],
             hover: None,
@@ -273,6 +277,12 @@ fn open_view(im: &FftImage) -> FftView {
     FftView { span: open_span(im.nm_per_px, im.nyquist()), centre: [0.0, 0.0] }
 }
 
+/// The FFTs wanted that were drawn last frame: the small pane's isn't worked out while the right
+/// column or its FFT section is folded (as it always is for a 4D file).
+fn on_screen(wanted: Vec<Which>, drawn: &[(Part, Rect, bool)]) -> Vec<Which> {
+    wanted.into_iter().filter(|w| drawn.iter().any(|d| d.0 == Part::Fft(*w))).collect()
+}
+
 impl App {
     /// What the FFT should be of right now: the file and frame, and for each version on screen an
     /// identity for its pixels, and the pixels. A residual is made from the other two.
@@ -282,7 +292,8 @@ impl App {
         let frame = self.frame.min(s.nframes.saturating_sub(1));
         let place = hash_of((s.key, s.channel, frame, s.version));
         let (parts, small) = self.parts();
-        let mut wanted: Vec<Which> = parts.iter().chain([&small]).filter_map(|q| if let Part::Fft(w) = q { Some(*w) } else { None }).collect();
+        let wanted: Vec<Which> = parts.iter().chain([&small]).filter_map(|q| if let Part::Fft(w) = q { Some(*w) } else { None }).collect();
+        let mut wanted = on_screen(wanted, &self.drawn);
         wanted.dedup();
         let mut plain: Vec<Which> = Vec::new();
         for w in &wanted {
@@ -327,7 +338,9 @@ impl App {
             self.fft.job_places.retain(|j| j.0 != k);
             self.fft.cache.push((k, m));
         }
-        let Some((place, wanted, sources)) = self.fft_sources() else {
+        let sources = self.fft_sources();
+        self.fft.asked = sources.as_ref().map(|s| s.1.clone());
+        let Some((place, wanted, sources)) = sources else {
             // Nothing readable is selected: an old FFT would be misleading.
             let unreadable = self.sel_entry().is_none_or(|e| e.online || matches!(self.loader.get(e.key, self.channel), Some(Err(_))));
             for t in &mut self.fft.tracks {
@@ -787,6 +800,20 @@ pub const OUT_OF_DATE: &str = "  ·  out of date";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_fft_is_worked_out_only_when_its_pane_was_drawn() {
+        let r = Rect::from_min_size(Pos2::ZERO, egui::vec2(10.0, 10.0));
+        let wanted = vec![Which::After];
+        // The right column folded: only the image was drawn.
+        assert!(on_screen(wanted.clone(), &[(Part::Image(Which::After), r, true)]).is_empty());
+        // The small pane shows it.
+        let drawn = [(Part::Image(Which::After), r, true), (Part::Fft(Which::After), r, false)];
+        assert_eq!(on_screen(wanted, &drawn), vec![Which::After]);
+        // Split FFT in the main area: both halves.
+        let drawn = [(Part::Fft(Which::Before), r, true), (Part::Fft(Which::After), r, true)];
+        assert_eq!(on_screen(vec![Which::Before, Which::After], &drawn), vec![Which::Before, Which::After]);
+    }
     use browse_core::layers::Stop;
     use browse_core::layers::fft_view::{compute, difference};
 

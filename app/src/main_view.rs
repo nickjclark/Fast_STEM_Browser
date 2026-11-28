@@ -186,6 +186,12 @@ impl App {
     /// One picture: an image or an FFT, in `rect`. `side` is the half of a split.
     pub(crate) fn draw_part(&mut self, ui: &mut egui::Ui, rect: Rect, part: Part, in_main: bool, slot: usize, side: usize) {
         self.drawn.push((part, rect, in_main));
+        // An FFT newly on screen (its section opened, say): ask for it on the next frame.
+        if let Part::Fft(w) = part {
+            if self.fft.asked.as_ref().is_some_and(|a| !a.contains(&w)) {
+                ui.ctx().request_repaint();
+            }
+        }
         match part {
             Part::Image(w) => self.image_in(ui, rect, in_main, w, slot, side),
             Part::Fft(w) if self.fft.polar.on => self.polar_in(ui, rect, slot, w, in_main, side),
