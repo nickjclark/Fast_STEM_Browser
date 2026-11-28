@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use browse_core::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value};
+use browse_core::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value, bragg};
 
 /// How long an image has to stay on screen before its layers start. A held key changes image
 /// faster than this, so it never starts work that would only be thrown away.
@@ -143,8 +143,16 @@ pub fn carried_layer(l: &Layer, from: &ImageInfo, to: &ImageInfo, parked: bool) 
             }
         }
     }
+    // Bragg: spots picked one by one stay with their image; its lattices come along, switched off
+    // until Fit snaps them onto this image's spots (Nick, 28 Nov).
+    let mut unfitted = false;
+    if l.filter.id() == "bragg" && l.params.len() > bragg::OBJECTS {
+        let lattices: Vec<bragg::Object> = bragg::objects(&l.params[bragg::OBJECTS]).into_iter().filter(|o| matches!(o.shape, bragg::Shape::Lattice(_))).collect();
+        unfitted = !lattices.is_empty();
+        out.params[bragg::OBJECTS] = bragg::to_value(&lattices);
+    }
     let can_run = l.filter.available(to);
-    out.on = (l.on || parked) && can_run;
+    out.on = (l.on || parked) && can_run && !unfitted;
     let parks = (l.on || parked) && !can_run;
     (out, parks)
 }
@@ -340,6 +348,25 @@ mod tests {
         assert_eq!(l.params[0], Value::Num(7.0), "its radius is a setting and goes with it");
         assert_eq!(l.filter.summary(&l.params, &a), "none");
         assert!(l.on);
+    }
+
+    #[test]
+    fn a_bragg_lattice_comes_along_switched_off_until_fit() {
+        use browse_core::lattice::LatticeKind;
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let mut b = layer("bragg", &a);
+        let spot = bragg::Object::spot([0.1, 0.0], true);
+        let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
+        b.params[BRAGG_SPOTS] = bragg::to_value(&[spot, lattice]);
+        let mut st = Stack::default();
+        st.add(b);
+        stacks.insert((1, 0), st);
+        moved(&mut f, &mut stacks, &a, &a);
+        let l = &stacks[&(2, 0)].layers[0];
+        // Only the lattice, and the filter off until Fit puts it on this image's spots.
+        assert_eq!(bragg::objects(&l.params[BRAGG_SPOTS]), vec![lattice]);
+        assert!(!l.on);
     }
 
     #[test]

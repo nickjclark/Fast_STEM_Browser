@@ -93,13 +93,15 @@ Filters
       comparisons and positions follow
 
 Bragg
-- [ ] One filter with an Output choice (Lattice 1, Lattice 2, ..., the rest); its view shows each
-      output; Save writes each
+- [x] One filter with an Output choice (Lattice 1, Lattice 2, ..., the rest); its view shows each
+      output; Save writes each. Built 28 Nov (Output, Outputs view); Save writes
+      the chosen Output, not yet all at once
 - [ ] Rectangle and polygon apertures drawn on the FFT
 - [ ] A fitted lattice sets Patch-PCA's Peak distance by default (unless set by hand); measuring
       offers its spacings and angle
-- [ ] Keep filters: the lattice comes to the next image with the filter off until Fit; each
-      image's spots and lattices kept until the viewer closes; Fit easier to find
+- [x] Keep filters: the lattice comes to the next image with the filter off until Fit; each
+      image's spots and lattices kept until the viewer closes; Fit easier to find. Built 28 Nov: Fit in the
+      accent colour while off, Fit all
 
 FFT
 - [x] Radial and angle profiles under the ordinary FFT in the main area, as log-polar has (Nick to

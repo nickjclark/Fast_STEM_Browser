@@ -624,6 +624,15 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     pass, less anything on Remove. With everything on Remove, the image passes less the removed
     apertures. A removed aperture is drawn crossed through. Mirror spots always go with their
     spot.
+  - **Output**, in the settings bar: Keep/Remove (as above), **Lattice 1** to **4** (that lattice
+    alone, whatever its Keep or Remove), or **The rest** (everything outside every aperture: the
+    background and defects). **Outputs** on the view bar shows them all side by side, at up to
+    512 px. So one filter gives each lattice's image; Duplicate still makes a second filter.
+  - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
+    filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
+    lattices) snaps them onto the new image's spots and switches the filter on. Spots placed one
+    by one stay with their image. Going back to an image finds its spots and lattices as they were,
+    until the viewer closes.
   - **Aperture** (radius, in FFT pixels of the image) and **Softness** (how far past the radius
     the edge fades, as a share of the radius) are the filter's main settings, in its row. The
     outer ring of each aperture marks where it has faded to nothing.

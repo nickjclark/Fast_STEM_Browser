@@ -8,13 +8,20 @@
 //! cycles per pixel of the full image, so they don't depend on the calibration or on a reduced
 //! preview. A spot's mirror image always gets an aperture too.
 
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, ParamDef, Params, Plane, Unit, Value, spectral};
+use super::tool_data::{Tile, TileGroup, ToolData};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, NoChannels, ParamDef, Params, Plane, Stop, Unit, Value, ViewKind, dsp, spectral};
 use crate::lattice::{LatticeKind, lattice_spots};
 
 /// The settings.
 pub const RADIUS: usize = 0;
 pub const OBJECTS: usize = 1;
 pub const SOFT: usize = 2;
+/// What comes out: the objects as set to Keep or Remove, one lattice alone, or what lies outside
+/// every aperture (Nick, 28 Nov: one filter giving each lattice's image, not a duplicate filter).
+pub const OUTPUT: usize = 3;
+const OUTPUTS: &[&str] = &["Keep/Remove", "Lattice 1", "Lattice 2", "Lattice 3", "Lattice 4", "The rest"];
+/// The Output choice that is everything outside the apertures.
+pub const OUTPUT_REST: usize = 5;
 
 /// Numbers per object in the setting.
 const FIELDS: usize = 8;
@@ -106,6 +113,11 @@ pub fn swapped(v: &Value) -> Value {
     to_value(&list)
 }
 
+/// Its view of its own: every output side by side.
+const VIEWS: &[LayerView] = &[LayerView { name: "Outputs", kind: ViewKind::Tiles, follows: &[] }];
+/// Outputs view pictures are at most this many pixels across.
+const OUTPUT_SIDE: usize = 512;
+
 pub struct Bragg;
 
 impl Filter for Bragg {
@@ -114,6 +126,31 @@ impl Filter for Bragg {
     }
     fn fft_beside(&self) -> bool {
         true
+    }
+    fn views(&self) -> &'static [LayerView] {
+        VIEWS
+    }
+    /// Every output at once, small: as set, each lattice alone, and the rest.
+    fn tool_data(&self, p: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
+        let list = objects(&v[OBJECTS]);
+        if list.is_empty() {
+            return Ok(ToolData::default());
+        }
+        let lattices = list.iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).count().min(4);
+        let k = p.w.max(p.h).div_ceil(OUTPUT_SIDE).max(1);
+        let (small, sw, sh) = dsp::box_down(&p.data, p.w, p.h, k);
+        let plane = Plane::new(sw, sh, small);
+        let (progress, note) = (std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let cx = Cx { info, step: k as f64, stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let mut tiles = Vec::new();
+        for out in std::iter::once(0).chain(1..=lattices).chain([OUTPUT_REST]) {
+            let mut w = v.clone();
+            w[OUTPUT] = Value::Choice(out);
+            let data = self.apply(&plane, &w, &cx)?;
+            let (lo, hi) = dsp::robust_range(&data);
+            tiles.push(Tile { label: OUTPUTS[out].to_string(), w: sw, h: sh, data, range: Some([lo, hi]), keep: None, left_out: false });
+        }
+        Ok(ToolData { tiles: vec![TileGroup { title: "Outputs".into(), columns: tiles.len(), tiles }], ..Default::default() })
     }
     fn group(&self) -> &'static str {
         "FFT"
@@ -129,10 +166,15 @@ impl Filter for Bragg {
             ParamDef { label: "Aperture", kind: Kind::Num { min: 1.0, max: 40.0, log: true, int: false, unit: Unit::Px }, default: Value::Num(4.0), show_if: None },
             ParamDef { label: "Apertures", kind: Kind::Points, default: Value::Weights(vec![]), show_if: None },
             ParamDef { label: "Softness", kind: Kind::Num { min: 0.0, max: 1.5, log: false, int: false, unit: Unit::None }, default: Value::Num(0.5), show_if: None },
+            ParamDef { label: "Output", kind: Kind::Choice(OUTPUTS), default: Value::Choice(0), show_if: None },
         ]
     }
     fn summary(&self, v: &Params, _: &ImageInfo) -> String {
         let list = objects(&v[OBJECTS]);
+        let output = v.get(OUTPUT).map_or(0, |c| c.choice());
+        if output > 0 && !list.is_empty() {
+            return OUTPUTS[output.min(OUTPUTS.len() - 1)].to_lowercase();
+        }
         let lattices = list.iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).count();
         let spots = list.len() - lattices;
         let mut parts = Vec::new();
@@ -159,8 +201,20 @@ impl Filter for Bragg {
         let (fw, fh) = (cx.info.w.max(1) as f64, cx.info.h.max(1) as f64);
         let shared = v[RADIUS].num();
         let (mut keep, mut remove) = (Vec::new(), Vec::new());
-        for o in &list {
-            let to = if o.keep { &mut keep } else { &mut remove };
+        let output = v.get(OUTPUT).map_or(0, |c| c.choice());
+        let lattices: Vec<&Object> = list.iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).collect();
+        // Which objects count, and whether each keeps: as set; one lattice kept alone; or every
+        // aperture removed, leaving the rest.
+        let chosen: Vec<(&Object, bool)> = match output {
+            1..=4 => match lattices.get(output - 1) {
+                Some(o) => vec![(*o, true)],
+                None => return Err(FilterError::Msg(format!("No lattice {output}"))),
+            },
+            OUTPUT_REST => list.iter().map(|o| (o, false)).collect(),
+            _ => list.iter().map(|o| (o, o.keep)).collect(),
+        };
+        for (o, k) in chosen {
+            let to = if k { &mut keep } else { &mut remove };
             let r = o.radius_or(shared);
             for (_, _, q) in o.spots() {
                 to.extend([q[0] * fw, q[1] * fh, r]);
@@ -194,5 +248,39 @@ mod tests {
         assert!(objects(&Value::Weights(vec![9.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])).is_empty());
         // A lattice with its own aperture keeps it; the others use the shared one.
         assert_eq!((list[2].radius_or(4.0), list[1].radius_or(4.0)), (7.5, 4.0));
+    }
+
+    #[test]
+    fn each_lattice_and_the_rest_come_out_of_one_filter() {
+        use crate::layers::{NoChannels, Stop};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicU32;
+        let n = 64;
+        // Two waves, one per lattice, on a flat background.
+        let wave = |fx: f64, fy: f64| (0..n * n).map(move |i| (std::f64::consts::TAU * (fx * (i % n) as f64 + fy * (i / n) as f64)).cos());
+        let a: Vec<f64> = wave(8.0 / 64.0, 0.0).collect();
+        let b: Vec<f64> = wave(0.0, 12.0 / 64.0).collect();
+        let img = Plane::new(n, n, a.iter().zip(&b).map(|(x, y)| (10.0 + x + y) as f32).collect());
+        let info = ImageInfo { w: n, h: n, ..Default::default() };
+        let list = [
+            Object::lattice(LatticeKind::Rectangular, [[8.0 / 64.0, 0.0], [0.0, 40.0 / 64.0]], 1, true),
+            Object::lattice(LatticeKind::Rectangular, [[0.0, 12.0 / 64.0], [40.0 / 64.0, 0.0]], 1, false),
+        ];
+        let mut v: Params = Bragg.params(&info).into_iter().map(|d| d.default).collect();
+        v[OBJECTS] = to_value(&list);
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let corr = |o: &[f32], w: &[f64]| o.iter().zip(w).map(|(p, q)| (*p as f64 - 10.0) * q).sum::<f64>() / w.iter().map(|q| q * q).sum::<f64>();
+        // Lattice 2 alone: its wave, not lattice 1's, though lattice 2 is set to Remove.
+        v[OUTPUT] = Value::Choice(2);
+        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        assert!(corr(&o, &b) > 0.9 && corr(&o, &a).abs() < 0.1);
+        // The rest: both waves gone.
+        v[OUTPUT] = Value::Choice(OUTPUT_REST);
+        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        assert!(corr(&o, &a).abs() < 0.1 && corr(&o, &b).abs() < 0.1);
+        // A lattice that isn't there says so.
+        v[OUTPUT] = Value::Choice(3);
+        assert!(Bragg.apply(&img, &v, &cx).is_err());
     }
 }

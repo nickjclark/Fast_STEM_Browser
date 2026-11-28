@@ -555,7 +555,11 @@ impl App {
         let mut list = bragg::objects(&o.vals[OBJECTS]);
         let colours = contrast_colours(self.disp.shown(Slot::Fft), list.len() + 1);
         let (mut edited, mut remove, mut fit) = (false, None, None);
+        let mut fit_all = false;
         let small = |t: String| RichText::new(t).size(12.0);
+        // Off with lattices: carried from the last image, waiting for Fit on this one's spots.
+        let off = self.layers.stacks.get(&o.k).and_then(|st| st.layers.iter().find(|l| l.id == o.id)).is_some_and(|l| !l.on);
+        let fit_button = |t: &str| if off { egui::Button::new(small(t.into()).color(egui::Color32::WHITE)).fill(p.accent) } else { egui::Button::new(small(t.into())) };
         for (i, obj) in list.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
@@ -594,7 +598,7 @@ impl App {
                     obj.keep = false;
                     edited = true;
                 }
-                if matches!(obj.shape, Shape::Lattice(_)) && ui.button(small("Fit".into())).clicked() {
+                if matches!(obj.shape, Shape::Lattice(_)) && ui.add(fit_button("Fit")).clicked() {
                     fit = Some(i);
                 }
                 if ui.button(small("×".into())).clicked() {
@@ -610,8 +614,22 @@ impl App {
         if edited {
             o.vals[OBJECTS] = bragg::to_value(&list);
         }
+        let mut fitted_now = false;
         if let Some(i) = fit {
-            edited |= self.bragg_fit(o, i);
+            fitted_now = self.bragg_fit(o, i);
+        }
+        if fit_all {
+            for i in 0..bragg::objects(&o.vals[OBJECTS]).len() {
+                fitted_now |= self.bragg_fit(o, i);
+            }
+        }
+        edited |= fitted_now;
+        // Fitted on this image: the filter goes on.
+        if fitted_now && off {
+            if let Some(l) = self.layers.stacks.get_mut(&o.k).and_then(|st| st.layers.iter_mut().find(|l| l.id == o.id)) {
+                l.on = true;
+                self.layers.dirty = true;
+            }
         }
         // Two lattices: the turn between them, the difference in spacing and their moiré.
         let lattices: Vec<Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).copied().collect();
@@ -643,6 +661,9 @@ impl App {
                 }
             }
             ui.separator();
+            if list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).count() > 1 && ui.add(fit_button("Fit all")).clicked() {
+                fit_all = true;
+            }
             if ui.add_enabled(!list.is_empty(), egui::Button::new(small("Duplicate".into()))).clicked() {
                 self.bragg_duplicate(o);
             }
