@@ -370,8 +370,18 @@ pub(crate) struct FourDUi {
 }
 
 impl FourDUi {
+    /// Stop PCA, NMF, SSB and the probe guess, which work on the held data and its mask, so that
+    /// what they make from data that has since changed never arrives.
+    fn stop_data_jobs(&mut self) {
+        let stops = [self.comp_job.take().map(|j| j.stop), self.ssb_job.take().map(|j| j.stop), self.guess_job.take().map(|j| j.0)];
+        for s in stops.into_iter().flatten() {
+            s.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Forget everything made from the held data, which has just changed.
     fn forget_results(&mut self) {
+        self.stop_data_jobs();
         self.rebuild = false;
         self.rebuilt_for = None;
         self.hot_mask = None;
@@ -545,14 +555,23 @@ impl App {
         }
         // The 4D filters: hot pixels for the held data, and a new copy when centring or binning
         // changes.
-        if let Some(h) = &f.held {
-            if f.hot && f.hot_mask.as_ref().is_none_or(|(b, m)| *b != h.bin || m.len() != h.det[0] * h.det[1]) {
-                f.hot_mask = Some((h.bin, prep::hot_pixels(&h.mean, h.det, 5.0)));
+        if let Some(h) = f.held.clone() {
+            // Found when switched on; when switched off, PCA, NMF and SSB are made again with
+            // the hot pixels back in.
+            let stale = if f.hot { f.hot_mask.as_ref().is_none_or(|(b, m)| *b != h.bin || m.len() != h.det[0] * h.det[1]) } else { f.hot_mask.is_some() };
+            if stale {
+                f.hot_mask = f.hot.then(|| (h.bin, prep::hot_pixels(&h.mean, h.det, 5.0)));
+                f.stop_data_jobs();
                 f.made = None;
                 drop_later(f.prepared.take());
                 f.ssb_prep = None;
                 f.ssb_key = None;
             }
+        }
+        // Stop on centring or binning: the filters go back to what the data has.
+        if f.prep_job.as_ref().is_some_and(|(s, _, _)| s.load(Ordering::Relaxed)) {
+            f.prep_job = None;
+            (f.centre, f.bin) = f.applied;
         }
         if let Some((_, rx, _)) = &f.prep_job {
             match rx.try_recv() {
@@ -1633,7 +1652,8 @@ impl App {
         });
         if (f.cross, f.cross_width) != before {
             // PCA, NMF and SSB need their first steps made again without those pixels.
-            f.prepared = None;
+            f.stop_data_jobs();
+            drop_later(f.prepared.take());
             f.ssb_prep = None;
             f.ssb_key = None;
         }
@@ -1902,6 +1922,23 @@ fn component_picture(pat: &[f32], det: [usize; 2], signed: bool) -> egui::ColorI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_on_data_that_changes_is_stopped_and_never_arrives() {
+        let mut f = FourDUi::default();
+        let (comp_stop, ssb_stop, guess_stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (_ctx, crx) = mpsc::channel();
+        f.comp_job = Some(CompJob { method: Method::Pca, stop: comp_stop.clone(), progress: fourd::Progress::new(), rx: crx });
+        let (_stx, srx) = mpsc::channel();
+        f.ssb_job = Some(SsbJob { stop: ssb_stop.clone(), progress: fourd::Progress::new(), rx: srx, key: [0; 11] });
+        let (_gtx, grx) = mpsc::channel();
+        f.guess_job = Some((guess_stop.clone(), grx, fourd::Progress::new()));
+        f.forget_results();
+        assert!(f.comp_job.is_none() && f.ssb_job.is_none() && f.guess_job.is_none());
+        for s in [comp_stop, ssb_stop, guess_stop] {
+            assert!(s.load(Ordering::Relaxed));
+        }
+    }
 
     #[test]
     fn a_pattern_is_coloured_between_its_black_and_white() {

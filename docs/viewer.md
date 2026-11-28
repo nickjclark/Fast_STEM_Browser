@@ -399,7 +399,9 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
     don't change a 4D image unseen.
 
   Centring and binning make a new copy of the held patterns in the background (a second or two
-  for a 17 GB scan), so the file takes about twice the memory while they are on. Pixels the file
+  for a 17 GB scan), so the file takes about twice the memory while they are on; Stop puts the
+  setting back. Changing any 4D filter stops a PCA, NMF, SSB or Guess that is running, as it
+  was working on the patterns before the change. Pixels the file
   marks as bad (pyxem's mask: the Merlin's cross and hot pixels) are always left out of every
   detector and of PCA, NMF and SSB.
 
