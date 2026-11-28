@@ -337,7 +337,7 @@ impl Normal {
 }
 
 fn orthonormal(z: &Mat<f64>) -> Mat<f64> {
-    z.qr().compute_thin_Q()
+    crate::par::thin_q(z)
 }
 
 fn fit_exact(src: &dyn RowSource, s: &Scan, opts: &Options, block: usize, keep: usize, ctl: &Control) -> Result<(Vec<f64>, Mat<f64>, f64), Error> {

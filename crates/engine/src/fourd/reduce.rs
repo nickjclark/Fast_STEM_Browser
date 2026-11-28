@@ -21,7 +21,8 @@
 //!   components made positive (NNDSVDa), so it begins near a good answer.
 
 use faer::linalg::matmul::matmul;
-use faer::{Accum, Mat, MatRef, Par, Side};
+use faer::{Accum, Mat, MatRef, Side};
+use pca_core::par::par_for;
 use rayon::prelude::*;
 
 use std::sync::Arc;
@@ -155,10 +156,13 @@ impl Table {
     fn mul_as<T: Cell>(&self, d: &[T], x: &Mat<f32>) -> Mat<f32> {
         let (n, p, l) = (self.n, self.p(), x.ncols());
         let xr: Vec<f32> = (0..p * l).map(|t| x[(t / l, t % l)]).collect();
-        let blocks: Vec<(usize, Vec<f32>)> = (0..n.div_ceil(ROWS))
+        // At least four blocks a core, so a core held up by another program delays a small part
+        // (a 254 x 255 scan was 32 blocks for 32 cores).
+        let rows = (n / (4 * rayon::current_num_threads().max(1))).clamp(256, ROWS) / 8 * 8;
+        let blocks: Vec<(usize, Vec<f32>)> = (0..n.div_ceil(rows))
             .into_par_iter()
             .map(|b| {
-                let (i0, i1) = (b * ROWS, ((b + 1) * ROWS).min(n));
+                let (i0, i1) = (b * rows, ((b + 1) * rows).min(n));
                 let len = i1 - i0;
                 let mut o = vec![0f32; len * l];
                 for j in 0..p {
@@ -383,7 +387,7 @@ fn gaussian(seed: u64, len: usize) -> Vec<f32> {
 }
 
 fn thin_q(z: &Mat<f32>) -> Mat<f32> {
-    z.qr().compute_thin_Q()
+    pca_core::par::thin_q(z)
 }
 
 /// PCA of the table less its column means: `k` components (pixels), their scores (positions),
@@ -486,7 +490,10 @@ fn nmf(t: &Table, q: &Mat<f32>, b: &Mat<f32>, w0: &Mat<f32>, h0: &Mat<f32>, iter
     let (n, p) = (t.n, t.cols.len());
     let k = w0.ncols();
     let l = q.ncols();
-    let par = Par::rayon(0);
+    // Each product on as many cores as its size is worth (most on one): see `par_for`.
+    let (par_n, par_p) = (par_for(n * l * k), par_for(p * l * k));
+    // Rows of W and columns of H per task in the updates: a few large tasks, not thousands.
+    let (min_n, min_p) = ((n / rayon::current_num_threads().max(1)).max(4096), (p / rayon::current_num_threads().max(1)).max(4096));
     const EPS: f32 = 1e-12;
     // W row-major (a scan position's k values together), H column-major (a pixel's together).
     let mut w: Vec<f32> = (0..n * k).map(|x| w0[(x / k, x % k)]).collect();
@@ -506,11 +513,11 @@ fn nmf(t: &Table, q: &Mat<f32>, b: &Mat<f32>, w0: &Mat<f32>, h0: &Mat<f32>, iter
         passes = it + 1;
         let wv = MatRef::from_row_major_slice(&w, n, k);
         // H: W^T A ~ (Q^T W)^T B, and W^T W.
-        matmul(wq.as_mut(), Accum::Replace, q.transpose(), wv, 1.0, par);
-        matmul(wta.as_mut(), Accum::Replace, wq.transpose(), b.as_ref(), 1.0, par);
-        matmul(wtw.as_mut(), Accum::Replace, wv.transpose(), wv, 1.0, par);
+        matmul(wq.as_mut(), Accum::Replace, q.transpose(), wv, 1.0, par_n);
+        matmul(wta.as_mut(), Accum::Replace, wq.transpose(), b.as_ref(), 1.0, par_p);
+        matmul(wtw.as_mut(), Accum::Replace, wv.transpose(), wv, 1.0, par_n);
         let (wta_r, wtw_r) = (&wta, &wtw);
-        h.par_chunks_mut(k).enumerate().for_each(|(c, hc)| {
+        h.par_chunks_mut(k).with_min_len(min_p).enumerate().for_each(|(c, hc)| {
             for j in 0..k {
                 let d = wtw_r[(j, j)].max(EPS);
                 let s: f32 = (0..k).map(|r| wtw_r[(j, r)] * hc[r]).sum();
@@ -519,11 +526,11 @@ fn nmf(t: &Table, q: &Mat<f32>, b: &Mat<f32>, w0: &Mat<f32>, h0: &Mat<f32>, iter
         });
         let hv = MatRef::from_column_major_slice(&h, k, p);
         // W: A H^T ~ Q (B H^T), and H H^T.
-        matmul(bht.as_mut(), Accum::Replace, b.as_ref(), hv.transpose(), 1.0, par);
-        matmul(faer::MatMut::from_row_major_slice_mut(&mut aht, n, k), Accum::Replace, q.as_ref(), bht.as_ref(), 1.0, par);
-        matmul(hht.as_mut(), Accum::Replace, hv, hv.transpose(), 1.0, par);
+        matmul(bht.as_mut(), Accum::Replace, b.as_ref(), hv.transpose(), 1.0, par_p);
+        matmul(faer::MatMut::from_row_major_slice_mut(&mut aht, n, k), Accum::Replace, q.as_ref(), bht.as_ref(), 1.0, par_n);
+        matmul(hht.as_mut(), Accum::Replace, hv, hv.transpose(), 1.0, par_p);
         let hht_r = &hht;
-        w.par_chunks_mut(k).zip(aht.par_chunks(k)).for_each(|(wi, ai)| {
+        w.par_chunks_mut(k).zip(aht.par_chunks(k)).with_min_len(min_n).for_each(|(wi, ai)| {
             for j in 0..k {
                 let d = hht_r[(j, j)].max(EPS);
                 let s: f32 = (0..k).map(|r| wi[r] * hht_r[(r, j)]).sum();
@@ -533,8 +540,8 @@ fn nmf(t: &Table, q: &Mat<f32>, b: &Mat<f32>, w0: &Mat<f32>, h0: &Mat<f32>, iter
         // How well it fits: |A|^2 - 2 tr(W^T A H^T) + tr(W^T W H H^T).
         if it % 5 == 4 || it + 1 == iters {
             let wv = MatRef::from_row_major_slice(&w, n, k);
-            matmul(wtw.as_mut(), Accum::Replace, wv.transpose(), wv, 1.0, par);
-            let cross: f64 = w.par_iter().zip(aht.par_iter()).map(|(a, b)| *a as f64 * *b as f64).sum();
+            matmul(wtw.as_mut(), Accum::Replace, wv.transpose(), wv, 1.0, par_n);
+            let cross: f64 = w.par_iter().zip(aht.par_iter()).with_min_len(min_n * k).map(|(a, b)| *a as f64 * *b as f64).sum();
             let quad: f64 = (0..k).flat_map(|i| (0..k).map(move |j| (i, j))).map(|(i, j)| wtw[(i, j)] as f64 * hht[(i, j)] as f64).sum();
             let err = (norm2 - 2.0 * cross + quad).max(0.0);
             misfit = (err / norm2.max(1e-300)).sqrt();

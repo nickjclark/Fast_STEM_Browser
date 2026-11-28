@@ -16,6 +16,7 @@ pub mod control;
 pub mod decomp;
 pub mod filter;
 pub mod lattice;
+pub mod par;
 pub mod patch;
 pub mod peaks;
 pub mod setting;

@@ -323,6 +323,23 @@ whole matrix runs at full speed, a small one streams. On the RTX 4080 SUPER (16 
 The 7 s first measured for PCA binned 4 x 4 on the card was the card starting up (finding it,
 compiling its shaders); the window now starts it when a 4D file has been read.
 
+28 Nov, on a Ryzen 9 9950X (32 threads) with an RTX 5090: the small steps waited on every core.
+faer runs each call on every thread unless told otherwise, so PCA's QR of 64770 x 18 and NMF's
+small products and updates (about 30 million multiply-adds a pass) were each spread over all 32
+threads. When any core is busy with another program, every one of those steps waits a whole
+scheduler time slice. With a quarter of the PC busy elsewhere, NMF binned 4 x 4 took 15 to 27 s
+with 31 or 32 threads against 2.7 s with 30, and PCA's four QRs took 3 s of its 3.8 s on the
+card. Now each product gets one core per 8 million multiply-adds and the QR likewise
+(`pca_core::par`), the updates go in a few large tasks, and A x has at least four blocks a core.
+Same results (PCA identical; NMF's start differs in rounding, so binned 4 x 4 it took 140
+passes instead of 135, to a misfit 0.2559 either way). 094941, 8 components:
+
+| | Before | After |
+|---|---|---|
+| Card, binned 4 x 4: PCA, NMF | 3.8 s, 27.7 s | 0.18 s, 0.51 s |
+| Card, full size: PCA, NMF | 9.3 s, 55.8 s | 1.2 s, 2.5 s |
+| Processor only, binned 4 x 4: PCA, NMF | 4.3 s, 27.3 s | 0.78 s, 1.2 s |
+
 Times for 8 components of 094941 (64770 positions, 128 x 128 pixels):
 
 | Step | Time |
