@@ -28,18 +28,19 @@ fn main() {
     let sum: f64 = p.iter().map(|v| *v as f64).sum();
     let (imax, max) = p.iter().enumerate().fold((0, f32::MIN), |a, (i, v)| if *v > a.1 { (i, *v) } else { a });
     println!("pattern ({y}, {x}): sum {sum}, max {max} at ({}, {}), first row sum {}", imax / c.det[1], imax % c.det[1], p[..c.det[1]].iter().map(|v| *v as f64).sum::<f64>());
-    // One core reading 2000 frames, to see where the time goes.
+    // One core reading 2000 frames, to see where the time goes (fewer in a small file).
+    let (one, all) = (c.frames().min(2000), c.frames().min(20000));
     let t = Instant::now();
-    for i in 0..2000 {
+    for i in 0..one {
         std::hint::black_box(c.frame(i).unwrap());
     }
-    println!("one core: {:.3} ms a frame", t.elapsed().as_secs_f64() / 2.0);
+    println!("one core: {:.3} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / one.max(1) as f64);
     let t = Instant::now();
     use rayon::prelude::*;
-    (0..20000usize).into_par_iter().for_each(|i| {
+    (0..all).into_par_iter().for_each(|i| {
         std::hint::black_box(c.frame(i).unwrap());
     });
-    println!("all cores, frames alone: {:.0} frames/s", 20000.0 / t.elapsed().as_secs_f64());
+    println!("all cores, frames alone: {:.0} frames/s", all as f64 / t.elapsed().as_secs_f64());
     // The disc's centre and size from the mean pattern: its centre of mass and the radius that
     // holds half its counts.
     let t = Instant::now();
