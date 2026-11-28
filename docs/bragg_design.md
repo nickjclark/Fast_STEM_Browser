@@ -140,7 +140,7 @@ images exist side by side in the filter list.
   - Bragg
   - Patch-PCA's automatic distance
   - measuring on the FFT
-  - later, strain mapping (GPA), which needs exactly a fitted lattice
+  - strain mapping, Strain (GPA), built 28 Nov from a fitted lattice's first two spots
 - The shape tools (rectangle, circle, polygon) Nick asked for under 5 draw the regions. Bragg's
   apertures are circles drawn with the same tool.
 
@@ -158,10 +158,10 @@ overlays need several at once: lattices A and B, moiré, measurements. The new r
 ## Questions for Nick
 1. Answered, as built: the image side follows the view bar (After, Before, Residual, Split), and
    the FFT side is always Before.
-2. Splitting: is a duplicated filter with Keep and Remove swapped right, or should one filter give
-   both images, A and B, as two results? Open, in `TODO.md`.
+2. Answered (Nick, 28 Nov): one filter. Built as Output (Keep/Remove, Lattice 1 to 4, The rest),
+   the Outputs view, and Save's Each output; Duplicate stays.
 3. Answered, as built: the moiré can be made a lattice of its own to filter with (**+ Moiré**).
-4. Aperture shapes: circles only, or also the rectangle and polygon tools on the FFT? Open, in
-   `TODO.md`.
-5. Should a lattice found by Bragg be offered to other tools, such as Patch-PCA's peak distance or
-   measuring? Open, in `TODO.md`.
+4. Answered (Nick, 28 Nov): rectangles and polygons too. Rectangles built as **+ Box** (a drag
+   draws one; soft edge as the discs); polygons still to do.
+5. Answered (Nick, 28 Nov): yes, as an option and to set the default. Built: a fitted lattice
+   sets Patch-PCA's Peak distance unless set by hand, and Measure › Set scale offers it.

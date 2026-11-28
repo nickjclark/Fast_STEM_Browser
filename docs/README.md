@@ -22,5 +22,8 @@
 - [tool_views.md](tool_views.md): tool views
 - [4dstem_design.md](4dstem_design.md): 4D-STEM
 - [bragg_design.md](bragg_design.md): Bragg filter and lattice tools
+- [compare_channels_design.md](compare_channels_design.md): Compare and several channels on
+  screen
+- [node_tree_design.md](node_tree_design.md): filters as a node tree, an optional advanced mode
 - [PLANNING.md](../PLANNING.md): early decisions and experiments
 - [archive/](archive/): dated notes and reviews
