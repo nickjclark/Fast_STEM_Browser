@@ -6,9 +6,10 @@
 //! P_g = -2 pi g . u, u the displacement. The carrier is taken off the complex image first, and
 //! the gradient is the angle between neighbours' values, so the phase is never unwrapped. With G the matrix of the two spots and
 //! Phi of the two phase gradients, the displacement gradient is D = -(1 / 2 pi) G^-1 Phi, from
-//! which the strain tensor, rotation and invariants follow. The reference is the whole image:
-//! the median phase gradient is taken off (the median, as the edges are unreliable), so strain is
-//! against the image's typical lattice. Axes turns x and y for exx, eyy and exy.
+//! which the strain tensor, rotation and invariants follow. The reference is the whole image, or
+//! a rectangle of it (a hidden setting the window sets): its median phase gradient is taken off
+//! (the median, as the edges are unreliable), so strain is against its typical lattice. Axes turns
+//! x and y for exx, eyy and exy.
 //!
 //! The Maps view shows every map at once: strains and rotation in a diverging map, and the shear
 //! in OKLCH (Nick, 28 Nov): its hue the direction of greatest shear, once round per 90 degrees as
@@ -30,6 +31,9 @@ pub const MASK: usize = 1;
 pub const SPOTS: usize = 2;
 /// The x axis's direction for exx, eyy and exy, in degrees from the image's x (towards its y).
 pub const AXES: usize = 3;
+/// Hidden: the reference area, [left, top, right, bottom] as fractions of the image's width and
+/// height; empty for the whole image.
+pub const REFERENCE: usize = 4;
 
 const OUTPUTS: &[&str] = &["Along spot 1", "Along spot 2", "εxx", "εyy", "εxy", "Rotation", "Hydrostatic", "Max shear"];
 
@@ -104,8 +108,10 @@ fn phase_gradient(spec: &[C], w: usize, h: usize, g: [f64; 2], sigma: f64, stop:
 
 /// Every map at once at each pixel: along spot 1, along spot 2, exx, eyy, exy, rotation
 /// (radians), hydrostatic, max shear. Strains are fractions. x and y are the image's, turned by
-/// `axes` radians (towards y) for exx, eyy and exy.
-pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
+/// `axes` radians (towards y) for exx, eyy and exy. `reference` is the area strain is measured
+/// against, as fractions [left, top, right, bottom]; `None` for the whole image.
+#[allow(clippy::too_many_arguments)]
+pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
     let det = g[0][0] * g[1][1] - g[0][1] * g[1][0];
     if det.abs() < 1e-12 {
         return Err(FilterError::Msg("The two spots are in one line".into()));
@@ -119,10 +125,23 @@ pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: 
     let mut d1 = phase_gradient(&spec, w, h, g[0], sigma, stop)?;
     let mut d2 = phase_gradient(&spec, w, h, g[1], sigma, stop)?;
     drop(spec);
-    // The whole image is the reference: its median gradient comes off.
+    // The reference area's median gradient comes off: the whole image's, or a rectangle's.
+    let area: Vec<usize> = match reference {
+        Some(r) => {
+            // The pixels it covers, at least one each way, whichever corners it was given by.
+            let span = |a: f64, b: f64, n: usize| {
+                let lo = ((a.min(b).clamp(0.0, 1.0) * n as f64).floor() as usize).min(n - 1);
+                let hi = ((a.max(b).clamp(0.0, 1.0) * n as f64).ceil() as usize).clamp(lo + 1, n);
+                lo..hi
+            };
+            let (xs, ys) = (span(r[0], r[2], w), span(r[1], r[3], h));
+            ys.flat_map(|y| xs.clone().map(move |x| y * w + x)).collect()
+        }
+        None => (0..w * h).collect(),
+    };
     for d in [&mut d1, &mut d2] {
         let median = |k: usize| {
-            let mut v: Vec<f32> = d.iter().map(|q| q[k]).collect();
+            let mut v: Vec<f32> = area.iter().map(|&i| d[i][k]).collect();
             let mid = v.len() / 2;
             *v.select_nth_unstable_by(mid, f32::total_cmp).1
         };
@@ -270,7 +289,7 @@ impl Filter for Gpa {
             return Ok(ToolData::default());
         }
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
-        let m = maps(&small, sw, sh, g, v[MASK].num(), axes, stop)?;
+        let m = maps(&small, sw, sh, g, v[MASK].num(), axes, reference(v), stop)?;
         let lut = colormaps::Colormap::ICEBURN.lut();
         let mut tiles = Vec::new();
         for o in 0..7 {
@@ -332,6 +351,8 @@ impl Filter for Gpa {
             // Never shown: the window sets it from a Bragg lattice.
             ParamDef { label: "Spots", kind: Kind::Points, default: Value::Weights(vec![]), show_if: Some((OUTPUT, &[])) },
             ParamDef { label: "Axes", kind: Kind::Typed { min: -90.0, max: 90.0, suffix: "°" }, default: Value::Num(0.0), show_if: Some((OUTPUT, &[2, 3, 4])) },
+            // Never shown: the window sets it from a rectangle drawn on the image.
+            ParamDef { label: "Reference", kind: Kind::Points, default: Value::Weights(vec![]), show_if: Some((OUTPUT, &[])) },
         ]
     }
     fn summary(&self, v: &Params, _: &ImageInfo) -> String {
@@ -352,10 +373,17 @@ impl Filter for Gpa {
             return Err(FilterError::Msg("A spot is past this preview's resolution".into()));
         }
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
-        let m = maps(&p.data, p.w, p.h, g, v[MASK].num(), axes, cx.stop)?;
+        let m = maps(&p.data, p.w, p.h, g, v[MASK].num(), axes, reference(v), cx.stop)?;
         let o = v[OUTPUT].choice().min(OUTPUTS.len() - 1);
         Ok(m.par_iter().map(|q| shown_value(o, q[o])).collect())
     }
+}
+
+/// The reference area, if one is set.
+fn reference(v: &Params) -> Option<[f64; 4]> {
+    let Some(Value::Weights(r)) = v.get(REFERENCE) else { return None };
+    let [a, b, c, d] = r[..] else { return None };
+    [a, b, c, d].iter().all(|x| x.is_finite()).then_some([a, b, c, d])
 }
 
 /// The two spots the window set from a Bragg lattice, in cycles per pixel of the full image.
@@ -398,7 +426,7 @@ mod tests {
         let flat = lattice(n, g, 0.0, 0.0);
         let stretched = lattice(n, g, 0.02, 0.0);
         let img: Vec<f32> = (0..n * n).map(|i| if i % n >= n / 2 { stretched[i] } else { flat[i] }).collect();
-        let m = maps(&img, n, n, g, 0.2, 0.0, &Stop::never()).unwrap();
+        let m = maps(&img, n, n, g, 0.2, 0.0, None, &Stop::never()).unwrap();
         let at = |x: usize, y: usize, k: usize| m[y * n + x][k] as f64;
         let (right, left) = (at(3 * n / 4, n / 2, 2), at(n / 4, n / 2, 2));
         assert!(right - left > 0.015 && right - left < 0.025, "exx {left} | {right}");
@@ -411,12 +439,12 @@ mod tests {
         let n = 256;
         let g = [[1.0 / 8.0, 0.0], [0.0, 1.0 / 10.0]];
         // Uniform: against itself nothing, whatever the turn.
-        let m = maps(&lattice(n, g, 0.0, 0.0), n, n, g, 0.2, 0.0, &Stop::never()).unwrap();
+        let m = maps(&lattice(n, g, 0.0, 0.0), n, n, g, 0.2, 0.0, None, &Stop::never()).unwrap();
         for k in 0..8 {
             assert!(middle(&m, n, k).abs() < 1e-3, "map {k}: {}", middle(&m, n, k));
         }
         // Two spots in one line are refused.
-        assert!(maps(&lattice(n, g, 0.0, 0.0), n, n, [[0.1, 0.0], [0.2, 0.0]], 0.2, 0.0, &Stop::never()).is_err());
+        assert!(maps(&lattice(n, g, 0.0, 0.0), n, n, [[0.1, 0.0], [0.2, 0.0]], 0.2, 0.0, None, &Stop::never()).is_err());
     }
 
     #[test]
@@ -427,9 +455,9 @@ mod tests {
         let stretched = lattice(n, g, 0.02, 0.0);
         let img: Vec<f32> = (0..n * n).map(|i| if i % n >= n / 2 { stretched[i] } else { flat[i] }).collect();
         let at = |m: &[[f32; 8]], k: usize| m[(n / 2) * n + 3 * n / 4][k] as f64 - m[(n / 2) * n + n / 4][k] as f64;
-        let m0 = maps(&img, n, n, g, 0.2, 0.0, &Stop::never()).unwrap();
+        let m0 = maps(&img, n, n, g, 0.2, 0.0, None, &Stop::never()).unwrap();
         // Axes at 45 degrees: a stretch e along x is e/2 on each and -e/2 shear between them.
-        let m45 = maps(&img, n, n, g, 0.2, std::f64::consts::FRAC_PI_4, &Stop::never()).unwrap();
+        let m45 = maps(&img, n, n, g, 0.2, std::f64::consts::FRAC_PI_4, None, &Stop::never()).unwrap();
         let e = at(&m0, 2);
         assert!((at(&m45, 2) - e / 2.0).abs() < 0.002 && (at(&m45, 3) - e / 2.0).abs() < 0.002, "{} {}", at(&m45, 2), at(&m45, 3));
         assert!((at(&m45, 4) + e / 2.0).abs() < 0.002, "{}", at(&m45, 4));
@@ -437,6 +465,26 @@ mod tests {
         for k in [0, 1, 5, 6, 7] {
             assert!((at(&m45, k) - at(&m0, k)).abs() < 1e-6, "map {k}");
         }
+    }
+
+    #[test]
+    fn strain_is_against_the_reference_area_when_one_is_set() {
+        let n = 256;
+        let g = [[1.0 / 8.0, 0.0], [0.0, 1.0 / 10.0]];
+        let flat = lattice(n, g, 0.0, 0.0);
+        let stretched = lattice(n, g, 0.02, 0.0);
+        let img: Vec<f32> = (0..n * n).map(|i| if i % n >= n / 2 { stretched[i] } else { flat[i] }).collect();
+        let at = |m: &[[f32; 8]], x: usize| m[(n / 2) * n + x][2] as f64;
+        // Against the left half: the left reads none, the right about 2 %.
+        let m = maps(&img, n, n, g, 0.2, 0.0, Some([0.05, 0.1, 0.4, 0.9]), &Stop::never()).unwrap();
+        assert!(at(&m, n / 4).abs() < 0.003, "{}", at(&m, n / 4));
+        assert!((at(&m, 3 * n / 4) - 0.02).abs() < 0.004, "{}", at(&m, 3 * n / 4));
+        // Against the right half: the left reads about -2 %.
+        let m = maps(&img, n, n, g, 0.2, 0.0, Some([0.6, 0.1, 0.95, 0.9]), &Stop::never()).unwrap();
+        assert!((at(&m, n / 4) + 0.02).abs() < 0.004 && at(&m, 3 * n / 4).abs() < 0.003, "{} {}", at(&m, n / 4), at(&m, 3 * n / 4));
+        // A rectangle given corners the other way round, or of no size, still works.
+        assert!(maps(&img, n, n, g, 0.2, 0.0, Some([0.4, 0.9, 0.05, 0.1]), &Stop::never()).is_ok());
+        assert!(maps(&img, n, n, g, 0.2, 0.0, Some([0.5, 0.5, 0.5, 0.5]), &Stop::never()).is_ok());
     }
 
     #[test]

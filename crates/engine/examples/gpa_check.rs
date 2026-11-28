@@ -57,7 +57,7 @@ fn main() {
         let (d2, a2) = spacing_and_angle(f.g2);
         println!("\nlattice {}: {:?}, spots {d1:.2} px at {a1:.1} deg and {d2:.2} px at {a2:.1} deg, {} spots used, rms {:.3} px", n + 1, f.kind, f.quality.used, f.quality.rms_px);
         let t = Instant::now();
-        let m = match gpa::maps(&plane.data, w, h, [f.g1, f.g2], mask, 0.0, &Stop::never()) {
+        let m = match gpa::maps(&plane.data, w, h, [f.g1, f.g2], mask, 0.0, None, &Stop::never()) {
             Ok(m) => m,
             Err(e) => {
                 println!("  no maps: {e:?}");
