@@ -364,7 +364,12 @@ fn read_dm(path: &Path, format: Format) -> Result<Meta, String> {
 // ---------------------------------------------------------------- EMD (Velox)
 
 fn json_text(f: &hdf5_pure::File, path: &str) -> Option<serde_json::Value> {
-    let s = f.dataset(path).ok()?.read_string().ok()?;
+    let d = f.dataset(path).ok()?;
+    // Read only at a size a real file has: a damaged one can declare any.
+    if !crate::reader::text_fits(&d, &d.shape().ok()?) {
+        return None;
+    }
+    let s = d.read_string().ok()?;
     serde_json::from_str(s.first()?.trim_matches(char::from(0))).ok()
 }
 
@@ -397,7 +402,7 @@ fn display_labels(f: &hdf5_pure::File) -> std::collections::HashMap<String, Stri
 fn emd_frame_json(f: &hdf5_pure::File, uuid: &str) -> Option<serde_json::Value> {
     let md = f.dataset(&format!("Data/Image/{uuid}/Metadata")).ok()?;
     let shape = md.shape().ok()?;
-    if shape.len() != 2 || shape[1] == 0 {
+    if shape.len() != 2 || shape[1] == 0 || !crate::reader::text_fits(&md, &shape[..1]) {
         return None;
     }
     let raw = md.read_raw_region(&[0, 0], &[shape[0], 1]).ok()?;

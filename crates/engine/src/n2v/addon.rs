@@ -186,7 +186,9 @@ pub struct Progress {
 /// for building (headers, `.lib`, `.a`, debug symbols).
 fn wanted(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("libtorch/lib/")?;
-    if rest.contains('/') || rest.is_empty() {
+    // A plain file name only: nothing that could reach another folder (`..`, a backslash, a
+    // drive's colon) when joined to the add-on's.
+    if rest.is_empty() || rest.contains(['/', '\\', ':']) || rest.starts_with('.') {
         return None;
     }
     let keep = if cfg!(windows) {
@@ -325,6 +327,10 @@ mod tests {
         assert_eq!(wanted("libtorch/include/torch/torch.h"), None);
         assert_eq!(wanted(&format!("libtorch/lib/sub/x.{ext}")), None);
         assert_eq!(wanted("libtorch/lib/"), None);
+        // Names that would leave the add-on's folder.
+        for bad in ["..\\..\\x", "..", "C:x", "a\\b"] {
+            assert_eq!(wanted(&format!("libtorch/lib/{bad}.{ext}")), None, "{bad}");
+        }
     }
 
     #[test]

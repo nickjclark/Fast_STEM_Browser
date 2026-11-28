@@ -219,6 +219,14 @@ pub(crate) fn small_text(shape: &[u64]) -> bool {
     shape.iter().try_fold(1u64, |a, b| a.checked_mul(*b)).is_some_and(|n| n <= MOST_TEXT)
 }
 
+/// Whether text (Velox's JSON metadata) can be read from `ds` over `shape` (its shape, or the
+/// part read): by its size in bytes, the elements times each one's size, so that neither
+/// millions of entries nor a single string of gigabytes is asked for. A damaged file can declare
+/// any size, and a failed allocation ends the program.
+pub(crate) fn text_fits(ds: &hdf5_pure::Dataset, shape: &[u64]) -> bool {
+    ds.element_size().is_ok_and(|each| small_text(&[shape, &[each]].concat()))
+}
+
 pub fn is_image_file(p: &Path) -> bool {
     matches!(
         p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
@@ -280,7 +288,7 @@ fn open_4d(path: &Path) -> Result<Image, String> {
 fn emd_detector(f: &hdf5_pure::File, uuid: &str) -> (Option<f64>, String, Option<String>, ScanTiming) {
     let Ok(md) = f.dataset(&format!("Data/Image/{uuid}/Metadata")) else { return (None, String::new(), None, ScanTiming::default()) };
     let Ok(ms) = md.shape() else { return (None, String::new(), None, ScanTiming::default()) };
-    if ms.len() != 2 || !small_text(&ms[..1]) {
+    if ms.len() != 2 || !text_fits(&md, &ms[..1]) {
         return (None, String::new(), None, ScanTiming::default());
     }
     // One JSON string per frame, stored as a column of bytes: read column 0 only.
@@ -306,7 +314,7 @@ fn emd_detector(f: &hdf5_pure::File, uuid: &str) -> (Option<f64>, String, Option
 
 fn emd_json_text(f: &hdf5_pure::File, path: &str) -> Option<serde_json::Value> {
     let d = f.dataset(path).ok()?;
-    if !small_text(&d.shape().ok()?) {
+    if !text_fits(&d, &d.shape().ok()?) {
         return None;
     }
     let s = d.read_string().ok()?;

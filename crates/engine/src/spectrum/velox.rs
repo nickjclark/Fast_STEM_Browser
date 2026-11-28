@@ -379,7 +379,8 @@ fn px_of(d: &DType) -> Option<Px> {
 
 fn display_json(h: &hdf5_pure::File, path: &str) -> Option<Value> {
     let ds = h.dataset(path).ok()?;
-    if ds.shape().ok()?.iter().product::<u64>() > 1 {
+    let shape = ds.shape().ok()?;
+    if shape.iter().product::<u64>() > 1 || !crate::reader::text_fits(&ds, &shape) {
         return None;
     }
     let s = ds.read_string().ok()?;

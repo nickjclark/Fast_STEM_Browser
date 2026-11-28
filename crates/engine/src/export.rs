@@ -357,7 +357,7 @@ fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
 fn emd_json(f: &hdf5_pure::File, path: &str) -> Value {
     let Ok(d) = f.dataset(path) else { return Value::Null };
     let Ok(sh) = d.shape() else { return Value::Null };
-    if !reader::small_text(if sh.len() == 2 { &sh[..1] } else { &sh }) {
+    if !reader::text_fits(&d, if sh.len() == 2 { &sh[..1] } else { &sh }) {
         return Value::Null;
     }
     let raw = if sh.len() == 2 { d.read_raw_region(&[0, 0], &[sh[0], 1]) } else { d.read_raw() };
@@ -369,7 +369,7 @@ fn emd_json(f: &hdf5_pure::File, path: &str) -> Value {
 fn emd_text_json(f: &hdf5_pure::File, path: &str) -> Value {
     f.dataset(path)
         .ok()
-        .filter(|d| d.shape().is_ok_and(|s| reader::small_text(&s)))
+        .filter(|d| d.shape().is_ok_and(|s| reader::text_fits(d, &s)))
         .and_then(|d| d.read_string().ok())
         .and_then(|v| v.into_iter().next())
         .and_then(|t| serde_json::from_str(t.trim_matches(char::from(0))).ok())
