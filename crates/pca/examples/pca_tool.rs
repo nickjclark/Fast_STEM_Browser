@@ -140,7 +140,18 @@ fn cmd_patch(a: &[String]) {
     let mut emitted = 0;
     let t = Instant::now();
     let mut first_ms = None;
-    let r = patch::run(&refs, w, h, scale, &s, &Control::none(), &mut |_| {
+    // STAGES=1: each stage's start, to stderr, for finding where the time goes.
+    let last = Mutex::new(("", Instant::now()));
+    let stages = |stage: &'static str, _f: f64| {
+        let mut l = last.lock().unwrap();
+        if l.0 != stage {
+            eprintln!("  {:>7.3} s  {} ({:.3} s)", t.elapsed().as_secs_f64(), stage, l.1.elapsed().as_secs_f64());
+            *l = (stage, Instant::now());
+        }
+    };
+    let never = || false;
+    let ctl = if std::env::var("STAGES").is_ok_and(|v| v == "1") { Control::new(&never, &stages) } else { Control::none() };
+    let r = patch::run(&refs, w, h, scale, &s, &ctl, &mut |_| {
         emitted += 1;
         first_ms.get_or_insert(t.elapsed().as_secs_f64());
     })

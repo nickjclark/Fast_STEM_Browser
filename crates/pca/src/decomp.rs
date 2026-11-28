@@ -6,10 +6,13 @@
 //! - **Exact:** one pass builds the `cols x cols` scatter matrix, then a symmetric eigen-solve
 //!   gives every component. Used when `cols` is small enough (a spectrum, a small patch).
 //! - **Randomized:** block power iteration on the column side, one pass per step. Memory is a
-//!   few `cols x (components + 12)` blocks, for very long rows.
+//!   few `cols x (components + 12)` blocks, for very long rows. Its products are in 32-bit floats,
+//!   summed over blocks in 64-bit (Nick, 28 Nov: speed over an exact match). Each product is split
+//!   into runs of its result's columns, one core each, so no core waits for another and nothing is
+//!   added up across cores.
 
 use faer::linalg::matmul::{matmul, triangular};
-use faer::{Accum, Mat, MatRef, Side};
+use faer::{Accum, Mat, MatMut, MatRef, Par, Side};
 use rayon::prelude::*;
 
 use crate::{Control, Error};
@@ -185,31 +188,22 @@ fn scan(src: &dyn RowSource, opts: &Options, block: usize, ctl: &Control) -> Res
                 row_inv[start + i] = inv;
             }
         }
-        let (cs, ms) = buf
-            .par_chunks(f)
-            .zip(per_row.par_iter())
-            .fold(
-                || (vec![0.0f64; f], vec![0.0f64; f]),
-                |(mut cs, mut ms), (r, &(_, inv))| {
-                    if clipped {
-                        cs.iter_mut().zip(r).for_each(|(c, &v)| *c += v.max(0.0) as f64);
-                    } else {
-                        cs.iter_mut().zip(r).for_each(|(c, &v)| *c += v as f64);
-                    }
-                    ms.iter_mut().zip(r).for_each(|(c, &v)| *c += v as f64 * inv);
-                    (cs, ms)
-                },
-            )
-            .reduce(
-                || (vec![0.0f64; f], vec![0.0f64; f]),
-                |(mut a, mut b), (c, d)| {
-                    a.iter_mut().zip(&c).for_each(|(x, y)| *x += y);
-                    b.iter_mut().zip(&d).for_each(|(x, y)| *x += y);
-                    (a, b)
-                },
-            );
-        col_sum.iter_mut().zip(&cs).for_each(|(x, y)| *x += y);
-        mean_sum.iter_mut().zip(&ms).for_each(|(x, y)| *x += y);
+        // Column sums, a run of columns per core, so nothing is added up across cores (a sum per
+        // piece of work, then added together, took 0.9 s on 32 threads for 34759 rows of 15625,
+        // three times as long as on 4).
+        const COLS: usize = 1024;
+        col_sum.par_chunks_mut(COLS).zip(mean_sum.par_chunks_mut(COLS)).enumerate().for_each(|(c, (cs, ms))| {
+            let j0 = c * COLS;
+            for (r, &(_, inv)) in buf.chunks_exact(f).zip(&per_row) {
+                let r = &r[j0..j0 + cs.len()];
+                if clipped {
+                    cs.iter_mut().zip(r).for_each(|(c, &v)| *c += v.max(0.0) as f64);
+                } else {
+                    cs.iter_mut().zip(r).for_each(|(c, &v)| *c += v as f64);
+                }
+                ms.iter_mut().zip(r).for_each(|(c, &v)| *c += v as f64 * inv);
+            }
+        });
         start += m;
         ctl.report("measuring", start as f64 / n as f64);
     }
@@ -236,33 +230,47 @@ fn scan(src: &dyn RowSource, opts: &Options, block: usize, ctl: &Control) -> Res
     })
 }
 
+/// The number type rows are prepared in: 64-bit for the exact method's scatter matrix, 32-bit for
+/// the randomized method's products.
+trait Num: faer::traits::RealField + Copy + Send + Sync + 'static {
+    fn of(v: f64) -> Self;
+}
+impl Num for f64 {
+    fn of(v: f64) -> Self {
+        v
+    }
+}
+impl Num for f32 {
+    fn of(v: f64) -> Self {
+        v as f32
+    }
+}
+
 /// Scale and centre rows into `out` (one row per column of the faer matrix).
-fn prepare(raw: &[f32], rows: &[usize], f: usize, s: &Scan, out: &mut [f64]) {
+fn prepare<T: Num>(raw: &[f32], rows: &[usize], f: usize, s: &Scan, out: &mut [T]) {
     out.par_chunks_mut(f).zip(raw.par_chunks(f)).zip(rows.par_iter()).for_each(|((o, r), &row)| {
         let ri = s.row_inv.as_ref().map_or(1.0, |v| v[row]);
+        let m = |j: usize| s.mean.as_ref().map_or(0.0, |m| m[j]);
         match &s.col_inv {
-            Some(ci) => o.iter_mut().zip(r).zip(ci).for_each(|((o, &v), &c)| *o = v as f64 * ri * c),
-            None => o.iter_mut().zip(r).for_each(|(o, &v)| *o = v as f64),
-        }
-        if let Some(m) = &s.mean {
-            o.iter_mut().zip(m).for_each(|(o, &m)| *o -= m);
+            Some(ci) => o.iter_mut().zip(r).zip(ci).enumerate().for_each(|(j, ((o, &v), &c))| *o = T::of(v as f64 * ri * c - m(j))),
+            None => o.iter_mut().zip(r).enumerate().for_each(|(j, (o, &v))| *o = T::of(v as f64 - m(j))),
         }
     });
 }
 
 /// Calls `f` with each block of prepared rows (as columns of an `n_cols x m` matrix).
-fn for_blocks(
+fn for_blocks<T: Num>(
     src: &dyn RowSource,
     s: &Scan,
     block: usize,
     every: usize,
     stage: &'static str,
     ctl: &Control,
-    mut f: impl FnMut(MatRef<'_, f64>, &[usize]) -> Result<(), Error>,
+    mut f: impl FnMut(MatRef<'_, T>, &[usize]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let (n, cols) = (src.n_rows(), src.n_cols());
     let mut raw = vec![0.0f32; block * cols];
-    let mut buf = vec![0.0f64; block * cols];
+    let mut buf = vec![T::of(0.0); block * cols];
     let mut rows: Vec<usize> = Vec::with_capacity(block);
     let mut next = 0usize;
     while next < n {
@@ -289,6 +297,9 @@ fn for_blocks(
     }
     Ok(())
 }
+
+/// Columns of a product's result one core works out at a time.
+const RUN: usize = 64;
 
 /// A repeatable stream of standard normal numbers.
 struct Normal {
@@ -346,7 +357,7 @@ fn fit_exact(src: &dyn RowSource, s: &Scan, opts: &Options, block: usize, keep: 
     // Each block's product on the cores its size is worth (`par_for`): asking for every core
     // waits for the busiest each time.
     let par = crate::par::par_for(block * f * f / 2);
-    for_blocks(src, s, block, opts.fit_every, "building covariance", &ctl.part(0.0, 0.8), |b, _| {
+    for_blocks::<f64>(src, s, block, opts.fit_every, "building covariance", &ctl.part(0.0, 0.8), |b, _| {
         triangular::matmul(
             c.as_mut(),
             triangular::BlockStructure::TriangularLower,
@@ -382,27 +393,41 @@ fn fit_randomized(src: &dyn RowSource, s: &Scan, opts: &Options, block: usize, k
     let (n, f) = (src.n_rows(), src.n_cols());
     let fit_rows = n.div_ceil(opts.fit_every.max(1));
     let l = (keep + opts.oversample).min(fit_rows).min(f).max(1);
-    let par = crate::par::par_for(block * f * l);
     let mut rng = Normal::new(opts.seed);
     let g = Mat::<f64>::from_fn(f, l, |_, _| rng.sample());
     let mut q = orthonormal(&g);
     let steps = opts.power_iters + 1;
     let mut total = 0.0f64;
+    // Before (both products on the whole block, 64-bit, faer spreading each over every core), 34759
+    // patches of 125 x 125 took 3.4 s on 4 threads and 8.1 s on 32.
+    let qt = |q: &Mat<f64>| Mat::<f32>::from_fn(l, f, |i, j| q[(j, i)] as f32);
     let mut apply = |q: &Mat<f64>, stage: &'static str, part: Control, want_total: bool| -> Result<Mat<f64>, Error> {
-        let mut z = Mat::<f64>::zeros(f, l);
-        let mut t = Mat::<f64>::zeros(0, 0);
-        for_blocks(src, s, block, opts.fit_every, stage, &part, |b, _| {
-            if t.nrows() != b.ncols() {
-                t = Mat::<f64>::zeros(b.ncols(), l);
-            }
-            matmul(t.as_mut(), Accum::Replace, b.transpose(), q.as_ref(), 1.0, par);
-            matmul(z.as_mut(), Accum::Add, b, t.as_ref(), 1.0, par);
+        let qt = qt(q);
+        // Z transposed (l x f), summed over the blocks.
+        let mut zt = vec![0.0f64; l * f];
+        let mut zb = vec![0.0f32; l * f];
+        let mut tt: Vec<f32> = Vec::new();
+        for_blocks::<f32>(src, s, block, opts.fit_every, stage, &part, |b, _| {
+            let m = b.ncols();
+            // T' = Q' B: a run of the block's rows (its columns here) per core.
+            tt.resize(l * m, 0.0);
+            tt.par_chunks_mut(l * RUN).enumerate().for_each(|(c, o)| {
+                let len = o.len() / l;
+                matmul(MatMut::from_column_major_slice_mut(o, l, len), Accum::Replace, qt.as_ref(), b.subcols(c * RUN, len), 1.0, Par::Seq);
+            });
+            let t = MatRef::from_column_major_slice(&tt, l, m);
+            // Z' += T' B': a run of the row's values per core.
+            zb.par_chunks_mut(l * RUN).enumerate().for_each(|(c, o)| {
+                let len = o.len() / l;
+                matmul(MatMut::from_column_major_slice_mut(o, l, len), Accum::Replace, t, b.subrows(c * RUN, len).transpose(), 1.0, Par::Seq);
+            });
+            zt.par_iter_mut().zip(zb.par_iter()).for_each(|(a, &v)| *a += v as f64);
             if want_total {
-                total += (0..b.ncols()).into_par_iter().map(|c| b.col(c).iter().map(|v| v * v).sum::<f64>()).sum::<f64>();
+                total += (0..m).into_par_iter().map(|c| b.col(c).iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()).sum::<f64>();
             }
             Ok(())
         })?;
-        Ok(z)
+        Ok(Mat::<f64>::from_fn(f, l, |i, j| zt[i * l + j]))
     };
     for i in 0..steps {
         let part = ctl.part(i as f64 / (steps + 1) as f64, (i + 1) as f64 / (steps + 1) as f64);
@@ -514,21 +539,18 @@ impl Decomposition {
             col_scale: None,
             mean: self.mean.as_ref().map(|m| m.iter().map(|&x| x as f64).collect()),
         };
-        let v = Mat::<f64>::from_fn(f, k, |j, c| self.components[c * f + j] as f64);
+        // V' (k x f), in 32-bit like the fit.
+        let vt = Mat::<f32>::from_fn(k, f, |c, j| self.components[c * f + j]);
         let mut out = vec![0.0f32; n * k];
         let block = block_rows(n, f, memory_limit);
-        let par = crate::par::par_for(block * f * k);
-        let mut t = Mat::<f64>::zeros(0, 0);
-        for_blocks(src, &s, block, 1, "computing maps", ctl, |b, rows| {
-            if t.nrows() != b.ncols() {
-                t = Mat::<f64>::zeros(b.ncols(), k);
-            }
-            matmul(t.as_mut(), Accum::Replace, b.transpose(), v.as_ref(), 1.0, par);
-            for (i, &row) in rows.iter().enumerate() {
-                for c in 0..k {
-                    out[row * k + c] = t[(i, c)] as f32;
-                }
-            }
+        for_blocks::<f32>(src, &s, block, 1, "computing maps", ctl, |b, rows| {
+            // Every row is read (every = 1), so a block's rows follow one another, and their maps
+            // (row after row of k) are the columns of V' B: a run of them per core.
+            let dst = &mut out[rows[0] * k..(rows[0] + rows.len()) * k];
+            dst.par_chunks_mut(RUN * k).enumerate().for_each(|(c, o)| {
+                let len = o.len() / k;
+                matmul(MatMut::from_column_major_slice_mut(o, k, len), Accum::Replace, vt.as_ref(), b.subcols(c * RUN, len), 1.0, Par::Seq);
+            });
             Ok(())
         })?;
         // Fix the signs.

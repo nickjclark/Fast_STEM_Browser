@@ -121,6 +121,18 @@ Cases are central 1024² crops unless marked.
   and without sub-pixel).
 - A full 4096² image with 47,398 patches takes 4 s on 4 threads and 431 MB. With the quick
   result on, the first image appears after 1.4 s and the final one at 6.0 s.
+- **Large patches (28 Nov).** The randomized solver's products are in 32-bit floats, summed over
+  blocks in 64-bit. Each product, and the column sums, is split into runs of its result, one core
+  each, instead of faer spreading every product over every core. On a 2048² lattice with 34,759
+  patches of 125 x 125 (`pca_tool patch ... min_distance=6 sigma=1.8`):
+
+  | | Before | Now |
+  |---|---|---|
+  | 4 threads | 4.4 s | 3.0 s |
+  | 32 threads | 10.3 s | 2.5 s |
+
+  The image changed by 5e-5 at most on a spread of 50; the singular values by 2e-9.
+  `STAGES=1` makes `pca_tool patch` print each stage's time.
 
 ### Spectrum-image PCA against HyperSpy
 

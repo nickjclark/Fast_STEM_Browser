@@ -74,7 +74,8 @@ Speed (Nick: speed over exact match)
       fast. Also on the processor where it has bfloat16 arithmetic, and channels-last there:
       training 2.3x and denoising 2.2x faster on this PC (`crates/n2v_train/README.md`). To time
       on a processor without bfloat16 (speed list)
-- [ ] Patch-PCA's large-patch products in 32-bit
+- [x] Patch-PCA's large-patch products in 32-bit, and split by result across cores: 34,759
+      patches of 125 px took 10.3 s on 32 threads, now 2.5 s (`crates/pca/README.md`)
 - [ ] Wiener and ABSF bordered to a size the FFT does fast
 
 Filters
