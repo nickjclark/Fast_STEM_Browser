@@ -20,7 +20,7 @@
 | Filters › Keep filters when changing image | `layers_ui/follow.rs` |
 | A selected filter's own views (Patch-PCA's Peaks, Components and Component maps) | `layers_ui/layer_views.rs` |
 | Bragg apertures on the FFT, and their list in the settings bar | `layers_ui/bragg_ui.rs` |
-| What a selected layer adds outside its settings: Bragg spot picking and the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
+| What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
 | The settings bar under the main view, and a layer row's main settings | `layers_ui/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `layers_ui.rs` |
 | Comparison views (Before, After, Residual, splits) | `compare.rs` |
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`pane.rs`); never pick a number |
@@ -59,13 +59,14 @@
 | Listing folders, online-only files, folder watching | `engine/src/listing.rs` |
 | Spectrum images | `engine/src/spectrum/` |
 | Measuring, lattice fitting, metadata | `engine/src/measure.rs`, `lattice.rs`, `metadata.rs` |
-| 4D-STEM: reading MIB and HDF5, held data, virtual detectors | `engine/src/fourd.rs` (see `docs/4dstem_design.md`) |
+| 4D-STEM: reading MIB and HDF5 (memory map or file handles), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` (see `docs/4dstem_design.md`) |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs` |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
-| 4D-STEM in the window: the pattern, detectors and their dragging | `app/src/fourd_ui.rs` |
-| Noise2Void: the view (training, live image, presets, models) | `app/src/n2v_ui.rs` |
-| Noise2Void: settings and presets, the client that runs the trainer, the filter | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`); tests against a stand-in trainer in `engine/tests/n2v.rs` |
+| 4D-STEM in the window: the pattern, detectors and their dragging, picks on either pane | `app/src/fourd_ui.rs` |
+| Noise2Void: the view (training, live image, presets, models, the buttons at its foot) | `app/src/n2v_ui.rs` |
+| Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v_addon_ui.rs` |
+| Noise2Void: settings and presets, the client that runs the trainer (and checks its protocol), the filter, the add-on's download | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`, `addon.rs`); tests against a stand-in trainer in `engine/tests/n2v.rs`, the add-on in `engine/tests/n2v_addon.rs` |
 | Noise2Void: the trainer program (libtorch), outside the workspace | `crates/n2v_train/` |
-| PCA | `pca/` |
+| PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Saving files | `save/`, and `engine/src/export.rs` |
 | Colour maps | `colormaps/` |
