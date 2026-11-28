@@ -21,6 +21,7 @@ mod dev;
 mod display;
 mod fft_pane;
 mod fourd_ui;
+mod history;
 mod info;
 mod layers_ui;
 mod layout;
@@ -195,6 +196,8 @@ struct App {
     measure: measure_ui::Measure,
     /// Pixel sizes set by hand, for this session.
     hand_scales: measure_ui::HandScales,
+    /// Undo and Redo, per image.
+    history: history::History,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
     n2v: n2v_ui::N2vUi,
@@ -406,6 +409,7 @@ impl App {
             marks: marks::Marks::new(),
             measure: Default::default(),
             hand_scales: Default::default(),
+            history: Default::default(),
             fourd: Default::default(),
             n2v: Default::default(),
             region: region::Region::default(),
@@ -1142,6 +1146,10 @@ impl App {
                 ui.separator();
                 self.item(ui, C::Quit);
             });
+            ui.menu_button("Edit", |ui| {
+                self.item(ui, C::Undo);
+                self.item(ui, C::Redo);
+            });
             ui.menu_button("Image", |ui| {
                 self.item(ui, C::Fit);
                 self.item(ui, C::ActualPixels);
@@ -1242,6 +1250,7 @@ impl eframe::App for App {
         self.layers_step(&ctx);
         self.fft_step(&ctx);
         self.marks_step();
+        self.history_step(&ctx);
 
         self.layout(ui, &mut tick);
         self.arrow_click(&ctx);

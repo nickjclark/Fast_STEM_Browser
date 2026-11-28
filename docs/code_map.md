@@ -26,7 +26,8 @@
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`pane.rs`); never pick a number |
 | **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
 | Rectangles, circles and polygons for every region tool (measuring, the FFT region) | `overlays/shapes.rs` |
-| Measuring and its panel under the image | `measure_ui.rs` |
+| Measuring and its panel under the image, Set scale | `measure_ui.rs` |
+| Undo and Redo, each image its own history | `history.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
 | Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
 | The GPU image view and its shader | `view.rs` |

@@ -53,6 +53,7 @@ Keys:
 | Esc | Close a menu, or deselect the filters and go back to browsing |
 | Home, End, Page Up, Page Down | Jump |
 | Ctrl+S | Save |
+| Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand. Each image keeps its own history until the viewer closes; a drag is one step |
 | Space | Play / pause a video |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
@@ -81,7 +82,7 @@ shortcuts lists the keys in the app.
 
 The main screen is described in `interface_design.md`:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
-  quit), **Image** (Fit, Actual pixels, Next channel), **Filters** (every filter, in its group, and
+  quit), **Edit** (Undo, Redo), **Image** (Fit, Actual pixels, Next channel), **Filters** (every filter, in its group, and
   Keep filters when changing image) and **Help** (keyboard shortcuts);
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders and
   Newest switches, a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images

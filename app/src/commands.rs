@@ -31,6 +31,8 @@ pub(crate) enum Command {
     PlayPause,
     PrevFrame,
     NextFrame,
+    Undo,
+    Redo,
 }
 
 /// A shortcut: the command, its keys, how they are written, and whether it works while typing
@@ -53,6 +55,10 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     sc(Command::OpenFolder, Modifiers::COMMAND, Key::O, "Ctrl+O", true),
     sc(Command::TypePath, Modifiers::COMMAND, Key::L, "Ctrl+L", true),
     sc(Command::Save, Modifiers::COMMAND, Key::S, "Ctrl+S", false),
+    // Redo's Ctrl+Shift+Z before Undo's Ctrl+Z, which would take it too.
+    sc(Command::Redo, Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z, "Ctrl+Shift+Z", false),
+    sc(Command::Undo, Modifiers::COMMAND, Key::Z, "Ctrl+Z", false),
+    sc(Command::Redo, Modifiers::COMMAND, Key::Y, "Ctrl+Y", false),
     sc(Command::Back, Modifiers::ALT, Key::ArrowLeft, "Alt+←", false),
     sc(Command::Back, Modifiers::NONE, Key::Backspace, "Backspace", false),
     sc(Command::Forward, Modifiers::ALT, Key::ArrowRight, "Alt+→", false),
@@ -98,6 +104,8 @@ impl Command {
             Command::PlayPause => "play / pause a video",
             Command::PrevFrame => "previous frame",
             Command::NextFrame => "next frame",
+            Command::Undo => "undo, on the image on screen",
+            Command::Redo => "redo",
         }
     }
 
@@ -133,6 +141,8 @@ impl App {
             Command::PlayPause => "Play",
             Command::PrevFrame => "Previous frame",
             Command::NextFrame => "Next frame",
+            Command::Undo => "Undo",
+            Command::Redo => "Redo",
         }
     }
 
@@ -161,6 +171,8 @@ impl App {
             Command::Forward => !self.forward.is_empty(),
             Command::Up => self.can_up(),
             Command::PlayPause | Command::PrevFrame | Command::NextFrame => self.video_frames().is_some(),
+            Command::Undo => self.can_undo(false),
+            Command::Redo => self.can_undo(true),
         }
     }
 
@@ -195,6 +207,8 @@ impl App {
                 self.playing = false;
                 self.frame = (self.frame + if c == Command::NextFrame { 1 } else { n - 1 }) % n;
             }
+            Command::Undo => self.undo(false),
+            Command::Redo => self.undo(true),
         }
     }
 

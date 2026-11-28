@@ -202,11 +202,32 @@ impl HandScales {
         }
     }
 
+    /// As undo puts it back: this image's own, set or not.
+    pub(crate) fn put(&mut self, l: &Loaded, nm: Option<f64>) {
+        match nm {
+            Some(v) => self.set(l, v, false),
+            None => self.clear(l),
+        }
+    }
+
     /// Back to the file's own: this image, and any rule it falls under.
     fn clear(&mut self, l: &Loaded) {
         self.files.remove(&l.key);
         let folder = l.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         self.alike.retain(|a| !(a.folder == folder && a.size == (l.meta.w, l.meta.h) && same_recorded(&a.recorded, l.meta.scale, &l.meta.unit)));
+    }
+}
+
+/// A measurement's fingerprint, for the undo history: what it is and where.
+pub(crate) fn item_print(it: &Item, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    format!("{:?}", it.tool).hash(h);
+    for q in &it.pts {
+        (q[0].to_bits(), q[1].to_bits()).hash(h);
+    }
+    it.width.hash(h);
+    for s in &it.spans {
+        (s[0].to_bits(), s[1].to_bits()).hash(h);
     }
 }
 
@@ -468,6 +489,36 @@ impl App {
     /// There are measurements on this image, or a tool is out: the panel shows.
     pub(crate) fn measure_panel_wanted(&self) -> bool {
         self.measure.tool.is_some() || !self.measurements().is_empty() || self.measure.set_scale
+    }
+
+    /// This image's measurements on itself and on its FFT, for the undo history.
+    pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Vec<(u8, Vec<Item>)> {
+        [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.clone()))).collect()
+    }
+
+    /// The same, without copying them, for its fingerprint.
+    pub(crate) fn measure_refs(&self, image: (u64, usize)) -> Vec<(u8, &[Item])> {
+        [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.as_slice()))).collect()
+    }
+
+    /// Put back measurements from the undo history.
+    pub(crate) fn measure_restore(&mut self, image: (u64, usize), sets: Vec<(u8, Vec<Item>)>) {
+        for on in [ON_IMAGE, ON_FFT] {
+            self.measure.sets.remove(&(image, on));
+        }
+        for (on, l) in sets {
+            self.measure.sets.insert((image, on), l);
+        }
+        // What was chosen, dragged or being drawn may be gone.
+        self.measure.chosen = None;
+        self.measure.plotted = None;
+        self.measure.drag = None;
+        self.measure.open_angle = None;
+        self.measure.open_poly = None;
+        self.measure.moving = None;
+        self.measure.menu = None;
+        self.measure.drawing_angle = false;
+        self.measure.creating = false;
     }
 
     /// The image shown, its pixel size set by hand if there is one.

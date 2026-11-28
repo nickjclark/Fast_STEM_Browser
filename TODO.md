@@ -116,8 +116,9 @@ Scale
       colour; clicking it opens Set scale
 
 Undo
-- [ ] Undo and Redo (Ctrl+Z, Ctrl+Y) for filters, Bragg spots and lattices, measurements, crops
-      and scales; each image keeps its history until the viewer closes
+- [x] Undo and Redo (Ctrl+Z, Ctrl+Y) for filters, Bragg spots and lattices, measurements, crops
+      and scales; each image keeps its history until the viewer closes (crops when they exist:
+      they will be filters, so covered)
 
 Strain (GPA)
 - [ ] From two spots of a Bragg lattice, against a reference area: strain along the two spot

@@ -575,6 +575,17 @@ impl LayerPanel {
     }
 
     /// The stack of an image.
+    /// Put back an image's filters, as the undo history had them.
+    pub(crate) fn set_layers(&mut self, image: (u64, usize), layers: Vec<Layer>) {
+        let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
+        self.stacks.entry(image).or_default().layers = layers;
+        // A selection of a filter no longer there goes.
+        if self.selection().iter().any(|id| *id != ORIGINAL && !ids.contains(id)) {
+            self.deselect();
+        }
+        self.dirty = true;
+    }
+
     pub fn current_layers(&self, key: u64, channel: usize) -> Vec<Layer> {
         self.stacks.get(&(key, channel)).map_or_else(Vec::new, |s| s.layers.clone())
     }
