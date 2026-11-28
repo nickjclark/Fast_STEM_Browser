@@ -85,7 +85,7 @@ Filters
       settings in the bottom bar: Wiener / ABSF, Method
 - [x] A real-space Wiener filter (local mean and variance in a window) among the ordinary filters:
       Wiener (local), 29 ms at 2048 px
-- [ ] Patch-PCA: automatic size 0.8 nm where 1 nm would be over about 64 px; the size in pixels
+- [x] Patch-PCA: automatic size 0.8 nm where 1 nm would be over about 64 px; the size in pixels
       under the slider; the slider in the bottom bar, not the side panel. Its view still needs
       work (with Nick, in the filter pass)
 - [ ] Patch-PCA: a component left out stays out after a refit only if a new component matches it

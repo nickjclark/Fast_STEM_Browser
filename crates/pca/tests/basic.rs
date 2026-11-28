@@ -382,3 +382,16 @@ fn round_patches_leave_the_corners_out_and_still_denoise() {
     assert!(round_err < 1.5 * square_err, "round {round_err:.2}, square {square_err:.2}");
     assert_ne!(r.images[0], square.images[0]);
 }
+
+#[test]
+fn the_automatic_patch_is_1_nm_and_0_8_nm_where_that_is_large() {
+    // 1 nm at 0.02 nm a pixel: 51 px across, under the limit.
+    assert_eq!(2 * patch::auto_half(1.0, 0.02) + 1, 51);
+    // At 0.00813 nm (12 Mx) 1 nm is 123 px: 0.8 nm, 99 px.
+    assert_eq!(2 * patch::half_from_nm(1.0, 0.00813) + 1, 123);
+    assert_eq!(2 * patch::auto_half(1.0, 0.00813) + 1, 99);
+    // Just over the limit: 65 px becomes 53.
+    assert!(2 * patch::auto_half(1.0, 1.0 / 64.6) + 1 <= patch::LARGE_PATCH_PX);
+    // Uncalibrated: 25 px, as before.
+    assert_eq!(2 * patch::auto_half(1.0, 0.0) + 1, 25);
+}

@@ -184,7 +184,7 @@ fn half_px(size: f64, info: &ImageInfo) -> usize {
 /// The patch width in pixels these settings give, Auto included.
 fn side_px(v: &Params, info: &ImageInfo) -> usize {
     match v[PATCH].num() {
-        x if x.is_nan() => 2 * patch::half_from_nm(PatchSettings::default().template_nm, info.nm_per_px().unwrap_or(0.0)) + 1,
+        x if x.is_nan() => 2 * patch::auto_half(PatchSettings::default().template_nm, info.nm_per_px().unwrap_or(0.0)) + 1,
         x => 2 * half_px(x, info) + 1,
     }
 }
@@ -344,8 +344,13 @@ fn report(cx: &Cx, model: &PatchModel, r: &Resolved, at: &Located, k: usize, cha
 }
 
 impl Filter for PatchPca {
+    /// Patch size goes in the bar under the image with the rest (Nick, 28 Nov).
     fn main_settings(&self) -> &'static [usize] {
-        &[PATCH, COMPONENTS]
+        &[COMPONENTS]
+    }
+    /// Patch size in pixels, under its slider.
+    fn in_pixels(&self, i: usize, value: f64, info: &ImageInfo) -> Option<usize> {
+        (i == PATCH && info.calibrated() && value.is_finite()).then(|| 2 * half_px(value, info) + 1)
     }
     fn details_tab(&self) -> Option<&'static str> {
         Some("Components")
@@ -689,11 +694,13 @@ mod tests {
         let info = ImageInfo { w: 512, h: 512, scale: Some(0.01), unit: "nm".into(), ..Default::default() };
         let mut v: Params = PatchPca::default().params(&info).into_iter().map(|d| d.default).collect();
         v[PATCH] = Value::Num(1.0);
-        // 100 pixels across: the nearest odd width, halves rounding up, is 101, as on Auto.
+        // 100 pixels across: the nearest odd width, halves rounding up, is 101.
         assert_eq!(side_px(&v, &info), 101);
         assert_eq!(settings(&v, &info).half, Setting::Value(50));
+        assert_eq!(PatchPca::default().in_pixels(PATCH, 1.0, &info), Some(101));
+        // Auto: 1 nm would be over 64 px, so 0.8 nm, 81 px.
         v[PATCH] = Value::Num(f64::NAN);
-        assert_eq!(side_px(&v, &info), 101);
+        assert_eq!(side_px(&v, &info), 81);
         // Without a calibration it is in pixels, as before.
         let plain = ImageInfo { w: 512, h: 512, ..Default::default() };
         v[PATCH] = Value::Num(11.0);

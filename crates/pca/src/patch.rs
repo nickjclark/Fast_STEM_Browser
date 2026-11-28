@@ -95,10 +95,20 @@ pub struct Resolved {
     pub lattice: Vec<Spacing>,
 }
 
-/// The patch half-size `half: Auto` gives, for a physical size and a pixel size in nm (0 if
-/// unknown).
+/// The patch half-size for a physical size and a pixel size in nm (0 if unknown).
 pub fn half_from_nm(template_nm: f64, scale_nm: f64) -> usize {
     if scale_nm > 0.0 { ((0.5 * template_nm / scale_nm).round_ties_even() as usize).max(3) } else { 12 }
+}
+
+/// Patches wider than this are made 0.8 times the size by `half: Auto` (Nick, 28 Nov): at high
+/// magnification 1 nm is over a hundred pixels, slow, and its neighbouring columns add little.
+pub const LARGE_PATCH_PX: usize = 64;
+
+/// The patch half-size `half: Auto` gives: `template_nm`, or 0.8 of it where that would be wider
+/// than [`LARGE_PATCH_PX`].
+pub fn auto_half(template_nm: f64, scale_nm: f64) -> usize {
+    let h = half_from_nm(template_nm, scale_nm);
+    if 2 * h + 1 > LARGE_PATCH_PX { half_from_nm(0.8 * template_nm, scale_nm) } else { h }
 }
 
 /// Spacing that sets the peak sampling: the finest, skipping one that looks like a harmonic of a
@@ -146,7 +156,7 @@ pub fn resolve(channels: &[&[f32]], w: usize, h: usize, scale_nm: f64, s: &Patch
         }
     };
     Ok(Resolved {
-        half: s.half.or_auto(|| half_from_nm(s.template_nm, scale_nm)).max(1),
+        half: s.half.or_auto(|| auto_half(s.template_nm, scale_nm)).max(1),
         min_distance: s.min_distance.or_auto(|| sp.map_or(8, |v| (0.6 * v).max(2.0).round_ties_even() as usize)).max(1),
         threshold: s.threshold.or_auto(|| 0.25),
         smooth_sigma: s.smooth_sigma.or_auto(|| sp.map_or(1.5, |v| (0.15 * v).max(0.8))),

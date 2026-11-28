@@ -1384,6 +1384,9 @@ impl App {
                             vals[pi] = Value::Num(v);
                             changed = true;
                         }
+                        if let Some(n) = filter.in_pixels(pi, if is_auto && found.is_none() { f64::NAN } else { v }, info) {
+                            ui.label(RichText::new(format!("{n} px")).size(11.0).color(p.text3));
+                        }
                     }
                     Kind::Choice(opts) => {
                         if !d.label.is_empty() {

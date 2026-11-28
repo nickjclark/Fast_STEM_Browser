@@ -347,6 +347,11 @@ pub trait Filter: Send + Sync {
     /// Compute the output. Check `cx.stop` regularly.
     fn apply(&self, input: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError>;
     /// Heading it is listed under in the menus.
+    /// How many pixels setting `i` at `value` comes to, shown under its slider, where that isn't
+    /// plain from the value (a length the filter rounds to whole pixels).
+    fn in_pixels(&self, _i: usize, _value: f64, _info: &ImageInfo) -> Option<usize> {
+        None
+    }
     fn group(&self) -> &'static str {
         "Other"
     }

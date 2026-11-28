@@ -769,10 +769,11 @@ image's measurements without picking any out.
 **Filters › Patch-PCA**, or the Denoise menu on the tools bar, adds it as a filter and starts at once, fully automatic.
 
 - **Every number is a value or Auto:** patch size, peak distance, peak threshold and components.
-  Patch size is a length, in nm on a calibrated image (pixels without a calibration); Auto is
-  1 nm. The run uses the nearest odd number of pixels, so 1 nm at 0.01 nm per pixel is 101 px.
-  On Auto, the control shows the value chosen. Move its slider to set your own; click Auto to go
-  back.
+  Patch size is a length, in nm on a calibrated image (pixels without a calibration), in the bar
+  under the image with the pixels it comes to under its slider. Auto is 1 nm, or 0.8 nm where 1
+  nm would be over 64 px. The run uses the nearest odd number of pixels, so 1 nm at 0.01 nm per
+  pixel is 101 px, and Auto there is 81 px. On Auto, the control shows the value chosen. Move its
+  slider to set your own; click Auto to go back.
 - **Peaks and patches.** It finds the atom columns on what comes into it, and cuts the patches
   from the level chosen in **Patches from**: the original image unless you pick a filter below.
   It does no smoothing of its own: put a Gaussian blur below it to smooth the peak search, and
