@@ -154,6 +154,32 @@ Smaller:
 44. **A 4D HDF5 file is opened three times for one thumbnail** (`reader.rs:247-248`,
     `sched.rs:165-166`, `:245-248`), each walking the whole chunk index.
 
+## The speed pass that followed
+
+Done, with tests: 34 (Strain makes only the map shown; reference medians from a sample; stop
+checked throughout), 35 (Bragg's boxes and polygons stamped on every core, and can be stopped: a
+64-point polygon on a 4096 px image, 578 to 240 ms on 32 threads), 36 (background FFTs on their own
+pool at the lowest priority), 37 (one Mains pool kept), 41 (undo snapshots without profiles), 43
+(a one-row scan reads 4,096 patterns), 44 (one open per 4D thumbnail; small, about 10 ms of 400).
+Not done: 38 (Bragg's Outputs view at 512 px, a small gain), 39 (Each output: needs saving
+restructured, for a rare save), 40 (previews without Average flips would change what is shown:
+Nick's call), 42 (window drawing code that can only be checked on screen).
+
+Also in that pass, before the review: the FFT only worked out while a pane shows it; a held arrow
+key previews until let go; a file read whole when opened makes its thumbnail from that one open;
+4D's turn with least curl worked out in one pass; 4D products with AVX2; FFTs on at most 8 threads
+(`STEM_FFT_THREADS` for timing other limits). The testing kit's run afterwards on the Ryzen 9
+9950X (`../STEM_Viewer_testing/results/DESKTOP-SFP86UL-2026-11-28-2353.txt`, every test passing):
+
+| | Before (21:23) | After (23:53) |
+|---|---|---|
+| 4D PCA, processor only, 515 x 515 patterns | 15.4 s | 6.7 s |
+| 4D NMF, processor only, 515 x 515 patterns | 18.9 s | 9.1 s |
+| 4D PCA and NMF, processor only, 4 threads, binned 4 x 4 | 4.3 s and 4.9 s | 1.3 s and 1.9 s |
+| 4D turn with least curl | 70 ms | under 1 ms |
+| Wiener / ABSF at 2048², 32 threads / 2 threads | 99 / 164 ms | 77 / 147 ms |
+| FFT 1024² / 2250², 32 threads (forward) | 2.0 / 6.0 ms | 0.8 / 4.2 ms |
+
 ## Looked sound
 
 The engine's size changes (`infos`, `sized`, `apply_plane`) and Crop, Bin and Rotate; Bragg's box
