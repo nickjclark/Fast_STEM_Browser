@@ -53,7 +53,7 @@ fn stand_in(input: impl Read + Send + 'static, mut out: impl Write + Send + 'sta
         }
     });
     std::thread::spawn(move || {
-        send(&mut out, json!({"msg": "ready", "device": "Stand-in", "precision": "f32", "free_gb": 1.0}), &[]);
+        send(&mut out, json!({"msg": "ready", "device": "Stand-in", "precision": "f32", "free_gb": 1.0, "protocol": 2}), &[]);
         let mut model: Option<Vec<u8>> = None;
         let mut pending: Option<(Json, Vec<u8>)> = None;
         loop {
@@ -263,6 +263,23 @@ fn a_trainer_that_goes_away_is_noticed() {
     let a = image(4, 4);
     assert!(s.denoise(&Frame { w: 4, h: 4, nm: None, data: &a }, None, None, &|| false).is_err());
     drop(to_r);
+}
+
+#[test]
+fn a_trainer_from_another_version_is_refused_not_waited_for() {
+    // A trainer from before request numbers says nothing of its messages' version, and would never
+    // answer a numbered denoise as the viewer waits for.
+    let (to_r, to_w) = std::io::pipe().unwrap();
+    let (from_r, mut from_w) = std::io::pipe().unwrap();
+    send(&mut from_w, json!({"msg": "ready", "device": "Old", "precision": "f32", "free_gb": 1.0, "version": "0.0.0"}), &[]);
+    let s = Session::connect(Box::new(from_r), Box::new(to_w), || {});
+    let a = image(4, 4);
+    let t0 = std::time::Instant::now();
+    let e = s.denoise(&Frame { w: 4, h: 4, nm: None, data: &a }, None, None, &|| false).unwrap_err();
+    assert!(e.contains("another version"), "{e}");
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert!(s.state().ended);
+    drop((to_r, from_w));
 }
 
 #[test]

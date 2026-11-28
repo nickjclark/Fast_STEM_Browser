@@ -87,6 +87,12 @@ pub struct State {
     exit: Option<String>,
 }
 
+/// The version of the messages this viewer speaks, which the trainer sends in `ready`: kept in step
+/// with the trainer's `PROTOCOL`. A trainer from before (none sent) or after is refused, as its
+/// replies would never be taken.
+const PROTOCOL: u64 = 2;
+const OTHER_TRAINER: &str = "The Noise2Void trainer (n2v_train) is from another version of the viewer: use the one that came with this one";
+
 /// Lines of the trainer's error output kept.
 const LOG_LINES: usize = 40;
 const UNEXPECTED: &str = "The trainer stopped unexpectedly";
@@ -443,6 +449,11 @@ fn num(m: &Json, k: &str) -> u32 {
 fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
     match m["msg"].as_str().unwrap_or("") {
+        "ready" if m["protocol"].as_u64() != Some(PROTOCOL) => {
+            st.error = Some(OTHER_TRAINER.into());
+            st.ended = true;
+            st.training = false;
+        }
         "ready" => {
             st.device = Some(text("device"));
             st.precision = m["precision"].as_str().map(str::to_string);

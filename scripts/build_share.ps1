@@ -70,6 +70,8 @@ try {
         }
         "Microsoft's C++ runtime copied from $($vs.FullName)"
     } else {
+        # A trainer from an earlier build would be shared with this viewer, which refuses it.
+        Remove-Item -LiteralPath (Join-Path $Target 'release\n2v_train.exe') -ErrorAction SilentlyContinue
         Write-Warning "No libtorch at $($env:LIBTORCH): the Noise2Void trainer is left out."
     }
 } finally {
@@ -86,7 +88,8 @@ $folders = @($HOME, $Project, $Target, $cargoHome, $rustupHome, $libtorch) | Whe
 $needles = @($folders) + @($folders | ForEach-Object { $_.Replace('\', '/') }) + @("\$user\", "/$user/")
 foreach ($exe in Get-ChildItem (Join-Path $Target 'release') -Filter *.exe) {
     $bytes = [IO.File]::ReadAllBytes($exe.FullName)
-    $texts = @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1))
+    # UTF-8 as Rust stores paths (also finds a name with accents), and UTF-16 at both byte offsets.
+    $texts = @([Text.Encoding]::UTF8.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1))
     $found = @($needles | Where-Object { $n = $_; @($texts | Where-Object { $_.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0 })
     if ($found.Count -gt 0) { throw "$($exe.Name) still contains $($found -join ', '). Don't share it." }
     '{0}  ({1:N1} MB): clean, ready to share' -f $exe.FullName, ($exe.Length / 1MB)

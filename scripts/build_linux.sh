@@ -74,4 +74,7 @@ echo "Built: $base/stem_browser"
 if [ -n "$trainer" ]; then
     cp "$trainer" "$base/n2v_train"
     echo "Built: $base/n2v_train"
+else
+    # A trainer from an earlier build would be installed with this viewer, which refuses it.
+    rm -f "$base/n2v_train"
 fi

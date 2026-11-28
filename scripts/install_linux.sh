@@ -29,6 +29,9 @@ if [ "${1:-}" = --as-root ]; then
     if [ -f "$trainer" ]; then
         install -m 755 "$trainer" /opt/stem-viewer/n2v_train.new
         mv -f /opt/stem-viewer/n2v_train.new /opt/stem-viewer/n2v_train
+    else
+        # An earlier trainer left beside this viewer would be refused by it.
+        rm -f /opt/stem-viewer/n2v_train
     fi
     # The viewer runs as each user, so it can't put the add-on here itself. Only changed files
     # are copied, each renamed into place, so a trainer that is running keeps working.

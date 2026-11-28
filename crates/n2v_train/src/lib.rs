@@ -49,6 +49,11 @@ impl State {
     }
 }
 
+/// The version of the messages (docs/n2v_plan.md, "Messages"), sent in `ready`; the viewer refuses a trainer
+/// with another. 2: each denoise reply carries its request's number. Kept in step with the viewer's own
+/// (`browse_core::n2v::client`).
+pub const PROTOCOL: u64 = 2;
+
 /// Time with no command after which denoising's GPU memory is given back.
 const IDLE: Duration = Duration::from_secs(2);
 
@@ -144,7 +149,7 @@ pub fn run() {
     let free_gb = gpu::free_memory(dev).map(|f| (f / gpu::GIB * 100.0).round() / 100.0);
     eprintln!("n2v_train {}: {}, {}", env!("CARGO_PKG_VERSION"), st.device_name, st.precision);
     out.send(json!({"msg": "ready", "device": st.device_name, "gpu": gpu::gpu_kind(dev), "precision": st.precision,
-                    "free_gb": free_gb, "version": env!("CARGO_PKG_VERSION")}));
+                    "free_gb": free_gb, "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL}));
     loop {
         let input = match st.pending.pop_front() {
             Some(i) => i,

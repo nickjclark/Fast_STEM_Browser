@@ -3,8 +3,10 @@
 //! over the image area while open. Applying a model is the Noise2Void filter
 //! (`browse_core::n2v::filter`), added here with Use as filter.
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -92,6 +94,8 @@ pub(crate) struct N2vUi {
     region_sent: Option<[usize; 4]>,
     region_at: Option<Instant>,
     busy: Option<(&'static str, Receiver<Done>, Instant)>,
+    /// Set when the trainers are ended: a loaded model's preview stops waiting.
+    cancel: Arc<AtomicBool>,
     message: Option<(String, bool)>,
     pub(crate) addon: crate::n2v_addon_ui::AddonUi,
 }
@@ -128,6 +132,7 @@ impl Default for N2vUi {
             region_sent: None,
             region_at: None,
             busy: None,
+            cancel: Arc::new(AtomicBool::new(false)),
             message: None,
             addon: Default::default(),
         }
@@ -198,6 +203,8 @@ impl N2vUi {
         if let Some(s) = self.session.take() {
             s.kill();
         }
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
         self.trained = false;
         n2v::filter::end_apply();
     }
@@ -820,7 +827,17 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             if let Some(path) = pollster::block_on(future).map(|h| h.path().to_path_buf()) {
-                let _ = tx.send(Done::Saved(session.save(Some(&path)).map(|_| path)));
+                // Written beside it and moved into place, so a full disk or a lost connection
+                // never leaves part of a model where a good one was. The dialog asked about
+                // replacing.
+                let saved = session.save(None).and_then(|b| b.ok_or_else(|| "The trainer sent no model".to_string())).and_then(|b| {
+                    save_core::safe::write_atomic(&path, save_core::IfExists::Replace, |w| {
+                        w.write_all(&b)?;
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())
+                });
+                let _ = tx.send(Done::Saved(saved));
             }
             ctx.request_repaint();
         });
@@ -839,12 +856,13 @@ impl App {
         let shown = self.n2v_shown();
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
+        let cancel = self.n2v.cancel.clone();
         std::thread::spawn(move || {
             let Some(path) = pollster::block_on(future).map(|h| h.path().to_path_buf()) else {
                 ctx.request_repaint();
                 return;
             };
-            let got = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|bytes| session.load(Ok(&path)).map(|meta| (path.clone(), bytes, meta)));
+            let got = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|bytes| session.load(Err(&bytes)).map(|meta| (path.clone(), bytes, meta)));
             let ok = got.is_ok();
             let _ = tx.send(Done::Loaded(got));
             // Show what it does to the image on screen straight away.
@@ -853,7 +871,7 @@ impl App {
                 let nm = info_of(&s).nm_per_px();
                 let frame = Frame { w, h, nm, data: &s.data[f * w * h..(f + 1) * w * h] };
                 let of = Of { key: s.key, channel: s.channel, version: s.version, shown: f, w };
-                let _ = tx.send(Done::Preview(of, session.denoise(&frame, None, None, &|| false)));
+                let _ = tx.send(Done::Preview(of, session.denoise(&frame, None, None, &|| cancel.load(Ordering::Relaxed))));
             }
             ctx.request_repaint();
         });

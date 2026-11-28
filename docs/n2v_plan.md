@@ -155,7 +155,9 @@ units.
 
 How the trainer (`crates/n2v_train`) fills in the details:
 
-- `ready` also has `version`. `train` may also carry `source` (the file's name) and `version`
+- `ready` also has `version`, and `protocol`, the version of these messages (2: denoise replies
+  carry their request's `id`). The viewer refuses a trainer whose `protocol` isn't its own, with
+  a message, rather than waiting for replies it would never take. `train` may also carry `source` (the file's name) and `version`
   (the viewer's); they go into the model file, and a run without them keeps the earlier ones.
 - `load` also makes the model the current weights, so `denoise`, `save` and `from: "current"`
   use it straight away; `from: "model"` always starts from the file as loaded.
