@@ -918,7 +918,9 @@ fn fft_pool(lowest: bool) -> Option<&'static rayon::ThreadPool> {
     let level = if lowest { 2 } else { 1 };
     POOLS[lowest as usize]
         .get_or_init(|| {
-            let n = std::thread::available_parallelism().map_or(4, |v| v.get()).min(FFT_THREADS);
+            // STEM_FFT_THREADS sets another limit, for timing on other computers.
+            let most = std::env::var("STEM_FFT_THREADS").ok().and_then(|v| v.parse().ok()).filter(|n: &usize| *n > 0).unwrap_or(FFT_THREADS);
+            let n = std::thread::available_parallelism().map_or(4, |v| v.get()).min(most);
             rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("fft{level}-{i}")).start_handler(move |_| crate::background_priority(level)).build().ok()
         })
         .as_ref()
