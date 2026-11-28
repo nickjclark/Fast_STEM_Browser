@@ -9,7 +9,7 @@
 //!   few `cols x (components + 12)` blocks, for very long rows.
 
 use faer::linalg::matmul::{matmul, triangular};
-use faer::{Accum, Mat, MatRef, Par, Side};
+use faer::{Accum, Mat, MatRef, Side};
 use rayon::prelude::*;
 
 use crate::{Control, Error};
@@ -343,7 +343,9 @@ fn orthonormal(z: &Mat<f64>) -> Mat<f64> {
 fn fit_exact(src: &dyn RowSource, s: &Scan, opts: &Options, block: usize, keep: usize, ctl: &Control) -> Result<(Vec<f64>, Mat<f64>, f64), Error> {
     let f = src.n_cols();
     let mut c = Mat::<f64>::zeros(f, f);
-    let par = Par::rayon(0);
+    // Each block's product on the cores its size is worth (`par_for`): asking for every core
+    // waits for the busiest each time.
+    let par = crate::par::par_for(block * f * f / 2);
     for_blocks(src, s, block, opts.fit_every, "building covariance", &ctl.part(0.0, 0.8), |b, _| {
         triangular::matmul(
             c.as_mut(),
@@ -380,7 +382,7 @@ fn fit_randomized(src: &dyn RowSource, s: &Scan, opts: &Options, block: usize, k
     let (n, f) = (src.n_rows(), src.n_cols());
     let fit_rows = n.div_ceil(opts.fit_every.max(1));
     let l = (keep + opts.oversample).min(fit_rows).min(f).max(1);
-    let par = Par::rayon(0);
+    let par = crate::par::par_for(block * f * l);
     let mut rng = Normal::new(opts.seed);
     let g = Mat::<f64>::from_fn(f, l, |_, _| rng.sample());
     let mut q = orthonormal(&g);
@@ -515,7 +517,7 @@ impl Decomposition {
         let v = Mat::<f64>::from_fn(f, k, |j, c| self.components[c * f + j] as f64);
         let mut out = vec![0.0f32; n * k];
         let block = block_rows(n, f, memory_limit);
-        let par = Par::rayon(0);
+        let par = crate::par::par_for(block * f * k);
         let mut t = Mat::<f64>::zeros(0, 0);
         for_blocks(src, &s, block, 1, "computing maps", ctl, |b, rows| {
             if t.nrows() != b.ncols() {

@@ -95,8 +95,10 @@ pub fn list_while(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) ->
     if !keep_going() {
         return None;
     }
-    files.sort_by(|a, b| (&a.sub, natural(&a.name)).cmp(&(&b.sub, natural(&b.name))));
-    dirs.sort_by_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    // Each name's sort key made once, not at every comparison (a folder of 100,000 files took
+    // about a second, and the folder watcher sorts again at every change).
+    files.sort_by_cached_key(|a| (a.sub.clone(), natural(&a.name)));
+    dirs.sort_by_cached_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     Some(Listing { files, dirs })
 }
 
@@ -105,7 +107,7 @@ pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .map(|rd| rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).collect())
         .unwrap_or_default();
-    v.sort_by_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    v.sort_by_cached_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     v
 }
 
