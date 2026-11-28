@@ -59,7 +59,7 @@ Quick changes
 - [x] 4D thumbnails: a 4D icon until made; a faster way to make them for each file type. Made in
       one read instead of two (rough and full were the same 4096 patterns); 0.5-0.8 s a file here
       already. On a share it is the 4096 reads that cost: measure there (speed list)
-- [ ] A selected filter opens on the view that suits it
+- [x] A selected filter opens on the view that suits it
 
 Speed (Nick: speed over exact match)
 - [ ] Noise2Void denoising in bfloat16 where the card supports it

@@ -287,7 +287,8 @@ impl LayerPanel {
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
         }
-        if ids != self.selection() {
+        let changed = ids != self.selection();
+        if changed {
             self.before = false;
         }
         self.original = ids == [ORIGINAL];
@@ -302,6 +303,12 @@ impl LayerPanel {
         if let [one] = ids.as_slice() {
             self.selected = Some(*one);
             self.several.clear();
+            // A layer just selected opens on the view that suits it.
+            if changed {
+                if let Some(l) = self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == *one)) {
+                    self.cmp.mode = opens_on(l.filter.id());
+                }
+            }
         } else {
             self.selected = None;
             self.several = ids;
@@ -1782,9 +1789,40 @@ fn s_info(s: &Loaded) -> ImageInfo {
     ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() }
 }
 
+/// The view a filter opens on when its layer is selected: where its main setting is judged.
+/// Smoothing and cleaning at full size beside the original; a change to frequencies on the
+/// FFT; a background by what was taken off. Bragg has its own layout, and a filter whose output is
+/// another quantity is seen as it is.
+pub(crate) fn opens_on(filter_id: &str) -> ViewMode {
+    match filter_id {
+        "gaussian" | "median" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" => ViewMode::SplitImage,
+        "fft" | "wiener" | "absf" => ViewMode::SplitFft,
+        "flatten" => ViewMode::Residual,
+        _ => ViewMode::After,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, reduced_for_gpu, slow_note, tool_needs_frame};
+    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, slow_note, tool_needs_frame};
+    use crate::compare::ViewMode;
+
+    #[test]
+    fn every_filter_opens_on_a_view_and_its_choice_is_deliberate() {
+        let reg = browse_core::layers::Registry::builtin();
+        for (_, fs) in reg.grouped() {
+            for f in fs {
+                let m = opens_on(f.id());
+                // Only these keep After: Bragg (its own layout) and outputs of another quantity.
+                if m == ViewMode::After {
+                    assert!(["bragg", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
+                }
+            }
+        }
+        assert_eq!(opens_on("gaussian"), ViewMode::SplitImage);
+        assert_eq!(opens_on("fft"), ViewMode::SplitFft);
+        assert_eq!(opens_on("flatten"), ViewMode::Residual);
+    }
 
     #[test]
     fn the_layer_extras_get_the_frame_unless_a_video_is_playing() {

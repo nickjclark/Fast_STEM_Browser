@@ -26,8 +26,8 @@ What you need to see depends on what the setting controls.
 - A measurement across the image (a line profile over a few columns) shows sharpness and
   contrast as numbers rather than by eye.
 
-Proposal: each tool opens on the view that suits its main setting, as Bragg already opens on the
-FFT, and stays there while its sliders are dragged. Not built: today every layer opens on After.
+Each tool opens on the view that suits its main setting, as Bragg opens on the FFT (built 28 Nov;
+the list is in `docs/viewer.md`, Comparing).
 
 In Split image, a line profile is plotted for both halves on one plot, Before and After in two
 colours, so the effect of a setting on column contrast and width reads directly. Built overnight.

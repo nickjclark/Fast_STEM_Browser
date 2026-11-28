@@ -236,6 +236,13 @@ filter's output is a different quantity. Residuals use a diverging colour map, `
 choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
 the final image. Click the bar, and Left and Right step through its views. **Saving and copying always use the final image**, whatever the view.
 
+Selecting a filter opens it on the view that suits it:
+- Split image: Gaussian, Median, Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
+  correction, Mains noise, CLAHE.
+- Split FFT: the FFT filter, Wiener, ABSF.
+- Residual: Background flatten.
+- After: the FFT peak mask (its own layout), Sobel, Local entropy, Channel mix.
+
 In Split image and Split FFT, a small crosshair in the other half marks the point matching the
 pointer, so the same feature can be found on both sides.
 
