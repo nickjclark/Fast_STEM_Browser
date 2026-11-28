@@ -35,7 +35,9 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
 - [ ] Full review, night of 28 Nov (`docs/archive/full_review_2026-11-28_night.md`): 44 findings,
       three of which can close the program (comparing filters on an image with a hand-set pixel
       size; a damaged TIFF while browsing; a 4D file on a Thunderbolt or network disk that goes
-      away). Nothing changed for it: Nick chooses the bugs; the speed items go to the speed pass
+      away). Nick chooses the bugs. Speed items done since in the speed pass: 34 to 37, 41, 43
+      and 44 (Strain at full size, Bragg's mask stamping, background FFTs, the Mains pool, undo
+      snapshots, a one-row 4D scan, one open per 4D thumbnail); the others say why not
 - [ ] Review of the branch's changes, late on 28 Nov (`docs/archive/review_2026-11-28.md`, "Fourth
       round"): ten findings, four of them bugs in that day's work (Patch-PCA's left-out list undone
       after a refit; Patch-PCA refitting on every Bragg edit; one unreadable entry stopping a folder
@@ -260,7 +262,8 @@ Noise2Void (`PLANNING.md`, Noise2Void and GPU)
 - [ ] The turn found from the centre of mass depends on the detector: on 094941, 48.6° and
       mirrored over a 40 px disc, 84.9° and not mirrored over the whole bright disc (the first
       detector the window gives). SSB uses it. Which is right? Nick: it should come from the
-      metadata; the whole bright disc is probably right. Research first (build list)
+      metadata; the whole bright disc is probably right. Researched (build list): Nick to choose
+      the automatic method
 - [x] 4D files show in the browser like any other, with the summed counts as the thumbnail (a few
       seconds each to make). Is that right? Nick: yes, at the lowest priority, with a 4D icon
       until made
@@ -529,7 +532,8 @@ on which kinds of computer, and what the answer decides. Run on: this PC (9950X,
 GPU); the Ubuntu PC (NVIDIA); and as a weak PC: the same machines with `--threads 2` and `4`, the
 processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
 `../STEM_Viewer_testing/` (`speed_check.ps1` / `.sh`, `n2v_speed.py`) does most of it; the rest is
-`--bench`, `--bench-layers` and the timing programs in `crates/engine/examples/`.
+`--bench`, `--bench-layers` and the timing programs in `crates/engine/examples/`. This PC's
+results in the kit should be taken again after the 28 Nov evening's speed changes.
 
 - [ ] Browsing: the time to show the next image (`--bench`) for 1k, 4k and 16k EMD, DM4 and TIFF,
       from the file cache and from disk (`--uncached`), and thumbnails a second. Decides: whether
@@ -547,6 +551,9 @@ processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
       paging. Decides: f32 or f64, the Mac's GPU path. AVX2 products done 28 Nov: processor-only
       PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s on the 9950X; the turn with least curl in
       under 1 ms instead of 70
+- [ ] The 2-D FFT on all threads with its thread limit at 4, 8, 16 and none (`fft_speed`,
+      `STEM_FFT_THREADS`; in the kit's scripts), on the Mac and the Ubuntu PC. Decides: whether at
+      most 8 threads, chosen on the 9950X, suits them
 - [ ] 4D from a network share (`FOURD_HANDLES=1` on a local disk shows the same reading path):
       open and hold times. Decides: whether reading in larger blocks pays on a share
 - [ ] Noise2Void: denoise 512² to 4096² and with Average flips, and one training step, on CUDA, the

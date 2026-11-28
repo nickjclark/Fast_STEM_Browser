@@ -19,6 +19,16 @@ folder (Dropbox, OneDrive, iCloud), set `CARGO_TARGET_DIR` to a directory outsid
 
 See [docs/code_map.md](docs/code_map.md) for details.
 
+## Adding a filter
+
+Implement the `Filter` trait (`crates/engine/src/layers/filters.rs` has short examples; Patch-PCA,
+the FFT peak mask and Strain (GPA) are in `pca_layer.rs`, `bragg.rs` and `gpa.rs`) and add one line
+to `Registry::builtin` in `crates/engine/src/layers/mod.rs`. Its controls, previews, caching and
+cancelling then work without further code. Slow filters (Patch-PCA, Noise2Void) use the same trait
+with `slow()` and `iterate()`; `crates/engine/tests/layers.rs` checks this with a fake slow filter
+that is in no menu. A filter that changes the image's size implements `output_info` and
+`apply_plane` (`layers/geometry.rs`).
+
 ## Tests
 
 ```

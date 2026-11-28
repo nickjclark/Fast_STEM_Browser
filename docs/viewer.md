@@ -157,16 +157,18 @@ The screen, PNG files and the clipboard use the same colours, converted to 8 bit
 does it, which is also what the Python app shows.
 
 Changing the map changes one number sent to the GPU, so no filter is run again. Arrowing through 30
-maps with a filter on took a median of 0.5 ms per frame on this PC, 5.3 ms at the slowest. Making the GPU's table
+maps with a filter on took a median of 0.5 ms per frame on a Ryzen 9 7950X, 5.3 ms at the slowest. Making the GPU's table
 at start-up takes 0.4 ms.
 
 ### The FFT
 
-- **It follows what the image shows.** It is worked out on its own thread with up to 8 cores. It
-  starts 70 ms after the file or frame stops changing, so a held key queues nothing. The last FFT
+- **It follows what the image shows.** It is worked out on its own thread with up to 8 cores, and
+  only while a pane shows it: with the right column or its FFT section folded (always, for a 4D
+  file), none is made. It starts 70 ms after the file or frame stops changing, so a held key
+  queues nothing. The last FFT
   stays up until the next is ready. While a video plays it follows the frames as fast as it is
-  worked out, skipping frames as needed; its threads are at low priority, so playback keeps its
-  speed. While it is of an earlier image or frame, its caption says so and clicks on it are
+  worked out, skipping frames as needed; on Windows its threads are at low priority, so playback
+  keeps its speed. While it is of an earlier image or frame, its caption says so and clicks on it are
   ignored.
 - **The recipe is the Python app's:** Hann window, 2x zero padding, the magnitude with no mean
   removed. Black is the floor, white the brightest pixel outside a disc around the centre, gamma
@@ -346,7 +348,7 @@ panes to share the width differently.
   scan (also the browser's thumbnail). Every pattern is then read into memory in the
   background, and the summed image sharpens to the exact one as they arrive. If they don't fit
   in half the free memory, they are binned 2 x 2, 4 x 4 and so on until they do. A 17 GB file
-  takes about 2.5 s on this PC once it is in Windows' file cache.
+  takes about 2.5 s on a Ryzen 9 9950X once it is in Windows' file cache.
   - On a network share or a removable drive (and on Mac and Linux), the file is read piece by
     piece, so a share that drops or a drive pulled out gives a message instead of ending the
     program. On a local disk on Windows it is mapped into memory, slightly quicker.
@@ -515,8 +517,8 @@ files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
 ### How it stays fast
 
 **Nothing slow runs on the window's thread.**
-- Listing folders, reading files and making thumbnails happen on background threads at
-  lower priority, so the window always gets the CPU first.
+- Listing folders, reading files and making thumbnails happen on background threads (at lower
+  priority on Windows), so the window always gets the CPU first.
 - All GPU work runs on the window's thread, inside its frames. Copies made from other
   threads were measured to stall drawing by up to 140 ms. The loading threads only hand
   images over; each frame copies at most 16 MB (or 2 ms) of read-ahead images. An image
@@ -531,14 +533,15 @@ files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
      the list moves;
   3. a rough picture of everything within 1,500 files.
 - While on-screen pictures are being made, at most 4 threads work on anything else.
-- Rough picture first: 2 rows of every block of rows, averaged along the row. Then full
+- Rough picture first: 2 rows of every block of rows, averaged along the row. A file read whole
+  when it opens (compressed, or a TIFF decoded into memory) gets its full picture at once. Then full
   quality: every pixel, block-averaged, read in large pieces without a full-size copy in
   memory.
 - Full-quality thumbnails are saved to a cache keyed by path, size and modified time.
 - Files that scroll away are dropped from the queue, so no stale work piles up.
 - **4D-STEM files** show a 4D sign until their thumbnail is made: MIB files at once, HDF5 files
   once their header has been read. Their thumbnail is the summed image from about 4000 patterns,
-  made in one go (0.5 to 0.8 s for a 3 to 17 GB file on this PC).
+  made in one go (0.5 to 0.8 s for a 3 to 17 GB file on a Ryzen 9 9950X).
 
 **Flinging the list.**
 - Every file that has had any thumbnail also has a 64 px copy, packed into one shared
@@ -570,7 +573,7 @@ array).
 - the tile shows a frame count ("100 fr");
 - the image shown has all its frames read, de-interleaving Velox's per-pixel frame order;
 - every frame goes into one texture array, so playing only changes which frame is drawn. The
-  array can hold as many frames as the graphics card allows (2,048 on this PC). A frame past that
+  array can hold as many frames as the graphics card allows (2,048 on the cards tried). A frame past that
   is drawn on its own;
 - Play/Pause, a frame slider and a speed menu (5–60 fps, or one frame per screen refresh)
   sit above the image;
@@ -682,7 +685,8 @@ When a video has filters switched on, the whole video is processed in the backgr
 - **Changing a filter.** While a filter's slider is dragged, the current frame stays live and the
   background work stops. It restarts from the current frame when the drag ends. Changing the
   file, the channel or the stack cancels it.
-- **Keeping the window smooth.** The work runs at the lowest priority on at most half the cores.
+- **Keeping the window smooth.** The work runs on at most half the cores, at the lowest priority on
+  Windows.
 - **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller. If
   the whole video doesn't fit, the frames around the current position are kept, and the frame
   counter and Filters section say how many.
@@ -714,7 +718,7 @@ alone, to the clipboard.
   0–65535. **PNG** and the clipboard use the colour map and contrast
   on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
 - **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
-  save leaves nothing behind.
+  save leaves nothing behind (Each output keeps the files it has already written).
 - **Closing the window during a save** asks whether to keep saving or stop and close. If the
   program ends anyway, it stops the save and removes the temporary file.
 - **If a save can't run,** it says why and Save stays usable. An Original too large for the
@@ -904,8 +908,7 @@ image's measurements without picking any out.
 - **Videos.** It runs on the current frame only. Moving to another frame shows a label saying it
   has not run there. **Run on frame N** does that frame, and **Run on all N frames** does the whole
   video in the background, with Stop and Resume. Finished frames are kept when stopped.
-- **Spectrum-image PCA** runs in the engine (`crates/engine/src/spectrum/`) but has no on-screen
-  tool yet.
+- **Spectrum-image PCA** is worked out by the program but has no on-screen tool yet.
 
 ### Noise2Void
 
@@ -1165,8 +1168,8 @@ the scan-line filter can't fix it.
   15 Mx images.
 
 **How it stays live:**
-- All filter work runs on background threads at lower priority. The window only sends the new
-  settings and collects results.
+- All filter work runs on background threads (at lower priority on Windows). The window only
+  sends the new settings and collects results.
 - A new setting cancels whatever was running, between rows of pixels.
 - While a slider moves you see a preview:
   - zoomed in, the visible region at full resolution, for filters that only look at nearby
@@ -1178,19 +1181,14 @@ the scan-line filter can't fix it.
   switching a filter off or on usually needs no computing at all.
 - Stored results are limited to 4 GB, dropping the least recently used.
 
-**Adding a filter:** implement the `Filter` trait (`crates/engine/src/layers/filters.rs` has 14 short
-examples; Patch-PCA and the FFT peak mask are in `pca_layer.rs` and `bragg.rs`) and add one line to `Registry::builtin` in `crates/engine/src/layers/mod.rs`. Its controls,
-previews, caching and cancelling then work without further code.
-
-**Slow filters** (Patch-PCA, Noise2Void) use the same trait with `slow()` and
-`iterate()`. They run in the background with Run, Stop and progress in their row; each iteration
-updates the view through the filters above, and Stop keeps the latest result.
-`crates/engine/tests/layers.rs` also checks this with a fake slow filter that is in no menu.
+**Slow filters** (Patch-PCA, Noise2Void) run in the background with Run, Stop and progress in
+their row; each step updates the view through the filters above, and Stop keeps the latest
+result.
 
 ## Screenshots
 
 `docs/screenshots/`, kept on Nick's machines only (it isn't in the repository), has fourteen
-window captures:
+window captures. They show an older layout:
 
 - dark grid;
 - online-only files;

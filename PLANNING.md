@@ -243,9 +243,10 @@ on Windows, so they would use the CPU at first.
 
 GPU acceleration as the user should see it:
 
-- Display, filters, FFT and PCA need no setup: where a GPU helps they use
-  wgpu, which is built into the app and runs on NVIDIA, AMD, Intel and
-  Apple GPUs.
+- Display and 4D PCA and NMF use the graphics card through wgpu, which is
+  built into the app and runs on NVIDIA, AMD, Intel and Apple GPUs; the
+  filters, the FFT and Patch-PCA run on the processor. None of it needs
+  setting up.
 - N2V training is the one optional add-on. The first time someone starts
   it, the app says what their machine needs and how big the download is,
   and offers to download it or use the CPU.
@@ -757,8 +758,8 @@ A full port with file readers is a matter of months, not weeks.
 
 The ones still waiting for an answer are also in `TODO.md`, Decisions for Nick.
 
-- Training through tch-rs on the Mac (MPS) and the Ubuntu PC, including
-  how to judge free GPU memory on the Mac.
+- Training through tch-rs on the Mac (MPS), including how to judge free
+  GPU memory there.
 - Why splitting a training batch hurts quality, and how to avoid it.
 - Training speed on the Mac, PyTorch (MPS) against Burn's Metal route
   (instructions in `experiments/n2v_burn/README.md`).

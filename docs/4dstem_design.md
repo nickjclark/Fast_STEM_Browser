@@ -51,7 +51,7 @@ Downloaded to `C:\STEM Viewer\reference` (not used by the viewer):
 - Checked against h5py: the same pattern, sum for sum, at (100, 120) of 094941.
 - Trial program: `crates/engine/examples/fourd_check.rs`.
 
-Times on this PC (32 threads, 127 GB) for 094941, 64770 frames, 17 GB unpacked:
+Times on a Ryzen 9 7950X (32 threads, 127 GB) for 094941, 64770 frames, 17 GB unpacked:
 
 | Step | Time |
 |---|---|
@@ -178,9 +178,12 @@ Built 25 Nov, checked with tests only (no window was opened); how it looks is Ni
   weighted; their ratios are the centre of mass, less its mean over the scan. Same speed as any
   detector.
 - The turn from the pattern's axes to the scan's, and mirroring: the one with the least curl,
-  whole degrees from 0 to 180 then tenths. A turn and the same plus 180 have the same curl.
+  worked out in one pass for each mirroring (after a turn t the curl's sum of squares is
+  P + u cos 2t + v sin 2t, least at 2t = atan2(v, u) + 180 degrees). A turn and the same plus 180
+  have the same curl. Set aside: trying whole degrees then tenths (381 turns, 70 ms on 094941); it
+  stays in the tests as the reference, which the formula matches within 0.06 degrees.
 - iCoM: integrated in Fourier space, the field mirrored both ways first so its edges join.
-- On 094941, a 5024-pixel disc: 33 ms for the centre of mass, 0.1 s for the turn (48.6°,
+- On 094941, a 5024-pixel disc: 33 ms for the centre of mass, under 1 ms for the turn (48.6°,
   mirrored), 6 ms to integrate.
 - In the window: Centre of mass x, y, Size, Integrated in the Detectors menu; turn, Mirror and
   Auto.
@@ -317,8 +320,12 @@ whole matrix runs at full speed, a small one streams. On the RTX 4080 SUPER (16 
   They are kept only up to what is free less a quarter of the computer's memory (at least
   2 GB); pieces beyond that are made again from the data for each product (written into the
   spare buffer by the processor). Full size, 6.4 GB of it made again: 1.8 s a product in the
-  synthetic test against 0.3 to 0.5 s kept, but nothing is pushed out to disk. On this PC
-  (127 GB) everything is kept.
+  synthetic test against 0.3 to 0.5 s kept, but nothing is pushed out to disk. On the Ryzen 9
+  7950X (127 GB) everything is kept.
+- 28 Nov, AVX2 on the processor: the products' blocks are compiled twice, plain and for AVX2, and
+  the AVX2 version runs where the processor has it (`STEM_NO_AVX2=1` turns it off). Processor
+  only, Ryzen 9 9950X, 32 threads: PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s; binned
+  2 x 2, 3.1 to 2.1 s and 3.9 to 2.9 s; the same results. Apple silicon runs the plain version.
 - Full 094941, 8 components: PCA 4.7 to 3.1 s, NMF 7.6 to 5.4 s; binned 4 x 4: 0.65 to 0.31 s
   and 1.34 to 1.07 s. NMF's own passes (90 to 135, on the compressed table) are 0.5 s binned
   and 1.6 s at full size, on the processor: small matrices, where the card would gain little

@@ -1,5 +1,5 @@
 //! Print what the readers see in each file (for checking against HyperSpy / browser_speed):
-//!   cargo run --release --example info -- <file>...
+//!   cargo run --release -p browse_core --example info -- <file>...
 fn main() {
     let mut frame: Option<usize> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();

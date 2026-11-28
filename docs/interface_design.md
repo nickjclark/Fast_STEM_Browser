@@ -138,8 +138,9 @@ Built in stages. Each is one commit, made only when it builds and all tests pass
 
 ### (b) FFT pane
 
-- It follows what the main image shows. The work is done off the window thread, requests that
-  have gone stale are dropped while a key is held, and the last FFT stays up until the next is ready.
+- It follows what the main image shows, and is worked out only while a pane shows it. The work is
+  done off the window thread, requests that have gone stale are dropped while a key is held, and
+  the last FFT stays up until the next is ready.
 - **Default look** (the recipe already validated in the Python app): Hann window, then 2x zero
   padding, then the magnitude. Black is the floor and white is the brightest pixel outside a small
   disc around the centre, which grows with the padding so the central peak can't set the scale.

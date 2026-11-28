@@ -1,6 +1,6 @@
 //! Timings of every filter through the real engine, on real images of about 1k, 2k and 4k:
 //!   cargo run --release -p browse_core --example layers_bench -- out.json <folder> [<folder> ...]
-//!   [--threads N] [--size 2048] [--filters wiener,absf]
+//!   [--threads N] [--size 2048] [--filters fourier_noise,local_wiener]
 //!
 //! Folders are searched (with subfolders) for square images. Online-only files are never opened.
 
@@ -63,7 +63,7 @@ fn main() {
         only = a.get(i + 1).and_then(|v| v.parse::<usize>().ok());
         a.drain(i..=i + 1);
     }
-    // --filters wiener,absf: only these filters.
+    // --filters fourier_noise,local_wiener: only these filters.
     let mut ids: Option<Vec<String>> = None;
     if let Some(i) = a.iter().position(|x| x == "--filters") {
         ids = a.get(i + 1).map(|v| v.split(',').map(str::to_string).collect());

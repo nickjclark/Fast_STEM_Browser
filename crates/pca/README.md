@@ -121,7 +121,7 @@ Cases are central 1024² crops unless marked.
   and without sub-pixel).
 - A full 4096² image with 47,398 patches takes 4 s on 4 threads and 431 MB. With the quick
   result on, the first image appears after 1.4 s and the final one at 6.0 s.
-- **Large patches (28 Nov).** The randomized solver's products are in 32-bit floats, summed over
+- **Large patches (28 Nov, on a Ryzen 9 9950X).** The randomized solver's products are in 32-bit floats, summed over
   blocks in 64-bit. Each product, and the column sums, is split into runs of its result, one core
   each, instead of faer spreading every product over every core. On a 2048² lattice with 34,759
   patches of 125 x 125 (`pca_tool patch ... min_distance=6 sigma=1.8`):
@@ -177,7 +177,7 @@ with 4 known components. HyperSpy used `normalize_poissonian_noise=True` and its
 ## Running the checks
 
 ```
-set CARGO_TARGET_DIR="C:\STEM Viewer\build"
+set "CARGO_TARGET_DIR=C:\STEM Viewer\build"
 cargo test -j 4 --release
 cargo build -j 4 --release --example pca_tool
 cd verify

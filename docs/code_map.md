@@ -52,7 +52,9 @@
 
 | To change... | Look in |
 |---|---|
-| A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs` |
+| A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
+| How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
+| Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
 | Filters that change the size (Crop, Bin, Rotate; not offered in the window yet) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info` in `layers/mod.rs`; tests in `engine/tests/sizes.rs` |
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
@@ -74,3 +76,4 @@
 | PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Saving files | `save/`, and `engine/src/export.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
+| Programs that check or time the engine on real files, with no window (each file's first lines say how to run it) | `engine/examples/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`; saving `export_check`; spectra `spectrum_check`. Also `pca/examples/pca_tool.rs`, `save/examples/roundtrip.rs`, `gpu/examples/speed.rs` |
