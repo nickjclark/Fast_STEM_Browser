@@ -494,6 +494,14 @@ impl App {
         self.sel = key.and_then(|k| self.order.iter().position(|&i| self.files[i].key == k));
     }
 
+    /// Show `l` in place of the image shown. A large one left (a series of up to 2 GB, often no
+    /// longer in the reader's memory, so this was its last copy) is freed on a thread of its own.
+    fn replace_shown(&mut self, l: Arc<Loaded>) {
+        if let Some(old) = self.shown.replace(l).filter(|o| o.data.len() > 1 << 26) {
+            drop_later(old);
+        }
+    }
+
     /// The window's title: the selected file's name, then the program's.
     fn title_step(&mut self, ctx: &egui::Context) {
         let name = self.sel_entry().and_then(|e| e.path.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -838,14 +846,14 @@ impl App {
                     if !same_size {
                         self.im.fit = true;
                     }
-                    self.shown = Some(l);
+                    self.replace_shown(l);
                     self.frame = 0;
                     self.playing = false;
                 }
             } else if let Some(Ok(l)) = self.loader.get(e.key, ch) {
                 // The rest of a series has arrived.
                 if self.shown.as_ref().is_some_and(|s| l.nframes > s.nframes) {
-                    self.shown = Some(l);
+                    self.replace_shown(l);
                 }
             }
         }
@@ -1238,6 +1246,12 @@ impl eframe::App for App {
     }
 }
 
+
+/// Drop something large (an image or series, held 4D data, the card's copy of it) on a thread of
+/// its own: freeing many gigabytes takes long enough to stall the window.
+pub(crate) fn drop_later<T: Send + 'static>(x: T) {
+    std::thread::spawn(move || drop(x));
+}
 
 // ---------------------------------------------------------------- main
 

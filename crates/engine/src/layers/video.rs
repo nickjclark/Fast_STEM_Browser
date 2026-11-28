@@ -237,17 +237,19 @@ impl Video {
             last_wake: now,
         };
         run.refit(self.sh.budget);
-        st.run = Some(run);
+        let old = st.run.replace(run);
         drop(st);
         self.sh.cv.notify_all();
+        free_later(old);
     }
 
     /// Stop and forget the current run.
     pub fn cancel(&self) {
-        let mut st = self.sh.m.lock().unwrap();
-        if let Some(old) = st.run.take() {
+        let old = self.sh.m.lock().unwrap().run.take();
+        if let Some(old) = &old {
             old.frame_stop.store(true, Ordering::Relaxed);
         }
+        free_later(old);
     }
 
     /// The frame being looked at. An unfinished one goes to the front of the queue.
@@ -547,5 +549,13 @@ mod tests {
         assert_eq!(keep_range(0, 10, 100), (0, 9));
         assert_eq!(keep_range(99, 10, 100), (90, 99));
         assert_eq!(keep_range(5, 500, 100), (0, 99));
+    }
+}
+
+/// A finished-with run's frames (up to the video's memory budget, gigabytes) freed on a thread
+/// of their own, outside the lock and away from the window's thread that stopped it.
+fn free_later(run: Option<Run>) {
+    if let Some(r) = run {
+        std::thread::spawn(move || drop(r));
     }
 }

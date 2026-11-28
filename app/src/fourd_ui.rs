@@ -40,7 +40,7 @@ use browse_core::layers::Stop;
 use browse_core::loader::{Loaded, loaded_from};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::App;
+use crate::{App, drop_later};
 use crate::display::{FftLimits, Slot};
 use crate::overlays::shapes::{self, ShapeKind, outline_colour};
 use crate::pane::PanZoom;
@@ -236,11 +236,6 @@ struct ComJob {
     rx: mpsc::Receiver<(Com, (f64, bool))>,
 }
 
-/// Drop something large (held data, the card's copy of it) on a thread of its own: freeing many
-/// gigabytes takes long enough to stall the window.
-fn drop_later<T: Send + 'static>(x: T) {
-    std::thread::spawn(move || drop(x));
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ComKind {
@@ -415,7 +410,7 @@ impl FourDUi {
         self.stop_premaking();
         self.made = None;
         drop_later(self.prepared.take());
-        self.ssb_prep = None;
+        drop_later(self.ssb_prep.take());
         self.ssb_key = None;
         self.ssb_again = self.source == Source::Ssb;
     }
@@ -444,7 +439,7 @@ impl FourDUi {
         self.comp_tex.clear();
         self.com = None;
         self.com_shown = None;
-        self.ssb_prep = None;
+        drop_later(self.ssb_prep.take());
         self.ssb_key = None;
         self.ssb = None;
         self.tex_for = None;
@@ -970,7 +965,7 @@ impl App {
             f.com_job = None;
             f.com = None;
             f.com_shown = None;
-            f.ssb_prep = None;
+            drop_later(f.ssb_prep.take());
             f.ssb_key = None;
             f.ssb = None;
             f.tex_for = None;
@@ -1232,7 +1227,7 @@ impl App {
             self.col.open = open;
         }
         let f = &mut self.fourd;
-        drop_later((f.held.take(), f.raw_held.take(), f.data_held.take(), f.prepared.take(), f.comps.take(), f.ssb_prep.take()));
+        drop_later((f.held.take(), f.raw_held.take(), f.data_held.take(), f.prepared.take(), f.comps.take(), f.ssb_prep.take(), f.cube.take()));
         *f = FourDUi { want: f.want, ..FourDUi::default() };
     }
 
