@@ -514,7 +514,9 @@ mod tests {
         let frame = |events: Vec<egui::Event>, spots: &mut Vec<Pos2>| {
             let mut picked = None;
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-            let _ = ctx.run_ui(input, |ui| {
+            // The tiles' textures come back as updates for a renderer; with none here, they are
+            // cleared (egui 0.37 panics on dropping updates not applied).
+            let mut out = ctx.run_ui(input, |ui| {
                 let before = ui.next_widget_position();
                 picked = tile_group(ui, &DARK, &g, &[], 2);
                 if spots.is_empty() {
@@ -527,6 +529,7 @@ mod tests {
                     }
                 }
             });
+            out.textures_delta.clear();
             picked
         };
         frame(vec![], &mut spots);
