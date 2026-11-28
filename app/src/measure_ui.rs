@@ -110,7 +110,8 @@ type Done = (u64, Vec<[f64; 2]>, usize, Result<Worked, String>);
 
 #[derive(Clone, Debug)]
 enum Worked {
-    Profile(measure::Profile),
+    /// A profile, and its strongest repeat (period, times), worked out once with it.
+    Profile(measure::Profile, Option<(f64, f64)>),
     Stats(measure::Stats),
 }
 
@@ -244,7 +245,10 @@ impl Item {
                 let mut req = ProfileRequest::new([self.pts[0][0] / k, self.pts[0][1] / k], [self.pts[1][0] / k, self.pts[1][1] / k]);
                 req.width = self.width.max(1);
                 let coarse = Scale { x: s.x * k, y: s.y * k, unit: s.unit.clone() };
-                measure::line_profile(frame, pixels.w, pixels.h, &coarse, &req).map(Worked::Profile)
+                measure::line_profile(frame, pixels.w, pixels.h, &coarse, &req).map(|p| {
+                    let repeat = measure::strongest_repeat(&p);
+                    Worked::Profile(p, repeat)
+                })
             }
             _ => {
                 let r = self.rect();
@@ -885,8 +889,8 @@ impl App {
                         }
                         ui.separator();
                     }
-                    if let Some((_, _, _, Ok(Worked::Profile(prof)))) = &list[i].result {
-                        if let Some((period, cycles)) = strongest_repeat(prof) {
+                    if let Some((_, _, _, Ok(Worked::Profile(prof, repeat)))) = &list[i].result {
+                        if let Some((period, cycles)) = *repeat {
                             let unit_s = if prof.unit == "nm" { Scale::square(1.0, "nm") } else { Scale::pixels() };
                             ui.label(RichText::new(format!("Strongest repeat {}  ({cycles:.1}×)", length_text(period, &unit_s))).size(11.5).color(p.text));
                         }
@@ -905,11 +909,11 @@ impl App {
                 let Some(it) = list.get_mut(i) else { return };
                 let colour = COLOURS[it.colour];
                 let after = match it.other_now() {
-                    Some(Worked::Profile(a)) if split => Some(a.clone()),
+                    Some(Worked::Profile(a, _)) if split => Some(a.clone()),
                     _ => None,
                 };
                 match &it.result {
-                    Some((_, _, _, Ok(Worked::Profile(prof)))) => {
+                    Some((_, _, _, Ok(Worked::Profile(prof, _)))) => {
                         // The plot takes exactly the height left, so the panel never grows to fit it.
                         if let Some(t) = profile_plot(ui, &p, prof, after.as_ref(), colour, &mut it.spans) {
                             self.measure.hover = Some(t);
@@ -947,45 +951,6 @@ impl App {
             ui.ctx().copy_text(t);
         }
     }
-}
-
-/// The period of the strongest wave along a profile, in its unit, and how many times it repeats
-/// along the line: the highest peak of its power spectrum (mean taken off, Hann window) between
-/// two repeats along the line and one every four samples, refined by a parabola through the log
-/// of the peak and its neighbours. `None` for a profile too short or flat to have one.
-pub fn strongest_repeat(prof: &measure::Profile) -> Option<(f64, f64)> {
-    let v: Vec<f64> = prof.value.iter().copied().filter(|x| x.is_finite()).collect();
-    let n = v.len();
-    if n < 16 || prof.length <= 0.0 {
-        return None;
-    }
-    let mean = v.iter().sum::<f64>() / n as f64;
-    let w: Vec<f64> = v.iter().enumerate().map(|(i, x)| (x - mean) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos())).collect();
-    let power = |k: f64| {
-        let (mut re, mut im) = (0.0, 0.0);
-        for (i, x) in w.iter().enumerate() {
-            let a = std::f64::consts::TAU * k * i as f64 / n as f64;
-            re += x * a.cos();
-            im -= x * a.sin();
-        }
-        re * re + im * im
-    };
-    let top = n / 4;
-    if top < 3 {
-        return None;
-    }
-    let p: Vec<f64> = (0..=top + 1).map(|k| if k >= 2 { power(k as f64) } else { 0.0 }).collect();
-    let k = (2..=top).max_by(|a, b| p[*a].total_cmp(&p[*b]))?;
-    if p[k] <= 0.0 {
-        return None;
-    }
-    let (a, b, c) = (p[k - 1].max(1e-300).ln(), p[k].ln(), p[k + 1].max(1e-300).ln());
-    let d = a - 2.0 * b + c;
-    let shift = if d < 0.0 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 };
-    let cycles = k as f64 + shift;
-    // `cycles` repeats fill n samples, one sample spacing apart.
-    let step = if prof.position.len() > 1 { prof.position[1] - prof.position[0] } else { prof.length };
-    Some((step * n as f64 / cycles, prof.length / (step * n as f64 / cycles)))
 }
 
 /// The measurement under the screen point `q`: a handle, or a line or edge, within `GRAB`.
@@ -1263,12 +1228,12 @@ mod tests {
         let position: Vec<f64> = (0..n).map(|i| 4.0 * i as f64 / (n - 1) as f64).collect();
         let value: Vec<f64> = position.iter().map(|x| 100.0 + 5.0 * x + 10.0 * (std::f64::consts::TAU * x / 0.32).cos()).collect();
         let prof = measure::Profile { position, value, lines_used: vec![1; n], length: 4.0, unit: "nm".into(), angle_deg: Some(0.0) };
-        let (period, cycles) = strongest_repeat(&prof).unwrap();
+        let (period, cycles) = measure::strongest_repeat(&prof).unwrap();
         assert!((period - 0.32).abs() < 0.004, "{period}");
         assert!((cycles - 12.5).abs() < 0.2, "{cycles}");
         // A flat line has none.
         let flat = measure::Profile { value: vec![3.0; n], ..prof.clone() };
-        assert!(strongest_repeat(&flat).is_none());
+        assert!(measure::strongest_repeat(&flat).is_none());
     }
 
     #[test]

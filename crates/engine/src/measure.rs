@@ -421,6 +421,40 @@ pub fn stats_where(data: &[f32], w: usize, h: usize, rect: Rect, inside: &(dyn F
     Ok(Stats { count, skipped, mean: Some(mean), std: Some((sq / count as f64).sqrt()), min: Some(lo as f64), max: Some(hi as f64) })
 }
 
+/// The period of the strongest wave along a profile, in its unit, and how many times it repeats
+/// along the line: the highest peak of its power spectrum (mean taken off, Hann window) between
+/// two repeats along the line and one every four samples, refined by a parabola through the log
+/// of the peak and its neighbours. `None` for a profile too short or flat to have one. From one
+/// FFT: a line across a 16k image takes well under a millisecond.
+pub fn strongest_repeat(prof: &Profile) -> Option<(f64, f64)> {
+    let v: Vec<f64> = prof.value.iter().copied().filter(|x| x.is_finite()).collect();
+    let n = v.len();
+    if n < 16 || prof.length <= 0.0 {
+        return None;
+    }
+    let top = n / 4;
+    if top < 3 {
+        return None;
+    }
+    let mean = v.iter().sum::<f64>() / n as f64;
+    let mut w: Vec<rustfft::num_complex::Complex<f64>> =
+        v.iter().enumerate().map(|(i, x)| rustfft::num_complex::Complex::new((x - mean) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos()), 0.0)).collect();
+    rustfft::FftPlanner::new().plan_fft_forward(n).process(&mut w);
+    let p: Vec<f64> = (0..=top + 1).map(|k| if k >= 2 { w[k].norm_sqr() } else { 0.0 }).collect();
+    let k = (2..=top).max_by(|a, b| p[*a].total_cmp(&p[*b]))?;
+    if p[k] <= 0.0 {
+        return None;
+    }
+    let (a, b, c) = (p[k - 1].max(1e-300).ln(), p[k].ln(), p[k + 1].max(1e-300).ln());
+    let d = a - 2.0 * b + c;
+    let shift = if d < 0.0 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 };
+    let cycles = k as f64 + shift;
+    // `cycles` repeats fill n samples, one sample spacing apart.
+    let step = if prof.position.len() > 1 { prof.position[1] - prof.position[0] } else { prof.length };
+    Some((step * n as f64 / cycles, prof.length / (step * n as f64 / cycles)))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
