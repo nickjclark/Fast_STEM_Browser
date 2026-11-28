@@ -51,7 +51,8 @@ bash scripts/build_linux.sh "/local/disk/STEM Viewer"    # a folder of your choi
 The first build takes a few minutes. It makes
 `~/STEM Viewer/stem_browser`, or `stem_browser` in the folder given, and the Noise2Void trainer
 beside it when `LIBTORCH` is set (below). It removes this computer's folder paths from both
-programs, and stops with an error if the user name is still in either. Start the viewer with
+programs, and stops with an error if one of those folders, or the user name as a folder name,
+is still in either. Start the viewer with
 `"$HOME/STEM Viewer/stem_browser"`, or double-click it in Files.
 
 ## Install for everyone on the computer

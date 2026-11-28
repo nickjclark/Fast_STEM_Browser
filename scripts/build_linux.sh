@@ -57,9 +57,14 @@ else
 fi
 
 bin="$target/release/stem_browser"
+# What must not be left: each folder whose path was removed, and the user name as a folder name
+# (not the name on its own, which can be part of an ordinary word).
+needles=(-e "/${USER:-$(id -un)}/")
+for m in "${maps[@]}"; do needles+=(-e "${m%%=*}"); done
 for f in "$bin" ${trainer:+"$trainer"}; do
-    if LC_ALL=C grep -aqF -e "/${USER:-$(id -un)}" -e "$HOME" "$f"; then
-        echo "$(basename "$f") still contains the user name. Don't share it."
+    found="$(LC_ALL=C grep -aoF "${needles[@]}" "$f" | sort -u | head -3 || true)"
+    if [ -n "$found" ]; then
+        echo "$(basename "$f") still contains: $found. Don't share it."
         exit 1
     fi
 done

@@ -1,6 +1,7 @@
 # Builds a copy of the viewer that is safe to send to someone (Windows), with the Noise2Void
 # trainer (n2v_train.exe) beside it. The C runtime is built in, and folder paths from this PC
-# are removed from the programs. Stops with an error if the Windows user name is still in one.
+# are removed from the programs. Stops with an error if one of those folders, or the user name
+# as a folder name, is still in one.
 # The trainer is built against libtorch: set LIBTORCH to an unzipped libtorch 2.9.0, or leave it
 # unset to use C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch. Without libtorch the trainer is left
 # out, with a warning. Users get libtorch's libraries from the viewer itself (the add-on).
@@ -46,6 +47,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
     # The trainer: its own workspace, the same build folder and flags.
     if (-not $env:LIBTORCH) { $env:LIBTORCH = 'C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch' }
+    $libtorch = $env:LIBTORCH
     if (Test-Path (Join-Path $env:LIBTORCH 'include')) {
         $flags += "--remap-path-prefix=$env:LIBTORCH=/libtorch"
         $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
@@ -75,12 +77,17 @@ try {
     foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $before[$n], 'Process') }
 }
 
+# What must not be left: each folder whose path was removed, with either slash, and the user name
+# as a folder name. Not the name on its own: Rust's own messages say "panicked", which holds
+# "nick", and on GitHub's machines the name is runneradmin. Paths aren't case-sensitive, and may
+# be stored as UTF-16 starting on an odd byte.
 $user = $env:USERNAME
+$folders = @($HOME, $Project, $Target, $cargoHome, $rustupHome, $libtorch) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') }
+$needles = @($folders) + @($folders | ForEach-Object { $_.Replace('\', '/') }) + @("\$user\", "/$user/")
 foreach ($exe in Get-ChildItem (Join-Path $Target 'release') -Filter *.exe) {
     $bytes = [IO.File]::ReadAllBytes($exe.FullName)
-    # Windows user names aren't case-sensitive, and paths can hold either form.
-    $found = ([regex]::Matches([Text.Encoding]::ASCII.GetString($bytes), [regex]::Escape($user), 'IgnoreCase')).Count +
-             ([regex]::Matches([Text.Encoding]::Unicode.GetString($bytes), [regex]::Escape($user), 'IgnoreCase')).Count
-    if ($found -gt 0) { throw "$($exe.Name) still contains the user name ($found times). Don't share it." }
+    $texts = @([Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1))
+    $found = @($needles | Where-Object { $n = $_; @($texts | Where-Object { $_.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0 })
+    if ($found.Count -gt 0) { throw "$($exe.Name) still contains $($found -join ', '). Don't share it." }
     '{0}  ({1:N1} MB): clean, ready to share' -f $exe.FullName, ($exe.Length / 1MB)
 }

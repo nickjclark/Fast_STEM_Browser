@@ -30,8 +30,8 @@ bash scripts/build_mac.sh
 
 The first build takes a few minutes. It makes `STEM Viewer.app` in
 `~/Library/Caches/stem-viewer/apps` and shows it in Finder. It removes this Mac's folder paths from
-the program (and from the Noise2Void trainer, below), and stops with an error if the user name is
-still in either.
+the program (and from the Noise2Void trainer, below), and stops with an error if one of those
+folders, or the user name as a folder name, is still in either.
 
 ## What to check
 

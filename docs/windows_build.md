@@ -34,7 +34,8 @@ messages there. PowerShell doesn't wait for a windowed program, so scripts that 
 
 Rust stores source file paths in the program for its error messages, so a normal build contains
 the Windows user name. Anything shared must be built with `scripts/build_share.ps1`, which removes
-those paths and stops with an error if the user name is still there. It also builds the
+those paths and stops with an error if one of those folders, or the user name as a folder name,
+is still there. It also builds the
 Noise2Void trainer (`n2v_train.exe`) when `LIBTORCH` names an unzipped libtorch 2.9.0 (see
 `crates/n2v_train/README.md`), and puts Microsoft's C++ runtime beside it.
 
