@@ -168,7 +168,7 @@ pub fn loaded_from(key: u64, channel: usize, path: PathBuf, meta: ThumbMeta, dat
     sorted.sort_unstable_by(f32::total_cmp);
     let pick = |p: f64| if sorted.is_empty() { 0.0 } else { sorted[((sorted.len() - 1) as f64 * p) as usize] };
     let (lo, hi) = (pick(0.0005), pick(0.9995));
-    let hi = if hi > lo { hi } else { lo + 1.0 };
+    let hi = if hi > lo { hi } else { crate::layers::engine::flat_top(lo) };
     let mut hist = vec![0u32; 256];
     for v in &sorted {
         let b = ((v - lo) / (hi - lo) * 256.0) as isize;

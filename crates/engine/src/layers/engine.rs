@@ -647,7 +647,7 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         sh.progress.store(0, Ordering::Relaxed);
         let note = Mutex::new(None);
         let cx = Cx { info: &req.src.info, step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: None };
-        match super::guarded(|| l.filter.apply(&cur, &l.params, &cx)) {
+        match super::guarded(|| l.filter.apply(&cur, &l.params, &cx)).and_then(|d| super::whole(d, cur.w, cur.h)) {
             Ok(d) => {
                 cur = Plane::new(cur.w, cur.h, d);
                 sh.errs.lock().unwrap().remove(&out_key);
@@ -711,7 +711,7 @@ pub(crate) fn display_stats(data: &[f32], max: usize) -> (Vec<f32>, Vec<u32>, (f
     sorted.par_sort_unstable_by(f32::total_cmp);
     let pick = |p: f64| if sorted.is_empty() { 0.0 } else { sorted[((sorted.len() - 1) as f64 * p) as usize] };
     let (lo, hi) = (pick(0.0005), pick(0.9995));
-    let hi = if hi > lo { hi } else { lo + 1.0 };
+    let hi = if hi > lo { hi } else { flat_top(lo) };
     let mut hist = vec![0u32; 256];
     for v in &sorted {
         let b = ((v - lo) / (hi - lo) * 256.0) as isize;
@@ -720,6 +720,12 @@ pub(crate) fn display_stats(data: &[f32], max: usize) -> (Vec<f32>, Vec<u32>, (f
         }
     }
     (sorted, hist, (lo, hi))
+}
+
+/// The top of the range for an image of one value, `lo`: a step above it that f32 can hold
+/// (`lo + 1` is `lo` again above 2^24, which left an empty range to divide by).
+pub(crate) fn flat_top(lo: f32) -> f32 {
+    lo + (lo.abs() * 1e-6).max(1.0)
 }
 
 /// One version of the image for a comparison, with its statistics.

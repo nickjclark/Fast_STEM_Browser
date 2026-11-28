@@ -445,7 +445,7 @@ pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &d
         } else {
             super::guarded(|| l.filter.apply(&cur, &l.params, &cx))
         };
-        match result {
+        match result.and_then(|d| super::whole(d, w, h)) {
             Ok(d) => cur = Plane::new(w, h, d),
             Err(FilterError::Cancelled) => return Err(Cancelled),
             Err(FilterError::Msg(message)) => {

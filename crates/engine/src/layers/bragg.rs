@@ -86,10 +86,14 @@ pub fn objects(v: &Value) -> Vec<Object> {
                 3 => Shape::Lattice(LatticeKind::Oblique),
                 _ => return None,
             };
-            c.iter().all(|x| x.is_finite()).then_some(Object { shape, keep: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], [c[5], c[6]]], radius: c[7].max(0.0) })
+            c.iter().all(|x| x.is_finite()).then_some(Object { shape, keep: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], [c[5], c[6]]], radius: c[7].clamp(0.0, MAX_RADIUS) })
         })
         .collect()
 }
+
+/// The largest aperture radius, as the Aperture setting allows: a larger one from a damaged
+/// settings file would stamp discs for hours, with no way to stop it.
+const MAX_RADIUS: f64 = 40.0;
 
 /// The setting holding these objects.
 pub fn to_value(list: &[Object]) -> Value {

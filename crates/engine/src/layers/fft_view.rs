@@ -126,7 +126,8 @@ impl Padding {
 /// How much to bin an image first: down to the frequency cap and so that the padded FFT fits.
 pub fn bin_factor(w: usize, h: usize, nm_per_px: Option<f64>) -> usize {
     let by_freq = nm_per_px.filter(|s| *s > 0.0).map_or(1, |s| ((1.0 / (2.0 * s) / MAX_FREQ_INV_NM).floor() as usize).max(1));
-    by_freq.max(w.max(h).div_ceil(MAX_PAD / 2).max(1))
+    // Never more than the image: a pixel size in metres labelled nm asks for 1e8.
+    by_freq.max(w.max(h).div_ceil(MAX_PAD / 2).max(1)).min(w.max(h).max(1))
 }
 
 /// The grid of an FFT: the same for the whole image and for any region of it, so that their
@@ -1071,6 +1072,22 @@ fn worker(sh: Arc<WorkerShared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absurd_calibrations_and_flat_images_stay_usable() {
+        // A pixel size in metres labelled nm would bin a 100 px image 1e8 times.
+        assert!(bin_factor(100, 80, Some(1e-10)) <= 100);
+        assert_eq!(bin_factor(100, 80, Some(f64::MAX)), 1);
+        // One value everywhere: a range f32 can tell apart, even above 2^24.
+        for lo in [0.0f32, -5.0, 3.0e9, 1.0e-9] {
+            let hi = crate::layers::engine::flat_top(lo);
+            assert!(hi > lo && (hi - lo).is_finite(), "{lo}");
+        }
+        assert_eq!(crate::layers::engine::flat_top(0.0), 1.0);
+        // A result of the wrong size is the filter's own error.
+        assert!(crate::layers::whole(vec![0.0; 6], 3, 2).is_ok());
+        assert!(crate::layers::whole(vec![0.0; 5], 3, 2).is_err());
+    }
 
     #[test]
     fn centring_in_blocks_gives_the_same_picture_and_is_quicker() {

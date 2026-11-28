@@ -7,6 +7,16 @@
 pub mod bragg;
 pub mod dsp;
 pub mod engine;
+
+/// A filter's result, if it is one value per pixel of a `w` x `h` image. Otherwise its own
+/// error: taken as it is, it would fail the whole stack and be blamed on the first layer.
+pub(crate) fn whole(d: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>, FilterError> {
+    if d.len() == w * h {
+        Ok(d)
+    } else {
+        Err(FilterError::Msg(format!("it gave {} values for a {w} x {h} image", d.len())))
+    }
+}
 pub mod fft_view;
 pub mod filters;
 pub mod mains;
