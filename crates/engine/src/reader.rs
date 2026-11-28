@@ -224,7 +224,9 @@ pub(crate) fn small_text(shape: &[u64]) -> bool {
 /// millions of entries nor a single string of gigabytes is asked for. A damaged file can declare
 /// any size, and a failed allocation ends the program.
 pub(crate) fn text_fits(ds: &hdf5_pure::Dataset, shape: &[u64]) -> bool {
-    ds.element_size().is_ok_and(|each| small_text(&[shape, &[each]].concat()))
+    let refs_fit = ds.element_size().is_ok_and(|each| small_text(&[shape, &[each]].concat()));
+    // A variable-length string's element is only a reference: the text it points to counts.
+    refs_fit && ds.vlen_string_payload_size().map_or(true, |text| text <= MOST_TEXT)
 }
 
 pub fn is_image_file(p: &Path) -> bool {
