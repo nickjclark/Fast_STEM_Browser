@@ -17,6 +17,28 @@ pub(crate) fn whole(d: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>, FilterE
         Err(FilterError::Msg(format!("it gave {} values for a {w} x {h} image", d.len())))
     }
 }
+
+/// The image each switched-on layer works on, as at full size, then the image after the last:
+/// one more than the layers switched on. Crop, bin and rotate change the size and pixel size for
+/// every layer after them ([`Filter::output_info`]).
+pub fn infos(layers: &[Layer], src: &ImageInfo) -> Vec<ImageInfo> {
+    let mut out = vec![src.clone()];
+    for l in layers.iter().filter(|l| l.on) {
+        let cur = out.last().unwrap();
+        let next = l.filter.output_info(&l.params, cur).unwrap_or_else(|| cur.clone());
+        out.push(next);
+    }
+    out
+}
+
+/// A size-changing layer's result, if it is the size it said. `check` only for those layers, and
+/// at full size: a reduced preview's size depends on rounding.
+pub(crate) fn sized(p: Plane, want: &ImageInfo, check: bool) -> Result<Plane, FilterError> {
+    if check && (p.w, p.h) != (want.w, want.h) {
+        return Err(FilterError::Msg(format!("it gave a {} x {} image, not {} x {}", p.w, p.h, want.w, want.h)));
+    }
+    Ok(p)
+}
 pub mod fft_view;
 pub mod filters;
 pub mod gpa;
@@ -350,6 +372,18 @@ pub trait Filter: Send + Sync {
     fn reach(&self, v: &Params, info: &ImageInfo) -> Option<usize>;
     /// Compute the output. Check `cx.stop` regularly.
     fn apply(&self, input: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError>;
+    /// The image after it, at full size, when it isn't the same size and pixel size as `input`
+    /// (crop, bin, rotate). Every layer after it gets this as its `Cx::info`.
+    fn output_info(&self, _v: &Params, _input: &ImageInfo) -> Option<ImageInfo> {
+        None
+    }
+    /// Its result with its size. A filter that changes the size implements this, and works on a
+    /// reduced preview by `Cx::step` as on the full image; the others only `apply`, and their
+    /// result is the input's size.
+    fn apply_plane(&self, input: &Plane, v: &Params, cx: &Cx) -> Result<Plane, FilterError> {
+        let d = whole(self.apply(input, v, cx)?, input.w, input.h)?;
+        Ok(Plane::new(input.w, input.h, d))
+    }
     /// Heading it is listed under in the menus.
     /// How many pixels setting `i` at `value` comes to, shown under its slider, where that isn't
     /// plain from the value (a length the filter rounds to whole pixels).

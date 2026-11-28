@@ -414,9 +414,10 @@ pub fn process_frame(src: &VideoSource, layers: &[Layer], f: usize, store: &Chan
 }
 
 /// One image through every enabled layer, as [`process_frame`]. With `stop_at_failure` the work
-/// ends at the first layer that fails, since the result will not be used.
+/// ends at the first layer that fails, since the result will not be used. The result is the size
+/// [`super::infos`] gives after the last layer.
 pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &dyn Channels, stop: &Stop, run_slow: bool, stop_at_failure: bool) -> Result<(Arc<Vec<f32>>, Option<LayerFailure>), Cancelled> {
-    let (w, h) = (info.w, info.h);
+    let infos = super::infos(layers, info);
     let mut cur = input;
     let progress = AtomicU32::new(0);
     let mut error: Option<LayerFailure> = None;
@@ -432,7 +433,7 @@ pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &d
         let note = Mutex::new(None);
         let here = levels.len() - 1;
         let second = l.filter.second_input(&l.params).filter(|j| *j < here).map(|j| &levels[j]);
-        let cx = Cx { info, step: 1.0, stop, channels: chans, progress: &progress, note: &note, slow: None, second };
+        let cx = Cx { info: &infos[here], step: 1.0, stop, channels: chans, progress: &progress, note: &note, slow: None, second };
         let result = if l.filter.slow() {
             let mut last = None;
             // Only a complete result counts; a quick one is never kept as this frame's result.
@@ -444,11 +445,13 @@ pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &d
                 })
             })
             .and_then(|_| last.ok_or_else(|| FilterError::Msg("it produced no final result".into())))
+            .and_then(|d| super::whole(d, cur.w, cur.h))
+            .map(|d| Plane::new(cur.w, cur.h, d))
         } else {
-            super::guarded(|| l.filter.apply(&cur, &l.params, &cx))
+            super::guarded(|| l.filter.apply_plane(&cur, &l.params, &cx))
         };
-        match result.and_then(|d| super::whole(d, w, h)) {
-            Ok(d) => cur = Plane::new(w, h, d),
+        match result.and_then(|p| super::sized(p, &infos[here + 1], l.filter.output_info(&l.params, &infos[here]).is_some())) {
+            Ok(p) => cur = p,
             Err(FilterError::Cancelled) => return Err(Cancelled),
             Err(FilterError::Msg(message)) => {
                 error.get_or_insert(LayerFailure { layer: l.filter.name().to_string(), message });

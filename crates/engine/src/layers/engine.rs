@@ -635,6 +635,8 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         _ => 1.0,
     };
     let chans = FileChannels { sh: sh.clone(), src: req.src.clone(), level };
+    // The image each layer works on: crop, bin and rotate change it for the layers after them.
+    let infos = super::infos(&req.layers, &req.src.info);
     // The filters this pass runs, for the bar over the whole stack.
     let running = active.iter().skip(first).filter(|l| !l.filter.slow()).count() as u32;
     let mut ran = 0u32;
@@ -667,10 +669,10 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         }
         ran += 1;
         let note = Mutex::new(None);
-        let cx = Cx { info: &req.src.info, step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: None };
-        match super::guarded(|| l.filter.apply(&cur, &l.params, &cx)).and_then(|d| super::whole(d, cur.w, cur.h)) {
-            Ok(d) => {
-                cur = Plane::new(cur.w, cur.h, d);
+        let cx = Cx { info: &infos[j], step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: None };
+        match super::guarded(|| l.filter.apply_plane(&cur, &l.params, &cx)).and_then(|p| super::sized(p, &infos[j + 1], level == Level::Full && l.filter.output_info(&l.params, &infos[j]).is_some())) {
+            Ok(p) => {
+                cur = p;
                 sh.errs.lock().unwrap().remove(&out_key);
                 if let Some(n) = note.into_inner().unwrap() {
                     sh.notes.lock().unwrap().insert(out_key, n);
@@ -702,6 +704,10 @@ fn preview_level(sh: &Shared, req: &Req, keys: &[u64]) -> (Option<Level>, usize)
     }
     let mut margin = Some(0usize);
     for l in req.layers.iter().filter(|l| l.on) {
+        // Past a crop, bin or rotate, a region of the image is no longer the same region.
+        if l.filter.output_info(&l.params, &req.src.info).is_some() {
+            margin = None;
+        }
         margin = match (margin, l.filter.reach(&l.params, &req.src.info)) {
             (Some(m), Some(r)) => Some(m + r),
             _ => None,
@@ -840,6 +846,7 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
         _ => None,
     };
     let layer = active[i].clone();
+    let info = super::infos(&req.layers, &req.src.info).swap_remove(i);
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut slow = sh.slow.lock().unwrap();
@@ -877,7 +884,7 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
             let st = Stop::flag(flag.clone());
             let chans = FileChannels { sh: sh2.clone(), src: req2.src.clone(), level: Level::Full };
             let note = Mutex::new(None);
-            let cx = Cx { info: &req2.src.info, step: 1.0, stop: &st, channels: &chans, progress: &progress, note: &note, slow: Some(&report), second: second.as_ref() };
+            let cx = Cx { info: &info, step: 1.0, stop: &st, channels: &chans, progress: &progress, note: &note, slow: Some(&report), second: second.as_ref() };
             let (w, h) = (input.w, input.h);
             // A result of the wrong size is the layer's own error (taken in, it would panic with
             // the results' lock held, and the window's next look at them would end the program).
