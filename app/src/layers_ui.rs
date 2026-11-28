@@ -529,6 +529,12 @@ impl LayerPanel {
         f.data.get(y * f.meta.w + x).copied()
     }
 
+    /// A slow layer is working: its progress is redrawn a few times a second (nothing else wakes
+    /// the window while it works, so its line under the row moved only when the mouse did).
+    pub fn slow_running(&self) -> bool {
+        self.engine.slow_running()
+    }
+
     pub fn needs_repaint(&self) -> bool {
         self.pending.is_some() || self.engine.progress().is_some() || self.script.is_some() || self.video_bench.is_some() || self.pca_bench.is_some()
     }

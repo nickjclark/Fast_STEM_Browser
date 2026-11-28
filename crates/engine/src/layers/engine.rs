@@ -224,6 +224,10 @@ struct Shared {
     slow: Mutex<HashMap<u64, SlowJob>>,
     /// Progress of the filter running at full resolution, 0 to 1000, and whether one is.
     progress: AtomicU32,
+    /// Which of the stack's filters is running (from 0), and how many run: the bar is for the
+    /// whole stack, not each filter in turn from 0.
+    stack_at: AtomicU32,
+    stack_of: AtomicU32,
     busy_full: AtomicBool,
     pool: rayon::ThreadPool,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -290,6 +294,8 @@ impl Engine {
             profile_busy: AtomicBool::new(false),
             slow: Mutex::new(HashMap::new()),
             progress: AtomicU32::new(0),
+            stack_at: AtomicU32::new(0),
+            stack_of: AtomicU32::new(1),
             busy_full: AtomicBool::new(false),
             pool,
             wake,
@@ -363,7 +369,9 @@ impl Engine {
 
     /// Fraction done of a full-resolution filter that reports progress, while one runs.
     pub fn progress(&self) -> Option<f32> {
-        self.sh.busy_full.load(Ordering::Relaxed).then(|| self.sh.progress.load(Ordering::Relaxed) as f32 / 1000.0)
+        let of = self.sh.stack_of.load(Ordering::Relaxed).max(1) as f32;
+        let at = self.sh.stack_at.load(Ordering::Relaxed) as f32;
+        self.sh.busy_full.load(Ordering::Relaxed).then(|| ((at + self.sh.progress.load(Ordering::Relaxed) as f32 / 1000.0) / of).min(1.0))
     }
 
     /// The newest result since the last call, if any.
@@ -454,6 +462,11 @@ impl Engine {
         let j = slow.get(&layer)?;
         let r = j.report.lock().unwrap().clone();
         Some((r, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.error.clone()))
+    }
+
+    /// A slow layer (Patch-PCA, Noise2Void) is working on any image.
+    pub fn slow_running(&self) -> bool {
+        self.sh.slow.lock().unwrap().values().any(|j| j.running)
     }
 
     pub fn slow_status(&self, layer: u64) -> Option<SlowStatus> {
@@ -622,6 +635,9 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         _ => 1.0,
     };
     let chans = FileChannels { sh: sh.clone(), src: req.src.clone(), level };
+    // The filters this pass runs, for the bar over the whole stack.
+    let running = active.iter().skip(first).filter(|l| !l.filter.slow()).count() as u32;
+    let mut ran = 0u32;
     for (j, l) in active.iter().enumerate().skip(first) {
         stop.check()?;
         let out_key = keys[j + 1];
@@ -645,6 +661,11 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
             continue;
         }
         sh.progress.store(0, Ordering::Relaxed);
+        if level == Level::Full {
+            sh.stack_at.store(ran, Ordering::Relaxed);
+            sh.stack_of.store(running.max(1), Ordering::Relaxed);
+        }
+        ran += 1;
         let note = Mutex::new(None);
         let cx = Cx { info: &req.src.info, step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: None };
         match super::guarded(|| l.filter.apply(&cur, &l.params, &cx)).and_then(|d| super::whole(d, cur.w, cur.h)) {

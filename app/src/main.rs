@@ -1229,6 +1229,9 @@ impl eframe::App for App {
         }
         // Waiting for an image to be read needs no redraws: the reader wakes the window.
         let shown_pending = self.pending.is_some_and(|(k, ch, ..)| self.shown.as_ref().is_some_and(|s| s.key == k && s.channel == ch));
+        if self.layers.slow_running() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         if self.bench.is_some() || shown_pending || copies_need_drawing(busy) || self.layers.needs_repaint() {
             ctx.request_repaint();
         }
