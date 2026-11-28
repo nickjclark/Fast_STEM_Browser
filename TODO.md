@@ -106,8 +106,8 @@ Filters
 
 Bragg
 - [x] One filter with an Output choice (Lattice 1, Lattice 2, ..., the rest); its view shows each
-      output; Save writes each. Built 28 Nov (Output, Outputs view); Save writes
-      the chosen Output, not yet all at once
+      output; Save writes each. Built 28 Nov: Output, the Outputs view, and Each output in Save
+      (one file per output: `name`, `name_lattice1`, ..., `name_rest`)
 - [ ] Rectangle and polygon apertures drawn on the FFT. Rectangles built 28 Nov (**+ Box**: a
       drag draws one, moved by its centre, sized by its edges; Keep or Remove; soft edge);
       polygons still to do

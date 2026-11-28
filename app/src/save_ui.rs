@@ -25,6 +25,8 @@ struct Dialog {
     all_channels: bool,
     sixteen_bit: bool,
     scale_bar: bool,
+    /// A Bragg filter's outputs, one file each (`export::Capture::each_bragg_output`).
+    each_output: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +63,8 @@ impl Kind {
 /// Save work under way.
 struct Task {
     label: String,
+    /// Files it writes, one after another.
+    files: usize,
     /// What to say when it has put a picture on the clipboard.
     copied: &'static str,
     status: Status,
@@ -246,7 +250,7 @@ impl App {
             return;
         };
         let what = if capture.layers.iter().any(|l| l.on) { What::Processed } else { What::Original };
-        self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, sixteen_bit: false, scale_bar: true });
+        self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, sixteen_bit: false, scale_bar: true, each_output: false });
     }
 
     pub(crate) fn shown_for_save(&self) -> Option<Arc<browse_core::loader::Loaded>> {
@@ -295,26 +299,33 @@ impl App {
         })
     }
 
-    fn start_task(&mut self, r: Request, label: String) {
+    /// Run the saves one after another on a background thread, stopping at the first that fails.
+    fn start_task(&mut self, rs: Vec<Request>, label: String) {
         let status: Status = Arc::new(Mutex::new((0.0, String::new())));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let (st, c2, ctx) = (status.clone(), cancel.clone(), self.ctx.clone());
+        let files = rs.len();
         let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
             browse_core::background_priority(1);
             let result = export::guarded(|| {
-                export::run(&r, c2, st).and_then(|mut o| {
+                let mut all = Outcome::default();
+                for r in &rs {
+                    let mut o = export::run(r, c2.clone(), st.clone())?;
                     if let Some(im) = o.image.take() {
                         set_clipboard(im.width, im.height, im.rgba)?;
                     }
-                    Ok(o)
-                })
+                    all.bytes += o.bytes;
+                    all.notes.append(&mut o.notes);
+                    all.path = all.path.or(o.path);
+                }
+                Ok(all)
             });
             let _ = tx.send(result);
             ctx.request_repaint();
         });
         match spawned {
-            Ok(_) => self.save.task = Some(Task { label, copied: "Image copied to the clipboard", status, cancel, rx }),
+            Ok(_) => self.save.task = Some(Task { label, files, copied: "Image copied to the clipboard", status, cancel, rx }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -349,7 +360,7 @@ impl App {
             ctx.request_repaint();
         });
         match spawned {
-            Ok(_) => self.save.task = Some(Task { label, copied, status, cancel, rx }),
+            Ok(_) => self.save.task = Some(Task { label, files: 1, copied, status, cancel, rx }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -394,19 +405,26 @@ impl App {
             self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
             return;
         }
-        self.begin_at(&d.capture, d.kind, d.what, d.all_channels, d.sixteen_bit, d.scale_bar, path, if_exists);
+        let each = d.each_output && d.what == What::Processed;
+        self.begin_at(&d.capture, d.kind, d.what, d.all_channels, d.sixteen_bit, d.scale_bar, each, path, if_exists);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, sixteen_bit: bool, scale_bar: bool, path: PathBuf, if_exists: IfExists) {
+    fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, sixteen_bit: bool, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
         let format = match kind {
             Kind::Hspy => Format::Hspy,
             Kind::Tiff => Format::Tiff { sixteen_bit },
             Kind::Png => Format::Png,
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let r = c.request(format, what, all, path, if_exists, scale_bar);
-        self.start_task(r, format!("Saving {name}"));
+        let rs = if each { c.each_bragg_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
+        // None of them is the file being viewed.
+        if rs.iter().any(|r| same_file(&r.path, &c.file)) {
+            self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+            return;
+        }
+        let label = if rs.len() > 1 { format!("Saving {name} and {} more", rs.len() - 1) } else { format!("Saving {name}") };
+        self.start_task(rs, label);
     }
 
     /// Once a frame: follow the dialog and the save, and draw their windows.
@@ -419,7 +437,7 @@ impl App {
                 let t = self.save.test.take().unwrap();
                 self.save.quit_after = true;
                 if let Some(c) = self.capture() {
-                    self.begin_at(&c, t.kind, t.what, t.all_channels, false, true, t.path, IfExists::Refuse);
+                    self.begin_at(&c, t.kind, t.what, t.all_channels, false, true, false, t.path, IfExists::Refuse);
                 }
                 if self.save.task.is_none() {
                     eprintln!("save test: nothing to save");
@@ -471,11 +489,12 @@ impl App {
             };
             if let Some(res) = answer {
                 let label = t.label.clone();
-                let copied = t.copied;
+                let (copied, files) = (t.copied, t.files);
                 self.save.task = None;
                 self.save.asking_close = false;
                 let text = match &res {
                     Ok(o) => match &o.path {
+                        Some(_) if files > 1 => format!("Saved {files} files ({})", human(o.bytes)),
                         Some(p) => format!("Saved {} ({})", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), human(o.bytes)),
                         None => copied.to_string(),
                     },
@@ -580,6 +599,17 @@ impl App {
                 }
                 if d.what == What::Processed {
                     d.all_channels = false;
+                    // A Bragg filter with lattices: its outputs, one file each.
+                    if let Some((_, n)) = export::bragg_outputs_of(&d.capture.layers) {
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(!d.each_output, "This output").clicked() {
+                                d.each_output = false;
+                            }
+                            if ui.selectable_label(d.each_output, format!("Each output ({} files)", n + 2)).clicked() {
+                                d.each_output = true;
+                            }
+                        });
+                    }
                 }
                 if d.kind == Kind::Tiff {
                     ui.horizontal(|ui| {

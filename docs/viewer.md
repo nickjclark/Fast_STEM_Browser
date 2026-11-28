@@ -636,6 +636,7 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     alone, whatever its Keep or Remove), or **The rest** (everything outside every aperture: the
     background and defects). **Outputs** on the view bar shows them all side by side, at up to
     512 px. So one filter gives each lattice's image; Duplicate still makes a second filter.
+    Save, Export TIFF and Export PNG can write every output at once (Each output, below).
   - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
     filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
     lattices) snaps them onto the new image's spots and switches the filter on. Spots placed one
@@ -690,6 +691,10 @@ alone, to the clipboard.
 - **With filters or Original.** With filters saves the result and stores the filter stack in the file
   as its recipe. Original saves the data as recorded, in its own pixel type. Original can include
   all the file's channels.
+- **This output or Each output**, with filters and an FFT peak mask (Bragg) that has a lattice:
+  Each output writes one file per output, one after another: Keep/Remove in the file chosen,
+  then `name_lattice1`, `name_lattice2`, ... and `name_rest` beside it. If several Bragg filters
+  are on, it is the top one's outputs.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
 - **4D-STEM images** (a detector image, CoM, DPC, iDPC, SSB, a component) are saved as they are on
   screen, under their name (for example `iDPC`), with the scan's pixel size. The 4D file isn't

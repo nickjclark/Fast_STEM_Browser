@@ -235,6 +235,65 @@ fn a_tiff_of_a_processed_stack_has_every_frame() {
 }
 
 #[test]
+fn each_bragg_output_is_saved_to_a_file_of_its_own() {
+    use browse_core::lattice::LatticeKind;
+    let d = folder("bragg_each");
+    let n = 64;
+    // Two waves, one per lattice, on a flat background.
+    let wave = |fx: f64, fy: f64| (0..n * n).map(move |i| (std::f64::consts::TAU * (fx * (i % n) as f64 + fy * (i / n) as f64)).cos()).collect::<Vec<f64>>();
+    let (a, b) = (wave(8.0 / 64.0, 0.0), wave(0.0, 12.0 / 64.0));
+    let img: Vec<f32> = a.iter().zip(&b).map(|(x, y)| (10.0 + x + y) as f32).collect();
+    let file = d.join("in.emd");
+    let f = H5File::create(&file).unwrap();
+    let g = f.create_group("Data").unwrap().create_group("Image").unwrap().create_group("image0").unwrap();
+    g.new_dataset::<f32>().shape([n, n, 1]).create("Data").unwrap().write_raw(&img).unwrap();
+    f.close().unwrap();
+    let info = ImageInfo { w: n, h: n, channels: vec!["image".into()], ..Default::default() };
+    let mut layer = Layer::new(Registry::builtin().get("bragg").unwrap(), &info);
+    let lattice = |g, keep| bragg::Object::lattice(LatticeKind::Rectangular, g, 1, keep);
+    layer.params[bragg::OBJECTS] = bragg::to_value(&[lattice([[8.0 / 64.0, 0.0], [0.0, 40.0 / 64.0]], true), lattice([[0.0, 12.0 / 64.0], [40.0 / 64.0, 0.0]], false)]);
+    let c = export::Capture {
+        file: file.clone(),
+        file_key: 1,
+        channel: 0,
+        frame: 0,
+        nframes: 1,
+        info,
+        data: Arc::new(img),
+        layers: vec![layer],
+        finished: vec![None],
+        total_frames: 1,
+        shows_processed: true,
+        colormap: browse_core::Colormap::GREY,
+        lo: 0.0,
+        hi: 1.0,
+        gamma: 1.0,
+        percentiles: (1.0, 99.0),
+        threads: 2,
+        made: None,
+        pixel_size: None,
+    };
+    let rs = c.each_bragg_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
+    assert_eq!(rs.len(), 4);
+    for r in &rs {
+        run(r).unwrap();
+    }
+    let read = |name: &str| {
+        let f = hdf5_pure::File::open(d.join(name)).unwrap();
+        let raw = f.dataset("Experiments/000_image/data").unwrap().read_raw().unwrap();
+        raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<f32>>()
+    };
+    let corr = |o: &[f32], w: &[f64]| o.iter().zip(w).map(|(p, q)| (*p as f64 - 10.0) * q).sum::<f64>() / w.iter().map(|q| q * q).sum::<f64>();
+    // As set: lattice 1 kept, lattice 2 removed. Then each alone, then neither.
+    for (name, want) in [("out.hspy", (1.0, 0.0)), ("out_lattice1.hspy", (1.0, 0.0)), ("out_lattice2.hspy", (0.0, 1.0)), ("out_rest.hspy", (0.0, 0.0))] {
+        let o = read(name);
+        let got = (corr(&o, &a), corr(&o, &b));
+        assert!((got.0 - want.0).abs() < 0.1 && (got.1 - want.1).abs() < 0.1, "{name}: {got:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
     use browse_core::{Colormap, GPU_WIDTH};
     let d = folder("colours");
