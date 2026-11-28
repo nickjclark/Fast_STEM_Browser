@@ -28,6 +28,7 @@
 | Rectangles, circles and polygons for every region tool (measuring, the FFT region) | `overlays/shapes.rs` |
 | Measuring and its panel under the image, Set scale | `measure_ui.rs` |
 | Undo and Redo, each image its own history | `history.rs` |
+| Tables saved as CSV | `csv_out.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
 | Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
 | The GPU image view and its shader | `view.rs` |
@@ -50,7 +51,7 @@
 
 | To change... | Look in |
 |---|---|
-| A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs` |
+| A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs` |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
 | Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |
