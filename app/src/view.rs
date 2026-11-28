@@ -691,38 +691,55 @@ impl Paint {
         }
     }
 
-    /// Read-ahead: a few MB per frame, never more than about 2 ms. A series on screen gets more,
-    /// so that it arrives quickly while the window keeps responding.
-    fn copy_read_ahead(&self, r: &mut Resources, id: (u64, usize), nframes: usize) {
-        // A part-way copy of an image no longer wanted is abandoned.
-        if r.building.as_ref().is_some_and(|b| gpu_id(&b.l) != id && !r.gpu.wanted.lock().unwrap().contains(&gpu_id(&b.l))) {
-            r.building = None;
-        }
-        let t = Instant::now();
-        let mut budget = if r.building.as_ref().is_some_and(|b| b.shows(id, nframes)) { SHOWN_BUDGET } else { FRAME_BUDGET };
-        loop {
-            let limit = if r.building.as_ref().is_some_and(|b| b.shows(id, nframes)) { SHOWN_SECONDS } else { READ_AHEAD_SECONDS };
-            if budget == 0 || t.elapsed().as_secs_f64() >= limit {
-                break;
-            }
-            if r.building.is_none() {
-                let next = r.gpu.ready.lock().unwrap().pop_front();
-                let Some(l) = next else { break };
-                let have = r.gpu.cache.lock().unwrap().get(&gpu_id(&l)).is_some_and(|g| g.nframes >= l.nframes);
-                if !have {
-                    r.building = Some(r.gpu.start(l));
-                }
-                continue;
-            }
-            let b = r.building.as_mut().unwrap();
-            budget = budget.saturating_sub(r.gpu.advance(b, budget.min(COPY_STEP)));
-            if b.bands.is_empty() {
-                let b = r.building.take().unwrap();
-                r.gpu.finish(b);
-            }
-        }
-        r.gpu.busy.store(r.building.is_some() || r.gpu.has_ready(), Ordering::Relaxed);
+}
+
+/// Read-ahead: a few MB per frame, never more than about 2 ms. A series on screen (`id`) gets
+/// more, so that it arrives quickly while the window keeps responding.
+fn read_ahead(r: &mut Resources, id: (u64, usize), nframes: usize) {
+    // A part-way copy of an image no longer wanted is abandoned.
+    if r.building.as_ref().is_some_and(|b| gpu_id(&b.l) != id && !r.gpu.wanted.lock().unwrap().contains(&gpu_id(&b.l))) {
+        r.building = None;
     }
+    let t = Instant::now();
+    let mut budget = if r.building.as_ref().is_some_and(|b| b.shows(id, nframes)) { SHOWN_BUDGET } else { FRAME_BUDGET };
+    loop {
+        let limit = if r.building.as_ref().is_some_and(|b| b.shows(id, nframes)) { SHOWN_SECONDS } else { READ_AHEAD_SECONDS };
+        if budget == 0 || t.elapsed().as_secs_f64() >= limit {
+            break;
+        }
+        if r.building.is_none() {
+            let next = r.gpu.ready.lock().unwrap().pop_front();
+            let Some(l) = next else { break };
+            let have = r.gpu.cache.lock().unwrap().get(&gpu_id(&l)).is_some_and(|g| g.nframes >= l.nframes);
+            if !have {
+                r.building = Some(r.gpu.start(l));
+            }
+            continue;
+        }
+        let b = r.building.as_mut().unwrap();
+        budget = budget.saturating_sub(r.gpu.advance(b, budget.min(COPY_STEP)));
+        if b.bands.is_empty() {
+            let b = r.building.take().unwrap();
+            r.gpu.finish(b);
+        }
+    }
+    r.gpu.busy.store(r.building.is_some() || r.gpu.has_ready(), Ordering::Relaxed);
+}
+
+/// Moves the copies waiting for the GPU along in a frame that draws no main image: the FFT or
+/// Bragg's view in the main area, or an unreadable file selected. Otherwise only the main image's
+/// drawing moves them, and a new FFT or filter result shown elsewhere would wait for ever, with
+/// the window redrawing all the while. Draws nothing.
+pub struct Pump;
+
+impl egui_wgpu::CallbackTrait for Pump {
+    fn prepare(&self, _dev: &wgpu::Device, _queue: &wgpu::Queue, _sd: &egui_wgpu::ScreenDescriptor, _enc: &mut wgpu::CommandEncoder, res: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
+        let r: &mut Resources = res.get_mut().unwrap();
+        read_ahead(r, (u64::MAX, usize::MAX), 0);
+        Vec::new()
+    }
+
+    fn paint(&self, _info: eframe::egui::PaintCallbackInfo, _rp: &mut wgpu::RenderPass<'static>, _res: &egui_wgpu::CallbackResources) {}
 }
 
 impl egui_wgpu::CallbackTrait for Paint {
@@ -780,7 +797,7 @@ impl egui_wgpu::CallbackTrait for Paint {
             u.frame = u.frame.min(c.1.held.saturating_sub(1));
         }
         if self.primary {
-            self.copy_read_ahead(r, id, nframes);
+            read_ahead(r, id, nframes);
             // While a series is arriving, draw the nearest frame that is there. Its shrunk copy,
             // if it has one, comes last.
             let shown = r.current[self.slot].as_ref();

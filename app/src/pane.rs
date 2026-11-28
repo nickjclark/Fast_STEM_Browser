@@ -155,6 +155,13 @@ pub fn paint(ui: &egui::Ui, rect: Rect, slot: usize, image: &Arc<Loaded>, u: Uni
     paint_part(ui, rect, slot, image, u, overlay, primary, false);
 }
 
+/// When no main image was drawn this frame: moves the copies waiting for the GPU along
+/// ([`view::Pump`]), with a callback one pixel square that draws nothing.
+pub fn pump(ctx: &egui::Context) {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0));
+    ctx.layer_painter(egui::LayerId::background()).add(egui_wgpu::Callback::new_paint_callback(rect, view::Pump));
+}
+
 /// As [`paint`]. With `hide_base`, `image` isn't drawn and only the overlay shows, while the GPU
 /// work that goes with drawing still happens.
 #[allow(clippy::too_many_arguments)]

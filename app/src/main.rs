@@ -264,10 +264,10 @@ fn play_retry(on_gpu: bool) -> Duration {
     Duration::from_millis(if on_gpu { 250 } else { 8 })
 }
 
-/// Whether copies waiting for the GPU are a reason to draw again. They only move while an image
-/// is being drawn, so with none on screen, redrawing would achieve nothing.
-fn copies_need_drawing(busy: bool, image_drawn: bool) -> bool {
-    busy && image_drawn
+/// Whether copies waiting for the GPU are a reason to draw again: they move a little each frame,
+/// from the main image's drawing or, with none drawn, from `pane::pump`.
+fn copies_need_drawing(busy: bool) -> bool {
+    busy
 }
 
 /// The channel to show on selecting a file: the one on screen if this is the same file, as after
@@ -1178,8 +1178,13 @@ impl eframe::App for App {
         if let Some(b) = &mut self.bench {
             b.frame(t_ui.elapsed().as_secs_f64() * 1e3);
         }
-        // Keep drawing while read-ahead images are still being copied to the GPU.
-        if self.bench.is_some() || self.pending.is_some() || copies_need_drawing(self.gpu.busy.load(Ordering::Relaxed), self.primary_drawn) || self.layers.needs_repaint() {
+        // Keep drawing while read-ahead images are still being copied to the GPU; with no main
+        // image drawn, the copies are moved along here.
+        let busy = self.gpu.busy.load(Ordering::Relaxed);
+        if busy && !self.primary_drawn {
+            pane::pump(&ctx);
+        }
+        if self.bench.is_some() || self.pending.is_some() || copies_need_drawing(busy) || self.layers.needs_repaint() {
             ctx.request_repaint();
         }
     }
@@ -1335,10 +1340,10 @@ mod tests {
 
     #[test]
     fn nothing_redraws_for_work_that_cannot_move() {
-        assert!(copies_need_drawing(true, true));
-        // An unreadable file is selected: the queue only empties while an image is drawn.
-        assert!(!copies_need_drawing(true, false));
-        assert!(!copies_need_drawing(false, true));
+        // Copies waiting move along each frame (with no main image drawn, `pane::pump` moves
+        // them), so they are a reason to draw until they are done, and only then.
+        assert!(copies_need_drawing(true));
+        assert!(!copies_need_drawing(false));
         // Waiting for a frame from a stopped run checks a few times a second, not 125.
         assert!(play_retry(true) >= Duration::from_millis(200));
         assert!(play_retry(false) <= Duration::from_millis(16));
