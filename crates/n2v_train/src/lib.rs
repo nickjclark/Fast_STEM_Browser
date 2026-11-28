@@ -74,7 +74,10 @@ fn denoise_cmd(st: &mut State, out: &mut Out, cmd: &Cmd) -> Result<(), String> {
     let (steps, settings) = (m.steps_done, m.settings.clone());
     st.set_bpp(&settings, bpp);
     let y: Vec<f32> = o.iter().map(|&x| (x as f64 * scale + mean) as f32).collect();
-    out.send_f32(json!({"msg": "image", "step": steps, "final": true, "region": [0, 0, w, h]}), &y);
+    let mut reply = json!({"msg": "image", "step": steps, "final": true, "region": [0, 0, w, h]});
+    // the request's number, so the viewer never takes a late reply for the next request
+    if let Some(id) = v.get("id") { reply["id"] = id.clone(); }
+    out.send_f32(reply, &y);
     Ok(())
 }
 
@@ -162,10 +165,11 @@ pub fn run() {
             Input::Cmd(c) => {
                 if c.name() == "quit" { break; }
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&mut st, &mut out, &c, &rx)));
+                let id = c.v.get("id").filter(|_| c.name() == "denoise");
                 match r {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => out.error(e),
-                    Err(e) => out.error(format!("{}: {}", c.name(), gpu::panic_text(&*e))),
+                    Ok(Err(e)) => out.error_for(id, e),
+                    Err(e) => out.error_for(id, format!("{}: {}", c.name(), gpu::panic_text(&*e))),
                 }
             }
         }

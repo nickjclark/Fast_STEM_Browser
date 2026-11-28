@@ -119,7 +119,9 @@ Viewer to trainer, `{"cmd": …}`:
 - `stop`: end training now; it still sends the final whole image.
 - `denoise`: `{"h","w","nm"}` plus pixels: denoise one image with the current weights, reply
   `image` with `final: true`. Optional `output` and `average_flips` override the settings for
-  that call. Works straight after `load`.
+  that call. Works straight after `load`. An `id` (a number) comes back on the reply `image`, or
+  on the `error`, so a late reply to a request the viewer gave up on (it moved to the next frame)
+  is never taken as the answer to the next one.
 - `save`: `{"path"}` → `saved`. With `"path": null` no file is written: the reply
   `{"msg":"saved","path":null,"bytes":n}` carries the file's bytes instead.
 - `load`: `{"path"}` → `model`. With `"path": null, "bytes": n` the file's bytes follow the line.

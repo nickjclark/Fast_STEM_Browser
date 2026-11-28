@@ -116,6 +116,14 @@ impl Out {
         self.send(serde_json::json!({"msg": "error", "text": t}));
     }
 
+    /// An error answering a request that carried a number ("id"), with that number.
+    pub fn error_for(&mut self, id: Option<&Value>, text: impl Into<String>) {
+        let Some(id) = id else { return self.error(text) };
+        let t = text.into();
+        eprintln!("error: {t}");
+        self.send(serde_json::json!({"msg": "error", "text": t, "id": id}));
+    }
+
     pub fn note(&mut self, text: impl Into<String>) {
         let t = text.into();
         eprintln!("note: {t}");

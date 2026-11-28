@@ -30,6 +30,8 @@ pub struct Image {
     /// Where it sits in the frame: [x0, y0, w, h].
     pub region: [usize; 4],
     pub data: Arc<Vec<f32>>,
+    /// The number of the `denoise` request it answers.
+    pub id: Option<u64>,
 }
 
 /// What a training run starts from.
@@ -65,6 +67,8 @@ pub struct State {
     pub images: u64,
     pub notes: Vec<String>,
     pub error: Option<String>,
+    /// The last error that answered a `denoise` request: its number and the text.
+    denoise_error: Option<(u64, String)>,
     /// The last run ended: (steps done, stopped by the user).
     pub finished: Option<(u32, bool)>,
     /// The header of the model last loaded.
@@ -91,6 +95,9 @@ struct Shared {
 
 pub struct Session {
     shared: Arc<Shared>,
+    /// Numbers `denoise` requests, so a reply that comes late, after its request was given up, is never
+    /// taken as the answer to the next one.
+    next_id: std::sync::atomic::AtomicU64,
     out: Mutex<Box<dyn Write + Send>>,
     child: Option<Mutex<Child>>,
     _reader: std::thread::JoinHandle<()>,
@@ -163,7 +170,7 @@ impl Session {
                 }
             })
             .expect("thread");
-        Session { shared, out: Mutex::new(output), child: None, _reader: reader }
+        Session { shared, next_id: std::sync::atomic::AtomicU64::new(1), out: Mutex::new(output), child: None, _reader: reader }
     }
 
     /// A copy of what the trainer has said.
@@ -236,12 +243,9 @@ impl Session {
     /// Denoise one image with the trainer's current weights, waiting for the result. `stop` is
     /// asked every 20 ms; when it says so the wait ends (the trainer finishes on its own).
     pub fn denoise(&self, f: &Frame, output: Option<&str>, average_flips: Option<bool>, stop: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
-        let before = {
-            let mut st = self.shared.state.lock().unwrap();
-            st.error = None;
-            st.images
-        };
-        let mut msg = json!({"cmd": "denoise", "h": f.h, "w": f.w, "nm": f.nm, "bytes": f.w * f.h * 4});
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.shared.state.lock().unwrap().error = None;
+        let mut msg = json!({"cmd": "denoise", "id": id, "h": f.h, "w": f.w, "nm": f.nm, "bytes": f.w * f.h * 4});
         if let Some(o) = output {
             msg["output"] = json!(o);
         }
@@ -251,10 +255,13 @@ impl Session {
         self.send(msg, &[bytemuck::cast_slice(f.data)])?;
         let mut st = self.shared.state.lock().unwrap();
         loop {
-            if let Some(im) = st.image.as_ref().filter(|im| im.done && st.images > before) {
+            if let Some(im) = st.image.as_ref().filter(|im| im.done && im.id == Some(id)) {
                 if im.region == [0, 0, f.w, f.h] {
                     return Ok(im.data.to_vec());
                 }
+            }
+            if let Some((_, e)) = st.denoise_error.as_ref().filter(|(i, _)| *i == id) {
+                return Err(e.clone());
             }
             if let Some(e) = st.error.clone() {
                 return Err(e);
@@ -385,7 +392,7 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
             let r: Vec<usize> = m["region"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect()).unwrap_or_default();
             let data = floats(&bytes);
             if r.len() == 4 && r[2] * r[3] == data.len() {
-                st.image = Some(Image { step: num(m, "step"), done: m["final"].as_bool().unwrap_or(false), region: [r[0], r[1], r[2], r[3]], data: Arc::new(data) });
+                st.image = Some(Image { step: num(m, "step"), done: m["final"].as_bool().unwrap_or(false), region: [r[0], r[1], r[2], r[3]], data: Arc::new(data), id: m["id"].as_u64() });
                 st.images += 1;
             } else {
                 st.error = Some("The trainer sent an image of the wrong size".into());
@@ -401,6 +408,8 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
             st.loaded = Some(Ok(m["meta"].clone()));
         }
         "note" => st.notes.push(text("text")),
+        // A denoise request's error answers that request only.
+        "error" if m["id"].is_u64() => st.denoise_error = Some((m["id"].as_u64().unwrap_or(0), text("text"))),
         "error" => {
             let e = text("text");
             if st.saved.is_none() {

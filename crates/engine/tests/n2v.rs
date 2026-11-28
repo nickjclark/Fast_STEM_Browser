@@ -91,9 +91,14 @@ fn stand_in(input: impl Read + Send + 'static, mut out: impl Write + Send + 'sta
                 "denoise" => {
                     let (w, h) = (m["w"].as_u64().unwrap(), m["h"].as_u64().unwrap());
                     if model.is_none() {
-                        send(&mut out, json!({"msg": "error", "text": "no model"}), &[]);
+                        send(&mut out, json!({"msg": "error", "text": "no model", "id": m["id"]}), &[]);
                     } else {
-                        send(&mut out, json!({"msg": "image", "step": 0, "final": true, "region": [0, 0, w, h]}), &halve(&b));
+                        let img = halve(&b);
+                        // A slow image: one the viewer gives up on before its reply comes.
+                        if img.first().is_some_and(|v| *v < 0.0) {
+                            std::thread::sleep(Duration::from_millis(300));
+                        }
+                        send(&mut out, json!({"msg": "image", "step": 0, "final": true, "region": [0, 0, w, h], "id": m["id"]}), &img);
                     }
                 }
                 "save" => {
@@ -194,6 +199,24 @@ fn denoise_save_and_load_wait_for_their_replies() {
     let out = s.denoise(&f, Some("denoised"), Some(true), &|| false).unwrap();
     assert_eq!(out, a.iter().map(|v| v * 0.5).collect::<Vec<_>>());
     assert_eq!(s.save(None).unwrap().unwrap(), b"model bytes");
+}
+
+#[test]
+fn a_late_reply_is_never_taken_for_the_next_image() {
+    let s = session(0);
+    s.load(Err(b"model bytes")).unwrap();
+    // The first image is slow and given up on (the viewer moved to the next frame); the next, of the
+    // same size, must come back as itself, not as the first one's late reply.
+    let slow = vec![-2.0f32; 16];
+    let t0 = std::time::Instant::now();
+    let gave_up = s.denoise(&Frame { w: 4, h: 4, nm: None, data: &slow }, None, None, &|| t0.elapsed() > Duration::from_millis(30));
+    assert!(gave_up.is_err());
+    let next = image(4, 4);
+    let out = s.denoise(&Frame { w: 4, h: 4, nm: None, data: &next }, None, None, &|| false).unwrap();
+    assert_eq!(out, next.iter().map(|v| v * 0.5).collect::<Vec<_>>());
+    // And the one after that is still in step.
+    let third = vec![8.0f32; 16];
+    assert_eq!(s.denoise(&Frame { w: 4, h: 4, nm: None, data: &third }, None, None, &|| false).unwrap(), vec![4.0f32; 16]);
 }
 
 #[test]
