@@ -103,7 +103,8 @@ Bragg
 
 FFT
 - [ ] Radial and angle profiles under the ordinary FFT in the main area, as log-polar has
-- [ ] The FFT follows a playing video, never slowing it
+- [x] The FFT follows a playing video, never slowing it (low-priority threads, frames skipped;
+      to watch on a slow computer)
 
 Scale
 - [ ] Measure › Set scale: an FFT spot or Bragg lattice and its known spacing, a line of known

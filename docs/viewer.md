@@ -164,8 +164,10 @@ at start-up takes 0.4 ms.
 
 - **It follows what the image shows.** It is worked out on its own thread with up to 8 cores. It
   starts 70 ms after the file or frame stops changing, so a held key queues nothing. The last FFT
-  stays up until the next is ready. It doesn't update while a video plays. While it is of an
-  earlier image or frame, its caption says so and clicks on it are ignored.
+  stays up until the next is ready. While a video plays it follows the frames as fast as it is
+  worked out, skipping frames as needed; its threads are at low priority, so playback keeps its
+  speed. While it is of an earlier image or frame, its caption says so and clicks on it are
+  ignored.
 - **The recipe is the Python app's:** Hann window, 2x zero padding, the magnitude with no mean
   removed. Black is the floor, white the brightest pixel outside a disc around the centre, gamma
   0.3 on the data. The disc is the central peak and its first side lobes, and grows with the

@@ -319,8 +319,9 @@ impl App {
         for (k, m) in self.fft.worker.take() {
             self.gpu.offer_first(&m.picture);
             self.fft.cache.retain(|c| c.0 != k);
-            let place = self.fft.place;
-            for j in self.fft.job_places.iter().filter(|j| j.0 == k && j.1 == place) {
+            // While a video plays, an FFT of a frame already passed is still the latest there is.
+            let (place, playing) = (self.fft.place, self.playing);
+            for j in self.fft.job_places.iter().filter(|j| j.0 == k && (j.1 == place || playing)) {
                 self.fft.tracks[j.2].latest = Some(m.clone());
             }
             self.fft.job_places.retain(|j| j.0 != k);
@@ -351,15 +352,20 @@ impl App {
             for t in &mut self.fft.tracks {
                 t.latest = None;
             }
-            self.fft.job_places.clear();
-            if !self.fft.sent.is_empty() {
-                self.fft.worker.want(Vec::new());
-                self.fft.sent.clear();
+            // Playing, each frame's FFT is let finish and shown when it comes: never cancelled.
+            if !self.playing {
+                self.fft.job_places.clear();
+                if !self.fft.sent.is_empty() {
+                    self.fft.worker.want(Vec::new());
+                    self.fft.sent.clear();
+                }
             }
         }
         let held = ctx.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k)));
-        let quiet = !self.playing && !held && now.duration_since(self.fft.changed) >= QUIET;
-        self.fft.moving = self.playing || held;
+        // While a video plays the FFT follows it as fast as it is worked out, frames skipped as
+        // needed (Nick, 28 Nov). Its threads are few and at low priority, so playback keeps its speed.
+        let quiet = self.playing || (!held && now.duration_since(self.fft.changed) >= QUIET);
+        self.fft.moving = held;
         // So that the note appears even if nothing else redraws the window.
         if now.duration_since(self.fft.changed) < OUT_OF_DATE_AFTER {
             ctx.request_repaint_after(OUT_OF_DATE_AFTER);
@@ -404,8 +410,8 @@ impl App {
                     }
                 }
                 let work: Vec<Job> = jobs.into_iter().map(|j| Job { key: j.0, work: j.2 }).collect();
-                // While a region or a setting is dragged, let each FFT finish.
-                if self.region.held() || self.layers.is_dragging() {
+                // While a region or a setting is dragged, or a video plays, let each FFT finish.
+                if self.region.held() || self.layers.is_dragging() || self.playing {
                     self.fft.worker.want_live(work);
                 } else {
                     self.fft.worker.want(work);
