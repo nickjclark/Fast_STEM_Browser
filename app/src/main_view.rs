@@ -15,6 +15,18 @@ use crate::view::{self, MODE_DIVERGING, MODE_PLAIN};
 use crate::{App, pane};
 
 impl App {
+    /// What to say in place of the selected file's image while it isn't on screen: kept online
+    /// only, the reason it can't be read, or that it is being read.
+    pub(crate) fn not_shown_note(&self, key: u64, online: bool) -> String {
+        if online {
+            "Online-only file".to_string()
+        } else if let Some(Err(er)) = self.loader.get(key, self.channel) {
+            format!("Can't show: {er}")
+        } else {
+            "Reading…".to_string()
+        }
+    }
+
     /// What the main area and the small pane show now.
     pub(crate) fn parts(&self) -> (Vec<Part>, Part) {
         compare::layout_beside(self.layers.cmp.probe.is_some(), self.layers.cmp.mode, self.swapped, self.layers.fft_beside())
@@ -194,13 +206,7 @@ impl App {
                     let r2 = Rect::from_center_size(rect.center(), egui::vec2(tw as f32 * sc, th as f32 * sc));
                     ui.painter().image(tex.id(), r2, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
-                let msg = if e.online {
-                    "Online-only file".to_string()
-                } else if let Some(Err(er)) = self.loader.get(e.key, self.channel) {
-                    format!("Can't show: {er}")
-                } else {
-                    "Reading…".to_string()
-                };
+                let msg = self.not_shown_note(e.key, e.online);
                 let g = ui.painter().layout_no_wrap(msg, egui::FontId::proportional(12.0), Color32::WHITE);
                 let br = Rect::from_min_size(rect.right_bottom() - g.size() - egui::vec2(24.0, 20.0), g.size() + egui::vec2(12.0, 6.0));
                 ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(150));

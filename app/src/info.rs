@@ -206,6 +206,12 @@ impl App {
             ui.label(RichText::new("No image").size(11.5).color(p.text3));
             return;
         };
+        // The image on screen is still the last file's while this one is read, or when it can't
+        // be: its facts would be shown as this file's.
+        if s.key != e.key || s.channel != self.channel {
+            ui.label(RichText::new(self.not_shown_note(e.key, e.online)).size(11.5).color(p.text3));
+            return;
+        }
         // Read the file only once its image is on screen, so flicking doesn't queue reads.
         let read = if s.key == e.key && !e.online { self.info.get(e.key, &e.path, ui.ctx()) } else { None };
         let tags: &[Recorded] = read.as_ref().and_then(|r| r.tags.get(self.channel)).map_or(&[], |t| t.as_slice());

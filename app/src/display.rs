@@ -358,7 +358,9 @@ impl App {
             cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Image);
             ui.add_space(4.0);
         }
-        if let Some(s) = self.shown.clone() {
+        // Only the selected file's image: the last file's stays on screen while the next is read.
+        let sel = self.sel_entry().map(|e| e.key);
+        if let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel && s.channel == self.channel) {
             let (parts, small) = self.parts();
             let which = parts.iter().chain([&small]).find_map(|q| if let Part::Image(w) = q { Some(*w) } else { None }).unwrap_or(Which::Final);
             let d = self.layers.stats_for(which, &s);

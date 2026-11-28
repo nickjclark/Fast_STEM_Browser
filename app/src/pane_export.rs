@@ -857,10 +857,15 @@ impl App {
     }
 
     /// The panes on screen in reading order: the two halves of a split, otherwise the image and
-    /// then the FFT.
+    /// then the FFT. Only those drawn this frame: with the right column or its FFT section folded
+    /// (as it always is for a 4D file) the small pane isn't there, and asking for it made every
+    /// copy fail with "Still working".
     fn panels_on_screen(&mut self) -> Result<Vec<Panel>, String> {
         let (parts, small) = self.parts();
-        let list = order_panels(&parts, small);
+        let list: Vec<Part> = order_panels(&parts, small).into_iter().filter(|p| self.drawn.iter().any(|d| d.0 == *p)).collect();
+        if list.is_empty() {
+            return Err("Nothing on screen to copy".to_string());
+        }
         list.into_iter().map(|p| self.panel_of(p)).collect()
     }
 

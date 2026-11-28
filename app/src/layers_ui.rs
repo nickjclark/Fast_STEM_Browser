@@ -1093,22 +1093,31 @@ impl App {
         let p = self.pal;
         ui.set_min_width(200.0);
         let Some(src) = self.layers.source.clone() else { return };
-        let mut add = None;
+        let (mut add, mut n2v_view) = (None, false);
         for (k, (group, filters)) in self.layers.reg.grouped().into_iter().enumerate() {
             if k > 0 {
                 ui.add_space(3.0);
             }
             ui.label(RichText::new(group).size(11.0).color(p.text3));
             for f in filters {
-                let item = ui.add_enabled(f.available(&src.info), egui::Button::new(f.name()));
+                // Noise2Void is trained in a view of its own, which adds the filter, as in the
+                // tools bar: added here it had no model and failed.
+                let n2v = f.id() == "noise2void";
+                let item = ui.add_enabled(f.available(&src.info), egui::Button::new(if n2v { "Noise2Void…" } else { f.name() }));
                 self.layers.rects.insert(format!("add_{}", f.id()), item.rect);
                 if item.clicked() {
-                    add = Some(f);
+                    if n2v {
+                        n2v_view = true;
+                    } else {
+                        add = Some(f);
+                    }
                     ui.close();
                 }
             }
         }
-        if let Some(f) = add {
+        if n2v_view {
+            self.open_n2v();
+        } else if let Some(f) = add {
             self.add_layer(f);
         }
     }
