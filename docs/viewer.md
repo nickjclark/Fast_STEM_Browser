@@ -220,6 +220,9 @@ the image if either file is uncalibrated.
 - In the main area it has an **angle profile** and a **radial profile** along its edges, sharing
   its axes. Drag on one profile to choose the band the other averages over; double-click to reset
   it. The small pane shows only the picture.
+- **The ordinary FFT in the main area** has the same two profiles in a strip under it: Radial,
+  against |g| on a log scale (in /nm and nm), and Angle, 0 to 180 degrees. Dragging on one sets
+  the band the other averages over, shared with the log-polar view.
 - **How the profiles are averaged.** Each pixel of the FFT's half-plane (0 up to 180 degrees) is
   counted once, in one cell of the picture. The angle profile at an angle is the plain mean of the
   magnitude over the FFT pixels at that angle within the chosen |g| band. The radial profile at a

@@ -118,6 +118,9 @@ impl PolarState {
     }
 }
 
+/// Height of the strip under the ordinary FFT in the main area, with its radial and angle profiles.
+pub const UNDER_H: f32 = 104.0;
+
 /// The size of the picture in a pane: in the main area the profiles take its left and bottom.
 pub fn picture_size(rect: Rect, in_main: bool) -> [f32; 2] {
     if in_main { [(rect.width() - RADIAL_W).max(1.0), (rect.height() - ANGLE_H).max(1.0)] } else { [rect.width(), rect.height()] }
@@ -372,6 +375,104 @@ impl App {
             let text = format!("{} {per}\n{} {len}", tick_text(g), tick_text(1.0 / g));
             painter.text(Pos2::new(plot.left() - 5.0, y), egui::Align2::RIGHT_CENTER, text, egui::FontId::proportional(9.5), p.text2);
         }
+    }
+
+    /// Under the ordinary FFT in the main area (Nick, 28 Nov): its radial profile, against |g| on a
+    /// log scale, and its angle profile, from the same sums as the log-polar view's. Dragging on one
+    /// chooses the band the other averages over, the same bands as the log-polar view's; a
+    /// double-click goes back to all of it.
+    pub(crate) fn profiles_under_fft(&mut self, ui: &egui::Ui, strip: Rect, m: &Arc<FftImage>, slot: usize) {
+        let p = self.pal;
+        let painter = ui.painter_at(strip);
+        painter.rect_filled(strip, 0.0, p.bg);
+        let Some(polar) = m.polar() else {
+            if !m.polar_impossible() {
+                self.fft.worker.want_polar(vec![m.clone()]);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                painter.text(strip.center(), egui::Align2::CENTER_CENTER, "Working…", egui::FontId::proportional(11.0), p.text3);
+            }
+            return;
+        };
+        let unit = unit_of(m);
+        let calibrated = m.nm_per_px.is_some();
+        let gap = 14.0;
+        let half = ((strip.width() - gap) / 2.0).max(1.0);
+        let radial = Rect::from_min_size(strip.min, egui::vec2(half, strip.height()));
+        let angle = Rect::from_min_max(Pos2::new(radial.right() + gap, strip.top()), strip.right_bottom());
+        let label_h = 24.0;
+        let inner = |r: Rect| Rect::from_min_max(r.min + egui::vec2(6.0, 16.0), Pos2::new(r.right() - 6.0, r.bottom() - label_h));
+        let (rp, ap) = (inner(radial), inner(angle));
+        // ln |g| across the radial plot, degrees across the angle plot.
+        let (g0, g1) = ((polar.r_min * unit).ln(), (polar.r_max * unit).ln());
+        let x_of_g = |lg: f64| rp.left() + ((lg - g0) / (g1 - g0)) as f32 * rp.width();
+        let g_at = |x: f32| g0 + ((x - rp.left()) / rp.width()).clamp(0.0, 1.0) as f64 * (g1 - g0);
+        let x_of_a = |a: f64| ap.left() + (a / 180.0) as f32 * ap.width();
+        let a_at = |x: f32| ((x - ap.left()) / ap.width()).clamp(0.0, 1.0) as f64 * 180.0;
+        let rs = ui.interact(radial, ui.scope_id().with(("radial under fft", slot)), Sense::click_and_drag());
+        if rs.double_clicked() {
+            self.fft.polar.radius_band = None;
+        } else if rs.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), rs.interact_pointer_pos()) {
+                let (x, y) = (g_at(a.x), g_at(b.x));
+                self.fft.polar.radius_band = Some((x.min(y), x.max(y)));
+            }
+        }
+        let st = ui.interact(angle, ui.scope_id().with(("angle under fft", slot)), Sense::click_and_drag());
+        if st.double_clicked() {
+            self.fft.polar.angle_band = None;
+        } else if st.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), st.interact_pointer_pos()) {
+                let (x, y) = (a_at(a.x), a_at(b.x));
+                self.fft.polar.angle_band = Some((x.min(y), x.max(y)));
+            }
+        }
+        if rs.is_pointer_button_down_on() || st.is_pointer_button_down_on() {
+            self.disp.active = Active::Fft;
+        }
+        let bands = [self.fft.polar.angle_band, self.fft.polar.radius_band];
+        let fresh = self.fft.polar.profiles[0].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
+        if !fresh {
+            let radius = bands[1].map(|(a, b)| (a.exp() / unit, b.exp() / unit));
+            self.fft.polar.profiles[0] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
+        }
+        let Some(c) = &self.fft.polar.profiles[0] else { return };
+        let line = Stroke::new(1.3, p.text);
+        let band_fill = p.accent.gamma_multiply(0.18);
+        let small = egui::FontId::proportional(10.0);
+        // A signed residual has no log, so it stays linear.
+        let height = |q: f64| if polar.signed { q } else { q.max(1e-30).ln() };
+        let draw = |plot: Rect, pts: Vec<(f32, f64)>| {
+            let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.1), b.max(q.1)));
+            if hi > lo {
+                let line_pts: Vec<Pos2> = pts.iter().map(|(x, q)| Pos2::new(*x, plot.bottom() - ((q - lo) / (hi - lo)) as f32 * plot.height())).collect();
+                painter.add(egui::Shape::line(line_pts, line));
+            }
+        };
+        // Radial: row j is at |g| = r_of_row(j).
+        let pts: Vec<(f32, f64)> = c.radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| (x_of_g((polar.r_of_row(j as f64) * unit).ln()), height(q)))).collect();
+        if let Some((a, b)) = bands[1] {
+            painter.rect_filled(Rect::from_min_max(Pos2::new(x_of_g(a), rp.top()), Pos2::new(x_of_g(b), rp.bottom())), 0.0, band_fill);
+        }
+        draw(rp, pts);
+        let (per, len) = if calibrated { ("/nm", "nm") } else { ("/px", "px") };
+        for g in nice_ticks(g0.exp(), g1.exp()) {
+            let x = x_of_g(g.ln());
+            painter.line_segment([Pos2::new(x, rp.bottom()), Pos2::new(x, rp.bottom() + 3.0)], Stroke::new(1.0, p.text3));
+            painter.text(Pos2::new(x, rp.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{} {per}\n{} {len}", tick_text(g), tick_text(1.0 / g)), egui::FontId::proportional(9.5), p.text2);
+        }
+        painter.text(radial.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP, "Radial", small.clone(), p.text3);
+        // Angle: 0 to 180 degrees, anticlockwise from the image's horizontal.
+        let pts: Vec<(f32, f64)> = c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| (x_of_a(Polar::angle_of_column(i)), q))).collect();
+        if let Some((a, b)) = bands[0] {
+            painter.rect_filled(Rect::from_min_max(Pos2::new(x_of_a(a), ap.top()), Pos2::new(x_of_a(b), ap.bottom())), 0.0, band_fill);
+        }
+        draw(ap, pts);
+        for t in (0..=180).step_by(30) {
+            let x = x_of_a(t as f64);
+            painter.line_segment([Pos2::new(x, ap.bottom()), Pos2::new(x, ap.bottom() + 3.0)], Stroke::new(1.0, p.text3));
+            painter.text(Pos2::new(x, ap.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{t}°"), small.clone(), p.text2);
+        }
+        painter.text(angle.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP, "Angle", small, p.text3);
     }
 
     /// A click on the picture: remove the mark there, or look for a spot.

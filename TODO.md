@@ -102,7 +102,8 @@ Bragg
       image's spots and lattices kept until the viewer closes; Fit easier to find
 
 FFT
-- [ ] Radial and angle profiles under the ordinary FFT in the main area, as log-polar has
+- [x] Radial and angle profiles under the ordinary FFT in the main area, as log-polar has (Nick to
+      look at on screen)
 - [x] The FFT follows a playing video, never slowing it (low-priority threads, frames skipped;
       to watch on a slow computer)
 
