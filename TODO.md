@@ -32,6 +32,10 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       Output and Outputs and carried lattices, Bragg's boxes, Save's Each output, Strain (GPA)
       and its Maps, the profiles under the FFT, Save CSV, the FFT during a video, Patch size in
       the bar, the 4D sign, hyperstack channels, the Noise2Void estimate
+- [ ] Review of the branch's changes, late on 28 Nov (`docs/archive/review_2026-11-28.md`, "Fourth
+      round"): ten findings, four of them bugs in that day's work (Patch-PCA's left-out list undone
+      after a refit; Patch-PCA refitting on every Bragg edit; one unreadable entry stopping a folder
+      watch; Set scale on a 4D scan image). Nothing changed for it: choose what to fix
 - [ ] Audit of 26 Nov (`docs/archive/audit_2026-11-26.md`): choose what to fix. Nothing in the code was
       changed for it
 - [ ] Noise2Void: try the view and the filter (`docs/viewer.md`, Noise2Void). Confirm or change
