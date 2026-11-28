@@ -484,7 +484,9 @@ viewer closes. Both options are off to start with:
 - **Save thumbnails to disk** makes folders you've seen before quicker to show. **Empty saved
   thumbnails** deletes them.
 
-Noise2Void's **Save preset…** writes `n2v_presets.json` beside the settings file, and only then.
+Noise2Void's **Save preset…** writes `n2v_presets.json` beside the settings file, and only then. After
+a training run of 20 steps or more it keeps how long a step took on this computer in `n2v_times.json`
+there, for the estimate before Train.
 Its add-on, when you install it, is a folder of its own (see Noise2Void). If it isn't beside the
 viewer, `n2v_addon.txt` beside the settings file says where it is; Remove deletes both.
 
@@ -933,7 +935,9 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   at 1e-4), structN2V 5, DecoNoising, and structN2V 5 + DecoNoising. Every setting can be
   changed; the preset then reads Custom. **Save preset…** keeps the settings under a name, in
   `n2v_presets.json` beside the viewer's settings file. **Remove preset** deletes one of yours.
-- **Steps** is the most a run takes: Stop ends it sooner, keeping what it has learnt.
+- **Steps** is the most a run takes: Stop ends it sooner, keeping what it has learnt. Under Train,
+  **About …** says how long it should take on this computer, from earlier runs (the nearest
+  network size and batch, scaled, if not this one); the bar says how long is left while it runs.
   **Struct length** masks that many pixels along the scan line (structN2V), for noise that runs
   along it; 1 is plain Noise2Void. **DecoNoising** needs a pixel size; **Output** then gives
   the Denoised image (blurred back) or the Deconvolved one.

@@ -58,6 +58,8 @@ pub struct State {
     /// Steps from earlier runs this one continues, so the plot carries on.
     pub offset: u32,
     pub ms: Option<f64>,
+    /// Seconds a step has taken on average in this run, from when it started.
+    pub per_step: Option<f64>,
     /// (step, loss), the steps counted across continued runs.
     pub losses: Vec<(u32, f32)>,
     pub heldout: Vec<(u32, f32)>,
@@ -476,6 +478,9 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
         "step" => {
             st.step = num(m, "step");
             st.ms = m["ms"].as_f64();
+            if let Some(t0) = st.started_at.filter(|_| st.step > 0) {
+                st.per_step = Some(t0.elapsed().as_secs_f64() / st.step as f64);
+            }
             if let Some(l) = m["loss"].as_f64() {
                 st.losses.push((st.offset + st.step, l as f32));
             }

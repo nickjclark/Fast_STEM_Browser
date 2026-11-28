@@ -140,7 +140,8 @@ Noise2Void
       set and apply to it and others. Thousands of frames at a time must be fast
 - [ ] Fast everywhere: training on the processor and on a Mac too (images up to 4096 px, mostly
       smaller)
-- [ ] A time estimate before Train, from earlier runs on that computer, updated while training
+- [x] A time estimate before Train, from earlier runs on that computer, updated while training
+      (shown once the trainer is running: the first run of a session has none)
 - [x] Offline computers: install the add-on from a downloaded file, or copy its folder; the
       manual's steps very short
 

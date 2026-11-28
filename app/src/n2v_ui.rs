@@ -83,6 +83,9 @@ pub(crate) struct N2vUi {
     trained: bool,
     /// Runs seen ending.
     runs_seen: u32,
+    /// Seconds a training step took on this computer, by device and network size, from runs
+    /// before: for the estimate before Train. Kept beside the settings file.
+    times: std::collections::HashMap<String, f64>,
     pz: PanZoom,
     split: f32,
     dragging_split: bool,
@@ -122,6 +125,7 @@ impl Default for N2vUi {
             loaded: None,
             trained: false,
             runs_seen: 0,
+            times: times_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             pz: PanZoom::default(),
             split: 0.5,
             dragging_split: false,
@@ -137,6 +141,39 @@ impl Default for N2vUi {
             addon: Default::default(),
         }
     }
+}
+
+/// The step times kept for the estimate: beside the viewer's settings file.
+fn times_file() -> Option<PathBuf> {
+    Some(crate::prefs::settings_file()?.parent()?.join("n2v_times.json"))
+}
+
+/// Which step time applies: the device, its precision and the network's size and batch.
+fn time_key(device: &str, precision: Option<&str>, s: &Settings) -> String {
+    format!("{device}|{}|b{}|c{}|d{}|f{}|k{}", precision.unwrap_or(""), s.batch, s.crop, s.depth, s.first_channels, s.first_kernel)
+}
+
+/// How long `s` would take to train: from a run with the same settings on this device, else from
+/// the nearest one on it, scaled by the work in a step (batch x crop^2 x channels^2). None with
+/// no run on this device yet.
+fn estimate(times: &std::collections::HashMap<String, f64>, device: &str, precision: Option<&str>, s: &Settings) -> Option<f64> {
+    let start = 2.0;
+    if let Some(t) = times.get(&time_key(device, precision, s)) {
+        return Some(start + t * s.steps as f64);
+    }
+    let work = |b: f64, c: f64, f: f64| b * c * c * f * f;
+    let here = work(s.batch as f64, s.crop as f64, s.first_channels as f64);
+    let prefix = format!("{device}|{}|", precision.unwrap_or(""));
+    times
+        .iter()
+        .filter_map(|(k, t)| {
+            let rest = k.strip_prefix(&prefix)?;
+            let n = |tag: char| rest.split('|').find_map(|x| x.strip_prefix(tag)?.parse::<f64>().ok());
+            let w = work(n('b')?, n('c')?, n('f')?);
+            Some(((w / here).ln().abs(), t * here / w))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| start + t * s.steps as f64)
 }
 
 /// Where saved presets are kept: beside the viewer's settings file. Written only when the user
@@ -298,6 +335,17 @@ impl App {
             self.n2v.runs_seen = st.runs;
             if st.finished.is_some_and(|f| f.0 > 0) {
                 self.n2v.trained = true;
+            }
+            // A run of 20 steps or more: how long its steps took, for next time.
+            if let (Some(t), Some(dev), Some((n, _))) = (st.per_step, &st.device, st.finished) {
+                if n >= 20 {
+                    self.n2v.times.insert(time_key(dev, st.precision.as_deref(), &self.n2v.settings), t);
+                    if let Some(p) = times_file() {
+                        if let Ok(j) = serde_json::to_string_pretty(&self.n2v.times) {
+                            let _ = std::fs::write(p, j);
+                        }
+                    }
+                }
             }
         }
         self.n2v_image(ui, image);
@@ -731,6 +779,12 @@ impl App {
             }
         });
         ui.add_space(4.0);
+        // Before Train: how long it should take here, from earlier runs.
+        if !training {
+            if let Some(t) = state.and_then(|st| estimate(&self.n2v.times, st.device.as_deref()?, st.precision.as_deref(), &self.n2v.settings)) {
+                note(ui, &format!("About {}", secs(t)), p.text2);
+            }
+        }
         if let Some(pr) = problem.as_ref().filter(|_| !training) {
             note(ui, pr, p.warn);
         }
@@ -968,4 +1022,25 @@ fn loss_chart(st: &browse_core::n2v::client::State) -> Chart {
         series.push(Series { name: "Held out".into(), points: held });
     }
     Chart { title: "Loss".into(), x_label: "Step".into(), y_label: "Loss".into(), series }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_estimate_comes_from_this_computer_s_runs() {
+        let s = Settings::default();
+        let mut times = std::collections::HashMap::new();
+        assert_eq!(estimate(&times, "RTX 5090", Some("bfloat16"), &s), None);
+        times.insert(time_key("RTX 5090", Some("bfloat16"), &s), 0.028);
+        let same = estimate(&times, "RTX 5090", Some("bfloat16"), &s).unwrap();
+        assert!((same - (2.0 + 0.028 * s.steps as f64)).abs() < 1e-9);
+        // Half the batch: half the work a step, from the nearest run.
+        let half = Settings { batch: s.batch / 2, ..s.clone() };
+        let t = estimate(&times, "RTX 5090", Some("bfloat16"), &half).unwrap();
+        assert!((t - (2.0 + 0.014 * s.steps as f64)).abs() < 1e-6);
+        // Another computer's runs don't count.
+        assert_eq!(estimate(&times, "CPU", Some("float32"), &s), None);
+    }
 }
