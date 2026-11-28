@@ -21,6 +21,12 @@ use crate::fft_pane::{FftView, unit_of};
 /// The colour of an FFT filter's cut-off rings.
 const SPOT_COLOUR: Color32 = Color32::from_rgb(255, 170, 40);
 
+/// The filter's extras are worked out from its pixels: a mask on the FFT, what it shows while its
+/// settings move, a details tab, or a view of small pictures (Bragg's Outputs, Strain's Maps).
+fn wants_data(f: &dyn Filter) -> bool {
+    f.fft_overlay() || f.live_tool_data() || f.details_tab().is_some() || f.views().iter().any(|v| v.kind == ViewKind::Tiles)
+}
+
 /// Identifies what a tool's data was worked out from. The weak links keep each image's address
 /// from being reused while the key is held, so a new image can't be taken for an old one.
 #[derive(Clone)]
@@ -117,7 +123,7 @@ impl LayerTools {
 impl App {
     /// The selected layer has extras that need its input or output pixels.
     pub(crate) fn layer_tools_active(&self) -> bool {
-        self.open_layer().is_some_and(|o| o.filter.id() == "bragg" || o.filter.fft_overlay() || o.filter.live_tool_data() || o.filter.details_tab().is_some())
+        self.open_layer().is_some_and(|o| o.filter.id() == "bragg" || wants_data(o.filter.as_ref()))
     }
 
     /// Each frame: keep what the selected layer's extras need up to date.
@@ -176,7 +182,7 @@ impl App {
         tool.data_current = false;
         let overlay = o.filter.fft_overlay();
         let live = o.filter.live_tool_data();
-        if !overlay && !live && o.filter.details_tab().is_none() {
+        if !wants_data(o.filter.as_ref()) {
             return;
         }
         let Some((input, output)) = planes else { return };
@@ -388,6 +394,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_of_small_pictures_has_them_worked_out() {
+        let reg = browse_core::layers::Registry::builtin();
+        // Bragg's Outputs and Strain's Maps were never asked for once.
+        for id in ["bragg", "gpa", "patch_pca", "fft"] {
+            assert!(wants_data(reg.get(id).unwrap().as_ref()), "{id}");
+        }
+        assert!(!wants_data(reg.get("gaussian").unwrap().as_ref()));
+    }
     use browse_core::layers::Value;
 
     #[test]
