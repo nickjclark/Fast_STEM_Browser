@@ -41,6 +41,7 @@ pub(crate) fn sized(p: Plane, want: &ImageInfo, check: bool) -> Result<Plane, Fi
 }
 pub mod fft_view;
 pub mod filters;
+pub mod geometry;
 pub mod gpa;
 pub mod mains;
 pub mod pca_layer;
