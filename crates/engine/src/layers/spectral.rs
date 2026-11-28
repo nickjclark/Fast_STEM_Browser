@@ -865,19 +865,58 @@ pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[Aperture], remove: &[
     let (nx, bh) = (b.w / 2 + 1, b.h);
     // The border makes the FFT finer, so a spot and its disc cover more bins.
     let (ax, ay) = (b.w as f64 / w as f64 * bins[0], b.h as f64 / h as f64 * bins[1]);
-    let discs = |spots: &[Aperture]| stamp_apertures(spots, soft.clamp(0.0, 2.0), [ax, ay], b.w, nx, bh);
+    let discs = |spots: &[Aperture]| stamp_apertures(spots, soft.clamp(0.0, 2.0), [ax, ay], b.w, nx, bh, stop);
     if keep.is_empty() {
         return Ok(src.to_vec());
     }
-    let mask: Vec<f32> = if remove.is_empty() { discs(keep) } else { discs(keep).into_iter().zip(discs(remove)).map(|(k, r)| k * (1.0 - r)).collect() };
+    let mask: Vec<f32> = if remove.is_empty() { discs(keep)? } else { discs(keep)?.into_iter().zip(discs(remove)?).map(|(k, r)| k * (1.0 - r)).collect() };
     let mask = &mask;
     // Only spots kept: the smooth part holds the background near the edges and is left out.
     b.run(src, w, h, &waves, false, stop, |kx, ky, _| mask[kx * bh + ky])
 }
 
-/// Soft discs and boxes round `spots` and their mirrors on the stored half of an FFT `bw` wide,
-/// `nx` x `bh`.
-fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: usize, bh: usize) -> Vec<f32> {
+/// Stamp a box or polygon, `value` at each bin (in bins of the full image) inside the rectangle
+/// `x0..=x1` by `y0..=y1` of this FFT's bins, and its mirror image, on the stored half `mask`
+/// (`nx` x `bh`). Each stored column takes both the bins in it and the mirrors that land in it,
+/// so the columns are independent: on every core, with a stop between them. One thread with no
+/// stop took about 10 s for a 64-point polygon on a 16k image.
+#[allow(clippy::too_many_arguments)]
+fn stamp_region(mask: &mut [f32], bh: usize, a: [f64; 2], x: (isize, isize), y: (isize, isize), stop: &Stop, value: impl Fn([f64; 2]) -> Option<f32> + Sync) -> Res<()> {
+    let ((x0, x1), (y0, y1)) = (x, y);
+    mask.par_chunks_mut(bh).enumerate().try_for_each(|(kx, col)| {
+        let kx = kx as isize;
+        let (here, mirrored) = (kx >= x0 && kx <= x1, -kx >= x0 && -kx <= x1);
+        if !here && !mirrored {
+            return Ok(());
+        }
+        stop.check()?;
+        let mut put = |ky: isize, m: f32| {
+            let i = ky.rem_euclid(bh as isize) as usize;
+            if m > col[i] {
+                col[i] = m;
+            }
+        };
+        for ky in y0..=y1 {
+            if here {
+                if let Some(m) = value([kx as f64 / a[0], ky as f64 / a[1]]) {
+                    put(ky, m);
+                }
+            }
+            // The bin at (-kx, ky) is stored here, at (kx, -ky).
+            if mirrored {
+                if let Some(m) = value([-kx as f64 / a[0], ky as f64 / a[1]]) {
+                    put(-ky, m);
+                }
+            }
+        }
+        Ok::<(), Cancelled>(())
+    })
+}
+
+/// Soft discs, boxes and polygons round `spots` and their mirrors on the stored half of an FFT
+/// `bw` wide, `nx` x `bh`.
+#[allow(clippy::too_many_arguments)]
+fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: usize, bh: usize, stop: &Stop) -> Res<Vec<f32>> {
     let (ax, ay) = (a[0], a[1]);
     let mut mask = vec![0f32; nx * bh];
     // Stamp bin (kx, ky), or its mirror if it falls in the half that is not stored.
@@ -912,6 +951,8 @@ fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: us
     };
     // Only the bins this FFT holds: a box or polygon can reach past the finest frequency.
     let (lim_x, lim_y) = ((bw / 2) as isize, (bh / 2) as isize);
+    // Boxes and polygons after the discs, all columns at once.
+    let mut regions = Vec::new();
     for q in spots {
         let radius = q.radius.max(0.0);
         let fade = radius * soft;
@@ -923,15 +964,7 @@ fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: us
             let x1 = ((hi(0) * ax).ceil() as isize).min(lim_x);
             let y0 = ((lo(1) * ay).floor() as isize).max(-lim_y);
             let y1 = ((hi(1) * ay).ceil() as isize).min(bh as isize - 1 - lim_y);
-            for ky in y0..=y1 {
-                for kx in x0..=x1 {
-                    let p = [kx as f64 / ax, ky as f64 / ay];
-                    let d = if inside_polygon(p, poly) { 0.0 } else { polygon_edge_distance(p, poly) };
-                    if let Some(m) = falloff(d, fade) {
-                        put(kx, ky, m);
-                    }
-                }
-            }
+            regions.push((q, (x0, x1), (y0, y1)));
             continue;
         }
         match q.half {
@@ -959,19 +992,28 @@ fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: us
                 let x1 = (((q.at[0] + hx + fade) * ax).ceil() as isize).min(lim_x);
                 let y0 = (((q.at[1] - hy - fade) * ay).floor() as isize).max(-lim_y);
                 let y1 = (((q.at[1] + hy + fade) * ay).ceil() as isize).min(bh as isize - 1 - lim_y);
-                for ky in y0..=y1 {
-                    let ey = ((ky as f64 / ay - q.at[1]).abs() - hy).max(0.0);
-                    for kx in x0..=x1 {
-                        let ex = ((kx as f64 / ax - q.at[0]).abs() - hx).max(0.0);
-                        if let Some(m) = falloff(ex.hypot(ey), fade) {
-                            put(kx, ky, m);
-                        }
-                    }
-                }
+                regions.push((q, (x0, x1), (y0, y1)));
             }
         }
     }
-    mask
+    for (q, x, y) in regions {
+        let fade = q.radius.max(0.0) * soft;
+        match (&q.poly, q.half) {
+            (Some(poly), _) => stamp_region(&mut mask, bh, a, x, y, stop, |p| {
+                let d = if inside_polygon(p, poly) { 0.0 } else { polygon_edge_distance(p, poly) };
+                falloff(d, fade)
+            })?,
+            (None, Some(half)) => {
+                let (hx, hy) = (half[0].abs(), half[1].abs());
+                stamp_region(&mut mask, bh, a, x, y, stop, |p| {
+                    let (ex, ey) = (((p[0] - q.at[0]).abs() - hx).max(0.0), ((p[1] - q.at[1]).abs() - hy).max(0.0));
+                    falloff(ex.hypot(ey), fade)
+                })?
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(mask)
 }
 
 #[cfg(test)]
