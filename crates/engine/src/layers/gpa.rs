@@ -106,12 +106,66 @@ fn phase_gradient(spec: &[C], w: usize, h: usize, g: [f64; 2], sigma: f64, stop:
         .collect())
 }
 
+/// Reference samples, at most: the median of this many is the reference to well within the maps'
+/// own noise, and no list of every pixel is kept (8 bytes a pixel, 2 GB at 16k).
+const REFERENCE_SAMPLES: f64 = 1e6;
+
+/// The two spots' phase gradients less the reference's, and what turns them into strain.
+struct Gradients {
+    d1: Vec<[f32; 2]>,
+    d2: Vec<[f32; 2]>,
+    /// G^-1 x -(1 / 2 pi).
+    inv: [[f64; 2]; 2],
+    /// The spots' directions.
+    u: [[f64; 2]; 2],
+    /// The axes' turn, sine and cosine.
+    turn: (f64, f64),
+}
+
+impl Gradients {
+    /// Every map at pixel `i`, as [`maps`] gives them.
+    fn at(&self, i: usize) -> [f32; 8] {
+        let (a, b) = (self.d1[i], self.d2[i]);
+        let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
+        let inv = self.inv;
+        // D_ij = sum_a inv_ia Phi_aj.
+        let dxx = inv[0][0] * a[0] + inv[0][1] * b[0];
+        let dxy = inv[0][0] * a[1] + inv[0][1] * b[1];
+        let dyx = inv[1][0] * a[0] + inv[1][1] * b[0];
+        let dyy = inv[1][0] * a[1] + inv[1][1] * b[1];
+        let exy = 0.5 * (dxy + dyx);
+        let along = |u: [f64; 2]| u[0] * u[0] * dxx + 2.0 * u[0] * u[1] * exy + u[1] * u[1] * dyy;
+        let rot = 0.5 * (dyx - dxy);
+        let shear = (0.25 * (dxx - dyy).powi(2) + exy * exy).sqrt();
+        // The strain on the turned axes: R e R^T.
+        let (sa, ca) = self.turn;
+        let xx = dxx * ca * ca + 2.0 * exy * sa * ca + dyy * sa * sa;
+        let yy = dxx * sa * sa - 2.0 * exy * sa * ca + dyy * ca * ca;
+        let xy = (dyy - dxx) * sa * ca + exy * (ca * ca - sa * sa);
+        [along(self.u[0]), along(self.u[1]), xx, yy, xy, rot, 0.5 * (dxx + dyy), shear].map(|x| x as f32)
+    }
+}
+
 /// Every map at once at each pixel: along spot 1, along spot 2, exx, eyy, exy, rotation
 /// (radians), hydrostatic, max shear. Strains are fractions. x and y are the image's, turned by
 /// `axes` radians (towards y) for exx, eyy and exy. `reference` is the area strain is measured
 /// against, as fractions [left, top, right, bottom]; `None` for the whole image.
 #[allow(clippy::too_many_arguments)]
 pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
+    let gr = gradients(src, w, h, g, mask, axes, reference, stop)?;
+    Ok((0..w * h).into_par_iter().map(|i| gr.at(i)).collect())
+}
+
+/// One of the maps, `output` as in [`maps`]: an eighth of the memory of all of them.
+#[allow(clippy::too_many_arguments)]
+pub fn map(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, output: usize, stop: &Stop) -> Result<Vec<f32>, FilterError> {
+    let gr = gradients(src, w, h, g, mask, axes, reference, stop)?;
+    let o = output.min(7);
+    Ok((0..w * h).into_par_iter().map(|i| gr.at(i)[o]).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gradients(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Gradients, FilterError> {
     let det = g[0][0] * g[1][1] - g[0][1] * g[1][0];
     if det.abs() < 1e-12 {
         return Err(FilterError::Msg("The two spots are in one line".into()));
@@ -123,30 +177,32 @@ pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: 
     fft2(&mut spec, w, h, false, stop)?;
     let sigma = mask * g[0][0].hypot(g[0][1]).min(g[1][0].hypot(g[1][1]));
     let mut d1 = phase_gradient(&spec, w, h, g[0], sigma, stop)?;
+    stop.check()?;
     let mut d2 = phase_gradient(&spec, w, h, g[1], sigma, stop)?;
     drop(spec);
-    // The reference area's median gradient comes off: the whole image's, or a rectangle's.
-    let area: Vec<usize> = match reference {
-        Some(r) => {
-            // The pixels it covers, at least one each way, whichever corners it was given by.
-            let span = |a: f64, b: f64, n: usize| {
-                let lo = ((a.min(b).clamp(0.0, 1.0) * n as f64).floor() as usize).min(n - 1);
-                let hi = ((a.max(b).clamp(0.0, 1.0) * n as f64).ceil() as usize).clamp(lo + 1, n);
-                lo..hi
-            };
-            let (xs, ys) = (span(r[0], r[2], w), span(r[1], r[3], h));
-            ys.flat_map(|y| xs.clone().map(move |x| y * w + x)).collect()
-        }
-        None => (0..w * h).collect(),
+    stop.check()?;
+    // The reference area's median gradient comes off: the whole image's, or a rectangle's,
+    // from a regular sample of its pixels.
+    let span = |a: f64, b: f64, n: usize| {
+        // The pixels it covers, at least one each way, whichever corners it was given by.
+        let lo = ((a.min(b).clamp(0.0, 1.0) * n as f64).floor() as usize).min(n - 1);
+        let hi = ((a.max(b).clamp(0.0, 1.0) * n as f64).ceil() as usize).clamp(lo + 1, n);
+        lo..hi
     };
+    let (xs, ys) = match reference {
+        Some(r) => (span(r[0], r[2], w), span(r[1], r[3], h)),
+        None => (0..w, 0..h),
+    };
+    let step = ((xs.len() * ys.len()) as f64 / REFERENCE_SAMPLES).sqrt().ceil().max(1.0) as usize;
     for d in [&mut d1, &mut d2] {
         let median = |k: usize| {
-            let mut v: Vec<f32> = area.iter().map(|&i| d[i][k]).collect();
+            let mut v: Vec<f32> = ys.clone().step_by(step).flat_map(|y| xs.clone().step_by(step).map(move |x| (y, x))).map(|(y, x)| d[y * w + x][k]).collect();
             let mid = v.len() / 2;
             *v.select_nth_unstable_by(mid, f32::total_cmp).1
         };
         let m = [median(0), median(1)];
         d.par_iter_mut().for_each(|v| *v = [v[0] - m[0], v[1] - m[1]]);
+        stop.check()?;
     }
     // D = -(1 / 2 pi) G^-1 Phi, G rows g1, g2; Phi rows the two gradients.
     let k = -1.0 / (std::f64::consts::TAU * det);
@@ -155,29 +211,7 @@ pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: 
         let n = v[0].hypot(v[1]);
         [v[0] / n, v[1] / n]
     };
-    let (u1, u2) = (unit(g[0]), unit(g[1]));
-    let (sa, ca) = axes.sin_cos();
-    Ok(d1
-        .par_iter()
-        .zip(d2.par_iter())
-        .map(|(a, b)| {
-            let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
-            // D_ij = sum_a inv_ia Phi_aj.
-            let dxx = inv[0][0] * a[0] + inv[0][1] * b[0];
-            let dxy = inv[0][0] * a[1] + inv[0][1] * b[1];
-            let dyx = inv[1][0] * a[0] + inv[1][1] * b[0];
-            let dyy = inv[1][0] * a[1] + inv[1][1] * b[1];
-            let exy = 0.5 * (dxy + dyx);
-            let along = |u: [f64; 2]| u[0] * u[0] * dxx + 2.0 * u[0] * u[1] * exy + u[1] * u[1] * dyy;
-            let rot = 0.5 * (dyx - dxy);
-            let shear = (0.25 * (dxx - dyy).powi(2) + exy * exy).sqrt();
-            // The strain on the turned axes: R e R^T.
-            let xx = dxx * ca * ca + 2.0 * exy * sa * ca + dyy * sa * sa;
-            let yy = dxx * sa * sa - 2.0 * exy * sa * ca + dyy * ca * ca;
-            let xy = (dyy - dxx) * sa * ca + exy * (ca * ca - sa * sa);
-            [along(u1), along(u2), xx, yy, xy, rot, 0.5 * (dxx + dyy), shear].map(|x| x as f32)
-        })
-        .collect())
+    Ok(Gradients { d1, d2, inv, u: [unit(g[0]), unit(g[1])], turn: axes.sin_cos() })
 }
 
 /// sRGB (0 to 255) of an OKLCH colour: lightness 0 to 1, chroma, hue in radians. Chroma is taken
@@ -373,9 +407,10 @@ impl Filter for Gpa {
             return Err(FilterError::Msg("A spot is past this preview's resolution".into()));
         }
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
-        let m = maps(&p.data, p.w, p.h, g, v[MASK].num(), axes, reference(v), cx.stop)?;
         let o = v[OUTPUT].choice().min(OUTPUTS.len() - 1);
-        Ok(m.par_iter().map(|q| shown_value(o, q[o])).collect())
+        let mut m = map(&p.data, p.w, p.h, g, v[MASK].num(), axes, reference(v), o, cx.stop)?;
+        m.par_iter_mut().for_each(|q| *q = shown_value(o, *q));
+        Ok(m)
     }
 }
 
@@ -464,6 +499,18 @@ mod tests {
         // What doesn't depend on the axes doesn't change.
         for k in [0, 1, 5, 6, 7] {
             assert!((at(&m45, k) - at(&m0, k)).abs() < 1e-6, "map {k}");
+        }
+    }
+
+    #[test]
+    fn one_map_is_the_same_as_that_map_among_all_of_them() {
+        let n = 128;
+        let g = [[1.0 / 8.0, 0.0], [0.0, 1.0 / 10.0]];
+        let img: Vec<f32> = lattice(n, g, 0.01, 0.02);
+        let all = maps(&img, n, n, g, 0.2, 0.3, Some([0.1, 0.1, 0.5, 0.6]), &Stop::never()).unwrap();
+        for k in 0..8 {
+            let one = map(&img, n, n, g, 0.2, 0.3, Some([0.1, 0.1, 0.5, 0.6]), k, &Stop::never()).unwrap();
+            assert!(one.iter().zip(&all).all(|(a, b)| *a == b[k]), "map {k}");
         }
     }
 
