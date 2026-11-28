@@ -96,7 +96,13 @@ Filters
       work (with Nick, in the filter pass)
 - [x] Patch-PCA: a component left out stays out after a refit only if a new component matches it (cosine 0.9)
 - [ ] Crop, bin and rotate in the filter list; filters above them work on the smaller image;
-      comparisons and positions follow
+      comparisons and positions follow. Not built yet (28 Nov): every result is assumed the
+      original's size in about 45 places in the window and in the engine, video and saves. Plan:
+      (1) `Filter::output_size` and `output_info` (size and pixel size after it), the engine
+      building each layer's input from the one below; (2) the window drawing, measuring and
+      FFT-ing the result at its own size, positions on the image below mapped through the
+      layer; (3) Before/Residual/Split for a size-changing layer showing its input with the crop
+      drawn on it; (4) saves at the result's size with its pixel size. Each step with tests
 
 Bragg
 - [x] One filter with an Output choice (Lattice 1, Lattice 2, ..., the rest); its view shows each
