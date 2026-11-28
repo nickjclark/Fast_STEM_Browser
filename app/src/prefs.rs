@@ -194,7 +194,31 @@ fn deleted_note(left: usize) -> String {
 }
 
 fn worker(jobs: Receiver<Job>, done: Sender<Done>, cache: Arc<Cache>, mut dir: PathBuf, wake: egui::Context) {
-    for job in jobs {
+    let mut queue: std::collections::VecDeque<Job> = std::collections::VecDeque::new();
+    loop {
+        let job = match queue.pop_front() {
+            Some(j) => j,
+            None => match jobs.recv() {
+                Ok(j) => j,
+                Err(_) => return,
+            },
+        };
+        // Settings saved one after another: only the newest needs writing (one a second while
+        // flicking through images, which closing the window waited for).
+        let job = match job {
+            Job::Write(mut text) => {
+                queue.extend(jobs.try_iter());
+                while let Some(Job::Write(_)) = queue.front() {
+                    if let Some(Job::Write(t)) = queue.pop_front() {
+                        text = t;
+                    }
+                }
+                Job::Write(text)
+            }
+            j => j,
+        };
+        // Only these change the saved thumbnails; counting them reads the whole folder.
+        let recount = matches!(job, Job::ThumbsOn | Job::ThumbsOff | Job::EmptyThumbs | Job::Count | Job::Move(_));
         let out = match job {
             Job::Write(text) => write_settings(&text).err().map(|e| Done::Note(format!("Could not save settings: {e}"))),
             Job::DeleteSettings => delete_settings().map(Done::Note),
@@ -237,8 +261,10 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>, cache: Arc<Cache>, mut dir: P
         if let Some(d) = out {
             let _ = done.send(d);
         }
-        let (n, b) = count_thumbs(&dir);
-        let _ = done.send(Done::Count(n, b));
+        if recount {
+            let (n, b) = count_thumbs(&dir);
+            let _ = done.send(Done::Count(n, b));
+        }
         wake.request_repaint();
     }
 }
