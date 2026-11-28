@@ -141,7 +141,7 @@ Noise2Void
 - [ ] Fast everywhere: training on the processor and on a Mac too (images up to 4096 px, mostly
       smaller)
 - [ ] A time estimate before Train, from earlier runs on that computer, updated while training
-- [ ] Offline computers: install the add-on from a downloaded file, or copy its folder; the
+- [x] Offline computers: install the add-on from a downloaded file, or copy its folder; the
       manual's steps very short
 
 Spectrum images

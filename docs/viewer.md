@@ -912,6 +912,12 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   viewer's folder can't be written to. Installing needs the download's size free as well, for
   a while. Only the libraries are kept; each is checked against the package's own checksums.
 - **Settings › Noise2Void add-on** shows what is installed, its size and folder, and Remove.
+- **A computer without internet:**
+  1. On another computer, download the package from pytorch.org (the links are in
+     `crates/engine/src/n2v/addon.rs`, `packages`).
+  2. Copy the zip across, and click **Install from a file…**.
+
+  Or copy a `Noise2Void add-on` folder from a computer with the same system beside the viewer.
 - The trainer program, `n2v_train` (`n2v_train.exe` on Windows), comes with the viewer.
 
 **Denoise › Noise2Void…** opens its view in the image area:

@@ -293,6 +293,25 @@ impl App {
             });
             a.note = None;
             a.install = Some(Install { kind: pkg.kind, folder, pr, rx });
+            return;
+        }
+        // A computer without internet: the package fetched on another one.
+        if ui.add_enabled(can, egui::Button::new("Install from a file…")).clicked() {
+            let folder = folder.unwrap();
+            let future = rfd::AsyncFileDialog::new().add_filter("libtorch package", &["zip"]).pick_file();
+            let pr = Arc::new(Progress::default());
+            let (tx, rx) = channel();
+            let (pr2, f2, c) = (pr.clone(), folder.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let r = match pollster::block_on(future).map(|h| h.path().to_path_buf()) {
+                    Some(zip) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| addon::install_from_file(&zip, &f2, &pr2))).unwrap_or_else(|_| Err("The install stopped unexpectedly".into())),
+                    None => Err("No file chosen".into()),
+                };
+                let _ = tx.send(r);
+                c.request_repaint();
+            });
+            a.note = None;
+            a.install = Some(Install { kind: pkg.kind, folder, pr, rx });
         }
     }
 }

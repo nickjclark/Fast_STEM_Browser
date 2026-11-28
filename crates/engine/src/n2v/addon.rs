@@ -208,9 +208,39 @@ pub fn install(p: &Package, folder: &Path, pr: &Progress) -> Result<Addon, Strin
     let zip_path = folder.join("download.zip.part");
     let result = download(p, &zip_path, pr).and_then(|()| unpack(&zip_path, folder, pr));
     let _ = std::fs::remove_file(&zip_path);
+    finish(result, p.kind, folder)
+}
+
+/// Install from the same package downloaded on another computer, for one without internet
+/// (Nick, 28 Nov): checked as a download is, its kind read from what is in it.
+pub fn install_from_file(zip: &Path, folder: &Path, pr: &Progress) -> Result<Addon, String> {
+    let kind = package_kind(zip)?;
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let result = unpack(zip, folder, pr);
+    finish(result, kind, folder)
+}
+
+/// A package's kind, from its files, once its version is the one the trainer was built for.
+fn package_kind(zip: &Path) -> Result<Kind, String> {
+    let file = std::fs::File::open(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
+    let mut z = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| format!("Not a libtorch package: {e}"))?;
+    let mut version = String::new();
+    if let Ok(mut f) = z.by_name("libtorch/build-version") {
+        let _ = f.read_to_string(&mut version);
+    }
+    let version = version.trim();
+    if !version.starts_with(LIBTORCH) {
+        return Err(if version.is_empty() { "Not a libtorch package".into() } else { format!("This is libtorch {version}; the trainer needs {LIBTORCH}") });
+    }
+    let cuda = (0..z.len()).any(|i| z.by_index_raw(i).is_ok_and(|e| e.name().contains("torch_cuda")));
+    Ok(if cuda { Kind::Nvidia } else if cfg!(target_os = "macos") { Kind::Mac } else { Kind::Cpu })
+}
+
+/// After unpacking: `addon.json` written, or what was left half done cleared away.
+fn finish(result: Result<(), String>, kind: Kind, folder: &Path) -> Result<Addon, String> {
     match result {
         Ok(()) => {
-            let a = Addon { kind: p.kind, libtorch: LIBTORCH.into(), folder: folder.to_path_buf() };
+            let a = Addon { kind, libtorch: LIBTORCH.into(), folder: folder.to_path_buf() };
             let json = serde_json::to_string_pretty(&a).map_err(|e| e.to_string())?;
             std::fs::write(folder.join("addon.json"), json).map_err(|e| format!("{}: {e}", folder.display()))?;
             Ok(a)
@@ -331,6 +361,41 @@ mod tests {
         for bad in ["..\\..\\x", "..", "C:x", "a\\b"] {
             assert_eq!(wanted(&format!("libtorch/lib/{bad}.{ext}")), None, "{bad}");
         }
+    }
+
+    /// A package as pytorch.org's: its version file and one library.
+    fn package(path: &Path, version: &str, lib: &str) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let o = zip::write::FileOptions::default();
+        z.start_file("libtorch/build-version", o).unwrap();
+        z.write_all(version.as_bytes()).unwrap();
+        z.start_file(format!("libtorch/lib/{lib}"), o).unwrap();
+        z.write_all(b"library").unwrap();
+        z.start_file("libtorch/include/torch.h", o).unwrap();
+        z.write_all(b"header").unwrap();
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_package_brought_from_another_computer_installs() {
+        let ext = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let d = std::env::temp_dir().join(format!("stem_addon_file_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (zip, folder) = (d.join("libtorch.zip"), d.join("Noise2Void add-on"));
+        package(&zip, &format!("{LIBTORCH}+cu128"), &format!("torch_cuda.{ext}"));
+        let a = install_from_file(&zip, &folder, &Progress::default()).unwrap();
+        assert_eq!(a.kind, Kind::Nvidia);
+        assert!(folder.join("lib").join(format!("torch_cuda.{ext}")).is_file());
+        assert!(!folder.join("lib").join("torch.h").exists());
+        assert_eq!(read(&folder).map(|x| x.kind), Some(Kind::Nvidia));
+        // Another version is refused, and leaves what is installed alone.
+        let old = d.join("old.zip");
+        package(&old, "2.4.1+cpu", &format!("torch_cpu.{ext}"));
+        let e = install_from_file(&old, &folder, &Progress::default()).unwrap_err();
+        assert!(e.contains("2.4.1") && e.contains(LIBTORCH), "{e}");
+        assert!(folder.join("lib").join(format!("torch_cuda.{ext}")).is_file());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
