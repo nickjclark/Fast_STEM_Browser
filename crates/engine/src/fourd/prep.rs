@@ -11,6 +11,7 @@
 use rayon::prelude::*;
 
 use super::{Cell, Detector, Held, HeldData, com};
+use crate::layers::Stop;
 
 /// Pattern pixels brighter in the mean pattern than `ratio` times the median of their eight
 /// neighbours (and than the median plus `ratio` times the pattern's typical spread).
@@ -75,12 +76,21 @@ impl Held {
     /// Each pattern moved back by its shift (x, y) in pattern pixels, rounded to whole pixels:
     /// the pixel at p shows what was at p + shift. Pixels moved in from outside are 0.
     pub fn shifted(&self, shift: &[(f64, f64)]) -> Held {
+        self.shifted_while(shift, &Stop::never()).expect("never stopped")
+    }
+
+    /// As [`Held::shifted`], or `None` once `stop` says so: a full copy of the data, which Stop
+    /// must be able to end part-way.
+    pub fn shifted_while(&self, shift: &[(f64, f64)], stop: &Stop) -> Option<Held> {
         let n = self.n();
         let (h, w) = (self.det[0], self.det[1]);
         let s: Vec<(i64, i64)> = (0..n).map(|i| shift.get(i).map_or((0, 0), |v| (v.0.round() as i64, v.1.round() as i64))).collect();
-        fn go<T: Cell>(d: &[T], n: usize, h: usize, w: usize, s: &[(i64, i64)]) -> Vec<T> {
+        fn go<T: Cell>(d: &[T], n: usize, h: usize, w: usize, s: &[(i64, i64)], stop: &Stop) -> Vec<T> {
             let mut out = vec![T::default(); d.len()];
             out.par_chunks_mut(n.max(1)).enumerate().for_each(|(p, run)| {
+                if stop.check().is_err() {
+                    return;
+                }
                 let (py, px) = ((p / w) as i64, (p % w) as i64);
                 for (i, r) in run.iter_mut().enumerate() {
                     let (sy, sx) = (py + s[i].1, px + s[i].0);
@@ -92,16 +102,22 @@ impl Held {
             out
         }
         let data = match &self.data {
-            HeldData::U8(d) => HeldData::U8(go(d, n, h, w, &s)),
-            HeldData::U16(d) => HeldData::U16(go(d, n, h, w, &s)),
-            HeldData::F32(d) => HeldData::F32(go(d, n, h, w, &s)),
-            HeldData::Rank(_) => HeldData::F32(go(&self.runs(), n, h, w, &s)),
+            HeldData::U8(d) => HeldData::U8(go(d, n, h, w, &s, stop)),
+            HeldData::U16(d) => HeldData::U16(go(d, n, h, w, &s, stop)),
+            HeldData::F32(d) => HeldData::F32(go(d, n, h, w, &s, stop)),
+            HeldData::Rank(_) => HeldData::F32(go(&self.runs(), n, h, w, &s, stop)),
         };
-        Held::made(self.scan, self.det, self.bin, data)
+        stop.check().ok()?;
+        Some(Held::made(self.scan, self.det, self.bin, data))
     }
 
     /// The patterns binned `b` x `b` further.
     pub fn binned(&self, b: usize) -> Held {
+        self.binned_while(b, &Stop::never()).expect("never stopped")
+    }
+
+    /// As [`Held::binned`], or `None` once `stop` says so.
+    pub fn binned_while(&self, b: usize, stop: &Stop) -> Option<Held> {
         let b = b.max(1);
         let n = self.n();
         let (dh, dw) = (self.det[0] / b, self.det[1] / b);
@@ -113,9 +129,12 @@ impl Held {
                 }
             }
         };
-        fn fill<T: Cell>(dh: usize, dw: usize, n: usize, sum: &(dyn Fn(usize, &mut [f32]) + Sync)) -> Vec<T> {
+        fn fill<T: Cell>(dh: usize, dw: usize, n: usize, sum: &(dyn Fn(usize, &mut [f32]) + Sync), stop: &Stop) -> Vec<T> {
             let mut out = vec![T::default(); dh * dw * n];
             out.par_chunks_mut(n.max(1)).enumerate().for_each_init(|| vec![0f32; n], |buf, (p, run)| {
+                if stop.check().is_err() {
+                    return;
+                }
                 buf.fill(0.0);
                 sum(p, buf);
                 for (o, v) in run.iter_mut().zip(buf.iter()) {
@@ -126,10 +145,11 @@ impl Held {
         }
         // 8-bit counts binned fit in 16 bits up to 16 x 16; anything else is kept in floats.
         let data = match &self.data {
-            HeldData::U8(_) if b * b * 255 <= 65535 => HeldData::U16(fill(dh, dw, n, &sum)),
-            _ => HeldData::F32(fill(dh, dw, n, &sum)),
+            HeldData::U8(_) if b * b * 255 <= 65535 => HeldData::U16(fill(dh, dw, n, &sum, stop)),
+            _ => HeldData::F32(fill(dh, dw, n, &sum, stop)),
         };
-        Held::made(self.scan, [dh, dw], self.bin * b, data)
+        stop.check().ok()?;
+        Some(Held::made(self.scan, [dh, dw], self.bin * b, data))
     }
 
     /// Every pixel's run, written out as floats.
@@ -159,6 +179,16 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centring_and_binning_stop_when_asked() {
+        let held = Held::from_f32([3, 4], [4, 4], (0..16 * 12).map(|v| v as f32).collect());
+        let stopped = Stop::flag(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        assert!(held.binned_while(2, &stopped).is_none());
+        assert!(held.shifted_while(&[(1.0, 0.0); 12], &stopped).is_none());
+        let b = held.binned_while(2, &Stop::never()).unwrap();
+        assert_eq!((b.det, b.bin), ([2, 2], 2));
+    }
 
     #[test]
     fn a_hot_pixel_is_found_and_its_neighbours_are_not() {

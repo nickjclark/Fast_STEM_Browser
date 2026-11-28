@@ -345,7 +345,7 @@ pub(crate) struct FourDUi {
     /// The held data as a matrix, kept for further runs.
     prepared: Option<MatrixCell>,
     /// The matrix being made in the background: done yet, and how far it has got.
-    premaking: Option<(Arc<AtomicBool>, Arc<fourd::Progress>)>,
+    premaking: Option<(Arc<AtomicBool>, Arc<fourd::Progress>, Arc<AtomicBool>)>,
     comps: Option<Arc<Reduced>>,
     comp_job: Option<CompJob>,
     comp_note: Option<String>,
@@ -390,6 +390,8 @@ pub(crate) struct FourDUi {
     ssb_job: Option<SsbJob>,
     /// The mask changed while the SSB phase was shown: it is made again.
     ssb_again: bool,
+    /// Why centring or binning couldn't be done, shown where its bar was.
+    prep_note: Option<String>,
     guess_job: Option<GuessJob>,
     ssb_note: Option<String>,
     ssb_shown: bool,
@@ -410,6 +412,7 @@ impl FourDUi {
     /// current.
     fn mask_changed(&mut self) {
         self.stop_data_jobs();
+        self.stop_premaking();
         self.made = None;
         drop_later(self.prepared.take());
         self.ssb_prep = None;
@@ -417,9 +420,18 @@ impl FourDUi {
         self.ssb_again = self.source == Source::Ssb;
     }
 
+    /// Stop making PCA and NMF's matrix in the background: its data has changed or gone. It stays
+    /// listed until it has stopped, so that two are never made at once.
+    fn stop_premaking(&mut self) {
+        if let Some((_, _, s)) = &self.premaking {
+            s.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Forget everything made from the held data, which has just changed.
     fn forget_results(&mut self) {
         self.stop_data_jobs();
+        self.stop_premaking();
         self.rebuild = false;
         self.rebuilt_for = None;
         self.hot_mask = None;
@@ -674,13 +686,16 @@ impl App {
                 f.mask_changed();
             }
         }
-        // Stop on centring or binning: the filters go back to what the data has.
-        if f.prep_job.as_ref().is_some_and(|(s, _, _)| s.load(Ordering::Relaxed)) {
-            f.prep_job = None;
+        // Stop on centring or binning: the filters go back to what the data has at once. The copy
+        // being made stops within moments; nothing new starts until it has (two copies at once
+        // could take twice the memory), and what it sends is thrown away.
+        let stopping = f.prep_job.as_ref().is_some_and(|(s, _, _)| s.load(Ordering::Relaxed));
+        if stopping {
             (f.centre, f.bin) = f.applied;
         }
         if let Some((_, rx, _)) = &f.prep_job {
             match rx.try_recv() {
+                Ok(_) if stopping => f.prep_job = None,
                 Ok(Ok((held, applied))) => {
                     let held = Arc::new(held);
                     f.data_held = Some(held.clone());
@@ -691,11 +706,17 @@ impl App {
                     f.forget_results();
                 }
                 Ok(Err(e)) => {
-                    f.note = Some(e);
+                    // Said where the bar was; the filter goes back, so that it isn't tried again
+                    // every frame.
+                    f.prep_note = Some(e);
+                    (f.centre, f.bin) = f.applied;
                     f.prep_job = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
-                Err(mpsc::TryRecvError::Disconnected) => f.prep_job = None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    (f.centre, f.bin) = f.applied;
+                    f.prep_job = None;
+                }
             }
         } else if let Some(raw) = f.raw_held.clone().filter(|_| (f.centre, f.bin.max(1)) != f.applied) {
             let want = (f.centre, f.bin.max(1));
@@ -708,6 +729,8 @@ impl App {
                 f.forget_results();
             } else {
                 let stop = Arc::new(AtomicBool::new(false));
+                let st = Stop::flag(stop.clone());
+                f.prep_note = None;
                 let (tx, rx) = mpsc::channel();
                 let progress = fourd::Progress::new();
                 let pg = progress.clone();
@@ -716,13 +739,14 @@ impl App {
                         let mut h: Option<Held> = None;
                         if want.0 {
                             fourd::report(0.0, "Centring patterns");
-                            let (c, r) = fourd::bright_disc(&raw.mean, raw.det).ok_or("no bright disc to centre on")?;
+                            let (c, r) = fourd::bright_disc(&raw.mean, raw.det).ok_or("Centre patterns: no bright disc found to centre on")?;
                             let disc = Detector::ring(raw.det, c[0], c[1], 0.0, r);
-                            h = Some(raw.shifted(&prep::descan(&raw, &disc)));
+                            h = Some(raw.shifted_while(&prep::descan(&raw, &disc), &st).ok_or("stopped")?);
                         }
                         if want.1 > 1 {
                             fourd::report(0.5, "Binning patterns");
-                            h = Some(h.as_ref().map_or_else(|| raw.binned(want.1), |x| x.binned(want.1)));
+                            let from = h.as_ref().unwrap_or(&raw);
+                            h = Some(from.binned_while(want.1, &st).ok_or("stopped")?);
                         }
                         Ok((h.ok_or("nothing to do")?, want))
                     })();
@@ -751,7 +775,7 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => f.comp_job = None,
             }
         }
-        if f.premaking.as_ref().is_some_and(|(d, _)| d.load(Ordering::Relaxed)) {
+        if f.premaking.as_ref().is_some_and(|(d, _, _)| d.load(Ordering::Relaxed)) {
             f.premaking = None;
         }
         // PCA and NMF's matrix, made in the background once the data has settled; a new one only
@@ -1099,11 +1123,15 @@ impl App {
         let d2 = done.clone();
         let progress = fourd::Progress::new();
         let pg = progress.clone();
+        // Stopped when the data it is made from changes, or the file is left: what it made then
+        // would be thrown away.
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = Stop::flag(stop.clone());
         std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
-            let _ = cell.get_or_init(|| reduce::prepare(&held, held.bin, mask.as_deref(), &Stop::never()).map(Arc::new));
+            let _ = cell.get_or_init(|| reduce::prepare(&held, held.bin, mask.as_deref(), &st).map(Arc::new));
             d2.store(true, Ordering::Relaxed);
         }));
-        f.premaking = Some((done, progress));
+        f.premaking = Some((done, progress, stop));
     }
 
     /// Guess the probe's aberrations from the data, in the background.
@@ -1199,6 +1227,7 @@ impl App {
         if let Some((s, _, _)) = f.guess_job.take() {
             s.store(true, Ordering::Relaxed);
         }
+        f.stop_premaking();
         if let Some(open) = f.col_was.take() {
             self.col.open = open;
         }
@@ -1896,39 +1925,45 @@ impl App {
     pub(crate) fn fourd_jobs(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.pal;
         let f = &mut self.fourd;
-        let mut jobs: Vec<(f32, String, Arc<AtomicBool>)> = Vec::new();
+        let mut jobs: Vec<(f32, String, Option<Arc<AtomicBool>>)> = Vec::new();
         if let Some(j) = &f.job {
-            jobs.push((j.done.load(Ordering::Relaxed) as f32 / j.total.max(1) as f32, "Reading patterns".into(), j.stop.clone()));
+            jobs.push((j.done.load(Ordering::Relaxed) as f32 / j.total.max(1) as f32, "Reading patterns".into(), Some(j.stop.clone())));
         }
         if let Some((stop, _, pg)) = &f.prep_job {
             let (fr, what) = pg.get();
-            jobs.push((fr, what, stop.clone()));
+            let what = if stop.load(Ordering::Relaxed) { "Stopping".to_string() } else { what };
+            jobs.push((fr, what, Some(stop.clone())));
         }
         if let Some(j) = &f.comp_job {
             let (fr, what) = j.progress.get();
             let name = if j.method == Method::Pca { "PCA" } else { "NMF" };
-            jobs.push((fr, if what.is_empty() { name.into() } else { what }, j.stop.clone()));
+            jobs.push((fr, if what.is_empty() { name.into() } else { what }, Some(j.stop.clone())));
         }
         if let Some(j) = &f.ssb_job {
             let (fr, what) = j.progress.get();
-            jobs.push((fr, if what.is_empty() { "SSB".into() } else { what }, j.stop.clone()));
+            jobs.push((fr, if what.is_empty() { "SSB".into() } else { what }, Some(j.stop.clone())));
         }
         if let Some((stop, _, pg)) = &f.guess_job {
             let (fr, what) = pg.get();
-            jobs.push((fr, if what.is_empty() { "Guessing the probe".into() } else { what }, stop.clone()));
+            jobs.push((fr, if what.is_empty() { "Guessing the probe".into() } else { what }, Some(stop.clone())));
         }
-        if let Some((_, pg)) = &f.premaking {
-            // Can't be stopped part-way: its Stop does nothing harmful.
+        if let Some((_, pg, _)) = &f.premaking {
+            // Made by itself, for PCA and NMF to start at once: no Stop of its own (it stops when its
+            // data changes or the file is left).
             let (fr, what) = pg.get();
             let what = if what.is_empty() { "Making the matrix for PCA and NMF".to_string() } else { what };
-            jobs.push((fr, what, Arc::new(AtomicBool::new(false))));
+            jobs.push((fr, what, None));
         }
-        // Frames the reading had to leave at 0.
-        let note = f.raw_held.as_ref().filter(|h| h.unread.0 > 0).map(|h| {
+        // Frames the reading had to leave at 0, and why centring or binning couldn't be done.
+        let unread = f.raw_held.as_ref().filter(|h| h.unread.0 > 0).map(|h| {
             let n = h.unread.0;
             let first = h.unread.1.as_deref().map_or(String::new(), |e| format!(" ({e})"));
             format!("{n} {} couldn't be read and {} shown as 0{first}", if n == 1 { "frame" } else { "frames" }, if n == 1 { "is" } else { "are" })
         });
+        let note = match (unread, f.prep_note.as_ref().filter(|e| e.as_str() != "stopped")) {
+            (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+            (a, b) => a.or(b.cloned()),
+        };
         if jobs.is_empty() && note.is_none() {
             return;
         }
@@ -1943,8 +1978,10 @@ impl App {
             for (fr, what, stop) in jobs {
                 ui.horizontal(|ui| {
                     ui.add(egui::ProgressBar::new(fr).desired_width(ui.available_width() - 50.0).text(RichText::new(format!("{what}  {:.0} %", fr * 100.0)).size(11.5)));
-                    if ui.small_button("Stop").clicked() {
-                        stop.store(true, Ordering::Relaxed);
+                    if let Some(stop) = stop.filter(|s| !s.load(Ordering::Relaxed)) {
+                        if ui.small_button("Stop").clicked() {
+                            stop.store(true, Ordering::Relaxed);
+                        }
                     }
                 });
             }
