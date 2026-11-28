@@ -88,7 +88,7 @@ Filters
 - [x] Patch-PCA: automatic size 0.8 nm where 1 nm would be over about 64 px; the size in pixels
       under the slider; the slider in the bottom bar, not the side panel. Its view still needs
       work (with Nick, in the filter pass)
-- [ ] Patch-PCA: a component left out stays out after a refit only if a new component matches it
+- [x] Patch-PCA: a component left out stays out after a refit only if a new component matches it (cosine 0.9)
 - [ ] Crop, bin and rotate in the filter list; filters above them work on the smaller image;
       comparisons and positions follow
 

@@ -966,6 +966,17 @@ impl App {
         } else {
             p.stop_video();
         }
+        // A new Patch-PCA fit renumbers its components: the list left out follows what it found.
+        if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
+            for l in st.layers.iter_mut().filter(|l| l.filter.id() == "patch_pca") {
+                if let Some(out) = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone()) {
+                    if pca_layer::left_out(&l.params) != out {
+                        l.params[pca_layer::LEAVE_OUT_PARAM] = Value::Weights(out.iter().map(|n| *n as f64).collect());
+                        p.dirty = true;
+                    }
+                }
+            }
+        }
         while let Some(r) = p.engine.poll() {
             if r.source == id && active > 0 {
                 // The window has just computed this frame: the background run needn't.

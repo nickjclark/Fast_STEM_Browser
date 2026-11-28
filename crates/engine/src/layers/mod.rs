@@ -273,6 +273,9 @@ pub struct SlowReport {
     /// Peaks used, as (row, column).
     pub peaks: Arc<Vec<[u32; 2]>>,
     pub text: String,
+    /// After a new fit, the components left out, numbered in it (Patch-PCA): those of the settings'
+    /// list a new component matched, under its number. The window puts it in the settings.
+    pub left_out: Option<Vec<usize>>,
 }
 
 impl Cx<'_> {

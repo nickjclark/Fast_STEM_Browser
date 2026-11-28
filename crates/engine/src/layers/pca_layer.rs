@@ -323,7 +323,47 @@ fn maps(model: &PatchModel) -> ComponentMaps {
     }
 }
 
-fn report(cx: &Cx, model: &PatchModel, r: &Resolved, at: &Located, k: usize, channels: usize) {
+/// How closely two components must match, as the cosine of the angle between their patterns, for
+/// one left out of an earlier fit to stay out of a new one.
+const SAME_COMPONENT: f64 = 0.9;
+
+/// The components of `new` matching those numbered `out` (from 1) in `old`: each by the cosine of
+/// the angle between their patterns, best first, each new one used once. One with no match at
+/// `SAME_COMPONENT` is dropped, as is everything when the patches differ in size.
+fn matched_left_out(old: &PatchModel, new: &PatchModel, out: &[usize]) -> Vec<usize> {
+    let (a, b) = (&old.decomposition, &new.decomposition);
+    if a.n_cols != b.n_cols {
+        return Vec::new();
+    }
+    let cos = |p: &[f32], q: &[f32]| {
+        let (mut d, mut np, mut nq) = (0f64, 0f64, 0f64);
+        for (x, y) in p.iter().zip(q) {
+            d += *x as f64 * *y as f64;
+            np += (*x as f64).powi(2);
+            nq += (*y as f64).powi(2);
+        }
+        (d / (np * nq).sqrt().max(f64::MIN_POSITIVE)).abs()
+    };
+    let mut pairs: Vec<(f64, usize, usize)> = out
+        .iter()
+        .filter(|n| **n >= 1 && **n <= a.n_components)
+        .flat_map(|&n| (0..b.n_components).map(move |j| (n, j)))
+        .map(|(n, j)| (cos(a.component(n - 1), b.component(j)), n, j + 1))
+        .filter(|p| p.0 >= SAME_COMPONENT)
+        .collect();
+    pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let (mut taken_old, mut got) = (Vec::new(), Vec::new());
+    for (_, n, j) in pairs {
+        if !taken_old.contains(&n) && !got.contains(&j) {
+            taken_old.push(n);
+            got.push(j);
+        }
+    }
+    got.sort();
+    got
+}
+
+fn report(cx: &Cx, model: &PatchModel, r: &Resolved, at: &Located, k: usize, channels: usize, left_out: Option<Vec<usize>>) {
     let scree = model.decomposition.explained_ratio();
     let text = format!(
         "{} peaks, {} × {} px patches, {k} component{}{}",
@@ -340,6 +380,7 @@ fn report(cx: &Cx, model: &PatchModel, r: &Resolved, at: &Located, k: usize, cha
         suggested: model.suggested,
         peaks: Arc::new(model.centres[..model.n_peaks].to_vec()),
         text,
+        left_out,
     });
 }
 
@@ -527,16 +568,32 @@ impl Filter for PatchPca {
             let k = kept(s.components, &model);
             let mut built = model.rebuild(k, &s.exclude, s.mask_centre, &ctl).map_err(fail)?;
             built.restore_uncovered(&refs);
-            report(cx, &model, &resolved, &at, k, others.len() + 1);
+            report(cx, &model, &resolved, &at, k, others.len() + 1, None);
             emit(built.images.swap_remove(0), Quality::Complete);
             return Ok(());
         }
+        // A new fit's components are numbered afresh: what was left out of the last one stays out
+        // only where a new component matches it (Nick, 28 Nov), so the run leaves out nothing
+        // until the match is known.
+        let earlier = self.fit.lock().unwrap().as_ref().map(|f| f.model.clone()).filter(|_| !s.exclude.is_empty());
+        let mut s = s;
+        let asked = std::mem::take(&mut s.exclude);
+        if earlier.is_none() {
+            s.exclude = asked.clone();
+        }
         let scale = cx.info.nm_per_px().unwrap_or(0.0);
+        let remap = earlier.is_some();
         let r = patch::run_with_peaks(&refs, &at.peaks, &input.data, (at.distance / 3).max(2), input.w, input.h, scale, &s, &ctl, &mut |mut c, last| {
-            emit(c.swap_remove(0), if last { Quality::Complete } else { Quality::Interim })
+            emit(c.swap_remove(0), if last && !remap { Quality::Complete } else { Quality::Interim })
         })
         .map_err(fail)?;
-        report(cx, &r.model, &r.settings, &at, r.used_k, refs.len());
+        let left = earlier.map(|old| matched_left_out(&old, &r.model, &asked));
+        if let Some(out) = &left {
+            let mut built = r.model.rebuild(r.used_k, out, s.mask_centre, &ctl).map_err(fail)?;
+            built.restore_uncovered(&refs);
+            emit(built.images.swap_remove(0), Quality::Complete);
+        }
+        report(cx, &r.model, &r.settings, &at, r.used_k, refs.len(), left);
         *self.fit.lock().unwrap() = Some(Fit { input: input.clone(), patches, others, key, model: Arc::new(r.model), resolved: r.settings });
         Ok(())
     }
@@ -566,6 +623,36 @@ mod tests {
         let (stop, progress, note, slow) = (Stop::never(), AtomicU32::new(0), Mutex::new(None), Mutex::new(SlowReport::default()));
         let cx = Cx { info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: Some(&slow), second: None };
         f.iterate_marked(p, v, &cx, &mut |_, _| {}).unwrap();
+    }
+
+    /// The slow report of one run.
+    fn reported(f: &PatchPca, p: &Plane, v: &Params, info: &ImageInfo) -> SlowReport {
+        let (stop, progress, note, slow) = (Stop::never(), AtomicU32::new(0), Mutex::new(None), Mutex::new(SlowReport::default()));
+        let cx = Cx { info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: Some(&slow), second: None };
+        f.iterate_marked(p, v, &cx, &mut |_, _| {}).unwrap();
+        slow.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_left_out_component_stays_out_of_a_new_fit_only_if_one_matches_it() {
+        let f = PatchPca::default();
+        let p = lattice(160);
+        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        v[PATCH] = Value::Num(11.0);
+        v[COMPONENTS] = Value::Num(4.0);
+        v[LEAVE_OUT] = Value::Weights(vec![1.0]);
+        // The first fit has nothing to match against: the list as given, nothing reported back.
+        assert_eq!(reported(&f, &p, &v, &info).left_out, None);
+        // Another peak threshold: a new fit of the same lattice. Its first component is the same
+        // pattern, so it stays out.
+        v[THRESHOLD] = Value::Num(0.3);
+        assert_eq!(reported(&f, &p, &v, &info).left_out, Some(vec![1]));
+        // The same settings again: the fit is reused, nothing renumbered.
+        assert_eq!(reported(&f, &p, &v, &info).left_out, None);
+        // Another patch size: no pattern can match, so the list is cleared.
+        v[PATCH] = Value::Num(13.0);
+        assert_eq!(reported(&f, &p, &v, &info).left_out, Some(vec![]));
     }
 
     #[test]

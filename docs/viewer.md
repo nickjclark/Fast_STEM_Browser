@@ -812,7 +812,10 @@ image's measurements without picking any out.
   peak search leaves at the centre of the mean patch and the first component, over the radius
   set (0 is off), as the Python app's "fix centre c1". Both rebuild from the same fit, without
   running it again. Components left out stay with their own image when the filters follow you to
-  the next.
+  the next. When the filter fits again (other peak or patch settings), its components are
+  numbered afresh: one left out stays out under its new number if a new component has the same
+  pattern (cosine 0.9 or more), and is dropped from the list otherwise. Another patch size drops
+  them all.
 - **Noise scaling** (Auto, Poisson, None) and **Sub-pixel alignment** (Off, On), from the Python
   app's decompose step. Poisson suits counted electrons, None signed images such as iDPC; Auto is
   Poisson for one channel with no negative values. Sub-pixel alignment centres each patch on its
