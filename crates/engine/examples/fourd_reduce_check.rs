@@ -1,5 +1,9 @@
 //! Times PCA and NMF on a 4D-STEM file held at full size: cargo run --release -p browse_core
 //! --example fourd_reduce_check -- <file> [components]
+//!
+//! HOLD_BIN (default 1) holds the data binned, for computers without room for it whole (17 GB for
+//! a 515 x 515 scan of 64770 patterns); BINS (default 4,2,1) are the binnings decomposed, those
+//! finer than HOLD_BIN left out. STEM_NO_GPU set keeps everything on the processor.
 
 use std::time::Instant;
 
@@ -15,13 +19,16 @@ fn main() {
     let k: usize = args.get(2).map_or(8, |a| a.parse().unwrap());
     let c = fourd::open(&path).unwrap();
     let t = Instant::now();
-    let held = std::sync::Arc::new(c.hold(1, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap());
+    let hold_bin: usize = std::env::var("HOLD_BIN").map_or(1, |v| v.trim().parse().unwrap());
+    let held = std::sync::Arc::new(c.hold(hold_bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap());
     println!("held {:?} x {:?} in {:.1} s", held.scan, held.det, t.elapsed().as_secs_f64());
-    let mask = c.mask_binned(1, None);
+    let mask = c.mask_binned(hold_bin, None);
     // Centre of mass over a bright-field disc, the turn with least curl, and its integral.
     {
         use browse_core::fourd::{Detector, com};
-        let d = Detector::ring(held.det, 298.0, 273.0, 0.0, 40.0);
+        // The bright disc, found in the mean pattern as the viewer finds it.
+        let (c, r) = browse_core::fourd::bright_disc(&held.mean, held.det).unwrap_or(([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], held.det[0] as f64 / 8.0));
+        let d = Detector::ring(held.det, c[0], c[1], 0.0, r);
         let t = Instant::now();
         let cm = com::com(&held, &d);
         let t1 = t.elapsed().as_secs_f64();
@@ -31,7 +38,7 @@ fn main() {
         let _ = com::integrate(&x, &y, held.scan);
         println!("CoM over {} pixels: {:.1} ms; turn {deg:.1} deg (mirror {flip}): {:.0} ms more; integrated: {:.1} ms more", d.pixels.len(), t1 * 1e3, (t2 - t1) * 1e3, (t.elapsed().as_secs_f64() - t2) * 1e3);
     }
-    for bin in std::env::var("BINS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect::<Vec<usize>>()).unwrap_or(vec![4, 2, 1]) {
+    for bin in std::env::var("BINS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect::<Vec<usize>>()).unwrap_or(vec![4, 2, 1]).into_iter().filter(|b| *b >= hold_bin) {
     let prep = reduce::prepare(&held, bin, mask.as_deref(), &Stop::never()).unwrap();
     println!("binned {bin}: matrix made in {:.2} s", prep.secs);
     for method in [reduce::Method::Pca, reduce::Method::Nmf] {

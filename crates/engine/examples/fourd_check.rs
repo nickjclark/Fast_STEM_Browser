@@ -3,6 +3,9 @@
 //! round the centre of the mean pattern. For checking against HyperSpy or h5py by hand.
 //!
 //! cargo run --release -p browse_core --example fourd_check -- <file> [row col]
+//!
+//! HOLD_BINS (default 1,2) chooses the binnings held in memory: a full 515 x 515 scan of 64770
+//! patterns takes 17 GB, 2 x 2 8.6 GB, 4 x 4 2.1 GB.
 
 use std::time::Instant;
 
@@ -56,7 +59,8 @@ fn main() {
     let mean = |v: &Vec<f32>| v.iter().map(|a| *a as f64).sum::<f64>() / v.len() as f64;
     println!("image means: BF {:.2} ADF {:.2}", mean(&pass.images[0]), mean(&pass.images[1]));
     // Held in memory: the same images, quickly.
-    for bin in [1, 2] {
+    let bins: Vec<usize> = std::env::var("HOLD_BINS").map(|v| v.split(',').map(|x| x.trim().parse().unwrap()).collect()).unwrap_or(vec![1, 2]);
+    for bin in bins {
         let t = Instant::now();
         let held = c.hold(bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
         println!("held {bin}x{bin}: {:.1} GB in {:.2} s", c.held_size(bin) as f64 / 1e9, t.elapsed().as_secs_f64());
