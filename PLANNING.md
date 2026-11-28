@@ -199,6 +199,16 @@ Code and how to run it: `experiments/n2v_burn/` (README there).
     shape, costing ~25 s); CUDA graphs (1-2% in PyTorch, not reachable
     from tch-rs); torch.compile (needs Triton, not on Windows); stopping
     when the held-out loss levels off (too noisy, stopped too early).
+  - Denoising (28 Nov, RTX 5090, one model, 1024²): it ran in float32 on
+    the channels-last weights kept for training, and emptied the GPU
+    memory cache around every image: 64 ms. Keeping the cache 42 ms (the
+    same output); a channels-first copy of the weights for denoising 34 ms
+    (3e-5 at most on an image of about 100). Both done; the cache goes back
+    to the driver after 2 s with no command. Not done, Nick's call, as
+    they change the output: TF32 28 ms (0.006 at most, 0.007 % of the
+    output's spread), bfloat16 18 ms (0.37 at most, 0.35 %). Set aside:
+    cuDNN autotuning (with the cache kept, the tile size changes with the
+    free memory and every new size is tuned again: 5-8x slower).
 
 Current reading: train with tch-rs (libtorch).
 libtorch is too big to put in the app file, so it would be downloaded on

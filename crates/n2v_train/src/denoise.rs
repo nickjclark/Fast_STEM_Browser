@@ -9,6 +9,18 @@ use crate::deco;
 use crate::gpu::{self, channels_last};
 use crate::net::Net;
 
+/// The network as denoising runs it. On the card the weights are kept channels-last, the layout bfloat16
+/// training wants; in float32 that layout is half as fast (1024 x 1024: 42 to 34 ms, 4096 x 4096: 633 to 489 ms
+/// on an RTX 5090), so denoising uses a channels-first copy, made in about a millisecond. The output is the
+/// same to float32 rounding (3e-5 at most on an image of about 100).
+fn plain(net: &Net, dev: Device) -> Option<Net> {
+    net.cl.then(|| {
+        let mut n = Net::new(dev, net.depth, net.first_channels, net.first_kernel, false);
+        n.copy_from(net);
+        n
+    })
+}
+
 pub const MEMORY_FRACTION: f64 = 0.75; // of the free GPU memory, for one training or denoising pass
 const PASS_BYTES: f64 = 4.0 * (1u64 << 30) as f64; // one denoising pass at most: larger ones are not faster
 const BATCH_PIXELS: f64 = (1u64 << 20) as f64; // input pixels of several windows passed together at most
@@ -17,10 +29,12 @@ const BATCH_PIXELS: f64 = (1u64 << 20) as f64; // input pixels of several window
 /// padded frame and its output, from the bytes per pixel measured once on a 512 x 512 input (kept in bpp).
 /// CPU: PASS_BYTES at 1 kB per pixel.
 pub fn pass_pixels(net: &Net, dev: Device, frame_px: usize, bpp: &mut Option<f64>) -> f64 {
-    let Some(free) = gpu::free_memory(dev) else { return PASS_BYTES / 1024.0 };
+    let Some(free) = gpu::free_memory_kept(dev) else { return PASS_BYTES / 1024.0 };
     let b = match *bpp {
         Some(b) => b,
         None => {
+            let copy = plain(net, dev);
+            let net = copy.as_ref().unwrap_or(net);
             gpu::reset_peak(dev);
             let base = gpu::allocated(dev).0;
             let probe = Tensor::zeros([1, 1, 512, 512], (Kind::Float, dev));
@@ -32,7 +46,7 @@ pub fn pass_pixels(net: &Net, dev: Device, frame_px: usize, bpp: &mut Option<f64
             b
         }
     };
-    let free = gpu::free_memory(dev).unwrap_or(free);
+    let free = gpu::free_memory_kept(dev).unwrap_or(free);
     (PASS_BYTES.min(MEMORY_FRACTION * free - 2.0 * (frame_px * 4) as f64) / b).max(0.0)
 }
 
@@ -133,6 +147,8 @@ pub struct Render {
 
 /// The denoised h x w image in normalised units.
 pub fn render(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64, how: &Render) -> Vec<f32> {
+    let copy = plain(net, dev);
+    let net = copy.as_ref().unwrap_or(net);
     let mut out = if how.average_flips {
         let mut acc = vec![0f32; h * w];
         for (fy, fx) in [(false, false), (false, true), (true, false), (true, true)] {

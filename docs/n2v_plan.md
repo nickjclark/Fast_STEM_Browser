@@ -65,7 +65,10 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
 
 ## Live view
 
-- A training step takes 43 ms; denoising 1024² takes 0.06-0.1 s, 4096² about 1 s. The image
+- A training step takes 43 ms; denoising 1024² takes 0.06-0.1 s, 4096² about 1 s (RTX 4080
+  SUPER). On an RTX 5090, 28 Nov: a step 27.5 ms; denoising 512² 12 ms, 1024² 38 ms, 2048²
+  125 ms, 4096² 0.49 s, 1024² with Average flips 118 ms (from 19, 66, 202, 656 and 178 ms
+  before the channels-first copy and the kept cache, `PLANNING.md`, Noise2Void). The image
   updates about once a second. Up to 2048² the whole image is denoised each time; larger images
   update only the part on screen (plus 64 px of context), and the whole image when training
   ends or stops.

@@ -88,6 +88,7 @@ pub struct Net {
     pub vs: nn::VarStore,
     pub unet: UNet,
     pub depth: usize,
+    pub first_channels: i64,
     pub first_kernel: i64,
     pub cl: bool,
 }
@@ -104,7 +105,7 @@ impl Net {
                 }
             }
         }
-        Self { vs, unet, depth, first_kernel, cl }
+        Self { vs, unet, depth, first_channels, first_kernel, cl }
     }
 
     pub fn forward(&self, x: &Tensor, train: bool) -> Tensor {

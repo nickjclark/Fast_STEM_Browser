@@ -108,10 +108,33 @@ pub fn full_float32<T>(f: impl FnOnce() -> T) -> T {
 /// Free GPU memory in bytes after releasing libtorch's cache, counting other programs: the driver's figure
 /// (NVML), or the smaller of it and CUDA's. On Windows CUDA's alone misses other programs. None off CUDA.
 pub fn free_memory(dev: Device) -> Option<f64> {
+    cuda_index(dev)?;
+    release_cache(dev);
+    driver_free(dev)
+}
+
+/// Free GPU memory as free_memory gives it, without releasing libtorch's cache: what the cache holds unused
+/// counts as free. Emptying the cache and allocating again cost a third of a 1024 x 1024 denoise on Windows
+/// (64 to 42 ms on an RTX 5090); the cache is released when the trainer has had nothing to do for a moment.
+pub fn free_memory_kept(dev: Device) -> Option<f64> {
+    let i = cuda_index(dev)?;
+    let (mut a, mut r, mut p) = (0, 0, 0);
+    unsafe { shim_mem_stats(i, &mut a, &mut r, &mut p) }
+    driver_free(dev).map(|f| f + (r - a).max(0) as f64)
+}
+
+/// Gives libtorch's cached GPU memory back to the driver, for other programs (the viewer draws on the same
+/// card). No effect off CUDA.
+pub fn release_cache(dev: Device) {
+    if cuda_index(dev).is_some() {
+        unsafe { shim_empty_cache() }
+    }
+}
+
+fn driver_free(dev: Device) -> Option<f64> {
     let i = cuda_index(dev)?;
     let (mut c, mut t, mut n) = (0u64, 0u64, 0u64);
     unsafe {
-        shim_empty_cache();
         let cuda = shim_free_memory(&mut c, &mut t) == 0;
         let nvml = shim_free_nvml(i as u32, &mut n) == 0;
         match (cuda, nvml) {

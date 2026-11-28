@@ -11,7 +11,8 @@ pub mod proto;
 pub mod train;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tch::{Device, Kind, Tensor};
@@ -48,6 +49,9 @@ impl State {
     }
 }
 
+/// Time with no command after which denoising's GPU memory is given back.
+const IDLE: Duration = Duration::from_secs(2);
+
 fn denoise_cmd(st: &mut State, out: &mut Out, cmd: &Cmd) -> Result<(), String> {
     let v = &cmd.v;
     let h = v.get("h").and_then(|x| x.as_u64()).ok_or("denoise: no h")? as usize;
@@ -71,7 +75,6 @@ fn denoise_cmd(st: &mut State, out: &mut Out, cmd: &Cmd) -> Result<(), String> {
     st.set_bpp(&settings, bpp);
     let y: Vec<f32> = o.iter().map(|&x| (x as f64 * scale + mean) as f32).collect();
     out.send_f32(json!({"msg": "image", "step": steps, "final": true, "region": [0, 0, w, h]}), &y);
-    gpu::free_memory(st.dev);
     Ok(())
 }
 
@@ -142,7 +145,16 @@ pub fn run() {
     loop {
         let input = match st.pending.pop_front() {
             Some(i) => i,
-            None => rx.recv().unwrap_or(Input::End),
+            // The GPU memory denoising keeps goes back to the driver once nothing has come for a moment, so a
+            // run of frames reuses it and the viewer gets it back between them.
+            None => match rx.recv_timeout(IDLE) {
+                Ok(i) => i,
+                Err(RecvTimeoutError::Timeout) => {
+                    gpu::release_cache(st.dev);
+                    rx.recv().unwrap_or(Input::End)
+                }
+                Err(RecvTimeoutError::Disconnected) => Input::End,
+            },
         };
         match input {
             Input::End => break,
