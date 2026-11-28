@@ -301,7 +301,8 @@ panes to share the width differently.
 - **Both panes show the sum until you pick something on the other one.** The scan image is
   each pattern's total counts; the pattern is the sum of all the patterns.
   - **Click the scan image** to see the pattern at that scan position; **drag** a rectangle to
-    see the sum of its patterns. It follows the rectangle as you drag.
+    see the sum of its patterns. It follows the rectangle as you drag. While the patterns are
+    still being read, a click shows that one pattern straight from the file.
   - **Click the pattern** to see that pixel's scan image; **drag** a rectangle of pattern pixels
     to see their sum. On binned patterns a pixel is a binned one.
   - What is picked is outlined in white. **Sum**, at the pane's top right, goes back to the sum;

@@ -330,6 +330,10 @@ pub(crate) struct FourDUi {
     /// for the next as a rectangle is dragged out; and one being made.
     pick_sum: Option<([usize; 4], std::sync::Weak<Held>, Arc<Vec<f64>>)>,
     pick_job: Option<([usize; 4], std::sync::Weak<Held>, mpsc::Receiver<Vec<f64>>)>,
+    /// While the patterns are being read: the one picked on the scan image, read from the file
+    /// (row, column), and one being read.
+    early: Option<([usize; 2], Vec<f32>)>,
+    early_job: Option<([usize; 2], mpsc::Receiver<Result<Vec<f32>, String>>)>,
     /// The scan image being drawn is the 4D view's scan pane.
     pub scan_pane: bool,
     grab: Option<(usize, Part)>,
@@ -1257,10 +1261,16 @@ impl App {
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         let f = &mut self.fourd;
         let Some(held) = f.held.clone() else {
+            // While the patterns are read, one clicked on the scan image comes from the file.
+            if f.note.is_none() && self.fourd_early_pattern(ui, &resp, rect) {
+                return;
+            }
+            let f = &mut self.fourd;
             let text = match (&f.note, &f.job) {
                 (Some(e), _) => format!("Can't read the patterns: {e}"),
                 // How far, in the bar at the bottom left.
-                (None, Some(_)) => "The patterns show here once they are read".to_string(),
+                (None, Some(_)) if f.pick.is_some() => "A rectangle's sum shows once the patterns are read".to_string(),
+                (None, Some(_)) => "Click the scan image to see a pattern; all of them show once read".to_string(),
                 _ => String::new(),
             };
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), p.text2);
@@ -1497,6 +1507,67 @@ impl App {
         }
     }
 
+    /// While the patterns are being read: the pattern at the one scan position picked, read
+    /// from the file off the window's thread. False when there is none to show yet.
+    fn fourd_early_pattern(&mut self, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) -> bool {
+        let (look, map) = (self.disp.pattern, self.disp.shown(Slot::Pattern));
+        let f = &mut self.fourd;
+        let (Some(cube), Some([y, x, y1, x1])) = (f.cube.clone(), f.pick) else { return false };
+        if y1.saturating_sub(y) * x1.saturating_sub(x) != 1 {
+            return false;
+        }
+        if let Some((at, rx)) = &f.early_job {
+            match rx.try_recv() {
+                Ok(r) => {
+                    if let Ok(pat) = r {
+                        f.early = Some((*at, pat));
+                    }
+                    f.early_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(16)),
+                Err(mpsc::TryRecvError::Disconnected) => f.early_job = None,
+            }
+        }
+        if f.early.as_ref().is_none_or(|e| e.0 != [y, x]) && f.early_job.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let (c2, ctx) = (cube.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(c2.pattern(y, x));
+                ctx.request_repaint();
+            });
+            f.early_job = Some(([y, x], rx));
+        }
+        let Some((at, pat)) = &f.early else { return false };
+        let lim = look.limits();
+        let look_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (look.log, lim.lo.to_bits(), lim.hi.to_bits(), lim.gamma.to_bits(), map).hash(&mut h);
+            h.finish()
+        };
+        // Keyed apart from any held data's, which replaces it once read.
+        let key = (Some([at[0], at[1], at[0] + 1, at[1] + 1]), usize::MAX, look_key);
+        if f.tex_for != Some(key) || f.tex.is_none() {
+            let (img, hist) = pattern_picture(pat, cube.det, Spread::Counts { log: look.log }, lim, map);
+            f.pat_hist = hist;
+            match &mut f.tex {
+                Some(t) => t.set(img, egui::TextureOptions::NEAREST),
+                None => f.tex = Some(ui.ctx().load_texture("4d pattern", img, egui::TextureOptions::NEAREST)),
+            }
+            f.tex_for = Some(key);
+        }
+        f.pz.apply_fit(rect, cube.det[1] as f32, cube.det[0] as f32);
+        f.pz.input(ui, resp, rect, false);
+        let pz = f.pz;
+        let painter = ui.painter_at(rect);
+        if let Some(t) = &f.tex {
+            let r = Rect::from_min_max(pz.to_screen(rect, Vec2::ZERO), pz.to_screen(rect, Vec2::new(cube.det[1] as f32, cube.det[0] as f32)));
+            painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        painter.text(rect.left_top() + Vec2::new(8.0, 30.0), egui::Align2::LEFT_TOP, format!("({}, {})", at[1], at[0]), egui::FontId::proportional(12.0), Color32::WHITE);
+        true
+    }
+
     /// The pattern's right-click menu: its contrast, colour map and view.
     fn fourd_pattern_menu(&mut self, resp: &egui::Response) {
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -1576,7 +1647,8 @@ impl App {
     /// the image all of them. True while a drag is picking.
     pub(crate) fn fourd_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
         let f = &mut self.fourd;
-        let Some(scan) = f.held.as_ref().map(|h| h.scan) else { return false };
+        // From the file's own shape while the patterns are being read.
+        let Some(scan) = f.held.as_ref().map(|h| h.scan).or(f.cube.as_ref().map(|c| c.scan)) else { return false };
         let at = |q: Pos2| view.to_image(rect, q);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             f.scan_drag = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);
