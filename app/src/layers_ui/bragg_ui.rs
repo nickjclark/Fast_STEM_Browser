@@ -84,6 +84,9 @@ pub(crate) struct BraggUi {
     /// The FFT of the layer's input, for snapping, and the image it is of.
     map: Option<(Weak<Vec<f32>>, Arc<FftMap>)>,
     job: Option<(Weak<Vec<f32>>, Receiver<Option<FftMap>>)>,
+    /// The image whose FFT couldn't be made (under 16 px a side, or no numbers in it): not tried
+    /// again every frame, which started a thread a frame and kept the window redrawing.
+    failed: Option<Weak<Vec<f32>>>,
     /// Clicks made before the FFT was ready, with the tool they were made with.
     pending: Vec<([f64; 2], f64, Tool)>,
     pub(crate) tool: Tool,
@@ -264,12 +267,16 @@ impl App {
         if let Some((k, rx)) = &b.job {
             match rx.try_recv() {
                 Ok(r) => {
-                    if let Some(map) = r {
-                        b.map = Some((k.clone(), Arc::new(map)));
+                    match r {
+                        Some(map) => b.map = Some((k.clone(), Arc::new(map))),
+                        None => b.failed = Some(k.clone()),
                     }
                     b.job = None;
                 }
-                Err(TryRecvError::Disconnected) => b.job = None,
+                Err(TryRecvError::Disconnected) => {
+                    b.failed = Some(k.clone());
+                    b.job = None;
+                }
                 Err(TryRecvError::Empty) => {}
             }
         }
@@ -284,6 +291,10 @@ impl App {
             return;
         }
         if b.job.as_ref().is_some_and(|j| current(&j.0)) {
+            return;
+        }
+        if b.failed.as_ref().is_some_and(|f| current(f)) {
+            b.pending.clear();
             return;
         }
         // Clicks waiting for the old image's FFT no longer apply.
