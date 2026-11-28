@@ -98,7 +98,7 @@ Bragg
       the chosen Output, not yet all at once
 - [ ] Rectangle and polygon apertures drawn on the FFT
 - [x] A fitted lattice sets Patch-PCA's Peak distance by default (unless set by hand)
-- [ ] Measuring offers the fitted lattice's spacings and angle
+- [x] Measuring offers the fitted lattice's spacings and angle
 - [x] Keep filters: the lattice comes to the next image with the filter off until Fit; each
       image's spots and lattices kept until the viewer closes; Fit easier to find. Built 28 Nov: Fit in the
       accent colour while off, Fit all
@@ -112,8 +112,8 @@ FFT
 Scale
 - [x] Measure › Set scale: an FFT spot or Bragg lattice and its known spacing, a line of known
       length, or a typed pixel size; for this image or every image in the folder at the same
-      magnification; saved files carry it. Built 28 Nov, from an FFT spot; from a
-      Bragg lattice (averaging its spots) still to do
+      magnification; saved files carry it. Built 28 Nov: from an FFT spot, a line,
+      a typed size or a Bragg lattice
 - [x] An image without a scale shows "Unknown scale" in the scale bar's place, in the contrast
       colour; clicking it opens Set scale
 

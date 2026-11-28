@@ -235,7 +235,8 @@ pub(crate) fn item_print(it: &Item, h: &mut impl std::hash::Hasher) {
 /// pixel) and its spacing, or a line (pixels) and its length.
 fn pixel_size_from(how: usize, measured: Option<f64>, typed: f64) -> Option<f64> {
     let nm = match how {
-        0 => typed * measured?,
+        // A spot, or a lattice's finest spot: cycles per pixel.
+        0 | 3 => typed * measured?,
         1 => typed / measured?,
         _ => typed,
     };
@@ -491,6 +492,21 @@ impl App {
         self.measure.tool.is_some() || !self.measurements().is_empty() || self.measure.set_scale
     }
 
+    /// The lattices of the FFT peak masks (Bragg) on this image, switched on, in stack order.
+    pub(crate) fn bragg_lattices(&self, key: u64) -> Vec<browse_core::layers::bragg::Object> {
+        use browse_core::layers::bragg::{self, Shape};
+        self.layers.current_layers(key, self.channel).iter().filter(|l| l.on && l.filter.id() == "bragg").flat_map(|l| bragg::objects(&l.params[bragg::OBJECTS])).filter(|o| matches!(o.shape, Shape::Lattice(_))).collect()
+    }
+
+    /// The first lattice's two spacings and the angle between its spots, for the Measure panel.
+    fn lattice_line(&self, key: u64, s: &Scale) -> Option<String> {
+        let l = *self.bragg_lattices(key).first()?;
+        let d = |g: [f64; 2]| 1.0 / g[0].hypot(g[1]);
+        let angle = |g: [f64; 2]| g[1].atan2(g[0]).to_degrees();
+        let between = (angle(l.g[0]) - angle(l.g[1])).abs() % 180.0;
+        Some(format!("Lattice  {}  ·  {}  ·  {:.1}°", length_text(d(l.g[0]), s), length_text(d(l.g[1]), s), between.min(180.0 - between)))
+    }
+
     /// This image's measurements on itself and on its FFT, for the undo history.
     pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Vec<(u8, Vec<Item>)> {
         [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.clone()))).collect()
@@ -538,7 +554,7 @@ impl App {
         let by_hand = self.hand_scales.of(&own);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Set scale").size(12.5).strong().color(p.text));
-            for (i, name) in ["Spot", "Line", "Pixel size"].iter().enumerate() {
+            for (i, name) in ["Spot", "Line", "Pixel size", "Lattice"].iter().enumerate() {
                 if ui.selectable_label(self.measure.scale_how == i, *name).clicked() {
                     self.measure.scale_how = i;
                 }
@@ -564,6 +580,10 @@ impl App {
                 let pick = self.measure.chosen.and_then(|c| self.measure.sets.get(&((sel, self.channel), ON_IMAGE))?.get(c)).filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).or(lines.last().copied());
                 let len = pick.map(|i| (i.pts[1][0] - i.pts[0][0]).hypot(i.pts[1][1] - i.pts[0][1]));
                 (len, len.map_or("Draw a Distance".to_string(), |l| format!("Line: {} px", number(l))), "Length")
+            }
+            3 => {
+                let d = self.bragg_lattices(sel).first().and_then(|l| browse_core::layers::bragg::finest_spacing(std::slice::from_ref(l)));
+                (d.map(|d| 1.0 / d), d.map_or("Fit a lattice in the FFT peak mask".to_string(), |d| format!("Lattice: {} px", number(d))), "Spacing")
             }
             _ => (None, String::new(), "Pixel size"),
         };
@@ -1012,6 +1032,9 @@ impl App {
         // In Split image both halves are measured: Before on the left, After on the right.
         let split = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == crate::compare::ViewMode::SplitImage;
         let mut clear = false;
+        if let Some(t) = (image.1 == ON_IMAGE).then(|| self.lattice_line(image.0 .0, &s)).flatten() {
+            ui.label(RichText::new(t).size(11.5).color(p.text2));
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Measurements").size(12.5).strong().color(p.text));
             if let Some(t) = tool {

@@ -738,6 +738,11 @@ the top of the measurements panel, three ways:
 - **Line:** draw a Distance across something of known length (the chosen one, else the newest),
   type the length.
 - **Pixel size:** type it.
+- **Lattice:** with a lattice fitted in the FFT peak mask, type its finest spacing; the fit uses
+  many spots, so this is the most exact.
+
+With a lattice fitted, the measurements panel also shows its two spacings and the angle between
+its spots.
 
 **Set** applies it to this image, or with **All like it in this folder** ticked, to every image
 in the folder of the same size recorded with the same pixel size (within 0.5 %), or with none.
