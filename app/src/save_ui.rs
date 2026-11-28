@@ -210,6 +210,23 @@ fn confirmed_path(mut path: PathBuf, kind: Kind) -> (PathBuf, IfExists) {
     (path, IfExists::Refuse)
 }
 
+/// Whether `a` and `b` name the same file: as written, or once the folders are worked out (on
+/// Windows, letters of either case name the same file).
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let full = |p: &std::path::Path| std::fs::canonicalize(p).ok().or_else(|| std::path::absolute(p).ok());
+    let (fa, fb) = (full(a), full(b));
+    let eq = |x: &std::path::Path, y: &std::path::Path| if cfg!(windows) { x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase() } else { x == y };
+    eq(a, b) || fa.zip(fb).is_some_and(|(x, y)| eq(&x, &y))
+}
+
+/// The name offered for a save beside `source`: never the source's own, which a click on the
+/// system's "Replace?" would overwrite with the viewer's copy.
+fn offered_name(source: &std::path::Path, stem: &str, tail: &str, ext: &str) -> String {
+    let name = format!("{stem}{tail}.{ext}");
+    let own = source.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name));
+    if own { format!("{stem}{tail}_copy.{ext}") } else { name }
+}
+
 fn human(b: u64) -> String {
     if b >= 1 << 30 {
         format!("{:.2} GB", b as f64 / (1u64 << 30) as f64)
@@ -358,7 +375,7 @@ impl App {
         let source = d.capture.file.clone();
         let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
         let tail = if d.what == What::Processed { "_processed" } else { "" };
-        let rx = self.ask_path(&source, format!("{stem}{tail}.{}", d.kind.ext()), d.kind);
+        let rx = self.ask_path(&source, offered_name(&source, &stem, tail, d.kind.ext()), d.kind);
         self.save.picking = Some((rx, Picking::Save(d)));
     }
 
@@ -371,6 +388,11 @@ impl App {
 
     fn begin(&mut self, d: &Dialog, path: PathBuf) {
         let (path, if_exists) = confirmed_path(path, d.kind);
+        // The file being viewed is never written over: it is the data the save is made from.
+        if same_file(&path, &d.capture.file) {
+            self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+            return;
+        }
         self.begin_at(&d.capture, d.kind, d.what, d.all_channels, d.sixteen_bit, d.scale_bar, path, if_exists);
     }
 
@@ -657,5 +679,16 @@ mod tests {
         assert_eq!(on_close(true, false, true), OnClose::StopThenClose);
         // A save slow to stop can't hold the window open.
         assert_eq!(on_close(true, true, false), OnClose::Close);
+    }
+
+    #[test]
+    fn the_file_viewed_is_never_offered_or_written_over() {
+        let src = std::path::Path::new("data/scan.tif");
+        assert_eq!(offered_name(src, "scan", "", "tif"), "scan_copy.tif");
+        assert_eq!(offered_name(src, "scan", "_processed", "tif"), "scan_processed.tif");
+        assert_eq!(offered_name(src, "scan", "", "hspy"), "scan.hspy");
+        assert!(same_file(src, std::path::Path::new("data/./scan.tif")));
+        assert_eq!(same_file(src, std::path::Path::new("data/SCAN.tif")), cfg!(windows));
+        assert!(!same_file(src, std::path::Path::new("data/scan_copy.tif")));
     }
 }
