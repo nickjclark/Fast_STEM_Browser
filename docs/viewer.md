@@ -428,7 +428,8 @@ Design, timings and what is still to come: `docs/4dstem_design.md`.
 ### Opening and moving between folders
 
 - **Open:** the Open Folder button at the top left, File > Open Folder (Ctrl+O), File > Open File,
-  or drop a file or folder on the window.
+  or drop a file or folder on the window. With nothing open, the image area offers Open Folder
+  and the recent folders. The window's title is the selected file's name.
 - **Back, Forward, Up:** the buttons at the top of the left panel, Alt+Left, Alt+Right, Alt+Up,
   Backspace (except while typing) and the mouse's back and forward buttons. Back and Forward
   return to the file you had selected and the same scroll position. Up can go all the way to the
