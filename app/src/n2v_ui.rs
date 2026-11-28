@@ -390,7 +390,7 @@ impl App {
             let pinch = ui.input(|i| i.zoom_delta());
             if let (Some(ptr), true) = (resp.hover_pos(), pinch != 1.0) {
                 let before = u.pz.to_image(rect, ptr);
-                u.pz.zoom = (u.pz.zoom * pinch).clamp(0.02, 64.0);
+                u.pz.zoom = crate::pane::zoomed(u.pz.zoom, pinch);
                 u.pz.center = before - (ptr - rect.center()) / u.pz.zoom;
                 u.pz.fit = false;
             }

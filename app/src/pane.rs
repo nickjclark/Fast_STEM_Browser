@@ -69,12 +69,19 @@ impl PanZoom {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 let before = self.to_image(r, ptr);
-                self.zoom = (self.zoom * (scroll / 300.0).exp()).clamp(0.02, 64.0);
+                self.zoom = zoomed(self.zoom, (scroll / 300.0).exp());
                 self.center = before - (ptr - r.center()) / self.zoom;
                 self.fit = false;
             }
         }
     }
+}
+
+/// `zoom` times `by`, kept between 1/50 and 64 screen points a pixel, or wherever fitting put it:
+/// a tiny image fits above 64, a huge one below 1/50, and the wheel mustn't then jump the other
+/// way.
+pub fn zoomed(zoom: f32, by: f32) -> f32 {
+    (zoom * by).clamp(0.02f32.min(zoom), 64.0f32.max(zoom))
 }
 
 /// How one picture is coloured.
@@ -192,6 +199,14 @@ mod tests {
         s.begin_frame();
         assert_eq!(s.slot("main right"), a);
         assert_eq!(s.slot("small pane"), b);
+    }
+
+    #[test]
+    fn the_wheel_never_zooms_the_wrong_way() {
+        // Fitted beyond the usual limits: zooming on moves the right way, never back.
+        assert!(zoomed(100.0, 1.1) >= 100.0 && zoomed(100.0, 0.9) < 100.0);
+        assert!(zoomed(0.01, 0.9) <= 0.01 && zoomed(0.01, 1.1) > 0.01);
+        assert_eq!(zoomed(1.0, 1000.0), 64.0);
     }
 
     #[test]
