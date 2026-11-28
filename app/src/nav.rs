@@ -28,6 +28,11 @@ pub(crate) enum ListRes {
     Opened { generation: u64, dir: PathBuf, listing: Listing, ms: f64, file: Option<PathBuf> },
     Failed { generation: u64, path: PathBuf, message: String },
     Changed { generation: u64, listing: Listing },
+    /// The folder being watched can't be read just now (a network share or a drive gone for a
+    /// moment): the listing stays, and it is checked again less often.
+    Unreachable { generation: u64, message: String },
+    /// It can be read again.
+    Reachable { generation: u64 },
 }
 
 /// Plain words for why a folder can't be opened.
@@ -73,6 +78,8 @@ fn lister(rx: Receiver<ListReq>, tx: Sender<ListRes>, back: Sender<ListReq>, wak
     let latest = Arc::new(AtomicU64::new(0));
     let mut watch: Option<(u64, Watch)> = None;
     let mut gap = Duration::from_secs(1);
+    // The watched folder couldn't be read at the last check.
+    let mut unreachable = false;
     loop {
         match rx.recv_timeout(gap) {
             Ok(ListReq::Open { generation, path, recursive }) => {
@@ -99,16 +106,26 @@ fn lister(rx: Receiver<ListReq>, tx: Sender<ListRes>, back: Sender<ListReq>, wak
                 if generation == latest.load(Ordering::Relaxed) {
                     watch = Some((generation, w));
                     gap = poll_gap(took);
+                    unreachable = false;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
                 let Some((generation, w)) = &mut watch else { continue };
                 let generation = *generation;
+                // A folder that can't be read for a moment keeps its listing and its watch: it is
+                // tried again, less often, and the window says so. Only opening it can fail.
                 if let Err(e) = std::fs::read_dir(&w.dir) {
-                    let _ = tx.send(ListRes::Failed { generation, path: w.dir.clone(), message: explain(&e) });
-                    watch = None;
-                    wake();
+                    if !unreachable {
+                        unreachable = true;
+                        let _ = tx.send(ListRes::Unreachable { generation, message: explain(&e) });
+                        wake();
+                    }
+                    gap = (gap * 2).clamp(Duration::from_secs(2), Duration::from_secs(60));
                     continue;
+                }
+                if std::mem::take(&mut unreachable) {
+                    let _ = tx.send(ListRes::Reachable { generation });
+                    wake();
                 }
                 let t = Instant::now();
                 let changed = w.poll();
@@ -237,6 +254,7 @@ impl App {
         self.quiet_open = false;
         self.loading = true;
         self.list_error = None;
+        self.list_warning = None;
         self.sel_dir = None;
         self.path_text = path.to_string_lossy().into_owned();
         self.folder = Some(path.clone());
@@ -590,6 +608,9 @@ impl App {
     /// Message in the left panel when there's nothing to list. True if one was shown.
     pub(crate) fn list_message(&mut self, ui: &mut egui::Ui) -> bool {
         let p = self.pal;
+        if let Some(w) = self.list_warning.as_ref().filter(|_| self.list_error.is_none()) {
+            ui.add(egui::Label::new(RichText::new(w).size(11.5).color(p.warn)).wrap());
+        }
         if self.folder.is_none() {
             // The path above already says no folder is open.
             self.visible = 0..0;
@@ -638,5 +659,40 @@ impl App {
             let g = ui.painter().layout(f.to_string_lossy().into_owned(), egui::FontId::proportional(12.0), p.text3, (rect.width() - 40.0).max(80.0));
             ui.painter().galley(egui::pos2(rect.center().x - g.size().x / 2.0, rect.center().y + 6.0), g, p.text3);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder that can't be read for a moment (here renamed away and back) keeps its listing:
+    /// the window is told it can't be reached, then that it can again, never that it failed.
+    #[test]
+    fn a_folder_gone_for_a_moment_is_watched_on() {
+        let base = std::env::temp_dir().join(format!("stem_watch_{}", std::process::id()));
+        let (dir, away) = (base.join("shown"), base.join("away"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.tif"), b"x").unwrap();
+        // A rename can meet a folder that is being read at that moment: try a few times.
+        let rename = |a: &Path, b: &Path| {
+            for _ in 0..50 {
+                if std::fs::rename(a, b).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("can't rename {}", a.display());
+        };
+        let (tx, rx) = spawn_lister(|| {});
+        tx.send(ListReq::Open { generation: 1, path: dir.clone(), recursive: false }).unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(20)).expect("an answer from the lister");
+        assert!(matches!(next(), ListRes::Opened { generation: 1, .. }));
+        rename(&dir, &away);
+        assert!(matches!(next(), ListRes::Unreachable { generation: 1, .. }));
+        rename(&away, &dir);
+        assert!(matches!(next(), ListRes::Reachable { generation: 1 }));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

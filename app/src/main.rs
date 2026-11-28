@@ -131,6 +131,8 @@ struct App {
     open_gen: u64,
     loading: bool,
     list_error: Option<String>,
+    /// The folder shown can't be read just now: the listing stays, and it is tried again.
+    list_warning: Option<String>,
     picking: Option<Receiver<Option<PathBuf>>>,
     /// Rows on screen (folders and images), the scroll position, and one to go back to.
     view_rows: std::ops::Range<usize>,
@@ -169,6 +171,8 @@ struct App {
     channel: usize,
     shown: Option<Arc<Loaded>>,
     pending: Option<(u64, usize, Instant, bool)>,
+    /// Frames drawn with the image of `pending` shown: its timing is dropped after a few.
+    pending_frames: u32,
     last_switch: Option<Switch>,
     switches: Vec<Switch>,
     /// Pan and zoom of the main image, and of the image when it is in the small pane.
@@ -352,6 +356,7 @@ impl App {
             open_gen: 0,
             loading: false,
             list_error: None,
+            list_warning: None,
             picking: None,
             view_rows: 0..0,
             scroll_y: 0.0,
@@ -380,6 +385,7 @@ impl App {
             channel: 0,
             shown: None,
             pending: None,
+            pending_frames: 0,
             last_switch: None,
             switches: vec![],
             im: pane::PanZoom::default(),
@@ -512,6 +518,7 @@ impl App {
         self.request_loads(forward);
         // Time the switch (online-only files are never read, so there is nothing to time).
         self.pending = None;
+        self.pending_frames = 0;
         if let Some(e) = self.sel_entry().filter(|e| !e.online) {
             let pre = self.loader.get(e.key, self.channel).is_some();
             self.pending = Some((e.key, self.channel, Instant::now(), pre));
@@ -694,6 +701,16 @@ impl App {
                         self.on_failed(path, message);
                     }
                 }
+                ListRes::Unreachable { generation, message } => {
+                    if generation == self.open_gen {
+                        self.list_warning = Some(format!("{message}: can't reach the folder just now. Trying again."));
+                    }
+                }
+                ListRes::Reachable { generation } => {
+                    if generation == self.open_gen {
+                        self.list_warning = None;
+                    }
+                }
                 ListRes::Changed { generation, listing: l } => {
                     if generation == self.open_gen {
                         let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.newest_first);
@@ -836,6 +853,16 @@ impl App {
                         self.last_switch = Some(sw);
                         self.pending = None;
                     }
+                }
+            }
+            // Once the image is shown its copy to the card is seen within a frame or two. When it
+            // never is (no image pane drawn, as with the Noise2Void view open, or a filter's result
+            // or a 4D detector image drawn instead of the file's own pixels), the timing goes, so
+            // that the window doesn't redraw for ever waiting for it.
+            if self.pending.is_some() && self.shown.as_ref().is_some_and(|s| s.key == k && s.channel == ch) {
+                self.pending_frames += 1;
+                if self.pending_frames > 10 {
+                    self.pending = None;
                 }
             }
         }
@@ -992,6 +1019,7 @@ impl App {
         self.request_loads(true);
         if let Some(e) = self.sel_entry() {
             self.pending = Some((e.key, ch, Instant::now(), self.loader.get(e.key, ch).is_some()));
+            self.pending_frames = 0;
         }
     }
 }
@@ -1186,7 +1214,9 @@ impl eframe::App for App {
         if busy && !self.primary_drawn {
             pane::pump(&ctx);
         }
-        if self.bench.is_some() || self.pending.is_some() || copies_need_drawing(busy) || self.layers.needs_repaint() {
+        // Waiting for an image to be read needs no redraws: the reader wakes the window.
+        let shown_pending = self.pending.is_some_and(|(k, ch, ..)| self.shown.as_ref().is_some_and(|s| s.key == k && s.channel == ch));
+        if self.bench.is_some() || shown_pending || copies_need_drawing(busy) || self.layers.needs_repaint() {
             ctx.request_repaint();
         }
     }
