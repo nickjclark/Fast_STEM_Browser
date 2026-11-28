@@ -88,8 +88,13 @@ pub fn system_ram() -> Option<u64> {
     }
     #[cfg(target_os = "macos")]
     {
-        let o = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
-        return String::from_utf8_lossy(&o.stdout).trim().parse().ok();
+        // It doesn't change while the viewer runs, and asking starts a process: asked once, not
+        // at every memory check (one for every image read).
+        static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        return *RAM.get_or_init(|| {
+            let o = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+            String::from_utf8_lossy(&o.stdout).trim().parse().ok()
+        });
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
