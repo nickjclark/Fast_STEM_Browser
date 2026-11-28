@@ -147,9 +147,19 @@ pub fn memory_free(held: u64) -> Option<u64> {
     }
 }
 
+thread_local! {
+    static LEVEL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// The level the calling thread was lowered to by [`background_priority`], 0 if never.
+pub fn priority_level() -> i32 {
+    LEVEL.with(|l| l.get())
+}
+
 /// Lower the calling thread's priority, so background work never delays the window.
 /// `level`: 1 = slightly below normal (image loading), 2 = lowest (thumbnails).
 pub fn background_priority(level: i32) {
+    LEVEL.with(|l| l.set(level));
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};

@@ -708,10 +708,16 @@ impl Mains {
                 let stop = Stop::flag(r.cancel.clone());
                 let report = |f: f64| r.progress.store((f * 1000.0) as u32, Ordering::Relaxed);
                 let measure = || mains::measure(&r.input.data, r.input.w, r.input.h, r.timing, &r.orders, &stop, &report);
-                let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2);
-                match rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(|_| crate::background_priority(1)).build() {
-                    Ok(pool) => pool.install(measure),
-                    Err(_) => measure(),
+                // One pool kept for every measurement: a new one each time made and ended about 30
+                // threads for every frame of a video.
+                static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+                let pool = POOL.get_or_init(|| {
+                    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2);
+                    rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("mains-{i}")).start_handler(|_| crate::background_priority(1)).build().ok()
+                });
+                match pool {
+                    Some(pool) => pool.install(measure),
+                    None => measure(),
                 }
             }));
             *r.done.lock().unwrap() = Some(match end {
