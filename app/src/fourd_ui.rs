@@ -644,13 +644,15 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => f.comp_job = None,
             }
         }
-        // PCA and NMF's matrix, made in the background once the data has settled.
-        if f.prepared.is_none() && f.data_held.is_some() && f.job.is_none() && f.prep_job.is_none() && f.comp_job.is_none() {
-            self.fourd_premake();
-        }
-        let f = &mut self.fourd;
         if f.premaking.as_ref().is_some_and(|(d, _)| d.load(Ordering::Relaxed)) {
             f.premaking = None;
+        }
+        // PCA and NMF's matrix, made in the background once the data has settled; a new one only
+        // when the last has finished. Making it can't be stopped, and two at once (Hot pixels
+        // ticked, or the Cross dragged, while one was being made) each took a full copy, the
+        // second finding the graphics card already full.
+        if f.prepared.is_none() && f.premaking.is_none() && f.data_held.is_some() && f.job.is_none() && f.prep_job.is_none() && f.comp_job.is_none() {
+            self.fourd_premake();
         }
         // Each scan position's total, for big detectors, once for each held data read as is.
         if let Some(h) = f.held.clone().filter(|h| !h.is_rebuilt()) {
