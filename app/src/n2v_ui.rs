@@ -925,7 +925,12 @@ impl App {
                     _ => meta["source"].as_str().map(|s| format!("trained on {s}")).unwrap_or_else(|| "model".into()),
                 };
                 let model = Model::new(name, bytes, meta);
-                if self.add_layer(Arc::new(Noise2Void::with(model))) {
+                // As the view showed it: its Average flips and Output.
+                let set = [
+                    (n2v::filter::FLIPS, browse_core::layers::Value::Choice(usize::from(u.settings.average_flips))),
+                    (n2v::filter::OUTPUT, browse_core::layers::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
+                ];
+                if self.use_model_filter(Arc::new(Noise2Void::with(model)), &set) {
                     self.n2v.open = false;
                 } else {
                     self.n2v.message = Some(("No image for the filter: select one, then Use as filter again".into(), true));

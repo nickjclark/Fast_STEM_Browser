@@ -898,8 +898,10 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 - **Save model…** writes a `.safetensors` file with the settings, the losses and the pixel size
   in its header. **Load model…** reads one and shows what it does to the image straight away;
   it warns when the image's pixel size is more than 10 % from the model's.
-- **Use as filter** puts the model in the filter stack as a Noise2Void filter and closes the
-  view. It works like any slow filter: on the current frame, or **Run on all N frames**, and
+- **Use as filter** puts the model in the filter stack as a Noise2Void filter, with the view's
+  Average flips and Output, and closes the view. It goes at the bottom of the stack, on the
+  image as the model learnt it, or in the place of a Noise2Void filter already there (two would
+  denoise the image twice). It works like any slow filter: on the current frame, or **Run on all N frames**, and
   its result saves like any other. The filter keeps its model for the session; a saved
   stack recalls it without the model.
 - The trainer is a separate program, so a crash on the graphics card can't take the viewer

@@ -1069,6 +1069,31 @@ impl App {
         true
     }
 
+    /// Put a model's filter (Noise2Void) in the image's stack with settings `set` (setting,
+    /// value): in the place of one of the same filter already there, which would denoise the
+    /// image a second time, else at the bottom, on the image as the model learnt it. Select it and
+    /// run it. False if there is no image.
+    pub(crate) fn use_model_filter(&mut self, f: Arc<dyn Filter>, set: &[(usize, Value)]) -> bool {
+        let Some(src) = self.layers.source.clone() else { return false };
+        let st = self.layers.stacks.entry((src.id.0, src.id.1)).or_default();
+        let mut layer = Layer::new(f, &src.info);
+        for (i, v) in set {
+            if let Some(p) = layer.params.get_mut(*i) {
+                *p = v.clone();
+            }
+        }
+        let id = layer.id;
+        match st.layers.iter().position(|l| l.filter.id() == layer.filter.id()) {
+            Some(i) => st.layers[i] = layer,
+            None => st.layers.insert(0, layer),
+        }
+        self.layers.set_selection(vec![id]);
+        self.layers.before = false;
+        self.layers.dirty = true;
+        self.layers.slow_want.insert(id);
+        true
+    }
+
     /// Add a new layer of the same filter just above layer `below`, select it, and open its first
     /// view of its own (Patch-PCA's Peaks), if it has one.
     pub(crate) fn add_layer_above(&mut self, below: u64) {
