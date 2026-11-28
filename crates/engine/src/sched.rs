@@ -228,12 +228,16 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
         let t = Instant::now();
         let size = sh.cache.size;
         // A bug or a malformed file must not kill the worker: a panic becomes an error.
-        let full = || {
-            let r = reader::open(&e.path, 0).and_then(|im| Ok((thumb::full(&im, size)?, ThumbMeta::of(&im).with_facts(&e.path))));
+        let finish = |im: &reader::Image| {
+            let r = thumb::full(im, size).map(|t| (t, ThumbMeta::of(im).with_facts(&e.path)));
             if let Ok((t, m)) = &r {
                 sh.cache.write(e.key, 0, t, m);
             }
             (Stage::Final, false, r)
+        };
+        let full = || match reader::open(&e.path, 0) {
+            Ok(im) => finish(&im),
+            Err(err) => (Stage::Final, false, Err(err)),
         };
         let run = std::panic::AssertUnwindSafe(|| match stage {
             Stage::Rough => match sh.cache.read(e.key, 0) {
@@ -243,7 +247,11 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
                     (sh.wake)();
                     full()
                 }
-                None => (Stage::Rough, false, reader::open(&e.path, 0).and_then(|im| Ok((thumb::rough(&im, size)?, ThumbMeta::of(&im))))),
+                None => match reader::open(&e.path, 0) {
+                    // Read whole when opened: the final thumbnail now, not a second open later.
+                    Ok(im) if im.read_at_open() => finish(&im),
+                    r => (Stage::Rough, false, r.and_then(|im| Ok((thumb::rough(&im, size)?, ThumbMeta::of(&im))))),
+                },
             },
             Stage::Final => full(),
         });

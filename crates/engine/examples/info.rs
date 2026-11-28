@@ -15,8 +15,10 @@ fn main() {
         }
         let p = std::path::Path::new(&a);
         let name = p.file_name().unwrap().to_string_lossy();
+        let t_open = std::time::Instant::now();
         match browse_core::reader::open(p, 0) {
             Ok(im) => {
+                println!("{name}: opened in {:.1} ms{}", t_open.elapsed().as_secs_f64() * 1e3, if im.read_at_open() { ", every pixel read then" } else { "" });
                 let t = std::time::Instant::now();
                 let f = im.frame().unwrap();
                 let ms = t.elapsed().as_secs_f64() * 1e3;

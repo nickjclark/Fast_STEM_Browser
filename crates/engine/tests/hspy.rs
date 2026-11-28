@@ -38,6 +38,11 @@ fn check_two(compression: Compression, name: &str) {
 
     let a = reader::open(&p, 0).unwrap();
     assert_eq!((a.w, a.h, a.frames), (W, H, 1));
+    // A compressed (or chunked) file is read whole when opened, so its thumbnail is made from
+    // that one read.
+    if compression != Compression::None {
+        assert!(a.read_at_open());
+    }
     assert_eq!(a.channels, ["HAADF", "Series"]);
     assert_eq!((a.scale, a.unit.as_str()), (Some(0.0125), "nm"));
     assert_eq!(a.frame().unwrap(), img);

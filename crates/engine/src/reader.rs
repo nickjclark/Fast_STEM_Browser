@@ -745,6 +745,13 @@ fn floats(n: usize) -> Result<Vec<f32>, String> {
 }
 
 impl Image {
+    /// Every pixel was read when the file was opened (compressed files, TIFFs decoded whole, a 4D
+    /// file's first image): reading them again costs nothing more, and opening it again costs it
+    /// all again.
+    pub fn read_at_open(&self) -> bool {
+        self.mem.is_some()
+    }
+
     /// Read bytes of the pixel data: from the file, or from memory for compressed files.
     fn read(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
         match &self.mem {
