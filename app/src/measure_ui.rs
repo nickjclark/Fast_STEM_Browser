@@ -325,6 +325,12 @@ impl Item {
     }
 
     /// Work out the profile or statistics on one half (`side`) if the pixels or the shape changed.
+    /// The measurement without what was worked out from the pixels (a profile can be a few
+    /// hundred kB), which is worked out again when it is next drawn: for the undo history.
+    fn bare(&self) -> Item {
+        Item { tool: self.tool, pts: self.pts.clone(), colour: self.colour, width: self.width, result: None, other: None, recip: self.recip, spans: self.spans.clone() }
+    }
+
     fn update(&mut self, side: usize, plane: u64, pixels: &Pixels, s: &Scale) {
         if !matches!(self.tool, Tool::Profile | Tool::Region(_)) {
             return;
@@ -509,7 +515,7 @@ impl App {
 
     /// This image's measurements on itself and on its FFT, for the undo history.
     pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Vec<(u8, Vec<Item>)> {
-        [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.clone()))).collect()
+        [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.iter().map(Item::bare).collect()))).collect()
     }
 
     /// The same, without copying them, for its fingerprint.
