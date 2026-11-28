@@ -4,9 +4,11 @@
 //! On the FFT (the left half of the main area while the layer is selected):
 //! - a click snaps an aperture onto the spot under it, or, with Hexagon or Rectangle chosen,
 //!   starts a lattice from it (Rectangle takes two clicks); with Box chosen, a drag draws a box;
+//!   with Polygon chosen, clicks place its points, and a click on the first point or a
+//!   double-click closes it;
 //! - dragging an aperture moves it; dragging a lattice's aperture turns and stretches the whole
 //!   lattice so that spot follows the pointer; dragging an aperture's rim changes the radius, and
-//!   a box's edge its size; a box is moved by its centre;
+//!   a box's edge its size; a box or polygon is moved by its centre;
 //! - right-click on an aperture deletes what it belongs to.
 //!
 //! Frequencies are in cycles per pixel, as the filter stores them (`browse_core::layers::bragg`).
@@ -16,7 +18,7 @@ use std::sync::{Arc, Weak};
 
 use browse_core::fmt_len;
 use browse_core::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Seed, fit_lattice, kind_of_pair, moire, spacing_and_angle};
-use browse_core::layers::bragg::{self, MAX_ORDER, OBJECTS, Object, RADIUS, Shape};
+use browse_core::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
 use browse_core::layers::fft_view::FftImage;
 use browse_core::layers::{ImageInfo, Plane, Stop, Value};
 use browse_core::measure::Scale;
@@ -47,16 +49,19 @@ pub(crate) enum Tool {
     Rectangle,
     /// A box drawn on the FFT by dragging.
     Box,
+    /// A polygon placed point by point.
+    Polygon,
 }
 
 impl Tool {
-    const ALL: [Tool; 4] = [Tool::Spot, Tool::Hexagon, Tool::Rectangle, Tool::Box];
+    const ALL: [Tool; 5] = [Tool::Spot, Tool::Hexagon, Tool::Rectangle, Tool::Box, Tool::Polygon];
     fn name(self) -> &'static str {
         match self {
             Tool::Spot => "+ Spot",
             Tool::Hexagon => "+ Hexagon",
             Tool::Rectangle => "+ Rectangle",
             Tool::Box => "+ Box",
+            Tool::Polygon => "+ Polygon",
         }
     }
 }
@@ -101,6 +106,8 @@ pub(crate) struct BraggUi {
     first: Option<[f64; 2]>,
     /// Box: the corner the drag began at and the one under the pointer.
     drawing: Option<([f64; 2], [f64; 2])>,
+    /// Polygon: the points placed so far.
+    poly: Vec<[f64; 2]>,
     grab: Option<Grab>,
     /// A right-click deleted something: the FFT's own menu stays shut this time.
     pub(crate) took_right: bool,
@@ -199,6 +206,8 @@ fn hit(list: &[Object], f: &Frame, radii: &[f64], q: Pos2) -> Option<Hit> {
         let (inside, rim) = if list[obj].shape == Shape::Box {
             let e = box_edges(&list[obj], f, at, q);
             (d <= HIT, e[0] || e[1])
+        } else if list[obj].shape == Shape::Polygon {
+            (d <= HIT, false)
         } else {
             let r = (radii.get(obj).copied().unwrap_or(0.0) * f.per_freq()) as f32;
             (d <= r.max(HIT), r > 2.0 * RIM && (d - r).abs() <= RIM)
@@ -246,6 +255,12 @@ fn spacing_text(d_px: f64, info: &ImageInfo) -> String {
     }
 }
 
+/// A polygon of these points can be closed by a click at `q`: on its first point, in screen
+/// points.
+fn closes_polygon(pts: &[[f64; 2]], f: &Frame, q: Pos2) -> bool {
+    pts.len() >= 3 && q.distance(f.to_screen(pts[0])) <= HIT
+}
+
 fn shape_name(s: Shape) -> &'static str {
     match s {
         Shape::Spot => "Spot",
@@ -253,6 +268,7 @@ fn shape_name(s: Shape) -> &'static str {
         Shape::Lattice(LatticeKind::Rectangular) => "Rect",
         Shape::Lattice(LatticeKind::Oblique) => "Oblique",
         Shape::Box => "Box",
+        Shape::Polygon => "Polygon",
     }
 }
 
@@ -356,8 +372,8 @@ impl App {
         let b = &mut self.layers.extras.bragg;
         b.note = None;
         let added = match tool {
-            // Drawn by dragging instead.
-            Tool::Box => None,
+            // Drawn by dragging, or point by point, instead.
+            Tool::Box | Tool::Polygon => None,
             Tool::Spot => Some(Object::spot(p.freq, true)),
             Tool::Hexagon => {
                 let g = fitted(&map, &Seed::new(LatticeKind::Hexagonal, vec![p.freq]), 1).unwrap_or_else(|e| {
@@ -437,7 +453,7 @@ impl App {
                     Grab::Edge { obj: h.obj, centre: h.at, edges: box_edges(&list[h.obj], &f, h.at, q) }
                 } else if h.rim {
                     Grab::Rim { obj: h.obj, centre: h.at }
-                } else if matches!(shape, Shape::Spot | Shape::Box) {
+                } else if matches!(shape, Shape::Spot | Shape::Box | Shape::Polygon) {
                     Grab::Spot { obj: h.obj, sign: h.sign }
                 } else {
                     Grab::Point { obj: h.obj, at: h.at, basis: list[h.obj].g }
@@ -473,7 +489,8 @@ impl App {
                 match g {
                     Grab::Spot { obj, sign } => {
                         if let Some(x) = list.get_mut(obj) {
-                            x.g[0] = [sign * to[0], sign * to[1]];
+                            // A polygon's points go with its centre.
+                            *x = x.moved_by([sign * to[0] - x.g[0][0], sign * to[1] - x.g[0][1]]);
                         }
                         o.vals[OBJECTS] = bragg::to_value(&list);
                     }
@@ -514,6 +531,12 @@ impl App {
             return true;
         }
         if resp.secondary_clicked() {
+            // A polygon being placed: given up.
+            if !self.layers.extras.bragg.poly.is_empty() {
+                self.layers.extras.bragg.poly.clear();
+                self.layers.extras.bragg.took_right = true;
+                return true;
+            }
             if let Some(h) = resp.interact_pointer_pos().and_then(|q| hit(&list, &f, &r_freq, q)) {
                 let mut list = list.clone();
                 list.remove(h.obj);
@@ -523,6 +546,25 @@ impl App {
                 return true;
             }
             return false;
+        }
+        if resp.clicked() && tool == Tool::Polygon {
+            let Some(q) = resp.interact_pointer_pos() else { return true };
+            let b = &mut self.layers.extras.bragg;
+            let close = resp.double_clicked() || closes_polygon(&b.poly, &f, q);
+            if !close {
+                b.poly.push(f.at(q));
+            }
+            if (close || b.poly.len() >= MAX_POINTS) && b.poly.len() >= 3 {
+                let pts = std::mem::take(&mut b.poly);
+                if let Some(obj) = Object::polygon(pts, true) {
+                    let mut list = list.clone();
+                    list.push(obj);
+                    o.vals[OBJECTS] = bragg::to_value(&list);
+                    self.layers.extras.bragg.tool = Tool::Spot;
+                    self.apply_settings(&o, (true, false, true));
+                }
+            }
+            return true;
         }
         if resp.clicked() {
             let Some(q) = resp.interact_pointer_pos() else { return true };
@@ -540,8 +582,9 @@ impl App {
             self.bragg_place(f.at(q), rho.max(1.0), tool);
             return true;
         }
-        // Over an aperture, or with Box chosen, a press is the start of a drag: don't let it pan.
-        press.is_some_and(|q| rect.contains(q) && (tool == Tool::Box || hit(&list, &f, &r_freq, q).is_some())) && resp.is_pointer_button_down_on()
+        // Over an aperture, or with Box or Polygon chosen, a press is the start of a drag or a
+        // point: don't let it pan.
+        press.is_some_and(|q| rect.contains(q) && (matches!(tool, Tool::Box | Tool::Polygon) || hit(&list, &f, &r_freq, q).is_some())) && resp.is_pointer_button_down_on()
     }
 
     /// The apertures over an FFT, in each object's colour, and the moiré of the first two
@@ -555,7 +598,7 @@ impl App {
         let rs_all = radii(&list, &o.vals, &o.info);
         let soft = o.vals.get(bragg::SOFT).map_or(0.5, |s| s.num());
         let to_scr = |p: [f64; 2]| f.to_screen(p);
-        for (obj, at, _) in apertures(&list) {
+        for (obj, at, sign) in apertures(&list) {
             let c = colours[obj];
             let r = rs_all[obj];
             let mut k = (r * f.per_freq()) as f32 * 0.7;
@@ -571,6 +614,15 @@ impl App {
                     painter.line_segment([p + d0, p + d1], Stroke::new(1.0, c));
                 }
                 k = ((h[0].min(h[1]) * f.per_freq()) as f32 * 0.7).max(4.0);
+            } else if list[obj].shape == Shape::Polygon {
+                // Itself or its mirror, and the centre it is moved by.
+                let pts: Vec<[f64; 2]> = list[obj].pts.iter().map(|q| [sign * q[0], sign * q[1]]).collect();
+                shapes::draw(&painter, ShapeKind::Polygon, &pts, &to_scr, c, 1.4, false, false);
+                let p = f.to_screen(at);
+                for (d0, d1) in [(egui::vec2(-4.0, 0.0), egui::vec2(4.0, 0.0)), (egui::vec2(0.0, -4.0), egui::vec2(0.0, 4.0))] {
+                    painter.line_segment([p + d0, p + d1], Stroke::new(1.0, c));
+                }
+                k = 6.0;
             } else {
                 shapes::draw(&painter, ShapeKind::Circle, &[at, [at[0] + r, at[1]]], &to_scr, c, 1.4, false, false);
                 // The soft edge: where the aperture has faded to nothing.
@@ -614,6 +666,23 @@ impl App {
             for s in [1.0, -1.0] {
                 let (a, b) = ([s * a[0], s * a[1]], [s * b[0], s * b[1]]);
                 shapes::draw(&painter, ShapeKind::Rect, &[a, b], &to_scr, Color32::WHITE, 1.4, false, false);
+            }
+        }
+        // Polygon: the points so far and the pointer, and the mirror; the first point ringed once
+        // a click on it would close the polygon.
+        let poly = &self.layers.extras.bragg.poly;
+        if !poly.is_empty() {
+            let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
+            for s in [1.0, -1.0] {
+                let mut pts: Vec<[f64; 2]> = poly.iter().map(|q| [s * q[0], s * q[1]]).collect();
+                if let Some(q) = pointer {
+                    let a = f.at(q);
+                    pts.push([s * a[0], s * a[1]]);
+                }
+                shapes::draw(&painter, ShapeKind::Polygon, &pts, &to_scr, Color32::WHITE, 1.4, true, false);
+            }
+            if pointer.is_some_and(|q| closes_polygon(poly, &f, q)) {
+                painter.circle_stroke(f.to_screen(poly[0]), HIT, Stroke::new(1.4, Color32::WHITE));
             }
         }
         // Under the pointer: what a click would snap to, or the aperture and its spacing.
@@ -664,6 +733,8 @@ impl App {
                     // Its size in FFT pixels.
                     let (bw, bh) = (2.0 * obj.g[1][0] * o.info.w as f64, 2.0 * obj.g[1][1] * o.info.h as f64);
                     ui.label(small(format!("{bw:.0} × {bh:.0} px")).color(p.text2));
+                } else if obj.shape == Shape::Polygon {
+                    ui.label(small(format!("{} points", obj.pts.len())).color(p.text2));
                 } else {
                     // Its own aperture size; ↺ goes back to the shared one.
                     let mut r = obj.radius_or(o.vals[RADIUS].num());
@@ -730,7 +801,7 @@ impl App {
             }
         }
         // Two lattices: the turn between them, the difference in spacing and their moiré.
-        let lattices: Vec<Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).copied().collect();
+        let lattices: Vec<Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).cloned().collect();
         if let [a, b, ..] = lattices.as_slice() {
             let (twist, mismatch) = twist_and_mismatch(a, b);
             let mg = moire(a.g, b.g);
@@ -757,6 +828,7 @@ impl App {
                     self.layers.extras.bragg.tool = t;
                     self.layers.extras.bragg.first = None;
                     self.layers.extras.bragg.drawing = None;
+                    self.layers.extras.bragg.poly.clear();
                 }
             }
             ui.separator();
@@ -867,6 +939,23 @@ mod tests {
         assert!(hit(&list, &f, &[0.04], c + egui::vec2(0.05 * s, 0.0)).is_none());
         // The mirror is held too, the other way.
         assert_eq!(hit(&list, &f, &[0.04], f.to_screen([-0.25, 0.0])).unwrap().sign, -1.0);
+    }
+
+    #[test]
+    fn a_polygon_closes_on_its_first_point_and_is_held_by_its_centre() {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let view = FftView { span: 1.0, centre: [0.0, 0.0] };
+        let f = Frame { rect, view: &view, unit: 1.0 };
+        let pts = vec![[0.1, 0.1], [0.3, 0.1], [0.2, 0.3]];
+        assert!(closes_polygon(&pts, &f, f.to_screen([0.1, 0.1]) + egui::vec2(3.0, 0.0)));
+        assert!(!closes_polygon(&pts, &f, f.to_screen([0.3, 0.1])));
+        assert!(!closes_polygon(&pts[..2], &f, f.to_screen([0.1, 0.1])));
+        let list = [Object::polygon(pts, true).unwrap()];
+        let c = list[0].g[0];
+        assert!(hit(&list, &f, &[0.04], f.to_screen(c)).is_some_and(|h| !h.rim && h.sign == 1.0));
+        // Inside, away from its centre: free for a spot.
+        assert!(hit(&list, &f, &[0.04], f.to_screen([0.26, 0.12])).is_none());
+        assert_eq!(hit(&list, &f, &[0.04], f.to_screen([-c[0], -c[1]])).unwrap().sign, -1.0);
     }
 
     #[test]

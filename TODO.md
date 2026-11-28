@@ -112,9 +112,10 @@ Bragg
 - [x] One filter with an Output choice (Lattice 1, Lattice 2, ..., the rest); its view shows each
       output; Save writes each. Built 28 Nov: Output, the Outputs view, and Each output in Save
       (one file per output: `name`, `name_lattice1`, ..., `name_rest`)
-- [ ] Rectangle and polygon apertures drawn on the FFT. Rectangles built 28 Nov (**+ Box**: a
-      drag draws one, moved by its centre, sized by its edges; Keep or Remove; soft edge);
-      polygons still to do
+- [x] Rectangle and polygon apertures drawn on the FFT, built 28 Nov: **+ Box** (a drag draws
+      one, moved by its centre, sized by its edges) and **+ Polygon** (clicks place its points,
+      a click on the first or a double-click closes it, moved by its centre); Keep or Remove;
+      soft edge
 - [x] A fitted lattice sets Patch-PCA's Peak distance by default (unless set by hand)
 - [x] Measuring offers the fitted lattice's spacings and angle
 - [x] Keep filters: the lattice comes to the next image with the filter off until Fit; each

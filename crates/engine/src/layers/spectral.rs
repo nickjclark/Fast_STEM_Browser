@@ -778,19 +778,48 @@ pub fn bragg(src: &[f32], w: usize, h: usize, spots: &[f64], radius: f64, bins: 
 }
 
 /// One aperture on the FFT, with its mirror image, in bins of the full image: a disc of `radius`
-/// round `at`, or with `half` set, a box of that half-size round `at` whose edge fades over
-/// `soft` x `radius` (see [`bragg_mask`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// round `at`; with `half` set, a box of that half-size round `at`; with `poly` set, the polygon
+/// through those points. The edge of a box or polygon fades over `soft` x `radius` (see
+/// [`bragg_mask`]).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Aperture {
     pub at: [f64; 2],
     pub radius: f64,
     pub half: Option<[f64; 2]>,
+    pub poly: Option<Vec<[f64; 2]>>,
 }
 
 impl Aperture {
     pub fn disc(at: [f64; 2], radius: f64) -> Self {
-        Aperture { at, radius, half: None }
+        Aperture { at, radius, half: None, poly: None }
     }
+}
+
+/// Whether `p` is inside the polygon (even-odd rule).
+fn inside_polygon(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[j]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The distance from `p` to the polygon's nearest edge.
+fn polygon_edge_distance(p: [f64; 2], poly: &[[f64; 2]]) -> f64 {
+    let mut best = f64::INFINITY;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min((p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy));
+    }
+    best
 }
 
 /// FFT apertures: soft discs and boxes around spots and their mirror images. With any in `keep`,
@@ -864,10 +893,30 @@ fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: us
             Some((0.5 * (1.0 + (std::f64::consts::PI * d / fade).cos())) as f32)
         }
     };
+    // Only the bins this FFT holds: a box or polygon can reach past the finest frequency.
+    let (lim_x, lim_y) = ((bw / 2) as isize, (bh / 2) as isize);
     for q in spots {
         let radius = q.radius.max(0.0);
         let fade = radius * soft;
         let (cx, cy) = (q.at[0] * ax, q.at[1] * ay);
+        if let Some(poly) = q.poly.as_ref().filter(|p| p.len() >= 3) {
+            let lo = |k: usize| poly.iter().map(|v| v[k]).fold(f64::INFINITY, f64::min) - fade;
+            let hi = |k: usize| poly.iter().map(|v| v[k]).fold(f64::NEG_INFINITY, f64::max) + fade;
+            let x0 = ((lo(0) * ax).floor() as isize).max(-lim_x);
+            let x1 = ((hi(0) * ax).ceil() as isize).min(lim_x);
+            let y0 = ((lo(1) * ay).floor() as isize).max(-lim_y);
+            let y1 = ((hi(1) * ay).ceil() as isize).min(bh as isize - 1 - lim_y);
+            for ky in y0..=y1 {
+                for kx in x0..=x1 {
+                    let p = [kx as f64 / ax, ky as f64 / ay];
+                    let d = if inside_polygon(p, poly) { 0.0 } else { polygon_edge_distance(p, poly) };
+                    if let Some(m) = falloff(d, fade) {
+                        put(kx, ky, m);
+                    }
+                }
+            }
+            continue;
+        }
         match q.half {
             None => {
                 let outer = radius + fade;
@@ -889,8 +938,6 @@ fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: us
             }
             Some(half) => {
                 let (hx, hy) = (half[0].abs(), half[1].abs());
-                // Only the bins this FFT holds: a box can reach past the finest frequency.
-                let (lim_x, lim_y) = ((bw / 2) as isize, (bh / 2) as isize);
                 let x0 = (((q.at[0] - hx - fade) * ax).floor() as isize).max(-lim_x);
                 let x1 = (((q.at[0] + hx + fade) * ax).ceil() as isize).min(lim_x);
                 let y0 = (((q.at[1] - hy - fade) * ay).floor() as isize).max(-lim_y);

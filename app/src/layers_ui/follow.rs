@@ -358,7 +358,7 @@ mod tests {
         let mut b = layer("bragg", &a);
         let spot = bragg::Object::spot([0.1, 0.0], true);
         let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
-        b.params[BRAGG_SPOTS] = bragg::to_value(&[spot, lattice]);
+        b.params[BRAGG_SPOTS] = bragg::to_value(&[spot, lattice.clone()]);
         let mut st = Stack::default();
         st.add(b);
         stacks.insert((1, 0), st);

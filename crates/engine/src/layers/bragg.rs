@@ -6,6 +6,8 @@
 //! hexagonal, rectangular and oblique lattices with reciprocal basis `g1`, `g2`, whose spots up to
 //! `order` (shells, as `lattice::order_of` counts them) all get an aperture. Shape 4 is a box
 //! drawn on the FFT, centred on `g1` with half-size `g2`; its radius is how far its edge fades.
+//! Shape 5 is a polygon of `order` points, the first two in `g1`, `g2`, the rest in the groups of
+//! eight after it, three points each, each group starting with 6.
 //! Frequencies are in cycles per pixel of the full image, so they don't depend on the calibration
 //! or on a reduced preview. A spot's mirror image always gets an aperture too.
 
@@ -36,10 +38,12 @@ pub enum Shape {
     Lattice(LatticeKind),
     /// A box drawn on the FFT.
     Box,
+    /// A polygon drawn on the FFT.
+    Polygon,
 }
 
 /// One thing placed on the FFT.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Object {
     pub shape: Shape,
     /// Keep what is under its apertures, or remove it.
@@ -51,22 +55,45 @@ pub struct Object {
     pub g: [[f64; 2]; 2],
     /// Its own aperture radius in FFT bins of the full image, or 0 for the shared Aperture.
     pub radius: f64,
+    /// A polygon's points, cycles per pixel; its centre, `g[0]`, is their mean. Empty otherwise.
+    pub pts: Vec<[f64; 2]>,
 }
 
 impl Object {
     pub fn spot(f: [f64; 2], keep: bool) -> Self {
-        Object { shape: Shape::Spot, keep, order: 1, g: [f, [0.0, 0.0]], radius: 0.0 }
+        Object { shape: Shape::Spot, keep, order: 1, g: [f, [0.0, 0.0]], radius: 0.0, pts: Vec::new() }
     }
 
     pub fn lattice(kind: LatticeKind, g: [[f64; 2]; 2], order: i32, keep: bool) -> Self {
-        Object { shape: Shape::Lattice(kind), keep, order: order.clamp(1, MAX_ORDER), g, radius: 0.0 }
+        Object { shape: Shape::Lattice(kind), keep, order: order.clamp(1, MAX_ORDER), g, radius: 0.0, pts: Vec::new() }
     }
 
     /// A box with corners `a` and `b`, in cycles per pixel.
     pub fn boxed(a: [f64; 2], b: [f64; 2], keep: bool) -> Self {
         let centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
         let half = [((a[0] - b[0]) / 2.0).abs().min(MAX_HALF), ((a[1] - b[1]) / 2.0).abs().min(MAX_HALF)];
-        Object { shape: Shape::Box, keep, order: 1, g: [centre, half], radius: 0.0 }
+        Object { shape: Shape::Box, keep, order: 1, g: [centre, half], radius: 0.0, pts: Vec::new() }
+    }
+
+    /// A polygon through these points, in cycles per pixel: at least 3, at most [`MAX_POINTS`].
+    pub fn polygon(pts: Vec<[f64; 2]>, keep: bool) -> Option<Self> {
+        if !(3..=MAX_POINTS).contains(&pts.len()) || !pts.iter().flatten().all(|x| x.is_finite()) {
+            return None;
+        }
+        let pts: Vec<[f64; 2]> = pts.into_iter().map(|q| [q[0].clamp(-MAX_HALF, MAX_HALF), q[1].clamp(-MAX_HALF, MAX_HALF)]).collect();
+        let n = pts.len() as f64;
+        let centre = [pts.iter().map(|q| q[0]).sum::<f64>() / n, pts.iter().map(|q| q[1]).sum::<f64>() / n];
+        Some(Object { shape: Shape::Polygon, keep, order: 1, g: [centre, [0.0, 0.0]], radius: 0.0, pts })
+    }
+
+    /// The same object moved by `d` cycles per pixel: a polygon's points with its centre.
+    pub fn moved_by(&self, d: [f64; 2]) -> Self {
+        let mut o = self.clone();
+        o.g[0] = [o.g[0][0] + d[0], o.g[0][1] + d[1]];
+        for q in &mut o.pts {
+            *q = [q[0] + d[0], q[1] + d[1]];
+        }
+        o
     }
 
     /// Its aperture radius in FFT bins: its own, or `shared`.
@@ -78,7 +105,7 @@ impl Object {
     /// frequency). A single spot is (1, 0).
     pub fn spots(&self) -> Vec<(i32, i32, [f64; 2])> {
         match self.shape {
-            Shape::Spot | Shape::Box => vec![(1, 0, self.g[0])],
+            Shape::Spot | Shape::Box | Shape::Polygon => vec![(1, 0, self.g[0])],
             Shape::Lattice(kind) => lattice_spots(kind, self.g, self.order, [0.5, 0.5]),
         }
     }
@@ -91,6 +118,7 @@ fn shape_code(s: Shape) -> f64 {
         Shape::Lattice(LatticeKind::Rectangular) => 2.0,
         Shape::Lattice(LatticeKind::Oblique) => 3.0,
         Shape::Box => 4.0,
+        Shape::Polygon => 5.0,
     }
 }
 
@@ -106,21 +134,49 @@ pub fn finest_spacing(list: &[Object]) -> Option<f64> {
 /// The objects stored in the setting. Anything that doesn't read as an object is skipped.
 pub fn objects(v: &Value) -> Vec<Object> {
     let Value::Weights(w) = v else { return Vec::new() };
-    w.chunks_exact(FIELDS)
-        .filter_map(|c| {
-            let shape = match c[0] as i64 {
-                0 => Shape::Spot,
-                1 => Shape::Lattice(LatticeKind::Hexagonal),
-                2 => Shape::Lattice(LatticeKind::Rectangular),
-                3 => Shape::Lattice(LatticeKind::Oblique),
-                4 => Shape::Box,
-                _ => return None,
-            };
-            // A box's half-size: never negative, and no larger than the FFT.
-            let g2 = if shape == Shape::Box { [c[5].abs().min(MAX_HALF), c[6].abs().min(MAX_HALF)] } else { [c[5], c[6]] };
-            c.iter().all(|x| x.is_finite()).then_some(Object { shape, keep: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], g2], radius: c[7].clamp(0.0, MAX_RADIUS) })
-        })
-        .collect()
+    let groups: Vec<&[f64]> = w.chunks_exact(FIELDS).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < groups.len() {
+        let c = groups[i];
+        i += 1;
+        let shape = match c[0] as i64 {
+            0 => Shape::Spot,
+            1 => Shape::Lattice(LatticeKind::Hexagonal),
+            2 => Shape::Lattice(LatticeKind::Rectangular),
+            3 => Shape::Lattice(LatticeKind::Oblique),
+            4 => Shape::Box,
+            5 => Shape::Polygon,
+            // A polygon's further points on their own, or anything else.
+            _ => continue,
+        };
+        let radius = c[7].clamp(0.0, MAX_RADIUS);
+        if shape == Shape::Polygon {
+            let n = if c[2].is_finite() && c[2] >= 0.0 { c[2] as usize } else { 0 };
+            let mut pts = vec![[c[3], c[4]], [c[5], c[6]]];
+            while pts.len() < n && i < groups.len() && groups[i][0] as i64 == 6 {
+                let d = groups[i];
+                i += 1;
+                for k in 0..3 {
+                    if pts.len() < n {
+                        pts.push([d[1 + 2 * k], d[2 + 2 * k]]);
+                    }
+                }
+            }
+            if pts.len() == n && c[1].is_finite() && c[7].is_finite() {
+                if let Some(o) = Object::polygon(pts, c[1] != 0.0) {
+                    out.push(Object { radius, ..o });
+                }
+            }
+            continue;
+        }
+        // A box's half-size: never negative, and no larger than the FFT.
+        let g2 = if shape == Shape::Box { [c[5].abs().min(MAX_HALF), c[6].abs().min(MAX_HALF)] } else { [c[5], c[6]] };
+        if c.iter().all(|x| x.is_finite()) {
+            out.push(Object { shape, keep: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], g2], radius, pts: Vec::new() });
+        }
+    }
+    out
 }
 
 /// The largest aperture radius, as the Aperture setting allows: a larger one from a damaged
@@ -128,10 +184,30 @@ pub fn objects(v: &Value) -> Vec<Object> {
 const MAX_RADIUS: f64 = 40.0;
 /// The largest half-size of a box, in cycles per pixel: the finest frequency there is.
 const MAX_HALF: f64 = 0.5;
+/// The most points a polygon can have.
+pub const MAX_POINTS: usize = 64;
 
 /// The setting holding these objects.
 pub fn to_value(list: &[Object]) -> Value {
-    Value::Weights(list.iter().flat_map(|o| [shape_code(o.shape), f64::from(u8::from(o.keep)), o.order as f64, o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1], o.radius]).collect())
+    let mut out = Vec::with_capacity(list.len() * FIELDS);
+    for o in list {
+        let keep = f64::from(u8::from(o.keep));
+        if o.shape == Shape::Polygon && o.pts.len() >= 3 {
+            let p = &o.pts;
+            out.extend([shape_code(o.shape), keep, p.len() as f64, p[0][0], p[0][1], p[1][0], p[1][1], o.radius]);
+            for more in p[2..].chunks(3) {
+                let mut g = [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                for (k, q) in more.iter().enumerate() {
+                    g[1 + 2 * k] = q[0];
+                    g[2 + 2 * k] = q[1];
+                }
+                out.extend(g);
+            }
+        } else {
+            out.extend([shape_code(o.shape), keep, o.order as f64, o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1], o.radius]);
+        }
+    }
+    Value::Weights(out)
 }
 
 /// The same objects with Keep and Remove swapped: the other half of a split.
@@ -204,7 +280,8 @@ impl Filter for Bragg {
         }
         let lattices = list.iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).count();
         let boxes = list.iter().filter(|o| o.shape == Shape::Box).count();
-        let spots = list.len() - lattices - boxes;
+        let polygons = list.iter().filter(|o| o.shape == Shape::Polygon).count();
+        let spots = list.len() - lattices - boxes - polygons;
         let mut parts = Vec::new();
         if lattices > 0 {
             parts.push(if lattices == 1 { "1 lattice".to_string() } else { format!("{lattices} lattices") });
@@ -214,6 +291,9 @@ impl Filter for Bragg {
         }
         if boxes > 0 {
             parts.push(if boxes == 1 { "1 box".to_string() } else { format!("{boxes} boxes") });
+        }
+        if polygons > 0 {
+            parts.push(if polygons == 1 { "1 polygon".to_string() } else { format!("{polygons} polygons") });
         }
         if parts.is_empty() { "none".into() } else { parts.join(" · ") }
     }
@@ -248,7 +328,12 @@ impl Filter for Bragg {
             let to: &mut Vec<Aperture> = if k { &mut keep } else { &mut remove };
             let r = o.radius_or(shared);
             if o.shape == Shape::Box {
-                to.push(Aperture { at: [o.g[0][0] * fw, o.g[0][1] * fh], radius: r, half: Some([o.g[1][0] * fw, o.g[1][1] * fh]) });
+                to.push(Aperture { at: [o.g[0][0] * fw, o.g[0][1] * fh], radius: r, half: Some([o.g[1][0] * fw, o.g[1][1] * fh]), poly: None });
+                continue;
+            }
+            if o.shape == Shape::Polygon {
+                let poly = o.pts.iter().map(|q| [q[0] * fw, q[1] * fh]).collect();
+                to.push(Aperture { at: [o.g[0][0] * fw, o.g[0][1] * fh], radius: r, half: None, poly: Some(poly) });
                 continue;
             }
             for (_, _, q) in o.spots() {
@@ -273,10 +358,28 @@ mod tests {
             Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, false),
             Object { radius: 7.5, ..Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true) },
             Object::boxed([0.1, 0.3], [0.2, 0.2], false),
+            // Five points: a group of eight for the first two and one more for the other three;
+            // three points: the same two groups.
+            Object::polygon(vec![[0.1, 0.1], [0.2, 0.1], [0.25, 0.2], [0.15, 0.3], [0.05, 0.2]], true).unwrap(),
+            Object { radius: 3.0, ..Object::polygon(vec![[-0.1, 0.0], [-0.2, 0.0], [-0.15, 0.1]], false).unwrap() },
+            Object::spot([0.05, 0.05], true),
         ];
         let v = to_value(&list);
+        let Value::Weights(w) = &v else { unreachable!() };
+        assert_eq!(w.len(), (4 + 2 + 2 + 1) * FIELDS);
         assert_eq!(objects(&v), list);
-        assert_eq!(objects(&swapped(&v)).iter().map(|o| o.keep).collect::<Vec<_>>(), [false, true, false, true]);
+        assert_eq!(objects(&swapped(&v)).iter().map(|o| o.keep).collect::<Vec<_>>(), [false, true, false, true, false, true, false]);
+        // A polygon short of its points is skipped; what follows it is still read.
+        let mut short = to_value(&[Object::polygon(vec![[0.1, 0.1], [0.2, 0.1], [0.25, 0.2], [0.15, 0.3]], true).unwrap()]);
+        if let Value::Weights(w) = &mut short {
+            w.truncate(FIELDS);
+            w.extend([0.0, 1.0, 1.0, 0.3, 0.3, 0.0, 0.0, 0.0]);
+        }
+        assert_eq!(objects(&short), vec![Object::spot([0.3, 0.3], true)]);
+        // Moving a polygon moves its points.
+        let m = list[4].moved_by([0.01, -0.02]);
+        assert!((m.pts[0][0] - 0.11).abs() < 1e-12 && (m.pts[0][1] - 0.08).abs() < 1e-12 && (m.g[0][1] - (list[4].g[0][1] - 0.02)).abs() < 1e-12);
+        assert!(Object::polygon(vec![[0.0, 0.0], [0.1, 0.0]], true).is_none());
         // A box is its centre and half-size, whichever corners it was drawn from.
         assert!((list[3].g[0][0] - 0.15).abs() < 1e-12 && (list[3].g[0][1] - 0.25).abs() < 1e-12);
         assert_eq!(list[3].g[1], Object::boxed([0.2, 0.2], [0.1, 0.3], true).g[1]);
@@ -351,12 +454,21 @@ mod tests {
         let corr = |o: &[f32], w: &[f64]| o.iter().zip(w).map(|(p, q)| (*p as f64 - 10.0) * q).sum::<f64>() / w.iter().map(|q| q * q).sum::<f64>();
         // From 4 to 12 cycles across and -4 to 4 down.
         let boxed = Object::boxed([4.0 / 64.0, -4.0 / 64.0], [12.0 / 64.0, 4.0 / 64.0], true);
-        v[OBJECTS] = to_value(&[boxed]);
+        v[OBJECTS] = to_value(&[boxed.clone()]);
         let o = Bragg.apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a) > 0.95 && corr(&o, &b).abs() < 0.05, "kept: {} {}", corr(&o, &a), corr(&o, &b));
         v[OBJECTS] = to_value(&[Object { keep: false, ..boxed }]);
         let o = Bragg.apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a).abs() < 0.05 && corr(&o, &b) > 0.95, "removed: {} {}", corr(&o, &a), corr(&o, &b));
         assert_eq!(Bragg.summary(&v, &info), "1 box");
+        // A triangle round the first wave's spot does the same as the box.
+        let tri = Object::polygon(vec![[4.0 / 64.0, -5.0 / 64.0], [14.0 / 64.0, 0.0], [4.0 / 64.0, 5.0 / 64.0]], true).unwrap();
+        v[OBJECTS] = to_value(&[tri.clone()]);
+        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        assert!(corr(&o, &a) > 0.95 && corr(&o, &b).abs() < 0.05, "triangle kept: {} {}", corr(&o, &a), corr(&o, &b));
+        v[OBJECTS] = to_value(&[Object { keep: false, ..tri }]);
+        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        assert!(corr(&o, &a).abs() < 0.05 && corr(&o, &b) > 0.95, "triangle removed: {} {}", corr(&o, &a), corr(&o, &b));
+        assert_eq!(Bragg.summary(&v, &info), "1 polygon");
     }
 }

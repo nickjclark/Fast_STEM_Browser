@@ -603,24 +603,26 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
   the cursor echo between them. Split FFT stays as it is. The filter starts with nothing placed and
   leaves the image unchanged. Design and what is still to come: `docs/bragg_design.md`.
   - **Placing**, on the FFT on the left. The settings bar chooses what a click places:
-    **+ Spot** (the usual), **+ Hexagon**, **+ Rectangle** or **+ Box**. A click snaps to the spot under
+    **+ Spot** (the usual), **+ Hexagon**, **+ Rectangle**, **+ Box** or **+ Polygon**. A click snaps to the spot under
     it, to a fraction of a pixel. A hexagon is fitted to the FFT from that one spot, taking in
     the other five at 60°; a rectangle takes two clicks on any two of its spots not in one line (01 and 11 do as
     well as 01 and 10): the shortest basis they make is used, and "Second spot" shows under the
     list until the second click. If the fit
     fails, a perfect hexagon (or the two spots as they are) goes down instead and the reason is
     shown under the list. With **+ Box**, drag on the FFT to draw a box, at any place and of any
-    size; its mirror image goes with it. A box's edge fades over Softness x Aperture. After
-    placing, the tool goes back to + Spot.
+    size; its mirror image goes with it. With **+ Polygon**, click its points (up to 64); a click
+    on the first point, or a double-click, closes it; a right-click gives it up. The edge of a box
+    or polygon fades over Softness x Aperture. After placing, the tool goes back to + Spot.
   - **Moving**: drag an aperture to move it. Dragging any aperture of a lattice turns and
     stretches the whole lattice so that spot follows the pointer. Dragging an aperture's rim sets
     the shared radius, or that spot's or lattice's own radius if it has one. A box moves by the
-    cross at its centre and changes size by its edges and corners; inside it, clicks still place
-    spots. Right-click an aperture to delete the spot, lattice or box it belongs to.
+    cross at its centre and changes size by its edges and corners; a polygon moves by the cross at
+    its centre. Inside either, clicks still place spots. Right-click an aperture to delete what it
+    belongs to.
   - **The list** in the settings bar has a row for each spot, lattice and box: its colour, shape,
     spacing and direction (a box's are of its centre), its aperture size (○, in FFT pixels:
     changing it gives that row its own size; ↺ goes back to the shared Aperture; a box shows its
-    width and height instead), the order for a lattice (− and +; + also refits it out to the new
+    width and height instead, a polygon its number of points), the order for a lattice (− and +; + also refits it out to the new
     order), **Keep** or **Remove**, **Fit** for a lattice (refits it to the FFT from where it is
     now, up to its order) and × to delete it. With two lattices, a line gives the twist between
     them, the difference in spacing, and their moiré period and direction; **+ Moiré** adds the

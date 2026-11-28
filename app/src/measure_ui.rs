@@ -500,7 +500,7 @@ impl App {
 
     /// The first lattice's two spacings and the angle between its spots, for the Measure panel.
     fn lattice_line(&self, key: u64, s: &Scale) -> Option<String> {
-        let l = *self.bragg_lattices(key).first()?;
+        let l = self.bragg_lattices(key).into_iter().next()?;
         let d = |g: [f64; 2]| 1.0 / g[0].hypot(g[1]);
         let angle = |g: [f64; 2]| g[1].atan2(g[0]).to_degrees();
         let between = (angle(l.g[0]) - angle(l.g[1])).abs() % 180.0;

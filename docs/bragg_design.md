@@ -162,6 +162,6 @@ overlays need several at once: lattices A and B, moiré, measurements. The new r
    the Outputs view, and Save's Each output; Duplicate stays.
 3. Answered, as built: the moiré can be made a lattice of its own to filter with (**+ Moiré**).
 4. Answered (Nick, 28 Nov): rectangles and polygons too. Rectangles built as **+ Box** (a drag
-   draws one; soft edge as the discs); polygons still to do.
+   draws one; soft edge as the discs) and polygons as **+ Polygon** (clicks place the points).
 5. Answered (Nick, 28 Nov): yes, as an option and to set the default. Built: a fitted lattice
    sets Patch-PCA's Peak distance unless set by hand, and Measure › Set scale offers it.
