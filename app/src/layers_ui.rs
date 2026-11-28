@@ -9,7 +9,7 @@ use browse_core::layers::engine::{DEFAULT_BUDGET, Engine, Published, SlowStatus,
 use browse_core::layers::fft_view::Pixels;
 use browse_core::layers::filters::{show_len, show_period};
 use browse_core::layers::video::{self, Video, VideoSource};
-use browse_core::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, pca_layer};
+use browse_core::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, bragg, pca_layer};
 use browse_core::loader::{Loaded, shrink4};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use serde_json::json;
@@ -976,6 +976,18 @@ impl App {
             }
         } else {
             p.stop_video();
+        }
+        // A Bragg lattice in the stack sets Patch-PCA's automatic peak distance (Nick, 28 Nov).
+        if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
+            let d = st.layers.iter().filter(|l| l.on && l.filter.id() == "bragg").find_map(|l| bragg::finest_spacing(&bragg::objects(&l.params[bragg::OBJECTS])));
+            let want = Value::Num(d.unwrap_or(f64::NAN));
+            for l in st.layers.iter_mut().filter(|l| l.filter.id() == "patch_pca" && l.params.len() > pca_layer::LATTICE_HINT) {
+                let now = &l.params[pca_layer::LATTICE_HINT];
+                if now.num().to_bits() != want.num().to_bits() {
+                    l.params[pca_layer::LATTICE_HINT] = want.clone();
+                    p.dirty = true;
+                }
+            }
         }
         // A new Patch-PCA fit renumbers its components: the list left out follows what it found.
         if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {

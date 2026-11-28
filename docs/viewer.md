@@ -800,7 +800,9 @@ image's measurements without picking any out.
   Patch size is a length, in nm on a calibrated image (pixels without a calibration), in the bar
   under the image with the pixels it comes to under its slider. Auto is 1 nm, or 0.8 nm where 1
   nm would be over 64 px. The run uses the nearest odd number of pixels, so 1 nm at 0.01 nm per
-  pixel is 101 px, and Auto there is 81 px. On Auto, the control shows the value chosen. Move its
+  pixel is 101 px, and Auto there is 81 px. With an FFT peak mask (Bragg) in the stack holding a fitted
+  lattice, Auto Peak distance comes from the lattice's finest spacing rather than from the
+  filter's own look at the FFT. On Auto, the control shows the value chosen. Move its
   slider to set your own; click Auto to go back.
 - **Peaks and patches.** It finds the atom columns on what comes into it, and cuts the patches
   from the level chosen in **Patches from**: the original image unless you pick a filter below.

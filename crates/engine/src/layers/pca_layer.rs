@@ -37,6 +37,10 @@ const CENTRE: usize = 7;
 const SCALING: usize = 8;
 const SUBPIXEL: usize = 9;
 const SHAPE: usize = 10;
+/// Hidden: the finest spacing of a lattice fitted by an FFT peak mask (Bragg) in the same stack,
+/// in pixels, which the window keeps up to date. Auto Peak distance then comes from it rather
+/// than from this layer's own look at the FFT (Nick, 28 Nov: the lattice sets the default).
+pub const LATTICE_HINT: usize = 11;
 
 /// The index of the setting holding the number of components.
 pub const COMPONENTS_PARAM: usize = COMPONENTS;
@@ -74,7 +78,7 @@ struct Fit {
     /// What the patches were cut from.
     patches: Plane,
     others: Vec<Plane>,
-    key: [u64; 8],
+    key: [u64; 9],
     model: Arc<PatchModel>,
     resolved: Resolved,
 }
@@ -145,7 +149,12 @@ impl PatchPca {
         };
         let n = v[DISTANCE].num();
         let distance_auto = n.is_nan();
-        let distance = if distance_auto { spacing.as_ref().map_or(columns::FALLBACK_DISTANCE, |s| s.distance()) } else { (n.round() as usize).max(1) };
+        let lattice = v.get(LATTICE_HINT).map(|x| x.num()).filter(|d| d.is_finite() && *d > 0.0);
+        let distance = match (distance_auto, lattice) {
+            (false, _) => (n.round() as usize).max(1),
+            (true, Some(d)) => columns::auto_distance(d),
+            (true, None) => spacing.as_ref().map_or(columns::FALLBACK_DISTANCE, |s| s.distance()),
+        };
         let t = v[THRESHOLD].num();
         let threshold = if t.is_nan() { AUTO_THRESHOLD } else { t.clamp(0.0, 1.0) };
         let found = match candidates.iter().find(|c| c.0 == distance) {
@@ -220,9 +229,10 @@ fn round(v: &Params) -> bool {
     v.get(SHAPE).is_some_and(|c| c.choice() == 1)
 }
 
-fn fit_key(v: &Params) -> [u64; 8] {
+fn fit_key(v: &Params) -> [u64; 9] {
     let choice = |i: usize| v.get(i).map_or(0, |c| c.choice()) as u64;
-    [v[PATCH].num().to_bits(), v[DISTANCE].num().to_bits(), v[THRESHOLD].num().to_bits(), choice(CHANNELS), choice(SOURCE), choice(SCALING), choice(SUBPIXEL), choice(SHAPE)]
+    let hint = v.get(LATTICE_HINT).map_or(0, |x| x.num().to_bits());
+    [v[PATCH].num().to_bits(), v[DISTANCE].num().to_bits(), v[THRESHOLD].num().to_bits(), choice(CHANNELS), choice(SOURCE), choice(SCALING), choice(SUBPIXEL), choice(SHAPE), hint]
 }
 
 /// How many components these settings keep with this fit.
@@ -495,6 +505,13 @@ impl Filter for PatchPca {
                 kind: Kind::Choice(&["Square", "Round"]),
                 default: Value::Choice(0),
                 show_if: None,
+            },
+            ParamDef {
+                label: "Lattice spacing",
+                kind: Kind::Auto { min: 0.0, max: 1e6, log: false, int: false, unit: Unit::Px },
+                default: Value::Num(f64::NAN),
+                // Never shown: set by the window from a Bragg lattice.
+                show_if: Some((CHANNELS, &[])),
             },
         ]
     }

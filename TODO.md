@@ -97,8 +97,8 @@ Bragg
       output; Save writes each. Built 28 Nov (Output, Outputs view); Save writes
       the chosen Output, not yet all at once
 - [ ] Rectangle and polygon apertures drawn on the FFT
-- [ ] A fitted lattice sets Patch-PCA's Peak distance by default (unless set by hand); measuring
-      offers its spacings and angle
+- [x] A fitted lattice sets Patch-PCA's Peak distance by default (unless set by hand)
+- [ ] Measuring offers the fitted lattice's spacings and angle
 - [x] Keep filters: the lattice comes to the next image with the filter off until Fit; each
       image's spots and lattices kept until the viewer closes; Fit easier to find. Built 28 Nov: Fit in the
       accent colour while off, Fit all
