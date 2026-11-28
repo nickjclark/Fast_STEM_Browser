@@ -19,7 +19,7 @@ use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
 
-use super::dsp::{Res, crop, transpose, zeros};
+use super::dsp::{Res, crop, on_fft_threads, transpose, zeros};
 use super::{Cancelled, Stop};
 
 pub(crate) type C = Complex<f32>;
@@ -51,30 +51,6 @@ pub(crate) fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
     let p = if inverse { g.0.plan_fft_inverse(n) } else { g.0.plan_fft_forward(n) };
     g.1.insert((n, inverse), p.clone());
     p
-}
-
-/// Most threads a 2-D FFT runs on. Its stages wait on memory, and on a 16-core Ryzen 9950X more
-/// threads made it slower: a 2250 px FFT took 4.0 ms on 8 threads and 5.2 to 6.7 ms on 32, a
-/// 1024 px one 0.7 against 1.9 ms (`examples/fft_speed.rs`).
-const FFT_THREADS: usize = 8;
-
-/// The FFTs' own threads, at the filters' priority.
-fn fft_pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).min(FFT_THREADS);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("fft-{i}")).start_handler(|_| crate::background_priority(1)).build().ok()
-    })
-    .as_ref()
-}
-
-/// `f` on the FFT threads when the caller's pool has more threads than they do. A smaller pool,
-/// as when the user limits the threads, keeps its own.
-fn on_fft_threads<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    match fft_pool() {
-        Some(p) if rayon::current_num_threads() > p.current_num_threads() => p.install(f),
-        _ => f(),
-    }
 }
 
 /// The non-redundant half of a 2-D FFT of a real image, stored as `kx * h + ky` with

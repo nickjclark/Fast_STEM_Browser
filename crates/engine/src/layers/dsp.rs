@@ -905,6 +905,31 @@ pub(crate) fn transpose<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h:
     dst
 }
 
+/// Most threads a 2-D FFT runs on. Its stages wait on memory, and on a 16-core Ryzen 9950X more
+/// threads made it slower: a 2250 px FFT took 4.0 ms on 8 threads and 5.2 to 6.7 ms on 32, a
+/// 1024 px one 0.7 against 1.9 ms (`examples/fft_speed.rs`). The cosine transforms (`dct2`) are
+/// not run this way: limited to 8 threads, the FFT filter took 24 ms instead of 17 at 2048 px.
+const FFT_THREADS: usize = 8;
+
+/// The FFTs' own threads, at the filters' priority.
+fn fft_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).min(FFT_THREADS);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("fft-{i}")).start_handler(|_| crate::background_priority(1)).build().ok()
+    })
+    .as_ref()
+}
+
+/// `f` on the FFT threads when the caller's pool has more threads than they do. A smaller pool,
+/// as when the user limits the threads, keeps its own.
+pub(crate) fn on_fft_threads<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    match fft_pool() {
+        Some(p) if rayon::current_num_threads() > p.current_num_threads() => p.install(f),
+        _ => f(),
+    }
+}
+
 fn each_row(a: &mut [f32], n: usize, inverse: bool, stop: &Stop) -> Res<()> {
     let d = Dct::get(n);
     a.par_chunks_mut(n).try_for_each_init(
