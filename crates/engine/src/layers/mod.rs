@@ -19,6 +19,7 @@ pub(crate) fn whole(d: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>, FilterE
 }
 pub mod fft_view;
 pub mod filters;
+pub mod gpa;
 pub mod mains;
 pub mod pca_layer;
 pub mod restore;
@@ -470,6 +471,7 @@ impl Registry {
         r.add(filters::FftFilter);
         r.add(filters::FourierNoise);
         r.add(bragg::Bragg);
+        r.add(gpa::Gpa);
         r.add(filters::Flatten);
         r.add(filters::ScanLines::default());
         r.add(filters::Mains::default());

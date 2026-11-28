@@ -41,7 +41,7 @@ fn real_plan(n: usize) -> Arc<Plans> {
     p
 }
 
-fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
+pub(crate) fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
     type Store = (FftPlanner<f32>, HashMap<(usize, bool), Arc<dyn Fft<f32>>>);
     static P: OnceLock<Mutex<Store>> = OnceLock::new();
     let mut g = P.get_or_init(|| Mutex::new((FftPlanner::new(), HashMap::new()))).lock().unwrap();

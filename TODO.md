@@ -123,10 +123,13 @@ Undo
       they will be filters, so covered)
 
 Strain (GPA)
-- [ ] From two spots of a Bragg lattice, against a reference area: strain along the two spot
+- [x] From two spots of a Bragg lattice, against a reference area: strain along the two spot
       directions; or exx, eyy, exy and rotation (axes can be turned); or hydrostatic strain,
-      maximum shear and rotation. Shear in OKLCH: hue its direction (once round per 90 degrees),
-      lightness its size, with a key
+      maximum shear and rotation. Built 28 Nov as the Strain (GPA) filter, against the whole
+      image (its median); tested on made-up lattices
+- [ ] GPA still to do: a reference area drawn by hand; turning the x and y axes; shear in OKLCH
+      (hue its direction, once round per 90 degrees, lightness its size, with a key); a
+      diverging colour map for strain; trying it on a real interface or bilayer
 
 Getting results out
 - [x] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles

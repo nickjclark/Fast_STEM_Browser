@@ -248,7 +248,7 @@ Selecting a filter opens it on the view that suits it:
   correction, Mains noise, CLAHE.
 - Split FFT: the FFT filter, Wiener / ABSF.
 - Residual: Background flatten.
-- After: the FFT peak mask (its own layout), Sobel, Local entropy, Channel mix.
+- After: the FFT peak mask (its own layout), Strain (GPA), Sobel, Local entropy, Channel mix.
 
 In Split image and Split FFT, a small crosshair in the other half marks the point matching the
 pointer, so the same feature can be found on both sides.
@@ -1055,6 +1055,7 @@ using, with their settings and on/off state.
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
+| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |

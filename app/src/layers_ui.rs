@@ -977,6 +977,17 @@ impl App {
         } else {
             p.stop_video();
         }
+        // A Bragg lattice in the stack gives Strain (GPA) its two spots, on or off.
+        if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
+            let spots = st.layers.iter().filter(|l| l.filter.id() == "bragg").flat_map(|l| bragg::objects(&l.params[bragg::OBJECTS])).find(|o| matches!(o.shape, bragg::Shape::Lattice(_)));
+            let want = Value::Weights(spots.map_or(vec![], |o| vec![o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1]]));
+            for l in st.layers.iter_mut().filter(|l| l.filter.id() == "gpa") {
+                if l.params[browse_core::layers::gpa::SPOTS] != want {
+                    l.params[browse_core::layers::gpa::SPOTS] = want.clone();
+                    p.dirty = true;
+                }
+            }
+        }
         // A Bragg lattice in the stack sets Patch-PCA's automatic peak distance (Nick, 28 Nov).
         if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
             let d = st.layers.iter().filter(|l| l.on && l.filter.id() == "bragg").find_map(|l| bragg::finest_spacing(&bragg::objects(&l.params[bragg::OBJECTS])));
@@ -1852,7 +1863,7 @@ mod tests {
                 let m = opens_on(f.id());
                 // Only these keep After: Bragg (its own layout) and outputs of another quantity.
                 if m == ViewMode::After {
-                    assert!(["bragg", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
+                    assert!(["bragg", "gpa", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
                 }
             }
         }
