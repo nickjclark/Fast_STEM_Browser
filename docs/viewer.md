@@ -265,7 +265,8 @@ run on this frame.
   open than the same series in an EMD.
 - **TIFF (`.tif`, `.tiff`)**, including Velox's TIFF export and the viewer's own. Pages of the
   same size are frames; preview pages are left out. A colour image opens as three channels: red,
-  green and blue. The pixel size comes from the Velox metadata in the file, else Thermo Fisher's
+  green and blue. An ImageJ hyperstack's channels are channels (Channel 1, 2, ...), its slices
+  and frames frames; it is decoded into memory. The pixel size comes from the Velox metadata in the file, else Thermo Fisher's
   `[Scan] PixelWidth` text block (SEM and FIB images too), else ImageJ's unit and resolution.
   Other TIFFs open uncalibrated. A Velox TIFF also gives the detector, beam energy,
   magnification, date and time, dwell and line times (for the mains correction), and Info's full

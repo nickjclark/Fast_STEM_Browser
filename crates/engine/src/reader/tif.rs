@@ -53,6 +53,9 @@ pub(crate) struct Tiff {
     pages: Vec<Page>,
     /// Frames of ImageJ's single-directory series, one after another from page 0's pixels.
     imagej_frames: usize,
+    /// Channels of an ImageJ hyperstack (1 otherwise). Its images go channel first: image k is
+    /// channel k % channels of frame k / channels (slices and frames both count as frames).
+    imagej_channels: usize,
     pub cal: Calibration,
     /// ImageJ's value calibration: value = c0 + c1 × stored value.
     values: Option<(f64, f64)>,
@@ -64,8 +67,14 @@ pub(crate) struct Tiff {
 }
 
 impl Tiff {
-    pub fn frames(&self) -> usize {
+    /// Images in the file, every channel's.
+    fn images(&self) -> usize {
         if self.imagej_frames > 1 { self.imagej_frames } else { self.pages.len() }
+    }
+
+    /// Frames of one channel.
+    pub fn frames(&self) -> usize {
+        self.images() / self.imagej_channels
     }
 
     pub fn detector(&self) -> Option<String> {
@@ -76,6 +85,8 @@ impl Tiff {
     pub fn channels(&self) -> Vec<String> {
         if self.samples >= 3 {
             ["Red", "Green", "Blue"].map(String::from).to_vec()
+        } else if self.imagej_channels > 1 {
+            (1..=self.imagej_channels).map(|c| format!("Channel {c}")).collect()
         } else {
             vec![self.detector().unwrap_or_else(|| "Image".into())]
         }
@@ -438,6 +449,12 @@ pub(crate) fn scan(path: &Path) -> Result<Tiff, String> {
         _ => 1,
     };
     let series = pages.len() > 1 || imagej_frames > 1;
+    // A hyperstack's channels, when every frame has each of them.
+    let images = if imagej_frames > 1 { imagej_frames } else { pages.len() };
+    let imagej_channels = match imagej.as_ref().and_then(|j| j.get("channels")).and_then(num) {
+        Some(c) if samples == 1 && c >= 2.0 && c <= images as f64 && images % c as usize == 0 => c as usize,
+        _ => 1,
+    };
 
     let cal = velox
         .as_ref()
@@ -458,7 +475,7 @@ pub(crate) fn scan(path: &Path) -> Result<Tiff, String> {
     if let Some(f) = fei {
         other.insert("FEI".into(), Value::Object(f));
     }
-    Ok(Tiff { w, h, px, samples, planar, little_endian, packed, pages, imagej_frames, cal, values, velox, other })
+    Ok(Tiff { w, h, px, samples, planar, little_endian, packed, pages, imagej_frames, imagej_channels, cal, values, velox, other })
 }
 
 /// The current page's pixels when their samples are not whole bytes, unpacked to one sample per
@@ -611,6 +628,11 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
     let channels = t.channels();
     let channel = channel.min(channels.len() - 1);
     let frames = t.frames();
+    // A hyperstack's image k is channel k % nc of frame k / nc: this channel's frame, or None. Its
+    // pixels have one sample; a colour image's channel is a sample of each pixel.
+    let nc = t.imagej_channels;
+    let (stack_ch, sample) = if nc > 1 { (channel, 0) } else { (0, channel) };
+    let frame_of = |k: usize| (k % nc == stack_ch).then_some(k / nc);
     let file_len = file_size(path)?;
     let out_px = if t.values.is_some() { Px::F32 } else { t.px };
     let total = image_bytes(t.w, t.h, frames, out_px)?;
@@ -621,6 +643,7 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
     let direct = t.pages[0].run.filter(|&off| {
         t.little_endian
             && t.samples == 1
+            && nc == 1
             && t.values.is_none()
             && t.pages.iter().enumerate().all(|(k, p)| p.run.is_some() && p.run == (k as u64).checked_mul(plane).and_then(|o| off.checked_add(o)))
     });
@@ -640,7 +663,8 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
             let mut d = decoder(path)?;
             let file = open_pixels(path).map_err(err)?;
             let mut at = 0;
-            for (f, p) in t.pages.iter().enumerate() {
+            for (k, p) in t.pages.iter().enumerate() {
+                let Some(f) = frame_of(k) else { continue };
                 while at < p.index {
                     d.next_image().map_err(err)?;
                     at += 1;
@@ -663,17 +687,18 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
                 if (raw.len() as u64) < frame_bytes {
                     return Err("the file holds fewer pixels than it declares".into());
                 }
-                put(&t, raw, channel, &mut mem[f * out_plane..(f + 1) * out_plane]);
+                put(&t, raw, sample, &mut mem[f * out_plane..(f + 1) * out_plane]);
             }
             if t.imagej_frames > 1 {
                 let off = t.pages[0].run.ok_or("no pixel data")?;
                 let mut raw = vec![0u8; frame_bytes as usize];
-                for f in 1..t.imagej_frames {
-                    read_at(&file, off + f as u64 * frame_bytes, &mut raw).map_err(err)?;
+                for k in 1..t.imagej_frames {
+                    let Some(f) = frame_of(k) else { continue };
+                    read_at(&file, off + k as u64 * frame_bytes, &mut raw).map_err(err)?;
                     if !t.little_endian {
                         raw.chunks_exact_mut(t.px.bytes()).for_each(|s| s.reverse());
                     }
-                    put(&t, &raw, channel, &mut mem[f * out_plane..(f + 1) * out_plane]);
+                    put(&t, &raw, sample, &mut mem[f * out_plane..(f + 1) * out_plane]);
                 }
             }
             (0, Some(mem))

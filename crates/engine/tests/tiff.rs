@@ -163,6 +163,26 @@ fn without_the_xml_the_text_block_gives_the_pixel_size() {
 }
 
 #[test]
+fn an_imagej_hyperstack_has_its_channels_apart() {
+    // ImageJ's order: channel first, so pages go c0 f0, c1 f0, c0 f1, ...
+    let d = folder("hyperstack");
+    let pages: Vec<Vec<u16>> = (0..6).map(pixels).collect();
+    let p = d.join("hyper.tif");
+    write_tiff(&p, false, &pages, &[(270, "ImageJ=1.54f\nimages=6\nchannels=2\nframes=3\nhyperstack=true\nmode=grayscale\n")]);
+    for ch in 0..2 {
+        let im = reader::open(&p, ch).unwrap();
+        assert_eq!((im.frames, im.channels.len(), im.channel), (3, 2, ch));
+        let want: Vec<f32> = (0..3).flat_map(|f| pages[f * 2 + ch].iter().map(|v| *v as f32)).collect();
+        assert_eq!(im.frames_up_to(3).unwrap(), want, "channel {ch}");
+    }
+    // Channels that don't divide the pages: read as plain frames.
+    let p = d.join("odd.tif");
+    write_tiff(&p, false, &pages[..5], &[(270, "ImageJ=1.54f\nimages=5\nchannels=2\n")]);
+    let im = reader::open(&p, 0).unwrap();
+    assert_eq!((im.frames, im.channels.len()), (5, 1));
+}
+
+#[test]
 fn pages_are_frames_in_either_byte_order() {
     let d = folder("pages");
     let pages: Vec<Vec<u16>> = (0..3).map(pixels).collect();
