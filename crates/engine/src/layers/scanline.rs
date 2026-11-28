@@ -233,18 +233,50 @@ fn measure_shift(line: &[f32], reference: &[f32], s: usize, near: Option<(f32, f
     }
     let ml = line.iter().sum::<f32>() / n as f32;
     let mr = reference.iter().sum::<f32>() / n as f32;
-    let mut c = [0f32; 2 * MAX_SHIFT + 1];
-    let b = &reference[s..n - s];
-    for (k, o) in c[..2 * s + 1].iter_mut().enumerate() {
-        // line[x + lag] against reference[x], with lag = k - s.
-        let a = &line[k..k + n - 2 * s];
-        *o = a.iter().zip(b).map(|(x, y)| (x - ml) * (y - mr)).sum();
+    // Both lines less their means, once, in this thread's buffers.
+    CENTRED.with_borrow_mut(|(lc, rc)| {
+        lc.clear();
+        lc.extend(line.iter().map(|x| x - ml));
+        rc.clear();
+        rc.extend(reference[s..n - s].iter().map(|y| y - mr));
+        let mut c = [0f32; 2 * MAX_SHIFT + 1];
+        for (k, o) in c[..2 * s + 1].iter_mut().enumerate() {
+            // line[x + lag] against reference[x], with lag = k - s.
+            *o = dot(&lc[k..k + n - 2 * s], rc);
+        }
+        let c = &c[..2 * s + 1];
+        let allowed = |k: usize| near.is_none_or(|(at, reach)| (k as f32 - s as f32 - at).abs() <= reach);
+        let best = (0..c.len()).filter(|&k| allowed(k)).max_by(|&a, &b| c[a].total_cmp(&c[b]))?;
+        let a = &lc[best..best + n - 2 * s];
+        let (ell, err) = (dot(a, a), dot(rc, rc));
+        peak(c, best, s, ell, err)
+    })
+}
+
+thread_local! {
+    /// A line and its reference less their means, for `measure_shift`.
+    static CENTRED: std::cell::RefCell<(Vec<f32>, Vec<f32>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// The sum of `a[i] * b[i]`, in eight running sums so that it vectorises (a single running sum
+/// can't be reordered, so it went one value at a time).
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut s = [0f32; 8];
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.zip(cb) {
+        for i in 0..8 {
+            s[i] += x[i] * y[i];
+        }
     }
-    let c = &c[..2 * s + 1];
-    let allowed = |k: usize| near.is_none_or(|(at, reach)| (k as f32 - s as f32 - at).abs() <= reach);
-    let best = (0..c.len()).filter(|&k| allowed(k)).max_by(|&a, &b| c[a].total_cmp(&c[b]))?;
-    let ell: f32 = line[best..best + n - 2 * s].iter().map(|x| (x - ml) * (x - ml)).sum();
-    let err: f32 = b.iter().map(|y| (y - mr) * (y - mr)).sum();
+    s.iter().sum::<f32>() + tail
+}
+
+/// The best lag's position to a fraction of a pixel, from the correlations `c` around it, or
+/// `None` if the correlation there is too weak (`ell`, `err`: the two lines' sums of squares).
+fn peak(c: &[f32], best: usize, s: usize, ell: f32, err: f32) -> Option<f32> {
     if c[best] <= MIN_CORRELATION * (ell * err).sqrt() {
         return None;
     }
@@ -280,17 +312,23 @@ fn end_line_shift(al: &[f32], w: usize, h: usize, y: usize, lag: usize) -> f32 {
 }
 
 /// Move a line by `-t` pixels (so content displaced by `t` returns), with cubic interpolation
-/// and mirrored ends.
-fn unshift(src: &[f32], t: f32, out: &mut [f32]) {
+/// and mirrored ends. `pad` is a buffer for the line with its mirrored ends, made once: mirroring
+/// each sample read took an integer division per read.
+fn unshift(src: &[f32], t: f32, out: &mut [f32], pad: &mut Vec<f32>) {
     let n = src.len();
-    let at = |i: isize| src[reflect(i, n)];
     let whole = t.floor();
     let f = t - whole;
     let k = whole as isize;
+    // Samples x + k - 1 to x + k + 2 are read for x in 0..n.
+    let m = k.unsigned_abs() + 3;
+    pad.clear();
+    pad.extend((0..m).map(|i| src[reflect(i as isize - m as isize, n)]));
+    pad.extend_from_slice(src);
+    pad.extend((0..m).map(|i| src[reflect((n + i) as isize, n)]));
+    // src[i] is pad[i + m]; sample x + k is pad[x + base].
+    let base = (m as isize + k) as usize;
     if f.abs() < 1e-4 {
-        for (x, o) in out.iter_mut().enumerate() {
-            *o = at(x as isize + k);
-        }
+        out.copy_from_slice(&pad[base..base + n]);
         return;
     }
     // Catmull-Rom weights.
@@ -299,9 +337,9 @@ fn unshift(src: &[f32], t: f32, out: &mut [f32]) {
     let wb = 1.5 * f3 - 2.5 * f2 + 1.0;
     let wc = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
     let wd = 0.5 * f3 - 0.5 * f2;
+    let (a, b, c, d) = (&pad[base - 1..base - 1 + n], &pad[base..base + n], &pad[base + 1..base + 1 + n], &pad[base + 2..base + 2 + n]);
     for (x, o) in out.iter_mut().enumerate() {
-        let i = x as isize + k;
-        *o = wa * at(i - 1) + wb * at(i) + wc * at(i + 1) + wd * at(i + 2);
+        *o = wa * a[x] + wb * b[x] + wc * c[x] + wd * d[x];
     }
 }
 
@@ -342,7 +380,7 @@ fn estimate_shifts(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>
             *t += *v;
         }
         let tot = &total;
-        aligned.par_chunks_mut(w).enumerate().for_each(|(y, o)| unshift(&src[y * w..(y + 1) * w], tot[y], o));
+        aligned.par_chunks_mut(w).enumerate().for_each_init(Vec::new, |pad, (y, o)| unshift(&src[y * w..(y + 1) * w], tot[y], o, pad));
     }
     Ok(total)
 }
@@ -369,10 +407,10 @@ pub fn correct_rows(src: &[f32], w: usize, h: usize, o: Options, stop: &Stop) ->
         let (_, irregular) = split_periodic(&fast);
         shifts = irregular.iter().map(|v| v * o.strength).collect();
         let sh = &shifts;
-        image.par_chunks_mut(w).enumerate().try_for_each(|(y, out)| {
+        image.par_chunks_mut(w).enumerate().try_for_each_init(Vec::new, |pad, (y, out)| {
             stop.check()?;
             if sh[y].abs() > 1e-3 {
-                unshift(&src[y * w..(y + 1) * w], sh[y], out);
+                unshift(&src[y * w..(y + 1) * w], sh[y], out, pad);
             }
             Ok::<(), Cancelled>(())
         })?;
