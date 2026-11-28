@@ -63,11 +63,13 @@ single components (right-click), the centre spike fix. Built overnight: the squa
 the pointer in the Peaks view. Starting to drag Peak distance or Peak threshold opens Peaks.
 
 ### FFT filter (radial)
-Settings: Keep, Smallest and Largest feature, Shape, Order. Nick's spec: the FFT with its radial
+Settings: Keep, Smallest and Largest feature kept, Sharpness. Nick's spec: the FFT with its radial
 profile, the cut-offs set on it, and a falloff setting. Built: the radial profile of the layer's
-input under the filter's response in the settings bar, with the cut-offs dragged directly on it;
-the mask and its rings over the FFT; Shape and Order set the falloff. Missing: nothing from the
-spec; Nick to judge whether the plot belongs in the main area while the layer is selected.
+input under the filter's response, in its row, with the cut-offs dragged directly on it; the mask
+and its rings over the FFT; Sharpness (a Butterworth order) sets the falloff. Set aside: the
+Gaussian shape and the choice of shape (`docs/viewer.md`, FFT filter); its code stays in
+`layers/dsp.rs`. Missing: nothing from the spec; Nick to judge whether the plot belongs in the
+main area while the layer is selected.
 
 ### Wiener / ABSF
 One filter since 28 Nov (Nick: the same idea on the power or the amplitude). Settings: Strength;
@@ -77,7 +79,7 @@ noise level it measured (built, in the settings bar); Split FFT (opens on it); R
 ### FFT peak mask (Bragg)
 Rebuilt 25 Nov (`docs/bragg_design.md`): the FFT of its input beside the image, apertures placed
 by hand as spots, hexagons or rectangles with their orders, fitted with the engine's lattice fit,
-Keep and Remove, twist and moiré, boxes drawn on the FFT. Residual shows what lies between the
+Keep and Remove, twist and moiré, boxes and polygons drawn on the FFT. Residual shows what lies between the
 lattice spots. Outputs shows each output side by side. Automatic picking stays set aside: on a
 real WS2 image it picked 106 spots.
 
@@ -125,11 +127,14 @@ Split FFT) now do what a tool window's Removed and FFT views did.
 |---|---|---|---|
 | Gaussian blur | Sigma | Sigma in nm as well as px. Separate x and y sigma. Edge handling is fixed (mirrored) | The ring on the FFT (above) |
 | Median | Radius, window shape | Radius in nm. Edge handling is fixed | Nothing beyond Residual |
+| Wiener (local) | Radius, strength | Radius in nm. The noise is fixed at strength x the mean variance of all windows. Edge handling is fixed (mirrored) | Nothing beyond Residual |
 | Non-local means | Strength, patch, search, patch weighting, search shape | The noise level is measured and can't be seen or typed in. Patch and search are not scaled on a reduced preview, so the preview can differ from the result | The measured noise level, shown. A region to test settings on |
 | Patch-PCA | Patch size (nm), peak distance, threshold, components, channels, Patches from, components left out, centre spike fix, noise scaling, sub-pixel alignment, patch shape; a second pass as a second filter | Exact or fast solver. Which channel places the patches | Add or remove peaks by hand. Flicking through components one at a time |
+| Noise2Void | Average flips, Output (with DecoNoising); training is in its own view | A saved stack keeps no model (`TODO.md`) | Nothing beyond the comparison views |
 | FFT filter | Keep, the band, Sharpness, Show on FFT | Masks that aren't rings: wedges, or notches at chosen spots. Separate x and y cut-offs | Drag the cut-off rings on the 2D FFT. They can only be dragged on the plot |
 | Wiener / ABSF | Strength, Method (Power or Amplitude) | The noise estimate is fixed (ring background, leaving out spots above 4 x the mean), as are the ring width and the lowest gain. Amplitude has no limit on how far an amplitude can be cut | Choose or draw the noise curve on the plot. Protect chosen spots |
-| FFT peak mask (Bragg) | Aperture (shared, or per spot or lattice), Softness, spots and lattices with orders, Keep or Remove | The image mean is always kept, with no way to leave it out | Lattice labels on the image |
+| FFT peak mask (Bragg) | Aperture (shared, or per spot or lattice), Softness, Output (Keep/Remove, Lattice 1 to 4, The rest), spots and lattices with orders, boxes and polygons, Keep or Remove | The image mean is always kept, with no way to leave it out | Lattice labels on the image |
+| Strain (GPA) | Output, Mask, Axes, Reference (whole image or an area) | Always the lattice's first two spots | The main view in a diverging map (only Maps has one) |
 | Background flatten | Method, order, sigma, ball radius | Sigma is in px only. Fitting only part of the image, leaving out features. Output the background instead of the corrected image | Draw the region to fit (Residual shows the background) |
 | Scan-line correction | Direction, brightness, shift, strength, show | One Strength covers both corrections. Fixed: largest shift (6 px), trend windows, the test for regular patterns, the correlation a line needs to be moved | Exclude lines by hand on the plot. See which lines were left alone and why |
 | Mains noise | Frequency, harmonics, strength, direction, show, dwell, flyback, line sync | One Strength for all harmonics. Fixed: smoothing along the scan, the noise test for accepting a harmonic, segments per line. A harmonic can't be forced on when the test rejects it | Turn each harmonic on or off in the table. Show the measured shifts behind the fit |
@@ -141,6 +146,6 @@ Split FFT) now do what a tool window's Removed and FFT views did.
 
 ## Order I'd suggest
 
-1. Patch-PCA: Nick tries it; then component flicking and leaving components out.
+1. Patch-PCA: Nick tries it; then component flicking (leaving components out is done).
 2. Despike's marks, and Gaussian's ring on the FFT (both small).
-3. Bragg's rewrite, with lattice-assisted picking.
+3. Bragg's rewrite, with lattice-assisted picking: done, as of 28 Nov 2026 (`docs/bragg_design.md`).

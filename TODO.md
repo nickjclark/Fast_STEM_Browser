@@ -101,7 +101,7 @@ Filters
 - [x] Patch-PCA: a component left out stays out after a refit only if a new component matches it (cosine 0.9)
 - [ ] Crop, bin and rotate in the filter list; filters above them work on the smaller image;
       comparisons and positions follow. Not built yet (28 Nov): every result is assumed the
-      original's size in about 45 places in the window and in the engine, video and saves. Plan:
+      original's size in about 40 places in the window and in the engine, video and saves. Plan:
       (1) done 28 Nov: `Filter::output_info` (size and pixel size after it) and `apply_plane`;
       the engine, slow layers and frame-by-frame work give each layer its own input's size and
       pixel size (`layers::infos`), tested with a test-only bin (`tests/sizes.rs`); no region
@@ -161,7 +161,8 @@ Strain (GPA)
 Getting results out
 - [x] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles
       (Save CSV… in the Measure panel, under the FFT, in Bragg's bar)
-- [ ] Figures: a chosen size, colour bar, panel labels, fonts and line widths; PNG, TIFF, SVG/PDF
+- [ ] Figures for publication: panels, scale bars, a chosen size, colour bar, panel labels, fonts
+      and line widths; PNG, TIFF, SVG/PDF
 - [ ] Batch: the filter stack over a folder or chosen files, saved with a naming rule (last)
 
 Noise2Void
@@ -209,8 +210,8 @@ Patch-PCA
 
 Filters (tool pass)
 - [x] Scan-line Shift is on by default and unreliable: on 14 real images with known errors it
-      removed them on 6, did nothing on 3 and made 5 worse (`docs/timings.md`). Off by default
-      until reworked? Nick: yes (build list)
+      removed them on 6, did nothing on 3 and made 5 worse (`docs/timings.md`, on Nick's
+      machines only). Off by default until reworked? Nick: yes (build list)
 - [x] What Wiener and ABSF should be. Nick: one radial Fourier filter with Amplitude or Power, and
       a real-space Wiener as well (build list)
 - [x] Crop, bin and rotate change the image size, so they can't be ordinary filters: a separate
@@ -259,6 +260,9 @@ Noise2Void (`PLANNING.md`, Noise2Void and GPU)
 - [x] 4D files show in the browser like any other, with the summed counts as the thumbnail (a few
       seconds each to make). Is that right? Nick: yes, at the lowest priority, with a 4D icon
       until made
+- [ ] Which 4D filters are wanted (Bin, Crop, Centre, Hot pixels, Background, PCA denoising,
+      Calibration were offered). Hot pixels, Centre patterns, Bin and Cross are built meanwhile
+      (`docs/4dstem_design.md`, 4D filters)
 
 Channels and spectrum images (`docs/spectrum_engine.md`)
 - [ ] Several channels on screen: side by side, overlay, or both? Nick: both; needs thought, and
@@ -361,7 +365,6 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - [ ] FFT lattice fitting: hexagon, rectangle, fit and spacings are done in Bragg; labelling
       reflections on the image is not
 - [ ] Compare between images
-- [ ] Publication figure export: panels, scale bars, labels
 
 ## Videos
 
@@ -409,7 +412,8 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - [x] Spectrum-image PCA connected to the file reader in the engine
 - [x] Browser tiles marked EELS/EDS; Info lists the cubes
 - [ ] Show spectrum images on screen, then EDS
-- [ ] Several channels on screen at once (side by side or overlay)
+- [ ] Several channels on screen at once (side by side and overlay): designed with Compare
+      (build list, `docs/compare_channels_design.md`)
 - [ ] Automatic component count fails on real EELS (falls back to an unvalidated elbow)
 - [ ] Randomized solver up to 11.5 % off on spectrum images
 
@@ -433,7 +437,6 @@ Things only a person at the screen can check. Nick judges anything about the loo
   and the install script covers the Ubuntu PC from its build folder
 - [x] `THIRD_PARTY_NOTICES.md`: fonts and PyTorch added; each release download gets every Rust
       library's licence files added by `scripts/third_party.py`
-- [ ] `scripts/build_share.ps1`, `build_mac.sh`, `build_linux.sh` don't copy the notices
 - [ ] One download per system for new users, holding the viewer and the trainer (and on Windows
       Microsoft's C++ runtime, which `scripts/build_share.ps1` now puts beside the trainer)
 - [ ] The NVIDIA add-on keeps every library in the package (4.4 GB); the trainer was found to
@@ -459,7 +462,7 @@ audit findings are done, except what is listed here.
 - [ ] D2: split the large `App` into browser, image view, inspector, menus and tools, with one
       screen-to-image transform
 - [ ] D3: one thread runtime with priority lanes, and one memory budget
-- [ ] D4: slow filters own their panels, with throttled updates (needed before N2V)
+- [ ] D4: slow filters own their panels, with throttled updates
 - [ ] D5: a file format trait, so a new format doesn't touch several files
 - [ ] Duplication: contrast, scale bars and units, reader layouts, grid and list code, FFT plans,
       three cancel types
@@ -485,7 +488,7 @@ Freezes and progress (`reaudit_freezes_progress.md`)
 - [ ] 4D progress: reading steps per 1 GB group and sits at 100 %, never says it is binning to
       fit; SSB's bar sits at 0 % (progress is kept per thread); PCA and NMF stop reporting part-way;
       failures show only inside the menus
-- [ ] Slow filters that report nothing (Wiener, ABSF, Median, local entropy, scan-line, despike,
+- [ ] Slow filters that report nothing (Wiener / ABSF, Median, local entropy, scan-line, despike,
       CLAHE, FFT filter) leave the bar at 0 % until they finish; Patch-PCA's stage names are
       thrown away; no time left anywhere but Noise2Void training
 - [ ] Moving to another folder keeps the old folder's files on screen until the new listing
@@ -525,8 +528,9 @@ processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
       from the file cache and from disk (`--uncached`), and thumbnails a second. Decides: whether
       reading in pieces or decoding in parallel pays (files item 7 of the review)
 - [ ] Filters at 2048² and 4096² on 2, 4 and all threads (`layers_bench --threads N`). Decides
-      which filters to work on next: Wiener and ABSF (9 FFTs, barely faster with more threads), the
-      Gaussian local entropy, non-local means at large settings, Patch-PCA with large patches
+      which filters to work on next: Wiener / ABSF (2048², Ryzen 9 9950X, 28 Nov 2026: 99 ms on
+      32 threads, 164 ms on 2), the Gaussian local entropy, non-local means at large settings,
+      Patch-PCA with large patches
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
       threads. Decides: whether the FFT should be skipped when nothing shows it
 - [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
@@ -564,8 +568,10 @@ processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
 - [ ] Testers: unmanaged PCs or Teams screen share, as managed PCs block the unsigned program
 - [ ] Code signing
 - [ ] Mac "Open with" and double-clicking files
-- [ ] Licence: `THIRD_PARTY_NOTICES.md` exists; add a `LICENSE` file (GPL-3), and have the share
-      scripts copy the notices next to the program (`scripts/build_share.ps1` doesn't yet)
+- [x] Licence: `LICENSE` (GPL-3) and `THIRD_PARTY_NOTICES.md` are in the repository (checked
+      28 Nov 2026)
+- [ ] The share scripts (`scripts/build_share.ps1`, `build_mac.sh`, `build_linux.sh`) don't copy
+      the notices next to the program
 - [ ] Maybe: a web version for demos
 
 ## Housekeeping
@@ -581,13 +587,16 @@ processor-only libtorch, and `--integrated` / `--software` drawing. The kit in
 - [ ] Live mode: apply the stack to files as they are saved at the microscope; AutoScript later
 - [ ] Two files together, as composite images (difference, sum, mixing), probably after each is
       processed. How it works in the window is open
-- [ ] Column fitting (2-D Gaussians on the peaks): not yet
-- [ ] GPA strain maps: maybe, with column fitting
+- [ ] Column fitting (2-D Gaussians on the peaks): not yet. For strain it is set aside (build list,
+      28 Nov 2026): GPA doesn't need it
+- [x] GPA strain maps: built 28 Nov 2026 as the Strain (GPA) filter, without column fitting
 - [ ] DPC and iDPC from a segmented detector's own channel images (done for 4D data)
 - [ ] Atom column finding: FFT-fed, with plane indexing and mouse feedback; may belong offline
 - [ ] Colour map designer in OKLCH, and 2D colour maps
 - [ ] Not wanted for now (Nick, 25 Nov): series align and average; saving and reapplying filter
-      stacks as recipes; output of a chosen subset of images with a stack (batch)
+      stacks as recipes; output of a chosen subset of images with a stack (batch). Superseded 28 Nov
+      2026: batch is on the build list (Getting results out), and aligning series is set aside
+      there
 
 ## Set aside
 

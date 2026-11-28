@@ -112,6 +112,10 @@ returned in 7 ms. The final solving step can't be interrupted and takes up to ab
   9-44% of values lie below it. This engine returns raw values, as `velox_emd.py` does, and the PCA is matched to
   HyperSpy on raw values. Poisson weighting assumes values are counts, so the offset may be
   distorting the weighting and may be why the automatic count fails. That has not been tested.
+  Researched 28 Nov 2026 (`docs/archive/research_2026-11-28.md`, 3): the file's
+  `intensityScale` and `intensityOffset` give counts (zero at a stored 100). Nick: take the
+  offset off before PCA, as HyperSpy does; what happens below zero is still his to choose. Not
+  built yet.
 - **Component signs can differ from HyperSpy when a region has fewer spectra than channels.**
   The sign of a component is arbitrary and rebuilt data is the same. With at least as many
   spectra as channels, the top 10 signs all agree.
@@ -139,12 +143,14 @@ returned in 7 ms. The final solving step can't be interrupted and takes up to ab
 4. Convert between energies and channels with `signal.energy`.
 5. For PCA, show the scree plot and maps, show `advice.note` next to the suggested count, and
    let the user choose. Show `notes` too.
-6. Decisions needed: how much memory the table may take by default, since at full resolution it
-   is twice the size of a 16-bit cube, and whether PCA should work on raw values or counts.
+6. Decided 28 Nov 2026 (Nick, `TODO.md`): the table only when it fits in half the free memory,
+   made smaller (running totals every few channels); PCA as HyperSpy does it, with the offset
+   taken off. At full resolution the table is twice the size of a 16-bit cube.
 
 ## What a spectrum-image view would do
 
-It would be a tool view of its own, designed with Nick, using the pieces already built:
+It would be a tool view of its own, designed with Nick (28 Nov 2026: yes, as below, with a list
+of the file's parts under the browser), using the pieces already built:
 - The main area: the DF image, or an energy-window image.
 - The settings bar under it: the spectrum, either at the pixel under the pointer or summed over a
   dragged rectangle, with an energy window to drag on it. Dragging the window updates the image
@@ -152,7 +158,10 @@ It would be a tool view of its own, designed with Nick, using the pieces already
 - PCA: the scree plot, component spectra and maps, and a component count chosen by hand. The
   automatic count is shown as a suggestion only, since it fails on real EELS.
 
-## Ways to show several channels (to choose)
+## Ways to show several channels
+
+Nick (28 Nov 2026): both side by side and overlay. The design, with Compare, is in
+`docs/compare_channels_design.md`.
 
 - **Side by side:** two to four channels in the main area with one pan and zoom, using the
   split-view code that already exists.

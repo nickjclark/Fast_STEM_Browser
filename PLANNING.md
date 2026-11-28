@@ -204,9 +204,10 @@ Code and how to run it: `experiments/n2v_burn/` (README there).
     memory cache around every image: 64 ms. Keeping the cache 42 ms (the
     same output); a channels-first copy of the weights for denoising 34 ms
     (3e-5 at most on an image of about 100). Both done; the cache goes back
-    to the driver after 2 s with no command. Not done, Nick's call, as
-    they change the output: TF32 28 ms (0.006 at most, 0.007 % of the
-    output's spread), bfloat16 18 ms (0.37 at most, 0.35 %). Set aside:
+    to the driver after 2 s with no command. Both of these change the
+    output: bfloat16 18 ms (0.37 at most, 0.35 %), done 28 Nov 2026
+    (Nick: speed over exact match); TF32 28 ms (0.006 at most, 0.007 % of
+    the output's spread), set aside as bfloat16 was chosen. Set aside:
     cuDNN autotuning (with the cache kept, the tile size changes with the
     free memory and every new size is tuned again: 5-8x slower).
 
@@ -370,8 +371,8 @@ the OS cache unless marked:
 
 ### Browser prototype (working, on real files)
 
-Code: `app/` and `crates/engine/`; manual in `docs/viewer.md`, timings in `docs/timings.md`,
-screenshots in `docs/screenshots/`. A
+Code: `app/` and `crates/engine/`; manual in `docs/viewer.md`, timings in `docs/timings.md` and
+screenshots in `docs/screenshots/` (both on Nick's machines only). A
 toolkit-independent core (readers, thumbnail scheduler, disk cache,
 read-ahead, online-only detection, folder watching) and a thin egui UI
 styled after the layout mock-up. The core would work under any toolkit.
@@ -404,7 +405,9 @@ cache:
 - By default the app saves nothing on the user's computer (Nick): no
   settings, no last or default folder, no thumbnail cache. Only files the
   user explicitly saves or exports are written. Remembering settings and
-  saving thumbnails are opt-in options in Settings.
+  saving thumbnails are opt-in options in Settings. The one exception:
+  Noise2Void's step times (`n2v_times.json`, beside the settings file),
+  kept after a run of 20 steps or more for the estimate before Train.
 - File browser to build: the operating system's own dialog for Open Folder
   and Open File, plus drag and drop; Back, Forward and Up, a clickable
   path, and subfolders in the grid for moving around. With no arguments it
@@ -415,9 +418,10 @@ cache:
 
 ### Filter layers in the viewer (first version)
 
-Code: `crates/engine/src/layers/`; full tables in `docs/timings.md`. A list of
+Code: `crates/engine/src/layers/`; full tables in `docs/timings.md` (on Nick's machines
+only). A list of
 layers in the right-hand panel: add, edit, reorder, switch off, delete,
-with a before/after toggle. The original data is never changed. 16 filters
+with a before/after toggle. The original data is never changed. 18 filters
 now (`Registry::builtin`; the first ones are listed under Open questions). Windows PC, 4096x4096 image, default
 settings:
 
@@ -434,8 +438,8 @@ settings:
   lattices aligned with the scan (up to 90% when tilted). Needs a better
   method.
 - ABSF and Wiener use our own definitions, checked only against our own
-  numpy versions. Nick to say whether they match what he
-  expects.
+  numpy versions. Answered 28 Nov 2026 (Nick): one filter, Wiener / ABSF,
+  with a Method setting, and a real-space Wiener (local) as well.
 - Everything runs on the CPU. The GPU measured only slightly faster for
   Gaussian (16 against 19 ms) and FFT (45 against 55 ms); no GPU route is
   built.
@@ -587,7 +591,7 @@ Format notes:
   file library are open-source references.
 - TIFF (`.tif`, `.tiff`) is read with the `tiff` crate (pixels of 1 to 15 bits unpacked by our
   own code), with Velox, Thermo Fisher and ImageJ metadata; checked against tifffile
-  (`docs/timings.md`, Readers).
+  (`docs/timings.md`, Readers, on Nick's machines only).
 - HyperSpy `.hspy` is read (2026-11-25), with hdf5-pure like EMD; checked against HyperSpy's
   own reading on files it wrote and on a real file (`crates/engine/tests/hspy.rs`).
 - Set aside: `.zspy` (HyperSpy's Zarr format: a folder or zip of chunk files, compressed with
@@ -615,7 +619,7 @@ Format notes:
 
 ## Noise2Void and GPU
 
-The plan for building it (not built yet): `docs/n2v_plan.md`.
+Built 27 Nov 2026; the plan and the trainer's messages: `docs/n2v_plan.md`.
 
 - Requirement: fast training. The best results so far come from retraining
   on every image, so per-image training time is what matters.
@@ -778,7 +782,8 @@ The ones still waiting for an answer are also in `TODO.md`, Decisions for Nick.
   A strength setting and a "show what was removed" view.
 - DPC and iDPC from four quadrants of 4D-STEM data are built
   (`docs/viewer.md`, 4D-STEM). Left for later: DPC/iDPC from a segmented
-  detector's own channel images, GPA strain maps.
+  detector's own channel images. GPA strain maps: built 28 Nov 2026, the
+  Strain (GPA) filter.
 - Colour maps: built. CMasher's 37 sequential and 12 diverging maps (BSD-3),
   exact Inferno and Viridis, Reverse and a live preview. Default torch.
   See `docs/viewer.md`.
@@ -801,10 +806,14 @@ The ones still waiting for an answer are also in `TODO.md`, Decisions for Nick.
   for the whole folder on 4 threads when first read (rough thumbnails),
   1.4 s at full quality once the files are in Windows' memory.
 - The download-on-first-use design for libtorch: where it goes, how it is
-  updated, what happens offline.
+  updated, what happens offline. Where and offline answered 28 Nov 2026:
+  the Noise2Void add-on, beside the viewer or in a chosen folder; offline,
+  install from a file or copy the folder. How it is updated is still open.
 - Saving: which metadata must a written `.hspy` carry so HyperSpy and the
   Python app read it the same way as their own files?
 - Project name.
 - Typical image sizes for N2V (affects how practical training on the
-  user's GPU, or CPU, is).
+  user's GPU, or CPU, is). Answered 28 Nov 2026 (Nick): up to 4096 px,
+  mostly smaller; single images most often, thousands of frames for sets
+  of videos; the processor and the Mac must be fast too.
 - Licences of the Berkeley packages (only matters for porting code).

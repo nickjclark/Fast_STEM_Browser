@@ -28,8 +28,6 @@ cargo test --workspace
 Tests generate their own data. Tests marked `#[ignore]` need the Noise2Void trainer or network
 access: `cargo test -- --ignored`.
 
-Known failure: `tool_plots::tests::clicking_a_component_image_gives_its_number`.
-
 ## Style
 
 - Formatting is manual; `rustfmt.toml` disables `cargo fmt`. Match the surrounding code.

@@ -37,7 +37,9 @@ Downloaded to `C:\STEM Viewer\reference` (not used by the viewer):
 ## The engine (`crates/engine/src/fourd.rs`)
 - `fourd::open` reads HyperSpy/pyxem 4D files (two scan axes, two pattern axes, one frame per
   chunk, deflate and shuffle) and Merlin `.mib` with assembled frames (`U08`, `U16`, `U32`).
-  The file is mapped into memory, so every core reads its own frames at once.
+  On a local disk on Windows the file is mapped into memory, so every core reads its own frames
+  at once; anywhere else, and on Mac and Linux, it is read through file handles, so a share that
+  drops or a drive pulled out gives an error instead of ending the program.
 - `Cube::pass`: one pass over every frame, giving detector images and the mean pattern,
   without holding anything.
 - `Cube::hold`: every frame into memory, binned 1, 2, 4, 8 or 16 to fit (`bin_for`).
@@ -78,7 +80,10 @@ How it got there:
   (4.3, 4.4, 4.6 s for the MIB).
 
 Set aside, with the reason:
-- One file handle per core instead of mapping the file: slower (6.3 s against 4.5 s a pass).
+- One file handle per core instead of mapping the file, on a local disk on Windows: slower (6.3 s
+  against 4.5 s a pass). Handles are used everywhere else (shares, removable drives, Mac and
+  Linux), where a mapped file that goes away or is cut short would end the program. Holding the
+  17 GB scans: 2.5 s mapped, 2.5 to 2.7 s through handles.
 - Holding frame by frame: a detector is then a scattered read of every frame. Pixel by pixel
   makes detector moves a few milliseconds.
 
@@ -155,9 +160,9 @@ Built 25 Nov, checked with tests only (no window was opened); how it looks is Ni
   records each pattern's total as it goes (`Cube::hold_with`) and the image sharpens to the exact
   one a few times a second.
 
-- Cross-masking: **Cross** in the 4D bar leaves out the rows and columns within a chosen number
-  of pixels of the pattern's middle, as well as the file's mask. On by itself for a Merlin Quad
-  MIB (layout `2x2` in its frame header) without a mask.
+- Cross-masking: **Cross** in the 4D filters menu leaves out the rows and columns within a chosen
+  number of pixels of the pattern's middle, as well as the file's mask. On by itself for a Merlin
+  Quad MIB (layout `2x2` in its frame header) without a mask.
 
 - 26 Nov, Nick: loading was slow; the MIB image was shifted and wrapped; the image filters
   should be hidden for 4D unless asked for, and 4D needs filters of its own.
@@ -165,7 +170,7 @@ Built 25 Nov, checked with tests only (no window was opened); how it looks is Ni
     flyback; the frame before each gap has about 15 times the counts. Rows start after the long
     gaps (`mib_rows`) and the flyback frame is left out: 094941 reads as 254 x 255 from frame
     277, pyxem's shape, and the pattern at (100, 120) has pyxem's total (235330).
-  - Hidden filters: the Filters switch in the 4D bar.
+  - Hidden filters: Image filters on the virtual image, in the 4D filters menu.
   - Loading: see the holding times above.
 
 ## Centre of mass (`crates/engine/src/fourd/com.rs`)
@@ -177,7 +182,8 @@ Built 25 Nov, checked with tests only (no window was opened); how it looks is Ni
 - iCoM: integrated in Fourier space, the field mirrored both ways first so its edges join.
 - On 094941, a 5024-pixel disc: 33 ms for the centre of mass, 0.1 s for the turn (48.6°,
   mirrored), 6 ms to integrate.
-- In the window: Centre of mass x, y, Size, Integrated in the 4D bar; turn, Mirror and Auto.
+- In the window: Centre of mass x, y, Size, Integrated in the Detectors menu; turn, Mirror and
+  Auto.
 - DPC (`com::dpc`, 27 Nov): a four-quadrant segmented detector made from the patterns, since
   Nick's patterns aren't centred. The detector's area split about a centre (a ring
   detector's own, else the bright disc's in the mean pattern), weighted +1/-1 by side:
@@ -187,7 +193,7 @@ Built 25 Nov, checked with tests only (no window was opened); how it looks is Ni
 
 ## 4D filters (`crates/engine/src/fourd/prep.rs`)
 Nick's answer awaited on which 4D filters he wants (Bin, Crop, Centre, Hot pixels, Background,
-PCA denoising, Calibration were offered). Built meanwhile, as the least open to question:
+PCA denoising, Calibration were offered; open, in `TODO.md`). Built meanwhile, as the least open to question:
 - Hot pixels: brighter than five times the median of their eight neighbours in the mean
   pattern (and than the median plus five times the pattern's interquartile spread); left out
   with the mask.
@@ -195,7 +201,7 @@ PCA denoising, Calibration were offered). Built meanwhile, as the least open to 
   each pattern moved back by it in whole pixels (`Held::shifted`). On 094941 the descan is
   under a third of a pixel (-0.23 to +0.23 px in x), so it changes nothing there.
 - Bin 2 x 2 (`Held::binned`).
-- In the window: a 4D FILTERS section in the right column. Centring and binning make a new held
+- In the window: the 4D filters menu on the tools bar. Centring and binning make a new held
   copy from the one as read, in the background (1.6 s and 1.1 s on 094941), keeping both.
 - Not yet: sub-pixel centring; crop; background; PCA denoising.
 
@@ -265,8 +271,8 @@ PCA denoising, Calibration were offered). Built meanwhile, as the least open to 
   compressed onto the PCA's basis plus a constant (one more pass), and every HALS pass works on
   that. A row of W and a column of H each update on their own, so each half of a pass is one
   sweep over every core. Stops when the misfit changes by less than 1e-4 of itself.
-- In the window: PCA or NMF in the 4D bar, components as a strip of patterns; choosing one shows
-  its map as the image and its pattern on the pattern side.
+- In the window: PCA or NMF in the Decompose menu, components as a strip of patterns; choosing
+  one shows its map as the image and its pattern on the pattern side.
 
 26 Nov, Nick: binning shouldn't be hidden in PCA and NMF; it belongs to the Bin filter (now off,
 2 x 2 or 4 x 4), and PCA and NMF run on the data as it is. At the held binning the matrix is the
@@ -370,7 +376,8 @@ In `TODO.md`, 4D-STEM: SSB with coma and higher aberrations if wanted; later raw
 (`R64`), flyback frames, the WS2 4D files, ptychography results.
 
 ## Questions for Nick
-1. 4D files now show in the browser like any other file, with the summed counts as the
-   thumbnail (a few seconds each to make). Is that right? Open, in `TODO.md`.
+1. 4D files show in the browser like any other file, with the summed counts as the thumbnail
+   (0.5 to 0.8 s for a 3 to 17 GB file). Is that right? Answered 28 Nov 2026 (Nick): yes, at the
+   lowest priority, with a 4D sign until made; built.
 2. Dimensionality reduction (answered: both, fast): done. PCA and NMF work on the patterns at
    their own size; the Bin filter (2 x 2 or 4 x 4) is the choice of binning, for speed.

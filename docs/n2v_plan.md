@@ -28,19 +28,23 @@ measurements and the choice of libtorch are in `PLANNING.md` ("Experiment 1 resu
       Learn widths, Widths learning rate, Average flips
     - Frames, for series and videos: This frame, All frames, or a range
     - **Train** / **Stop** / **Continue**, with the progress bar and
-      `340/1000 · 28 s left`
+      `340/1000 · 28 s left`; before Train, `About …`: how long it should take, from earlier runs
+      on this computer (`n2v_times.json`)
     - The loss plot: training loss each step, held-out loss each 100 steps
     - **Save model…**, **Load model…**
     - **Use as filter**, plus a line saying which card it runs on, or why it can't run.
   - **Guess:** in the main window, not a separate window. A separate window is a later
     option if this one is cramped. The settings bar and measurements panel under the image are
-    hidden while it is open (Nick, 27 Nov: "doesn't need a bottom bar"). Set aside for now:
+    hidden while it is open (Nick, 27 Nov: "doesn't need a bottom bar"). Set aside for now (reason not recorded):
     moving the whole panel into a bar under the image instead, which Nick offered as the other
     choice.
 - **The Noise2Void filter** (added by Use as filter, or from the menu with Load model…) applies a
   model to the image in the usual filter stack. It is a slow layer, so it has Run on frame N and
   Run on all frames, and its result can be saved like any other.
-- Without the trainer program the view says `Needs the Noise2Void trainer` and how to get it.
+- **The add-on** (libtorch's libraries) is offered the first time the view opens: downloaded, or
+  **Install from a file…** for a computer without internet. Without it the view says
+  `Needs the Noise2Void add-on`; without the trainer program,
+  `The Noise2Void trainer (n2v_train.exe) is missing from the viewer's folder`.
 
 ## Presets
 
@@ -66,9 +70,10 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
 ## Live view
 
 - A training step takes 43 ms; denoising 1024² takes 0.06-0.1 s, 4096² about 1 s (RTX 4080
-  SUPER). On an RTX 5090, 28 Nov: a step 27.5 ms; denoising 512² 12 ms, 1024² 38 ms, 2048²
-  125 ms, 4096² 0.49 s, 1024² with Average flips 118 ms (from 19, 66, 202, 656 and 178 ms
-  before the channels-first copy and the kept cache, `PLANNING.md`, Noise2Void). The image
+  SUPER). On an RTX 5090 (28 Nov): a step 27.5 ms; denoising in bfloat16 1024² 18 ms and 4096²
+  277 ms, in float32 (older cards, or `N2V_FLOAT32=1`) 512² 12 ms, 1024² 38 ms, 2048² 125 ms,
+  4096² 487 ms, 1024² with Average flips 118 ms. On a Ryzen 9 9950X's processor (32 threads,
+  bfloat16): a step 0.55 s, denoising 1024² 0.24 s (`crates/n2v_train/README.md`). The image
   updates about once a second. Up to 2048² the whole image is denoised each time; larger images
   update only the part on screen (plus 64 px of context), and the whole image when training
   ends or stops.
@@ -91,8 +96,9 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
   stays small, builds without libtorch, and isn't brought down by a crash on the card. Stop can
   always end the program, which frees the card's memory at once.
 - It sits next to the viewer (`C:\STEM Viewer\n2v_train.exe`). The viewer starts it with no
-  window and adds libtorch's `lib` folder (found under `libtorch` next to the viewer) to its
-  PATH.
+  window and puts the Noise2Void add-on's `lib` folder first on its library path (PATH,
+  LD_LIBRARY_PATH or DYLD_LIBRARY_PATH); for development, a `libtorch` folder next to the trainer
+  does instead.
 - One trainer per platform runs with either libtorch package on its library path (PATH,
   LD_LIBRARY_PATH, DYLD_LIBRARY_PATH): on Windows and Linux the NVIDIA one (CUDA 12.8) or the
   CPU-only one, on a Mac the macOS arm64 one. It links only libtorch's CPU part and loads the
@@ -209,7 +215,8 @@ Results (27 Nov, RTX 4080 SUPER):
 
 ## Later
 
-- Mac (MPS) and Ubuntu runs: written, not yet built or run there.
+- Mac (MPS): written, not yet built or run there. The Ubuntu PC is done (27 Nov 2026, in
+  `TODO.md`): the trainer checked on the processor, and training on the NVIDIA card works.
 - Struct length Auto: measure the noise correlation along the scan line from the power
   spectrum above 0.3 cycles per pixel (`../n2v_options/notes/docs/options.md`, "Noise
   correlation in the data") and take the shortest odd length covering lags with correlation

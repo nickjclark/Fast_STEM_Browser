@@ -30,11 +30,11 @@ Options:
 | `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
 | `--bench out.json` | Run the timing script, save the results, quit |
 | `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
-| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `nlm`, `despike`, `patch_pca`, `fft`, `wiener`, `absf`, `bragg`, `flatten`, `scanlines`, `mains`, `clahe`, `sobel`, `entropy`, `mix`) |
+| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`) |
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Test switch: put one of each measurement on the first image shown, for screenshots |
-| `--bench-layers out.json` | Drag a slider on every filter, then test the Filters controls, the measuring tools (a distance dragged, Delete, an angle) a slow line-profile drag that must leave the measurements panel's height alone, a right-click Delete) Patch-PCA's Peaks view (opened from the bar, then Peak distance dragged from After, which must open Peaks by itself) and the Original row with scripted pointer input, save the results, quit |
+| `--bench-layers out.json` | Drag a slider on every filter, then test with scripted pointer input: the Filters controls; the measuring tools (a distance dragged, Delete, an angle, a slow line-profile drag that must leave the measurements panel's height alone, a right-click Delete); Patch-PCA's Peaks view (opened from the bar, then Peak distance dragged from After, which must open Peaks by itself); the Original row. Save the results, quit |
 | `--select-name FILE` | Start on the file with this name |
 | `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
@@ -82,8 +82,9 @@ shortcuts lists the keys in the app.
 
 The main screen is described in `interface_design.md`:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
-  quit), **Edit** (Undo, Redo), **Image** (Fit, Actual pixels, Next channel), **Filters** (every filter, in its group, and
-  Keep filters when changing image) and **Help** (keyboard shortcuts);
+  quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
+  **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
+  (keyboard shortcuts);
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders and
   Newest switches, a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images
   it glides to keep the current one in view, keeping up with a held key; the mouse wheel stops it;
@@ -152,10 +153,8 @@ as Standard (Grey, Inferno, Viridis, Neutral), Warm, Pink and purple, Blue, Gree
 - **Reverse** is ticked whenever the picture is the other way round, by Reverse or by the
   histogram's handles dragged past each other. Unticking it puts the handles back.
 
-All the maps are in one table, `crates/colormaps`, which the screen, PNG files and the clipboard all
-read. `scripts/make_colormaps.py` writes it from the installed `cmasher` and `matplotlib` packages.
-Each map's position is its permanent number, so new maps are only ever added at the end. Colours are
-converted to 8 bits as matplotlib does it, which is also what the Python app shows.
+The screen, PNG files and the clipboard use the same colours, converted to 8 bits as matplotlib
+does it, which is also what the Python app shows.
 
 Changing the map changes one number sent to the GPU, so no filter is run again. Arrowing through 30
 maps with a filter on took a median of 0.5 ms per frame on this PC, 5.3 ms at the slowest. Making the GPU's table
@@ -182,11 +181,11 @@ at start-up takes 0.4 ms.
   whose FFT doesn't reach that far opens on its whole FFT. An uncalibrated one opens on its central
   36%. Reset view, in the right-click menu, goes back to the same.
 - **Zoom buttons.** The small pane has **Fit**, **1:1** and **Reset** in its bottom right corner.
-  With the FFT in the main area, the tools bar's Fit and 1:1 (and Image › Fit and Actual pixels)
-  zoom the FFT instead of the image, and a **Reset** button joins them. Fit shows the whole FFT,
-  out to the Nyquist frequency on the pane's shorter side; 1:1 puts one FFT sample on each pixel
-  of the screen, keeping the centre; Reset is the view it opens on. Pan and zoom are shared by
-  every pane showing an FFT.
+  With the FFT in the main area, the tools bar's Fit and 1:1 (and Image › Fit to window and
+  Actual pixels) zoom the FFT instead of the image, and a **Reset** button joins them. Fit shows
+  the whole FFT, out to the Nyquist frequency on the pane's shorter side; 1:1 puts one FFT sample
+  on each pixel of the screen, keeping the centre; Reset is the view it opens on. Pan and zoom
+  are shared by every pane showing an FFT.
 - **Right-click:** Window (Hann, Blackman, Off), Padding (None, 2x, 4x), Contrast, Display (Cartesian,
   Log-polar), FFT from (Whole image, Rectangle, Circle), Rulers on image, Lines across the whole image, Clear
   marks, Reset view, Swap. These change the display only and last for the session. The same menu
@@ -236,7 +235,7 @@ the image if either file is uncalibrated.
 
 ### Comparing
 
-While a filter is selected, the bar at the right of the tools bar offers After, Before, Residual,
+While a filter is selected, the bar in the middle of the tools bar offers After, Before, Residual,
 Split image and Split FFT. One filter compares its input with its output. Several compare the input
 of the lowest with the output of the highest. Before and After share one contrast, unless the
 filter's output is a different quantity. Residuals use a diverging colour map, `iceburn` unless you
@@ -398,10 +397,11 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
   - The large sums run on the graphics card when there is one (its name is shown with the
     result), else on the processor. The data is put on the card in the background as soon as
     it has been read ("Putting the data on the graphics card", with its progress; 4 s for a
-    17 GB scan), so PCA and NMF start at once. On a 17 GB scan, 8 components on the full 515 x 515 patterns take about 3 s (PCA) and 5.5 s (NMF)
-    on this PC's 16 GB card, which holds 11 GB of the data and has the rest sent across each
-    pass; a card that holds it all is faster. Binned 4 x 4: 0.3 s and 1.1 s. On the processor:
-    30 s and 35 s at full size.
+    17 GB scan), so PCA and NMF start at once. On a 17 GB scan, 8 components on the full
+    515 x 515 patterns take about 3 s (PCA) and 5.5 s (NMF) on an RTX 4080 SUPER (16 GB), which
+    holds 11 GB of the data and has the rest sent across each pass; a card that holds it all is
+    faster. Binned 4 x 4: 0.3 s and 1.1 s. On the processor alone (a Ryzen 9 9950X, 32 threads):
+    15.4 s and 18.9 s at full size, 3.2 s and 4.3 s binned 2 x 2, 0.8 s and 1.2 s binned 4 x 4.
   - **Rebuild from** with a number puts the data rebuilt from that many components (PCA: the
     mean pattern plus them; NMF: their sum) in place of the data: detectors, centre of mass,
     SSB and the pattern under the pointer all come from it. Switch it off to go back.
@@ -468,12 +468,13 @@ Design, timings and what is still to come: `docs/4dstem_design.md`.
 
 ### Settings
 
-**File > Settings** has the theme (Dark or Light) and the two options below.
+**File > Settings** has the theme (Dark or Light), the two options below and the Noise2Void
+add-on (see Noise2Void).
 
 ### What it saves on your computer
 
-Nothing, unless you turn it on in **File > Settings**. Thumbnails are kept in memory until the
-viewer closes. Both options are off to start with:
+Nothing, unless you turn it on in **File > Settings**, except Noise2Void's step times (below).
+Thumbnails are kept in memory until the viewer closes. Both options are off to start with:
 
 - **Remember my folders and settings** keeps the last folder, view options and up to 10 recent
   folders, adds File > Open Recent, and reopens the last folder at start-up if it still exists,
@@ -484,9 +485,10 @@ viewer closes. Both options are off to start with:
 - **Save thumbnails to disk** makes folders you've seen before quicker to show. **Empty saved
   thumbnails** deletes them.
 
-Noise2Void's **Save preset…** writes `n2v_presets.json` beside the settings file, and only then. After
-a training run of 20 steps or more it keeps how long a step took on this computer in `n2v_times.json`
-there, for the estimate before Train.
+Noise2Void's **Save preset…** writes `n2v_presets.json` beside the settings file, and only then.
+The one file kept without asking: after a training run of 20 steps or more, how long a step took
+on this computer goes in `n2v_times.json` beside the settings file, whatever the options above,
+for the estimate before Train (if that folder doesn't exist, nothing is written).
 Its add-on, when you install it, is a folder of its own (see Noise2Void). If it isn't beside the
 viewer, `n2v_addon.txt` beside the settings file says where it is; Remove deletes both.
 
@@ -504,7 +506,8 @@ inside it. The files already saved are moved there and deleted from the old plac
 **Default** moves them back. The chosen folder is recorded in a one-line file, `location.txt`,
 in the usual settings folder (`%LOCALAPPDATA%\stem_browser_proto\` on Windows), the only thing
 left there. If the chosen folder has gone, the viewer goes back to the usual places. Turning both
-options off deletes everything, wherever it is, and `location.txt` too.
+options off deletes everything, wherever it is, and `location.txt` too, except Noise2Void's
+files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
 
 `--cache <folder>` is a test switch that saves thumbnails in that folder. Test and benchmark runs
 (`--screenshot`, `--bench` and similar) ignore saved settings.
@@ -742,13 +745,13 @@ image or the FFT for **Copy all panels**.
 
 ### Measuring
 
-**Measure** on the tools bar offers four tools. With one chosen, dragging on the image measures
+**Measure** on the tools bar offers six tools and Set scale. With one chosen, dragging on the image measures
 instead of panning. Esc, choosing the tool again, or a right-click away from any measurement
 gives panning back. A right-click on a measurement (its line, edge or an end) picks it and offers
 **Delete**.
 
 **Set scale** (in the Measure menu, or a click on "Unknown scale") sets the pixel size by hand, at
-the top of the measurements panel, three ways:
+the top of the measurements panel, four ways:
 - **Spot:** click an FFT spot, type its known spacing (Si(111) 0.3135 nm, for example).
 - **Line:** draw a Distance across something of known length (the chosen one, else the newest),
   type the length.
@@ -790,8 +793,8 @@ nm, the FFT, measurements, the scale bar, and saved files, which carry it.
   its rim. Click a polygon's corners one by one and close it by clicking the first corner again or
   double-clicking; Esc drops a polygon being drawn. Drag inside any region to move it; drag a
   rectangle's corner, the circle's rim handle or a polygon's corner to reshape it. Right-click
-  inside a region for Delete. All region tools, the FFT region included, draw with the same shape
-  code (`app/src/overlays/shapes.rs`), which Bragg's apertures will use too.
+  inside a region for Delete. All region tools, the FFT region included, are drawn the same way,
+  as are the FFT peak mask's apertures, boxes and polygons and Strain (GPA)'s reference area.
 
 The ends of any measurement can be dragged afterwards, with or without a tool. Each is numbered
 and coloured; the panel under the image lists them with × to remove one (or Delete for the
@@ -926,8 +929,13 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   a while. Only the libraries are kept; each is checked against the package's own checksums.
 - **Settings › Noise2Void add-on** shows what is installed, its size and folder, and Remove.
 - **A computer without internet:**
-  1. On another computer, download the package from pytorch.org (the links are in
-     `crates/engine/src/n2v/addon.rs`, `packages`).
+  1. On another computer, download libtorch 2.9.0 for the system from
+     `https://download-r2.pytorch.org/libtorch/`: in `cu128/` the NVIDIA ones,
+     `libtorch-win-shared-with-deps-2.9.0+cu128.zip` (Windows) and
+     `libtorch-shared-with-deps-2.9.0+cu128.zip` (Linux); in `cpu/` the processor-only ones,
+     `libtorch-win-shared-with-deps-2.9.0+cpu.zip` (Windows) and
+     `libtorch-shared-with-deps-2.9.0+cpu.zip` (Linux), and the Mac's,
+     `libtorch-macos-arm64-2.9.0.zip`.
   2. Copy the zip across, and click **Install from a file…**.
 
   Or copy a `Noise2Void add-on` folder from a computer with the same system beside the viewer.
@@ -984,12 +992,11 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 
 ### Robustness
 
-- Compressed EMDs (e.g. written by HyperSpy or cropped elsewhere; one is in
-  `../../n2v_options/example_data`) are decompressed into memory when opened. Its pixels
-  match h5py.
+- Compressed EMDs (written by HyperSpy, or cropped elsewhere) are decompressed into memory when
+  opened. Their pixels match h5py's.
 - A crash inside a reader becomes an "unreadable" tile instead of killing a background
   thread.
-- Something the graphics card refuses no longer ends the program. The status line says so, and if
+- If the graphics card refuses something, the viewer carries on. The status line says so, and if
   the card runs out of memory for a long series, it keeps fewer frames.
 - Every size a file declares is checked before memory is asked for, so a damaged file shows as
   unreadable or truncated, including while reading ahead. Empty images and big-endian EMD files
@@ -1025,7 +1032,7 @@ changed.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
-  at the next start. Stacks can't yet be applied to other files.
+  at the next start. A saved stack can't yet be put on another file.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
 the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were
@@ -1042,8 +1049,9 @@ using, with their settings and on/off state.
 - **Channel weights** go only to a file with the same channels, otherwise they reset. A filter the
   image can't run, such as Channel mix on a single channel, arrives switched off, with "off: can't
   run here" in its row. It comes back on at the next image that can run it.
-- **Hand-picked FFT spots stay with their own image.** The peak mask arrives with nothing placed,
-  so the image is unchanged until you place some. Going back to an image shows the spots picked there.
+- **Hand-picked FFT spots stay with their own image.** The peak mask's lattices come along with
+  the filter switched off until Fit; spots placed one by one don't. Going back to an image shows
+  the spots and lattices picked there.
 - **Slow filters start once you stay.** Patch-PCA arrives without running, and its row says
   "waiting". It starts after the image has been on screen for a second. If you
   move away before it finishes, it stops, and starts again if you come back. A slow filter you
@@ -1067,7 +1075,7 @@ using, with their settings and on/off state.
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
 | | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
-| | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
+| | FFT peak mask (Bragg) | Aperture, Softness, Output; spots, lattices, boxes and polygons placed on the FFT | Keeps or removes soft-edged apertures round the spots placed and their mirror spots, or gives one lattice alone or the rest (Output). With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
 | | Mains noise | 50 or 60 Hz; harmonics; strength; sideways or sideways + vertical; show the result or what was removed; dwell, flyback, line sync | See below |
@@ -1101,8 +1109,8 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   out.
 
 **FFT filter.**
-- Set aside: a sentence above the settings saying what they keep and remove. Nick asked for no
-  explanatory text in the window.
+- Set aside: a sentence above the settings saying what they keep and remove, as the window has no
+  explanatory text.
 - Everything is in its row in the filters list, and it has no settings bar: the plot, Keep
   (Low-pass, High-pass, Band-pass), the band, Sharpness and Show on FFT.
 - The plot shows the image's radial FFT in grey and the filter's response in blue, against
@@ -1113,14 +1121,14 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   plot can be dragged too. Hover over the plot to read a frequency, its period and how much of it
   is kept.
 - **Sharpness** (1 to 8, default 2) is the order of a Butterworth response: higher is a sharper
-  cut-off, with more ringing. Set aside: the Gaussian shape and the choice between the two (Nick:
-  the choice wasn't wanted). A Gaussian has one fixed sharpness, while the Butterworth order is a
-  sharpness setting in itself, so Butterworth was kept. The Gaussian code stays in `dsp.rs`.
+  cut-off, with more ringing. Set aside: the Gaussian shape and the choice between the two, as the
+  choice wasn't wanted. A Gaussian has one fixed sharpness, while the Butterworth order is a
+  sharpness setting in itself, so Butterworth was kept.
 - A band typed the wrong way round (smallest above largest) is taken in order.
-- The FFT filter, Wiener / ABSF and the peak mask refuse an image with NaN or infinite pixels.
-  So do a Gaussian blur with a radius above 48 px, Background flatten by Large Gaussian or
-  Rolling ball, Non-local means and Scan-line correction. The other filters keep the damage near
-  the bad pixel.
+- The FFT filter, Wiener / ABSF, the peak mask and Strain (GPA) refuse an image with NaN or
+  infinite pixels. So do Wiener (local), a Gaussian blur with a radius above 48 px, Background
+  flatten by Large Gaussian or Rolling ball, Non-local means and Scan-line correction. The other
+  filters keep the damage near the bad pixel.
 
 **Mains noise** removes a sideways wobble locked to the mains, which changes along each line, so
 the scan-line filter can't fix it.
@@ -1181,8 +1189,8 @@ updates the view through the filters above, and Stop keeps the latest result.
 
 ## Screenshots
 
-`docs/screenshots/` has fourteen window captures. They were taken before the main screen was
-redesigned, so they show the old layout:
+`docs/screenshots/`, kept on Nick's machines only (it isn't in the repository), has fourteen
+window captures:
 
 - dark grid;
 - online-only files;

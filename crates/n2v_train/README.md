@@ -89,7 +89,8 @@ the Mac's GPU (an `error` naming the op). drive.py needs numpy.
 
 Checked on the Ubuntu PC with the CPU-only package, on the processor: everything below, and the
 viewer's test of the real trainer (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming
-the program and `--ignored`). Not yet run on an NVIDIA card.
+the program and `--ignored`). With the NVIDIA add-on, training on the card works too (Nick, 27 Nov
+2026).
 
 Build it with `scripts/build_linux.sh` and `LIBTORCH` set (`docs/linux_build.md`), which also
 removes this computer's folder paths from the C++ part; a plain `cargo build` leaves libtorch's

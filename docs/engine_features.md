@@ -12,7 +12,9 @@ What it offers:
   with optional Gaussian smoothing along the line. Bilinear (default) or bicubic.
 - Distance, direction, the angle between two lines and the angle at a point, in calibrated units,
   including images with different x and y pixel sizes.
-- Mean, standard deviation, minimum, maximum and count of the image or a rectangle.
+- Mean, standard deviation, minimum, maximum and count of the image, a rectangle, or any shape
+  inside a rectangle (`stats_where`: the window's circle and polygon regions).
+- The strongest repeat along a profile (`strongest_repeat`): the period of its strongest wave.
 
 How it was checked:
 
@@ -31,8 +33,7 @@ Where it differs from the Python app:
 - A line shorter than one pixel still gives a result.
 - With unequal pixel sizes, length and "perpendicular" are worked out in calibrated units.
 
-Not done yet: profiles along curved or multi-segment lines, and statistics of non-rectangular
-areas.
+Not done yet: profiles along curved or multi-segment lines.
 
 ## Lattice (`lattice.rs`)
 
@@ -90,8 +91,8 @@ What limits this result:
   don't include the calibration or distortion that varies across an image.
 - The starting spots in the check program are picked automatically and this only works on some
   images. On the other four local images in the folder, one gave no fit, and three gave at least
-  one lattice rated Poor. Their numbers are not validated. In the viewer, the user will choose the
-  spots.
+  one lattice rated Poor. Their numbers are not validated. In the viewer, the user chooses the
+  spots (the FFT peak mask).
 
 Not done yet: separating overlapping spots by fitting them together, which would bring the
 first-order spots back into small-twist fits; distortion that varies across the image; and a

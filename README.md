@@ -10,8 +10,8 @@ written in Rust. Runs on Windows, macOS and Linux.
 - File browser with thumbnails, opening whole folders of microscope data
 - Formats: Velox EMD, DM3/DM4, HyperSpy `.hspy`, TIFF, Merlin `.mib`, HDF5 4D-STEM, Velox EELS
   spectrum images
-- Live, non-destructive filter stack: Patch-PCA, Noise2Void, FFT and Bragg masks, background
-  and contrast
+- Live, non-destructive filter stack: Patch-PCA, Noise2Void, FFT and Bragg masks, strain maps
+  (GPA), background and contrast
 - 4D-STEM: virtual detectors, centre of mass, DPC, PCA and NMF on the GPU, SSB ptychography
 - Measurement tools, FFT with d-spacings, export to HyperSpy, TIFF, PNG and CSV
 

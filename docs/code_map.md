@@ -18,14 +18,15 @@
 | The FFT pane, and the log-polar view | `fft_pane.rs`, `polar_view.rs` |
 | The filters panel | `layers_ui.rs` and `layers_ui/` |
 | Filters › Keep filters when changing image | `layers_ui/follow.rs` |
-| A selected filter's own views (Patch-PCA's Peaks, Components and Component maps) | `layers_ui/layer_views.rs` |
+| A selected filter's own views (Patch-PCA's Peaks, Components and Component maps; Bragg's Outputs; Strain's Maps) | `layers_ui/layer_views.rs` |
 | Bragg apertures on the FFT, and their list in the settings bar | `layers_ui/bragg_ui.rs` |
+| Strain (GPA)'s reference area, drawn on the image | `layers_ui/gpa_ui.rs` |
 | What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
 | The settings bar under the main view, and a layer row's main settings | `layers_ui/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `layers_ui.rs` |
 | Comparison views (Before, After, Residual, splits) | `compare.rs` |
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`pane.rs`); never pick a number |
 | **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
-| Rectangles, circles and polygons for every region tool (measuring, the FFT region) | `overlays/shapes.rs` |
+| Rectangles, circles and polygons for every region tool (measuring, the FFT region), Bragg's apertures, boxes and polygons, and Strain's reference area | `overlays/shapes.rs` |
 | Measuring and its panel under the image, Set scale | `measure_ui.rs` |
 | Undo and Redo, each image its own history | `history.rs` |
 | Tables saved as CSV | `csv_out.rs` |
@@ -72,4 +73,4 @@
 | Noise2Void: the trainer program (libtorch), outside the workspace | `crates/n2v_train/` |
 | PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Saving files | `save/`, and `engine/src/export.rs` |
-| Colour maps | `colormaps/` |
+| Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |

@@ -27,7 +27,7 @@ the speed figures were removed.
 |  r  |                                        +---------------+
 |     |                                        |  Filters      |
 |     +----------------------------------------+  > Gaussian   |
-|     |  settings bar (while a filter is       |  v ABSF       |
+|     |  settings bar (while a filter is       |  v Wiener/ABSF|
 |     |  selected)                             |    Strength   |
 +-----+----------------------------------------+---------------+
 | file · size · pixel size · value under cursor · d-spacing    |
@@ -85,19 +85,15 @@ Each tool that needs one gets **its own view, designed for that tool's job**. Th
 What is on screen, how large it is, where its settings go and how you get in and out are decided
 tool by tool, with Nick, before that view is built.
 
-Tools that need one, none designed yet:
+Tools that need one:
 
-- FFT filtering
-- Bragg mask
-- Lattice fitting
-- Patch-PCA
-- Wiener / ABSF
-- Mains noise
-- Scan lines
-- Noise2Void
+- Built: Patch-PCA (Peaks, Components, Component maps), the FFT peak mask (Bragg: its FFT beside
+  the image, and Outputs) with lattice fitting in it, Strain (GPA) (Maps), and Noise2Void (its
+  training view)
+- Not designed yet: FFT filtering, Wiener / ABSF, Mains noise, Scan lines
 
-Gaussian, Median, Despike, Sobel, Entropy, CLAHE, Non-local means, Flatten and Channel mix stay in
-the layer row.
+Gaussian, Median, Wiener (local), Despike, Sobel, Entropy, CLAHE, Non-local means, Flatten and
+Channel mix stay in the layer row.
 
 ## Usability rules for the main screen
 
@@ -156,11 +152,11 @@ Built in stages. Each is one commit, made only when it builds and all tests pass
   same reciprocal-space scale as you flick between magnifications. Any new FFT view should keep its
   place in 1/nm the same way (`FftView` in `app/src/fft_pane.rs`). (The tool windows' FFT views,
   which worked in fractions of the picture, were set aside with those windows.)
-- **Right-click menu:** Window (Hann, Blackman, Off), Padding (None, 2x, 4x), FFT from (Whole
-  image, Region), Display (Cartesian, Log-polar), Rulers on image, Lines across the whole image,
-  Clear marks, contrast, Reset view, Swap with main area. These change the FFT display only, never
-  a filter, last for the session and write nothing to disk. The menu also has Copy FFT, Export FFT
-  PNG… and Copy all panels; the image's right-click menu has Copy all panels too.
+- **Right-click menu:** Window (Hann, Blackman, Off), Padding (None, 2x, 4x), Contrast, Display
+  (Cartesian, Log-polar), FFT from (Whole image, Rectangle, Circle), Rulers on image, Lines across
+  the whole image, Clear marks, Reset view, Swap with the main area. These change the FFT display
+  only, never a filter, last for the session and write nothing to disk. The menu also has Copy
+  FFT, Export FFT PNG… and Copy all panels; the image's right-click menu has Copy all panels too.
 - The swap button in the pane's corner exchanges the image and the FFT.
 
 ### (b2) Spot marks and rulers
@@ -168,7 +164,7 @@ Built in stages. Each is one commit, made only when it builds and all tests pass
 - A click on the FFT marks the strongest spot nearby and its mirror, if one stands out from the
   noise. Clicking a marked spot removes it. Marks are view-only and never reach a filter or a saved
   file. Bragg apertures are placed on the FFT in the main area while that filter is selected.
-- Each mark draws a short **ruler** on the image: 7 to 9 parallel lines at the true spacing, along
+- Each mark draws a short **ruler** on the image: 9 parallel lines at the true spacing, along
   the lattice planes, with an arrow and a label such as `0.277 nm · 32°`. The angle is measured
   from the image's horizontal, anticlockwise. It starts at the centre of the view and can be
   dragged. If the lines would be under about 4 screen pixels apart they are left out, with a hint
@@ -205,13 +201,13 @@ Built in stages. Each is one commit, made only when it builds and all tests pass
 
 ### (d) Comparison
 
-- The view bar `After | Before | Residual | Split image | Split FFT` appears at the right of the
+- The view bar `After | Before | Residual | Split image | Split FFT` appears in the middle of the
   tools bar only while a layer is selected, in space that is always reserved, so the image never
   moves. (Set aside: a View menu option to hide it.)
 - One layer: its input against its output. Several: the input of the lowest against the output of
   the highest. Deselecting returns to the final image.
 - Before and After share their limits, unless the filter's output is a different quantity (Sobel,
-  entropy, "show what was removed"), which keeps its own.
+  entropy, Channel mix, Strain (GPA), "show what was removed"), which keeps its own.
 - **Residuals always use a diverging colour map** (CMasher `iceburn` unless another is chosen in
   Display), centred exactly on zero,
   with symmetric limits, one adjustable limit, and gamma applied symmetrically.
@@ -221,22 +217,23 @@ Built in stages. Each is one commit, made only when it builds and all tests pass
 
 ### Arrow keys
 
-Letter keys for views are gone: B, F, 1, G and C each became a visible control. The arrows follow
-where you are.
+Views have no letter keys: each is a visible control. The arrows follow where you are.
 
-| Where you are | Left, Right | Up, Down |
+| Clicked last | Left, Right | Up, Down |
 |---|---|---|
-| Browsing (no layer selected) | Change image | A video's frames, otherwise a row in the browser |
-| On the layers (one or more selected) | Step the view: After, Before, Residual, Split image, Split FFT, stopping at the ends | Move to the layer above or below, stopping at the ends |
+| The image, the FFT or the browser | Change image | A video's frames, otherwise a row in the browser |
+| A layer, the layers panel or the settings bar | One small step of the layer's main setting | The layer above or below, stopping at the ends |
+| A slider | One step of that slider | The layer above or below |
+| The comparison bar | Step the view: After, Before, Residual, Split image, Split FFT, stopping at the ends | The layer above or below |
 | In a text box | Belong to the text box | Belong to the text box |
 
-**Since 2026-11-24 the arrows act on whatever was clicked last** (`docs/viewer.md`, Keys). Adding a
-layer used to select it and silently move the arrows to the layers, and with the browser folded Esc
-was the only way back. Now a click on the image, FFT or browser gives them to changing images; a
-click on a layer, the layers panel or the settings bar to the layers, where Left and Right nudge
-its main setting; a click on a slider to that slider; a click on the comparison bar to its views.
-Adding a layer leaves them where they were. A thin coloured line shows where they are. Set aside:
-the arrows following the selection, and Left and Right on the layers stepping the views.
+**The arrows act on whatever was clicked last** (`docs/viewer.md`, Keys). A click on the image,
+FFT or browser gives them to changing images; a click on a layer, the layers panel or the settings
+bar to the layers, where Left and Right nudge its main setting; a click on a slider to that
+slider; a click on the comparison bar to its views. Adding a layer leaves them where they were. A
+thin coloured line shows where they are. Set aside: the arrows following the selection, as adding
+a layer then moved them to the layers without showing it, and with the browser folded Esc was the
+only way back; and Left and Right on the layers stepping the views (reason not recorded).
 
 Esc, a click on empty space in the layers panel, or a click on a file goes back to browsing. Panning,
 zooming, marking a spot or clicking in a pane does not. An accent line down the layers panel shows
@@ -250,12 +247,15 @@ These show as soon as a row is opened. Everything else is in the settings bar. F
 |---|---|---|
 | Gaussian blur | Sigma | |
 | Median | Radius | Window |
+| Wiener (local) | Radius, Strength | |
 | Non-local means | Strength, Patch, Search | Patch weighting, Search area |
 | Despike | Threshold, Radius | Window |
-| Patch-PCA | Patch size, Components | Peak distance and threshold, Channels, Patches from, scree plot, run on all frames |
+| Patch-PCA | Components | Patch size, Peak distance and threshold, Channels, Patches from, scree plot, run on all frames |
+| Noise2Void | Average flips, and Output with DecoNoising | |
 | FFT filter | Everything in the row: the plot, Keep, the band, Sharpness, Show on FFT | No settings bar |
 | Wiener / ABSF | Strength | Method |
-| FFT peak mask (Bragg) | Aperture, Softness | Spots and lattices placed on the FFT, and their list |
+| FFT peak mask (Bragg) | Aperture, Softness | Output; spots, lattices, boxes and polygons placed on the FFT, and their list |
+| Strain (GPA) | Output | Mask, Axes, Reference |
 | Background flatten | Method, and the one setting that method uses | |
 | Scan-line correction | Brightness, Shift, Strength | Fast scan, Show |
 | Mains noise | Mains, Harmonics, Strength | Direction, Show, Dwell time, Flyback, Line sync |
@@ -265,7 +265,8 @@ These show as soon as a row is opened. Everything else is in the settings bar. F
 | Channel mix | Weights | |
 
 Filters whose output is a different quantity keep their own contrast in a comparison: Sobel, local
-entropy, Channel mix, and Scan-line correction or Mains noise when set to show what was removed.
+entropy, Channel mix, Strain (GPA), and Scan-line correction or Mains noise when set to show what
+was removed.
 
 ### (e) Log-polar FFT
 
