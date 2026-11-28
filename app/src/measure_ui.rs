@@ -845,7 +845,8 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
             egui::ScrollArea::vertical().id_salt("measure list").auto_shrink([false, false]).show(ui, |ui| {
                 for (n, it) in list.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
+                    // Wrapped, so that a long row keeps its × on screen.
+                    ui.horizontal_wrapped(|ui| {
                         let c = COLOURS[it.colour];
                         let pick = ui.selectable_label(chosen == Some(n), RichText::new(format!("{}  {}", n + 1, it.tool.name())).size(12.0).color(c));
                         if pick.clicked() {

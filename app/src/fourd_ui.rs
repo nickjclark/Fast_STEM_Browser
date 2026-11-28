@@ -1259,7 +1259,8 @@ impl App {
         let Some(held) = f.held.clone() else {
             let text = match (&f.note, &f.job) {
                 (Some(e), _) => format!("Can't read the patterns: {e}"),
-                (None, Some(j)) => format!("Reading patterns  {:.0} %", 100.0 * j.done.load(Ordering::Relaxed) as f64 / j.total.max(1) as f64),
+                // How far, in the bar at the bottom left.
+                (None, Some(_)) => "The patterns show here once they are read".to_string(),
                 _ => String::new(),
             };
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), p.text2);

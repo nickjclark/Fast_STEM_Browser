@@ -140,7 +140,15 @@ impl App {
             }
             }
         }
-        self.swap_button(ui, rect);
+        // Nothing to swap without an image.
+        if self.shown_is_selected() {
+            self.swap_button(ui, rect);
+        }
+    }
+
+    /// The image shown is the selected file's: there is something on screen to act on.
+    pub(crate) fn shown_is_selected(&self) -> bool {
+        self.sel_entry().is_some_and(|e| self.shown.as_ref().is_some_and(|s| s.key == e.key))
     }
 
     /// The line between the FFT and the image (Bragg), at `mid`: drag it to share the width

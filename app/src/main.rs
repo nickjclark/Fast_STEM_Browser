@@ -226,6 +226,8 @@ struct App {
 
     bench: Option<Bench>,
     shot: Option<Shot>,
+    /// The window's title as last set: the selected file's name, then the program's.
+    title: String,
     inbox: Vec<browse_core::sched::ThumbResult>,
     atlas: atlas::Atlas,
     /// Scroll speed of the browser (points per second, smoothed) and the last offset seen.
@@ -420,6 +422,7 @@ impl App {
             ui_ms: VecDeque::new(),
             bench: args.bench.as_ref().map(|p| Bench::new(p.clone())),
             shot: args.shot.as_ref().map(|p| Shot { path: p.clone(), frames_ready: 0, asked: false, done: Arc::new(AtomicBool::new(false)) }),
+            title: String::new(),
             inbox: Vec::new(),
             atlas: atlas_tex,
             scroll_v: 0.0,
@@ -489,6 +492,19 @@ impl App {
         let key = self.sel_entry().map(|e| e.key);
         self.reorder();
         self.sel = key.and_then(|k| self.order.iter().position(|&i| self.files[i].key == k));
+    }
+
+    /// The window's title: the selected file's name, then the program's.
+    fn title_step(&mut self, ctx: &egui::Context) {
+        let name = self.sel_entry().and_then(|e| e.path.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let title = match name {
+            Some(n) => format!("{n} \u{2014} STEM Viewer"),
+            None => "STEM Viewer".to_string(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
     }
 
     fn sel_entry(&self) -> Option<&Arc<Entry>> {
@@ -1051,7 +1067,6 @@ fn human_size(b: u64) -> String {
 impl App {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         use commands::Command as C;
-        let p = self.pal;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 self.item(ui, C::OpenFolder);
@@ -1094,9 +1109,6 @@ impl App {
             }
             ui.menu_button("Help", |ui| {
                 self.item(ui, C::KeyboardShortcuts);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("STEM viewer prototype").color(p.text3).size(11.5));
             });
         });
     }
@@ -1193,6 +1205,7 @@ impl eframe::App for App {
         self.update_wanted();
         tick(4);
         self.shot_step(&ctx);
+        self.title_step(&ctx);
         self.measure_demo_step();
         self.measure.took_right = false;
         self.save_step(&ctx);
@@ -1268,7 +1281,7 @@ fn main() -> eframe::Result {
     };
     let (w, h) = args.size.unwrap_or((1600.0, 1000.0));
     let mut opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([w, h]).with_title("STEM viewer prototype").with_app_id("stem-viewer"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([w, h]).with_title("STEM Viewer").with_app_id("stem-viewer"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

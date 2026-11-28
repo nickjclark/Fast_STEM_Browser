@@ -645,6 +645,31 @@ impl App {
     pub(crate) fn empty_view(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.pal;
         if self.folder.is_none() {
+            // Nothing open yet: what to do first, and the folders opened lately.
+            let area = Rect::from_center_size(rect.center(), egui::vec2(rect.width().min(440.0), rect.height().min(360.0)));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+                ui.label(RichText::new("STEM Viewer").size(22.0).color(p.text));
+                ui.add_space(6.0);
+                ui.label(RichText::new("Open a folder of images: EMD, DM3 and DM4, TIFF, HyperSpy, 4D-STEM").size(12.5).color(p.text2));
+                ui.add_space(14.0);
+                if ui.add(egui::Button::new(RichText::new("Open Folder…").size(14.0).color(egui::Color32::WHITE)).fill(p.accent).min_size(egui::vec2(180.0, 32.0))).clicked() {
+                    self.pick_folder();
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("or drop a folder or file on the window").size(11.5).color(p.text3));
+                let recent: Vec<PathBuf> = self.prefs.recent.iter().take(6).cloned().collect();
+                if !recent.is_empty() {
+                    ui.add_space(18.0);
+                    ui.label(RichText::new("Recent").size(11.5).color(p.text3));
+                    ui.add_space(2.0);
+                    for d in recent {
+                        let name = d.file_name().map_or_else(|| d.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+                        if ui.link(RichText::new(name).size(12.5)).on_hover_text(d.to_string_lossy()).clicked() {
+                            self.go(d);
+                        }
+                    }
+                }
+            });
             return;
         }
         let msg = match &self.list_error {

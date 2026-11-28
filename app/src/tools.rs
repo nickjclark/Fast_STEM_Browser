@@ -222,6 +222,8 @@ impl App {
         let (_, small) = self.parts();
         let slot = self.slots.slot("small pane");
         self.draw_part(ui, rect, small, false, slot, 0);
-        self.swap_button(ui, rect);
+        if self.shown_is_selected() {
+            self.swap_button(ui, rect);
+        }
     }
 }

@@ -62,7 +62,8 @@ impl App {
             let most = (ui.available_height() * 0.6).max(140.0);
             let bar = egui::Panel::bottom("settings bar")
                 .resizable(true)
-                .default_size(190.0)
+                // A share of the window, so that a small screen keeps room for the image.
+                .default_size((ui.available_height() * 0.22).clamp(110.0, 220.0))
                 .size_range(90.0..=most)
                 .frame(egui::Frame::NONE.fill(p.bg2).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 6 }))
                 .show(ui, |ui| self.settings_bar(ui));
@@ -75,7 +76,7 @@ impl App {
             let most = (ui.available_height() * 0.5).max(120.0);
             let panel = egui::Panel::bottom("measurements")
                 .resizable(true)
-                .default_size(230.0)
+                .default_size((ui.available_height() * 0.24).clamp(110.0, 250.0))
                 .size_range(80.0..=most)
                 .frame(egui::Frame::NONE.fill(p.bg2).inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 }))
                 .show(ui, |ui| self.measure_panel(ui));
