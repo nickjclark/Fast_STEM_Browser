@@ -455,6 +455,7 @@ impl Registry {
         let mut r = Registry::default();
         r.add(filters::Gaussian);
         r.add(filters::Median);
+        r.add(filters::LocalWiener);
         r.add(filters::NonLocalMeans);
         r.add(pca_layer::PatchPca::default());
         r.add(crate::n2v::filter::Noise2Void::default());

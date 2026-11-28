@@ -127,6 +127,43 @@ impl Filter for Median {
     }
 }
 
+// ---------------------------------------------------------------- local Wiener
+
+/// Wiener filtering in the image rather than its FFT (Nick, 28 Nov): each pixel moves towards its
+/// window's mean as far as the window's variance is noise.
+pub struct LocalWiener;
+
+impl Filter for LocalWiener {
+    fn main_settings(&self) -> &'static [usize] {
+        &[0, 1]
+    }
+    fn group(&self) -> &'static str {
+        "Denoise"
+    }
+    fn id(&self) -> &'static str {
+        "local_wiener"
+    }
+    fn name(&self) -> &'static str {
+        "Wiener (local)"
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![num("Radius", 1.0, 25.0, false, true, Unit::Px, 2.0), num("Strength", 0.0, 3.0, false, false, Unit::None, 1.0)]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let s = 2 * v[0].num() as usize + 1;
+        format!("{s} × {s} px, strength {:.2}", v[1].num())
+    }
+    /// None: the noise level is the mean over the whole image, so a region alone gives another.
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        None
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        // The noise is the mean over the whole image: one bad pixel would reach everywhere.
+        require_finite_for(p, "Wiener (local)")?;
+        Ok(dsp::local_wiener(&p.data, p.w, p.h, scaled_radius(v[0].num(), cx.step), v[1].num(), cx.stop)?)
+    }
+}
+
 // ---------------------------------------------------------------- non-local means
 
 pub struct NonLocalMeans;

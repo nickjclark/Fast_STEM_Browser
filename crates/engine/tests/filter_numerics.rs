@@ -188,6 +188,43 @@ fn absf_keeps_weak_reflections_beside_strong_ones() {
     }
 }
 
+// ---------------------------------------------------------------- local Wiener
+
+#[test]
+fn local_wiener_is_scipys_formula_with_mirrored_edges() {
+    let (w, h, r) = (37, 23, 2);
+    let mut rng = Rng(7);
+    // Large values with small noise, so the variance would lose digits if summed raw.
+    let a: Vec<f32> = (0..w * h).map(|i| (5000.0 + 40.0 * ((i % w) as f64 * 0.3).sin() + 3.0 * rng.normal()) as f32).collect();
+    let refl = |i: isize, n: usize| dsp::reflect(i, n);
+    let k = (2 * r + 1) as f64;
+    let (mut mean, mut var) = (vec![0f64; w * h], vec![0f64; w * h]);
+    for y in 0..h {
+        for x in 0..w {
+            let mut v = vec![];
+            for dy in -(r as isize)..=(r as isize) {
+                for dx in -(r as isize)..=(r as isize) {
+                    v.push(a[refl(y as isize + dy, h) * w + refl(x as isize + dx, w)] as f64);
+                }
+            }
+            let m = v.iter().sum::<f64>() / (k * k);
+            mean[y * w + x] = m;
+            var[y * w + x] = v.iter().map(|q| (q - m).powi(2)).sum::<f64>() / (k * k);
+        }
+    }
+    for strength in [1.0, 0.5, 2.0] {
+        let noise = strength * var.iter().sum::<f64>() / (w * h) as f64;
+        let got = dsp::local_wiener(&a, w, h, r, strength, &Stop::never()).unwrap();
+        for i in 0..w * h {
+            let want = if var[i] > noise { mean[i] + (a[i] as f64 - mean[i]) * (1.0 - noise / var[i]) } else { mean[i] };
+            assert!((got[i] as f64 - want).abs() < 2e-3, "strength {strength}, pixel {i}: {} against {want}", got[i]);
+        }
+    }
+    // Strength 0 takes nothing off.
+    let same = dsp::local_wiener(&a, w, h, r, 0.0, &Stop::never()).unwrap();
+    assert!(same.iter().zip(&a).all(|(p, q)| (p - q).abs() < 2e-3));
+}
+
 // ---------------------------------------------------------------- A12 band-pass
 
 #[test]

@@ -237,7 +237,7 @@ choose another, centred exactly on zero, so the middle of the colour map is no c
 the final image. Click the bar, and Left and Right step through its views. **Saving and copying always use the final image**, whatever the view.
 
 Selecting a filter opens it on the view that suits it:
-- Split image: Gaussian, Median, Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
+- Split image: Gaussian, Median, Wiener (local), Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
   correction, Mains noise, CLAHE.
 - Split FFT: the FFT filter, Wiener / ABSF.
 - Residual: Background flatten.
@@ -998,6 +998,7 @@ using, with their settings and on/off state.
 |---|---|---|---|
 | Denoise | Gaussian blur | Sigma | Same result as scipy's `gaussian_filter` |
 | | Median | Radius; square or circular window | Same result as scipy's `median_filter` |
+| | Wiener (local) | Radius; Strength | Each pixel moves towards its window's mean as far as the window's variance is noise; the noise is Strength x the mean variance of all windows. As scipy's `signal.wiener`, with mirrored edges instead of zeros. Refuses NaN or infinite pixels |
 | | Non-local means | Strength, patch, search; even or Gaussian patch; square or circular search | Averages similar patches; noise level measured from the image |
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |

@@ -83,7 +83,8 @@ Speed (Nick: speed over exact match)
 Filters
 - [x] Wiener and ABSF as one radial Fourier filter, Amplitude (ABSF) or Power (Wiener), its other
       settings in the bottom bar: Wiener / ABSF, Method
-- [ ] A real-space Wiener filter (local mean and variance in a window) among the ordinary filters
+- [x] A real-space Wiener filter (local mean and variance in a window) among the ordinary filters:
+      Wiener (local), 29 ms at 2048 px
 - [ ] Patch-PCA: automatic size 0.8 nm where 1 nm would be over about 64 px; the size in pixels
       under the slider; the slider in the bottom bar, not the side panel. Its view still needs
       work (with Nick, in the filter pass)

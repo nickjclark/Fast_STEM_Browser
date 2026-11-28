@@ -501,6 +501,95 @@ fn count_levels(src: &[f32]) -> Option<(f64, f64)> {
 
 /// The Python app's despike: replace pixels further than `k` x the median deviation from their
 /// 3 x 3 median by that median.
+/// Local mean and variance over a (2r + 1) square window, edges mirrored: two running sums, along
+/// the rows then down the columns, of the values less the image's mean (so the variance doesn't
+/// lose its digits to the mean).
+fn local_moments(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<(Vec<f32>, Vec<f32>, f64)> {
+    let m0 = src.par_iter().map(|v| *v as f64).sum::<f64>() / (w * h) as f64;
+    let k = 2 * r + 1;
+    // Along the rows: sums of x and x^2 over the window.
+    let mut s1 = vec![0f32; w * h];
+    let mut s2 = vec![0f32; w * h];
+    s1.par_chunks_mut(w).zip(s2.par_chunks_mut(w)).enumerate().try_for_each(|(y, (o1, o2))| {
+        stop.check()?;
+        let row = &src[y * w..(y + 1) * w];
+        let at = |i: isize| row[reflect(i, w)] as f64 - m0;
+        let (mut a, mut b) = (0f64, 0f64);
+        for i in -(r as isize)..=(r as isize) {
+            let v = at(i);
+            a += v;
+            b += v * v;
+        }
+        for x in 0..w {
+            o1[x] = a as f32;
+            o2[x] = b as f32;
+            let (add, drop) = (at((x + r + 1) as isize), at(x as isize - r as isize));
+            a += add - drop;
+            b += add * add - drop * drop;
+        }
+        Ok::<(), Cancelled>(())
+    })?;
+    // Down the columns, a run of columns per task, sliding over the rows in order.
+    const COLS: usize = 64;
+    let n = (k * k) as f64;
+    let mut mean = vec![0f32; w * h];
+    let mut var = vec![0f32; w * h];
+    let runs: Vec<(usize, Vec<f32>, Vec<f32>)> = (0..w.div_ceil(COLS))
+        .into_par_iter()
+        .map(|c| {
+            let (x0, x1) = (c * COLS, ((c + 1) * COLS).min(w));
+            let cw = x1 - x0;
+            let (mut a, mut b) = (vec![0f64; cw], vec![0f64; cw]);
+            let row = |y: isize| reflect(y, h) * w;
+            for i in -(r as isize)..=(r as isize) {
+                let o = row(i);
+                for j in 0..cw {
+                    a[j] += s1[o + x0 + j] as f64;
+                    b[j] += s2[o + x0 + j] as f64;
+                }
+            }
+            let (mut m, mut v) = (vec![0f32; cw * h], vec![0f32; cw * h]);
+            for y in 0..h {
+                for j in 0..cw {
+                    let mu = a[j] / n;
+                    m[y * cw + j] = (mu + m0) as f32;
+                    v[y * cw + j] = (b[j] / n - mu * mu).max(0.0) as f32;
+                }
+                let (add, drop) = (row((y + r + 1) as isize), row(y as isize - r as isize));
+                for j in 0..cw {
+                    a[j] += (s1[add + x0 + j] - s1[drop + x0 + j]) as f64;
+                    b[j] += (s2[add + x0 + j] - s2[drop + x0 + j]) as f64;
+                }
+            }
+            (x0, m, v)
+        })
+        .collect();
+    stop.check()?;
+    for (x0, m, v) in runs {
+        let cw = m.len() / h;
+        for y in 0..h {
+            mean[y * w + x0..y * w + x0 + cw].copy_from_slice(&m[y * cw..(y + 1) * cw]);
+            var[y * w + x0..y * w + x0 + cw].copy_from_slice(&v[y * cw..(y + 1) * cw]);
+        }
+    }
+    let noise = var.par_iter().map(|v| *v as f64).sum::<f64>() / (w * h) as f64;
+    Ok((mean, var, noise))
+}
+
+/// Wiener filtering in the image, as scipy.signal.wiener but with mirrored edges: each pixel moves
+/// towards its window's mean by the share of the window's variance that is noise, the noise being
+/// `strength` x the mean variance of all windows (scipy's estimate at strength 1). Where the
+/// window varies less than the noise, the mean.
+pub fn local_wiener(src: &[f32], w: usize, h: usize, r: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    let (mean, var, noise) = local_moments(src, w, h, r, stop)?;
+    let noise = (noise * strength) as f32;
+    Ok(src
+        .par_iter()
+        .zip(mean.par_iter().zip(var.par_iter()))
+        .map(|(&x, (&m, &v))| if v > noise { m + (x - m) * (1.0 - noise / v) } else { m })
+        .collect())
+}
+
 pub fn despike(src: &[f32], w: usize, h: usize, k: f64, stop: &Stop) -> Res<Vec<f32>> {
     despike_shaped(src, w, h, k, 1, Shape::Square, stop)
 }

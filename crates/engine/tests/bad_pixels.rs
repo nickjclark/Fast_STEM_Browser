@@ -50,6 +50,7 @@ fn refusing() -> Vec<(&'static str, &'static str, Set)> {
     vec![
         ("gaussian", "wide", |v| v[0] = Value::Num(13.0)),
         ("nlm", "default", |_| {}),
+        ("local_wiener", "default", |_| {}),
         ("flatten", "large Gaussian", |v| v[0] = Value::Choice(2)),
         ("flatten", "rolling ball", |v| v[0] = Value::Choice(3)),
         ("scanlines", "default", |_| {}),
