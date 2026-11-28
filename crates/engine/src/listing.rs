@@ -46,21 +46,46 @@ pub struct Listing {
     pub dirs: Vec<PathBuf>,
 }
 
-fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool, files: &mut Vec<Arc<Entry>>, dirs: &mut Vec<PathBuf>) {
+/// An error that means the drive couldn't be read, not that something was taken away or is
+/// closed to us.
+fn unreadable(e: &std::io::Error) -> bool {
+    !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
+}
+
+/// Walk `dir` into `files` and `dirs`. False when part of it couldn't be read (a network share
+/// dropping part-way): the listing is then not to be taken as files removed.
+fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool, files: &mut Vec<Arc<Entry>>, dirs: &mut Vec<PathBuf>) -> bool {
     if !keep_going() {
-        return;
+        return true;
     }
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => return !unreadable(&e),
+    };
+    let mut whole = true;
+    for e in rd {
+        let e = match e {
+            Ok(e) => e,
+            Err(err) => {
+                whole &= !unreadable(&err);
+                continue;
+            }
+        };
         // On Windows the directory listing already carries size, times and attributes.
-        let Ok(m) = e.metadata() else { continue };
+        let m = match e.metadata() {
+            Ok(m) => m,
+            Err(err) => {
+                whole &= !unreadable(&err);
+                continue;
+            }
+        };
         let p = e.path();
         if m.is_dir() {
             if dir == root {
                 dirs.push(p.clone());
             }
             if recursive {
-                walk(root, &p, true, keep_going, files, dirs);
+                whole &= walk(root, &p, true, keep_going, files, dirs);
             }
         } else if is_image_file(&p) {
             let mtime = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
@@ -78,6 +103,7 @@ fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool,
             }));
         }
     }
+    whole
 }
 
 /// Image files in `dir` (and its subfolders if `recursive`), sorted by folder then name,
@@ -89,9 +115,14 @@ pub fn list(dir: &Path, recursive: bool) -> Listing {
 /// As `list`, but gives up and returns None once `keep_going` says false (the user has moved on
 /// from a folder that takes a long time to walk).
 pub fn list_while(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) -> Option<Listing> {
+    list_whole(dir, recursive, keep_going).map(|(l, _)| l)
+}
+
+/// As `list_while`, also saying whether all of it could be read.
+fn list_whole(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) -> Option<(Listing, bool)> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
-    walk(dir, dir, recursive, keep_going, &mut files, &mut dirs);
+    let whole = walk(dir, dir, recursive, keep_going, &mut files, &mut dirs);
     if !keep_going() {
         return None;
     }
@@ -99,7 +130,7 @@ pub fn list_while(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) ->
     // about a second, and the folder watcher sorts again at every change).
     files.sort_by_cached_key(|a| (a.sub.clone(), natural(&a.name)));
     dirs.sort_by_cached_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-    Some(Listing { files, dirs })
+    Some((Listing { files, dirs }, whole))
 }
 
 /// Subfolders only (for the folder tree).
@@ -155,9 +186,13 @@ impl Watch {
         Watch { dir, recursive, shown, pending: HashMap::new(), dirs: first.dirs.clone() }
     }
 
-    /// A new listing when something changed (stable new files, changed or removed files).
-    pub fn poll(&mut self) -> Option<Listing> {
-        let l = list(&self.dir, self.recursive);
+    /// A new listing when something changed (stable new files, changed or removed files). An
+    /// error when part of the folder couldn't be read: nothing is taken as removed then.
+    pub fn poll(&mut self) -> Result<Option<Listing>, String> {
+        let (l, whole) = list_whole(&self.dir, self.recursive, &|| true).expect("never called off");
+        if !whole {
+            return Err("Part of the folder can't be read".into());
+        }
         let mut changed = false;
         let mut keep = Vec::with_capacity(l.files.len());
         let mut seen = HashMap::with_capacity(l.files.len());
@@ -192,9 +227,9 @@ impl Watch {
         }
         if changed {
             self.shown = keep.iter().map(|e| (e.path.clone(), (e.size, e.mtime))).collect();
-            Some(Listing { files: keep, dirs: l.dirs })
+            Ok(Some(Listing { files: keep, dirs: l.dirs }))
         } else {
-            None
+            Ok(None)
         }
     }
 }

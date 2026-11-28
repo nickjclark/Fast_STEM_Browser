@@ -121,23 +121,26 @@ fn lister(rx: Receiver<ListReq>, tx: Sender<ListRes>, back: Sender<ListReq>, wak
             Err(RecvTimeoutError::Timeout) => {
                 let Some((generation, w)) = &mut watch else { continue };
                 let generation = *generation;
-                // A folder that can't be read for a moment keeps its listing and its watch: it is
-                // tried again, less often, and the window says so. Only opening it can fail.
-                if let Err(e) = std::fs::read_dir(&w.dir) {
-                    if !unreachable {
-                        unreachable = true;
-                        let _ = tx.send(ListRes::Unreachable { generation, message: explain(&e) });
-                        wake();
+                // A folder that can't be read for a moment, or only in part, keeps its listing and
+                // its watch: it is tried again, less often, and the window says so. Only opening it
+                // can fail.
+                let t = Instant::now();
+                let changed = match std::fs::read_dir(&w.dir).map_err(|e| explain(&e)).and_then(|_| w.poll()) {
+                    Ok(c) => c,
+                    Err(message) => {
+                        if !unreachable {
+                            unreachable = true;
+                            let _ = tx.send(ListRes::Unreachable { generation, message });
+                            wake();
+                        }
+                        gap = (gap * 2).clamp(Duration::from_secs(2), Duration::from_secs(60));
+                        continue;
                     }
-                    gap = (gap * 2).clamp(Duration::from_secs(2), Duration::from_secs(60));
-                    continue;
-                }
+                };
                 if std::mem::take(&mut unreachable) {
                     let _ = tx.send(ListRes::Reachable { generation });
                     wake();
                 }
-                let t = Instant::now();
-                let changed = w.poll();
                 gap = poll_gap(t.elapsed());
                 if let Some(l) = changed {
                     let _ = tx.send(ListRes::Changed { generation, listing: l });
