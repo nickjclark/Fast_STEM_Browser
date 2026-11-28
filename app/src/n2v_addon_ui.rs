@@ -40,6 +40,8 @@ pub(crate) struct AddonUi {
     folder_rx: Option<Receiver<Option<PathBuf>>>,
     install: Option<Install>,
     confirm_remove: bool,
+    /// The add-on being deleted, on a thread (4.4 GB took seconds, with the window frozen).
+    removing: Option<Receiver<Result<(), String>>>,
     note: Option<(String, bool)>,
     /// What was found last time it was looked for; None to look again.
     state: Option<(Option<Addon>, bool)>,
@@ -87,6 +89,30 @@ impl App {
         let a = &mut self.n2v.addon;
 
         // Things finished in the background.
+        if let Some(rx) = &a.removing {
+            match rx.try_recv() {
+                Ok(r) => {
+                    a.note = Some(match r {
+                        Ok(()) => {
+                            if let Some(f) = pointer_file() {
+                                let _ = std::fs::remove_file(f);
+                            }
+                            addon::set_chosen(None);
+                            ("Removed".into(), false)
+                        }
+                        Err(e) => (format!("Couldn't remove it all: {e}"), true),
+                    });
+                    a.removing = None;
+                    a.state = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.label(RichText::new("Removing the add-on…").size(11.5).color(p.text2));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => a.removing = None,
+            }
+        }
         if let Some(rx) = &a.card_rx {
             if let Ok(c) = rx.try_recv() {
                 a.card = Some(c);
@@ -164,19 +190,24 @@ impl App {
                         if ui.button("Delete").clicked() {
                             // A trainer still running holds the libraries open.
                             self.n2v.stop_trainers();
-                            let a = &mut self.n2v.addon;
-                            a.note = Some(match addon::remove(i) {
-                                Ok(()) => {
-                                    if let Some(f) = pointer_file() {
-                                        let _ = std::fs::remove_file(f);
+                            let (tx, rx) = channel();
+                            let (i2, c) = (i.clone(), ctx.clone());
+                            std::thread::spawn(move || {
+                                // A trainer just ended can hold its libraries for a moment.
+                                let mut r = addon::remove(&i2);
+                                for _ in 0..20 {
+                                    if r.is_ok() {
+                                        break;
                                     }
-                                    addon::set_chosen(None);
-                                    ("Removed".into(), false)
+                                    std::thread::sleep(std::time::Duration::from_millis(250));
+                                    r = addon::remove(&i2);
                                 }
-                                Err(e) => (format!("Couldn't remove it all: {e}"), true),
+                                let _ = tx.send(r);
+                                c.request_repaint();
                             });
+                            let a = &mut self.n2v.addon;
+                            a.removing = Some(rx);
                             a.confirm_remove = false;
-                            a.state = None;
                         }
                         if ui.button("Keep").clicked() {
                             self.n2v.addon.confirm_remove = false;
