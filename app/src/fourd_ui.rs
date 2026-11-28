@@ -935,7 +935,11 @@ impl App {
                 _ => f.data_held.clone(),
             };
             f.rebuilt_for = want_rebuilt;
-            f.hot_mask = None;
+            // SSB and Guess were working on the data as it was. (PCA and NMF use the data before
+            // rebuilding, and the hot pixels are the detector's: both stay.)
+            for s in [f.ssb_job.take().map(|j| j.stop), f.guess_job.take().map(|j| j.0)].into_iter().flatten() {
+                s.store(true, Ordering::Relaxed);
+            }
             f.made = None;
             f.region = None;
             f.image_job = None;

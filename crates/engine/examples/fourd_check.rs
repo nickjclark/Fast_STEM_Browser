@@ -23,6 +23,7 @@ fn main() {
     let t = Instant::now();
     let c = fourd::open(&path).unwrap();
     println!("open {:.2} s: scan {:?}, patterns {:?}, {}, scan step {:?}, pattern step {:?}", t.elapsed().as_secs_f64(), c.scan, c.det, c.px.name(), c.scan_step, c.det_step);
+    println!("read through {}", if c.mapped() { "a memory map" } else { "file handles" });
     let p = c.pattern(y, x).unwrap();
     let sum: f64 = p.iter().map(|v| *v as f64).sum();
     let (imax, max) = p.iter().enumerate().fold((0, f32::MIN), |a, (i, v)| if *v > a.1 { (i, *v) } else { a });

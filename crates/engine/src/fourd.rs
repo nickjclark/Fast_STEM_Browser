@@ -55,14 +55,15 @@ pub struct Cube {
 
 /// Where a 4D file's bytes are read from.
 enum Data {
-    /// The whole file mapped into memory, on a local fixed disk on Windows: every core reads its
+    /// The whole file mapped into memory, on an internal disk on Windows: every core reads its
     /// own frames from it at once (reads through one Windows file handle wait for each other).
     Map(memmap2::Mmap),
-    /// Read through file handles (one per core on Windows): on network shares and removable
-    /// drives, and on Mac and Linux, where it is as quick from the system's file cache. A part of
-    /// a map that can no longer be read (the share dropped, the drive pulled out, the file cut
-    /// short by another program) ends the program; a read only gives an error.
-    Handles { files: Vec<std::fs::File>, len: u64 },
+    /// Read through file handles: on network shares and USB or other removable drives, and on
+    /// Mac and Linux, where it is as quick from the system's file cache. A part of a map that can
+    /// no longer be read (the share dropped, the drive pulled out, the file cut short by another
+    /// program) ends the program; a read only gives an error. On Windows each core gets a handle
+    /// of its own, opened the first time it reads (a thumbnail reads on one or two).
+    Handles { first: std::fs::File, more: Vec<std::sync::OnceLock<Option<std::fs::File>>>, path: std::path::PathBuf, len: u64 },
 }
 
 /// Test switch: read through file handles even from a local disk, to time and test that way.
@@ -81,9 +82,9 @@ impl Data {
     /// The file read through handles.
     fn handles(path: &Path) -> Result<Data, String> {
         let n = if cfg!(windows) { std::thread::available_parallelism().map_or(4, |v| v.get()).min(64) } else { 1 };
-        let files = (0..n).map(|_| crate::reader::open_pixels(path)).collect::<Result<Vec<_>, _>>().map_err(err)?;
-        let len = files[0].metadata().map_err(err)?.len();
-        Ok(Data::Handles { files, len })
+        let first = crate::reader::open_pixels(path).map_err(err)?;
+        let len = first.metadata().map_err(err)?.len();
+        Ok(Data::Handles { first, more: (1..n).map(|_| std::sync::OnceLock::new()).collect(), path: path.to_path_buf(), len })
     }
 
     /// The same file, mapped into memory where that is safe.
@@ -108,8 +109,12 @@ impl Data {
         let end = at.checked_add(size).filter(|e| *e <= self.len()).ok_or("the file is shorter than its header says")?;
         match self {
             Data::Map(m) => Ok(&m[at as usize..end as usize]),
-            Data::Handles { files, .. } => {
-                let f = &files[rayon::current_thread_index().unwrap_or(0) % files.len()];
+            Data::Handles { first, more, path, .. } => {
+                let k = rayon::current_thread_index().unwrap_or(0) % (more.len() + 1);
+                let f = match k {
+                    0 => first,
+                    k => more[k - 1].get_or_init(|| crate::reader::open_pixels(path).ok()).as_ref().unwrap_or(first),
+                };
                 buf.resize(size as usize, 0);
                 crate::reader::read_at(f, at, buf).map_err(|e| format!("can't read the file: {e}"))?;
                 Ok(buf)
@@ -119,22 +124,54 @@ impl Data {
 }
 
 /// Whether the file can be mapped into memory with no risk of a read that can't be answered: on
-/// Windows, a file all there on a local fixed disk (not a share, a removable drive, or a cloud
-/// placeholder that would be downloaded on reading).
+/// Windows, a file all there on an internal disk (not a share, a USB or other removable drive,
+/// or a cloud placeholder that would be downloaded on reading). Links are followed first: a
+/// folder on C: can lead to a share.
 #[cfg(windows)]
 fn mapped_safely(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
     const DRIVE_FIXED: u32 = 3;
-    let Ok(abs) = std::path::absolute(path) else { return false };
-    let Some(Component::Prefix(p)) = abs.components().next() else { return false };
-    // A share (\\server\share) is never a fixed disk.
+    let Ok(real) = std::fs::canonicalize(path) else { return false };
+    let Some(Component::Prefix(p)) = real.components().next() else { return false };
+    // A share (\\server\share) is never an internal disk.
     let (Prefix::Disk(d) | Prefix::VerbatimDisk(d)) = p.kind() else { return false };
     if std::fs::metadata(path).is_ok_and(|m| crate::listing::online_only(&m)) {
         return false;
     }
     let root: Vec<u16> = std::ffi::OsString::from(format!("{}:\\", d as char)).encode_wide().chain(Some(0)).collect();
-    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+    // USB disks and SSDs count as fixed: their bus says what they are.
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED && internal_disk(d as char) }
+}
+
+/// Whether drive `letter` is on an internal bus (SATA, NVMe, SAS and the like), asked of the
+/// drive itself; not USB, FireWire or a memory card, and not media marked removable. False when
+/// it can't be told.
+#[cfg(windows)]
+fn internal_disk(letter: char) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceProperty};
+    let name: Vec<u16> = format!("\\\\.\\{letter}:").encode_utf16().chain(Some(0)).collect();
+    // SAFETY: plain calls on a handle opened and closed here, into buffers sized here.
+    unsafe {
+        let h = CreateFileW(name.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+        if h == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
+        let mut buf = [0u8; 512];
+        let mut got = 0u32;
+        let ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, (&query as *const STORAGE_PROPERTY_QUERY).cast(), std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got, std::ptr::null_mut());
+        CloseHandle(h);
+        // STORAGE_DEVICE_DESCRIPTOR: RemovableMedia at byte 10, BusType at bytes 28 to 31.
+        if ok == 0 || got < 32 {
+            return false;
+        }
+        let bus = i32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]);
+        buf[10] == 0 && ![BusTypeUsb, BusType1394, BusTypeSd, BusTypeMmc].contains(&bus)
+    }
 }
 
 #[cfg(not(windows))]
@@ -188,6 +225,11 @@ impl Detector {
 }
 
 impl Cube {
+    /// Read through a memory map (an internal disk on Windows), not file handles.
+    pub fn mapped(&self) -> bool {
+        matches!(self.data, Data::Map(_))
+    }
+
     pub fn frames(&self) -> usize {
         self.scan[0] * self.scan[1]
     }
@@ -302,7 +344,7 @@ impl Cube {
         let [sh, sw] = self.scan;
         let step = ((sh * sw) as f64 / most.max(1) as f64).sqrt().ceil().max(1.0) as usize;
         let (gh, gw) = (sh.div_ceil(step), sw.div_ceil(step));
-        let picked: Vec<f32> = (0..gh * gw)
+        let got: Vec<Result<f32, String>> = (0..gh * gw)
             .into_par_iter()
             .map_init(Scratch::new, |sc, g| -> Result<f32, String> {
                 stop.check().map_err(|_| "stopped".to_string())?;
@@ -310,7 +352,15 @@ impl Cube {
                 self.decode(y.min(sh - 1) * sw + x.min(sw - 1), sc)?;
                 Ok(sc.f.iter().map(|v| *v as f64).sum::<f64>() as f32)
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
+        // A frame that can't be read shows as 0, as when holding; only none at all, or Stop, fails.
+        if stop.check().is_err() {
+            return Err("stopped".into());
+        }
+        if let Some(Err(e)) = got.iter().find(|r| r.is_err()).filter(|_| got.iter().all(|r| r.is_err())) {
+            return Err(e.clone());
+        }
+        let picked: Vec<f32> = got.into_iter().map(|r| r.unwrap_or(0.0)).collect();
         Ok((0..sh * sw).map(|i| picked[(i / sw / step) * gw + (i % sw) / step]).collect())
     }
 
@@ -1270,9 +1320,15 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
                 other => return Err(format!("4D data compressed with {other:?}")),
             }
         }
+        // Every frame is a chunk of its own: fewer stored than the header's frames means some were
+        // never written, found before memory is asked for (a damaged header can declare any size).
+        let chunks = ds.chunks().map_err(err)?;
+        if chunks.len() < n {
+            return Err(format!("{} of {n} frames were never written", n - chunks.len()));
+        }
         let mut at = vec![(0u64, 0u64); n];
         let mut seen = vec![false; n];
-        for c in ds.chunks().map_err(err)? {
+        for c in chunks {
             if c.filters().bypasses_pipeline() && (deflate || shuffle) {
                 return Err("4D data with frames stored both compressed and not".into());
             }

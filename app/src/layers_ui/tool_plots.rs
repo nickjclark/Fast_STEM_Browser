@@ -21,7 +21,7 @@ fn series_colour(p: &Pal, i: usize) -> Color32 {
 /// A small image as RGBA, in grey.
 pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
     let (lo, hi) = match t.range {
-        Some([a, b]) => (a, if b > a { b } else { a + 1.0 }),
+        Some([a, b]) => (a, if b > a { b } else { browse_core::layers::engine::flat_top(a) }),
         None => {
             let m = t.data.iter().filter(|v| v.is_finite()).fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
             (-m, m)

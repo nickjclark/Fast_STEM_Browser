@@ -91,7 +91,7 @@ fn to_grey(v: &[f32], w: usize, h: usize) -> Thumb {
         let b = ((n as f64 * 0.995) as usize).min(n - 1);
         let lo = *s.select_nth_unstable_by(a, |p, q| p.total_cmp(q)).1;
         let hi = *s.select_nth_unstable_by(b, |p, q| p.total_cmp(q)).1;
-        (lo, if hi > lo { hi } else { lo + 1.0 })
+        (lo, if hi > lo { hi } else { crate::layers::engine::flat_top(lo) })
     };
     let grey = v.iter().map(|&x| (((x - lo) / (hi - lo)).clamp(0.0, 1.0) * 255.0 + 0.5) as u8).collect();
     Thumb { w, h, grey }

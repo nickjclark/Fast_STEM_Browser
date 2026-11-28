@@ -256,7 +256,7 @@ fn tiles(model: &PatchModel, channels: &[&[f32]], k: usize, out: &[usize]) -> Ve
             // Set by the rebuilt patch: a few noisy pixels would otherwise flatten it to one grey.
             let (lo, hi) = e.rebuilt.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
             let margin = 0.15 * (hi - lo);
-            [lo - margin, if hi > lo { hi + margin } else { lo + 1.0 }]
+            [lo - margin, if hi > lo { hi + margin } else { super::engine::flat_top(lo) }]
         })
         .collect();
     let row = |name: &str, pick: fn(&pca_core::patch::ExamplePatch) -> &Vec<f32>| -> Vec<Tile> {
@@ -300,7 +300,7 @@ fn sample_patches(img: &Plane, peaks: &[[u32; 2]], side: usize, count: usize, ro
     };
     let mut picked: Vec<Vec<f32>> = (0..n).map(|j| cut(peaks[(2 * j + 1) * peaks.len() / (2 * n.max(1))])).collect();
     let (lo, hi) = picked.iter().flatten().filter(|v| !v.is_nan()).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-    let range = if hi > lo { [lo, hi] } else { [lo, lo + 1.0] };
+    let range = if hi > lo { [lo, hi] } else { [lo, super::engine::flat_top(lo)] };
     picked.iter_mut().flatten().filter(|v| v.is_nan()).for_each(|v| *v = lo);
     TileGroup {
         title: format!("{side} × {side} px"),

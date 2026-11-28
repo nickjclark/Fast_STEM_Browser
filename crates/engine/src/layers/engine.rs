@@ -724,7 +724,7 @@ pub(crate) fn display_stats(data: &[f32], max: usize) -> (Vec<f32>, Vec<u32>, (f
 
 /// The top of the range for an image of one value, `lo`: a step above it that f32 can hold
 /// (`lo + 1` is `lo` again above 2^24, which left an empty range to divide by).
-pub(crate) fn flat_top(lo: f32) -> f32 {
+pub fn flat_top(lo: f32) -> f32 {
     lo + (lo.abs() * 1e-6).max(1.0)
 }
 
@@ -789,12 +789,17 @@ fn sync_slow(sh: &Shared, req: &Req) {
     // Finished results for other images, the most recent few: going back to one shows it at once.
     // Each holds a full-resolution plane (64 MB at 4k) outside the cache's budget, and with Keep
     // filters every image's layer has a new id, so without this they built up all session.
-    let mut others: Vec<(Instant, u64)> = slow.iter().filter(|(_, j)| !j.running && j.source != req.src.id).map(|(id, j)| (j.started, *id)).collect();
-    if others.len() > OTHER_IMAGES_KEPT {
-        others.sort_unstable();
-        for (_, id) in &others[..others.len() - OTHER_IMAGES_KEPT] {
-            slow.remove(id);
+    let mut images: Vec<(Instant, _)> = Vec::new();
+    for j in slow.values().filter(|j| !j.running && j.source != req.src.id) {
+        match images.iter_mut().find(|(_, s)| *s == j.source) {
+            Some((t, _)) => *t = (*t).max(j.started),
+            None => images.push((j.started, j.source)),
         }
+    }
+    if images.len() > OTHER_IMAGES_KEPT {
+        images.sort_unstable_by_key(|(t, _)| *t);
+        let dropped: Vec<_> = images[..images.len() - OTHER_IMAGES_KEPT].iter().map(|(_, s)| *s).collect();
+        slow.retain(|_, j| j.running || !dropped.contains(&j.source));
     }
 }
 
@@ -853,7 +858,14 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
             let note = Mutex::new(None);
             let cx = Cx { info: &req2.src.info, step: 1.0, stop: &st, channels: &chans, progress: &progress, note: &note, slow: Some(&report), second: second.as_ref() };
             let (w, h) = (input.w, input.h);
+            // A result of the wrong size is the layer's own error (taken in, it would panic with
+            // the results' lock held, and the window's next look at them would end the program).
+            let wrong = std::sync::atomic::AtomicUsize::new(usize::MAX);
             let mut emit = |d: Vec<f32>, quality: Quality| {
+                if d.len() != w * h {
+                    wrong.store(d.len(), Ordering::Relaxed);
+                    return;
+                }
                 if let Some(j) = sh2.slow.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
                     j.latest = Some(Plane::new(w, h, d));
                     j.iterations += 1;
@@ -864,6 +876,10 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
                 sh2.cv.notify_all();
             };
             let res = super::guarded(|| sh2.pool.install(|| layer.filter.iterate_marked(&input, &layer.params, &cx, &mut emit)));
+            let res = match wrong.load(Ordering::Relaxed) {
+                usize::MAX => res,
+                n => Err(FilterError::Msg(format!("it gave {n} values for a {w} x {h} image"))),
+            };
             if let Some(j) = sh2.slow.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
                 j.running = false;
                 if let Err(FilterError::Msg(m)) = res {

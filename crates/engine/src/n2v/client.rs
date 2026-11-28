@@ -136,6 +136,8 @@ fn exit_text(code: i32) -> String {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    /// The program, to end at once if it is refused (another version).
+    child: Mutex<Option<Arc<Mutex<Child>>>>,
 }
 
 pub struct Session {
@@ -183,6 +185,7 @@ impl Session {
         let mut s = Session::connect(Box::new(output), Box::new(input), move || w());
         let child = Arc::new(Mutex::new(child));
         s.child = Some(child.clone());
+        *s.shared.child.lock().unwrap() = Some(child.clone());
         // Its error output: the last lines are kept, then how it ended.
         if let Some(e) = errors {
             let sh = s.shared.clone();
@@ -218,7 +221,7 @@ impl Session {
 
     /// A session on any pair of streams: the tests use a stand-in trainer.
     pub fn connect(input: Box<dyn Read + Send>, output: Box<dyn Write + Send>, wake: impl Fn() + Send + 'static) -> Session {
-        let shared = Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new() });
+        let shared = Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new(), child: Mutex::new(None) });
         let sh = shared.clone();
         let reader = std::thread::Builder::new()
             .name("n2v reader".into())
@@ -240,6 +243,13 @@ impl Session {
                     }
                     let ended = st.ended;
                     drop(st);
+                    if ended {
+                        // Refused, or gone: it does nothing more (a refused one would carry on
+                        // with what was sent before it said its version, with nobody reading).
+                        if let Some(c) = sh.child.lock().unwrap().as_ref() {
+                            let _ = c.lock().unwrap().kill();
+                        }
+                    }
                     sh.changed.notify_all();
                     wake();
                     if ended {
