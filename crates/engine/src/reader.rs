@@ -245,7 +245,7 @@ pub fn open(path: &Path, channel: usize) -> Result<Image, String> {
         Some("tif" | "tiff") => tif::open(path, channel),
         // A HyperSpy or pyxem file of 4D-STEM data, or of images.
         Some("hspy" | "hdf5" | "h5") => match crate::fourd::open(path) {
-            Ok(_) => open_4d(path),
+            Ok(cube) => image_of_4d(path, cube),
             Err(_) => hspy::open(path, channel),
         },
         _ => Err("not an image file".into()),
@@ -259,7 +259,11 @@ const FOURD_PREVIEW: usize = 4096;
 /// across the scan, so it opens in a fraction of a second. The window holds the file and makes
 /// it exact; the patterns themselves are read with `crate::fourd`.
 fn open_4d(path: &Path) -> Result<Image, String> {
-    let cube = crate::fourd::open(path)?;
+    image_of_4d(path, crate::fourd::open(path)?)
+}
+
+/// As [`open_4d`], from the file already opened as 4D: opening it walks its whole frame index.
+pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image, String> {
     let sums = cube.coarse_sums(FOURD_PREVIEW, &crate::layers::Stop::never())?;
     let mem: Vec<u8> = sums.iter().flat_map(|v| v.to_le_bytes()).collect();
     let (scale, unit) = match &cube.scan_step {

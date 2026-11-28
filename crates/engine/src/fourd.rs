@@ -342,7 +342,7 @@ impl Cube {
     /// as it opens, and its thumbnail; holding the file gives the exact totals.
     pub fn coarse_sums(&self, most: usize, stop: &Stop) -> Result<Vec<f32>, String> {
         let [sh, sw] = self.scan;
-        let step = ((sh * sw) as f64 / most.max(1) as f64).sqrt().ceil().max(1.0) as usize;
+        let step = coarse_step(sh, sw, most);
         let (gh, gw) = (sh.div_ceil(step), sw.div_ceil(step));
         let got: Vec<Result<f32, String>> = (0..gh * gw)
             .into_par_iter()
@@ -642,6 +642,18 @@ impl<T> SharedOut<T> {
         // SAFETY: callers stay inside the allocation.
         unsafe { self.0.add(i) }
     }
+}
+
+/// The spacing of the patterns `coarse_sums` reads on an `sh` x `sw` scan: the smallest whose grid
+/// has at most `most` of them. From the total alone, a scan of one row came out with a row of
+/// samples far too long (16,250 reads instead of about 4,096 for 65,000 frames).
+fn coarse_step(sh: usize, sw: usize, most: usize) -> usize {
+    let most = most.max(1);
+    let mut step = ((sh * sw) as f64 / most as f64).sqrt().ceil().max(1.0) as usize;
+    while sh.div_ceil(step) * sw.div_ceil(step) > most {
+        step += 1;
+    }
+    step
 }
 
 /// A held pixel's type.
@@ -1352,6 +1364,17 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_coarse_image_reads_no_more_patterns_than_asked() {
+        for (sh, sw) in [(254, 255), (1, 65_000), (1, 262_144), (3, 50_000), (64, 64), (1, 1)] {
+            let step = coarse_step(sh, sw, 4096);
+            let reads = sh.div_ceil(step) * sw.div_ceil(step);
+            assert!(reads <= 4096, "{sh} x {sw}: {reads}");
+            // And not far fewer: one step less would be too many.
+            assert!(step == 1 || sh.div_ceil(step - 1) * sw.div_ceil(step - 1) > 4096, "{sh} x {sw}: step {step}");
+        }
+    }
 
     #[test]
     fn an_image_is_the_same_however_it_is_made() {

@@ -161,9 +161,18 @@ fn has_ext(path: &std::path::Path, exts: &[&str]) -> bool {
     path.extension().and_then(|x| x.to_str()).is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w)))
 }
 
-/// A 4D-STEM file, found without reading its frames (an HDF5 file's header, a MIB file's name).
-fn looks_4d(path: &std::path::Path) -> bool {
-    has_ext(path, &["mib"]) || (has_ext(path, &["hdf5", "h5", "hspy"]) && crate::fourd::is_4d(path))
+/// A 4D-STEM file, opened as one: a MIB file by its name (opening it may still fail), an HDF5
+/// file if its header says so. Its thumbnail is then made from this one opening, which walks
+/// the file's whole frame index (65,000 entries for a 254 x 255 scan); it had been opened three
+/// times.
+fn open_4d(path: &std::path::Path) -> Option<Result<crate::fourd::Cube, String>> {
+    if has_ext(path, &["mib"]) {
+        Some(crate::fourd::open(path))
+    } else if has_ext(path, &["hdf5", "h5", "hspy"]) {
+        crate::fourd::open(path).ok().map(Ok)
+    } else {
+        None
+    }
 }
 
 impl Drop for Scheduler {
@@ -242,15 +251,20 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
         let run = std::panic::AssertUnwindSafe(|| match stage {
             Stage::Rough => match sh.cache.read(e.key, 0) {
                 Some(hit) => (Stage::Final, true, Ok(hit)),
-                None if looks_4d(&e.path) => {
-                    sh.m.lock().unwrap().fourd.insert(e.key);
-                    (sh.wake)();
-                    full()
-                }
-                None => match reader::open(&e.path, 0) {
-                    // Read whole when opened: the final thumbnail now, not a second open later.
-                    Ok(im) if im.read_at_open() => finish(&im),
-                    r => (Stage::Rough, false, r.and_then(|im| Ok((thumb::rough(&im, size)?, ThumbMeta::of(&im))))),
+                None => match open_4d(&e.path) {
+                    Some(cube) => {
+                        sh.m.lock().unwrap().fourd.insert(e.key);
+                        (sh.wake)();
+                        match cube.and_then(|c| reader::image_of_4d(&e.path, c)) {
+                            Ok(im) => finish(&im),
+                            Err(err) => (Stage::Final, false, Err(err)),
+                        }
+                    }
+                    None => match reader::open(&e.path, 0) {
+                        // Read whole when opened: the final thumbnail now, not a second open later.
+                        Ok(im) if im.read_at_open() => finish(&im),
+                        r => (Stage::Rough, false, r.and_then(|im| Ok((thumb::rough(&im, size)?, ThumbMeta::of(&im))))),
+                    },
                 },
             },
             Stage::Final => full(),
@@ -294,13 +308,13 @@ mod tests {
     fn a_4d_file_is_known_from_its_name_or_its_header() {
         let dir = std::env::temp_dir().join(format!("stem_sched_4d_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // A MIB file by its name alone, any case: nothing is read.
-        assert!(looks_4d(&dir.join("scan.MIB")));
+        // A MIB file by its name alone, any case, even one that can't be read.
+        assert!(open_4d(&dir.join("scan.MIB")).is_some_and(|r| r.is_err()));
         // An HDF5 file only if its header says so: this one isn't HDF5 at all.
         let h = dir.join("image.hdf5");
         std::fs::write(&h, b"not hdf5").unwrap();
-        assert!(!looks_4d(&h));
-        assert!(!looks_4d(&dir.join("image.tif")));
+        assert!(open_4d(&h).is_none());
+        assert!(open_4d(&dir.join("image.tif")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
