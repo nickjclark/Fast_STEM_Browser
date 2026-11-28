@@ -54,9 +54,11 @@ impl PanZoom {
         self.zoom = 1.0 / pixels_per_point;
     }
 
-    /// Drag to pan (unless `pan` is false), wheel to zoom about the pointer, double-click to fit.
+    /// Drag to pan (a left drag only when `pan` is true; a right or middle drag always), wheel to
+    /// zoom about the pointer, double-click to fit.
     pub fn input(&mut self, ui: &egui::Ui, resp: &egui::Response, r: Rect, pan: bool) {
-        if pan && resp.dragged_by(egui::PointerButton::Primary) {
+        let other = resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle);
+        if (pan && resp.dragged_by(egui::PointerButton::Primary)) || other {
             self.center -= resp.drag_delta() / self.zoom;
             self.fit = false;
         }

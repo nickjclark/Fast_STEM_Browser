@@ -61,6 +61,36 @@ fn ui_work(held: &fourd::Held, what: &str) {
         let _ = com::com(held, &disc);
         let cm = ms(t);
         println!("{what}, view threads: totals {tt}, ring {r}, disc {dd}, ring moved {m}, CoM {cm}");
+        // Picks, as a click or drag makes them: a rectangle of scan positions' patterns summed,
+        // and a pattern pixel's or rectangle's scan image.
+        let [sh, sw] = held.scan;
+        let small = [sh / 2 - 10, sw / 2 - 10, sh / 2 + 10, sw / 2 + 10];
+        let t = Instant::now();
+        let s1 = held.patterns_sum(small, None);
+        let a = ms(t);
+        let t = Instant::now();
+        let _ = held.patterns_sum([0, 0, sh, sw / 2], None);
+        let b = ms(t);
+        let t = Instant::now();
+        let _ = held.patterns_sum([5, 5, sh - 5, sw - 5], None);
+        let c = ms(t);
+        let t = Instant::now();
+        let _ = held.patterns_sum([small[0], small[1], small[2] + 1, small[3] + 1], Some((small, &s1)));
+        let d = ms(t);
+        println!("{what}, scan rectangle's patterns: 20 x 20 {a}, half the scan {b}, all but the edges {c}, a drag step {d}");
+        let [dh, dw] = held.det;
+        let cell = |x: usize, y: usize| (y * dw + x) as u32;
+        let one = Detector { pixels: vec![(cell(dw / 2, dh / 2), 1.0)] };
+        let rect = |n: usize| Detector { pixels: (0..n).flat_map(|y| (0..n).map(move |x| (cell(dw / 2 + x, dh / 2 + y), 1.0))).collect() };
+        let t = Instant::now();
+        let _ = held.image_of(&one, None, Some(&totals));
+        let e = ms(t);
+        let (r20, r21) = (rect(20), rect(21));
+        let img = held.image_of(&r20, None, Some(&totals));
+        let t = Instant::now();
+        let _ = held.image_of(&r21, Some((&r20, &img)), Some(&totals));
+        let g = ms(t);
+        println!("{what}, pattern pick's image: one pixel {e}, a 20 x 20 rectangle's drag step {g}");
     });
 }
 

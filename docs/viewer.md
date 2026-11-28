@@ -298,14 +298,22 @@ diffraction pattern on the left and the scan image on the right. The right colum
 collapsed (it comes back as it was for the next ordinary image). Drag the line between the
 panes to share the width differently.
 
-- **The scan image** is each pattern's total counts at first, then the image of the chosen
-  detector, component, centre of mass or SSB phase. Its label at the top left says which (Sum,
-  Disc, Ring, PCA 2, CoM x, SSB phase and so on).
-- **The pattern** is the one under the pointer on the scan image (its scan position at the top
-  left), the chosen component's, or the mean pattern. Wheel to zoom, drag to pan, double-click
-  to fit.
-- **Each pane has its own Fit and 1:1** at its top right; the pattern's also has **Log**. The
-  tools bar's Fit and 1:1 are hidden for a 4D file.
+- **Both panes show the sum until you pick something on the other one.** The scan image is
+  each pattern's total counts; the pattern is the sum of all the patterns.
+  - **Click the scan image** to see the pattern at that scan position; **drag** a rectangle to
+    see the sum of its patterns. It follows the rectangle as you drag.
+  - **Click the pattern** to see that pixel's scan image; **drag** a rectangle of pattern pixels
+    to see their sum. On binned patterns a pixel is a binned one.
+  - What is picked is outlined in white. **Sum**, at the pane's top right, goes back to the sum;
+    so does a click beside the image or pattern.
+- **The scan image** can also be a detector's image, a component's map, the centre of mass or
+  the SSB phase. Its label at the top left says which (Sum, Pixel, Disc, Ring, PCA 2, CoM x, SSB
+  phase and so on).
+- **The pattern** can also be the chosen component's. Its label says which (Sum, a scan
+  position, or the rectangle summed).
+- **Moving about:** wheel to zoom, right-drag or middle-drag to pan (a left drag picks),
+  double-click to fit. **Each pane has its own Fit and 1:1** at its top right; the pattern's also
+  has **Log**. The tools bar's Fit and 1:1 are hidden for a 4D file.
 - **The pattern's look**, as for the FFT: right-click the pattern (away from a detector) for
   Normal or Log, the histogram with its black and white handles (double-click it to reset),
   gamma, the colour map and Reset view. With the right column open, its Display section shows
@@ -333,17 +341,20 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
 - **Detectors:** **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
   **+ Polygon** by clicking its corners, closed by clicking the first corner again or
   double-clicking. A bright-field disc and an annular dark-field ring are placed from the mean
-  pattern's bright disc when the file has been read. The list picks the detector that makes the
-  image (clicking one on the pattern does too), and × deletes one.
-  - Drag a detector's inside to move it, its outer or inner rim to resize it, a rectangle's or
-    polygon's corner to reshape it. Right-click one to delete it.
+  pattern's bright disc when the file has been read; the image stays the sum until you choose
+  one. The list picks the detector that makes the image (clicking its rim on the pattern does
+  too), and × deletes one.
+  - Drag a detector's outer or inner rim to resize it, a rectangle's or polygon's corner to
+    reshape it, and the inside of the one making the image to move it. Elsewhere, a press on the
+    pattern picks pixels (above), so a ring's hole and the inside of a detector not in use pick
+    pixels too. Right-click a rim, or the inside of the one in use, to delete it.
   - The image follows while you drag: each move only adds and takes away the pattern pixels the
     detector gains and loses, about 10 ms on a 17 GB scan. A detector covering most of the
     pattern (a wide ring) is made as each pattern's total less what it leaves out: 0.1 s for the
     first ring on that scan, against 0.45 s summed directly.
   - **Centre of mass:** **x**, **y**, **Size** or **Integrated** show the centre of mass of each
-    pattern over the chosen detector's area, in pattern pixels from its mean. It follows the
-    detector while it is dragged. The turn between the pattern's axes and the scan's (and
+    pattern over the chosen detector's area (the whole pattern while the sum is shown), in
+    pattern pixels from its mean. It follows the detector while it is dragged. The turn between the pattern's axes and the scan's (and
     whether they are mirrored) is found as the one that leaves the field with the least curl;
     it can be set by hand, and **Auto** finds it again. A turn and the same turn plus 180° look
     alike but make an integrated image of opposite sign. **Integrated** (iCoM) is the phase whose

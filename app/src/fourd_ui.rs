@@ -1,9 +1,11 @@
 //! 4D-STEM in the window. A 4D file opens like any image: what is shown is the scan image of a
 //! virtual detector (the summed counts until the frames are held), so the filters, measuring and
 //! the FFT work on it as on any image. Beside it, on the left of the main area, is the
-//! diffraction pattern: the mean pattern, or the one under the pointer on the scan image. The
-//! detectors are drawn on the pattern; the chosen one makes the scan image, which follows it
-//! while it is dragged.
+//! diffraction pattern. Each pane shows the sum until something is picked on the other: a click
+//! on the scan image shows that position's pattern, a drag the sum of a rectangle of them; a
+//! click on the pattern shows that pixel's scan image, a drag a rectangle's. The detectors are
+//! drawn on the pattern; the chosen one makes the scan image, which follows it while it is
+//! dragged.
 //!
 //! The frames are read into memory in the background as soon as the file is shown
 //! (`fourd::Cube::hold`), binned if they don't fit in half the free memory; the summed image
@@ -55,6 +57,10 @@ const COLOURS: [Color32; 6] = [
 
 /// How near a rim or handle, in points, grabs it.
 const GRAB: f32 = 6.0;
+
+/// `active` for the detector picked on the pattern: the pixel clicked or the rectangle dragged
+/// out, or the whole pattern while nothing is picked (the first image after reading).
+const PICKED: usize = usize::MAX;
 
 /// A virtual detector's shape, in pattern pixels of the full patterns (x right, y down).
 #[derive(Clone, Debug, PartialEq)]
@@ -307,11 +313,25 @@ pub(crate) struct FourDUi {
     version: u64,
     pub pz: PanZoom,
     tex: Option<egui::TextureHandle>,
-    /// What the pattern texture shows: the scan position (or the mean), the held data's identity,
-    /// the look (as a hash).
-    tex_for: Option<(Option<[usize; 2]>, usize, u64)>,
-    /// The scan position whose pattern is shown (row, column); `None` for the mean.
-    pub pick: Option<[usize; 2]>,
+    /// What the pattern texture shows: the scan positions picked (or all), the held data's
+    /// identity, the look (as a hash).
+    tex_for: Option<(Option<[usize; 4]>, usize, u64)>,
+    /// The scan positions whose patterns are summed on the pattern pane, clicked or dragged out on
+    /// the scan image (rows `pick[0]..pick[2]`, columns `pick[1]..pick[3]`); `None` for all.
+    pub pick: Option<[usize; 4]>,
+    /// A drag on the scan image: where it started, in scan positions.
+    scan_drag: Option<Vec2>,
+    /// The pattern pixels picked on the pattern, clicked or dragged out: [x0, y0, x1, y1] in full
+    /// pattern pixels; `None` for the whole pattern. They make the image while `active` is PICKED.
+    pub pat_pick: Option<[f64; 4]>,
+    /// A drag on the pattern: where it started, in full pattern pixels.
+    pat_drag: Option<[f64; 2]>,
+    /// The sum of the patterns picked (when more than one), of which held data, kept as the start
+    /// for the next as a rectangle is dragged out; and one being made.
+    pick_sum: Option<([usize; 4], std::sync::Weak<Held>, Arc<Vec<f64>>)>,
+    pick_job: Option<([usize; 4], std::sync::Weak<Held>, mpsc::Receiver<Vec<f64>>)>,
+    /// The scan image being drawn is the 4D view's scan pane.
+    pub scan_pane: bool,
     grab: Option<(usize, Part)>,
     pub source: Source,
     /// The histogram of the pattern shown, over its automatic range, for its contrast control.
@@ -407,18 +427,90 @@ impl FourDUi {
     /// again only when the detector, the held data or the mask changes.
     fn region(&mut self) -> Option<Arc<Detector>> {
         let held = self.held.clone()?;
-        let d = self.dets.get(self.active)?;
+        let shape = self.chosen_shape()?;
         let hot_on = self.hot && self.hot_mask.as_ref().is_some_and(|(b, _)| *b == held.bin);
-        let key = RegionFor { active: self.active, shape: d.shape.clone(), held: Arc::downgrade(&held), mask: (self.cross, self.cross_width, hot_on) };
+        let key = RegionFor { active: self.active, shape: shape.clone(), held: Arc::downgrade(&held), mask: (self.cross, self.cross_width, hot_on) };
         if let Some((k, r)) = &self.region {
             if k.same(&key) {
                 return Some(r.clone());
             }
         }
         let mask = self.mask(held.bin);
-        let r = Arc::new(d.shape.pixels(held.det, held.bin, mask.as_deref()));
+        let r = Arc::new(shape.pixels(held.det, held.bin, mask.as_deref()));
         self.region = Some((key, r.clone()));
         Some(r)
+    }
+
+    /// The chosen detector's shape: a listed one, or (PICKED) the pattern pixels picked, the
+    /// whole pattern while none are.
+    fn chosen_shape(&self) -> Option<DetShape> {
+        if self.active != PICKED {
+            return self.dets.get(self.active).map(|d| d.shape.clone());
+        }
+        let h = self.held.as_ref()?;
+        let [x0, y0, x1, y1] = self.pat_pick.unwrap_or([0.0, 0.0, (h.det[1] * h.bin) as f64, (h.det[0] * h.bin) as f64]);
+        Some(DetShape::Region(ShapeKind::Rect, vec![[x0, y0], [x1, y1]]))
+    }
+
+    /// The image shows each pattern's sum: the whole pattern picked, as after reading.
+    fn shows_sum(&self) -> bool {
+        self.source == Source::Detector && self.active == PICKED && self.pat_pick.is_none()
+    }
+
+    /// What the pattern pixels picked are called: the sum, one pixel, or a rectangle of them.
+    fn pick_label(&self) -> String {
+        let bin = self.held.as_ref().map_or(1, |h| h.bin) as f64;
+        match self.pat_pick {
+            None => "Sum".into(),
+            Some([x0, y0, x1, y1]) if x1 - x0 <= bin && y1 - y0 <= bin => format!("Pixel ({x0}, {y0})"),
+            Some([x0, y0, x1, y1]) => format!("Pixels {x0}–{}, {y0}–{}", x1 - 1.0, y1 - 1.0),
+        }
+    }
+
+    /// Take detector `i` away. The picked pixels make the image if it was the chosen one.
+    fn remove_det(&mut self, i: usize) {
+        if i >= self.dets.len() {
+            return;
+        }
+        self.dets.remove(i);
+        self.made = None;
+        self.open_poly = None;
+        if self.active == i {
+            self.active = PICKED;
+        } else if self.active != PICKED && self.active > i {
+            self.active -= 1;
+        }
+    }
+
+    /// The sum of the patterns at scan positions `r` of `held`, once made: off the window's
+    /// thread, from the last sum made (a rectangle being dragged out changes a strip at a time).
+    fn pick_pattern(&mut self, held: &Arc<Held>, r: [usize; 4], ctx: &egui::Context) -> Option<Arc<Vec<f64>>> {
+        let w = Arc::downgrade(held);
+        if let Some((jr, jw, rx)) = &self.pick_job {
+            match rx.try_recv() {
+                Ok(sum) => {
+                    if jw.ptr_eq(&w) {
+                        self.pick_sum = Some((*jr, jw.clone(), Arc::new(sum)));
+                    }
+                    self.pick_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(16)),
+                Err(mpsc::TryRecvError::Disconnected) => self.pick_job = None,
+            }
+        }
+        let ready = self.pick_sum.as_ref().filter(|(pr, pw, _)| *pr == r && pw.ptr_eq(&w)).map(|(_, _, s)| s.clone());
+        if ready.is_none() && self.pick_job.is_none() {
+            let from = self.pick_sum.as_ref().filter(|(_, pw, _)| pw.ptr_eq(&w)).map(|(pr, _, s)| (*pr, s.clone()));
+            let (tx, rx) = mpsc::channel();
+            let (h2, c2) = (held.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let sum = fourd::for_the_view(|| h2.patterns_sum(r, from.as_ref().map(|(pr, s)| (*pr, s.as_slice()))));
+                let _ = tx.send(sum);
+                c2.request_repaint();
+            });
+            self.pick_job = Some((r, w, rx));
+        }
+        ready
     }
 
     /// What an SSB image made now would depend on, beyond its first step.
@@ -533,7 +625,7 @@ impl App {
                 Ok(Ok(held)) => {
                     if f.dets.is_empty() {
                         f.dets = first_detectors(&held.mean, held.det, held.bin);
-                        f.active = 0;
+                        f.active = PICKED;
                     }
                     let held = Arc::new(held);
                     f.disc_r = fourd::bright_disc(&held.mean, held.det).map(|(_, r)| r * held.bin as f64);
@@ -630,6 +722,7 @@ impl App {
             match job.rx.try_recv() {
                 Ok(Ok((_prep, r))) => {
                     f.comp_tex.clear();
+                    f.tex_for = None;
                     f.comps = Some(Arc::new(r));
                     f.comp_job = None;
                     f.comp_note = None;
@@ -756,7 +849,7 @@ impl App {
         };
         if let (Some((kind, quadrants)), Some(held)) = (field, f.held.clone()) {
             let Some(region) = f.region() else { return };
-            let Some(d) = f.dets.get(f.active) else { return };
+            let Some(shape) = f.chosen_shape() else { return };
             let w = Arc::downgrade(&held);
             // A centre of mass finished off the window's thread.
             if let Some(job) = &f.com_job {
@@ -779,7 +872,7 @@ impl App {
             if !fresh && f.com_job.is_none() {
                 // The quadrants meet at the detector's centre (a ring's), else at the bright disc's.
                 let b = held.bin as f64;
-                let centre = match &d.shape {
+                let centre = match &shape {
                     DetShape::Ring { c, .. } => [c[0] / b, c[1] / b],
                     _ => fourd::bright_disc(&held.mean, held.det).map_or([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], |(c, _)| c),
                 };
@@ -890,6 +983,11 @@ impl App {
         // differ are read), or from the totals, whichever reads less.
         let from = f.made.as_ref().filter(|_| f.image.len() == n).map(|(_, d)| (d.clone(), f.image.clone()));
         let totals = f.totals.as_ref().filter(|(tw, _)| tw.ptr_eq(&w)).map(|(_, t)| t.clone());
+        // The whole pattern is quickest from the totals, being made now: the summed image shown
+        // while reading stays until then.
+        if f.shows_sum() && totals.is_none() && !held.is_rebuilt() {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let (h2, d2, c2) = (held.clone(), want.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -1113,8 +1211,13 @@ impl App {
             return Some(format!("{m} {}", c + 1));
         }
         let from = f.rebuilt_for.map_or(String::new(), |(_, n)| format!("  ·  rebuilt from {n}"));
-        match (&f.held, f.made.as_ref().and_then(|(i, _)| f.dets.get(*i))) {
-            (Some(_), Some(d)) => Some(format!("{}{from}", d.shape.name())),
+        let name = match f.made.as_ref().map(|(i, _)| *i) {
+            Some(PICKED) => Some(f.pick_label()),
+            Some(i) => f.dets.get(i).map(|d| d.shape.name().to_string()),
+            None => None,
+        };
+        match (&f.held, name) {
+            (Some(_), Some(n)) => Some(format!("{n}{from}")),
             _ => Some("Sum".into()),
         }
     }
@@ -1166,13 +1269,19 @@ impl App {
             h.finish()
         };
         let key = (f.pick, Arc::as_ptr(&held) as usize + comp.as_ref().map_or(0, |_| 1 + f.shown_comp.unwrap_or(0)), look_key);
-        if f.tex_for != Some(key) || f.tex.is_none() {
+        // A rectangle of scan positions: their patterns' sum, made off the window's thread; the
+        // last picture stays until it is ready.
+        let several = f.pick.filter(|r| comp.is_none() && r[2].saturating_sub(r[0]) * r[3].saturating_sub(r[1]) > 1);
+        let summed = several.and_then(|r| f.pick_pattern(&held, r, ui.ctx()));
+        let waiting = several.is_some() && summed.is_none() && f.tex.is_some();
+        if (f.tex_for != Some(key) || f.tex.is_none()) && !waiting {
             let (img, hist) = match comp {
                 Some((pat, det, signed)) => pattern_picture(&pat, det, if signed { Spread::Signed } else { Spread::Unsigned }, lim, map),
                 None => {
-                    let pat = match f.pick {
-                        Some([y, x]) => held.pattern(y, x),
-                        None => held.mean.clone(),
+                    let pat = match (f.pick, summed) {
+                        (_, Some(s)) => s.iter().map(|v| *v as f32).collect(),
+                        (Some([y, x, ..]), None) => held.pattern(y, x),
+                        (None, None) => held.mean.clone(),
                     };
                     pattern_picture(&pat, held.det, Spread::Counts { log: look.log }, lim, map)
                 }
@@ -1212,10 +1321,14 @@ impl App {
                 DetShape::Region(k, pts) => shapes::draw(&painter, *k, pts, &to_scr, c, w, f.open_poly == Some(i), i == f.active),
             }
         }
+        if let (PICKED, Some([x0, y0, x1, y1])) = (f.active, f.pat_pick) {
+            outline(&painter, Rect::from_min_max(to_scr([x0, y0]), to_scr([x1, y1])));
+        }
         let label = match (f.pick, f.source, &f.comps) {
-            (Some([y, x]), _, _) => format!("({x}, {y})"),
+            (Some([y, x, y1, x1]), _, _) if y1.saturating_sub(y) * x1.saturating_sub(x) == 1 => format!("({x}, {y})"),
+            (Some([y, x, y1, x1]), _, _) => format!("Sum of {x}–{}, {y}–{}", x1.saturating_sub(1), y1.saturating_sub(1)),
             (None, Source::Component(c), Some(r)) => format!("{} {}", if r.method == Method::Pca { "PCA" } else { "NMF" }, c + 1),
-            _ => "Mean".into(),
+            _ => "Sum".into(),
         };
         painter.text(rect.left_top() + Vec2::new(8.0, 30.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.0), Color32::WHITE);
         // Measuring, as on the image: the pattern's own measurements, and a measuring tool out
@@ -1229,17 +1342,26 @@ impl App {
             return;
         }
         let f = &mut self.fourd;
-        // A right-click on a detector takes it away; anywhere else it opens the menu.
-        let right_on_det = resp.secondary_clicked() && resp.interact_pointer_pos().and_then(|q| det_at(&f.dets, q, &to_scr, pz.zoom)).is_some();
+        let (det, bin) = (held.det, held.bin);
+        // What a press can take hold of: a detector's rim or handle, or the inside of the one
+        // making the image. Anywhere else a click or drag picks pattern pixels.
+        let grabbable = |hit: Option<(usize, Part)>, source: Source, active: usize| {
+            hit.filter(|(i, part)| !matches!(part, Part::Move(_)) || (matches!(source, Source::Detector | Source::Com(_) | Source::Dpc(_)) && active == *i))
+        };
+        // A right-click on one of those takes the detector away; anywhere else it opens the menu.
+        let right_hit = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()).and_then(|q| grabbable(det_at(&f.dets, q, &to_scr, pz.zoom), f.source, f.active));
         // Dragging.
         let press = ui.input(|i| i.pointer.press_origin());
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(q) = press.filter(|q| rect.contains(*q)) {
                 let at = to_pat(q);
                 f.grab = match f.tool {
-                    Some(NewDet::Polygon) | None => det_at(&f.dets, q, &to_scr, pz.zoom).map(|(i, part)| {
+                    Some(NewDet::Polygon) | None => grabbable(det_at(&f.dets, q, &to_scr, pz.zoom), f.source, f.active).map(|(i, part)| {
+                        // The centre of mass, or DPC, follows its detector while it is dragged.
+                        if !(matches!(f.source, Source::Com(_) | Source::Dpc(_)) && f.active == i) {
+                            f.source = Source::Detector;
+                        }
                         f.active = i;
-                        f.source = Source::Detector;
                         (i, if let Part::Move(_) = part { Part::Move(at) } else { part })
                     }),
                     Some(t) => {
@@ -1260,9 +1382,22 @@ impl App {
                         Some((f.dets.len() - 1, part))
                     }
                 };
+                if f.grab.is_none() && f.tool.is_none() && f.open_poly.is_none() {
+                    f.pat_drag = Some(at);
+                }
             }
         }
-        if let Some((i, part)) = f.grab {
+        if let Some(a) = f.pat_drag {
+            // A rectangle of pattern pixels being dragged out: its image follows.
+            if let Some(q) = resp.interact_pointer_pos() {
+                f.pat_pick = Some(pattern_cells(a, to_pat(q), det, bin));
+                f.active = PICKED;
+                f.source = Source::Detector;
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                f.pat_drag = None;
+            }
+        } else if let Some((i, part)) = f.grab {
             if let (Some(q), Some(d)) = (resp.interact_pointer_pos(), f.dets.get_mut(i)) {
                 let at = to_pat(q);
                 match (&mut d.shape, part) {
@@ -1313,42 +1448,39 @@ impl App {
                         }
                     }
                     _ => {
-                        if let Some((i, _)) = det_at(&f.dets, q, &to_scr, pz.zoom) {
-                            f.active = i;
-                            f.source = Source::Detector;
+                        // A detector's rim chooses it; elsewhere on the pattern a click picks that
+                        // pixel, and off the pattern the whole of it.
+                        match det_at(&f.dets, q, &to_scr, pz.zoom) {
+                            Some((i, part)) if !matches!(part, Part::Move(_)) => f.active = i,
+                            _ => {
+                                let on = at[0] >= 0.0 && at[1] >= 0.0 && at[0] < full[1] as f64 && at[1] < full[0] as f64;
+                                f.pat_pick = on.then(|| pattern_cells(at, at, det, bin));
+                                f.active = PICKED;
+                            }
                         }
+                        f.source = Source::Detector;
                     }
                 }
             }
-        } else if resp.secondary_clicked() {
-            if let Some((i, _)) = resp.interact_pointer_pos().and_then(|q| det_at(&f.dets, q, &to_scr, pz.zoom)) {
-                f.dets.remove(i);
-                f.made = None;
-                f.open_poly = None;
-                if f.active >= f.dets.len() {
-                    f.active = f.dets.len().saturating_sub(1);
-                } else if f.active > i {
-                    f.active -= 1;
-                }
-            }
+        } else if let Some((i, _)) = right_hit {
+            f.remove_det(i);
         }
         if resp.double_clicked() && f.open_poly.is_some() {
             f.open_poly = None;
             f.tool = None;
         }
-        // Pan and zoom when nothing is held and no tool is out.
-        let over = resp.hover_pos().and_then(|q| det_at(&f.dets, q, &to_scr, pz.zoom));
+        // Wheel to zoom, a right or middle drag to pan (a left drag picks), double-click to fit.
         if f.grab.is_none() && f.tool.is_none() {
-            let pan = press.is_some_and(|q| det_at(&f.dets, q, &to_scr, pz.zoom).is_none());
-            f.pz.input(ui, &resp, rect, pan);
+            f.pz.input(ui, &resp, rect, false);
         }
+        let over = resp.hover_pos().and_then(|q| grabbable(det_at(&f.dets, q, &to_scr, pz.zoom), f.source, f.active));
         match over.map(|o| o.1) {
             Some(Part::Inner | Part::Outer | Part::NewRing | Part::Handle(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
             Some(Part::Move(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
-            None if f.tool.is_some() => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+            None if resp.hovered() => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
             None => {}
         }
-        if !right_on_det && !self.measure.took_right {
+        if right_hit.is_none() && !self.measure.took_right {
             self.fourd_pattern_menu(&resp);
         }
     }
@@ -1427,19 +1559,39 @@ impl App {
         crate::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
     }
 
-    /// Follow the pointer over the scan image in `rect`, drawn with pan and zoom `pz`: the pattern
-    /// pane shows the pattern under it, or the mean when it is elsewhere.
-    pub(crate) fn fourd_pointer(&mut self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
-        let Some(held) = self.fourd.held.as_ref() else { return };
-        let q = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
-        let pick = q.and_then(|q| {
-            let v = pz.to_image(rect, q);
-            let (x, y) = (v.x.floor(), v.y.floor());
-            (x >= 0.0 && y >= 0.0 && (y as usize) < held.scan[0] && (x as usize) < held.scan[1]).then_some([y as usize, x as usize])
-        });
-        if pick.is_some() || q.is_none() {
-            self.fourd.pick = pick;
+    /// On the scan image (`rect`, pan and zoom `view`): a click picks that position, whose pattern
+    /// the pattern pane shows; a drag a rectangle of positions, whose patterns it sums; a click off
+    /// the image all of them. True while a drag is picking.
+    pub(crate) fn fourd_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
+        let f = &mut self.fourd;
+        let Some(scan) = f.held.as_ref().map(|h| h.scan) else { return false };
+        let at = |q: Pos2| view.to_image(rect, q);
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            f.scan_drag = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);
         }
+        if let Some(a) = f.scan_drag {
+            if let Some(q) = resp.interact_pointer_pos() {
+                f.pick = Some(scan_cells(a, at(q), scan));
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                f.scan_drag = None;
+            }
+            return true;
+        }
+        if resp.clicked() {
+            if let Some(v) = resp.interact_pointer_pos().map(at) {
+                let on = v.x >= 0.0 && v.y >= 0.0 && v.x < scan[1] as f32 && v.y < scan[0] as f32;
+                f.pick = on.then(|| scan_cells(v, v, scan));
+            }
+        }
+        false
+    }
+
+    /// The scan positions picked, outlined on the scan image in `rect` (pan and zoom `pz`).
+    pub(crate) fn fourd_scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
+        let Some([y0, x0, y1, x1]) = self.fourd.pick else { return };
+        let r = Rect::from_min_max(pz.to_screen(rect, Vec2::new(x0 as f32, y0 as f32)), pz.to_screen(rect, Vec2::new(x1 as f32, y1 as f32)));
+        outline(&ui.painter_at(rect), r);
     }
 
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the
@@ -1497,19 +1649,11 @@ impl App {
             });
         }
         if let Some(i) = remove {
-            f.dets.remove(i);
-            f.made = None;
-            f.open_poly = None;
-            if f.active >= f.dets.len() {
-                f.active = f.dets.len().saturating_sub(1);
-            } else if f.active > i {
-                f.active -= 1;
-            }
+            f.remove_det(i);
         }
         ui.separator();
         ui.label(RichText::new("Centre of mass").color(p.text3));
         ui.horizontal(|ui| {
-            let ready = ready && !f.dets.is_empty();
             for k in ComKind::ALL {
                 if ui.add_enabled(ready, egui::Button::selectable(f.source == Source::Com(k), k.name())).clicked() {
                     f.source = Source::Com(k);
@@ -1518,7 +1662,6 @@ impl App {
         });
         ui.label(RichText::new("DPC, four quadrants").color(p.text3));
         ui.horizontal(|ui| {
-            let ready = ready && !f.dets.is_empty();
             for k in ComKind::ALL {
                 if ui.add_enabled(ready, egui::Button::selectable(f.source == Source::Dpc(k), k.name())).clicked() {
                     f.source = Source::Dpc(k);
@@ -1752,7 +1895,8 @@ impl App {
         // The scan pane's buttons sit left of Swap, which is drawn in the main area's top right
         // corner: under it, a click on 1:1 swapped in the FFT.
         let right = if pattern { rect.right() } else { rect.right() - 52.0 };
-        let area = Rect::from_min_size(Pos2::new(right - if pattern { 150.0 } else { 90.0 }, rect.top() + 6.0), egui::vec2(if pattern { 144.0 } else { 84.0 }, 22.0));
+        let width = if pattern { 196.0 } else { 136.0 };
+        let area = Rect::from_min_size(Pos2::new(right - width, rect.top() + 6.0), egui::vec2(width - 6.0, 22.0));
         let ppp = ui.ctx().pixels_per_point();
         ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             if pattern {
@@ -1770,6 +1914,16 @@ impl App {
                     self.fourd.pz.fit = true;
                 } else {
                     self.im.fit = true;
+                }
+            }
+            // Back to the sum, when something picked on the other pane is shown.
+            let f = &mut self.fourd;
+            let sum = if pattern { f.pick.is_some() } else { f.held.is_some() && !f.shows_sum() };
+            if sum && ui.small_button("Sum").on_hover_text(if pattern { "The sum of all the patterns" } else { "Each pattern's sum" }).clicked() {
+                if pattern {
+                    f.pick = None;
+                } else {
+                    (f.active, f.pat_pick, f.source) = (PICKED, None, Source::Detector);
                 }
             }
         });
@@ -1792,6 +1946,34 @@ fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &
 }
 
 /// The colour not yet used by a detector, or the next in turn.
+/// The rectangle of held pattern pixels between pattern points `a` and `b` (full pattern pixels,
+/// x then y, both included) on patterns `det` binned `bin`: [x0, y0, x1, y1] in full pattern
+/// pixels, on the held pixels' edges.
+fn pattern_cells(a: [f64; 2], b: [f64; 2], det: [usize; 2], bin: usize) -> [f64; 4] {
+    let s = bin.max(1) as f64;
+    let cell = |v: f64, n: usize| ((v / s).floor().max(0.0) as usize).min(n.saturating_sub(1));
+    let (x0, x1) = (cell(a[0].min(b[0]), det[1]), cell(a[0].max(b[0]), det[1]));
+    let (y0, y1) = (cell(a[1].min(b[1]), det[0]), cell(a[1].max(b[1]), det[0]));
+    [x0 as f64 * s, y0 as f64 * s, (x1 + 1) as f64 * s, (y1 + 1) as f64 * s]
+}
+
+/// The rectangle of scan positions between image points `a` and `b` (both included) on a scan of
+/// `scan` positions: rows `[0]..[2]`, columns `[1]..[3]`.
+fn scan_cells(a: Vec2, b: Vec2, scan: [usize; 2]) -> [usize; 4] {
+    let cell = |v: f32, n: usize| (v.floor().max(0.0) as usize).min(n.saturating_sub(1));
+    let (x0, x1) = (cell(a.x.min(b.x), scan[1]), cell(a.x.max(b.x), scan[1]));
+    let (y0, y1) = (cell(a.y.min(b.y), scan[0]), cell(a.y.max(b.y), scan[0]));
+    [y0, x0, y1 + 1, x1 + 1]
+}
+
+/// A picked rectangle's outline, white on a dark edge, at least a few points across so that one
+/// position or pixel shows when zoomed out.
+fn outline(painter: &egui::Painter, r: Rect) {
+    let r = Rect::from_center_size(r.center(), r.size().max(Vec2::splat(5.0)));
+    painter.rect_stroke(r, 0.0, Stroke::new(3.0, Color32::from_black_alpha(160)), egui::StrokeKind::Middle);
+    painter.rect_stroke(r, 0.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Middle);
+}
+
 fn next_colour(dets: &[Det]) -> usize {
     (0..COLOURS.len()).find(|c| !dets.iter().any(|d| d.colour == *c)).unwrap_or(dets.len() % COLOURS.len())
 }
@@ -1829,7 +2011,8 @@ fn det_at(dets: &[Det], q: Pos2, to_scr: &dyn Fn([f64; 2]) -> Pos2, zoom: f32) -
     }
     for (i, d) in dets.iter().enumerate().rev() {
         let inside = match &d.shape {
-            DetShape::Ring { c, r1, .. } => q.distance(to_scr(*c)) < *r1 as f32 * zoom,
+            // A ring's hole isn't inside it: a press there reaches the disc within.
+            DetShape::Ring { c, r0, r1 } => (*r0 as f32 * zoom..*r1 as f32 * zoom).contains(&q.distance(to_scr(*c))),
             DetShape::Region(k, pts) => {
                 let s: Vec<[f64; 2]> = pts.iter().map(|p| {
                     let v = to_scr(*p);
@@ -2002,6 +2185,23 @@ mod tests {
     }
 
     #[test]
+    fn picks_are_whole_cells_inside_the_data() {
+        // A drag either way gives the same rectangle, ends included, cut to the scan.
+        assert_eq!(scan_cells(Vec2::new(5.5, 2.2), Vec2::new(1.1, 7.9), [10, 20]), [2, 1, 8, 6]);
+        assert_eq!(scan_cells(Vec2::new(-3.0, 4.0), Vec2::new(99.0, 99.0), [10, 20]), [4, 0, 10, 20]);
+        assert_eq!(scan_cells(Vec2::new(f32::NAN, 0.5), Vec2::new(0.5, 0.5), [10, 20]), [0, 0, 1, 1]);
+        // Pattern pixels on binned patterns: whole held pixels, in full pattern pixels.
+        assert_eq!(pattern_cells([5.0, 3.0], [5.0, 3.0], [8, 8], 2), [4.0, 2.0, 6.0, 4.0]);
+        assert_eq!(pattern_cells([40.0, -1.0], [2.5, 1.0], [8, 8], 2), [2.0, 0.0, 16.0, 2.0]);
+        // The pixels a picked rectangle collects: the pixel clicked, or the rectangle dragged.
+        let one = DetShape::Region(ShapeKind::Rect, vec![[4.0, 2.0], [6.0, 4.0]]);
+        // Full pattern pixels 4-5 across and 2-3 down are held pixel 2 across, 1 down.
+        assert_eq!(one.pixels([8, 8], 2, None).pixels, vec![(8 + 2, 1.0)]);
+        let all = DetShape::Region(ShapeKind::Rect, vec![[0.0, 0.0], [16.0, 16.0]]);
+        assert_eq!(all.pixels([8, 8], 2, None).pixels.len(), 64);
+    }
+
+    #[test]
     fn rims_are_grabbed_before_insides() {
         let dets = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 30.0 }, colour: 0 }, Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 0.0, r1: 5.0 }, colour: 1 }];
         let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
@@ -2009,6 +2209,10 @@ mod tests {
         assert_eq!(det_at(&dets, Pos2::new(60.0, 50.0), &to_scr, 1.0), Some((0, Part::Inner)));
         assert_eq!(det_at(&dets, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
         assert_eq!(det_at(&dets, Pos2::new(70.0, 50.0), &to_scr, 1.0), Some((0, Part::Move([0.0, 0.0]))));
+        // In a ring's hole, away from its rim and outside the disc: neither.
+        let wide = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 20.0, r1: 40.0 }, colour: 0 }, dets[1].clone()];
+        assert_eq!(det_at(&wide, Pos2::new(61.0, 50.0), &to_scr, 1.0), None);
+        assert_eq!(det_at(&wide, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
         assert_eq!(det_at(&dets, Pos2::new(95.0, 50.0), &to_scr, 1.0), None);
     }
 }

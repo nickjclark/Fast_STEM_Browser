@@ -632,6 +632,79 @@ impl Held {
         }
     }
 
+    /// Add the patterns at the scan positions in `r` (rows `r[0]..r[2]`, columns `r[1]..r[3]`) to
+    /// `sum`, one value per pattern pixel, times `sign` (1 to add them, -1 to take them away).
+    pub fn add_patterns(&self, sum: &mut [f64], r: [usize; 4], sign: f64) {
+        let r = clip(r, self.scan);
+        if area(r) == 0 || sum.len() != self.det[0] * self.det[1] {
+            return;
+        }
+        let (n, sw) = (self.n(), self.scan[1]);
+        let [y0, x0, y1, x1] = r;
+        // Each pattern pixel's run over the scan holds the region as one piece per scan row.
+        fn add<T: Cell>(d: &[T], sum: &mut [f64], n: usize, sw: usize, [y0, x0, y1, x1]: [usize; 4], sign: f64) {
+            sum.par_iter_mut().enumerate().with_min_len(256).for_each(|(p, s)| {
+                let run = &d[p * n..(p + 1) * n];
+                let t: f64 = (y0..y1).map(|y| run[y * sw + x0..y * sw + x1].iter().map(|v| v.f()).sum::<f32>() as f64).sum();
+                *s += sign * t;
+            });
+        }
+        match &self.data {
+            HeldData::U8(d) => add(d, sum, n, sw, r, sign),
+            HeldData::U16(d) => add(d, sum, n, sw, r, sign),
+            HeldData::F32(d) => add(d, sum, n, sw, r, sign),
+            HeldData::Rank(rk) => {
+                // The mean times the positions, plus each component's pattern times its map's sum.
+                let count = area(r) as f64;
+                let maps: Vec<f64> = rk.maps.iter().map(|m| (y0..y1).map(|y| m[y * sw + x0..y * sw + x1].iter().map(|v| *v as f64).sum::<f64>()).sum()).collect();
+                sum.par_iter_mut().enumerate().with_min_len(256).for_each(|(p, s)| {
+                    *s += sign * (count * rk.mean[p] as f64 + rk.patterns.iter().zip(&maps).map(|(pat, a)| pat[p] as f64 * a).sum::<f64>());
+                });
+            }
+        }
+    }
+
+    /// The sum of the patterns at the scan positions in `to` (rows `to[0]..to[2]`, columns
+    /// `to[1]..to[3]`), the quickest of three ways: directly; from the sum over the whole scan,
+    /// less the positions outside; or from `from`, the sum over another region, by the positions
+    /// that differ (a region being dragged out changes by a strip at a time). Each reads as many
+    /// patterns as it adds or takes away.
+    pub fn patterns_sum(&self, to: [usize; 4], from: Option<([usize; 4], &[f64])>) -> Vec<f64> {
+        let per = self.det[0] * self.det[1];
+        let to = clip(to, self.scan);
+        let outside = minus([0, 0, self.scan[0], self.scan[1]], to);
+        let from = from.filter(|(_, s)| s.len() == per).map(|(r, s)| (clip(r, self.scan), s));
+        let changed = from.map(|(r, _)| (minus(to, r), minus(r, to)));
+        let direct = area(to);
+        let by_whole: usize = outside.iter().map(|r| area(*r)).sum();
+        let by_change = changed.as_ref().map_or(usize::MAX, |(gain, lose)| gain.iter().chain(lose).map(|r| area(*r)).sum());
+        match (from, changed) {
+            (Some((_, s)), Some((gain, lose))) if by_change <= direct && by_change <= by_whole => {
+                let mut out = s.to_vec();
+                for r in gain {
+                    self.add_patterns(&mut out, r, 1.0);
+                }
+                for r in lose {
+                    self.add_patterns(&mut out, r, -1.0);
+                }
+                out
+            }
+            _ if by_whole < direct => {
+                let n = self.n() as f64;
+                let mut out: Vec<f64> = self.mean.iter().map(|m| *m as f64 * n).collect();
+                for r in outside {
+                    self.add_patterns(&mut out, r, -1.0);
+                }
+                out
+            }
+            _ => {
+                let mut out = vec![0f64; per];
+                self.add_patterns(&mut out, to, 1.0);
+                out
+            }
+        }
+    }
+
     /// Add `pixels` (pattern pixel, weight) to a scan image: a detector's image from zeros, or a
     /// change to one when a detector moves (weights negative for pixels it leaves).
     pub fn add_pixels(&self, image: &mut [f32], pixels: &[(u32, f32)]) {
@@ -725,6 +798,29 @@ impl Held {
             })
             .collect()
     }
+}
+
+/// Rectangle `r` (rows `r[0]..r[2]`, columns `r[1]..r[3]`) cut to a scan of `scan` positions.
+fn clip(r: [usize; 4], scan: [usize; 2]) -> [usize; 4] {
+    [r[0].min(scan[0]), r[1].min(scan[1]), r[2].min(scan[0]), r[3].min(scan[1])]
+}
+
+/// The positions in rectangle `r`.
+fn area(r: [usize; 4]) -> usize {
+    r[2].saturating_sub(r[0]) * r[3].saturating_sub(r[1])
+}
+
+/// The parts of rectangle `b` outside rectangle `a`, as up to four rectangles.
+fn minus(b: [usize; 4], a: [usize; 4]) -> Vec<[usize; 4]> {
+    let [y0, x0, y1, x1] = b;
+    let (ay0, ax0, ay1, ax1) = (a[0].clamp(y0, y1), a[1].clamp(x0, x1), a[2].clamp(y0, y1), a[3].clamp(x0, x1));
+    let parts = if ay0 >= ay1 || ax0 >= ax1 {
+        vec![b]
+    } else {
+        // Above, below, then left and right of the overlap.
+        vec![[y0, x0, ay0, x1], [ay1, x0, y1, x1], [ay0, x0, ay1, ax0], [ay0, ax1, ay1, x1]]
+    };
+    parts.into_iter().filter(|r| area(*r) > 0).collect()
 }
 
 /// The change from detector `from` to detector `to`: pixels `to` gains with their weights, and
@@ -1109,6 +1205,47 @@ mod tests {
                 assert!((a - b).abs() < 1e-3, "{a} vs {b}");
             }
         }
+    }
+
+    #[test]
+    fn a_region_s_patterns_sum_the_same_however_it_is_made() {
+        // 6 x 9 scan positions of 4 x 5 patterns, held as read and rebuilt from two components.
+        let (scan, det) = ([6, 9], [4, 5]);
+        let n = 54;
+        let data: Vec<f32> = (0..20 * n).map(|t| ((t * 37) % 23) as f32).collect();
+        let held = Held::from_f32(scan, det, data);
+        let maps: Vec<Vec<f32>> = (0..2).map(|k| (0..n).map(|i| ((i * (k + 3)) % 7) as f32 - 2.0).collect()).collect();
+        let pats: Vec<Vec<f32>> = (0..2).map(|k| (0..20).map(|p| ((p * (k + 5)) % 9) as f32 * 0.5).collect()).collect();
+        let rank = Held::rank(scan, det, 1, (0..20).map(|p| p as f32).collect(), pats, maps);
+        for h in [&held, &rank] {
+            let brute = |r: [usize; 4]| -> Vec<f64> {
+                let mut s = vec![0f64; 20];
+                for y in r[0]..r[2].min(6) {
+                    for x in r[1]..r[3].min(9) {
+                        for (a, v) in s.iter_mut().zip(h.pattern(y, x)) {
+                            *a += v as f64;
+                        }
+                    }
+                }
+                s
+            };
+            let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3 * (1.0 + y.abs()));
+            // One position, a small region (directly), most of the scan (from the whole), past the
+            // edge, and empty.
+            for r in [[2, 3, 3, 4], [1, 1, 3, 4], [0, 0, 6, 8], [4, 7, 20, 20], [3, 3, 3, 5]] {
+                assert!(close(&h.patterns_sum(r, None), &brute(r)), "{r:?}");
+            }
+            // A region dragged out a strip at a time, each from the last.
+            let mut last = ([1, 1, 2, 2], brute([1, 1, 2, 2]));
+            for r in [[1, 1, 3, 2], [1, 1, 3, 4], [1, 1, 5, 7], [2, 1, 5, 6], [0, 0, 1, 1]] {
+                let got = h.patterns_sum(r, Some((last.0, &last.1)));
+                assert!(close(&got, &brute(r)), "{r:?}");
+                last = (r, got);
+            }
+        }
+        assert_eq!(minus([0, 0, 4, 4], [1, 1, 3, 3]).iter().map(|r| area(*r)).sum::<usize>(), 12);
+        assert_eq!(minus([0, 0, 4, 4], [5, 5, 6, 6]), vec![[0, 0, 4, 4]]);
+        assert!(minus([1, 1, 3, 3], [0, 0, 4, 4]).is_empty());
     }
 
     #[test]

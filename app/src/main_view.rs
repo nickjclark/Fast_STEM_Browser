@@ -58,9 +58,11 @@ impl App {
             }
             self.fourd_pattern(ui, a);
             let sb = self.slots.slot("main right");
+            self.fourd.scan_pane = true;
             self.draw_part(ui, b, Part::Image(w), true, sb, 0);
+            self.fourd.scan_pane = false;
             let pz = self.im;
-            self.fourd_pointer(ui, b, &pz);
+            self.fourd_scan_draw(ui, b, &pz);
             if let Some(name) = self.fourd_image_name() {
                 self.part_label(ui, b, Which::Final, &name);
             }
@@ -219,7 +221,10 @@ impl App {
             view.apply_fit(rect, w, h);
             let nm = crate::layers_ui::nm_of(&s);
             let held = self.image_tools_input(ui, &resp, &ImagePane { rect, view: &view, w: s.meta.w, h: s.meta.h, nm_per_px: nm, main: in_main });
-            view.input(ui, &resp, rect, !held);
+            // The 4D view's scan image: a left click or drag picks patterns instead of panning.
+            let scan = in_main && self.fourd.scan_pane;
+            let held = held || (scan && self.fourd_scan_input(ui, &resp, rect, &view));
+            view.input(ui, &resp, rect, !held && !scan);
             view.apply_fit(rect, w, h);
             if in_main {
                 self.im = view;
