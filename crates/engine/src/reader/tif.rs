@@ -102,8 +102,11 @@ fn num(v: &Value) -> Option<f64> {
 
 fn decoder(path: &Path) -> Result<Reader, String> {
     let mut limits = Limits::default();
-    // Memory for the pixels is checked before decoding. Tag values are metadata text.
+    // Memory for the pixels is checked before decoding, so neither the whole image nor one strip
+    // is limited here (the crate's default stops at a 128 MiB strip: the viewer's own 16-bit
+    // exports above 8192 x 8192 px are one strip). Tag values are metadata text.
     limits.decoding_buffer_size = usize::MAX;
+    limits.intermediate_buffer_size = usize::MAX;
     limits.ifd_value_size = MOST_TEXT as usize;
     Ok(Decoder::new(BufReader::new(File::open(path).map_err(err)?)).map_err(err)?.with_limits(limits))
 }

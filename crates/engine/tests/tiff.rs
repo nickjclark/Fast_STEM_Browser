@@ -222,6 +222,25 @@ fn the_viewers_own_tiffs_read_back_with_their_calibration() {
 }
 
 #[test]
+fn a_strip_over_128_mib_opens() {
+    // The viewer's 16-bit export of an 8200 x 8200 image: one strip of 134 MB, with a value mapping,
+    // so the reader decodes it rather than reading the file directly.
+    let d = folder("big_strip");
+    let n = 8200;
+    let img: Vec<f32> = (0..n * n).map(|i| ((i % 977) as f32) * 0.25).collect();
+    let p = d.join("big.tif");
+    export_tiff(&p, &Signal::image("Big", n, n, &img), &TiffOptions { depth: TiffDepth::U16(U16Scaling::Auto), if_exists: IfExists::Replace }, &Job::new()).unwrap();
+    let im = reader::open(&p, 0).unwrap();
+    assert_eq!((im.w, im.h), (n, n));
+    let back = im.frame().unwrap();
+    let step = 244.0 / 65535.0;
+    for i in [0, 1, 976, n * n / 2 + 13, n * n - 1] {
+        assert!((back[i] - img[i]).abs() <= step, "pixel {i}: {} against {}", back[i], img[i]);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn compressed_and_colour_tiffs() {
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
     let d = folder("encoded");

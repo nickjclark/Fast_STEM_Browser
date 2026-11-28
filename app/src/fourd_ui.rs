@@ -1770,12 +1770,13 @@ impl App {
     }
 }
 
-/// Open and hold a 4D file, binned to fit in half the free memory. The opened file goes into
-/// `slot` as soon as it is open.
+/// Open and hold a 4D file, binned to fit in half the free main memory (on Windows not counting
+/// the page file, which `memory_room` does: a 16 GB PC would otherwise hold a 17 GB scan binned
+/// 2 x 2 and page). The opened file goes into `slot` as soon as it is open.
 fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<Arc<Cube>>>, live: &[AtomicU32]) -> Result<Held, String> {
     let cube = Arc::new(fourd::open(path)?);
     *slot.lock().unwrap() = Some(cube.clone());
-    let room = browse_core::memory_room(0).map_or(u64::MAX, |r| r / 2);
+    let room = browse_core::memory_free(0).map_or(u64::MAX, |r| r / 2);
     let bin = cube.bin_for(room).ok_or("too large to hold in memory, even binned 16 × 16")?;
     let live = (live.len() == cube.frames()).then_some(live);
     let held = cube.hold_with(bin, &Stop::flag(stop.clone()), done, live);

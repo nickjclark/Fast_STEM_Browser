@@ -72,7 +72,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("a 4D-STEM file"));
     let c = fourd::open(&path).unwrap();
-    let room = browse_core::memory_room(0).map_or(u64::MAX, |r| r / 2);
+    let room = browse_core::memory_free(0).map_or(u64::MAX, |r| r / 2);
     let bin = c.bin_for(room).unwrap();
     let t = Instant::now();
     let held = Arc::new(c.hold(bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap());
