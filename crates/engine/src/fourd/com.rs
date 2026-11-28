@@ -106,32 +106,49 @@ pub fn curl(x: &[f32], y: &[f32], scan: [usize; 2]) -> f64 {
     (s / ((h - 2) * (w - 2)) as f64).sqrt()
 }
 
-/// The turn (degrees, 0 to 180) and mirroring that leave the least curl: whole degrees first, then
-/// tenths about the best. A turn and the same turn plus 180 have the same curl and integrate to
-/// images of opposite sign.
+/// The turn (degrees, 0 to 180) and mirroring that leave the least curl. A turn and the same turn
+/// plus 180 have the same curl and integrate to images of opposite sign.
+///
+/// Worked out in one pass, not by trying turns: with the field (a, b) turned by t, the curl at a
+/// pixel is cos t A + sin t B, where A = db/dcol - da/drow and B = da/dcol + db/drow (the same
+/// central differences as [`curl`]). Its sum of squares is P + u cos 2t + v sin 2t, smallest at
+/// 2t = atan2(v, u) + 180 degrees.
 pub fn best_turn(x: &[f32], y: &[f32], scan: [usize; 2]) -> (f64, bool) {
-    let at = |deg: f64, flip: bool| {
-        let (a, b) = turned(x, y, deg, flip);
-        curl(&a, &b, scan)
-    };
-    let mut best = (f64::INFINITY, 0.0, false);
-    for flip in [false, true] {
-        for d in 0..180 {
-            let v = at(d as f64, flip);
-            if v < best.0 {
-                best = (v, d as f64, flip);
+    let [h, w] = scan;
+    if h < 3 || w < 3 {
+        return (0.0, false);
+    }
+    // Sums of A^2, B^2 and AB, unmirrored and mirrored (a and b swapped).
+    let sums = (1..h - 1)
+        .into_par_iter()
+        .map(|r| {
+            let mut q = [0f64; 6];
+            for c in 1..w - 1 {
+                let i = r * w + c;
+                let (xc, yc) = ((x[i + 1] - x[i - 1]) as f64 * 0.5, (y[i + 1] - y[i - 1]) as f64 * 0.5);
+                let (xr, yr) = ((x[i + w] - x[i - w]) as f64 * 0.5, (y[i + w] - y[i - w]) as f64 * 0.5);
+                let (a0, b0) = (yc - xr, xc + yr);
+                let (a1, b1) = (xc - yr, yc + xr);
+                q[0] += a0 * a0;
+                q[1] += b0 * b0;
+                q[2] += a0 * b0;
+                q[3] += a1 * a1;
+                q[4] += b1 * b1;
+                q[5] += a1 * b1;
             }
-        }
-    }
-    let (_, d0, flip) = best;
-    for t in -10..=10 {
-        let d = d0 + t as f64 * 0.1;
-        let v = at(d, flip);
-        if v < best.0 {
-            best = (v, d, flip);
-        }
-    }
-    (best.1.rem_euclid(180.0), best.2)
+            q
+        })
+        .reduce(|| [0f64; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]));
+    // The least sum of squares and the turn giving it, for one mirroring.
+    let least = |p: f64, q: f64, r: f64| {
+        let (u, v) = ((p - q) / 2.0, r);
+        let amp = u.hypot(v);
+        // No preferred turn (a field with no curl either way): none.
+        let deg = if amp <= 1e-12 * (p + q).max(f64::MIN_POSITIVE) { 0.0 } else { ((v.atan2(u) + std::f64::consts::PI) / 2.0).to_degrees() };
+        ((p + q) / 2.0 - amp, deg.rem_euclid(180.0))
+    };
+    let (plain, mirrored) = (least(sums[0], sums[1], sums[2]), least(sums[3], sums[4], sums[5]));
+    if mirrored.0 < plain.0 { (mirrored.1, true) } else { (plain.1, false) }
 }
 
 /// The phase whose gradient is the field (x, y) on a `scan` grid: integrated in Fourier space,
@@ -251,6 +268,62 @@ mod tests {
         }
         let span = p.iter().fold(f32::MIN, |a, v| a.max(*v)) - p.iter().fold(f32::MAX, |a, v| a.min(*v));
         assert!(worst < 0.05 * span, "{worst} of {span}");
+    }
+
+    /// The search `best_turn` replaced: whole degrees, then tenths about the best.
+    fn searched_turn(x: &[f32], y: &[f32], scan: [usize; 2]) -> (f64, bool) {
+        let at = |deg: f64, flip: bool| {
+            let (a, b) = turned(x, y, deg, flip);
+            curl(&a, &b, scan)
+        };
+        let mut best = (f64::INFINITY, 0.0, false);
+        for flip in [false, true] {
+            for d in 0..180 {
+                let v = at(d as f64, flip);
+                if v < best.0 {
+                    best = (v, d as f64, flip);
+                }
+            }
+        }
+        let (_, d0, flip) = best;
+        for t in -10..=10 {
+            let d = d0 + t as f64 * 0.1;
+            let v = at(d, flip);
+            if v < best.0 {
+                best = (v, d, flip);
+            }
+        }
+        (best.1.rem_euclid(180.0), best.2)
+    }
+
+    #[test]
+    fn the_turn_worked_out_at_once_is_the_one_the_search_found() {
+        let (_, gx, gy, scan) = phase();
+        // Several turns, mirrored or not, and some noise.
+        for (k, deg) in [0.0f64, 12.5, 47.0, 90.0, 133.3, 171.0].into_iter().enumerate() {
+            for mirror in [false, true] {
+                let (s, c) = (deg.to_radians().sin() as f32, deg.to_radians().cos() as f32);
+                let noise = |i: usize| (((i * 7919 + k * 104729) % 1000) as f32 / 1000.0 - 0.5) * 0.02;
+                let (tx, ty): (Vec<f32>, Vec<f32>) = gx
+                    .iter()
+                    .zip(&gy)
+                    .enumerate()
+                    .map(|(i, (a, b))| (c * a - s * b + noise(i), s * a + c * b + noise(i + 1)))
+                    .map(|(a, b)| if mirror { (b, a) } else { (a, b) })
+                    .unzip();
+                let (d1, f1) = best_turn(&tx, &ty, scan);
+                let (d2, f2) = searched_turn(&tx, &ty, scan);
+                let apart = (d1 - d2).rem_euclid(180.0).min((d2 - d1).rem_euclid(180.0));
+                assert!(f1 == f2 && apart < 0.06, "turned {deg}, mirrored {mirror}: {d1} {f1} against {d2} {f2}");
+                // And never more curl than the search's.
+                let (a1, b1) = turned(&tx, &ty, d1, f1);
+                let (a2, b2) = turned(&tx, &ty, d2, f2);
+                assert!(curl(&a1, &b1, scan) <= curl(&a2, &b2, scan) * (1.0 + 1e-6) + 1e-9);
+            }
+        }
+        // Too small a scan, or no field: no turn.
+        assert_eq!(best_turn(&[0.0; 4], &[0.0; 4], [2, 2]), (0.0, false));
+        assert_eq!(best_turn(&vec![0.0; 64], &vec![0.0; 64], [8, 8]), (0.0, false));
     }
 
     #[test]
