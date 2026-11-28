@@ -291,6 +291,7 @@ impl App {
             threads: (cores / 2).max(1),
             // A 4D file's image is made from its patterns: saved from memory, under its name.
             made: if self.fourd_on() { self.fourd_image_name() } else { None },
+            pixel_size: self.loader.get(s.key, s.channel).and_then(|r| r.ok()).and_then(|own| self.hand_scales.of(&own)),
         })
     }
 

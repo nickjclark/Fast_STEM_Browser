@@ -73,6 +73,8 @@ pub struct Request {
     /// The image was made in the viewer (a 4D-STEM result), not read from the file: what it is
     /// called. Its pixels are `data`; the file isn't read.
     pub made: Option<String>,
+    /// A pixel size set by hand in the viewer, in nm: saved in place of the file's.
+    pub pixel_size: Option<f64>,
 }
 
 /// What the user chose to save, copied when they chose Save. The save uses this copy, so
@@ -103,6 +105,8 @@ pub struct Capture {
     pub threads: usize,
     /// See [`Request::made`].
     pub made: Option<String>,
+    /// See [`Request::pixel_size`].
+    pub pixel_size: Option<f64>,
 }
 
 impl Capture {
@@ -131,6 +135,7 @@ impl Capture {
             look: Look { colormap: self.colormap, lo, hi, gamma: self.gamma, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
             threads: self.threads,
             made: self.made.clone(),
+            pixel_size: self.pixel_size,
         }
     }
 }
@@ -735,10 +740,14 @@ impl Drop for EndWatcher {
 
 /// Save or export. Runs until done, failed or cancelled; call it on a background thread.
 pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outcome, String> {
-    let src = match &r.made {
+    let mut src = match &r.made {
         Some(t) => made_info(r, t),
         None => source_info(&r.file, r.channel)?,
     };
+    if let Some(nm) = r.pixel_size {
+        let cal = reader::Cal { scale: nm, offset: 0.0, unit: "nm".into() };
+        (src.x, src.y) = (cal.clone(), cal);
+    }
     let (w, h) = (r.info.w, r.info.h);
     let picture = matches!(r.format, Format::Png | Format::Clipboard);
     let needs_processing = r.what == What::Processed;
@@ -917,6 +926,7 @@ mod tests {
             percentiles: (1.0, 99.0),
             threads: 2,
             made: None,
+            pixel_size: None,
         }
     }
 
@@ -979,6 +989,7 @@ mod tests {
             percentiles: (1.0, 99.0),
             threads: 1,
             made: None,
+            pixel_size: None,
         };
         c.request(Format::Hspy, What::Processed, false, PathBuf::from("never.hspy"), IfExists::Refuse, false)
     }

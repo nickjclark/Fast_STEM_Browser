@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use crate::reader;
 use crate::thumb::ThumbMeta;
 
+#[derive(Clone)]
 pub struct Loaded {
     pub key: u64,
     pub channel: usize,
@@ -41,6 +42,16 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// The same image with a pixel size set by hand, in nm. Its version changes with it, so that
+    /// nothing worked out with the file's own pixel size is taken for it.
+    pub fn with_pixel_size(&self, nm: f64) -> Loaded {
+        let mut l = self.clone();
+        l.meta.scale = Some(nm);
+        l.meta.unit = "nm".into();
+        l.version = self.version ^ (1u64 << 41) ^ nm.to_bits().rotate_left(17);
+        l
+    }
+
     pub fn percentile(&self, p: f64) -> f32 {
         if self.sorted.is_empty() {
             return 0.0;

@@ -51,6 +51,7 @@ fn main() {
         look,
         threads: 8,
         made: None,
+        pixel_size: None,
     };
     let t = std::time::Instant::now();
     let cancel = Arc::new(AtomicBool::new(false));

@@ -19,8 +19,10 @@
 //! image's. Measuring works in the main area only; the small pane shows the image's measurements.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use browse_core::layers::fft_view::Pixels;
+use browse_core::loader::Loaded;
 use browse_core::measure::{self, ProfileRequest, Scale};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -146,6 +148,77 @@ pub struct Measure {
     open_poly: Option<usize>,
     /// A region being dragged whole: which one, and where the pointer was.
     moving: Option<(usize, [f64; 2])>,
+    /// Set scale is open in the panel, how (0 an FFT spot, 1 a line, 2 a pixel size), the number
+    /// typed, and whether it is for every image like this one in its folder.
+    pub set_scale: bool,
+    scale_how: usize,
+    scale_text: String,
+    scale_alike: bool,
+}
+
+/// Pixel sizes set by hand (Measure, Set scale), in nm, for as long as the viewer is open.
+#[derive(Default)]
+pub struct HandScales {
+    files: HashMap<u64, f64>,
+    alike: Vec<Alike>,
+}
+
+/// Images like one: in this folder, of this size, recorded with this pixel size (None: none).
+struct Alike {
+    folder: std::path::PathBuf,
+    size: (usize, usize),
+    recorded: Option<(f64, String)>,
+    nm: f64,
+}
+
+/// Recorded pixel sizes within 0.5 % of each other, in the same unit, are the same magnification.
+fn same_recorded(a: &Option<(f64, String)>, scale: Option<f64>, unit: &str) -> bool {
+    match (a, scale) {
+        (None, None) => true,
+        (Some((s, u)), Some(t)) => u == unit && (s - t).abs() <= 0.005 * s.abs(),
+        _ => false,
+    }
+}
+
+impl HandScales {
+    /// The pixel size set by hand for this image (as read, with its own calibration), if any.
+    pub fn of(&self, l: &Loaded) -> Option<f64> {
+        if let Some(nm) = self.files.get(&l.key) {
+            return Some(*nm);
+        }
+        let folder = l.path.parent()?;
+        self.alike.iter().rev().find(|a| a.folder == folder && a.size == (l.meta.w, l.meta.h) && same_recorded(&a.recorded, l.meta.scale, &l.meta.unit)).map(|a| a.nm)
+    }
+
+    fn set(&mut self, l: &Loaded, nm: f64, alike: bool) {
+        if alike {
+            let folder = l.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+            let recorded = l.meta.scale.map(|s| (s, l.meta.unit.clone()));
+            self.alike.retain(|a| !(a.folder == folder && a.size == (l.meta.w, l.meta.h) && same_recorded(&a.recorded, l.meta.scale, &l.meta.unit)));
+            self.alike.push(Alike { folder, size: (l.meta.w, l.meta.h), recorded, nm });
+            self.files.remove(&l.key);
+        } else {
+            self.files.insert(l.key, nm);
+        }
+    }
+
+    /// Back to the file's own: this image, and any rule it falls under.
+    fn clear(&mut self, l: &Loaded) {
+        self.files.remove(&l.key);
+        let folder = l.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        self.alike.retain(|a| !(a.folder == folder && a.size == (l.meta.w, l.meta.h) && same_recorded(&a.recorded, l.meta.scale, &l.meta.unit)));
+    }
+}
+
+/// The pixel size, in nm, that makes a known length come out right: from an FFT spot (cycles per
+/// pixel) and its spacing, or a line (pixels) and its length.
+fn pixel_size_from(how: usize, measured: Option<f64>, typed: f64) -> Option<f64> {
+    let nm = match how {
+        0 => typed * measured?,
+        1 => typed / measured?,
+        _ => typed,
+    };
+    (nm.is_finite() && nm > 0.0).then_some(nm)
 }
 
 fn scale_of(nm: Option<f64>) -> Scale {
@@ -394,7 +467,85 @@ impl App {
 
     /// There are measurements on this image, or a tool is out: the panel shows.
     pub(crate) fn measure_panel_wanted(&self) -> bool {
-        self.measure.tool.is_some() || !self.measurements().is_empty()
+        self.measure.tool.is_some() || !self.measurements().is_empty() || self.measure.set_scale
+    }
+
+    /// The image shown, its pixel size set by hand if there is one.
+    pub(crate) fn with_hand_scale(&self, l: Arc<Loaded>) -> Arc<Loaded> {
+        match self.hand_scales.of(&l) {
+            Some(nm) => Arc::new(l.with_pixel_size(nm)),
+            None => l,
+        }
+    }
+
+    /// Set scale, at the top of the Measure panel.
+    fn set_scale_section(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let Some(sel) = self.sel_entry().map(|e| e.key) else { return };
+        // The image as read, with its own calibration: what a rule for images like it is matched on.
+        let Some(Ok(own)) = self.loader.get(sel, self.channel) else { return };
+        let by_hand = self.hand_scales.of(&own);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Set scale").size(12.5).strong().color(p.text));
+            for (i, name) in ["Spot", "Line", "Pixel size"].iter().enumerate() {
+                if ui.selectable_label(self.measure.scale_how == i, *name).clicked() {
+                    self.measure.scale_how = i;
+                }
+            }
+            if ui.small_button("×").clicked() {
+                self.measure.set_scale = false;
+            }
+        });
+        let now = match (by_hand, own.meta.scale) {
+            (Some(nm), _) => format!("{} nm a pixel, set by hand", number(nm)),
+            (None, Some(s)) => format!("{} {} a pixel, from the file", number(s), own.meta.unit),
+            (None, None) => "No pixel size".to_string(),
+        };
+        ui.label(RichText::new(now).size(11.0).color(p.text2));
+        // What the known length is set against.
+        let (measured, what, label) = match self.measure.scale_how {
+            0 => {
+                let g = self.marks_image().and_then(|im| self.marks.of(im).last().map(|m| m.f[0].hypot(m.f[1])));
+                (g, g.map_or("Click an FFT spot".to_string(), |g| format!("Spot: {} px", number(1.0 / g))), "Spacing")
+            }
+            1 => {
+                let lines: Vec<&Item> = self.measure.sets.get(&((sel, self.channel), ON_IMAGE)).map_or(vec![], |l| l.iter().filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).collect());
+                let pick = self.measure.chosen.and_then(|c| self.measure.sets.get(&((sel, self.channel), ON_IMAGE))?.get(c)).filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).or(lines.last().copied());
+                let len = pick.map(|i| (i.pts[1][0] - i.pts[0][0]).hypot(i.pts[1][1] - i.pts[0][1]));
+                (len, len.map_or("Draw a Distance".to_string(), |l| format!("Line: {} px", number(l))), "Length")
+            }
+            _ => (None, String::new(), "Pixel size"),
+        };
+        let mut set = None;
+        ui.horizontal(|ui| {
+            if !what.is_empty() {
+                ui.label(RichText::new(what).size(11.5).color(p.text));
+            }
+            ui.label(RichText::new(label).size(11.5).color(p.text2));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.measure.scale_text).desired_width(64.0));
+            ui.label(RichText::new("nm").size(11.5).color(p.text2));
+            let typed = self.measure.scale_text.trim().replace(',', ".").parse::<f64>().ok();
+            let nm = typed.and_then(|t| pixel_size_from(self.measure.scale_how, measured, t));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.add_enabled(nm.is_some(), egui::Button::new("Set")).clicked() || enter) && nm.is_some() {
+                set = nm;
+            }
+        });
+        let mut clear = false;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.measure.scale_alike, "All like it in this folder");
+            clear = ui.add_enabled(by_hand.is_some(), egui::Button::new("File's own").small()).clicked();
+        });
+        if let Some(nm) = set {
+            self.hand_scales.set(&own, nm, self.measure.scale_alike);
+        }
+        if clear {
+            self.hand_scales.clear(&own);
+        }
+        if set.is_some() || clear {
+            self.replace_shown(own);
+        }
+        ui.separator();
     }
 
     /// The Measure button on the tools bar, and its menu.
@@ -411,6 +562,11 @@ impl App {
                     self.measure.tool = if self.measure.tool == Some(t) { None } else { Some(t) };
                     ui.close();
                 }
+            }
+            ui.separator();
+            if ui.selectable_label(self.measure.set_scale, "Set scale").clicked() {
+                self.measure.set_scale = !self.measure.set_scale;
+                ui.close();
             }
         });
     }
@@ -791,6 +947,9 @@ impl App {
     /// The measurements panel under the image: a row per measurement, and the chosen profile.
     pub(crate) fn measure_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
+        if self.measure.set_scale {
+            self.set_scale_section(ui);
+        }
         let Some(image) = self.measure_key() else { return };
         self.measure_follow_image(image);
         let s = if image.1 == ON_PATTERN { self.fourd_pattern_scale() } else { self.measure.scale.clone().unwrap_or_else(Scale::pixels) };
@@ -1201,6 +1360,29 @@ fn profile_plot(ui: &mut egui::Ui, p: &crate::style::Pal, prof: &measure::Profil
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_length_gives_the_pixel_size() {
+        // A spot of 0.1 cycles a pixel (10 px period) known to be 0.3135 nm apart: 0.03135 nm a pixel.
+        assert!((pixel_size_from(0, Some(0.1), 0.3135).unwrap() - 0.03135).abs() < 1e-12);
+        // A line of 200 px known to be 5 nm: 0.025.
+        assert_eq!(pixel_size_from(1, Some(200.0), 5.0), Some(0.025));
+        assert_eq!(pixel_size_from(2, None, 0.012), Some(0.012));
+        // Nothing measured, or nonsense typed: nothing.
+        assert_eq!(pixel_size_from(0, None, 0.3), None);
+        assert_eq!(pixel_size_from(2, None, -1.0), None);
+        assert_eq!(pixel_size_from(1, Some(0.0), 5.0), None);
+    }
+
+    #[test]
+    fn a_rule_for_images_alike_matches_their_folder_size_and_recorded_pixel_size() {
+        let recorded = Some((0.0149, "nm".to_string()));
+        assert!(same_recorded(&recorded, Some(0.01491), "nm"));
+        assert!(!same_recorded(&recorded, Some(0.0152), "nm"));
+        assert!(!same_recorded(&recorded, Some(0.0149), "µm"));
+        assert!(same_recorded(&None, None, ""));
+        assert!(!same_recorded(&None, Some(0.0149), "nm"));
+    }
 
     #[test]
     fn ticks_are_round_numbers_inside_the_range() {

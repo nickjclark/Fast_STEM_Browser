@@ -353,7 +353,12 @@ impl App {
                 }
             }
             let light = |area: Rect| light_under(&pixels, origin, zoom, area, looks_like);
-            scale_bar(ui, rect, &s.meta.unit, s.meta.scale, zoom, &light);
+            // An image without a pixel size says so in the scale bar's place; a click sets one.
+            if let Some(r) = scale_bar(ui, rect, &s.meta.unit, s.meta.scale, zoom, &light) {
+                if ui.interact(r, ui.scope_id().with(("unknown scale", slot)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.measure.set_scale = true;
+                }
+            }
             self.pane_outline(ui, rect, Active::Image);
             // A right-click a measuring tool used doesn't open the image's menu.
             if !self.measure.took_right {
@@ -557,16 +562,27 @@ fn outlined_text(painter: &egui::Painter, at: Pos2, text: &str, font: egui::Font
 /// A scale bar at the bottom left of `rect`: a black bar with a white edge, its label above it
 /// from the bar's left end, white on a dark image and black on a light one (`light` tells which,
 /// for the area the label covers), each with an edge of the other colour.
-pub(crate) fn scale_bar(ui: &egui::Ui, rect: Rect, unit: &str, scale: Option<f64>, zoom: f32, light: &dyn Fn(Rect) -> bool) {
-    let Some(sc) = scale else { return };
+/// The scale bar, or "Unknown scale" in its place, in the contrast colour, without a pixel size:
+/// then the label's rect, for a click.
+pub(crate) fn scale_bar(ui: &egui::Ui, rect: Rect, unit: &str, scale: Option<f64>, zoom: f32, light: &dyn Fn(Rect) -> bool) -> Option<Rect> {
+    let font = egui::FontId::proportional(17.0);
+    let Some(sc) = scale.filter(|s| *s > 0.0 && !unit.is_empty()) else {
+        let painter = ui.painter_at(rect);
+        let label = "Unknown scale";
+        let size = painter.layout_no_wrap(label.into(), font.clone(), Color32::WHITE).size();
+        let at = rect.left_bottom() + egui::vec2(20.0, -20.0);
+        let r = Rect::from_min_size(at - egui::vec2(0.0, size.y), size);
+        let (fill, edge) = if light(r) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
+        outlined_text(&painter, at, label, font, fill, edge);
+        return Some(r);
+    };
     let field = rect.width() as f64 / zoom as f64 * sc;
     let (len, label) = nice_scalebar(field, unit);
     if len <= 0.0 {
-        return;
+        return None;
     }
     let px = (len / sc) as f32 * zoom;
     let painter = ui.painter_at(rect);
-    let font = egui::FontId::proportional(17.0);
     let size = painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size();
     let base = rect.left_bottom() + egui::vec2(20.0, -20.0);
     let bar = Rect::from_min_size(base + egui::vec2(0.0, -6.0), egui::vec2(px, 6.0));
@@ -575,6 +591,7 @@ pub(crate) fn scale_bar(ui: &egui::Ui, rect: Rect, unit: &str, scale: Option<f64
     let at = Pos2::new(bar.left(), bar.top() - 4.0);
     let (fill, edge) = if light(Rect::from_min_size(at - egui::vec2(0.0, size.y), size)) { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
     outlined_text(&painter, at, &label, font, fill, edge);
+    None
 }
 
 #[cfg(test)]

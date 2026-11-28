@@ -193,6 +193,8 @@ struct App {
     /// Spots marked on the FFT, per image.
     marks: marks::Marks,
     measure: measure_ui::Measure,
+    /// Pixel sizes set by hand, for this session.
+    hand_scales: measure_ui::HandScales,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
     n2v: n2v_ui::N2vUi,
@@ -403,6 +405,7 @@ impl App {
             past_frame: None,
             marks: marks::Marks::new(),
             measure: Default::default(),
+            hand_scales: Default::default(),
             fourd: Default::default(),
             n2v: Default::default(),
             region: region::Region::default(),
@@ -519,6 +522,7 @@ impl App {
     /// Show `l` in place of the image shown. A large one left (a series of up to 2 GB, often no
     /// longer in the reader's memory, so this was its last copy) is freed on a thread of its own.
     fn replace_shown(&mut self, l: Arc<Loaded>) {
+        let l = self.with_hand_scale(l);
         if let Some(old) = self.shown.replace(l).filter(|o| o.data.len() > 1 << 26) {
             drop_later(old);
         }

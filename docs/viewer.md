@@ -698,7 +698,8 @@ alone, to the clipboard.
 **Scale bars.** On screen, in saved PNGs and in pictures of the panes, the bar is black with a white
 edge, at the bottom left (bottom right on an FFT on its own). Its label sits above it, lined up with
 its outer end: white with a black edge over a dark part of the picture, black with a white edge
-over a light one.
+over a light one. An image without a pixel size shows **Unknown scale** there instead, in the
+same colours; clicking it opens Set scale.
 
 **Pictures of the panes.** Right-click the FFT for **Copy FFT** and **Export FFT PNG…**, and the
 image or the FFT for **Copy all panels**.
@@ -720,6 +721,18 @@ image or the FFT for **Copy all panels**.
 instead of panning. Esc, choosing the tool again, or a right-click away from any measurement
 gives panning back. A right-click on a measurement (its line, edge or an end) picks it and offers
 **Delete**.
+
+**Set scale** (in the Measure menu, or a click on "Unknown scale") sets the pixel size by hand, at
+the top of the measurements panel, three ways:
+- **Spot:** click an FFT spot, type its known spacing (Si(111) 0.3135 nm, for example).
+- **Line:** draw a Distance across something of known length (the chosen one, else the newest),
+  type the length.
+- **Pixel size:** type it.
+
+**Set** applies it to this image, or with **All like it in this folder** ticked, to every image
+in the folder of the same size recorded with the same pixel size (within 0.5 %), or with none.
+**File's own** goes back. It lasts until the viewer closes. Everything uses it: filters set in
+nm, the FFT, measurements, the scale bar, and saved files, which carry it.
 
 - **Distance:** drag a line. Its length (in pm, nm or µm, or pixels without a calibration) and
   direction (0 to 180 degrees, anticlockwise from the horizontal, as the rulers) are shown on it.

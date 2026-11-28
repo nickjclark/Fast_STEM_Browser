@@ -90,6 +90,7 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
         look: Look { colormap: browse_core::Colormap::GREY, lo: 0.0, hi: 1.0, gamma: 1.0, scale_bar: false, percentiles: None },
         threads: 2,
         made: None,
+        pixel_size: None,
     }
 }
 
@@ -286,5 +287,18 @@ fn an_image_made_from_a_4d_file_saves_from_memory_under_its_name() {
         let back = export::source_info(&out, 0).unwrap();
         assert!((back.x.scale - 0.25).abs() < 1e-9 && back.x.unit == "nm", "{what:?}: {} {}", back.x.scale, back.x.unit);
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_pixel_size_set_by_hand_is_the_one_saved() {
+    let d = folder("hand_scale");
+    let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
+    write_emd(&file, 2, false);
+    let mut r = request(&file, &out, 2, Format::Hspy, None);
+    r.pixel_size = Some(0.0313);
+    run(&r).unwrap();
+    let im = browse_core::reader::open(&out, 0).unwrap();
+    assert_eq!((im.scale, im.unit.as_str()), (Some(0.0313), "nm"));
     let _ = std::fs::remove_dir_all(&d);
 }

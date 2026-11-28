@@ -108,10 +108,11 @@ FFT
       to watch on a slow computer)
 
 Scale
-- [ ] Measure › Set scale: an FFT spot or Bragg lattice and its known spacing, a line of known
+- [x] Measure › Set scale: an FFT spot or Bragg lattice and its known spacing, a line of known
       length, or a typed pixel size; for this image or every image in the folder at the same
-      magnification; saved files carry it
-- [ ] An image without a scale shows "Unknown scale" in the scale bar's place, in the contrast
+      magnification; saved files carry it. Built 28 Nov, from an FFT spot; from a
+      Bragg lattice (averaging its spots) still to do
+- [x] An image without a scale shows "Unknown scale" in the scale bar's place, in the contrast
       colour; clicking it opens Set scale
 
 Undo
