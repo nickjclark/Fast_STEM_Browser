@@ -654,6 +654,7 @@ impl App {
         if f.prepared.is_none() && f.premaking.is_none() && f.data_held.is_some() && f.job.is_none() && f.prep_job.is_none() && f.comp_job.is_none() {
             self.fourd_premake();
         }
+        let f = &mut self.fourd;
         // Each scan position's total, for big detectors, once for each held data read as is.
         if let Some(h) = f.held.clone().filter(|h| !h.is_rebuilt()) {
             let w = Arc::downgrade(&h);
