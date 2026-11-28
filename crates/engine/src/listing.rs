@@ -25,19 +25,19 @@ pub struct Entry {
 }
 
 #[cfg(windows)]
-fn online_only(m: &fs::Metadata) -> bool {
+pub(crate) fn online_only(m: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     // RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
     m.file_attributes() & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0
 }
 #[cfg(target_os = "macos")]
-fn online_only(m: &fs::Metadata) -> bool {
+pub(crate) fn online_only(m: &fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     // SF_DATALESS: a cloud placeholder (Dropbox, iCloud); reading it downloads it.
     m.st_flags() & 0x4000_0000 != 0
 }
 #[cfg(not(any(windows, target_os = "macos")))]
-fn online_only(_: &fs::Metadata) -> bool {
+pub(crate) fn online_only(_: &fs::Metadata) -> bool {
     false
 }
 

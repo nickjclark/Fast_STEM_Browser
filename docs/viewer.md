@@ -330,7 +330,14 @@ panes to share the width differently.
   scan (also the browser's thumbnail). Every pattern is then read into memory in the
   background, and the summed image sharpens to the exact one as they arrive. If they don't fit
   in half the free memory, they are binned 2 x 2, 4 x 4 and so on until they do. A 17 GB file
-  takes about 4 s on this PC.
+  takes about 2.5 s on this PC once it is in Windows' file cache.
+  - On a network share or a removable drive (and on Mac and Linux), the file is read piece by
+    piece, so a share that drops or a drive pulled out gives a message instead of ending the
+    program. On a local disk on Windows it is mapped into memory, slightly quicker.
+  - A frame that can't be read (cut short, or badly compressed) is left at 0, and a note at the
+    bottom left says how many. More than one in a hundred stops the reading with the reason.
+  - A file whose scan has no frames yet (an acquisition stopped early, or still being written)
+    is refused with a message.
 - **Work in the background** (reading, PCA, NMF, SSB, the 4D filters) shows at the bottom left
   of the panes, each with a progress bar and **Stop**. It runs on worker threads of its own, so
   the window carries on. Detector images and the centre of mass are made on threads of their

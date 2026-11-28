@@ -49,10 +49,97 @@ pub struct Cube {
     /// The frames come from a Merlin Quad (2 x 2 chips), whose pixels along the chips' inner
     /// edges, a cross through the middle, are wider than the rest.
     pub quad: bool,
-    /// The whole file, mapped into memory: every core reads its own frames from it at once
-    /// (reads through one Windows file handle wait for each other).
-    map: memmap2::Mmap,
+    data: Data,
     frames: Frames,
+}
+
+/// Where a 4D file's bytes are read from.
+enum Data {
+    /// The whole file mapped into memory, on a local fixed disk on Windows: every core reads its
+    /// own frames from it at once (reads through one Windows file handle wait for each other).
+    Map(memmap2::Mmap),
+    /// Read through file handles (one per core on Windows): on network shares and removable
+    /// drives, and on Mac and Linux, where it is as quick from the system's file cache. A part of
+    /// a map that can no longer be read (the share dropped, the drive pulled out, the file cut
+    /// short by another program) ends the program; a read only gives an error.
+    Handles { files: Vec<std::fs::File>, len: u64 },
+}
+
+/// Test switch: read through file handles even from a local disk, to time and test that way.
+static HANDLES_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_handles_only(on: bool) {
+    HANDLES_ONLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+impl Data {
+    /// The file mapped where that is safe, else read through handles.
+    fn open(path: &Path) -> Result<Data, String> {
+        Data::handles(path)?.mapped_if_safe(path)
+    }
+
+    /// The file read through handles.
+    fn handles(path: &Path) -> Result<Data, String> {
+        let n = if cfg!(windows) { std::thread::available_parallelism().map_or(4, |v| v.get()).min(64) } else { 1 };
+        let files = (0..n).map(|_| crate::reader::open_pixels(path)).collect::<Result<Vec<_>, _>>().map_err(err)?;
+        let len = files[0].metadata().map_err(err)?.len();
+        Ok(Data::Handles { files, len })
+    }
+
+    /// The same file, mapped into memory where that is safe.
+    fn mapped_if_safe(self, path: &Path) -> Result<Data, String> {
+        if HANDLES_ONLY.load(std::sync::atomic::Ordering::Relaxed) || !mapped_safely(path) {
+            return Ok(self);
+        }
+        let f = std::fs::File::open(path).map_err(err)?;
+        // Safe while nothing else writes to the file; a microscope file isn't changed once written.
+        unsafe { memmap2::Mmap::map(&f) }.map(Data::Map).map_err(err)
+    }
+
+    fn len(&self) -> u64 {
+        match self {
+            Data::Map(m) => m.len() as u64,
+            Data::Handles { len, .. } => *len,
+        }
+    }
+
+    /// `size` bytes of the file from `at`: from the map, or read into `buf`.
+    fn bytes<'a>(&'a self, at: u64, size: u64, buf: &'a mut Vec<u8>) -> Result<&'a [u8], String> {
+        let end = at.checked_add(size).filter(|e| *e <= self.len()).ok_or("the file is shorter than its header says")?;
+        match self {
+            Data::Map(m) => Ok(&m[at as usize..end as usize]),
+            Data::Handles { files, .. } => {
+                let f = &files[rayon::current_thread_index().unwrap_or(0) % files.len()];
+                buf.resize(size as usize, 0);
+                crate::reader::read_at(f, at, buf).map_err(|e| format!("can't read the file: {e}"))?;
+                Ok(buf)
+            }
+        }
+    }
+}
+
+/// Whether the file can be mapped into memory with no risk of a read that can't be answered: on
+/// Windows, a file all there on a local fixed disk (not a share, a removable drive, or a cloud
+/// placeholder that would be downloaded on reading).
+#[cfg(windows)]
+fn mapped_safely(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    const DRIVE_FIXED: u32 = 3;
+    let Ok(abs) = std::path::absolute(path) else { return false };
+    let Some(Component::Prefix(p)) = abs.components().next() else { return false };
+    // A share (\\server\share) is never a fixed disk.
+    let (Prefix::Disk(d) | Prefix::VerbatimDisk(d)) = p.kind() else { return false };
+    if std::fs::metadata(path).is_ok_and(|m| crate::listing::online_only(&m)) {
+        return false;
+    }
+    let root: Vec<u16> = std::ffi::OsString::from(format!("{}:\\", d as char)).encode_wide().chain(Some(0)).collect();
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
+#[cfg(not(windows))]
+fn mapped_safely(_: &Path) -> bool {
+    false
 }
 
 /// Where each frame's bytes are.
@@ -136,21 +223,16 @@ impl Cube {
         Some(out)
     }
 
-    /// `size` bytes of the file from `at`.
-    fn bytes_at(&self, at: u64, size: u64) -> Result<&[u8], String> {
-        let end = at.checked_add(size).filter(|e| *e <= self.map.len() as u64).ok_or("the file is shorter than its header says")?;
-        Ok(&self.map[at as usize..end as usize])
-    }
-
     /// The pixel bytes of frame `i` (scan row-major), little-endian, filters undone: straight from
-    /// the file when they can be, else in `raw`. Reusing the buffers matters: 32 cores each
-    /// allocating a megabyte a frame wait for one another in the allocator.
-    fn raw<'a>(&'a self, i: usize, raw: &'a mut Vec<u8>, inflater: &mut flate2::Decompress) -> Result<&'a [u8], String> {
+    /// the file's map when they can be, else in `raw` (with `stored` for the bytes as stored).
+    /// Reusing the buffers matters: 32 cores each allocating a megabyte a frame wait for one
+    /// another in the allocator.
+    fn raw<'a>(&'a self, i: usize, raw: &'a mut Vec<u8>, stored: &'a mut Vec<u8>, inflater: &mut flate2::Decompress) -> Result<&'a [u8], String> {
         let n = self.det[0] * self.det[1] * self.px.bytes();
         Ok(match &self.frames {
             Frames::Chunks { at, deflate, shuffle } => {
                 let (addr, size) = *at.get(i).ok_or("no such frame")?;
-                let stored = self.bytes_at(addr, size)?;
+                let stored = self.data.bytes(addr, size, stored)?;
                 if *deflate {
                     raw.resize(n, 0);
                     inflater.reset(true);
@@ -175,8 +257,9 @@ impl Cube {
                     return Err("no such frame".into());
                 }
                 let f = skip + (i / self.scan[1]) * row + i % self.scan[1];
-                let at = self.bytes_at(first + f as u64 * stride, n as u64)?;
+                let pos = first + f as u64 * stride;
                 if *big && self.px.bytes() > 1 {
+                    let at = self.data.bytes(pos, n as u64, stored)?;
                     raw.clear();
                     raw.extend_from_slice(at);
                     for c in raw.chunks_exact_mut(self.px.bytes()) {
@@ -184,7 +267,7 @@ impl Cube {
                     }
                     raw
                 } else {
-                    at
+                    self.data.bytes(pos, n as u64, raw)?
                 }
             }
         })
@@ -192,7 +275,7 @@ impl Cube {
 
     /// Frame `i` (scan row-major) into `s.f` as numbers, detector rows x columns.
     fn decode(&self, i: usize, s: &mut Scratch) -> Result<(), String> {
-        let r = self.raw(i, &mut s.raw, &mut s.inflater)?;
+        let r = self.raw(i, &mut s.raw, &mut s.stored, &mut s.inflater)?;
         to_f32_into(r, self.px, &mut s.f);
         Ok(())
     }
@@ -291,13 +374,14 @@ impl Cube {
 /// Buffers for reading frames, kept by each core for a run of frames.
 struct Scratch {
     raw: Vec<u8>,
+    stored: Vec<u8>,
     f: Vec<f32>,
     inflater: flate2::Decompress,
 }
 
 impl Scratch {
     fn new() -> Self {
-        Scratch { raw: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true) }
+        Scratch { raw: Vec::new(), stored: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true) }
     }
 }
 
@@ -316,6 +400,9 @@ pub struct Held {
     /// The mean pattern, binned.
     pub mean: Vec<f32>,
     data: HeldData,
+    /// Frames that couldn't be read (cut short, or badly compressed), left at 0, and the first
+    /// one's error.
+    pub unread: (usize, Option<String>),
 }
 
 enum HeldData {
@@ -362,7 +449,7 @@ impl Cube {
     /// Memory a held copy binned `bin` x `bin` takes.
     pub fn held_size(&self, bin: usize) -> u64 {
         let bin = bin.max(1);
-        (self.frames() * (self.det[0] / bin) * (self.det[1] / bin) * held_bytes(self.px, bin)) as u64
+        (self.frames() as u64).saturating_mul(((self.det[0] / bin) * (self.det[1] / bin) * held_bytes(self.px, bin)) as u64)
     }
 
     /// The least binning whose held copy fits in `room` bytes, or `None` if even 16 x 16 doesn't.
@@ -402,21 +489,43 @@ impl Cube {
         let out = SharedOut(data.as_mut_ptr());
         let group = (GROUP_BYTES / (per * std::mem::size_of::<T>()).max(1)).clamp(64, 8192).min(n.max(1));
         let bytes = matches!(self.px, Px::U8);
+        // Frame `i` into `dst`, binned; its total counts.
+        let frame = |i: usize, sc: &mut Scratch, dst: &mut [T]| -> Result<f32, String> {
+            Ok(if bytes {
+                // 8-bit counts are copied or binned as integers, never through floats.
+                let r = self.raw(i, &mut sc.raw, &mut sc.stored, &mut sc.inflater)?;
+                bin_bytes_into(r, self.det[1], bin, dh, dw, dst);
+                r.iter().map(|v| *v as u32).sum::<u32>() as f32
+            } else {
+                self.decode(i, sc)?;
+                bin_into(&sc.f, self.det[1], bin, dh, dw, dst);
+                sc.f.iter().sum::<f32>()
+            })
+        };
+        // A frame that can't be read is left at 0 and counted, so that one bad frame doesn't lose
+        // the rest. More than one in a hundred (at least 16) stops the read with the first one's
+        // error: the drive has gone, or the file is cut short.
+        let unread = std::sync::atomic::AtomicUsize::new(0);
+        let first_unread: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let most_unread = (n / 100).max(16);
         // Stage one: frames g0.. of one group, unpacked into `buf` frame after frame.
         let unpack = |g0: usize, buf: &mut [T]| -> Result<usize, String> {
             let m = group.min(n - g0);
             buf[..m * per].par_chunks_mut(per).enumerate().try_for_each_init(Scratch::new, |sc, (f, dst)| -> Result<(), String> {
                 stop.check().map_err(|_| "stopped".to_string())?;
                 let i = g0 + f;
-                let total = if bytes {
-                    // 8-bit counts are copied or binned as integers, never through floats.
-                    let r = self.raw(i, &mut sc.raw, &mut sc.inflater)?;
-                    bin_bytes_into(r, self.det[1], bin, dh, dw, dst);
-                    r.iter().map(|v| *v as u32).sum::<u32>() as f32
-                } else {
-                    self.decode(i, sc)?;
-                    bin_into(&sc.f, self.det[1], bin, dh, dw, dst);
-                    sc.f.iter().sum::<f32>()
+                let total = match frame(i, sc, dst) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        dst.fill(T::default());
+                        let k = unread.fetch_add(1, Ordering::Relaxed) + 1;
+                        let mut first = first_unread.lock().unwrap();
+                        let first = first.get_or_insert_with(|| format!("frame {i}: {e}"));
+                        if k > most_unread {
+                            return Err(format!("{k} frames can't be read; the first, {first}"));
+                        }
+                        0.0
+                    }
                 };
                 if let Some(s) = sums.and_then(|s| s.get(i)) {
                     s.store(total.to_bits(), Ordering::Relaxed);
@@ -460,7 +569,8 @@ impl Cube {
             turn(p0, pm, &b);
         }
         let mean: Vec<f32> = data.par_chunks(n.max(1)).map(|run| (run.iter().map(|v| v.f() as f64).sum::<f64>() / n.max(1) as f64) as f32).collect();
-        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()) }))
+        let unread = (unread.into_inner(), first_unread.into_inner().unwrap_or(None));
+        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread }))
     }
 }
 
@@ -576,7 +686,7 @@ impl Held {
     pub(crate) fn from_f32(scan: [usize; 2], det: [usize; 2], data: Vec<f32>) -> Self {
         let n = scan[0] * scan[1];
         let mean = data.chunks(n).map(|r| r.iter().sum::<f32>() / n as f32).collect();
-        Held { scan, det, bin: 1, mean, data: HeldData::F32(data) }
+        Held { scan, det, bin: 1, mean, data: HeldData::F32(data), unread: (0, None) }
     }
 
     /// Data rebuilt from components: `mean` (one value per pattern pixel; zeros for none) plus
@@ -586,7 +696,7 @@ impl Held {
     pub fn rank(scan: [usize; 2], det: [usize; 2], bin: usize, mean: Vec<f32>, patterns: Vec<Vec<f32>>, maps: Vec<Vec<f32>>) -> Held {
         let r = Rank { mean, patterns, maps };
         let m = r.mean_pattern(scan[0] * scan[1]);
-        Held { scan, det, bin, mean: m, data: HeldData::Rank(r) }
+        Held { scan, det, bin, mean: m, data: HeldData::Rank(r), unread: (0, None) }
     }
 
     /// Whether this is data rebuilt from components.
@@ -862,13 +972,6 @@ fn to_f32_into(b: &[u8], px: Px, out: &mut Vec<f32>) {
     }
 }
 
-/// The file mapped into memory, read-only.
-fn map_file(path: &Path) -> Result<memmap2::Mmap, String> {
-    let f = std::fs::File::open(path).map_err(err)?;
-    // Safe while nothing else writes to the file; a microscope file isn't changed once written.
-    unsafe { memmap2::Mmap::map(&f) }.map_err(err)
-}
-
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -1051,20 +1154,25 @@ fn mib_header(h: &[u8]) -> Result<(u64, [usize; 2], Px, bool), String> {
 }
 
 fn open_mib(path: &Path) -> Result<Cube, String> {
-    let map = map_file(path)?;
-    let len = map.len() as u64;
-    let (hsize, det, px, quad) = mib_header(&map[..map.len().min(2048)])?;
-    let stride = hsize + (det[0] * det[1] * px.bytes()) as u64;
+    // The headers through handles: a small read each (through a map, each touched a page of its
+    // own: 1.8 s for the 65000 frames of a 16 GB file here, against 0.2 s).
+    let data = Data::handles(path)?;
+    let len = data.len();
+    let mut head = Vec::new();
+    let (hsize, det, px, quad) = mib_header(data.bytes(0, len.min(2048), &mut head)?)?;
+    // Sizes from the header, checked before anything is read with them.
+    let pixels = det[0].checked_mul(det[1]).filter(|p| *p > 0 && *p <= u32::MAX as usize).ok_or("Merlin frames of no pixels, or of too many")?;
+    if hsize == 0 || hsize > len {
+        return Err(format!("a Merlin frame header of {hsize} bytes"));
+    }
+    let stride = (pixels as u64).checked_mul(px.bytes() as u64).and_then(|b| b.checked_add(hsize)).ok_or("Merlin frames too large")?;
     let n = usize::try_from(len / stride).map_err(err)?;
     if n == 0 {
         return Err("no whole frame in the file".into());
     }
     // Each frame's time, from its header, to find the rows.
-    let times: Vec<Option<f64>> = (0..n).into_par_iter().map(|i| {
-        let at = i as u64 * stride;
-        let h = &map[at as usize..(at + hsize.min(200)) as usize];
-        mib_time(h)
-    }).collect();
+    let times: Vec<Option<f64>> = (0..n).into_par_iter().map_init(Vec::new, |buf, i| data.bytes(i as u64 * stride, hsize.min(200), buf).ok().and_then(mib_time)).collect();
+    let data = data.mapped_if_safe(path)?;
     let (skip, row, scan) = match mib_rows(&times) {
         Some((skip, row)) => (skip, row, [(n - skip) / row, row - 1]),
         None => {
@@ -1072,7 +1180,7 @@ fn open_mib(path: &Path) -> Result<Cube, String> {
             (0, if side * side == n { side } else { n }, if side * side == n { [side, side] } else { [1, n] })
         }
     };
-    Ok(Cube { scan, det, px, scan_step: None, det_step: None, mask: None, quad, map, frames: Frames::Strided { first: hsize, stride, big: true, skip, row } })
+    Ok(Cube { scan, det, px, scan_step: None, det_step: None, mask: None, quad, data, frames: Frames::Strided { first: hsize, stride, big: true, skip, row } })
 }
 
 /// A Merlin frame's time of day in seconds, from its header's tenth field
@@ -1145,6 +1253,11 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
         }
         let side = |v: u64| usize::try_from(v).map_err(|_| "too large".to_string());
         let (scan, det) = ([side(shape[0])?, side(shape[1])?], [side(shape[2])?, side(shape[3])?]);
+        if scan.contains(&0) || det.contains(&0) {
+            return Err("4D data with no frames, or frames of no pixels (an acquisition stopped early, or still being written?)".into());
+        }
+        let n = scan[0].checked_mul(scan[1]).ok_or("too many 4D frames")?;
+        det[0].checked_mul(det[1]).and_then(|p| p.checked_mul(px.bytes())).filter(|b| *b <= u32::MAX as usize).ok_or("4D frames too large")?;
         let chunk = ds.chunk_shape().map_err(err)?.ok_or("4D data that isn't stored a frame at a time")?;
         if chunk != [1, 1, shape[2], shape[3]] {
             return Err(format!("4D data stored in chunks of {chunk:?}, not one frame each"));
@@ -1157,7 +1270,6 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
                 other => return Err(format!("4D data compressed with {other:?}")),
             }
         }
-        let n = scan[0] * scan[1];
         let mut at = vec![(0u64, 0u64); n];
         let mut seen = vec![false; n];
         for c in ds.chunks().map_err(err)? {
@@ -1176,7 +1288,7 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
         let step = |a: &Option<hspy::Axis>| a.as_ref().filter(|a| a.scale.is_finite() && a.scale > 0.0 && !a.units.is_empty()).map(|a| Step { size: a.scale, unit: a.units.clone() });
         // pyxem keeps its detector mask beside the data.
         let mask = f.dataset("data/mask").ok().filter(|m| m.shape().is_ok_and(|s| s == [shape[2], shape[3]])).and_then(|m| m.read_raw().ok()).filter(|b| b.len() == det[0] * det[1]).map(|b| b.iter().map(|v| *v != 0).collect());
-        return Ok(Cube { scan, det, px, scan_step: step(&axes[1]), det_step: step(&axes[3]), mask, quad: false, map: map_file(path)?, frames: Frames::Chunks { at, deflate, shuffle } });
+        return Ok(Cube { scan, det, px, scan_step: step(&axes[1]), det_step: step(&axes[3]), mask, quad: false, data: Data::open(path)?, frames: Frames::Chunks { at, deflate, shuffle } });
     }
     Err("no 4D-STEM data in file".into())
 }
@@ -1287,12 +1399,33 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let c = open(&path).unwrap();
         assert_eq!((c.scan, c.det, c.px.bytes(), c.quad), ([2, 2], [3, 2], 2, false));
+        // Read through file handles, as from a network share: the same frames.
+        let frames: Vec<Vec<f32>> = (0..4).map(|i| c.frame(i).unwrap()).collect();
+        set_handles_only(true);
+        let h = open(&path);
+        set_handles_only(false);
+        let h = h.unwrap();
+        assert!(matches!(h.data, Data::Handles { .. }));
+        for (i, f) in frames.iter().enumerate() {
+            assert_eq!(&h.frame(i).unwrap(), f);
+        }
         // The cross with a half-width of 1: on these 3 x 2 patterns, rows 0 and 1 and both
         // columns, so every pixel.
         let m = c.mask_binned(1, Some(1)).unwrap();
         assert_eq!(m, vec![true, true, true, true, true, true]);
         assert!(c.mask_binned(1, None).is_none());
         assert_eq!(c.pattern(1, 0).unwrap(), vec![200.0, 500.0, 800.0, 1100.0, 1400.0, 1700.0]);
+        // Cut short, as when the drive goes: through the handles, an error, not the end of the
+        // program. (A file mapped on Windows can't be cut short.)
+        drop(c);
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(64 + 12 + 30).unwrap();
+        assert!(h.frame(3).is_err());
+        // Held anyway: the frames that can't be read are left at 0 and counted.
+        let held = h.hold(1, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
+        assert_eq!(held.unread.0, 3);
+        assert_eq!(held.pattern(0, 0), frames[0]);
+        assert!(held.pattern(1, 1).iter().all(|v| *v == 0.0));
+        drop(h);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(mib_header(b"HDR,").is_err());
     }

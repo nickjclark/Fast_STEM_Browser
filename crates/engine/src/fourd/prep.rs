@@ -152,7 +152,7 @@ impl Held {
             HeldData::F32(d) => means(d, n),
             HeldData::Rank(r) => r.mean_pattern(n),
         };
-        Held { scan, det, bin, mean, data }
+        Held { scan, det, bin, mean, data, unread: (0, None) }
     }
 }
 

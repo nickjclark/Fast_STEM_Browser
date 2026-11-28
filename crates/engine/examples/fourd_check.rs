@@ -5,7 +5,8 @@
 //! cargo run --release -p browse_core --example fourd_check -- <file> [row col]
 //!
 //! HOLD_BINS (default 1,2) chooses the binnings held in memory: a full 515 x 515 scan of 64770
-//! patterns takes 17 GB, 2 x 2 8.6 GB, 4 x 4 2.1 GB.
+//! patterns takes 17 GB, 2 x 2 8.6 GB, 4 x 4 2.1 GB. FOURD_HANDLES=1 reads through file handles,
+//! as from a network share or a removable drive, even from a local disk.
 
 use std::time::Instant;
 
@@ -16,6 +17,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("a 4D-STEM file"));
     let (y, x): (usize, usize) = (args.get(2).map_or(100, |a| a.parse().unwrap()), args.get(3).map_or(120, |a| a.parse().unwrap()));
+    if std::env::var("FOURD_HANDLES").is_ok_and(|v| v == "1") {
+        fourd::set_handles_only(true);
+    }
     let t = Instant::now();
     let c = fourd::open(&path).unwrap();
     println!("open {:.2} s: scan {:?}, patterns {:?}, {}, scan step {:?}, pattern step {:?}", t.elapsed().as_secs_f64(), c.scan, c.det, c.px.name(), c.scan_step, c.det_step);

@@ -1810,6 +1810,7 @@ impl App {
     /// Work going on in the background, at the bottom left of `rect`: how far it has got, with a
     /// Stop button each.
     pub(crate) fn fourd_jobs(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let p = self.pal;
         let f = &mut self.fourd;
         let mut jobs: Vec<(f32, String, Arc<AtomicBool>)> = Vec::new();
         if let Some(j) = &f.job {
@@ -1838,13 +1839,23 @@ impl App {
             let what = if what.is_empty() { "Making the matrix for PCA and NMF".to_string() } else { what };
             jobs.push((fr, what, Arc::new(AtomicBool::new(false))));
         }
-        if jobs.is_empty() {
+        // Frames the reading had to leave at 0.
+        let note = f.raw_held.as_ref().filter(|h| h.unread.0 > 0).map(|h| {
+            let n = h.unread.0;
+            let first = h.unread.1.as_deref().map_or(String::new(), |e| format!(" ({e})"));
+            format!("{n} {} couldn't be read and {} shown as 0{first}", if n == 1 { "frame" } else { "frames" }, if n == 1 { "is" } else { "are" })
+        });
+        if jobs.is_empty() && note.is_none() {
             return;
         }
-        let h = 26.0 * jobs.len() as f32 + 8.0;
+        let busy = !jobs.is_empty();
+        let h = 26.0 * jobs.len() as f32 + 8.0 + if note.is_some() { 34.0 } else { 0.0 };
         let area = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.bottom() - h - 8.0), egui::vec2(360.0_f32.min(rect.width() - 16.0), h));
         ui.painter().rect_filled(area, 4.0, Color32::from_black_alpha(170));
         ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink(4.0)), |ui| {
+            if let Some(n) = &note {
+                ui.add(egui::Label::new(RichText::new(n).size(11.0).color(p.warn)).wrap());
+            }
             for (fr, what, stop) in jobs {
                 ui.horizontal(|ui| {
                     ui.add(egui::ProgressBar::new(fr).desired_width(ui.available_width() - 50.0).text(RichText::new(format!("{what}  {:.0} %", fr * 100.0)).size(11.5)));
@@ -1854,7 +1865,9 @@ impl App {
                 });
             }
         });
-        ui.ctx().request_repaint_after(Duration::from_millis(150));
+        if busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+        }
     }
 
     /// The components as a strip in `rect`, scrolling left and right: each one's pattern, number
