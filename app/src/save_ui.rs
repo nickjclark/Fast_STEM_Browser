@@ -91,7 +91,7 @@ pub struct SavePanel {
     task: Option<Task>,
     /// Chosen in a right-click menu, to carry out once the frame has been drawn.
     wanted: Option<Wanted>,
-    message: Option<(String, bool, Instant)>,
+    pub(crate) message: Option<(String, bool, Instant)>,
     test: Option<SaveTest>,
     quit_after: bool,
     /// The window was closed during a save: asking what to do.

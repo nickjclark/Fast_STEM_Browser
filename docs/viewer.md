@@ -223,7 +223,8 @@ the image if either file is uncalibrated.
   it. The small pane shows only the picture.
 - **The ordinary FFT in the main area** has the same two profiles in a strip under it: Radial,
   against |g| on a log scale (in /nm and nm), and Angle, 0 to 180 degrees. Dragging on one sets
-  the band the other averages over, shared with the log-polar view.
+  the band the other averages over, shared with the log-polar view. Right-click either for
+  **Save CSV…**: both profiles as a table (|g| and spacing, or angle, and the mean magnitude).
 - **How the profiles are averaged.** Each pixel of the FFT's half-plane (0 up to 180 degrees) is
   counted once, in one cell of the picture. The angle profile at an angle is the plain mean of the
   magnitude over the FFT pixels at that angle within the chosen |g| band. The radial profile at a
@@ -617,7 +618,8 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     order), **Keep** or **Remove**, **Fit** for a lattice (refits it to the FFT from where it is
     now, up to its order) and × to delete it. With two lattices, a line gives the twist between
     them, the difference in spacing, and their moiré period and direction; **+ Moiré** adds the
-    moiré as a lattice of its own, to keep or remove like the others. **Duplicate** adds a
+    moiré as a lattice of its own, to keep or remove like the others. **Save CSV…** saves the
+    list (each spot or lattice: its spacings, directions, order, Keep or Remove). **Duplicate** adds a
     second copy of the filter just above with Keep and Remove swapped, so two lattices can be
     split into two images. **Clear** removes everything.
   - **Keep and Remove**: with anything on Keep, only the kept apertures (and the image's mean)
@@ -766,7 +768,7 @@ nm, the FFT, measurements, the scale bar, and saved files, which carry it.
     profile can have any number. They are drawn on the profile's line in the image too: the
     stretch wide, a tick at each end, and the letter.
   **Copy the values** copies distance and value pairs as text for a
-  spreadsheet. Above the plot, the **strongest repeat along the line**: the period of the
+  spreadsheet; **Save CSV…** saves them as a file. Above the plot, the **strongest repeat along the line**: the period of the
   profile's strongest wave (between two repeats and one every four samples), which over several
   columns is their spacing along the line.
 - **Region statistics** (Rectangle region, Circle region, Polygon region): mean, standard
@@ -780,7 +782,8 @@ nm, the FFT, measurements, the scale bar, and saved files, which carry it.
 
 The ends of any measurement can be dragged afterwards, with or without a tool. Each is numbered
 and coloured; the panel under the image lists them with × to remove one (or Delete for the
-chosen one) and **Clear all** to remove every one on this image, and opens whenever the image
+chosen one), **Clear all** to remove every one on this image and **Save CSV…** to save them as a
+table (number, tool, value), and opens whenever the image
 has measurements or a tool is out. The plot takes exactly the panel's height, so dragging a
 profile never makes the panel taller. They are drawn into
 Copy all panels and the exported pictures as on screen. They belong to one image and channel, last for the

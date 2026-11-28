@@ -129,7 +129,8 @@ Strain (GPA)
       lightness its size, with a key
 
 Getting results out
-- [ ] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles
+- [x] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles
+      (Save CSV… in the Measure panel, under the FFT, in Bragg's bar)
 - [ ] Figures: a chosen size, colour bar, panel labels, fonts and line widths; PNG, TIFF, SVG/PDF
 - [ ] Batch: the filter stack over a folder or chosen files, saved with a naming rule (last)
 

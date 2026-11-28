@@ -1032,6 +1032,7 @@ impl App {
         // In Split image both halves are measured: Before on the left, After on the right.
         let split = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == crate::compare::ViewMode::SplitImage;
         let mut clear = false;
+        let mut table: Option<(&'static str, String)> = None;
         if let Some(t) = (image.1 == ON_IMAGE).then(|| self.lattice_line(image.0 .0, &s)).flatten() {
             ui.label(RichText::new(t).size(11.5).color(p.text2));
         }
@@ -1042,7 +1043,14 @@ impl App {
             }
             let any = self.measure.sets.get(&image).is_some_and(|l| !l.is_empty());
             clear = ui.add_enabled(any, egui::Button::new("Clear all").small()).clicked();
+            if ui.add_enabled(any, egui::Button::new("Save CSV…").small()).clicked() {
+                let rows: Vec<Vec<String>> = self.measure.sets.get(&image).map_or(vec![], |l| l.iter().enumerate().map(|(n, it)| vec![(n + 1).to_string(), it.tool.name().to_string(), it.value(&s)]).collect());
+                table = Some(("measurements", crate::csv_out::csv(&["number", "tool", "value"], &rows)));
+            }
         });
+        if let Some((what, text)) = table.take() {
+            self.save_csv(what, text);
+        }
         if clear {
             self.measure_clear();
             return;
@@ -1135,6 +1143,10 @@ impl App {
                             }
                             copy = Some(text);
                         }
+                        if ui.small_button("Save CSV…").clicked() {
+                            let rows: Vec<Vec<String>> = prof.position.iter().zip(&prof.value).map(|(x, v)| vec![x.to_string(), v.to_string()]).collect();
+                            table = Some(("profile", crate::csv_out::csv(&[&format!("distance ({})", prof.unit), "value"], &rows)));
+                        }
                     }
                     if !list[i].spans.is_empty() && ui.small_button("Clear spans").clicked() {
                         list[i].spans.clear();
@@ -1183,6 +1195,9 @@ impl App {
         self.measure.plotted = plotted;
         if let Some(t) = copy {
             ui.ctx().copy_text(t);
+        }
+        if let Some((what, text)) = table {
+            self.save_csv(what, text);
         }
     }
 }

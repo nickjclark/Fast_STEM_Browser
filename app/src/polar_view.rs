@@ -436,6 +436,28 @@ impl App {
             self.fft.polar.profiles[0] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
         }
         let Some(c) = &self.fft.polar.profiles[0] else { return };
+        // Right-click either profile: both, as a table.
+        let mut save = false;
+        for r in [&rs, &st] {
+            r.context_menu(|ui| {
+                if ui.button("Save CSV…").clicked() {
+                    save = true;
+                    ui.close();
+                }
+            });
+        }
+        if save {
+            let (per, len) = if calibrated { ("1/nm", "nm") } else { ("1/px", "px") };
+            let mut rows: Vec<Vec<String>> = c.radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| {
+                let g = polar.r_of_row(j as f64) * unit;
+                vec!["radial".into(), g.to_string(), (1.0 / g).to_string(), q.to_string()]
+            })).collect();
+            rows.extend(c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| vec!["angle".into(), Polar::angle_of_column(i).to_string(), String::new(), q.to_string()])));
+            let text = crate::csv_out::csv(&["profile", &format!("|g| ({per}) or angle (degrees)"), &format!("spacing ({len})"), "mean magnitude"], &rows);
+            self.save_csv("fft_profiles", text);
+            return;
+        }
+        let Some(c) = &self.fft.polar.profiles[0] else { return };
         let line = Stroke::new(1.3, p.text);
         let band_fill = p.accent.gamma_multiply(0.18);
         let small = egui::FontId::proportional(10.0);

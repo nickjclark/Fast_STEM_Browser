@@ -17,6 +17,7 @@ mod cmap_picker;
 mod column;
 mod commands;
 mod compare;
+mod csv_out;
 mod dev;
 mod display;
 mod fft_pane;
@@ -198,6 +199,8 @@ struct App {
     hand_scales: measure_ui::HandScales,
     /// Undo and Redo, per image.
     history: history::History,
+    /// A table being saved as CSV.
+    csv_job: Option<csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
     n2v: n2v_ui::N2vUi,
@@ -410,6 +413,7 @@ impl App {
             measure: Default::default(),
             hand_scales: Default::default(),
             history: Default::default(),
+            csv_job: None,
             fourd: Default::default(),
             n2v: Default::default(),
             region: region::Region::default(),
@@ -1266,6 +1270,7 @@ impl eframe::App for App {
         self.measure_demo_step();
         self.measure.took_right = false;
         self.save_step(&ctx);
+        self.csv_step();
         self.bench_layers_step(&ctx);
         self.bench_video_step(&ctx);
         self.bench_pca_step(&ctx);
