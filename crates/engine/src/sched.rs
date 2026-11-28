@@ -173,6 +173,22 @@ fn next_job(s: &mut State) -> Option<Job> {
     }
 }
 
+/// Run a thumbnail's work on threads of its own at the lowest priority, a quarter of the cores.
+/// Its parallel parts (a 4D file's first image reads 4096 patterns, twice for each file) would
+/// otherwise run on rayon's shared threads, at normal priority on every core, beside the
+/// window's own work.
+fn in_thumb_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let n = (std::thread::available_parallelism().map_or(4, |v| v.get()) / 4).max(2);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("thumb-{i}")).start_handler(|_| crate::background_priority(2)).build().ok()
+    });
+    match pool {
+        Some(p) => p.install(work),
+        None => work(),
+    }
+}
+
 fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
     crate::background_priority(2);
     loop {
@@ -207,7 +223,7 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
             }
         });
         let (stage, from_cache, result) =
-            std::panic::catch_unwind(run).unwrap_or_else(|_| (Stage::Final, false, Err("unreadable (reader crashed)".into())));
+            in_thumb_pool(|| std::panic::catch_unwind(run)).unwrap_or_else(|_| (Stage::Final, false, Err("unreadable (reader crashed)".into())));
         // A failure is final: don't retry it.
         let stage = if result.is_err() { Stage::Final } else { stage };
         let ms = t.elapsed().as_secs_f64() * 1e3;
