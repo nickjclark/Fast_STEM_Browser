@@ -34,9 +34,19 @@ memory, the card's name, one copy of each libtorch warning, and loading the CUDA
 ## Run
 
 libtorch's `lib` folder must be on the library path: PATH on Windows, LD_LIBRARY_PATH on Linux,
-DYLD_LIBRARY_PATH on a Mac. It prints `ready` and waits for commands. On an NVIDIA card it trains
-in bfloat16, channels-last; on a Mac's GPU and on the processor, in float32 (the processor is
-slow). The log says why the CUDA library wasn't loaded when it wasn't.
+DYLD_LIBRARY_PATH on a Mac. It prints `ready` and waits for commands. It trains and denoises in
+bfloat16, channels-last, on an NVIDIA card from the RTX 30 series on and on a processor with
+bfloat16 arithmetic (AVX-512 BF16 or ARM BF16); in float32 on older cards, a Mac's GPU and other
+processors (channels-last on the processor too). `N2V_FLOAT32=1` forces float32. The log says why
+the CUDA library wasn't loaded when it wasn't.
+
+On a Ryzen 9 9950X (32 threads; 4 threads in brackets), against float32 channels-first:
+- a training step (batch 16, crop 256): 0.55 s (0.93 s), was 1.24 s (1.89 s);
+- denoising 1024 x 1024: 0.24 s (0.34 s), was 0.54 s (0.81 s);
+- the output changes by 0.33 at most and 0.015 typically on an image of mean 109.
+
+On an RTX 5090, denoising in bfloat16 is twice as fast as float32: 1024 x 1024 in 18 ms (was 38),
+4096 x 4096 in 277 ms (was 487).
 
 The files it needs from the Windows `lib` folder (tried with only these present):
 

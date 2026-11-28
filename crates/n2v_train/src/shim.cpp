@@ -33,6 +33,16 @@ static void* cuda_symbol(const char* name) { return dlsym(RTLD_DEFAULT, name); }
 
 extern "C" void shim_empty_cache() { at::accelerator::emptyCache(); }
 
+// The card's compute capability as major x 10 + minor (8.6 gives 86), or -1 if unknown.
+extern "C" int shim_compute_capability(int device) {
+    using F = int (*)(int*, int, int);
+    static F f = reinterpret_cast<F>(cuda_symbol("cudaDeviceGetAttribute"));
+    if (!f) return -1;
+    int major = 0, minor = 0;
+    if (f(&major, 75, device) != 0 || f(&minor, 76, device) != 0) return -1;  // cudaDevAttrComputeCapabilityMajor, Minor
+    return major * 10 + minor;
+}
+
 // 0 on success
 extern "C" int shim_free_memory(uint64_t* free_bytes, uint64_t* total_bytes) {
     using F = int (*)(size_t*, size_t*);
@@ -147,6 +157,13 @@ extern "C" int shim_device_name(unsigned index, char* name, unsigned length) {
 extern "C" int shim_autocast_cuda(int on) {
     bool prev = at::autocast::is_autocast_enabled(at::kCUDA);
     at::autocast::set_autocast_enabled(at::kCUDA, on != 0);
+    return prev ? 1 : 0;
+}
+// The same on the processor, in bfloat16.
+extern "C" int shim_autocast_cpu(int on) {
+    bool prev = at::autocast::is_autocast_enabled(at::kCPU);
+    at::autocast::set_autocast_dtype(at::kCPU, at::kBFloat16);
+    at::autocast::set_autocast_enabled(at::kCPU, on != 0);
     return prev ? 1 : 0;
 }
 extern "C" int shim_autocast_nesting(int up) {

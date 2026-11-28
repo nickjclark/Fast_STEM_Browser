@@ -22,9 +22,12 @@ use proto::{Cmd, Input, Out, f32s};
 
 pub struct State {
     pub dev: Device,
-    /// Forward passes in bfloat16 (autocast) while training: on CUDA. A Mac's GPU and the CPU: float32.
+    /// Forward passes in bfloat16 (autocast), training and denoising: on NVIDIA cards that do it at
+    /// speed (`gpu::fast_bf16`) and processors with bfloat16 arithmetic (`gpu::cpu_bf16`). Older
+    /// cards, a Mac's GPU, other processors, or `N2V_FLOAT32=1`: float32.
     pub half: bool,
-    /// Weights and activations channels-last: with bfloat16 only (slower in float32).
+    /// Weights and activations channels-last: with bfloat16 on a card (in float32 it is slower there),
+    /// and always on the processor (a quarter faster in float32 too).
     pub cl: bool,
     pub precision: String,
     pub device_name: String,
@@ -140,9 +143,16 @@ pub fn run() {
         _ => {}
     }
     let _ = Tensor::zeros([1], (Kind::Float, dev));
-    if cuda { gpu::autocast_bf16(); }
+    let float32 = std::env::var("N2V_FLOAT32").is_ok_and(|v| v == "1");
+    let half = !float32 && match dev {
+        Device::Cuda(_) => gpu::fast_bf16(dev),
+        Device::Cpu => gpu::cpu_bf16(),
+        _ => false,
+    };
+    gpu::set_half(half);
+    if half && cuda { gpu::autocast_bf16(); }
     let mut st = State {
-        dev, half: cuda, cl: cuda, precision: if cuda { "bfloat16" } else { "float32" }.into(),
+        dev, half, cl: half || dev == Device::Cpu, precision: if half { "bfloat16" } else { "float32" }.into(),
         device_name: gpu::device_name(dev), current: None, loaded: None, pending: VecDeque::new(), quit: false,
         started: false, bpp: HashMap::new(),
     };

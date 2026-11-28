@@ -70,7 +70,10 @@ Quick changes
 - [x] A selected filter opens on the view that suits it
 
 Speed (Nick: speed over exact match)
-- [ ] Noise2Void denoising in bfloat16 where the card supports it
+- [x] Noise2Void denoising in bfloat16 where the card supports it (RTX 30 and later): twice as
+      fast. Also on the processor where it has bfloat16 arithmetic, and channels-last there:
+      training 2.3x and denoising 2.2x faster on this PC (`crates/n2v_train/README.md`). To time
+      on a processor without bfloat16 (speed list)
 - [ ] Patch-PCA's large-patch products in 32-bit
 - [ ] Wiener and ABSF bordered to a size the FFT does fast
 

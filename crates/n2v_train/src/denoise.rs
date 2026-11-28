@@ -1,7 +1,9 @@
-//! Denoising an image with the network, in eval mode and full float32, as n2v_stem's network_output: the image
-//! reflect-padded to a multiple of 2^depth plus the context, passed whole if it fits in a share of the free
-//! GPU memory, otherwise in tiles on the network's downsampling grid with that context. Both give the same
-//! output.
+//! Denoising an image with the network, in eval mode, as n2v_stem's network_output: the image reflect-padded
+//! to a multiple of 2^depth plus the context, passed whole if it fits in a share of the free GPU memory,
+//! otherwise in tiles on the network's downsampling grid with that context. Both give the same output.
+//! On a card that trains in bfloat16 it denoises in bfloat16 too (Nick, 28 Nov: speed over an exact match):
+//! On an RTX 5090 it is twice as fast as float32 (1024 x 1024: 38 to 18 ms; 4096 x 4096: 487 to 277 ms), and
+//! changes values by 0.37 at most and 0.02 typically on an image of mean 109.
 
 use tch::{Device, Kind, Tensor};
 
@@ -9,16 +11,14 @@ use crate::deco;
 use crate::gpu::{self, channels_last};
 use crate::net::Net;
 
-/// The network as denoising runs it. On the card the weights are kept channels-last, the layout bfloat16
-/// training wants; in float32 that layout is half as fast (1024 x 1024: 42 to 34 ms, 4096 x 4096: 633 to 489 ms
-/// on an RTX 5090), so denoising uses a channels-first copy, made in about a millisecond. The output is the
-/// same to float32 rounding (3e-5 at most on an image of about 100).
-fn plain(net: &Net, dev: Device) -> Option<Net> {
-    net.cl.then(|| {
-        let mut n = Net::new(dev, net.depth, net.first_channels, net.first_kernel, false);
-        n.copy_from(net);
-        n
-    })
+/// Runs network passes as denoising does: in bfloat16 where training runs in it, otherwise in full float32
+/// (TF32 off).
+fn passes<T>(f: impl FnOnce() -> T) -> T {
+    if gpu::half() {
+        tch::no_grad(|| gpu::autocast(true, f))
+    } else {
+        gpu::full_float32(|| tch::no_grad(|| gpu::autocast(false, f)))
+    }
 }
 
 pub const MEMORY_FRACTION: f64 = 0.75; // of the free GPU memory, for one training or denoising pass
@@ -33,13 +33,11 @@ pub fn pass_pixels(net: &Net, dev: Device, frame_px: usize, bpp: &mut Option<f64
     let b = match *bpp {
         Some(b) => b,
         None => {
-            let copy = plain(net, dev);
-            let net = copy.as_ref().unwrap_or(net);
             gpu::reset_peak(dev);
             let base = gpu::allocated(dev).0;
             let probe = Tensor::zeros([1, 1, 512, 512], (Kind::Float, dev));
             let probe = if net.cl { channels_last(&probe) } else { probe };
-            gpu::full_float32(|| tch::no_grad(|| gpu::autocast(false, || { let _ = net.forward(&probe, false); })));
+            passes(|| { let _ = net.forward(&probe, false); });
             drop(probe);
             let b = ((gpu::allocated(dev).1 - base) as f64 / (512.0 * 512.0)).max(1.0);
             *bpp = Some(b);
@@ -103,7 +101,7 @@ pub fn network_output(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: 
         for (d, &c) in row.iter_mut().zip(&rx) { *d = src[c]; }
     }
     let mut out = vec![0f32; h * w];
-    gpu::full_float32(|| tch::no_grad(|| gpu::autocast(false, || {
+    passes(|| {
         let zp = Tensor::from_slice(&padded).view([1, 1, fh as i64, fw as i64]).to(dev);
         let o = Tensor::empty([1, 1, hp as i64, wp as i64], (Kind::Float, dev));
         let (wy, wx, c) = ((ty + 2 * ctx) as i64, (tx + 2 * ctx) as i64, ctx as i64);
@@ -121,7 +119,7 @@ pub fn network_output(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: 
         }
         let y = o.narrow(2, 0, h as i64).narrow(3, 0, w as i64).to(Device::Cpu).contiguous();
         y.view([-1]).copy_data(&mut out, h * w);
-    })));
+    });
     out
 }
 
@@ -147,8 +145,6 @@ pub struct Render {
 
 /// The denoised h x w image in normalised units.
 pub fn render(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64, how: &Render) -> Vec<f32> {
-    let copy = plain(net, dev);
-    let net = copy.as_ref().unwrap_or(net);
     let mut out = if how.average_flips {
         let mut acc = vec![0f32; h * w];
         for (fy, fx) in [(false, false), (false, true), (true, false), (true, true)] {

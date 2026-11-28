@@ -96,8 +96,12 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
 - One trainer per platform runs with either libtorch package on its library path (PATH,
   LD_LIBRARY_PATH, DYLD_LIBRARY_PATH): on Windows and Linux the NVIDIA one (CUDA 12.8) or the
   CPU-only one, on a Mac the macOS arm64 one. It links only libtorch's CPU part and loads the
-  CUDA library at start-up when it is there. It uses an NVIDIA card in bfloat16, a Mac's GPU in
-  float32, else the processor in float32. Which files of each package it needs:
+  CUDA library at start-up when it is there. Training and denoising run in bfloat16 on an NVIDIA
+  card from the RTX 30 series on, and on a processor with bfloat16 arithmetic (AVX-512 BF16:
+  Zen 4 and later, recent Intel Xeons; ARM BF16: Apple M2 and later); in float32 on older cards, a
+  Mac's GPU and other processors. `N2V_FLOAT32=1` forces float32. On the processor the network is
+  stored channels-last, which is a quarter faster even in float32. Which files of each package it
+  needs:
   `crates/n2v_train/README.md`.
 - Inside the viewer: `crates/engine/src/n2v/` holds the client (starts the program, sends
   commands, collects its messages), the presets, and the Noise2Void filter. The view is
@@ -131,8 +135,8 @@ Viewer to trainer, `{"cmd": …}`:
 Trainer to viewer, `{"msg": …}`:
 
 - `ready`: `device` (e.g. "NVIDIA GeForce RTX 4080 SUPER", "Apple M2 Pro GPU" or "CPU"),
-  `gpu` (`"cuda"`, `"mps"` for a Mac's GPU, or `"none"`), `precision` (`"bfloat16"` on CUDA,
-  else `"float32"`), `free_gb` (CUDA only, else null).
+  `gpu` (`"cuda"`, `"mps"` for a Mac's GPU, or `"none"`), `precision` (`"bfloat16"` or
+  `"float32"`, as above), `free_gb` (CUDA only, else null).
 - `started`: `steps`, `part` (crops per pass), `held_out` (true if there's a held-out loss).
 - `step`: `step`, `loss`, `lr`, `ms`.
 - `heldout`: `step`, `loss`, `widths` ([fast scan, across] in nm, or null).
