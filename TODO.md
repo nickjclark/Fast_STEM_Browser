@@ -55,7 +55,8 @@ Research first, a short note for Nick before building
       Researched (same note, 3): the file's intensityScale and intensityOffset give counts (zero at
       a stored 100, checked); HyperSpy then weights. Nick to choose what happens below zero
 - [ ] One design for Compare (two files) and several channels on screen (side by side and
-      overlay); Compare is built after Nick has seen it
+      overlay); Compare is built after Nick has seen it. Written: `docs/compare_channels_design.md`
+      (panes, linked pan and zoom, overlay, four open choices); waiting for Nick
 
 Quick changes
 - [x] Scan-line Shift off by default; it needs a rework (doesn't work well on atomic images)
