@@ -673,7 +673,8 @@ alone, to the clipboard.
 - **If a save can't run,** it says why and Save stays usable. An Original too large for the
   memory stops with a message giving the size needed and the memory available.
 - **Files are never replaced silently.** The system's save dialog asks first. The file only
-  appears once it is complete.
+  appears once it is complete. The file being viewed is never written over: the name offered
+  for it gets "_copy", and choosing it anyway says to pick another name.
 
 **Scale bars.** On screen, in saved PNGs and in pictures of the panes, the bar is black with a white
 edge, at the bottom left (bottom right on an FFT on its own). Its label sits above it, lined up with
