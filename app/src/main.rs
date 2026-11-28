@@ -863,13 +863,15 @@ impl App {
         // Rough pictures (for the small fling previews) of everything within 1500 files,
         // nearest first.
         let mut rest = Vec::new();
+        // `visible` is only brought up to date while the browser is drawn, so after the list
+        // shrinks with the browser folded it can lie past the end: nothing is taken for granted.
         for d in 1..=1500usize {
             let a = self.visible.end + d;
-            if a < n {
-                rest.push(self.entry_at(a).unwrap().clone());
+            if let Some(e) = (a < n).then(|| self.entry_at(a)).flatten() {
+                rest.push(e.clone());
             }
-            if let Some(b) = self.visible.start.checked_sub(d) {
-                rest.push(self.entry_at(b).unwrap().clone());
+            if let Some(e) = self.visible.start.checked_sub(d).and_then(|b| self.entry_at(b)) {
+                rest.push(e.clone());
             }
             if a >= n && self.visible.start < d {
                 break;

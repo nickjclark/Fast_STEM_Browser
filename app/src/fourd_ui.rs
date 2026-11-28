@@ -1746,7 +1746,10 @@ impl App {
 
     /// A pane's own Fit and 1:1 (and Log, for the pattern), at its top right.
     pub(crate) fn fourd_corner(&mut self, ui: &mut egui::Ui, rect: Rect, pattern: bool) {
-        let area = Rect::from_min_size(Pos2::new(rect.right() - if pattern { 150.0 } else { 90.0 }, rect.top() + 6.0), egui::vec2(if pattern { 144.0 } else { 84.0 }, 22.0));
+        // The scan pane's buttons sit left of Swap, which is drawn in the main area's top right
+        // corner: under it, a click on 1:1 swapped in the FFT.
+        let right = if pattern { rect.right() } else { rect.right() - 52.0 };
+        let area = Rect::from_min_size(Pos2::new(right - if pattern { 150.0 } else { 90.0 }, rect.top() + 6.0), egui::vec2(if pattern { 144.0 } else { 84.0 }, 22.0));
         let ppp = ui.ctx().pixels_per_point();
         ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             if pattern {
