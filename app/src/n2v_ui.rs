@@ -1,7 +1,7 @@
 //! The Noise2Void view: training a network on the image shown, with the result live beside the
 //! original, and its settings, presets, loss plot and models in a panel on the right. It takes
 //! over the image area while open. Applying a model is the Noise2Void filter
-//! (`browse_core::n2v::filter`), added here with Add as filter.
+//! (`browse_core::n2v::filter`), added here with Use as filter.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use browse_core::layers::ImageInfo;
 use browse_core::layers::tool_data::{Chart, Series};
 use browse_core::loader::Loaded;
-use browse_core::n2v::client::{Frame, From, Session};
+use browse_core::n2v::client::{Frame, From, Session, State};
 use browse_core::n2v::filter::{Model, Noise2Void};
 use browse_core::n2v::{self, Preset, Settings};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use rayon::prelude::*;
 use serde_json::Value as Json;
 
 use crate::App;
@@ -25,6 +26,9 @@ const PANEL_W: f32 = 310.0;
 /// Above this many pixels only the part on screen is updated while training.
 const WHOLE_LIVE: usize = 2048 * 2048;
 const STRUCT_LENGTHS: [u32; 5] = [1, 3, 5, 7, 9];
+/// The height of the Train and Use as filter buttons, and the width of Continue beside Train.
+const BIG_H: f32 = 36.0;
+const CONTINUE_W: f32 = 96.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Frames {
@@ -50,6 +54,8 @@ enum Done {
     Saved(Result<PathBuf, String>),
     ForFilter(Result<(Vec<u8>, Json), String>),
     Preview(Of, Result<Vec<f32>, String>),
+    /// The frames for a run have reached the trainer.
+    Sent(Result<(), String>),
 }
 
 pub(crate) struct N2vUi {
@@ -71,7 +77,10 @@ pub(crate) struct N2vUi {
     images_seen: u64,
     /// Weights to train on from: a loaded model, or a finished run (Continue).
     loaded: Option<(String, Json)>,
+    /// The trainer holds weights from a run that did at least one step.
     trained: bool,
+    /// Runs seen ending.
+    runs_seen: u32,
     pz: PanZoom,
     split: f32,
     dragging_split: bool,
@@ -82,7 +91,7 @@ pub(crate) struct N2vUi {
     levels: Option<((u64, usize, usize, u64), [f32; 2])>,
     region_sent: Option<[usize; 4]>,
     region_at: Option<Instant>,
-    busy: Option<(&'static str, Receiver<Done>)>,
+    busy: Option<(&'static str, Receiver<Done>, Instant)>,
     message: Option<(String, bool)>,
     pub(crate) addon: crate::n2v_addon_ui::AddonUi,
 }
@@ -108,6 +117,7 @@ impl Default for N2vUi {
             images_seen: 0,
             loaded: None,
             trained: false,
+            runs_seen: 0,
             pz: PanZoom::default(),
             split: 0.5,
             dragging_split: false,
@@ -134,33 +144,39 @@ fn info_of(s: &Loaded) -> ImageInfo {
     ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() }
 }
 
-/// A picture of `v` between `lo` and `hi` in `map`.
-fn picture(v: &[f32], w: usize, h: usize, lo: f32, hi: f32, map: browse_core::Colormap) -> egui::ColorImage {
-    picture_part(v, None, w, [0, 0, w, h], lo, hi, map)
+/// One pixel in this many each way is shown, so that the picture fits the card's largest texture.
+fn shrink(ctx: &egui::Context, w: usize, h: usize) -> usize {
+    w.max(h).div_ceil(ctx.input(|i| i.max_texture_side).max(1)).max(1)
 }
 
-/// A picture of part `r` ([x0, y0, w, h]) of an image `w` wide. Where `v` has no value yet
-/// (NaN), `under` is shown dimmed: the original, before the live result reaches that part.
-fn picture_part(v: &[f32], under: Option<&[f32]>, w: usize, r: [usize; 4], lo: f32, hi: f32, map: browse_core::Colormap) -> egui::ColorImage {
+/// A picture of part `r` ([x0, y0, w, h]) of an image `w` wide, one pixel in `f` each way, and where
+/// it goes in the texture. Where `v` has no value yet (NaN), `under` is shown dimmed: the original,
+/// before the live result reaches that part.
+#[allow(clippy::too_many_arguments)]
+fn picture_part(v: &[f32], under: Option<&[f32]>, w: usize, r: [usize; 4], f: usize, lo: f32, hi: f32, map: browse_core::Colormap) -> ([usize; 2], egui::ColorImage) {
     let n = map.len();
     let lut: Vec<Color32> = (0..n).map(|i| map.rgb(i)).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect();
     let g = (n - 1) as f32 / (hi - lo).max(1e-30);
     let colour = |x: f32| lut[((x - lo) * g).clamp(0.0, (n - 1) as f32) as usize];
-    let mut pixels = Vec::with_capacity(r[2] * r[3]);
-    for y in r[1]..r[1] + r[3] {
-        for i in y * w + r[0]..y * w + r[0] + r[2] {
+    let (x0, y0) = (r[0] / f, r[1] / f);
+    let (pw, ph) = ((r[0] + r[2]).div_ceil(f) - x0, (r[1] + r[3]).div_ceil(f) - y0);
+    let mut pixels = vec![Color32::BLACK; pw * ph];
+    pixels.par_chunks_mut(pw.max(1)).enumerate().for_each(|(row, out)| {
+        let start = (y0 + row) * f * w + x0 * f;
+        for (k, px) in out.iter_mut().enumerate() {
+            let i = start + k * f;
             let x = v[i];
-            pixels.push(if x.is_finite() {
+            *px = if x.is_finite() {
                 colour(x)
             } else {
                 match under.map(|u| u[i]).filter(|u| u.is_finite()) {
                     Some(u) => colour(u).gamma_multiply(0.3).to_opaque(),
                     None => Color32::BLACK,
                 }
-            });
+            };
         }
-    }
-    egui::ColorImage::new([r[2], r[3]], pixels)
+    });
+    ([x0, y0], egui::ColorImage::new([pw, ph], pixels))
 }
 
 /// The smallest region holding both.
@@ -197,9 +213,11 @@ impl N2vUi {
         }
         let t = n2v::find_trainer()?;
         let c = ctx.clone();
-        let s = Arc::new(Session::start(&t, move || c.request_repaint())?);
+        // The trainer reports every step: a redraw every 100 ms is enough for the progress.
+        let s = Arc::new(Session::start(&t, move || c.request_repaint_after(Duration::from_millis(100)))?);
         self.session = Some(s.clone());
         self.trained = false;
+        self.runs_seen = 0;
         Ok(s)
     }
 
@@ -229,13 +247,13 @@ impl N2vUi {
     }
 
     fn take_done(&mut self) -> Option<Done> {
-        let (_, rx) = self.busy.as_ref()?;
+        let (_, rx, _) = self.busy.as_ref()?;
         match rx.try_recv() {
             Ok(d) => {
                 // A loaded model is followed by its preview: keep listening for it.
                 if matches!(d, Done::Loaded(Ok(_))) {
-                    let rx = self.busy.take().unwrap().1;
-                    self.busy = Some(("Denoising with the model…", rx));
+                    let (_, rx, since) = self.busy.take().unwrap();
+                    self.busy = Some(("Denoising with the model…", rx, since));
                 } else {
                     self.busy = None;
                 }
@@ -266,17 +284,36 @@ impl App {
         if let Some(d) = self.n2v.take_done() {
             self.n2v_done(d);
         }
+        let state = self.n2v.session.as_ref().map(|s| s.state());
+        // Weights count as trained once a run has done a step; a run that failed at the start
+        // leaves the trainer's earlier weights.
+        if let Some(st) = state.as_ref().filter(|st| st.runs != self.n2v.runs_seen) {
+            self.n2v.runs_seen = st.runs;
+            if st.finished.is_some_and(|f| f.0 > 0) {
+                self.n2v.trained = true;
+            }
+        }
         self.n2v_image(ui, image);
-        ui.scope_builder(UiBuilder::new().max_rect(panel.shrink2(Vec2::new(10.0, 8.0))), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.n2v_panel(ui));
+        // Train and Use as filter stay at the foot of the panel; the settings scroll above them.
+        let inner = panel.shrink2(Vec2::new(10.0, 8.0));
+        let mut top = inner.bottom();
+        if self.n2v.addon.ready() && !self.n2v.addon.installing() {
+            let layout = egui::Layout::bottom_up(egui::Align::Min);
+            top = ui.scope_builder(UiBuilder::new().max_rect(inner).layout(layout), |ui| self.n2v_actions(ui, state.as_ref())).response.rect.top() - 4.0;
+        }
+        let above = Rect::from_min_max(inner.min, Pos2::new(inner.right(), top.max(inner.top())));
+        ui.scope_builder(UiBuilder::new().max_rect(above), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.n2v_panel(ui, state.as_ref()));
         });
-        if self.n2v.training() || self.n2v.busy.is_some() {
+        if state.as_ref().is_some_and(|st| st.training) || self.n2v.busy.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
     }
 
+    /// The selected file's image, once it is read: never the one before it.
     fn n2v_shown(&self) -> Option<(Arc<Loaded>, usize)> {
-        let s = self.shown.clone().filter(|s| s.channel == self.channel)?;
+        let sel = self.sel_entry().map(|e| e.key);
+        let s = self.shown.clone().filter(|s| s.channel == self.channel && Some(s.key) == sel)?;
         let f = self.frame.min(s.nframes.saturating_sub(1));
         Some((s, f))
     }
@@ -293,6 +330,7 @@ impl App {
         let (w, h) = (s.meta.w, s.meta.h);
         let id = (s.key, s.channel, f, s.version);
         let map = self.disp.shown(Slot::Image);
+        let fold = shrink(ui.ctx(), w, h);
         let u = &mut self.n2v;
         // Black and white levels from the original frame, for both halves.
         if u.levels.as_ref().is_none_or(|l| l.0 != id) {
@@ -304,7 +342,7 @@ impl App {
         }
         let [lo, hi] = u.levels.as_ref().unwrap().1;
         if u.tex_orig.as_ref().is_none_or(|t| t.1 != id) {
-            let img = picture(&s.data[f * w * h..(f + 1) * w * h], w, h, lo, hi, map);
+            let img = picture_part(&s.data[f * w * h..(f + 1) * w * h], None, w, [0, 0, w, h], fold, lo, hi, map).1;
             u.tex_orig = Some((ui.ctx().load_texture("n2v original", img, egui::TextureOptions::NEAREST), id));
             u.tex_live = None;
         }
@@ -315,11 +353,12 @@ impl App {
             let orig = &s.data[f * w * h..(f + 1) * w * h];
             match (&mut u.tex_live, u.live_dirty.take()) {
                 (None, _) => {
-                    let img = picture_part(&u.live, Some(orig), w, [0, 0, w, h], lo, hi, map);
+                    let img = picture_part(&u.live, Some(orig), w, [0, 0, w, h], fold, lo, hi, map).1;
                     u.tex_live = Some(ui.ctx().load_texture("n2v live", img, egui::TextureOptions::NEAREST));
                 }
                 (Some(t), Some(r)) if r[0] + r[2] <= w && r[1] + r[3] <= h && r[2] * r[3] > 0 => {
-                    t.set_partial([r[0], r[1]], picture_part(&u.live, Some(orig), w, r, lo, hi, map), egui::TextureOptions::NEAREST);
+                    let (at, img) = picture_part(&u.live, Some(orig), w, r, fold, lo, hi, map);
+                    t.set_partial(at, img, egui::TextureOptions::NEAREST);
                 }
                 _ => {}
             }
@@ -399,7 +438,8 @@ impl App {
             let y1 = (b.y.ceil().max(0.0) as usize).clamp(y0 + 1, h);
             let want = [x0, y0, x1 - x0, y1 - y0];
             let due = u.region_at.is_none_or(|t| t.elapsed() > Duration::from_millis(300));
-            if u.region_sent != Some(want) && due && !resp.dragged() {
+            // Not while the frames are on their way: the message would wait behind them.
+            if u.region_sent != Some(want) && due && !resp.dragged() && u.busy.is_none() {
                 if let Some(s) = &u.session {
                     let _ = s.set_region(Some(want));
                 }
@@ -409,14 +449,13 @@ impl App {
         }
     }
 
-    fn n2v_panel(&mut self, ui: &mut egui::Ui) {
+    fn n2v_panel(&mut self, ui: &mut egui::Ui, state: Option<&State>) {
         let p = self.pal;
         let shown = self.n2v_shown();
         let info = shown.as_ref().map(|(s, _)| info_of(s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
         let nframes = shown.as_ref().map_or(1, |(s, _)| s.nframes);
-        let training = self.n2v.training();
-        let state = self.n2v.session.as_ref().map(|s| s.state());
+        let training = state.is_some_and(|st| st.training);
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Noise2Void").size(15.0).strong());
@@ -426,12 +465,9 @@ impl App {
                 }
             });
         });
-        let device = state.as_ref().and_then(|st| st.device.clone().map(|d| format!("{d}{}", st.precision.as_deref().map(|x| format!(" · {x}")).unwrap_or_default())));
+        let device = state.and_then(|st| st.device.clone().map(|d| format!("{d}{}", st.precision.as_deref().map(|x| format!(" · {x}")).unwrap_or_default())));
         if let Some(d) = device {
             ui.label(RichText::new(d).size(11.0).color(p.text3));
-        }
-        if let Some(e) = &self.n2v.problem {
-            ui.label(RichText::new(e).color(p.warn));
         }
         ui.add_space(6.0);
         // Without the add-on, offer it first.
@@ -528,8 +564,10 @@ impl App {
                     ui.add(egui::DragValue::new(&mut s.batch).range(1..=128));
                     ui.end_row();
                     ui.label("Crop");
+                    // From the smallest crop that holds a blind pixel with its margin.
+                    let least = (2 * (s.spacing + s.jitter) + 1).div_ceil(32).max(2);
                     let mut c = s.crop / 32;
-                    ui.add(egui::DragValue::new(&mut c).range(2..=32).custom_formatter(|v, _| format!("{} px", v as u32 * 32)).custom_parser(|t| t.trim_end_matches("px").trim().parse::<f64>().ok().map(|v| (v / 32.0).round())));
+                    ui.add(egui::DragValue::new(&mut c).range(least..=32).custom_formatter(|v, _| format!("{} px", v as u32 * 32)).custom_parser(|t| t.trim_end_matches("px").trim().parse::<f64>().ok().map(|v| (v / 32.0).round())));
                     s.crop = c * 32;
                     ui.end_row();
                     ui.label("Seed");
@@ -587,51 +625,7 @@ impl App {
             }
         });
 
-        ui.add_space(8.0);
-        let problem = info.as_ref().and_then(|i| self.n2v.settings.problem(nm, i.w, i.h));
-        let can_continue = self.n2v.trained || self.n2v.loaded.is_some();
-        ui.horizontal(|ui| {
-            if training {
-                if ui.button("Stop").clicked() {
-                    if let Some(s) = &self.n2v.session {
-                        let _ = s.stop();
-                    }
-                }
-            } else {
-                let label = if self.n2v.loaded.is_some() && !self.n2v.trained { "Train from model" } else { "Train" };
-                let r = ui.add_enabled(problem.is_none() && shown.is_some() && self.n2v.busy.is_none(), egui::Button::new(label));
-                if r.clicked() {
-                    let from = if self.n2v.loaded.is_some() && !self.n2v.trained { From::Model } else { From::Scratch };
-                    self.n2v_train(ui.ctx(), from);
-                }
-                if ui.add_enabled(can_continue && self.n2v.trained && problem.is_none() && self.n2v.busy.is_none(), egui::Button::new("Continue")).on_hover_text("Train a further Steps from where it stopped").clicked() {
-                    self.n2v_train(ui.ctx(), From::Current);
-                }
-            }
-        });
-        if let Some(pr) = &problem {
-            ui.label(RichText::new(pr).color(p.warn));
-        }
-        if let Some(st) = &state {
-            if st.training || st.finished.is_some() {
-                let frac = if st.steps > 0 { st.step as f32 / st.steps as f32 } else { 0.0 };
-                let text = match (st.training, st.finished) {
-                    (true, _) => match st.seconds_left() {
-                        Some(t) => format!("{}/{} · {} left", st.step, st.steps, secs(t)),
-                        None => format!("{}/{}", st.step, st.steps),
-                    },
-                    (false, Some((n, true))) => format!("Stopped at {n}"),
-                    (false, Some((n, false))) => format!("Done: {n} steps"),
-                    _ => String::new(),
-                };
-                ui.add(egui::ProgressBar::new(frac).desired_height(12.0).text(RichText::new(text).size(10.5)));
-            }
-            for n in &st.notes {
-                ui.label(RichText::new(n).size(11.0).color(p.warn));
-            }
-            if let Some(e) = &st.error {
-                ui.label(RichText::new(e).color(p.err));
-            }
+        if let Some(st) = state {
             if !st.losses.is_empty() {
                 ui.add_space(6.0);
                 crate::layers_ui::tool_plots::chart(ui, &p, &loss_chart(st));
@@ -669,15 +663,106 @@ impl App {
                 self.n2v_load_model(ui.ctx());
             }
         });
-        let add = ui.add_enabled(idle && has_weights, egui::Button::new("Add as filter")).on_hover_text("Apply this model in the filter stack, to this image or any other");
-        if add.clicked() {
+    }
+
+    /// Train (Stop while training) and Use as filter, big at the foot of the panel, with how the
+    /// run is going above them. Laid out from the bottom up.
+    fn n2v_actions(&mut self, ui: &mut egui::Ui, state: Option<&State>) {
+        let p = self.pal;
+        let info = self.n2v_shown().map(|(s, _)| info_of(&s));
+        let nm = info.as_ref().and_then(|i| i.nm_per_px());
+        let training = state.is_some_and(|st| st.training);
+        let idle = !training && self.n2v.busy.is_none();
+        let has_weights = self.n2v.trained || self.n2v.loaded.is_some();
+        let problem = match &info {
+            None => Some("No image to train on".to_string()),
+            Some(i) => self.n2v.settings.problem(nm, i.w, i.h),
+        };
+        let w = ui.available_width();
+        let big = |text: &str, fill: Color32, width: f32| egui::Button::new(RichText::new(text).size(15.0).strong().color(Color32::WHITE)).fill(fill).min_size(Vec2::new(width, BIG_H));
+        let note = |ui: &mut egui::Ui, text: &str, colour: Color32| {
+            ui.add(egui::Label::new(RichText::new(text).size(11.0).color(colour)).wrap());
+        };
+
+        // From the bottom: what the last action did, Use as filter, Train, then the run.
+        if let Some((m, bad)) = &self.n2v.message {
+            note(ui, m, if *bad { p.warn } else { p.text2 });
+        }
+        // Only once it has taken a moment, so that a quick one doesn't flash.
+        if let Some((what, _, since)) = &self.n2v.busy {
+            if since.elapsed() > Duration::from_millis(300) {
+                note(ui, what, p.text2);
+            }
+        }
+        let wait = if has_weights { "Wait until training ends" } else { "Train a model, or load one, first" };
+        let r = ui.add_enabled(idle && has_weights, big("Use as filter", p.accent, w));
+        if r.on_hover_text("Apply this model in the filter stack, to this image or any other").on_disabled_hover_text(wait).clicked() {
             self.n2v_for_filter();
         }
-        if let Some((what, _)) = &self.n2v.busy {
-            ui.label(RichText::new(*what).size(11.0).color(p.text2));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if training {
+                if ui.add(big("Stop", p.err, w)).on_hover_text("End the run, keeping what it has learnt").clicked() {
+                    self.n2v_stop();
+                }
+                return;
+            }
+            let from_model = self.n2v.loaded.is_some() && !self.n2v.trained;
+            let can_continue = self.n2v.trained;
+            let wide = if can_continue { w - CONTINUE_W - ui.spacing().item_spacing.x } else { w };
+            let ok = problem.is_none() && self.n2v.busy.is_none();
+            let why = problem.clone().unwrap_or_else(|| "Busy: wait a moment".into());
+            let r = ui.add_enabled(ok, big(if from_model { "Train from model" } else { "Train" }, p.accent, wide));
+            if r.on_disabled_hover_text(&why).clicked() {
+                self.n2v_train(ui.ctx(), if from_model { From::Model } else { From::Scratch });
+            }
+            if can_continue {
+                let r = ui.add_enabled(ok, egui::Button::new(RichText::new("Continue").size(13.0)).min_size(Vec2::new(CONTINUE_W, BIG_H)));
+                if r.on_hover_text("Train a further Steps from where it stopped").on_disabled_hover_text(&why).clicked() {
+                    self.n2v_train(ui.ctx(), From::Current);
+                }
+            }
+        });
+        ui.add_space(4.0);
+        if let Some(pr) = problem.as_ref().filter(|_| !training) {
+            note(ui, pr, p.warn);
         }
-        if let Some((m, bad)) = &self.n2v.message {
-            ui.label(RichText::new(m).size(11.0).color(if *bad { p.warn } else { p.text2 }));
+        if let Some(e) = &self.n2v.problem {
+            note(ui, e, p.warn);
+        }
+        if let Some(st) = state {
+            if let Some(e) = &st.error {
+                note(ui, e, p.err);
+            }
+            for n in st.notes.iter().rev() {
+                note(ui, n, p.warn);
+            }
+            if st.training || st.finished.is_some() {
+                let frac = if st.steps > 0 { st.step as f32 / st.steps as f32 } else { 0.0 };
+                let text = match (st.training, st.finished) {
+                    (true, _) if st.step == 0 => "Starting…".to_string(),
+                    (true, _) => match st.seconds_left() {
+                        Some(t) => format!("{}/{} · {} left", st.step, st.steps, secs(t)),
+                        None => format!("{}/{}", st.step, st.steps),
+                    },
+                    (false, Some((n, true))) => format!("Stopped at {n}"),
+                    (false, Some((n, false))) => format!("Done: {n} steps"),
+                    _ => String::new(),
+                };
+                ui.add(egui::ProgressBar::new(frac).desired_width(w).desired_height(14.0).text(RichText::new(text).size(11.0)));
+            }
+        }
+        ui.add_space(4.0);
+        ui.separator();
+    }
+
+    /// Ask the trainer to stop, from a thread: the frames for the run may still be on their way,
+    /// and the message waits behind them.
+    fn n2v_stop(&self) {
+        if let Some(s) = self.n2v.session.clone() {
+            std::thread::spawn(move || {
+                let _ = s.stop();
+            });
         }
     }
 
@@ -701,7 +786,6 @@ impl App {
         };
         let show = list.iter().position(|&i| i == f).unwrap_or(0);
         let shown_frame = list[show];
-        let frames: Vec<Frame> = list.iter().map(|&i| Frame { w, h, nm, data: &s.data[i * w * h..(i + 1) * w * h] }).collect();
         let region = (w * h > WHOLE_LIVE).then(|| self.n2v.region_sent).flatten();
         let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let of = Of { key: s.key, channel: s.channel, version: s.version, shown: shown_frame, w };
@@ -711,10 +795,16 @@ impl App {
         }
         self.n2v.of = Some(of);
         self.n2v.live_done = false;
-        match session.train(&self.n2v.settings, &frames, show, region, from, &name) {
-            Ok(()) => self.n2v.trained = true,
-            Err(e) => self.n2v.problem = Some(e),
-        }
+        // The frames go from a thread: a long series takes a while to pass to the trainer.
+        let settings = self.n2v.settings.clone();
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let frames: Vec<Frame> = list.iter().map(|&i| Frame { w, h, nm, data: &s.data[i * w * h..(i + 1) * w * h] }).collect();
+            let _ = tx.send(Done::Sent(session.train(&settings, &frames, show, region, from, &name)));
+            ctx.request_repaint();
+        });
+        self.n2v.busy = Some(("Passing the frames to the trainer…", rx, Instant::now()));
     }
 
     fn n2v_save_model(&mut self) {
@@ -734,7 +824,7 @@ impl App {
             }
             ctx.request_repaint();
         });
-        self.n2v.busy = Some(("Saving the model…", rx));
+        self.n2v.busy = Some(("Saving the model…", rx, Instant::now()));
     }
 
     fn n2v_load_model(&mut self, ctx: &egui::Context) {
@@ -767,7 +857,7 @@ impl App {
             }
             ctx.request_repaint();
         });
-        self.n2v.busy = Some(("Loading the model…", rx));
+        self.n2v.busy = Some(("Loading the model…", rx, Instant::now()));
     }
 
     fn n2v_for_filter(&mut self) {
@@ -783,7 +873,7 @@ impl App {
             let _ = tx.send(Done::ForFilter(got));
             ctx.request_repaint();
         });
-        self.n2v.busy = Some(("Handing the model over…", rx));
+        self.n2v.busy = Some(("Handing the model over…", rx, Instant::now()));
     }
 
     fn n2v_done(&mut self, d: Done) {
@@ -809,14 +899,19 @@ impl App {
                 u.tex_live = None;
             }
             Done::Preview(_, Err(e)) => u.message = Some((e, true)),
+            Done::Sent(Ok(())) => {}
+            Done::Sent(Err(e)) => u.problem = Some(e),
             Done::ForFilter(Ok((bytes, meta))) => {
                 let name = match &u.loaded {
                     Some((n, _)) if !u.trained => n.clone(),
                     _ => meta["source"].as_str().map(|s| format!("trained on {s}")).unwrap_or_else(|| "model".into()),
                 };
                 let model = Model::new(name, bytes, meta);
-                u.open = false;
-                self.add_layer(Arc::new(Noise2Void::with(model)));
+                if self.add_layer(Arc::new(Noise2Void::with(model))) {
+                    self.n2v.open = false;
+                } else {
+                    self.n2v.message = Some(("No image for the filter: select one, then Use as filter again".into(), true));
+                }
             }
         }
     }

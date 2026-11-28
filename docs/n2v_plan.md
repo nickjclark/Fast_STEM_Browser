@@ -31,13 +31,13 @@ measurements and the choice of libtorch are in `PLANNING.md` ("Experiment 1 resu
       `340/1000 · 28 s left`
     - The loss plot: training loss each step, held-out loss each 100 steps
     - **Save model…**, **Load model…**
-    - **Add as filter**, plus a line saying which card it runs on, or why it can't run.
+    - **Use as filter**, plus a line saying which card it runs on, or why it can't run.
   - **Guess:** in the main window, not a separate window. A separate window is a later
     option if this one is cramped. The settings bar and measurements panel under the image are
     hidden while it is open (Nick, 27 Nov: "doesn't need a bottom bar"). Set aside for now:
     moving the whole panel into a bar under the image instead, which Nick offered as the other
     choice.
-- **The Noise2Void filter** (added by Add as filter, or from the menu with Load model…) applies a
+- **The Noise2Void filter** (added by Use as filter, or from the menu with Load model…) applies a
   model to the image in the usual filter stack. It is a slow layer, so it has Run on frame N and
   Run on all frames, and its result can be saved like any other.
 - Without the trainer program the view says `Needs the Noise2Void trainer` and how to get it.
@@ -81,7 +81,7 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
   key `n2v`, a JSON string) the settings, the steps done, the loss history, the DecoNoising widths,
   the pixel size, the source file's name and the viewer's version. Python's `safetensors` package
   reads it too.
-- **Load model…** reads one. Train then trains on from it, and Add as filter applies it as it is.
+- **Load model…** reads one. Train then trains on from it, and Use as filter applies it as it is.
   It checks that the network matches and warns if the pixel size differs by more than 10 %.
 
 ## How it is built

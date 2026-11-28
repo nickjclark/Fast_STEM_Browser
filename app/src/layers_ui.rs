@@ -1052,9 +1052,10 @@ impl App {
         }
     }
 
-    /// Add this filter on top of the current image's stack and select it.
-    pub(crate) fn add_layer(&mut self, f: Arc<dyn Filter>) {
-        let Some(src) = self.layers.source.clone() else { return };
+    /// Add this filter on top of the current image's stack and select it. False if there is no
+    /// image to add it to.
+    pub(crate) fn add_layer(&mut self, f: Arc<dyn Filter>) -> bool {
+        let Some(src) = self.layers.source.clone() else { return false };
         let st = self.layers.stacks.entry((src.id.0, src.id.1)).or_default();
         let slow = f.slow();
         let id = st.add(Layer::new(f, &src.info));
@@ -1065,6 +1066,7 @@ impl App {
             // One click gives a fully automatic result, on the current frame.
             self.layers.slow_want.insert(id);
         }
+        true
     }
 
     /// Add a new layer of the same filter just above layer `below`, select it, and open its first

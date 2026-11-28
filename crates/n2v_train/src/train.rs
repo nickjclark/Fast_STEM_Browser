@@ -313,7 +313,7 @@ pub fn train(st: &mut State, out: &mut Out, cmd: &Cmd, rx: &Receiver<Input>) -> 
         }
         _ => return Err(format!("train: from must be \"none\", \"current\" or \"model\", not {from:?}")),
     };
-    // the model goes back into the state whatever happens, so a failed run leaves its weights usable
+    // a run that did any step leaves its weights usable, even if it failed; one that did none leaves the earlier ones
     // A failure after `started` is reported as an error followed by `done`, so the viewer's run always ends.
     let mut model = model;
     let before = model.steps_done;
@@ -324,7 +324,9 @@ pub fn train(st: &mut State, out: &mut Out, cmd: &Cmd, rx: &Receiver<Input>) -> 
         Err(e) => Err(format!("train: {}", gpu::panic_text(&*e))),
     };
     let steps = model.loss.last().map(|l| l.0.saturating_sub(before)).unwrap_or(0);
-    st.current = Some(model);
+    if steps > 0 || from == "current" {
+        st.current = Some(model);
+    }
     match r {
         Err(e) if st.started => {
             out.error(e);
@@ -377,7 +379,7 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
     let (btx, brx) = std::sync::mpsc::sync_channel::<mask::Batch>(2);
     {
         let sampler = Sampler::new(frames.clone(), s.crop, s.flips, s.masking());
-        let mut rng = ChaCha8Rng::seed_from_u64(s.seed);
+        let mut rng = ChaCha8Rng::seed_from_u64(s.seed ^ (offset as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let b = s.batch;
         std::thread::spawn(move || loop {
             if btx.send(sampler.batch(b, &mut rng)).is_err() { break; }
@@ -460,9 +462,13 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
             let l = loss.detach();
             total = Some(match total { Some(a) => a + l, None => l });
         }
+        let loss = total.unwrap().double_value(&[]) as f32;
+        if !loss.is_finite() {
+            failure = Some(format!("training: the loss is not a number at step {step}; the weights from the step before are kept"));
+            break;
+        }
         opt.step();
         if let Some(o) = opt_w.as_mut() { o.step(); }
-        let loss = total.unwrap().double_value(&[]) as f32;
         if let Some(t) = &log_w {
             let e = t.detach().exp().to(Device::Cpu);
             widths = Some([e.double_value(&[0, 0]), e.double_value(&[0, 1])]);
@@ -471,10 +477,6 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
         out.send(json!({"msg": "step", "step": step, "loss": loss, "lr": lr, "ms": ms}));
         model.loss.push((offset + step, loss));
         done = step;
-        if !loss.is_finite() {
-            failure = Some(format!("training: the loss is not a number at step {step}"));
-            break;
-        }
         if !sets.is_empty() && ((s.eval_every > 0 && step % s.eval_every == 0) || step == s.steps) {
             let l = measure(&model.net, &log_w, widths);
             model.heldout.push((offset + step, l));

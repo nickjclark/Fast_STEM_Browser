@@ -845,7 +845,8 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   right, which updates about once a second while it trains. Drag the line to move the split.
   Drag elsewhere to pan, scroll (or pinch) to zoom, and double-click to fit. On images larger
   than 2048 × 2048 only the part on screen updates during training; the whole image follows at
-  the end. A part the result hasn't reached yet shows the original, dimmed. The settings bar and
+  the end. An image wider or taller than the graphics card's largest picture (usually 8192 or
+  16384 px) is shown at half size, or less, in this view; training uses every pixel. A part the result hasn't reached yet shows the original, dimmed. The settings bar and
   measurements under the image are hidden while the view is open.
 - **Preset:** Quick (500 steps at a learning rate of 1e-3), Noise2Void (n2v_stem's: 1000 steps
   at 1e-4), structN2V 5, DecoNoising, and structN2V 5 + DecoNoising. Every setting can be
@@ -855,20 +856,28 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   **Struct length** masks that many pixels along the scan line (structN2V), for noise that runs
   along it; 1 is plain Noise2Void. **DecoNoising** needs a pixel size; **Output** then gives
   the Denoised image (blurred back) or the Deconvolved one.
-- **More:** learning rate, batch, crop, seed, the share of rows held out for the held-out loss,
+- **More:** learning rate, batch, crop (from 96 px, the smallest that holds a blind pixel with its
+  margin), seed, the share of rows held out for the held-out loss,
   the DecoNoising widths and whether they are learnt, Average flips (the four flips of the
   image denoised and averaged), and how often the image updates.
 - **Frames**, for a series or video: this frame, all of them, or a range. The view shows the
   frame you're on.
-- **Train** starts from scratch, or **Train from model** from a loaded model. **Continue** runs a
-  further Steps from where the last run ended, with the learning rate starting again.
-- The progress bar gives the steps done and the time left. The loss plot shows the training loss
+- **Train** and **Use as filter** are the two large buttons at the foot of the panel, with the
+  run's progress above them; the settings scroll above those. **Train** starts from scratch, or
+  **Train from model** from a loaded model, and becomes **Stop** while it trains. **Continue**,
+  beside it once a run has done a step, runs a further Steps from where the last run ended, with
+  the learning rate starting again and new crops. Over a greyed-out Train, the pointer says why
+  it can't run (the reason is also written under it).
+- The progress bar gives the steps done and the time left. If the loss stops being a number, the
+  run ends and keeps the weights from the step before. A run that fails before its first step
+  keeps the weights from before it. If the trainer stops unexpectedly, the message gives the
+  last thing it wrote. The loss plot shows the training loss
   (averaged over 10 steps) and the held-out loss (every 100 steps), measured on rows the
   training never sees. With DecoNoising the learnt widths are shown under it.
 - **Save model…** writes a `.safetensors` file with the settings, the losses and the pixel size
   in its header. **Load model…** reads one and shows what it does to the image straight away;
   it warns when the image's pixel size is more than 10 % from the model's.
-- **Add as filter** puts the model in the filter stack as a Noise2Void filter and closes the
+- **Use as filter** puts the model in the filter stack as a Noise2Void filter and closes the
   view. It works like any slow filter: on the current frame, or **Run on all N frames**, and
   its result saves like any other. The filter keeps its model for the session; a saved
   stack recalls it without the model.

@@ -16,6 +16,7 @@ save_core = { path = "../crates/save" }
 rfd = "0.17"
 arboard = "3"
 pollster = "1"
+rayon = "1"
 eframe = "0.37"   # default features: wgpu renderer (no OpenGL)
 bytemuck = { version = "1", features = ["derive"] }
 png = "0.17"

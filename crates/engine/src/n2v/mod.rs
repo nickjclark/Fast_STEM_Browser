@@ -90,10 +90,18 @@ impl Settings {
         if self.deco && self.base_nm <= self.target_nm {
             return Some("DecoNoising: the base width must be larger than the target".into());
         }
+        if self.deco && !(self.target_nm > 0.0) {
+            return Some("DecoNoising: the target width must be above 0".into());
+        }
         let crop = self.crop as usize;
-        // As the trainer (and n2v_stem): at least one held-out crop's height is kept back.
         let mult = 1usize << self.depth;
-        let least = (2 * (self.spacing + self.jitter) as usize + 1).div_ceil(mult) * mult;
+        // A crop holds at least one blind pixel with its margin, as the trainer checks.
+        let blind = 2 * (self.spacing + self.jitter) as usize + 1;
+        if crop < blind || crop % mult != 0 {
+            return Some(format!("Crops must be a multiple of {mult} px and at least {} px", blind.div_ceil(mult) * mult));
+        }
+        // As the trainer (and n2v_stem): at least one held-out crop's height is kept back.
+        let least = blind.div_ceil(mult) * mult;
         let held = if self.holdout > 0.0 { ((self.holdout * h as f64).round() as usize).max(least) } else { 0 };
         let rows = h.saturating_sub(held);
         if w < crop || rows < crop {

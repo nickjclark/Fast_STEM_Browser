@@ -2,6 +2,7 @@
 //! reports in a [`State`] that the window reads each frame. A thread reads the program's
 //! messages; the waits below (`denoise`, `save`, `load`) block only the thread that calls them.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -71,6 +72,8 @@ pub struct State {
     denoise_error: Option<(u64, String)>,
     /// The last run ended: (steps done, stopped by the user).
     pub finished: Option<(u32, bool)>,
+    /// Goes up as each run ends.
+    pub runs: u32,
     /// The header of the model last loaded.
     pub model: Option<Json>,
     saved: Option<Result<Option<Vec<u8>>, String>>,
@@ -78,13 +81,49 @@ pub struct State {
     /// The program has gone.
     pub ended: bool,
     started_at: Option<Instant>,
+    /// The last lines the program wrote to its error output, and how it ended: shown when it stops
+    /// unexpectedly.
+    log: VecDeque<String>,
+    exit: Option<String>,
 }
+
+/// Lines of the trainer's error output kept.
+const LOG_LINES: usize = 40;
+const UNEXPECTED: &str = "The trainer stopped unexpectedly";
 
 impl State {
     /// Seconds left, from the time per step so far.
     pub fn seconds_left(&self) -> Option<f64> {
         let t = self.started_at?.elapsed().as_secs_f64();
         (self.training && self.step >= 5).then(|| t / self.step as f64 * (self.steps - self.step.min(self.steps)) as f64)
+    }
+
+    /// Why the program stopped, from its error output since the last command and its exit code: a
+    /// crash's message (on the line after "panicked"), else the last error, else the last line.
+    fn unexpected(&self) -> String {
+        let lines: Vec<&str> = self.log.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let said = match lines.iter().rposition(|l| l.contains("panicked")) {
+            Some(i) => Some(lines[i..].iter().take(2).copied().collect::<Vec<_>>().join(" ")),
+            None => lines.iter().rev().find(|l| l.to_lowercase().contains("error")).or(lines.last()).map(|l| l.to_string()),
+        };
+        match (said, &self.exit) {
+            (Some(l), Some(x)) => format!("{UNEXPECTED} ({x}): {l}"),
+            (Some(l), None) => format!("{UNEXPECTED}: {l}"),
+            (None, Some(x)) => format!("{UNEXPECTED} ({x})"),
+            (None, None) => UNEXPECTED.into(),
+        }
+    }
+}
+
+/// What an exit code means, for the ones that say more than a number.
+fn exit_text(code: i32) -> String {
+    match code as u32 {
+        0xC000_0135 => "a library it needs is missing".into(),
+        0xC000_0139 | 0xC000_007B => "a library it needs is the wrong version".into(),
+        0xC000_0005 => "it crashed".into(),
+        0xC000_0409 => "it crashed (stack overrun)".into(),
+        _ if code < 0 || code > 255 => format!("exit code {:#X}", code as u32),
+        _ => format!("exit code {code}"),
     }
 }
 
@@ -99,7 +138,7 @@ pub struct Session {
     /// taken as the answer to the next one.
     next_id: std::sync::atomic::AtomicU64,
     out: Mutex<Box<dyn Write + Send>>,
-    child: Option<Mutex<Child>>,
+    child: Option<Arc<Mutex<Child>>>,
     _reader: std::thread::JoinHandle<()>,
 }
 
@@ -108,9 +147,9 @@ const REPLY: Duration = Duration::from_secs(60);
 
 impl Session {
     /// Start the trainer, with no console window. `wake` is called after each message.
-    pub fn start(t: &Trainer, wake: impl Fn() + Send + 'static) -> Result<Session, String> {
+    pub fn start(t: &Trainer, wake: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
         let mut cmd = Command::new(&t.program);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // The trainer finds libtorch's libraries through the system's library path, which
         // differs by system.
         if let Some(libs) = &t.libs {
@@ -132,8 +171,42 @@ impl Session {
         let mut child = cmd.spawn().map_err(|e| format!("Can't start the trainer: {e}"))?;
         let input = child.stdin.take().ok_or("no input to the trainer")?;
         let output = child.stdout.take().ok_or("no output from the trainer")?;
-        let mut s = Session::connect(Box::new(output), Box::new(input), wake);
-        s.child = Some(Mutex::new(child));
+        let errors = child.stderr.take();
+        let wake = Arc::new(wake);
+        let w = wake.clone();
+        let mut s = Session::connect(Box::new(output), Box::new(input), move || w());
+        let child = Arc::new(Mutex::new(child));
+        s.child = Some(child.clone());
+        // Its error output: the last lines are kept, then how it ended.
+        if let Some(e) = errors {
+            let sh = s.shared.clone();
+            let _ = std::thread::Builder::new().name("n2v log".into()).spawn(move || {
+                for line in BufReader::new(e).lines().map_while(Result::ok) {
+                    let mut st = sh.state.lock().unwrap();
+                    if st.log.len() == LOG_LINES {
+                        st.log.pop_front();
+                    }
+                    st.log.push_back(line);
+                }
+                // Its error output closes as it ends: wait a moment for the exit code.
+                let mut code = None;
+                for _ in 0..50 {
+                    if let Ok(Some(x)) = child.lock().unwrap().try_wait() {
+                        code = x.code();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let mut st = sh.state.lock().unwrap();
+                st.exit = code.filter(|&c| c != 0).map(exit_text);
+                if st.error.as_deref().is_some_and(|e| e.starts_with(UNEXPECTED)) {
+                    st.error = Some(st.unexpected());
+                }
+                drop(st);
+                sh.changed.notify_all();
+                wake();
+            });
+        }
         Ok(s)
     }
 
@@ -151,11 +224,10 @@ impl Session {
                     match msg {
                         Ok(Some((m, bytes))) => take(&mut st, &m, bytes),
                         Ok(None) | Err(_) => {
-                            if let Err(e) = msg {
-                                st.error = Some(e);
-                            } else if st.training {
-                                st.error = Some("The trainer stopped unexpectedly".into());
-                            }
+                            st.error = Some(match msg {
+                                Err(e) => e,
+                                _ => st.unexpected(),
+                            });
                             st.ended = true;
                             st.training = false;
                         }
@@ -212,6 +284,7 @@ impl Session {
             st.steps = settings.steps;
             st.finished = None;
             st.error = None;
+            st.log.clear();
             st.notes.clear();
             st.started_at = None;
         }
@@ -244,7 +317,11 @@ impl Session {
     /// asked every 20 ms; when it says so the wait ends (the trainer finishes on its own).
     pub fn denoise(&self, f: &Frame, output: Option<&str>, average_flips: Option<bool>, stop: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.shared.state.lock().unwrap().error = None;
+        {
+            let mut st = self.shared.state.lock().unwrap();
+            st.error = None;
+            st.log.clear();
+        }
         let mut msg = json!({"cmd": "denoise", "id": id, "h": f.h, "w": f.w, "nm": f.nm, "bytes": f.w * f.h * 4});
         if let Some(o) = output {
             msg["output"] = json!(o);
@@ -400,6 +477,7 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
         }
         "done" => {
             st.training = false;
+            st.runs += 1;
             st.finished = Some((num(m, "steps"), m["stopped"].as_bool().unwrap_or(false)));
         }
         "saved" => st.saved = Some(Ok(m["path"].is_null().then_some(bytes))),
@@ -419,7 +497,10 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
                 st.loaded = Some(Err(e.clone()));
             }
             st.error = Some(e);
-            st.training = false;
+            // A run that has started ends with `done`; errors during it (a bad region) don't end it.
+            if st.started_at.is_none() {
+                st.training = false;
+            }
         }
         _ => {}
     }

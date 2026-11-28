@@ -61,6 +61,11 @@ fn stand_in(input: impl Read + Send + 'static, mut out: impl Write + Send + 'sta
             match m["cmd"].as_str().unwrap() {
                 "train" => {
                     let steps = m["settings"]["steps"].as_u64().unwrap() as u32;
+                    // Refused before it starts, as the real trainer refuses bad settings.
+                    if steps == 0 {
+                        send(&mut out, json!({"msg": "error", "text": "settings: steps must be at least 1"}), &[]);
+                        continue;
+                    }
                     let f = &m["frames"][m["show"].as_u64().unwrap() as usize];
                     let (w, h) = (f["w"].as_u64().unwrap() as usize, f["h"].as_u64().unwrap() as usize);
                     let start = (0..m["show"].as_u64().unwrap() as usize).map(|i| m["frames"][i]["w"].as_u64().unwrap() as usize * m["frames"][i]["h"].as_u64().unwrap() as usize * 4).sum::<usize>();
@@ -80,6 +85,11 @@ fn stand_in(input: impl Read + Send + 'static, mut out: impl Write + Send + 'sta
                             if c.0["cmd"] == "stop" {
                                 stopped = true;
                                 break;
+                            }
+                            // The run carries on after an error, as the real trainer does for a bad region.
+                            if c.0["cmd"] == "region" {
+                                send(&mut out, json!({"msg": "error", "text": "region: outside the image"}), &[]);
+                                continue;
                             }
                             pending = Some(c);
                         }
@@ -187,6 +197,30 @@ fn stop_ends_a_run_early_and_continue_carries_the_plot_on() {
 }
 
 #[test]
+fn only_its_end_ends_a_run_and_an_error_before_it_starts() {
+    let s = session(2);
+    let a = image(8, 8);
+    let frames = [Frame { w: 8, h: 8, nm: None, data: &a }];
+    s.train(&Settings { steps: 5000, ..Default::default() }, &frames, 0, None, From::Scratch, "test").unwrap();
+    wait_until(&s, |st| st.step >= 3);
+    // An error in the middle of the run (a bad region) is shown, and the run goes on.
+    s.set_region(Some([100, 100, 4, 4])).unwrap();
+    wait_until(&s, |st| st.error.is_some());
+    let at = s.state().step;
+    wait_until(&s, |st| st.step > at + 3);
+    assert!(s.state().training);
+    s.stop().unwrap();
+    wait_until(&s, |st| st.finished.is_some());
+    assert_eq!(s.state().runs, 1);
+    // Refused before it starts: no longer training, and no run ended.
+    s.train(&Settings { steps: 0, ..Default::default() }, &frames, 0, None, From::Scratch, "test").unwrap();
+    wait_until(&s, |st| !st.training);
+    let st = s.state();
+    assert_eq!(st.error.as_deref(), Some("settings: steps must be at least 1"));
+    assert_eq!(st.runs, 1);
+}
+
+#[test]
 fn denoise_save_and_load_wait_for_their_replies() {
     let s = session(0);
     let a = image(4, 4);
@@ -278,7 +312,7 @@ fn the_real_trainer_trains_saves_and_applies() {
     let rms = |a: &[f32]| (a.iter().zip(&clean).map(|(x, c)| (x - c).powi(2)).sum::<f32>() / a.len() as f32).sqrt();
     eprintln!("error against the clean image: noisy {:.2}, denoised {:.2}", rms(&noisy), rms(&out.data));
     assert!(rms(&out.data) < rms(&noisy));
-    // Hand the model over as bytes, as Add as filter does, and apply it in a second trainer.
+    // Hand the model over as bytes, as Use as filter does, and apply it in a second trainer.
     let bytes = s.save(None).unwrap().unwrap();
     let meta = browse_core::n2v::model_meta(&bytes).unwrap();
     assert_eq!(meta["steps_done"], 80);
@@ -289,4 +323,28 @@ fn the_real_trainer_trains_saves_and_applies() {
     let most = again.iter().zip(out.data.iter()).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
     eprintln!("applied in a second trainer: largest difference {most:.2e}");
     assert!(most < 1e-3);
+    // A run refused before its first step (crops larger than the image) keeps the trained weights.
+    let big = Settings { crop: 512, ..set.clone() };
+    s.train(&big, &[Frame { w, h, nm: None, data: &noisy }], 0, None, From::Scratch, "synthetic").unwrap();
+    while s.with_state(|st| st.training) {
+        assert!(t0.elapsed() < Duration::from_secs(90));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(s.state().error.is_some());
+    let kept = browse_core::n2v::model_meta(&s.save(None).unwrap().unwrap()).unwrap();
+    assert_eq!(kept["steps_done"], 80);
+    // Something for it to have written since the last command.
+    s.train(&set, &[Frame { w, h, nm: None, data: &noisy }], 0, None, From::Current, "synthetic").unwrap();
+    wait_until(&s, |st| st.step > 0);
+    // When it stops unexpectedly, the message says what it last wrote.
+    s.kill();
+    wait_until(&s, |st| st.ended);
+    let t1 = std::time::Instant::now();
+    while !s.with_state(|st| st.error.as_deref().is_some_and(|e| e.contains("exit code"))) && t1.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let e = s.state().error.unwrap();
+    eprintln!("after a kill: {e}");
+    assert!(e.starts_with("The trainer stopped unexpectedly"), "{e}");
+    assert!(e.contains(':'), "{e}");
 }
