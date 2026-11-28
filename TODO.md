@@ -32,6 +32,10 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       Output and Outputs and carried lattices, Bragg's boxes, Save's Each output, Strain (GPA)
       and its Maps, the profiles under the FFT, Save CSV, the FFT during a video, Patch size in
       the bar, the 4D sign, hyperstack channels, the Noise2Void estimate
+- [ ] Full review, night of 28 Nov (`docs/archive/full_review_2026-11-28_night.md`): 44 findings,
+      three of which can close the program (comparing filters on an image with a hand-set pixel
+      size; a damaged TIFF while browsing; a 4D file on a Thunderbolt or network disk that goes
+      away). Nothing changed for it: Nick chooses the bugs; the speed items go to the speed pass
 - [ ] Review of the branch's changes, late on 28 Nov (`docs/archive/review_2026-11-28.md`, "Fourth
       round"): ten findings, four of them bugs in that day's work (Patch-PCA's left-out list undone
       after a refit; Patch-PCA refitting on every Bragg edit; one unreadable entry stopping a folder
