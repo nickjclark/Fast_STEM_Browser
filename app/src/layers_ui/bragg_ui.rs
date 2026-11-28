@@ -3,9 +3,10 @@
 //!
 //! On the FFT (the left half of the main area while the layer is selected):
 //! - a click snaps an aperture onto the spot under it, or, with Hexagon or Rectangle chosen,
-//!   starts a lattice from it (Rectangle takes two clicks);
+//!   starts a lattice from it (Rectangle takes two clicks); with Box chosen, a drag draws a box;
 //! - dragging an aperture moves it; dragging a lattice's aperture turns and stretches the whole
-//!   lattice so that spot follows the pointer; dragging an aperture's rim changes the radius;
+//!   lattice so that spot follows the pointer; dragging an aperture's rim changes the radius, and
+//!   a box's edge its size; a box is moved by its centre;
 //! - right-click on an aperture deletes what it belongs to.
 //!
 //! Frequencies are in cycles per pixel, as the filter stores them (`browse_core::layers::bragg`).
@@ -19,7 +20,7 @@ use browse_core::layers::bragg::{self, MAX_ORDER, OBJECTS, Object, RADIUS, Shape
 use browse_core::layers::fft_view::FftImage;
 use browse_core::layers::{ImageInfo, Plane, Stop, Value};
 use browse_core::measure::Scale;
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
 use super::layer_views::contrast_colours;
 use super::rows::OpenLayer;
@@ -44,15 +45,18 @@ pub(crate) enum Tool {
     Spot,
     Hexagon,
     Rectangle,
+    /// A box drawn on the FFT by dragging.
+    Box,
 }
 
 impl Tool {
-    const ALL: [Tool; 3] = [Tool::Spot, Tool::Hexagon, Tool::Rectangle];
+    const ALL: [Tool; 4] = [Tool::Spot, Tool::Hexagon, Tool::Rectangle, Tool::Box];
     fn name(self) -> &'static str {
         match self {
             Tool::Spot => "+ Spot",
             Tool::Hexagon => "+ Hexagon",
             Tool::Rectangle => "+ Rectangle",
+            Tool::Box => "+ Box",
         }
     }
 }
@@ -67,6 +71,9 @@ enum Grab {
     /// An aperture's rim, round the spot at `centre`: the object's own size if it has one, or
     /// the shared one.
     Rim { obj: usize, centre: [f64; 2] },
+    /// A box's edge (its sides, its top or bottom, or both at a corner), round its centre or its
+    /// mirror's at `centre`.
+    Edge { obj: usize, centre: [f64; 2], edges: [bool; 2] },
 }
 
 /// What a point on the FFT is over.
@@ -92,6 +99,8 @@ pub(crate) struct BraggUi {
     pub(crate) tool: Tool,
     /// Rectangle: the first spot.
     first: Option<[f64; 2]>,
+    /// Box: the corner the drag began at and the one under the pointer.
+    drawing: Option<([f64; 2], [f64; 2])>,
     grab: Option<Grab>,
     /// A right-click deleted something: the FFT's own menu stays shut this time.
     pub(crate) took_right: bool,
@@ -181,18 +190,35 @@ fn apertures(list: &[Object]) -> Vec<(usize, [f64; 2], f64)> {
     out
 }
 
-/// The aperture under `q`, nearest first. `radii` is each object's, in cycles per pixel.
+/// The aperture under `q`, nearest first. `radii` is each object's, in cycles per pixel. A box is
+/// held by its centre or its edges, so that spots can still be placed inside it.
 fn hit(list: &[Object], f: &Frame, radii: &[f64], q: Pos2) -> Option<Hit> {
     let mut best: Option<(f32, Hit)> = None;
     for (obj, at, sign) in apertures(list) {
-        let r = (radii.get(obj).copied().unwrap_or(0.0) * f.per_freq()) as f32;
         let d = q.distance(f.to_screen(at));
-        let rim = r > 2.0 * RIM && (d - r).abs() <= RIM;
-        if (d <= r.max(HIT) || rim) && best.is_none_or(|b| d < b.0) {
+        let (inside, rim) = if list[obj].shape == Shape::Box {
+            let e = box_edges(&list[obj], f, at, q);
+            (d <= HIT, e[0] || e[1])
+        } else {
+            let r = (radii.get(obj).copied().unwrap_or(0.0) * f.per_freq()) as f32;
+            (d <= r.max(HIT), r > 2.0 * RIM && (d - r).abs() <= RIM)
+        };
+        if (inside || rim) && best.is_none_or(|b| d < b.0) {
             best = Some((d, Hit { obj, at, sign, rim }));
         }
     }
     best.map(|b| b.1)
+}
+
+/// Which of a box's edges, centred at `at` (itself or its mirror), the screen point `q` is on: its
+/// sides, its top or bottom, or both at a corner.
+fn box_edges(o: &Object, f: &Frame, at: [f64; 2], q: Pos2) -> [bool; 2] {
+    let p = f.to_screen(at);
+    let s = f.per_freq() as f32;
+    let (hx, hy) = (o.g[1][0] as f32 * s, o.g[1][1] as f32 * s);
+    let (dx, dy) = ((q.x - p.x).abs(), (q.y - p.y).abs());
+    let within = dx <= hx + RIM && dy <= hy + RIM;
+    [within && (dx - hx).abs() <= RIM, within && (dy - hy).abs() <= RIM]
 }
 
 /// The basis turned and stretched so that the lattice point `from` lands on `to`.
@@ -226,6 +252,7 @@ fn shape_name(s: Shape) -> &'static str {
         Shape::Lattice(LatticeKind::Hexagonal) => "Hex",
         Shape::Lattice(LatticeKind::Rectangular) => "Rect",
         Shape::Lattice(LatticeKind::Oblique) => "Oblique",
+        Shape::Box => "Box",
     }
 }
 
@@ -329,6 +356,8 @@ impl App {
         let b = &mut self.layers.extras.bragg;
         b.note = None;
         let added = match tool {
+            // Drawn by dragging instead.
+            Tool::Box => None,
             Tool::Spot => Some(Object::spot(p.freq, true)),
             Tool::Hexagon => {
                 let g = fitted(&map, &Seed::new(LatticeKind::Hexagonal, vec![p.freq]), 1).unwrap_or_else(|e| {
@@ -399,16 +428,42 @@ impl App {
         let list = bragg::objects(&o.vals[OBJECTS]);
         let r_freq = radii(&list, &o.vals, &o.info);
         let press = ui.input(|i| i.pointer.press_origin());
+        let tool = self.layers.extras.bragg.tool;
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            if let Some(h) = press.filter(|q| rect.contains(*q)).and_then(|q| hit(&list, &f, &r_freq, q)) {
-                self.layers.extras.bragg.grab = Some(if h.rim {
+            let inside = press.filter(|q| rect.contains(*q));
+            if let Some((h, q)) = inside.and_then(|q| hit(&list, &f, &r_freq, q).map(|h| (h, q))) {
+                let shape = list[h.obj].shape;
+                self.layers.extras.bragg.grab = Some(if h.rim && shape == Shape::Box {
+                    Grab::Edge { obj: h.obj, centre: h.at, edges: box_edges(&list[h.obj], &f, h.at, q) }
+                } else if h.rim {
                     Grab::Rim { obj: h.obj, centre: h.at }
-                } else if list[h.obj].shape == Shape::Spot {
+                } else if matches!(shape, Shape::Spot | Shape::Box) {
                     Grab::Spot { obj: h.obj, sign: h.sign }
                 } else {
                     Grab::Point { obj: h.obj, at: h.at, basis: list[h.obj].g }
                 });
+            } else if let Some(q) = inside.filter(|_| tool == Tool::Box) {
+                let a = f.at(q);
+                self.layers.extras.bragg.drawing = Some((a, a));
             }
+        }
+        if let Some((a, _)) = self.layers.extras.bragg.drawing {
+            let ended = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
+            if let Some(q) = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.hover_pos())) {
+                self.layers.extras.bragg.drawing = Some((a, f.at(q)));
+            }
+            if ended && let Some((a, b)) = self.layers.extras.bragg.drawing.take() {
+                // At least a bin of the FFT each way.
+                let (bx, by) = (1.0 / o.info.w.max(1) as f64, 1.0 / o.info.h.max(1) as f64);
+                if (a[0] - b[0]).abs() >= bx && (a[1] - b[1]).abs() >= by {
+                    let mut list = list.clone();
+                    list.push(Object::boxed(a, b, true));
+                    o.vals[OBJECTS] = bragg::to_value(&list);
+                    self.layers.extras.bragg.tool = Tool::Spot;
+                    self.apply_settings(&o, (true, false, true));
+                }
+            }
+            return true;
         }
         if let Some(g) = self.layers.extras.bragg.grab {
             let ended = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
@@ -438,6 +493,18 @@ impl App {
                             None => o.vals[RADIUS] = Value::Num(d),
                         }
                     }
+                    Grab::Edge { obj, centre, edges } => {
+                        // Half a bin of the FFT at least, so the box never vanishes.
+                        let least = [0.5 / o.info.w.max(1) as f64, 0.5 / o.info.h.max(1) as f64];
+                        if let Some(x) = list.get_mut(obj) {
+                            for k in 0..2 {
+                                if edges[k] {
+                                    x.g[1][k] = (to[k] - centre[k]).abs().clamp(least[k], 0.5);
+                                }
+                            }
+                        }
+                        o.vals[OBJECTS] = bragg::to_value(&list);
+                    }
                 }
                 self.apply_settings(&o, (true, !ended, ended));
             }
@@ -462,7 +529,10 @@ impl App {
             if hit(&list, &f, &r_freq, q).is_some() {
                 return true;
             }
-            let tool = self.layers.extras.bragg.tool;
+            // Box: drawn by dragging, a click places nothing.
+            if tool == Tool::Box {
+                return true;
+            }
             let rho = self.layers.extras.bragg.map.as_ref().map_or(3.0, |(_, map)| {
                 let w = map.spot_width();
                 SNAP_REACH as f64 / (w[0].max(w[1]) * f.per_freq()).max(1e-9)
@@ -470,8 +540,8 @@ impl App {
             self.bragg_place(f.at(q), rho.max(1.0), tool);
             return true;
         }
-        // Over an aperture, a press is the start of a drag: don't let it pan.
-        press.is_some_and(|q| rect.contains(q) && hit(&list, &f, &r_freq, q).is_some()) && resp.is_pointer_button_down_on()
+        // Over an aperture, or with Box chosen, a press is the start of a drag: don't let it pan.
+        press.is_some_and(|q| rect.contains(q) && (tool == Tool::Box || hit(&list, &f, &r_freq, q).is_some())) && resp.is_pointer_button_down_on()
     }
 
     /// The apertures over an FFT, in each object's colour, and the moiré of the first two
@@ -488,13 +558,28 @@ impl App {
         for (obj, at, _) in apertures(&list) {
             let c = colours[obj];
             let r = rs_all[obj];
-            shapes::draw(&painter, ShapeKind::Circle, &[at, [at[0] + r, at[1]]], &to_scr, c, 1.4, false, false);
-            // The soft edge: where the aperture has faded to nothing.
-            let rs = (r * (1.0 + soft) * f.per_freq()) as f32;
-            painter.circle_stroke(f.to_screen(at), rs, Stroke::new(1.0, c.gamma_multiply(0.45)));
+            let mut k = (r * f.per_freq()) as f32 * 0.7;
+            if list[obj].shape == Shape::Box {
+                let h = list[obj].g[1];
+                let corners = |e: f64| [[at[0] - h[0] - e, at[1] - h[1] - e], [at[0] + h[0] + e, at[1] + h[1] + e]];
+                shapes::draw(&painter, ShapeKind::Rect, &corners(0.0), &to_scr, c, 1.4, false, false);
+                // The soft edge, and the centre it is moved by.
+                let [a, b] = corners(r * soft);
+                painter.rect_stroke(Rect::from_two_pos(f.to_screen(a), f.to_screen(b)), 0.0, Stroke::new(1.0, c.gamma_multiply(0.45)), StrokeKind::Middle);
+                let p = f.to_screen(at);
+                for (d0, d1) in [(egui::vec2(-4.0, 0.0), egui::vec2(4.0, 0.0)), (egui::vec2(0.0, -4.0), egui::vec2(0.0, 4.0))] {
+                    painter.line_segment([p + d0, p + d1], Stroke::new(1.0, c));
+                }
+                k = ((h[0].min(h[1]) * f.per_freq()) as f32 * 0.7).max(4.0);
+            } else {
+                shapes::draw(&painter, ShapeKind::Circle, &[at, [at[0] + r, at[1]]], &to_scr, c, 1.4, false, false);
+                // The soft edge: where the aperture has faded to nothing.
+                let rs = (r * (1.0 + soft) * f.per_freq()) as f32;
+                painter.circle_stroke(f.to_screen(at), rs, Stroke::new(1.0, c.gamma_multiply(0.45)));
+            }
             if !list[obj].keep {
                 // Removed: crossed through.
-                let (p, k) = (f.to_screen(at), (r * f.per_freq()) as f32 * 0.7);
+                let p = f.to_screen(at);
                 for (a, b) in [(egui::vec2(-k, -k), egui::vec2(k, k)), (egui::vec2(-k, k), egui::vec2(k, -k))] {
                     painter.line_segment([p + a, p + b], Stroke::new(2.4, outline_colour(c)));
                     painter.line_segment([p + a, p + b], Stroke::new(1.2, c));
@@ -523,6 +608,13 @@ impl App {
         // Rectangle: its first spot, waiting for the second.
         if let Some(a) = self.layers.extras.bragg.first {
             painter.circle_stroke(f.to_screen(a), 6.0, Stroke::new(1.4, Color32::WHITE));
+        }
+        // Box: the one being drawn, and its mirror.
+        if let Some((a, b)) = self.layers.extras.bragg.drawing {
+            for s in [1.0, -1.0] {
+                let (a, b) = ([s * a[0], s * a[1]], [s * b[0], s * b[1]]);
+                shapes::draw(&painter, ShapeKind::Rect, &[a, b], &to_scr, Color32::WHITE, 1.4, false, false);
+            }
         }
         // Under the pointer: what a click would snap to, or the aperture and its spacing.
         let Some(q) = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q)) else { return };
@@ -568,15 +660,21 @@ impl App {
                 ui.label(small(shape_name(obj.shape).into()).color(p.text));
                 let (d, ang) = spacing_and_angle(obj.g[0]);
                 ui.label(small(format!("{}  {:.1}°", spacing_text(d, &o.info), ang)).color(p.text2));
-                // Its own aperture size; ↺ goes back to the shared one.
-                let mut r = obj.radius_or(o.vals[RADIUS].num());
-                if ui.add(egui::DragValue::new(&mut r).range(1.0..=40.0).speed(0.05).fixed_decimals(1).prefix("○ ").suffix(" px")).changed() {
-                    obj.radius = r;
-                    edited = true;
-                }
-                if obj.radius > 0.0 && ui.small_button("↺").clicked() {
-                    obj.radius = 0.0;
-                    edited = true;
+                if obj.shape == Shape::Box {
+                    // Its size in FFT pixels.
+                    let (bw, bh) = (2.0 * obj.g[1][0] * o.info.w as f64, 2.0 * obj.g[1][1] * o.info.h as f64);
+                    ui.label(small(format!("{bw:.0} × {bh:.0} px")).color(p.text2));
+                } else {
+                    // Its own aperture size; ↺ goes back to the shared one.
+                    let mut r = obj.radius_or(o.vals[RADIUS].num());
+                    if ui.add(egui::DragValue::new(&mut r).range(1.0..=40.0).speed(0.05).fixed_decimals(1).prefix("○ ").suffix(" px")).changed() {
+                        obj.radius = r;
+                        edited = true;
+                    }
+                    if obj.radius > 0.0 && ui.small_button("↺").clicked() {
+                        obj.radius = 0.0;
+                        edited = true;
+                    }
                 }
                 if matches!(obj.shape, Shape::Lattice(_)) {
                     if ui.add_enabled(obj.order > 1, egui::Button::new(small("−".into()))).clicked() {
@@ -658,6 +756,7 @@ impl App {
                 if r.clicked() {
                     self.layers.extras.bragg.tool = t;
                     self.layers.extras.bragg.first = None;
+                    self.layers.extras.bragg.drawing = None;
                 }
             }
             ui.separator();
@@ -745,6 +844,29 @@ mod tests {
         let c2 = f.to_screen([0.0, 0.25]);
         let rim2 = hit(&two, &f, &rs, c2 + egui::vec2((0.1 * f.per_freq()) as f32, 0.0)).unwrap();
         assert!(rim2.rim && rim2.obj == 1);
+    }
+
+    #[test]
+    fn a_box_is_held_by_its_centre_and_edges_not_its_inside() {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let view = FftView { span: 1.0, centre: [0.0, 0.0] };
+        let f = Frame { rect, view: &view, unit: 1.0 };
+        // 0.1 by 0.05 cycles a pixel each way of 0.25, 0: 40 by 20 points.
+        let list = [Object::boxed([0.15, -0.05], [0.35, 0.05], true)];
+        let c = f.to_screen([0.25, 0.0]);
+        let s = f.per_freq() as f32;
+        let centre = hit(&list, &f, &[0.04], c).unwrap();
+        assert!(!centre.rim);
+        // Its right side, its top or bottom, and a corner.
+        let side = c + egui::vec2(0.1 * s, 0.0);
+        assert!(hit(&list, &f, &[0.04], side).unwrap().rim);
+        assert_eq!(box_edges(&list[0], &f, [0.25, 0.0], side), [true, false]);
+        assert_eq!(box_edges(&list[0], &f, [0.25, 0.0], c + egui::vec2(0.0, 0.05 * s)), [false, true]);
+        assert_eq!(box_edges(&list[0], &f, [0.25, 0.0], c + egui::vec2(0.1 * s, 0.05 * s)), [true, true]);
+        // Inside, away from the centre and the edges: free for a spot to be placed.
+        assert!(hit(&list, &f, &[0.04], c + egui::vec2(0.05 * s, 0.0)).is_none());
+        // The mirror is held too, the other way.
+        assert_eq!(hit(&list, &f, &[0.04], f.to_screen([-0.25, 0.0])).unwrap().sign, -1.0);
     }
 
     #[test]

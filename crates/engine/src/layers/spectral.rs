@@ -773,20 +773,36 @@ pub fn fft_picture(src: &[f32], w: usize, h: usize, max: usize, stop: &Stop) -> 
 /// is in bins of the full image. `bins` is how many bins of this image one bin of the full image
 /// is along x and y: 1 at full size, and about 1 for a reduced copy of the same field of view.
 pub fn bragg(src: &[f32], w: usize, h: usize, spots: &[f64], radius: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
-    let spots: Vec<f64> = spots.chunks_exact(2).flat_map(|q| [q[0], q[1], radius]).collect();
+    let spots: Vec<Aperture> = spots.chunks_exact(2).map(|q| Aperture::disc([q[0], q[1]], radius)).collect();
     bragg_mask(src, w, h, &spots, &[], 0.5, bins, stop)
 }
 
-/// FFT apertures: soft discs around spots and their mirror images. With any spots in `keep`, only
-/// those discs and the image mean are kept; with none, everything is. Then the discs around the
-/// spots in `remove` are taken out. Each spot is `[bx, by, radius]`, the radius in bins of the
-/// full image. A disc is 1 inside its radius and falls to 0 at (1 + `soft`) x radius. Spots and
-/// `bins` are otherwise as for [`bragg`].
+/// One aperture on the FFT, with its mirror image, in bins of the full image: a disc of `radius`
+/// round `at`, or with `half` set, a box of that half-size round `at` whose edge fades over
+/// `soft` x `radius` (see [`bragg_mask`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aperture {
+    pub at: [f64; 2],
+    pub radius: f64,
+    pub half: Option<[f64; 2]>,
+}
+
+impl Aperture {
+    pub fn disc(at: [f64; 2], radius: f64) -> Self {
+        Aperture { at, radius, half: None }
+    }
+}
+
+/// FFT apertures: soft discs and boxes around spots and their mirror images. With any in `keep`,
+/// only what they cover and the image mean are kept; with none, everything is. Then what those in
+/// `remove` cover is taken out. A disc is 1 inside its radius and falls to 0 at (1 + `soft`) x
+/// radius; a box is 1 inside and falls to 0 `soft` x radius outside its edges. Spots and `bins`
+/// are otherwise as for [`bragg`].
 ///
 /// The fit of the lattice used to fill the border only extends the image past its edges. It has
 /// no say in which spots are kept.
 #[allow(clippy::too_many_arguments)]
-pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[f64], remove: &[f64], soft: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
+pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[Aperture], remove: &[Aperture], soft: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
     if keep.is_empty() && !remove.is_empty() {
         // Only removing: take away exactly what keeping those spots gives, apart from the mean.
         // Filtering with the mask (1 - discs) instead would leave a few percent of each spot in
@@ -803,7 +819,7 @@ pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[f64], remove: &[f64],
     let (nx, bh) = (b.w / 2 + 1, b.h);
     // The border makes the FFT finer, so a spot and its disc cover more bins.
     let (ax, ay) = (b.w as f64 / w as f64 * bins[0], b.h as f64 / h as f64 * bins[1]);
-    let discs = |spots: &[f64]| stamp_discs(spots, soft.clamp(0.0, 2.0), [ax, ay], b.w, nx, bh);
+    let discs = |spots: &[Aperture]| stamp_apertures(spots, soft.clamp(0.0, 2.0), [ax, ay], b.w, nx, bh);
     if keep.is_empty() {
         return Ok(src.to_vec());
     }
@@ -813,50 +829,79 @@ pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[f64], remove: &[f64],
     b.run(src, w, h, &waves, false, stop, |kx, ky, _| mask[kx * bh + ky])
 }
 
-/// Soft discs around `spots` (`[bx, by, radius]` each, and their mirrors) on the stored half of an
-/// FFT `bw` wide, `nx` x `bh`.
-fn stamp_discs(spots: &[f64], soft: f64, a: [f64; 2], bw: usize, nx: usize, bh: usize) -> Vec<f32> {
+/// Soft discs and boxes round `spots` and their mirrors on the stored half of an FFT `bw` wide,
+/// `nx` x `bh`.
+fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: usize, bh: usize) -> Vec<f32> {
     let (ax, ay) = (a[0], a[1]);
     let mut mask = vec![0f32; nx * bh];
-    let b = (bw, bh);
-    for q in spots.chunks_exact(3) {
-        let radius = q[2].max(0.0);
-        let outer = radius * (1.0 + soft);
-        let (reach_x, reach_y) = ((outer * ax).ceil() as isize + 1, (outer * ay).ceil() as isize + 1);
-        let (cx, cy) = (q[0] * ax, q[1] * ay);
-        // Finer than this image can show, as on a reduced preview.
-        if cx.abs() > (b.0 / 2) as f64 || cy.abs() > (bh / 2) as f64 {
-            continue;
+    // Stamp bin (kx, ky), or its mirror if it falls in the half that is not stored.
+    let mut put = |mut kx: isize, mut ky: isize, m: f32| {
+        if kx < 0 {
+            (kx, ky) = (-kx, -ky);
         }
-        let (ix, iy) = (cx.round() as isize, cy.round() as isize);
-        for dy in -reach_y..=reach_y {
-            for dx in -reach_x..=reach_x {
-                let (mut kx, mut ky) = (ix + dx, iy + dy);
-                let d = (((kx as f64 - cx) / ax).powi(2) + ((ky as f64 - cy) / ay).powi(2)).sqrt();
-                let m = if d <= radius {
-                    1.0
-                } else if d >= outer {
+        if kx as usize >= nx {
+            return;
+        }
+        let i = kx as usize * bh + ky.rem_euclid(bh as isize) as usize;
+        if m > mask[i] {
+            mask[i] = m;
+        }
+        // Along kx = 0 both of a mirror pair are stored.
+        if kx == 0 {
+            let j = (-ky).rem_euclid(bh as isize) as usize;
+            if m > mask[j] {
+                mask[j] = m;
+            }
+        }
+    };
+    // 1 at `d` 0 and below, falling to 0 at `fade`.
+    let falloff = |d: f64, fade: f64| -> Option<f32> {
+        if d <= 0.0 {
+            Some(1.0)
+        } else if d >= fade {
+            None
+        } else {
+            Some((0.5 * (1.0 + (std::f64::consts::PI * d / fade).cos())) as f32)
+        }
+    };
+    for q in spots {
+        let radius = q.radius.max(0.0);
+        let fade = radius * soft;
+        let (cx, cy) = (q.at[0] * ax, q.at[1] * ay);
+        match q.half {
+            None => {
+                let outer = radius + fade;
+                let (reach_x, reach_y) = ((outer * ax).ceil() as isize + 1, (outer * ay).ceil() as isize + 1);
+                // Finer than this image can show, as on a reduced preview.
+                if cx.abs() > (bw / 2) as f64 || cy.abs() > (bh / 2) as f64 {
                     continue;
-                } else {
-                    let t = (d - radius) / (outer - radius);
-                    0.5 * (1.0 + (std::f64::consts::PI * t).cos())
-                } as f32;
-                // Stamp the bin, or its mirror if it falls in the half that is not stored.
-                if kx < 0 {
-                    (kx, ky) = (-kx, -ky);
                 }
-                if kx as usize >= nx {
-                    continue;
+                let (ix, iy) = (cx.round() as isize, cy.round() as isize);
+                for dy in -reach_y..=reach_y {
+                    for dx in -reach_x..=reach_x {
+                        let (kx, ky) = (ix + dx, iy + dy);
+                        let d = (((kx as f64 - cx) / ax).powi(2) + ((ky as f64 - cy) / ay).powi(2)).sqrt();
+                        if let Some(m) = falloff(d - radius, fade) {
+                            put(kx, ky, m);
+                        }
+                    }
                 }
-                let i = kx as usize * bh + ky.rem_euclid(bh as isize) as usize;
-                if m > mask[i] {
-                    mask[i] = m;
-                }
-                // Along kx = 0 both of a mirror pair are stored.
-                if kx == 0 {
-                    let j = (-ky).rem_euclid(bh as isize) as usize;
-                    if m > mask[j] {
-                        mask[j] = m;
+            }
+            Some(half) => {
+                let (hx, hy) = (half[0].abs(), half[1].abs());
+                // Only the bins this FFT holds: a box can reach past the finest frequency.
+                let (lim_x, lim_y) = ((bw / 2) as isize, (bh / 2) as isize);
+                let x0 = (((q.at[0] - hx - fade) * ax).floor() as isize).max(-lim_x);
+                let x1 = (((q.at[0] + hx + fade) * ax).ceil() as isize).min(lim_x);
+                let y0 = (((q.at[1] - hy - fade) * ay).floor() as isize).max(-lim_y);
+                let y1 = (((q.at[1] + hy + fade) * ay).ceil() as isize).min(bh as isize - 1 - lim_y);
+                for ky in y0..=y1 {
+                    let ey = ((ky as f64 / ay - q.at[1]).abs() - hy).max(0.0);
+                    for kx in x0..=x1 {
+                        let ex = ((kx as f64 / ax - q.at[0]).abs() - hx).max(0.0);
+                        if let Some(m) = falloff(ex.hypot(ey), fade) {
+                            put(kx, ky, m);
+                        }
                     }
                 }
             }

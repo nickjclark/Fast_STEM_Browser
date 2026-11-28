@@ -4,12 +4,14 @@
 //! What the user has placed is a list of objects, stored in one setting as eight numbers each:
 //! `[shape, keep, order, g1x, g1y, g2x, g2y, radius]`; a radius of 0 is the shared Aperture. Shape 0 is a single spot at `g1`; 1, 2 and 3 are
 //! hexagonal, rectangular and oblique lattices with reciprocal basis `g1`, `g2`, whose spots up to
-//! `order` (shells, as `lattice::order_of` counts them) all get an aperture. Frequencies are in
-//! cycles per pixel of the full image, so they don't depend on the calibration or on a reduced
-//! preview. A spot's mirror image always gets an aperture too.
+//! `order` (shells, as `lattice::order_of` counts them) all get an aperture. Shape 4 is a box
+//! drawn on the FFT, centred on `g1` with half-size `g2`; its radius is how far its edge fades.
+//! Frequencies are in cycles per pixel of the full image, so they don't depend on the calibration
+//! or on a reduced preview. A spot's mirror image always gets an aperture too.
 
 use super::tool_data::{Tile, TileGroup, ToolData};
 use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, NoChannels, ParamDef, Params, Plane, Stop, Unit, Value, ViewKind, dsp, spectral};
+use spectral::Aperture;
 use crate::lattice::{LatticeKind, lattice_spots};
 
 /// The settings.
@@ -32,6 +34,8 @@ pub const MAX_ORDER: i32 = 8;
 pub enum Shape {
     Spot,
     Lattice(LatticeKind),
+    /// A box drawn on the FFT.
+    Box,
 }
 
 /// One thing placed on the FFT.
@@ -42,7 +46,8 @@ pub struct Object {
     pub keep: bool,
     /// Lattices only: the highest order with apertures.
     pub order: i32,
-    /// A spot's frequency is `g[0]`; a lattice's reciprocal basis is `g`. Cycles per pixel.
+    /// A spot's frequency is `g[0]`; a lattice's reciprocal basis is `g`; a box's centre is
+    /// `g[0]` and its half-size `g[1]`. Cycles per pixel.
     pub g: [[f64; 2]; 2],
     /// Its own aperture radius in FFT bins of the full image, or 0 for the shared Aperture.
     pub radius: f64,
@@ -57,6 +62,13 @@ impl Object {
         Object { shape: Shape::Lattice(kind), keep, order: order.clamp(1, MAX_ORDER), g, radius: 0.0 }
     }
 
+    /// A box with corners `a` and `b`, in cycles per pixel.
+    pub fn boxed(a: [f64; 2], b: [f64; 2], keep: bool) -> Self {
+        let centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let half = [((a[0] - b[0]) / 2.0).abs().min(MAX_HALF), ((a[1] - b[1]) / 2.0).abs().min(MAX_HALF)];
+        Object { shape: Shape::Box, keep, order: 1, g: [centre, half], radius: 0.0 }
+    }
+
     /// Its aperture radius in FFT bins: its own, or `shared`.
     pub fn radius_or(&self, shared: f64) -> f64 {
         if self.radius > 0.0 { self.radius } else { shared }
@@ -66,7 +78,7 @@ impl Object {
     /// frequency). A single spot is (1, 0).
     pub fn spots(&self) -> Vec<(i32, i32, [f64; 2])> {
         match self.shape {
-            Shape::Spot => vec![(1, 0, self.g[0])],
+            Shape::Spot | Shape::Box => vec![(1, 0, self.g[0])],
             Shape::Lattice(kind) => lattice_spots(kind, self.g, self.order, [0.5, 0.5]),
         }
     }
@@ -78,6 +90,7 @@ fn shape_code(s: Shape) -> f64 {
         Shape::Lattice(LatticeKind::Hexagonal) => 1.0,
         Shape::Lattice(LatticeKind::Rectangular) => 2.0,
         Shape::Lattice(LatticeKind::Oblique) => 3.0,
+        Shape::Box => 4.0,
     }
 }
 
@@ -100,9 +113,12 @@ pub fn objects(v: &Value) -> Vec<Object> {
                 1 => Shape::Lattice(LatticeKind::Hexagonal),
                 2 => Shape::Lattice(LatticeKind::Rectangular),
                 3 => Shape::Lattice(LatticeKind::Oblique),
+                4 => Shape::Box,
                 _ => return None,
             };
-            c.iter().all(|x| x.is_finite()).then_some(Object { shape, keep: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], [c[5], c[6]]], radius: c[7].clamp(0.0, MAX_RADIUS) })
+            // A box's half-size: never negative, and no larger than the FFT.
+            let g2 = if shape == Shape::Box { [c[5].abs().min(MAX_HALF), c[6].abs().min(MAX_HALF)] } else { [c[5], c[6]] };
+            c.iter().all(|x| x.is_finite()).then_some(Object { shape, keep: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], g2], radius: c[7].clamp(0.0, MAX_RADIUS) })
         })
         .collect()
 }
@@ -110,6 +126,8 @@ pub fn objects(v: &Value) -> Vec<Object> {
 /// The largest aperture radius, as the Aperture setting allows: a larger one from a damaged
 /// settings file would stamp discs for hours, with no way to stop it.
 const MAX_RADIUS: f64 = 40.0;
+/// The largest half-size of a box, in cycles per pixel: the finest frequency there is.
+const MAX_HALF: f64 = 0.5;
 
 /// The setting holding these objects.
 pub fn to_value(list: &[Object]) -> Value {
@@ -185,13 +203,17 @@ impl Filter for Bragg {
             return OUTPUTS[output.min(OUTPUTS.len() - 1)].to_lowercase();
         }
         let lattices = list.iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).count();
-        let spots = list.len() - lattices;
+        let boxes = list.iter().filter(|o| o.shape == Shape::Box).count();
+        let spots = list.len() - lattices - boxes;
         let mut parts = Vec::new();
         if lattices > 0 {
             parts.push(if lattices == 1 { "1 lattice".to_string() } else { format!("{lattices} lattices") });
         }
         if spots > 0 {
             parts.push(if spots == 1 { "1 spot".to_string() } else { format!("{spots} spots") });
+        }
+        if boxes > 0 {
+            parts.push(if boxes == 1 { "1 box".to_string() } else { format!("{boxes} boxes") });
         }
         if parts.is_empty() { "none".into() } else { parts.join(" · ") }
     }
@@ -223,10 +245,14 @@ impl Filter for Bragg {
             _ => list.iter().map(|o| (o, o.keep)).collect(),
         };
         for (o, k) in chosen {
-            let to = if k { &mut keep } else { &mut remove };
+            let to: &mut Vec<Aperture> = if k { &mut keep } else { &mut remove };
             let r = o.radius_or(shared);
+            if o.shape == Shape::Box {
+                to.push(Aperture { at: [o.g[0][0] * fw, o.g[0][1] * fh], radius: r, half: Some([o.g[1][0] * fw, o.g[1][1] * fh]) });
+                continue;
+            }
             for (_, _, q) in o.spots() {
-                to.extend([q[0] * fw, q[1] * fh, r]);
+                to.push(Aperture::disc([q[0] * fw, q[1] * fh], r));
             }
         }
         // A bin of a reduced copy is the same spatial frequency, apart from any part-pixel at its edge.
@@ -246,10 +272,17 @@ mod tests {
             Object::spot([0.1, -0.05], true),
             Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, false),
             Object { radius: 7.5, ..Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true) },
+            Object::boxed([0.1, 0.3], [0.2, 0.2], false),
         ];
         let v = to_value(&list);
         assert_eq!(objects(&v), list);
-        assert_eq!(objects(&swapped(&v)).iter().map(|o| o.keep).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!(objects(&swapped(&v)).iter().map(|o| o.keep).collect::<Vec<_>>(), [false, true, false, true]);
+        // A box is its centre and half-size, whichever corners it was drawn from.
+        assert!((list[3].g[0][0] - 0.15).abs() < 1e-12 && (list[3].g[0][1] - 0.25).abs() < 1e-12);
+        assert_eq!(list[3].g[1], Object::boxed([0.2, 0.2], [0.1, 0.3], true).g[1]);
+        // A damaged setting can't make a box larger than the FFT, or turned inside out.
+        let b = objects(&Value::Weights(vec![4.0, 1.0, 1.0, 0.0, 0.0, -3.0, 9.0, 0.0]));
+        assert_eq!(b[0].g[1], [0.5, 0.5]);
         // A hexagonal lattice to order 2 has nine spots, one of each mirror pair.
         assert_eq!(list[1].spots().len(), 9);
         // Odd lengths and unknown shapes are skipped.
@@ -299,5 +332,31 @@ mod tests {
         // A lattice that isn't there says so.
         v[OUTPUT] = Value::Choice(3);
         assert!(Bragg.apply(&img, &v, &cx).is_err());
+    }
+
+    #[test]
+    fn a_box_keeps_or_removes_what_it_covers() {
+        use crate::layers::{NoChannels, Stop};
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicU32;
+        let n = 64;
+        let wave = |fx: f64, fy: f64| (0..n * n).map(move |i| (std::f64::consts::TAU * (fx * (i % n) as f64 + fy * (i / n) as f64)).cos()).collect::<Vec<f64>>();
+        // One wave inside the box (8 cycles across), one outside it (20 cycles down).
+        let (a, b) = (wave(8.0 / 64.0, 0.0), wave(0.0, 20.0 / 64.0));
+        let img = Plane::new(n, n, a.iter().zip(&b).map(|(x, y)| (10.0 + x + y) as f32).collect());
+        let info = ImageInfo { w: n, h: n, ..Default::default() };
+        let mut v: Params = Bragg.params(&info).into_iter().map(|d| d.default).collect();
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let corr = |o: &[f32], w: &[f64]| o.iter().zip(w).map(|(p, q)| (*p as f64 - 10.0) * q).sum::<f64>() / w.iter().map(|q| q * q).sum::<f64>();
+        // From 4 to 12 cycles across and -4 to 4 down.
+        let boxed = Object::boxed([4.0 / 64.0, -4.0 / 64.0], [12.0 / 64.0, 4.0 / 64.0], true);
+        v[OBJECTS] = to_value(&[boxed]);
+        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        assert!(corr(&o, &a) > 0.95 && corr(&o, &b).abs() < 0.05, "kept: {} {}", corr(&o, &a), corr(&o, &b));
+        v[OBJECTS] = to_value(&[Object { keep: false, ..boxed }]);
+        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        assert!(corr(&o, &a).abs() < 0.05 && corr(&o, &b) > 0.95, "removed: {} {}", corr(&o, &a), corr(&o, &b));
+        assert_eq!(Bragg.summary(&v, &info), "1 box");
     }
 }
