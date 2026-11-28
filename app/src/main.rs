@@ -1023,6 +1023,10 @@ impl App {
             Some(v) if on == ArrowsOn::Images => self.frame_keys(ctx, v.nframes),
             _ => self.hold = None,
         }
+        // Left or Right held on a setting: previews while it repeats, the full result once let go.
+        let nudges = |a| matches!(route(a, false, on, video.is_some()), Action::NudgeLess(_) | Action::NudgeMore(_));
+        let held = ctx.input(|i| (i.key_down(Key::ArrowLeft) && nudges(Arrow::Left)) || (i.key_down(Key::ArrowRight) && nudges(Arrow::Right)));
+        self.layers.nudge_held(held);
         let (home, end, pd, pu) = ctx.input(|i| (i.key_pressed(Key::Home), i.key_pressed(Key::End), i.key_pressed(Key::PageDown), i.key_pressed(Key::PageUp)));
         let pressed = ctx.input(|i| {
             [(Key::ArrowLeft, Arrow::Left), (Key::ArrowRight, Arrow::Right), (Key::ArrowUp, Arrow::Up), (Key::ArrowDown, Arrow::Down)].into_iter().find(|(k, _)| i.key_pressed(*k)).map(|(_, a)| a)

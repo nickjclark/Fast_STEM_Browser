@@ -147,6 +147,8 @@ pub struct LayerPanel {
     dirty: bool,
     dragging_slider: bool,
     released: bool,
+    /// An arrow key is held down on a setting (`nudge_held`).
+    nudging: bool,
     view: Option<ViewHint>,
     errors: HashMap<u64, String>,
     notes: HashMap<u64, String>,
@@ -226,6 +228,7 @@ impl LayerPanel {
             version: 0,
             dirty: false,
             dragging_slider: false,
+            nudging: false,
             released: false,
             view: None,
             errors: HashMap::new(),
@@ -492,6 +495,18 @@ impl LayerPanel {
     /// A layer's setting is being dragged.
     pub fn is_dragging(&self) -> bool {
         self.dragging_slider
+    }
+
+    /// Once a frame, before the layers are worked out: an arrow key held on a setting is a drag,
+    /// so each repeat is only previewed; letting it go is the release, as for a slider. Without
+    /// this, every repeat (about 30 a second) started full-resolution work that the next stopped.
+    pub fn nudge_held(&mut self, held: bool) {
+        if held {
+            self.dragging_slider = true;
+        } else if self.nudging {
+            self.released = true;
+        }
+        self.nudging = held;
     }
 
     /// Once a frame, before any control is drawn. A drag lasts only while a control still reports
@@ -1904,6 +1919,25 @@ mod tests {
         assert_eq!(slow_note("PCA", st(false, 3, true, true), false), None);
         // Its result is for another frame.
         assert_eq!(slow_note("PCA", st(false, 3, false, true), false).unwrap(), "PCA: not run");
+    }
+
+    #[test]
+    fn a_held_arrow_on_a_setting_is_a_drag_until_let_go() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        p.nudge_held(true);
+        assert!(p.is_dragging() && !p.released);
+        p.begin_controls();
+        // Still down, between repeats: still a drag.
+        p.nudge_held(true);
+        assert!(p.is_dragging());
+        p.begin_controls();
+        // Let go: the release, so the full result is worked out.
+        p.nudge_held(false);
+        assert!(!p.is_dragging() && p.released);
+        p.released = false;
+        // Nothing held: nothing happens.
+        p.nudge_held(false);
+        assert!(!p.released);
     }
 
     #[test]
