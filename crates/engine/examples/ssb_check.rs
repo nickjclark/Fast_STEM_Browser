@@ -41,6 +41,38 @@ fn main() {
     let turn = com::best_turn(&cm.x, &cm.y, held.scan);
     println!("turn {turn:?}");
     let prep = ssb::prepare(&held, [cx, cy], r, mask.as_deref(), &Stop::never()).unwrap();
+    // TURNS=31.5m,48.6m,84.5: SSB at each turn (m: mirrored) and the curl it leaves, and an ADF
+    // image (1.5 to 4 disc radii), which no turn changes: its lattice directions tell the turns
+    // apart. Written as <out>_turn_<deg>[m].f32 and <out>_adf.f32.
+    if let Ok(list) = std::env::var("TURNS") {
+        let adf = Detector::ring(held.det, cx / b, cy / b, 1.5 * r / b, 4.0 * r / b);
+        let img = held.images(&[adf]).remove(0);
+        std::fs::write(format!("{}_adf.f32", out.display()), img.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        for t in list.split(',') {
+            let (deg, flip) = match t.strip_suffix('m') {
+                Some(d) => (d.parse::<f64>().unwrap(), true),
+                None => (t.parse::<f64>().unwrap(), false),
+            };
+            let (a, bb) = com::turned(&cm.x, &cm.y, deg, flip);
+            let optics = ssb::Optics {
+                wavelength: ssb::wavelength_nm(mic.volts.unwrap_or(80e3)),
+                semi_angle: mic.semi_angle.unwrap_or(0.03174),
+                step: mic.step_m.map_or(0.0390625, |s| s * 1e9),
+                turn: (deg, flip),
+                defocus: 0.0,
+                astig: (0.0, 0.0),
+                trefoil: (0.0, 0.0),
+                cs: 0.0,
+            };
+            let obj = ssb::run(&prep, &optics, &Stop::never()).unwrap();
+            let ph: Vec<f32> = obj.iter().map(|v| v.arg()).collect();
+            let mean = ph.iter().map(|v| *v as f64).sum::<f64>() / ph.len() as f64;
+            let sd = (ph.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / ph.len() as f64).sqrt();
+            println!("turn {t}: curl {:.5}, phase spread {sd:.4} rad", com::curl(&a, &bb, held.scan));
+            std::fs::write(format!("{}_turn_{t}.f32", out.display()), ph.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+        return;
+    }
     {
         let base = ssb::Optics {
             wavelength: ssb::wavelength_nm(mic.volts.unwrap_or(80e3)),

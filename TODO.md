@@ -40,13 +40,20 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
 Nick answered the open decisions and the missing-features list on 28 Nov. In this order:
 
 Research first, a short note for Nick before building
-- [ ] 4D turn: read it from the metadata (the file and the folder 094941 came from); Nick expects
+- [x] 4D turn: read it from the metadata (the file and the folder 094941 came from); Nick expects
       the whole bright disc to be right; working it out from the patterns only as the fallback,
       and the window says which was used
-- [ ] Noise2Void on files with several channels and on spectrum images: what Nick's Noise2Void
+      Researched (`docs/archive/research_2026-11-28.md`, 1): not in the metadata; curl is too flat
+      on 094941; SSB's lattice strength points to about 55 degrees mirrored (or 112 unmirrored),
+      not the whole disc's 85. Nick to choose the automatic method
+- [x] Noise2Void on files with several channels and on spectrum images: what Nick's Noise2Void
       code does
-- [ ] The EELS offset (Velox stores zero counts at about 100) and count weighting: do what
+      Researched (same note, 2): n2v_stem uses one network with a channel per detector,
+      statistics per channel and per image; nothing for spectrum images
+- [x] The EELS offset (Velox stores zero counts at about 100) and count weighting: do what
       HyperSpy does, offset taken off before PCA
+      Researched (same note, 3): the file's intensityScale and intensityOffset give counts (zero at
+      a stored 100, checked); HyperSpy then weights. Nick to choose what happens below zero
 - [ ] One design for Compare (two files) and several channels on screen (side by side and
       overlay); Compare is built after Nick has seen it
 
