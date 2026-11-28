@@ -198,6 +198,8 @@ struct SlowJob {
     report: Arc<Mutex<SlowReport>>,
     progress: Arc<AtomicU32>,
     error: Option<String>,
+    /// When it started, so the oldest results for other images go first.
+    started: Instant,
 }
 
 #[derive(Default)]
@@ -319,6 +321,9 @@ impl Engine {
             st.settled |= settled;
         } else {
             self.sh.generation.fetch_add(1, Ordering::Relaxed);
+            // A result for the old settings not yet collected would be taken as this one's
+            // (and as finished, so the new run's progress and Stop wouldn't show).
+            *self.sh.out.lock().unwrap() = None;
             st.req = Some(Arc::new(Req { src, layers: layers.to_vec(), content, view, at: Instant::now(), probe }));
             st.settled = settled;
             st.dirty = true;
@@ -756,7 +761,13 @@ fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [us
     let ms = req.at.elapsed().as_secs_f64() * 1e3;
     let keys = chain(req, &sh.slow.lock().unwrap());
     let notes = layer_notes(sh, req, &keys);
-    *sh.out.lock().unwrap() = Some(Published { source: req.src.id, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, ms, errors, notes, compare });
+    // Checked again where it is written: new settings clear `out` after changing the generation.
+    let mut out = sh.out.lock().unwrap();
+    if sh.generation.load(Ordering::Relaxed) != gen_id {
+        return;
+    }
+    *out = Some(Published { source: req.src.id, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, ms, errors, notes, compare });
+    drop(out);
     (sh.wake)();
 }
 
@@ -769,7 +780,20 @@ fn sync_slow(sh: &Shared, req: &Req) {
         }
     }
     slow.retain(|id, j| j.running || j.source != req.src.id || req.layers.iter().any(|l| l.id == *id));
+    // Finished results for other images, the most recent few: going back to one shows it at once.
+    // Each holds a full-resolution plane (64 MB at 4k) outside the cache's budget, and with Keep
+    // filters every image's layer has a new id, so without this they built up all session.
+    let mut others: Vec<(Instant, u64)> = slow.iter().filter(|(_, j)| !j.running && j.source != req.src.id).map(|(id, j)| (j.started, *id)).collect();
+    if others.len() > OTHER_IMAGES_KEPT {
+        others.sort_unstable();
+        for (_, id) in &others[..others.len() - OTHER_IMAGES_KEPT] {
+            slow.remove(id);
+        }
+    }
 }
+
+/// Finished slow-layer results kept for images other than the one shown.
+const OTHER_IMAGES_KEPT: usize = 4;
 
 /// Start a slow layer: compute its input at full resolution, then iterate on its own thread.
 fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<(), Cancelled> {
@@ -805,6 +829,7 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
             report: Arc::new(Mutex::new(report)),
             progress: Arc::new(AtomicU32::new(0)),
             error: None,
+            started: Instant::now(),
         });
     }
     let (report, progress) = {

@@ -352,6 +352,33 @@ fn slow_layer_publishes_each_iteration_and_stops_keeping_the_latest() {
 }
 
 #[test]
+fn finished_slow_results_are_kept_for_only_a_few_other_images() {
+    // As Keep filters does: each image gets its own copy of the layer, with a new id.
+    let e = engine(1 << 30);
+    let mut ids = Vec::new();
+    for k in 0..7u64 {
+        let s = source(64, 64, 100 + k);
+        let mut st = Stack::default();
+        let slow = st.add(Layer::new(Arc::new(FakeSlow { per_iter: Duration::from_millis(1), max: 2 }), &s.info));
+        e.submit(s.clone(), &st.layers, None, true);
+        wait_full(&e, |p| p.source == s.id);
+        e.run_slow(slow);
+        let t = Instant::now();
+        while e.slow_status(slow).is_none_or(|x| x.running || x.iterations < 2) {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        wait_full(&e, |p| p.source == s.id && value(p) == 12.0);
+        ids.push(slow);
+    }
+    // On the seventh image: the four images before it keep theirs, the two oldest have gone.
+    assert!(e.slow_status(ids[0]).is_none() && e.slow_status(ids[1]).is_none());
+    for id in &ids[2..] {
+        assert!(e.slow_status(*id).is_some());
+    }
+}
+
+#[test]
 fn slow_layer_stops_when_a_layer_below_it_changes() {
     let s = source(64, 64, 8);
     let mut st = Stack::default();
