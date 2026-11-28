@@ -224,7 +224,15 @@ fn download(p: &Package, to: &Path, pr: &Progress) -> Result<(), String> {
     *pr.stage.lock().unwrap() = "Downloading".into();
     pr.total.store(p.download, Ordering::Relaxed);
     pr.done.store(0, Ordering::Relaxed);
-    let resp = ureq::get(p.url).call().map_err(|e| format!("Can't download from pytorch.org: {e}"))?;
+    // Without these a stalled connection waits for ever, and Cancel (checked between reads) with
+    // it. Each read may take this long: a slow line still finishes, a dead one ends with a message.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_resolve(Some(std::time::Duration::from_secs(30)))
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .timeout_per_read(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .into();
+    let resp = agent.get(p.url).call().map_err(|e| format!("Can't download from pytorch.org: {e}"))?;
     if let Some(n) = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) {
         pr.total.store(n, Ordering::Relaxed);
     }
