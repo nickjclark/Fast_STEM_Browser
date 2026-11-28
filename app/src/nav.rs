@@ -52,7 +52,16 @@ fn poll_gap(took: Duration) -> Duration {
 /// Whether the path is a folder, and if it's a file, its folder. The file itself is never
 /// opened, so an online-only file is not downloaded.
 fn locate(path: &Path) -> io::Result<(PathBuf, Option<PathBuf>)> {
-    let m = std::fs::symlink_metadata(path)?;
+    let m = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        // An image file that has gone (the one selected last time): its folder.
+        Err(e) => {
+            let parent = path.parent().filter(|q| !q.as_os_str().is_empty() && browse_core::reader::is_image_file(path));
+            let Some(parent) = parent else { return Err(e) };
+            std::fs::read_dir(parent)?;
+            return Ok((parent.to_path_buf(), None));
+        }
+    };
     let is_dir = m.is_dir() || (m.is_symlink() && std::fs::metadata(path)?.is_dir());
     if is_dir {
         std::fs::read_dir(path)?;

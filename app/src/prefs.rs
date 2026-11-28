@@ -383,11 +383,13 @@ impl App {
         self.prefs.last.clone().filter(|_| self.prefs.remember)
     }
 
-    /// What to open at start-up: the image selected last time if it is still in that folder,
-    /// which opens its folder with it selected, otherwise the folder.
+    /// What to open at start-up: the image selected last time in that folder, which opens its
+    /// folder with it selected, otherwise the folder. Not looked at here: on a network drive that
+    /// can't be reached, that took Windows' 20 to 60 s before the window appeared. The lister
+    /// opens the folder if the file has gone.
     pub(crate) fn saved_place(&self) -> Option<PathBuf> {
         let dir = self.saved_folder()?;
-        let file = self.prefs.last_file.clone().filter(|f| f.parent() == Some(dir.as_path()) && f.is_file());
+        let file = self.prefs.last_file.clone().filter(|f| f.parent() == Some(dir.as_path()));
         Some(file.unwrap_or(dir))
     }
 
