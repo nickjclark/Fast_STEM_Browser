@@ -29,9 +29,9 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
 - [ ] Third round of 28 Nov (Nick's answers), also on `review-2026-11-28`. To try in the window
       (the list is in `../STEM_Viewer_testing/mac.md`, "Third round"): Undo and Redo, Set scale
       and Unknown scale, Wiener / ABSF and Wiener (local), filters opening on their view, Bragg's
-      Output and Outputs and carried lattices, Strain (GPA), the profiles under the FFT, Save CSV,
-      the FFT during a video, Patch size in the bar, the 4D sign, hyperstack channels, the
-      Noise2Void estimate
+      Output and Outputs and carried lattices, Bragg's boxes, Save's Each output, Strain (GPA)
+      and its Maps, the profiles under the FFT, Save CSV, the FFT during a video, Patch size in
+      the bar, the 4D sign, hyperstack channels, the Noise2Void estimate
 - [ ] Audit of 26 Nov (`docs/archive/audit_2026-11-26.md`): choose what to fix. Nothing in the code was
       changed for it
 - [ ] Noise2Void: try the view and the filter (`docs/viewer.md`, Noise2Void). Confirm or change
