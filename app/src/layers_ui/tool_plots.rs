@@ -20,6 +20,9 @@ fn series_colour(p: &Pal, i: usize) -> Color32 {
 
 /// A small image as RGBA, in grey.
 pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
+    if let Some(c) = t.rgba.as_ref().filter(|c| c.len() == t.w * t.h * 4) {
+        return c.clone();
+    }
     let (lo, hi) = match t.range {
         Some([a, b]) => (a, if b > a { b } else { browse_core::layers::engine::flat_top(a) }),
         None => {
@@ -479,7 +482,7 @@ mod tests {
 
     #[test]
     fn signed_tiles_are_grey_at_zero_and_ranged_tiles_use_their_levels() {
-        let t = Tile { label: String::new(), w: 3, h: 1, data: vec![-2.0, 0.0, 2.0], range: None, keep: None, left_out: false };
+        let t = Tile { label: String::new(), w: 3, h: 1, data: vec![-2.0, 0.0, 2.0], range: None, keep: None, left_out: false, rgba: None };
         let c = tile_rgba(&t);
         assert_eq!((c[0], c[4], c[8]), (0, 127, 255));
         let t = Tile { range: Some([0.0, 4.0]), ..t };
@@ -506,7 +509,7 @@ mod tests {
         let g = TileGroup {
             title: "Components".into(),
             columns: 3,
-            tiles: (1..=6).map(|n| Tile { label: n.to_string(), w: 2, h: 2, data: vec![0.0; 4], range: None, keep: Some(n), left_out: false }).collect(),
+            tiles: (1..=6).map(|n| Tile { label: n.to_string(), w: 2, h: 2, data: vec![0.0; 4], range: None, keep: Some(n), left_out: false, rgba: None }).collect(),
         };
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 500.0));

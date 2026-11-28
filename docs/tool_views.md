@@ -77,8 +77,14 @@ noise level it measured (built, in the settings bar); Split FFT (opens on it); R
 ### FFT peak mask (Bragg)
 Rebuilt 25 Nov (`docs/bragg_design.md`): the FFT of its input beside the image, apertures placed
 by hand as spots, hexagons or rectangles with their orders, fitted with the engine's lattice fit,
-Keep and Remove, twist and moiré. Residual shows what lies between the lattice spots. Automatic
-picking stays set aside: on a real WS2 image it picked 106 spots.
+Keep and Remove, twist and moiré, boxes drawn on the FFT. Residual shows what lies between the
+lattice spots. Outputs shows each output side by side. Automatic picking stays set aside: on a
+real WS2 image it picked 106 spots.
+
+### Strain (GPA)
+Settings: Output, Mask, Axes; its two spots come from a Bragg lattice. Maps (built 28 Nov): every
+map at once, strain and rotation in a diverging map, shear in OKLCH with its key. Missing: a
+reference area drawn on the image; the main view in a diverging map for strain.
 
 ### Background flatten
 Settings: Method and its one setting. Want: the background it takes off, as an image (Residual

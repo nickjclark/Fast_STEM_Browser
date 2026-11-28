@@ -1064,7 +1064,7 @@ using, with their settings and on/off state.
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
-| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice |
+| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice. See below |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots and lattices placed on the FFT | Keeps or removes soft discs around the spots placed and their mirror spots. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
@@ -1077,6 +1077,22 @@ using, with their settings and on/off state.
 Window shapes are offered where they change the result in a useful way. Median and despike have
 no Gaussian-weighted window, because a weighted median would be many times slower. CLAHE's tiles
 stay rectangular, because it blends between neighbouring tiles on a grid.
+
+**Strain (GPA).**
+- Needs a lattice fitted in an FFT peak mask (Bragg) in the same stack; its first two spots are
+  used.
+- **Mask** is the Gaussian round each spot, as a fraction of the spot's distance from the centre:
+  smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a twisted WS2
+  bilayer (8 Mx bright field, 2048 px) 0.2 was swamped by noise where the fringes fade; 0.08 to
+  0.1 showed the network of domain walls.
+- **Axes** turns x and y (degrees, towards y) for εxx, εyy and εxy; the other maps don't depend
+  on it.
+- **Maps** on the view bar shows every map at once at up to 512 px: the strains and rotation in a
+  diverging map from minus to plus the limit in each label (the 99th percentile of its size), and
+  the shear in colour, with its key: the hue is the direction of greatest shear, once round every
+  90 degrees (the two directions of greatest shear are 90 degrees apart), the lightness its size;
+  black is none. In the key, the direction is the angle round the centre and the size the distance
+  out.
 
 **FFT filter.**
 - Set aside: a sentence above the settings saying what they keep and remove. Nick asked for no

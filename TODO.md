@@ -141,9 +141,12 @@ Strain (GPA)
       directions; or exx, eyy, exy and rotation (axes can be turned); or hydrostatic strain,
       maximum shear and rotation. Built 28 Nov as the Strain (GPA) filter, against the whole
       image (its median); tested on made-up lattices
-- [ ] GPA still to do: a reference area drawn by hand; turning the x and y axes; shear in OKLCH
-      (hue its direction, once round per 90 degrees, lightness its size, with a key); a
-      diverging colour map for strain; trying it on a real interface or bilayer
+- [x] GPA, built 28 Nov: Axes turns x and y; the Maps view with strain in a diverging map and
+      shear in OKLCH (hue its direction, once round per 90 degrees, lightness its size) with a
+      key; tried on a twisted WS2 bilayer (`examples/gpa_check.rs`): Mask 0.2 was swamped by
+      noise, 0.08 to 0.1 showed the domain-wall network, so the default is now 0.1
+- [ ] GPA still to do: a reference area drawn by hand; the main view in a diverging map for strain
+      (now only in the Maps view)
 
 Getting results out
 - [x] Tables as CSV: measurements, profiles, the radial profile, lattice spacings and angles

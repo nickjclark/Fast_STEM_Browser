@@ -175,7 +175,7 @@ impl Filter for Bragg {
             w[OUTPUT] = Value::Choice(out);
             let data = self.apply(&plane, &w, &cx)?;
             let (lo, hi) = dsp::robust_range(&data);
-            tiles.push(Tile { label: OUTPUTS[out].to_string(), w: sw, h: sh, data, range: Some([lo, hi]), keep: None, left_out: false });
+            tiles.push(Tile { label: OUTPUTS[out].to_string(), w: sw, h: sh, data, range: Some([lo, hi]), keep: None, left_out: false, rgba: None });
         }
         Ok(ToolData { tiles: vec![TileGroup { title: "Outputs".into(), columns: tiles.len(), tiles }], ..Default::default() })
     }

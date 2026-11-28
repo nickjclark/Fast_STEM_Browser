@@ -93,6 +93,8 @@ pub struct Tile {
     pub keep: Option<usize>,
     /// The component it shows is left out of the result.
     pub left_out: bool,
+    /// Its own colours, RGBA, in place of grey from `data` and `range`.
+    pub rgba: Option<Vec<u8>>,
 }
 
 /// Small images under one heading, in rows of `columns`.

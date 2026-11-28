@@ -8,12 +8,17 @@
 //! Phi of the two phase gradients, the displacement gradient is D = -(1 / 2 pi) G^-1 Phi, from
 //! which the strain tensor, rotation and invariants follow. The reference is the whole image:
 //! the median phase gradient is taken off (the median, as the edges are unreliable), so strain is
-//! against the image's typical lattice.
+//! against the image's typical lattice. Axes turns x and y for exx, eyy and exy.
+//!
+//! The Maps view shows every map at once: strains and rotation in a diverging map, and the shear
+//! in OKLCH (Nick, 28 Nov): its hue the direction of greatest shear, once round per 90 degrees as
+//! the two such directions are 90 degrees apart, its lightness the size.
 
 use rayon::prelude::*;
 use realfft::num_complex::Complex;
 
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, ParamDef, Params, Plane, Stop, Unit, Value, dsp, spectral};
+use super::tool_data::{Tile, TileGroup, ToolData};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, ParamDef, Params, Plane, Stop, Unit, Value, ViewKind, dsp, spectral};
 
 type C = Complex<f32>;
 
@@ -23,6 +28,8 @@ pub const MASK: usize = 1;
 /// Hidden: the two spots, [g1x, g1y, g2x, g2y] in cycles per pixel, set by the window from a
 /// Bragg lattice in the stack.
 pub const SPOTS: usize = 2;
+/// The x axis's direction for exx, eyy and exy, in degrees from the image's x (towards its y).
+pub const AXES: usize = 3;
 
 const OUTPUTS: &[&str] = &["Along spot 1", "Along spot 2", "εxx", "εyy", "εxy", "Rotation", "Hydrostatic", "Max shear"];
 
@@ -96,8 +103,9 @@ fn phase_gradient(spec: &[C], w: usize, h: usize, g: [f64; 2], sigma: f64, stop:
 }
 
 /// Every map at once at each pixel: along spot 1, along spot 2, exx, eyy, exy, rotation
-/// (radians), hydrostatic, max shear. Strains are fractions.
-pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
+/// (radians), hydrostatic, max shear. Strains are fractions. x and y are the image's, turned by
+/// `axes` radians (towards y) for exx, eyy and exy.
+pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
     let det = g[0][0] * g[1][1] - g[0][1] * g[1][0];
     if det.abs() < 1e-12 {
         return Err(FilterError::Msg("The two spots are in one line".into()));
@@ -129,6 +137,7 @@ pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, stop: 
         [v[0] / n, v[1] / n]
     };
     let (u1, u2) = (unit(g[0]), unit(g[1]));
+    let (sa, ca) = axes.sin_cos();
     Ok(d1
         .par_iter()
         .zip(d2.par_iter())
@@ -143,12 +152,164 @@ pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, stop: 
             let along = |u: [f64; 2]| u[0] * u[0] * dxx + 2.0 * u[0] * u[1] * exy + u[1] * u[1] * dyy;
             let rot = 0.5 * (dyx - dxy);
             let shear = (0.25 * (dxx - dyy).powi(2) + exy * exy).sqrt();
-            [along(u1), along(u2), dxx, dyy, exy, rot, 0.5 * (dxx + dyy), shear].map(|x| x as f32)
+            // The strain on the turned axes: R e R^T.
+            let xx = dxx * ca * ca + 2.0 * exy * sa * ca + dyy * sa * sa;
+            let yy = dxx * sa * sa - 2.0 * exy * sa * ca + dyy * ca * ca;
+            let xy = (dyy - dxx) * sa * ca + exy * (ca * ca - sa * sa);
+            [along(u1), along(u2), xx, yy, xy, rot, 0.5 * (dxx + dyy), shear].map(|x| x as f32)
         })
         .collect())
 }
 
+/// sRGB (0 to 255) of an OKLCH colour: lightness 0 to 1, chroma, hue in radians. Chroma is taken
+/// down until the colour is inside sRGB, so the lightness and hue are kept.
+pub fn oklch_rgb(l: f64, c: f64, hue: f64) -> [u8; 3] {
+    let linear = |c: f64| {
+        let (a, b) = (c * hue.cos(), c * hue.sin());
+        let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+        let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+        let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+        let (l3, m3, s3) = (l_.powi(3), m_.powi(3), s_.powi(3));
+        [
+            4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+            -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+            -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+        ]
+    };
+    let inside = |v: [f64; 3]| v.iter().all(|x| (-1e-6..=1.0 + 1e-6).contains(x));
+    let mut rgb = linear(c);
+    if !inside(rgb) {
+        let (mut lo, mut hi) = (0.0, c);
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if inside(linear(mid)) { lo = mid } else { hi = mid }
+        }
+        rgb = linear(lo);
+    }
+    let encode = |x: f64| {
+        let x = x.clamp(0.0, 1.0);
+        let v = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round() as u8
+    };
+    rgb.map(encode)
+}
+
+/// Lightness of the shear colours: no shear, and the largest shown.
+const SHEAR_DARK: f64 = 0.12;
+const SHEAR_LIGHT: f64 = 0.92;
+/// Their chroma, where sRGB has room for it.
+const SHEAR_CHROMA: f64 = 0.14;
+
+/// The colour of a shear: `size` 0 to 1 of the largest shown, `direction` that of greatest shear
+/// in radians. The hue goes once round per 90 degrees of direction.
+pub fn shear_colour(size: f64, direction: f64) -> [u8; 3] {
+    let t = size.clamp(0.0, 1.0);
+    oklch_rgb(SHEAR_DARK + (SHEAR_LIGHT - SHEAR_DARK) * t, SHEAR_CHROMA * t.sqrt(), 4.0 * direction)
+}
+
+/// The direction of greatest shear, in radians, from exx, eyy and exy on the image's axes: 45
+/// degrees from the first principal axis.
+pub fn shear_direction(exx: f64, eyy: f64, exy: f64) -> f64 {
+    0.5 * (2.0 * exy).atan2(exx - eyy) + std::f64::consts::FRAC_PI_4
+}
+
+/// The key to the shear colours, `side` pixels square, RGBA: the direction is the angle round
+/// the centre (x to the right, y down, as on the image), the size the distance out from it.
+pub fn shear_key(side: usize) -> Vec<u8> {
+    let c = (side as f64 - 1.0) / 2.0;
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let (dx, dy) = (x as f64 - c, y as f64 - c);
+            let r = dx.hypot(dy) / c.max(1.0);
+            if r > 1.0 {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let [a, b, d] = shear_colour(r, dy.atan2(dx));
+                out.extend_from_slice(&[a, b, d, 255]);
+            }
+        }
+    }
+    out
+}
+
+/// The 99th percentile of the size of these values: the limit a map is shown to.
+fn limit_of(v: impl Iterator<Item = f32>) -> f32 {
+    let mut a: Vec<f32> = v.filter(|x| x.is_finite()).map(f32::abs).collect();
+    if a.is_empty() {
+        return 1.0;
+    }
+    let k = (a.len() as f64 * 0.99) as usize;
+    let k = k.min(a.len() - 1);
+    a.select_nth_unstable_by(k, f32::total_cmp);
+    a[k].max(1e-9)
+}
+
+/// What a map is shown in: percent for strains, degrees for rotation.
+fn shown_value(o: usize, v: f32) -> f32 {
+    if o == 5 { v.to_degrees() } else { v * 100.0 }
+}
+
+/// Its view of its own.
+const VIEWS: &[LayerView] = &[LayerView { name: "Maps", kind: ViewKind::Tiles, follows: &[] }];
+/// Maps view pictures are at most this many pixels across.
+const MAP_SIDE: usize = 512;
+
 impl Filter for Gpa {
+    fn views(&self) -> &'static [LayerView] {
+        VIEWS
+    }
+    /// Every map at once, small: the strains and rotation in a diverging map from minus to plus
+    /// their limit, the shear in its colours, and the key to those.
+    fn tool_data(&self, p: &Plane, v: &Params, _info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
+        let Some(g) = spots(v) else { return Ok(ToolData::default()) };
+        let k = p.w.max(p.h).div_ceil(MAP_SIDE).max(1);
+        let (small, sw, sh) = dsp::box_down(&p.data, p.w, p.h, k);
+        let g = [[g[0][0] * k as f64, g[0][1] * k as f64], [g[1][0] * k as f64, g[1][1] * k as f64]];
+        if g.iter().any(|q| q[0].hypot(q[1]) >= 0.5) || !small.iter().all(|x| x.is_finite()) {
+            return Ok(ToolData::default());
+        }
+        let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
+        let m = maps(&small, sw, sh, g, v[MASK].num(), axes, stop)?;
+        let lut = colormaps::Colormap::ICEBURN.lut();
+        let mut tiles = Vec::new();
+        for o in 0..7 {
+            let data: Vec<f32> = m.iter().map(|q| shown_value(o, q[o])).collect();
+            let lim = limit_of(data.iter().copied());
+            let rgba = data
+                .iter()
+                .flat_map(|x| {
+                    let t = if x.is_finite() { ((x / lim + 1.0) * 0.5).clamp(0.0, 1.0) } else { 0.5 };
+                    let [r, gg, b] = lut[(t * (lut.len() - 1) as f32).round() as usize];
+                    [r, gg, b, 255]
+                })
+                .collect();
+            tiles.push(Tile { label: format!("{}  ±{lim:.2} {}", OUTPUTS[o], unit_of(o)), w: sw, h: sh, data, range: Some([-lim, lim]), keep: None, left_out: false, rgba: Some(rgba) });
+        }
+        // The shear, in its colours, on the image's axes.
+        let lim = limit_of(m.iter().map(|q| q[7]));
+        let back = |q: &[f32; 8]| {
+            // exx, eyy and exy on the image's axes again.
+            let (sa, ca) = (-axes).sin_cos();
+            let (xx, yy, xy) = (q[2] as f64, q[3] as f64, q[4] as f64);
+            let ex = xx * ca * ca + 2.0 * xy * sa * ca + yy * sa * sa;
+            let ey = xx * sa * sa - 2.0 * xy * sa * ca + yy * ca * ca;
+            let exy = (yy - xx) * sa * ca + xy * (ca * ca - sa * sa);
+            shear_direction(ex, ey, exy)
+        };
+        let rgba = m
+            .iter()
+            .flat_map(|q| {
+                let [r, gg, b] = shear_colour(q[7] as f64 / lim as f64, back(q));
+                [r, gg, b, 255]
+            })
+            .collect();
+        let data: Vec<f32> = m.iter().map(|q| q[7] * 100.0).collect();
+        tiles.push(Tile { label: format!("Shear  {:.2} %", lim * 100.0), w: sw, h: sh, data, range: Some([0.0, lim * 100.0]), keep: None, left_out: false, rgba: Some(rgba) });
+        let side = 96;
+        tiles.push(Tile { label: "Shear key".into(), w: side, h: side, data: vec![0.0; side * side], range: Some([0.0, 1.0]), keep: None, left_out: false, rgba: Some(shear_key(side)) });
+        Ok(ToolData { tiles: vec![TileGroup { title: "Maps".into(), columns: 3, tiles }], ..Default::default() })
+    }
     fn output_is_other_quantity(&self, _: &Params) -> bool {
         true
     }
@@ -167,9 +328,10 @@ impl Filter for Gpa {
     fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
         vec![
             ParamDef { label: "Output", kind: Kind::Choice(OUTPUTS), default: Value::Choice(2), show_if: None },
-            ParamDef { label: "Mask", kind: Kind::Num { min: 0.05, max: 0.5, log: false, int: false, unit: Unit::None }, default: Value::Num(0.2), show_if: None },
+            ParamDef { label: "Mask", kind: Kind::Num { min: 0.05, max: 0.5, log: false, int: false, unit: Unit::None }, default: Value::Num(0.1), show_if: None },
             // Never shown: the window sets it from a Bragg lattice.
             ParamDef { label: "Spots", kind: Kind::Points, default: Value::Weights(vec![]), show_if: Some((OUTPUT, &[])) },
+            ParamDef { label: "Axes", kind: Kind::Typed { min: -90.0, max: 90.0, suffix: "°" }, default: Value::Num(0.0), show_if: Some((OUTPUT, &[2, 3, 4])) },
         ]
     }
     fn summary(&self, v: &Params, _: &ImageInfo) -> String {
@@ -180,8 +342,7 @@ impl Filter for Gpa {
         None
     }
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
-        let Value::Weights(s) = &v[SPOTS] else { return Err(FilterError::Msg("Needs a lattice fitted in an FFT peak mask".into())) };
-        let [g1x, g1y, g2x, g2y] = s[..] else { return Err(FilterError::Msg("Needs a lattice fitted in an FFT peak mask".into())) };
+        let Some([[g1x, g1y], [g2x, g2y]]) = spots(v) else { return Err(FilterError::Msg("Needs a lattice fitted in an FFT peak mask".into())) };
         if !p.data.iter().all(|x| x.is_finite()) {
             return Err(FilterError::Msg("Image has NaN or infinite values".into()));
         }
@@ -190,11 +351,18 @@ impl Filter for Gpa {
         if g.iter().any(|q| q[0].hypot(q[1]) >= 0.5) {
             return Err(FilterError::Msg("A spot is past this preview's resolution".into()));
         }
-        let m = maps(&p.data, p.w, p.h, g, v[MASK].num(), cx.stop)?;
+        let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
+        let m = maps(&p.data, p.w, p.h, g, v[MASK].num(), axes, cx.stop)?;
         let o = v[OUTPUT].choice().min(OUTPUTS.len() - 1);
-        let scale = if o == 5 { 180.0 / std::f32::consts::PI } else { 100.0 };
-        Ok(m.par_iter().map(|q| q[o] * scale).collect())
+        Ok(m.par_iter().map(|q| shown_value(o, q[o])).collect())
     }
+}
+
+/// The two spots the window set from a Bragg lattice, in cycles per pixel of the full image.
+fn spots(v: &Params) -> Option<[[f64; 2]; 2]> {
+    let Some(Value::Weights(s)) = v.get(SPOTS) else { return None };
+    let [a, b, c, d] = s[..] else { return None };
+    Some([[a, b], [c, d]])
 }
 
 #[cfg(test)]
@@ -230,7 +398,7 @@ mod tests {
         let flat = lattice(n, g, 0.0, 0.0);
         let stretched = lattice(n, g, 0.02, 0.0);
         let img: Vec<f32> = (0..n * n).map(|i| if i % n >= n / 2 { stretched[i] } else { flat[i] }).collect();
-        let m = maps(&img, n, n, g, 0.2, &Stop::never()).unwrap();
+        let m = maps(&img, n, n, g, 0.2, 0.0, &Stop::never()).unwrap();
         let at = |x: usize, y: usize, k: usize| m[y * n + x][k] as f64;
         let (right, left) = (at(3 * n / 4, n / 2, 2), at(n / 4, n / 2, 2));
         assert!(right - left > 0.015 && right - left < 0.025, "exx {left} | {right}");
@@ -243,11 +411,49 @@ mod tests {
         let n = 256;
         let g = [[1.0 / 8.0, 0.0], [0.0, 1.0 / 10.0]];
         // Uniform: against itself nothing, whatever the turn.
-        let m = maps(&lattice(n, g, 0.0, 0.0), n, n, g, 0.2, &Stop::never()).unwrap();
+        let m = maps(&lattice(n, g, 0.0, 0.0), n, n, g, 0.2, 0.0, &Stop::never()).unwrap();
         for k in 0..8 {
             assert!(middle(&m, n, k).abs() < 1e-3, "map {k}: {}", middle(&m, n, k));
         }
         // Two spots in one line are refused.
-        assert!(maps(&lattice(n, g, 0.0, 0.0), n, n, [[0.1, 0.0], [0.2, 0.0]], 0.2, &Stop::never()).is_err());
+        assert!(maps(&lattice(n, g, 0.0, 0.0), n, n, [[0.1, 0.0], [0.2, 0.0]], 0.2, 0.0, &Stop::never()).is_err());
+    }
+
+    #[test]
+    fn turned_axes_see_a_stretch_along_x_as_shared_out() {
+        let n = 256;
+        let g = [[1.0 / 8.0, 0.0], [0.0, 1.0 / 10.0]];
+        let flat = lattice(n, g, 0.0, 0.0);
+        let stretched = lattice(n, g, 0.02, 0.0);
+        let img: Vec<f32> = (0..n * n).map(|i| if i % n >= n / 2 { stretched[i] } else { flat[i] }).collect();
+        let at = |m: &[[f32; 8]], k: usize| m[(n / 2) * n + 3 * n / 4][k] as f64 - m[(n / 2) * n + n / 4][k] as f64;
+        let m0 = maps(&img, n, n, g, 0.2, 0.0, &Stop::never()).unwrap();
+        // Axes at 45 degrees: a stretch e along x is e/2 on each and -e/2 shear between them.
+        let m45 = maps(&img, n, n, g, 0.2, std::f64::consts::FRAC_PI_4, &Stop::never()).unwrap();
+        let e = at(&m0, 2);
+        assert!((at(&m45, 2) - e / 2.0).abs() < 0.002 && (at(&m45, 3) - e / 2.0).abs() < 0.002, "{} {}", at(&m45, 2), at(&m45, 3));
+        assert!((at(&m45, 4) + e / 2.0).abs() < 0.002, "{}", at(&m45, 4));
+        // What doesn't depend on the axes doesn't change.
+        for k in [0, 1, 5, 6, 7] {
+            assert!((at(&m45, k) - at(&m0, k)).abs() < 1e-6, "map {k}");
+        }
+    }
+
+    #[test]
+    fn shear_colours_are_dark_for_none_and_go_round_once_per_90_degrees() {
+        let none = shear_colour(0.0, 0.3);
+        assert!(none.iter().all(|c| *c < 40), "{none:?}");
+        // The same hue 90 degrees on, a different one 45 degrees on.
+        let q = std::f64::consts::FRAC_PI_2;
+        assert_eq!(shear_colour(0.8, 0.2), shear_colour(0.8, 0.2 + q));
+        assert_ne!(shear_colour(0.8, 0.2), shear_colour(0.8, 0.2 + q / 2.0));
+        // Larger is lighter.
+        let sum = |c: [u8; 3]| c.iter().map(|x| *x as u32).sum::<u32>();
+        assert!(sum(shear_colour(1.0, 0.2)) > sum(shear_colour(0.5, 0.2)));
+        // White and black come out as such.
+        assert_eq!(oklch_rgb(1.0, 0.0, 0.0), [255, 255, 255]);
+        assert_eq!(oklch_rgb(0.0, 0.0, 0.0), [0, 0, 0]);
+        // A pure shear exy along the axes: greatest shear along x (and y).
+        assert!(shear_direction(0.0, 0.0, 0.01).rem_euclid(q).abs() < 1e-9 || (shear_direction(0.0, 0.0, 0.01).rem_euclid(q) - q).abs() < 1e-9);
     }
 }

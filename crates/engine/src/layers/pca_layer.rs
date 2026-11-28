@@ -257,6 +257,7 @@ fn tiles(model: &PatchModel, channels: &[&[f32]], k: usize, out: &[usize]) -> Ve
             range: None,
             keep: Some(c + 1),
             left_out: out.contains(&(c + 1)),
+            rgba: None,
         })
         .collect();
     let examples = model.example_patches(channels, k, SHOWN_PATCHES);
@@ -270,7 +271,7 @@ fn tiles(model: &PatchModel, channels: &[&[f32]], k: usize, out: &[usize]) -> Ve
         })
         .collect();
     let row = |name: &str, pick: fn(&pca_core::patch::ExamplePatch) -> &Vec<f32>| -> Vec<Tile> {
-        examples.iter().zip(&pair).map(|(e, r)| Tile { label: name.to_string(), w: p, h: p, data: pick(e).clone(), range: Some(*r), keep: None, left_out: false }).collect()
+        examples.iter().zip(&pair).map(|(e, r)| Tile { label: name.to_string(), w: p, h: p, data: pick(e).clone(), range: Some(*r), keep: None, left_out: false, rgba: None }).collect()
     };
     let mut patches = row("Measured", |e| &e.measured);
     patches.extend(row(&format!("Rebuilt, {k}"), |e| &e.rebuilt));
@@ -315,7 +316,7 @@ fn sample_patches(img: &Plane, peaks: &[[u32; 2]], side: usize, count: usize, ro
     TileGroup {
         title: format!("{side} × {side} px"),
         columns: 6,
-        tiles: picked.into_iter().map(|data| Tile { label: String::new(), w: side, h: side, data, range: Some(range), keep: None, left_out: false }).collect(),
+        tiles: picked.into_iter().map(|data| Tile { label: String::new(), w: side, h: side, data, range: Some(range), keep: None, left_out: false, rgba: None }).collect(),
     }
 }
 
