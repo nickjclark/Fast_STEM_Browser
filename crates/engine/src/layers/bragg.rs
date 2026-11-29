@@ -123,12 +123,13 @@ fn shape_code(s: Shape) -> f64 {
 }
 
 /// The finest real-space spacing, in pixels, of the first lattice among these objects: the
-/// smallest 1 / |g| of its first-order spots.
+/// smaller 1 / |g| of its two basis spots. Not of every first-order spot: for a rectangular or
+/// oblique lattice those include the diagonal (1, 1), finer than either spacing (8.9 px, not
+/// 10, for 0.1 and 0.05 cycles a pixel).
 pub fn finest_spacing(list: &[Object]) -> Option<f64> {
     let o = list.iter().find(|o| matches!(o.shape, Shape::Lattice(_)))?;
-    let Shape::Lattice(kind) = o.shape else { return None };
-    let g = lattice_spots(kind, o.g, 1, [0.5, 0.5]).into_iter().map(|(_, _, q)| q[0].hypot(q[1])).fold(0.0f64, f64::max);
-    (g > 0.0).then(|| 1.0 / g)
+    let g = o.g.iter().map(|q| q[0].hypot(q[1])).fold(0.0f64, f64::max);
+    (g > 0.0 && g.is_finite()).then(|| 1.0 / g)
 }
 
 /// The objects stored in the setting. Anything that doesn't read as an object is skipped.
@@ -399,7 +400,11 @@ mod tests {
     fn the_finest_spacing_is_of_the_first_lattice_s_first_order() {
         // A rectangular lattice of 0.1 and 0.05 cycles a pixel: 10 px is the finest.
         let list = [Object::spot([0.3, 0.0], true), Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.05]], 3, true)];
-        assert!((finest_spacing(&list).unwrap() - 1.0 / (0.1f64.hypot(0.05))).abs() < 1e-9 || (finest_spacing(&list).unwrap() - 10.0).abs() < 1e-9);
+        assert!((finest_spacing(&list).unwrap() - 10.0).abs() < 1e-9);
+        // Hexagonal, 0.1 cycles a pixel at 0 and 120 degrees: 10 px.
+        let (s, c) = 120f64.to_radians().sin_cos();
+        let hex = Object::lattice(LatticeKind::Hexagonal, [[0.1, 0.0], [0.1 * c, 0.1 * s]], 2, true);
+        assert!((finest_spacing(&[hex]).unwrap() - 10.0).abs() < 1e-9);
         assert_eq!(finest_spacing(&[Object::spot([0.3, 0.0], true)]), None);
     }
 
