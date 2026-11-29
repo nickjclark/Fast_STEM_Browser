@@ -35,16 +35,16 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
 - [ ] Interface pass, 29 Nov (`docs/archive/interface_pass_2026-11-29.md`): wording changed; left
       for Nick: one name for the filters' window-shape settings (needs the saved names mapped),
       a dozen naming choices, the Mac's delete key, and nine things to judge by looking
-- [ ] Full review, night of 28 Nov (`docs/archive/full_review_2026-11-28_night.md`): 44 findings,
-      three of which can close the program (comparing filters on an image with a hand-set pixel
-      size; a damaged TIFF while browsing; a 4D file on a Thunderbolt or network disk that goes
-      away). Nick chooses the bugs. Speed items done since in the speed pass: 34 to 37, 41, 43
-      and 44 (Strain at full size, Bragg's mask stamping, background FFTs, the Mains pool, undo
-      snapshots, a one-row 4D scan, one open per 4D thumbnail); the others say why not
-- [ ] Review of the branch's changes, late on 28 Nov (`docs/archive/review_2026-11-28.md`, "Fourth
-      round"): ten findings, four of them bugs in that day's work (Patch-PCA's left-out list undone
-      after a refit; Patch-PCA refitting on every Bragg edit; one unreadable entry stopping a folder
-      watch; Set scale on a 4D scan image). Nothing changed for it: choose what to fix
+- [x] Full review, night of 28 Nov (`docs/archive/full_review_2026-11-28_night.md`): 44 findings.
+      All 33 bugs fixed on 29 Nov, the three that could close the program first ("Fixed on 29
+      Nov" there). Speed items done in the speed pass: 34 to 37, 41, 43 and 44; the others say why
+      not
+- [ ] Try in the window what the night review's fixes change: a file hidden by the name filter
+      (channels, Left and Right), Set scale on a 4D scan image, Rebuild from with centre of mass or
+      SSB on screen, FFT measurements after Set scale, Strain's Maps and Bragg's Outputs on a large
+      image with a fine lattice ("centre"), Undo after a Patch-PCA refit
+- [x] Review of the branch's changes, late on 28 Nov (`docs/archive/review_2026-11-28.md`, "Fourth
+      round"): all ten fixed on 29 Nov
 - [ ] Audit of 26 Nov (`docs/archive/audit_2026-11-26.md`): choose what to fix. Nothing in the code was
       changed for it
 - [ ] Noise2Void: try the view and the filter (`docs/viewer.md`, Noise2Void). Confirm or change

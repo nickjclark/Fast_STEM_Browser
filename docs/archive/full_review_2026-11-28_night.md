@@ -154,6 +154,25 @@ Smaller:
 44. **A 4D HDF5 file is opened three times for one thumbnail** (`reader.rs:247-248`,
     `sched.rs:165-166`, `:245-248`), each walking the whole chunk index.
 
+## Fixed on 29 Nov
+
+Every bug above, 1 to 33, on `review-2026-11-28`, each with a test where the code can be run
+without the window. Notes on the fixes that differ from the suggestion:
+- 7: 12 s on network drives (Windows: a share or a mapped drive; Linux and Mac: NFS, SMB and the
+  like from the mount table); a local disk keeps the two-poll rule.
+- 9: Maps and Outputs show the middle of the image at full detail when shrinking would lose the
+  lattice, titled "Maps, centre" and "Outputs, centre".
+- 13: the runs stopped are started again on the new mask.
+- 15: the background is the median of the pattern's edge.
+- 18: the files written stay; the message says how many ("Cancelled (3 of 8 saved)").
+- 19: a denoise given up on ends its trainer; the next use starts another.
+- 30: the measurement table has one row per quantity (value and unit); the lattice table's
+  spacings are numbers with the unit in the heading; both start with the UTF-8 mark.
+- 32: the record of the filters names a Noise2Void layer's model (`about`).
+
+Checked by building only, as they are in the window's own code: 11 (Rebuild from before the
+centre of mass, DPC and SSB) and 20 (the size read after the rename).
+
 ## The speed pass that followed
 
 Done, with tests: 34 (Strain makes only the map shown; reference medians from a sample; stop
