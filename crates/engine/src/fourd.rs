@@ -386,7 +386,7 @@ impl Cube {
                 stop.check().map_err(|_| "stopped".to_string())?;
                 let (y, x) = ((g / gw) * step + step / 2, (g % gw) * step + step / 2);
                 self.decode(y.min(sh - 1) * sw + x.min(sw - 1), sc)?;
-                Ok(sc.f.iter().map(|v| *v as f64).sum::<f64>() as f32)
+                Ok(total(&sc.f) as f32)
             })
             .collect();
         // A frame that can't be read shows as 0, as when holding; only none at all, or Stop, fails.
@@ -408,7 +408,7 @@ impl Cube {
             stop.check().map_err(|_| "stopped".to_string())?;
             for (j, o) in part.iter_mut().enumerate() {
                 self.decode(k * BLOCK + j, sc)?;
-                *o = sc.f.iter().map(|v| *v as f64).sum::<f64>() as f32;
+                *o = total(&sc.f) as f32;
             }
             Ok(())
         })?;
@@ -821,6 +821,19 @@ fn bin_into<T: Cell>(f: &[f32], w: usize, bin: usize, dh: usize, dw: usize, dst:
             *d = T::of(*v);
         }
     }
+}
+
+/// A pattern's total in 8 lanes (one chain of adds was 40 % of opening a small 4D file): the same
+/// for whole-number counts, which are exact either way.
+fn total(f: &[f32]) -> f64 {
+    let (c, rest) = f.as_chunks::<8>();
+    let mut acc = [0f64; 8];
+    for a in c {
+        for l in 0..8 {
+            acc[l] += a[l] as f64;
+        }
+    }
+    acc.iter().sum::<f64>() + rest.iter().map(|v| *v as f64).sum::<f64>()
 }
 
 /// Scan positions summed together by one core.
