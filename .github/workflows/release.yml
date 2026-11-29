@@ -30,6 +30,10 @@ jobs:
       - name: Build
         shell: pwsh
         run: .\scripts\build_share.ps1 -Target "$env:RUNNER_TEMP\build"
+      # Nothing is released unless every test passes.
+      - name: Test
+        shell: pwsh
+        run: cargo test --release --workspace
       - name: Package
         shell: pwsh
         run: |
@@ -60,6 +64,8 @@ jobs:
           echo "LIBTORCH=$RUNNER_TEMP/libtorch" >> "$GITHUB_ENV"
       - name: Build
         run: bash scripts/build_mac.sh
+      - name: Test
+        run: cargo test --release --workspace
       - name: Package
         run: |
           name="Fast_STEM_Browser-${{ github.ref_name }}-macos-arm64"
@@ -89,6 +95,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           bash scripts/build_linux.sh "$RUNNER_TEMP/out"
+      - name: Test
+        run: cargo test --release --workspace
       - name: Package
         run: |
           name="Fast_STEM_Browser-${{ github.ref_name }}-linux-x64"
