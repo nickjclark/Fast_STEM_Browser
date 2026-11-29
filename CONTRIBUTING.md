@@ -47,7 +47,7 @@ Switches for comparing paths on one computer:
 |---|---|
 | `RAYON_NUM_THREADS=N` | Use N threads |
 | `STEM_NO_GPU=1` | 4D PCA and NMF on the processor, not the graphics card |
-| `STEM_NO_AVX2=1` | 4D products without AVX2 |
+| `STEM_NO_AVX2=1` | 4D products through faer's matrix product, as on Apple silicon, not AVX2 |
 | `STEM_FFT_THREADS=N` | FFTs on at most N threads (8 by default; `examples/fft_speed.rs`) |
 | `N2V_FLOAT32=1` | Noise2Void in float32, not bfloat16 |
 | `FOURD_HANDLES=1` | 4D files read through file handles, as from a share |

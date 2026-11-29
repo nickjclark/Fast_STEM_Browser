@@ -17,7 +17,9 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
 - [ ] Review of 28 Nov (`docs/archive/review_2026-11-28.md`): its changes are on the branch
       `review-2026-11-28`. Test it on the Mac and the Ubuntu PC (`../STEM_Viewer_testing/`, outside
       git), try its four new checks in the window, then merge into `main`. Then choose what to fix
-      from its list
+      from its list. Mac: tests and timings done 29 Nov, with four speed changes on the branch
+      (`docs/archive/mac_speed_2026-11-29.md`, questions for Nick at its end); the window's checks
+      are still to do
 - [ ] Second round of 28 Nov, also on `review-2026-11-28` (six more reviews in
       `docs/archive/review_2026-11-28/reaudit_*.md`). To try in the window:
       - Noise2Void: Train / Stop and Use as filter as large buttons at the foot of the panel
@@ -538,24 +540,35 @@ results in the kit should be taken again after the 28 Nov evening's speed change
 - [ ] Filters at 2048² and 4096² on 2, 4 and all threads (`layers_bench --threads N`). Decides
       which filters to work on next: Wiener / ABSF (2048², Ryzen 9 9950X, 28 Nov 2026: 76 ms on
       32 threads, 144 ms on 2), the Gaussian local entropy, non-local means at large settings,
-      Patch-PCA with large patches
+      Patch-PCA with large patches. Mac (M4 Pro, 29 Nov): as fast as the 9950X or faster for
+      nearly every filter (Wiener / ABSF 53 ms at 2048², 118 ms at 4096²; Patch-PCA on Auto
+      1.1 s at 4096²); the Gaussian local entropy made 1.6 to 1.8 times faster everywhere (4096²,
+      window 9: 739 to 415 ms) and the median's bit select without BMI2 (a circle of radius 5,
+      about 25 %). Slowest left: non-local means at its largest settings (3.4 s at 4096²) and
+      median radius 25 (0.4 s at 4096²)
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
       threads. (Skipped when nothing shows it since 28 Nov: no measurement needed for that)
 - [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
       drag step on each pane, CoM, PCA and NMF (card and processor, 4 and all threads), SSB, Guess
-      (`fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`). On the Mac, PCA and NMF on its GPU
-      through wgpu, never timed yet. With 16 GB of memory: which binning is held, and is there
-      paging. Decides: f32 or f64, the Mac's GPU path. AVX2 products done 28 Nov: processor-only
+      (`fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`). Mac done 29 Nov
+      (`docs/archive/mac_speed_2026-11-29.md`): 24 GB holds it binned 4 x 4 (2 x 2 forced, macOS
+      compressed half of it: a pattern 87 ms); the products through faer, 2 to 3 times faster
+      without AVX2; the Mac's graphics not used when the copy doesn't fit, which there it never
+      does. Still for a 16 GB computer: which binning is held, and is there paging. Decides: f32
+      or f64; whether faer's product beats the AVX2 blocks on x86 (`STEM_NO_AVX2=1` on the 9950X).
+      AVX2 products done 28 Nov: processor-only
       PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s on the 9950X; the turn with least curl in
       under 1 ms instead of 70
 - [ ] The 2-D FFT on all threads with its thread limit at 4, 8, 16 and none (`fft_speed`,
       `STEM_FFT_THREADS`; in the kit's scripts), on the Mac and the Ubuntu PC. Decides: whether at
-      most 8 threads, chosen on the 9950X, suits them
+      most 8 threads, chosen on the 9950X, suits them. Mac (14 cores): 10 is 10 to 15 % faster
+      than 8 for the FFT alone, but the filters show no difference, so 8 stays. Ubuntu PC to do
 - [ ] 4D from a network share (`FOURD_HANDLES=1` on a local disk shows the same reading path):
       open and hold times. Decides: whether reading in larger blocks pays on a share
 - [ ] Noise2Void: denoise 512² to 4096² and with Average flips, and one training step, on CUDA, the
       Mac's GPU, and the processor with 2, 4 and 8 threads (`n2v_speed.py`). Decides: float32, TF32
-      or bfloat16; whether flips go as one batch; whether training on the processor is offered at all
+      or bfloat16; whether flips go as one batch; whether training on the processor is offered at all.
+      The Mac has no libtorch yet (`docs/mac_build.md`, "The Noise2Void trainer"): Nick to install it
 - [x] Patch-PCA at 2048² with 25 px and 123 px patches, 2, 4 and all threads: f32 for the
       randomised fit built 28 Nov (10.3 to 2.5 s on 32 threads, `crates/pca/README.md`)
 - [ ] Saving: 16-bit TIFF and compressed HSPY of a 4k image, a 16k image and a 100-frame series;

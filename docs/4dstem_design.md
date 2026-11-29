@@ -325,7 +325,20 @@ whole matrix runs at full speed, a small one streams. On the RTX 4080 SUPER (16 
 - 28 Nov, AVX2 on the processor: the products' blocks are compiled twice, plain and for AVX2, and
   the AVX2 version runs where the processor has it (`STEM_NO_AVX2=1` turns it off). Processor
   only, Ryzen 9 9950X, 32 threads: PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s; binned
-  2 x 2, 3.1 to 2.1 s and 3.9 to 2.9 s; the same results. Apple silicon runs the plain version.
+  2 x 2, 3.1 to 2.1 s and 3.9 to 2.9 s; the same results.
+- 29 Nov, without AVX2 (Apple silicon, ARM Linux, older x86, or `STEM_NO_AVX2=1`): each block
+  is turned into floats and handed to faer's matrix product, which has its own code for each
+  processor. Mac (M4 Pro, 14 cores), 094941 binned 4 x 4, processor only: PCA 2.6 to 1.0 s, NMF
+  4.0 to 2.4 s; on 4 threads PCA 4.1 to 1.3 s (the 9950X with AVX2: 1.3 s). The same weights and
+  misfit to 7 figures. On the 9950X the AVX2 blocks stay until this route is timed there
+  (`STEM_NO_AVX2=1` runs it).
+- 29 Nov, a card sharing main memory that can't keep the whole matrix (pieces made again for
+  every product) is not used: the processor does PCA and NMF. On the Mac (24 GB) there was never
+  room while the scan was held binned 4 x 4 (free memory about 7 GB, less 6 GB kept back): PCA
+  binned 8 x 8 took 1.5 to 2.3 s on its graphics against 0.31 s on the processor, binned 4 x 4
+  1.8 to 2.7 s against 0.87 s. With the whole matrix on its graphics, the M4 Pro's products
+  take as long as the processor's (`gpu/examples/speed.rs`: A x 73 ms, A^T y 83 ms; processor
+  72 and 72 ms).
 - Full 094941, 8 components: PCA 4.7 to 3.1 s, NMF 7.6 to 5.4 s; binned 4 x 4: 0.65 to 0.31 s
   and 1.34 to 1.07 s. NMF's own passes (90 to 135, on the compressed table) are 0.5 s binned
   and 1.6 s at full size, on the processor: small matrices, where the card would gain little

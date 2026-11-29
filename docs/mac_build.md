@@ -47,12 +47,14 @@ Start with a folder that is fully stored on the Mac.
 6. **Filters:** add a filter and drag its slider. Try Patch-PCA.
 7. **Videos:** Up and Down through a stack with no filter selected, and the frame slider with one.
 8. **Saving:** Save as `.hspy`, export a PNG, Copy all panels from the image's right-click menu.
-9. **4D-STEM:** open a MIB or HDF5 scan, PCA and NMF (the result should name the Mac's graphics,
-   not "processor"), SSB and Guess. The graphics share the Mac's memory, so the copy of the data
-   PCA and NMF work on is limited to what is free; beyond that its pieces are made again for
-   each pass, which is slower but never pushes memory out to disk.
+9. **4D-STEM:** open a MIB or HDF5 scan, PCA and NMF, SSB and Guess. The graphics share the
+   Mac's memory, so they get a copy of the data only when it fits in what is free; otherwise the
+   result names "processor", which is as fast on Apple silicon. On a 24 GB Mac holding the 17 GB
+   094941 scan (binned 4 x 4), it is always the processor: PCA about 0.5 to 1 s, NMF 1 to 2.4 s.
 10. **Dropbox online-only files:** only after the rest works. They should show a cloud mark and
-    must not start downloading. This detection is untested on a Mac.
+    must not start downloading. The mark the viewer reads (the file system's "dataless" flag) was
+    checked on 29 Nov with Dropbox under `~/Library/CloudStorage`: set on files kept online only,
+    cleared once downloaded. The cloud mark itself is still to be seen in the window.
 11. **Nothing saved:** with both options in File > Settings off, the viewer should leave nothing in
     `~/Library/Application Support/stem_browser_proto` or `~/Library/Caches/stem_browser_proto`.
 
