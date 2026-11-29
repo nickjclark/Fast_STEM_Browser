@@ -53,7 +53,7 @@ Keys:
 | Esc | Close a menu, or deselect the filters and go back to browsing |
 | Home, End, Page Up, Page Down | Jump |
 | Ctrl+S | Save |
-| Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand. Each image keeps its own history until the viewer closes; a drag is one step |
+| Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand (and whether it is for all images like it). Each image keeps its own history until the viewer closes; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
@@ -586,7 +586,12 @@ Also:
   would download it.
 - **Folder watching.** The open folder is listed again every second; a listing takes about
   1 ms.
-  - A new file appears once its size and time stop changing between two listings.
+  - A new file appears once its size and time stop changing between two listings. On a network
+    drive it must also stay the same for 12 s, as such drives report sizes a few seconds late.
+  - A subfolder that can't be read just then (a share gone, an online-only folder while Dropbox
+    isn't running) keeps the files it had; the rest of the folder keeps updating.
+  - Hidden and system files and folders are not listed (names starting with a dot, `__MACOSX`,
+    the recycle bin).
   - If the newest image was selected, the selection follows the newest file, for watching an
     acquisition. This works with either sort order.
   - If the selected file changes on disk, it is read again. Its filters are not carried over.
@@ -633,7 +638,8 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     now, up to its order) and × to delete it. With two lattices, a line gives the twist between
     them, the difference in spacing, and their moiré period and direction; **+ Moiré** adds the
     moiré as a lattice of its own, to keep or remove like the others. **Save CSV…** saves the
-    list (each spot or lattice: its spacings, directions, order, Keep or Remove). **Duplicate** adds a
+    list (each spot or lattice: its spacings, in nm or px as the heading says, directions, order,
+    Keep or Remove). **Duplicate** adds a
     second copy of the filter just above with Keep and Remove swapped, so two lattices can be
     split into two images. **Clear** removes everything.
   - **Keep and Remove**: with anything on Keep, only the kept apertures (and the image's mean)
@@ -643,7 +649,8 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
   - **Output**, in the settings bar: Keep/Remove (as above), **Lattice 1** to **4** (that lattice
     alone, whatever its Keep or Remove), or **The rest** (everything outside every aperture: the
     background and defects). **Outputs** on the view bar shows them all side by side, at up to
-    512 px. So one filter gives each lattice's image; Duplicate still makes a second filter.
+    512 px. On a large image with a fine lattice it shows the middle of the image at full detail
+    ("Outputs, centre"), as shrinking the whole image would lose the lattice. So one filter gives each lattice's image; Duplicate still makes a second filter.
     Save, Export TIFF and Export PNG can write every output at once (Each output, below).
   - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
     filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
@@ -718,7 +725,8 @@ alone, to the clipboard.
   0–65535. **PNG** and the clipboard use the colour map and contrast
   on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
 - **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
-  save leaves nothing behind (Each output keeps the files it has already written).
+  save leaves nothing behind. Each output keeps the files it has already written, and says how
+  many ("Cancelled (3 of 8 saved)").
 - **Closing the window during a save** asks whether to keep saving or stop and close. If the
   program ends anyway, it stops the save and removes the temporary file.
 - **If a save can't run,** it says why and Save stays usable. An Original too large for the
@@ -803,7 +811,8 @@ nm, the FFT, measurements, the scale bar, and saved files, which carry it.
 The ends of any measurement can be dragged afterwards, with or without a tool. Each is numbered
 and coloured; the panel under the image lists them with × to remove one (or Delete for the
 chosen one), **Clear all** to remove every one on this image and **Save CSV…** to save them as a
-table (number, tool, value), and opens whenever the image
+table (one row per quantity: number, tool, quantity, value and unit, such as a line's length and
+direction), and opens whenever the image
 has measurements or a tool is out. The plot takes exactly the panel's height, so dragging a
 profile never makes the panel taller. They are drawn into
 Copy all panels and the exported pictures as on screen. They belong to one image and channel, last for the
@@ -1104,7 +1113,8 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   or of an **Area**: choose Area, then drag a rectangle on the image (the drag after that pans
   again). The area is drawn on the image, labelled Reference, while the filter is selected;
   choose Area again to draw another, Whole image to go back.
-- **Maps** on the view bar shows every map at once at up to 512 px: the strains and rotation in a
+- **Maps** on the view bar shows every map at once at up to 512 px (on a large image with a fine
+  lattice, the middle of the image at full detail, "Maps, centre"): the strains and rotation in a
   diverging map from minus to plus the limit in each label (the 99th percentile of its size), and
   the shear in colour, with its key: the hue is the direction of greatest shear, once round every
   90 degrees (the two directions of greatest shear are 90 degrees apart), the lightness its size;
