@@ -384,8 +384,8 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - [ ] Keep finished frames when a stack is changed back (a whole-video Patch-PCA run is lost too)
 - [ ] Test the memory limit with a video too big for it, in the window
 - [ ] Saving a video with Patch-PCA processes every frame, which can take a while
-- [ ] Series over 2 GB (as float32) show only their first frames, and series are read whole before
-      playing: very long ones would want streaming
+- [ ] Series over 2 GB (as float32) show only their first frames: very long ones would want
+      streaming. A series now opens on its first frame and the rest follows with a count (29 Nov)
 
 ## Files and saving
 
@@ -396,15 +396,16 @@ Things only a person at the screen can check. Nick judges anything about the loo
 - [ ] Saving with filters: all channels, not just one
 - [ ] Saving the original without reading the whole file into memory
 - [ ] Which metadata a saved `.hspy` must carry for HyperSpy and the Python app
-- [ ] Old "no unit" shown for stacks already in the saved-thumbnail cache
+- [x] Old "no unit" shown for stacks already in the saved-thumbnail cache: every thumbnail made
+      again once (29 Nov)
 - [ ] SER/EMI and MRC: check against reference readers
 - [ ] Compressed files are decompressed whole each time they are opened (a thumbnail now opens
       them once, not twice: 28 Nov). Measured 28 Nov: 4 to 30 ms for the test files (a 2048 px
       image 8 ms, a 9-frame series 30 ms), so decompressing on several threads is set aside: a few
       milliseconds for the work
-- [ ] Images above about 32,000 px per side: the shrunk copy is over the GPU limit and skipped, so
-      zooming out that far shows false patterns
-- [ ] The thumbnail cache is never trimmed
+- [x] Images above about 32,000 px per side get a shrunk copy of 8 x 8 or more, which every card
+      takes (29 Nov)
+- [x] The thumbnail cache is kept to 2 GB, least recently used going first (29 Nov)
 - [ ] Online-only files can't be downloaded from the app
 - [ ] Folder watching polls once a second rather than using the system's change notifications
 
@@ -434,8 +435,7 @@ Things only a person at the screen can check. Nick judges anything about the loo
 
 - [x] N2V view (train, live image, Stop, Continue, presets, models) and the Noise2Void filter.
       Plan and messages in `docs/n2v_plan.md`
-- [ ] A saved filter stack recalls a Noise2Void filter without its model: store the model's path,
-      or ask for it
+- [x] A remembered filter stack keeps its Noise2Void model beside the settings file (29 Nov)
 - [x] Add-on downloaded by the viewer from pytorch.org (NVIDIA, processor only, Mac), only the
       libraries kept; Settings › Noise2Void add-on with Remove. One trainer for both Windows
       packages, checked on this PC with each (27 Nov)
@@ -490,37 +490,31 @@ The first review's lists (`docs/archive/review_2026-11-28.md`, "Not fixed yet") 
 notes (`docs/archive/review_2026-11-28/reaudit_*.md`) hold the detail, with file and line. What is
 left, most important first:
 
-Freezes and progress (`reaudit_freezes_progress.md`)
-- [ ] A large image not yet on the card is copied in one frame: 0.15-0.4 s at 16k. Show the shrunk
-      copy first, then copy in bands
-- [ ] Opening a series shows only "Reading…" until every frame is read, and reads can't be
-      stopped (the loader, the first review's bug 1): read the first frame first, a bar with
-      frames read, a stop per request
-- [ ] Measurements, the 4 x 4 shrunk copy of a full result, iCoM/iDPC, and Noise2Void's whole
-      pictures are worked out on the window's thread (15-400 ms on big images)
-- [ ] 4D progress: reading steps per 1 GB group and sits at 100 %, never says it is binning to
-      fit; SSB's bar sits at 0 % (progress is kept per thread); PCA and NMF stop reporting part-way;
-      failures show only inside the menus
-- [ ] Slow filters that report nothing (Wiener / ABSF, Median, local entropy, scan-line, despike,
-      CLAHE, FFT filter) leave the bar at 0 % until they finish; Patch-PCA's stage names are
-      thrown away; no time left anywhere but Noise2Void training
-- [ ] Moving to another folder keeps the old folder's files on screen until the new listing
-      arrives
-- [ ] Peaks and Component maps draw up to 200,000 dots a frame
+Freezes and progress (`reaudit_freezes_progress.md`), all done on 29 Nov:
+- [x] A large image is copied to the card shrunk copy first, the rest in slices
+- [x] A series opens on its first frame; the rest is read in pieces with a count ("reading 120 of
+      800"), and given up once it isn't wanted
+- [x] Measurements, the 4 x 4 shrunk copy, iCoM/iDPC and Noise2Void's whole pictures are worked
+      out off the window's thread
+- [x] 4D progress: reading moves frame by frame and says when it bins; SSB and PCA bars move;
+      failures show under the image
+- [x] Slow filters show their stage, how far and the time left; a filter that reports nothing
+      moves the bar on from its last time at that size
+- [x] Moving to another folder clears the old folder's files at once
+- [x] Peaks and Component maps zoomed out are painted as one picture
 
-Bugs and safety
-- [ ] On a Mac the 4D hold is sized from total memory, not free memory (`lib.rs` `memory_free`)
-- [ ] Noise2Void: Train after a run starts from scratch, Load model replaces, and Quit closes, all
-      without asking about a model not saved (`reaudit_workflow.md`, item 4)
-- [ ] Quit asks about nothing but a save: not training, an all-frames run or 4D results
-- [ ] The folder watcher moves the selection to a new file whatever you are doing
-- [ ] Patch-PCA's and scan-line correction's stored results hold one entry shared by every layer,
-      video and save (`reaudit_filters.md`, bug 1)
-- [ ] Two units tables disagree on Angstrom spellings, so filters treat some calibrated files as
-      uncalibrated (`reaudit_filters.md`, bug 2)
-- [ ] HyperSpy files named `.hdf5` or `.h5` can't be saved from, and Info is empty for them
-      (`reaudit_engine_files_4d.md`, bug 2)
-- [ ] The release workflow runs no tests (`reaudit_crates_tests_build.md`, bug 4)
+Bugs and safety, done on 29 Nov unless set aside:
+- [x] On a Mac the 4D hold is sized from free memory (`vm_stat`)
+- [ ] Set aside (Nick, 29 Nov: leave): Noise2Void's Train after a run, Load model and Quit don't
+      ask about a model not saved (`reaudit_workflow.md`, item 4)
+- [ ] Set aside (Nick, 29 Nov: leave): Quit asks about nothing but a save: not training, an
+      all-frames run or 4D results
+- [x] The folder watcher no longer moves the selection to new files. Following the newest file is
+      set aside (Nick, 29 Nov): live acquisition work is for a later branch or program
+- [x] Patch-PCA and scan-line correction keep their last three results
+- [x] One table of length units for every part of the viewer
+- [x] HyperSpy files named `.hdf5` or `.h5` can be saved from, and Info shows them
+- [x] The release workflow runs every test before packaging
 
 Repetition and organisation (each note's "the rest" list): the 4D background-job plumbing (eight
 near-identical blocks), every overlay drawn twice (screen and pictures), colouring written five
