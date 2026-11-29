@@ -1059,8 +1059,8 @@ A stack of live filters on the image, like an editable history. The original dat
 changed.
 
 **Using it** (Filters, on the right, under the FFT):
-- The **tools bar** has a menu per filter group (Denoise, FFT, Background, Contrast and
-  Channels), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
+- The **tools bar** has a menu per filter group (Denoise, FFT, Background, Contrast, Channels
+  and Combine), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
   menu bar lists them all. A new filter goes on top.
 - The list reads from the top: the top filter is applied last.
 - Click a row to select it and open it in place, with its main settings. One row is open at a
@@ -1079,6 +1079,11 @@ changed.
 - **Drag** a filter up or down to change the order. A line shows where it will land.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
+- **List or Nodes**, at the top: the same stack as boxes, the original at the bottom and the
+  result at the top. A wire on the left runs from each level a filter also reads (Mask's Apply
+  to, Blend's With, Patch-PCA's Patches from) into that filter. Click a box to select it, as a
+  row; the eye and × work as in the list. The selected filter's main settings are under the
+  boxes. Filters are moved in the list.
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
   at the next start. A saved stack can't yet be put on another file.

@@ -22,6 +22,7 @@ use crate::{App, Args, stats_json, view};
 pub(crate) mod follow;
 mod bragg_ui;
 mod gpa_ui;
+mod nodes;
 mod rows;
 pub(crate) mod saved;
 mod scripts;
@@ -130,6 +131,8 @@ pub struct LayerPanel {
     anchor: Option<u64>,
     /// The Original row is selected: the file's own image is on screen.
     original: bool,
+    /// The stack shown as nodes instead of the list.
+    nodes: bool,
     /// Where the open row's settings are, so that a click there doesn't count as empty space.
     open_area: Option<Rect>,
     before: bool,
@@ -211,6 +214,7 @@ impl LayerPanel {
             extras: Default::default(),
             cmp: Compare::default(),
             follow: follow::Follow::new(),
+            nodes: false,
             engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
             reg: Registry::builtin(),
             stacks: HashMap::new(),
@@ -1131,7 +1135,22 @@ impl App {
         }
         ui.add_space(6.0);
         let (Some(k), Some(info)) = (key, info) else { return };
-        self.layer_rows(ui, k, &info);
+        // The same stack two ways: the list, or nodes with the levels a filter also reads.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.selectable_label(self.layers.nodes, RichText::new("Nodes").size(11.0)).clicked() {
+                    self.layers.nodes = true;
+                }
+                if ui.selectable_label(!self.layers.nodes, RichText::new("List").size(11.0)).clicked() {
+                    self.layers.nodes = false;
+                }
+            });
+        });
+        if self.layers.nodes {
+            self.layer_nodes(ui, k, &info);
+        } else {
+            self.layer_rows(ui, k, &info);
+        }
         // What the engine is doing.
         ui.add_space(3.0);
         if let Some(st) = self.layers.video_key.and_then(|_| self.layers.video.status()) {

@@ -1,6 +1,9 @@
 # Filters as a node tree: an optional advanced mode
 
-Status: design for Nick (28 Nov 2026). Nothing here is built. Nick: "branching filters, like a
+Status: design for Nick (28 Nov 2026). Built on 29 Nov: any filter can read a second level of
+its stack (step 1's engine part), the joins Mask and Blend (step 2), and Nodes in the Filters
+panel, the stack shown as boxes with a wire for each second level (a first part of step 3:
+it shows and selects; branches, joins drawn by hand and outputs are still to come). Nick: "branching filters, like a
 node tree, as an advanced option could be interesting: processing different channels and
 applying them as masks for others with mix sliders. A big rework, so OK for now."
 
@@ -66,9 +69,31 @@ special.
 Steps 1 and 2 are useful on their own and carry little risk. Step 3 is the large one: a node
 editor (egui has some, such as egui-snarl, to try first rather than writing one).
 
+## Built, 29 Nov
+
+- **Second levels for every filter.** The engine works out the level a filter names
+  (`Filter::second_input`) for any filter, not only slow ones; video and saving already did.
+  A filter's result changes with that level because each level's key includes every filter
+  below it.
+- **Mask** (Combine): keeps a level (the original by default) where the filter below it is
+  bright or dark, the rest taken away by Strength. The filter below decides, so a blurred copy
+  can mask the original: Gaussian, then Mask applied to the original. Threshold in % of the range
+  or Auto (Otsu's split), Softness, Keep.
+- **Blend** (Combine): the filter below mixed with a level by Amount: with the original, how much
+  of a filter to keep.
+- **Nodes**: a switch at the top of the Filters panel, List by default. The stack as boxes from
+  the original to the result, with a wire on the left for each second level. Click to select, the
+  eye and × as in the list; the selected filter's main settings under the boxes.
+
+Next, in the order of the steps: another channel as a source (a box of its own, with its own
+filters: needs the engine to work per node, step 1's rest), then wires drawn by hand, then
+outputs as panes.
+
 ## Open choices for Nick
 
-1. Where the tree is drawn while editing: in the main area, or the bottom panel.
+1. Where the tree is drawn while editing: in the main area, or the bottom panel. For now in the
+   Filters panel, in place of the list (the "alternate view of the filter menu").
 2. Whether a saved file's recipe stores the tree (then only the viewer can read it back), or only
    the chain that made the saved image.
-3. Which joins first: Mask and Mix are the ones asked for.
+3. Which joins first: Mask and Mix are the ones asked for. Built: Mask, and Blend (a mix of two
+   levels); Channel mix already mixes channels.

@@ -202,7 +202,7 @@ impl App {
     }
 
     /// The open row: its main settings.
-    fn open_row(&mut self, ui: &mut egui::Ui, k: (u64, usize)) {
+    pub(super) fn open_row(&mut self, ui: &mut egui::Ui, k: (u64, usize)) {
         let Some(mut o) = self.open_layer().filter(|o| o.k == k) else { return };
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
             self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Main)

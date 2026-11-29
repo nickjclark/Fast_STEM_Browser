@@ -23,6 +23,7 @@
 | Strain (GPA)'s reference area, drawn on the image | `layers_ui/gpa_ui.rs` |
 | What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
 | The settings bar under the main view, and a layer row's main settings | `layers_ui/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `layers_ui.rs` |
+| The stack as nodes (Filters panel, Nodes) | `layers_ui/nodes.rs` (`layer_nodes`, `wires`) |
 | Comparison views (Before, After, Residual, splits) | `compare.rs` |
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`pane.rs`); never pick a number |
 | **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
