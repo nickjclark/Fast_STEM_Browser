@@ -290,6 +290,19 @@ fn a_strip_over_128_mib_opens() {
 }
 
 #[test]
+fn a_large_frame_read_in_blocks_comes_back_exactly() {
+    // 27 MB of 32-bit floats: read in blocks on every core, on Windows through several handles.
+    let d = folder("blocks");
+    let (w, h) = (2600, 2611);
+    let img: Vec<f32> = (0..w * h).map(|i| (i as f32 * 0.37).sin() * 1000.0 + (i / w) as f32).collect();
+    let p = d.join("blocks.tif");
+    export_tiff(&p, &Signal::image("Blocks", h, w, &img), &TiffOptions { depth: TiffDepth::Native, if_exists: IfExists::Replace }, &Job::new()).unwrap();
+    let back = reader::open(&p, 0).unwrap().frame().unwrap();
+    assert!(back == img, "the frame read back differs");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn compressed_and_colour_tiffs() {
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
     let d = folder("encoded");

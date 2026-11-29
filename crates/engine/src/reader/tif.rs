@@ -731,6 +731,7 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         layout: Layout::Contiguous { offset, frame_stride: 1 },
         stack: None,
         file: open_pixels(path).map_err(err)?,
+        path: path.to_path_buf(),
         mem,
     })
 }

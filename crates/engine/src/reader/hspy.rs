@@ -198,6 +198,7 @@ pub(super) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         layout: Layout::Contiguous { offset, frame_stride: 1 },
         stack: None,
         file,
+        path: path.to_path_buf(),
         mem,
     })
 }

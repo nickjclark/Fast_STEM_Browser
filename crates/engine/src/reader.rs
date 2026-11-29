@@ -108,6 +108,9 @@ pub struct Image {
     /// shape (rows, cols, frames).
     stack: Option<(Vec<(usize, usize, usize, u64)>, [usize; 3])>,
     file: File,
+    /// The file, to open more handles to: on Windows reads through one handle take turns.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    path: std::path::PathBuf,
     /// Compressed files: the whole dataset, decompressed, read once at open.
     mem: Option<Vec<u8>>,
 }
@@ -291,6 +294,7 @@ pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image
         layout: Layout::Contiguous { offset: 0, frame_stride: 1 },
         stack: None,
         file: open_pixels(path).map_err(err)?,
+        path: path.to_path_buf(),
         mem: Some(mem),
     })
 }
@@ -620,7 +624,7 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     } };
     let file = open_pixels(path).map_err(err)?;
     let spectra = emd_spectra(&f);
-    Ok(Image { w, h, frames, px, scale, unit, channels, channel, timing, missing_tiles, spectra, layout, stack, file, mem })
+    Ok(Image { w, h, frames, px, scale, unit, channels, channel, timing, missing_tiles, spectra, layout, stack, file, path: path.to_path_buf(), mem })
 }
 
 // ---------------------------------------------------------------- DM3 / DM4
@@ -685,6 +689,7 @@ fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
         layout: Layout::Contiguous { offset, frame_stride: 1 },
         stack: None,
         file,
+        path: path.to_path_buf(),
         mem: None,
     })
 }
@@ -809,10 +814,20 @@ fn floats(n: usize) -> Result<Vec<f32>, String> {
     if let Some(room) = crate::memory_room(0).filter(|r| size as u64 > *r) {
         return Err(format!("it needs {} of memory and {} is available", gb(size as u64), gb(room)));
     }
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|_| format!("it needs {} of memory, which is not available", gb(size as u64)))?;
-    v.resize(n, 0.0);
-    Ok(v)
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    // Zeroed by the system as pages are first touched, not by a pass over them here (5 ms for
+    // 64 MB on a Ryzen 9 9950X).
+    let layout = std::alloc::Layout::array::<f32>(n).map_err(|_| "the image is too large to hold in memory".to_string())?;
+    // SAFETY: the layout is not empty (n > 0).
+    let p = unsafe { std::alloc::alloc_zeroed(layout) } as *mut f32;
+    if p.is_null() {
+        return Err(format!("it needs {} of memory, which is not available", gb(size as u64)));
+    }
+    // SAFETY: allocated by the global allocator with the layout of n f32s, all zero, which is a
+    // valid f32.
+    Ok(unsafe { Vec::from_raw_parts(p, n, n) })
 }
 
 impl Image {
@@ -912,10 +927,109 @@ impl Image {
         Ok(())
     }
 
+    /// Frame 0 of a plain layout into `img`, in blocks of about 4 MB of the file, each decoded on
+    /// every core as it arrives. On Windows the blocks are read at once through up to four
+    /// handles (a 4096 px DM4 from the file cache: 18 to 6 ms on a Ryzen 9 9950X; from disk 28-34
+    /// to 17 ms); elsewhere one thread reads while the others decode, as reading on every core
+    /// was slower from a Mac's disk.
+    fn frame_blocks(&self, offset: u64, img: &mut [f32]) -> Result<(), String> {
+        use rayon::prelude::*;
+        let (w, h, b) = (self.w, self.h, self.px.bytes());
+        let row_bytes = w * b;
+        let rows = ((4 << 20) / row_bytes.max(1)).clamp(1, h.max(1));
+        let decode = |buf: &[u8], out: &mut [f32]| {
+            let part = (out.len() / w.max(1)).div_ceil(rayon::current_num_threads().max(1)).max(1);
+            buf.par_chunks(part * row_bytes).zip(out.par_chunks_mut(part * w)).for_each(|(s, o)| decode_into(self.px, s, 1, o));
+        };
+        #[cfg(windows)]
+        {
+            let blocks = h.div_ceil(rows);
+            let extra: Vec<File> = if blocks > 4 { (0..3).filter_map(|_| open_pixels(&self.path).ok()).collect() } else { Vec::new() };
+            let handles: Vec<&File> = std::iter::once(&self.file).chain(extra.iter()).collect();
+            return img.par_chunks_mut(rows * w).enumerate().try_for_each_init(Vec::new, |buf: &mut Vec<u8>, (k, out)| {
+                buf.resize(out.len() / w.max(1) * row_bytes, 0);
+                read_at(handles[k % handles.len()], offset + (k * rows * row_bytes) as u64, buf).map_err(err)?;
+                decode(buf, out);
+                Ok(())
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let (mut cur, mut next) = (vec![0u8; rows * row_bytes], vec![0u8; rows * row_bytes]);
+            read_at(&self.file, offset, &mut cur[..rows.min(h) * row_bytes]).map_err(err)?;
+            let mut y = 0;
+            while y < h {
+                let n = rows.min(h - y);
+                let (y1, n1) = (y + n, rows.min(h - (y + n)));
+                let (out, src) = (&mut img[y * w..(y + n) * w], &cur[..n * row_bytes]);
+                let (read, ()) = rayon::join(|| if n1 > 0 { read_at(&self.file, offset + (y1 * row_bytes) as u64, &mut next[..n1 * row_bytes]) } else { Ok(()) }, || decode(src, out));
+                read.map_err(err)?;
+                std::mem::swap(&mut cur, &mut next);
+                y = y1;
+            }
+            Ok(())
+        }
+    }
+
+    /// Frame 0 of a file in tiles of whole rows (Velox's usual layout) into `img`: the tiles read
+    /// and decoded on every core, on Windows through up to four handles. A 4096 px EMD from the
+    /// file cache: 12 to 5 ms on a Ryzen 9 9950X. False, with nothing read, for other tilings.
+    fn frame_tiles(&self, cs: &[(usize, usize, usize, usize, usize, u64)], img: &mut [f32]) -> Result<bool, String> {
+        use rayon::prelude::*;
+        let (w, h, b) = (self.w, self.h, self.px.bytes());
+        if cs.len() < 2 || !cs.iter().all(|c| c.1 == 0 && c.3 >= w && c.4 == 1) {
+            return Ok(false);
+        }
+        let mut cs = cs.to_vec();
+        cs.sort_by_key(|c| c.0);
+        // Each tile's rows, cut from the image in order; tiles that overlap or leave a gap are
+        // left to the plain read.
+        let mut parts = Vec::with_capacity(cs.len());
+        let mut rest = &mut img[..];
+        let mut at = 0;
+        for &(y0, _, ch, cw, _, addr) in &cs {
+            if y0 != at || y0 >= h {
+                return Ok(false);
+            }
+            let rows = ch.min(h - y0);
+            let (part, more) = std::mem::take(&mut rest).split_at_mut(rows * w);
+            parts.push((part, cw, addr));
+            rest = more;
+            at = y0 + rows;
+        }
+        if at != h {
+            return Ok(false);
+        }
+        #[cfg(windows)]
+        let extra: Vec<File> = if parts.len() > 4 && w * h * b > (16 << 20) { (0..3).filter_map(|_| open_pixels(&self.path).ok()).collect() } else { Vec::new() };
+        #[cfg(not(windows))]
+        let extra: Vec<File> = Vec::new();
+        let handles: Vec<&File> = std::iter::once(&self.file).chain(extra.iter()).collect();
+        parts.into_par_iter().enumerate().try_for_each_init(Vec::new, |buf: &mut Vec<u8>, (k, (out, cw, addr))| {
+            let rows = out.len() / w.max(1);
+            buf.resize(rows * cw * b, 0);
+            read_at(handles[k % handles.len()], addr, buf).map_err(err)?;
+            for (r, o) in out.chunks_exact_mut(w).enumerate() {
+                decode_into(self.px, &buf[r * cw * b..(r * cw + w) * b], 1, o);
+            }
+            Ok::<(), String>(())
+        })?;
+        Ok(true)
+    }
+
     /// Frame 0 as f32, row-major.
     pub fn frame(&self) -> Result<Vec<f32>, String> {
         let w = self.w;
         let mut img = floats(w * self.h)?;
+        if let (Layout::Contiguous { offset, frame_stride: 1 }, None) = (&self.layout, &self.mem) {
+            self.frame_blocks(*offset, &mut img)?;
+            return Ok(img);
+        }
+        if let (Layout::Chunks(cs), None) = (&self.layout, &self.mem) {
+            if self.frame_tiles(cs, &mut img)? {
+                return Ok(img);
+            }
+        }
         self.for_rows(|y, rows| img[y * w..y * w + rows.len()].copy_from_slice(rows))?;
         Ok(img)
     }
