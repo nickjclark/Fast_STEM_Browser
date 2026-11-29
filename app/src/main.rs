@@ -221,6 +221,7 @@ struct App {
     csv_jobs: Vec<csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
+    fourd_bench: Option<fourd_ui::FourDBench>,
     n2v: n2v_ui::N2vUi,
     /// The square the FFT can be taken from.
     region: region::Region,
@@ -438,6 +439,7 @@ impl App {
             history: Default::default(),
             csv_jobs: Vec::new(),
             fourd: Default::default(),
+            fourd_bench: args.bench_4d.clone().map(fourd_ui::FourDBench::new),
             n2v: Default::default(),
             region: region::Region::default(),
             disp: display::Display::new(args.cmap.unwrap_or(Colormap::TORCH)),
@@ -1339,6 +1341,7 @@ impl eframe::App for App {
         self.bench_layers_step(&ctx);
         self.bench_video_step(&ctx);
         self.bench_pca_step(&ctx);
+        self.bench_4d_step(&ctx);
         self.parts = parts;
 
         self.ui_ms.push_back(t_ui.elapsed().as_secs_f64() * 1e3);
@@ -1391,7 +1394,7 @@ fn main() -> eframe::Result {
     attach_console();
     let t_main = Instant::now();
     let args = parse_args();
-    if (args.bench.is_some() || args.bench_layers.is_some() || args.bench_video.is_some() || args.bench_pca.is_some() || args.save_to.is_some())
+    if (args.bench.is_some() || args.bench_layers.is_some() || args.bench_video.is_some() || args.bench_pca.is_some() || args.bench_4d.is_some() || args.save_to.is_some())
         && args.open.is_none()
         && args.paths.is_empty()
     {

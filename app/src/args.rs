@@ -30,6 +30,8 @@ pub(crate) struct Args {
     pub(crate) bench_layers: Option<PathBuf>,
     pub(crate) bench_video: Option<PathBuf>,
     pub(crate) bench_pca: Option<PathBuf>,
+    /// Test run: a 4D file's tools, binned and then at full size, timed into this file.
+    pub(crate) bench_4d: Option<PathBuf>,
     /// Start on the file with this name.
     pub(crate) select_name: Option<String>,
     /// Save once to this file through the normal save code, then quit (for tests).
@@ -51,7 +53,7 @@ pub(crate) struct Args {
 impl Args {
     /// A test or benchmark run, which must not use the person's saved settings.
     pub(crate) fn scripted(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.save_to.is_some() || self.shot.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.save_to.is_some() || self.shot.is_some()
     }
 }
 
@@ -91,6 +93,7 @@ pub(crate) fn parse_args() -> Args {
             "--bench-layers" => { a.bench_layers = Some(next.into()); i += 1 }
             "--bench-video" => { a.bench_video = Some(next.into()); i += 1 }
             "--bench-pca" => { a.bench_pca = Some(next.into()); i += 1 }
+            "--bench-4d" => { a.bench_4d = Some(next.into()); i += 1 }
             "--select-name" => { a.select_name = Some(next.clone()); i += 1 }
             "--save-to" => { a.save_to = Some(next.into()); i += 1 }
             "--save-original" => a.save_original = true,

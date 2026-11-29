@@ -325,6 +325,43 @@ impl Keep {
     }
 }
 
+impl Cube {
+    /// About how many bytes every frame takes packed (see `packed`), from `sample` frames spread
+    /// over the scan, plus a tenth to spare. `None` if none of them can be read.
+    pub fn packed_size(&self, sample: usize) -> Option<u64> {
+        let n = self.frames();
+        let k = sample.clamp(1, n.max(1));
+        let (raw, packed) = (0..k)
+            .into_par_iter()
+            .map_init(Scratch::new, |sc, j| {
+                let i = j * n / k + n / (2 * k);
+                let Scratch { raw, stored, inflater, packer, .. } = sc;
+                let r = self.raw(i.min(n.saturating_sub(1)), raw, stored, inflater).ok()?;
+                let p = packer.get_or_insert_with(|| Packer::new().expect("zstd starts")).pack(r, self.px.bytes(), true).ok()?;
+                Some((r.len() as u64, p.len() as u64))
+            })
+            .flatten()
+            .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        (raw > 0).then(|| {
+            let whole = (n * self.det[0] * self.det[1] * self.px.bytes()) as f64;
+            (whole * packed as f64 / raw as f64 * 1.1) as u64
+        })
+    }
+
+    /// The binning to hold a file at, in `room` bytes: not at all if it fits; otherwise the
+    /// least that leaves room beside it for every frame packed at full size (`packed`, from
+    /// [`Cube::packed_size`]); otherwise the least that fits. Whether the frames should be
+    /// packed beside it. `None` if even 16 x 16 doesn't fit.
+    pub fn bin_with_full(&self, room: u64, packed: Option<u64>) -> Option<(usize, bool)> {
+        let plain = self.bin_for(room)?;
+        if plain == 1 {
+            return Some((1, false));
+        }
+        let both = packed.and_then(|p| [2, 4, 8, 16].into_iter().find(|b| self.held_size(*b).saturating_add(p) <= room));
+        Some(both.map_or((plain, true), |b| (b, true)))
+    }
+}
+
 /// What holding a file binned gives besides the binned copy, for its full-size copy: the frames
 /// packed if they fitted, and the full-size mean pattern.
 pub struct FullParts {
@@ -598,6 +635,23 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_binning_is_chosen_that_leaves_room_for_the_packed_frames() {
+        let (dir, cube) = file("choose", 1);
+        // 30 frames of 144 bytes: held as it is 4320 bytes.
+        let p = cube.packed_size(8).unwrap();
+        assert!(p > 0 && p < 4320, "{p}");
+        assert_eq!(cube.bin_with_full(10_000, Some(p)), Some((1, false)));
+        // The least binning that leaves room for both.
+        let (h2, h4) = (cube.held_size(2), cube.held_size(4));
+        assert!(h4 < h2 && h2 < 4320);
+        assert_eq!(cube.bin_with_full(h2 + 100, Some(100)), Some((2, true)));
+        assert_eq!(cube.bin_with_full(h2 + 99, Some(100)), Some((4, true)));
+        // No room for the packed frames at any binning: the least that fits, packed if it can.
+        assert_eq!(cube.bin_with_full(h2 + 10, Some(5000)), Some((2, true)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
