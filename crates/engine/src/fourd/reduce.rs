@@ -26,6 +26,7 @@ use pca_core::par::par_for;
 use rayon::prelude::*;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Cell, Held, HeldData, full};
 use crate::layers::Stop;
@@ -98,6 +99,9 @@ struct Table {
     /// The same matrix on the graphics card, when there is one.
     card: Option<gpu_core::Matrix>,
     card_name: Option<String>,
+    /// A product went to the processor after all (the card refused it): the result doesn't name
+    /// the card then.
+    off_card: AtomicBool,
     /// Where each column starts in the data.
     starts: Vec<usize>,
     n: usize,
@@ -219,6 +223,18 @@ fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l:
 #[cfg(target_os = "macos")]
 use pca_core::decomp::accelerate;
 
+/// A product on the graphics card, `most` columns at a time (the most its shaders take): from 23
+/// components PCA needed more, and every product ran on the processor though the result named
+/// the card. `part(c0, c1)` gives columns c0..c1, each `len` values; `None` if one failed.
+fn on_card(l: usize, len: usize, part: impl Fn(usize, usize) -> Result<Vec<f32>, String>) -> Option<Vec<f32>> {
+    let mut out = Vec::with_capacity(l * len);
+    for c0 in (0..l).step_by(gpu_core::MOST_L) {
+        let c1 = (c0 + gpu_core::MOST_L).min(l);
+        out.extend_from_slice(part(c0, c1).ok()?.get(..(c1 - c0) * len)?);
+    }
+    Some(out)
+}
+
 impl Table {
     fn p(&self) -> usize {
         self.cols.len()
@@ -230,9 +246,10 @@ impl Table {
         if let Some(m) = &self.card {
             let (p, l) = (x.nrows(), x.ncols());
             let xs: Vec<f32> = (0..p * l).map(|t| x[(t % p, t / p)]).collect();
-            if let Ok(y) = m.mul(&xs, l, Some(&|j, out| self.fill(j, out))) {
+            if let Some(y) = on_card(l, self.n, |c0, c1| m.mul(&xs[c0 * p..c1 * p], c1 - c0, Some(&|j, out| self.fill(j, out)))) {
                 return Mat::from_fn(self.n, l, |i, c| y[c * self.n + i]);
             }
+            self.off_card.store(true, Ordering::Relaxed);
         }
         if let Some((f, st)) = self.frames() {
             return frames::mul(f, &self.cols, self.n, x, None, st).0;
@@ -271,10 +288,11 @@ impl Table {
         if let Some(m) = &self.card {
             let (n, l) = (y.nrows(), y.ncols());
             let ys: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
-            if let Ok(z) = m.mul_t(&ys, l, Some(&|j, out| self.fill(j, out))) {
-                let p = self.p();
+            let p = self.p();
+            if let Some(z) = on_card(l, p, |c0, c1| m.mul_t(&ys[c0 * n..c1 * n], c1 - c0, Some(&|j, out| self.fill(j, out)))) {
                 return Mat::from_fn(p, l, |j, c| z[c * p + j]);
             }
+            self.off_card.store(true, Ordering::Relaxed);
         }
         if let Some((f, st)) = self.frames() {
             return frames::mul_t(f, &self.cols, self.n, y, false, st).0;
@@ -744,11 +762,11 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
     let cols: Vec<u32> = (0..dh * dw).filter(|&p| !masked(p / dw, p % dw)).map(|p| p as u32).collect();
     if let HeldData::Full(_) = held.data {
         let h = if extra > 1 { Arc::new(held.binned(extra)) } else { held.clone() };
-        return Ok(Table { data: TableData::Full(h, stop.clone()), card: None, card_name: None, starts: Vec::new(), n, cols, det: [dh, dw], bin: held.bin * extra });
+        return Ok(Table { data: TableData::Full(h, stop.clone()), card: None, card_name: None, off_card: AtomicBool::new(false), starts: Vec::new(), n, cols, det: [dh, dw], bin: held.bin * extra });
     }
     if extra == 1 && !held.is_rebuilt() {
         let starts = cols.iter().map(|p| *p as usize * n).collect();
-        return Ok(Table { data: TableData::Held(held.clone()), card: None, card_name: None, starts, n, cols, det: [dh, dw], bin: held.bin });
+        return Ok(Table { data: TableData::Held(held.clone()), card: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin });
     }
     // One column: the sum of the held runs of the pixels it bins.
     let fill = |p: u32, col: &mut [f32]| {
@@ -782,7 +800,7 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
         TableData::F32(d)
     };
     let starts = (0..cols.len()).map(|j| j * n).collect();
-    Ok(Table { data, card: None, card_name: None, starts, n, cols, det: [dh, dw], bin: held.bin * extra })
+    Ok(Table { data, card: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin * extra })
 }
 
 /// Gaussian numbers from a fixed seed (Box-Muller on a 64-bit LCG), for the random start.
@@ -874,18 +892,27 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
         None => rayon::join(passes, || t.col_sums(Some(&mean)).iter().sum::<f64>()),
     };
     let (q, z) = done?;
-    let gram = Mat::<f64>::from_fn(l, l, |i, j| (0..p).map(|r| z[(r, i)] as f64 * z[(r, j)] as f64).sum());
+    // The small products below in 64-bit floats through faer on every core: as plain loops on
+    // one core they were about a billion multiply-adds at full size with 32 components.
+    let par = faer::Par::rayon(0);
+    let z64 = Mat::<f64>::from_fn(p, l, |i, j| z[(i, j)] as f64);
+    let mut gram = Mat::<f64>::zeros(l, l);
+    matmul(gram.as_mut(), Accum::Replace, z64.transpose(), z64.as_ref(), 1.0, par);
     let evd = gram.self_adjoint_eigen(Side::Lower).map_err(|e| format!("eigen-solve failed: {e:?}"))?;
     let vals = evd.S().column_vector();
     let w = evd.U();
     let k = k.min(l);
     let sv: Vec<f64> = (0..k).map(|c| vals[l - 1 - c].max(0.0).sqrt()).collect();
     // Components: Z w / s (p x k); scores: Q w s... as A_c times the components.
-    let comps = Mat::<f32>::from_fn(p, k, |j, c| {
-        let s = sv[c].max(1e-30);
-        ((0..l).map(|r| z[(j, r)] as f64 * w[(r, l - 1 - c)]).sum::<f64>() / s) as f32
-    });
-    let scores = Mat::<f32>::from_fn(n, k, |i, c| ((0..l).map(|r| q[(i, r)] as f64 * w[(r, l - 1 - c)]).sum::<f64>() * sv[c]) as f32);
+    let wk = Mat::<f64>::from_fn(l, k, |r, c| w[(r, l - 1 - c)]);
+    let mut zw = Mat::<f64>::zeros(p, k);
+    matmul(zw.as_mut(), Accum::Replace, z64.as_ref(), wk.as_ref(), 1.0, par);
+    drop(z64);
+    let comps = Mat::<f32>::from_fn(p, k, |j, c| (zw[(j, c)] / sv[c].max(1e-30)) as f32);
+    let q64 = Mat::<f64>::from_fn(n, l, |i, j| q[(i, j)] as f64);
+    let mut qw = Mat::<f64>::zeros(n, k);
+    matmul(qw.as_mut(), Accum::Replace, q64.as_ref(), wk.as_ref(), 1.0, par);
+    let scores = Mat::<f32>::from_fn(n, k, |i, c| (qw[(i, c)] * sv[c]) as f32);
     // The share of the total variance.
     let share = sv.iter().map(|s| s * s / total.max(1e-300)).collect();
     Ok(Pca { comps, scores, share, mean, q })
@@ -1125,7 +1152,7 @@ pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Red
             (patterns, maps, weight, Some(misfit))
         }
     };
-    Ok(Reduced { method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: t.card_name.clone().unwrap_or_else(|| "processor".into()), secs: t0.elapsed().as_secs_f64() })
+    Ok(Reduced { method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)).unwrap_or_else(|| "processor".into()), secs: t0.elapsed().as_secs_f64() })
 }
 
 #[cfg(test)]
@@ -1204,7 +1231,7 @@ mod tests {
         let x = Mat::<f32>::from_fn(p, l, |j, c| (j as f32 - c as f32 * 2.0) * 0.1);
         let y = Mat::<f32>::from_fn(n, l, |i, c| (i as f32 + c as f32) * 0.01);
         for data in [TableData::F32(v.clone()), TableData::U16(v.iter().map(|a| *a as u16).collect())] {
-            let t = Table { data, card: None, card_name: None, starts: (0..p).map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
+            let t = Table { data, card: None, card_name: None, off_card: AtomicBool::new(false), starts: (0..p).map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
             let (ax, aty) = (t.mul(&x), t.mul_t(&y));
             for c in 0..l {
                 for i in 0..n {
@@ -1230,7 +1257,7 @@ mod tests {
         let x = Mat::<f32>::from_fn(p, l, |j, c| ((j * 31 + c * 17) % 13) as f32 * 0.1 - 0.6);
         let y = Mat::<f32>::from_fn(n, l, |i, c| ((i * 29 + c * 11) % 17) as f32 * 0.01 - 0.08);
         for data in [TableData::F32(v.clone()), TableData::U16(v.iter().map(|a| *a as u16).collect())] {
-            let t = Table { data, card: None, card_name: None, starts: keep.iter().map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
+            let t = Table { data, card: None, card_name: None, off_card: AtomicBool::new(false), starts: keep.iter().map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
             let (ax, aty) = (t.mul(&x), t.mul_t(&y));
             for c in 0..l {
                 for i in 0..n {
