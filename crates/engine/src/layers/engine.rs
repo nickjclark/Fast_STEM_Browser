@@ -37,6 +37,9 @@ pub const DEFAULT_BUDGET: usize = 4 << 30;
 pub struct Source {
     /// File key, channel, frame.
     pub id: (u64, usize, usize),
+    /// What else the image depends on, 0 for a file's own pixels: a pixel size set by hand, or a
+    /// 4D-STEM file's detector. Results follow it; the frame stays the frame.
+    pub version: u64,
     pub info: ImageInfo,
     pub plane: Plane,
     /// The file, to read its other channels.
@@ -87,8 +90,9 @@ pub struct Compared {
 
 /// A result ready to show.
 pub struct Published {
-    /// The source it belongs to.
+    /// The source it belongs to, and its version.
     pub source: (u64, usize, usize),
+    pub version: u64,
     /// Identifies the content (same value = same pixels).
     pub key: u64,
     /// Identifies the request: the source and its enabled layers.
@@ -257,10 +261,15 @@ fn root_key(id: (u64, usize, usize)) -> u64 {
     hash2(0x51a7, id)
 }
 
+/// The key of the image itself: its file, channel and frame, and its version.
+fn source_key(src: &Source) -> u64 {
+    if src.version == 0 { root_key(src.id) } else { hash2(root_key(src.id), src.version) }
+}
+
 /// Identifies what a request asks for. A layer that is off does not count, so switching it
 /// leaves the results of the others valid.
 fn content_key(src: &Source, layers: &[Layer]) -> u64 {
-    let mut k = root_key(src.id);
+    let mut k = source_key(src);
     for l in layers.iter().filter(|l| l.on) {
         k = hash2(k, (settings_hash(l), l.id * l.filter.slow() as u64));
     }
@@ -502,7 +511,7 @@ fn applicable<'a>(slow: &'a HashMap<u64, SlowJob>, l: &Layer, source: (u64, usiz
 
 /// The keys, and whether they include a quick result, which must not count as final.
 fn chain_state(req: &Req, slow: &HashMap<u64, SlowJob>) -> (Vec<u64>, bool) {
-    let mut keys = vec![root_key(req.src.id)];
+    let mut keys = vec![source_key(&req.src)];
     let mut k = keys[0];
     let mut interim = false;
     for l in req.layers.iter().filter(|l| l.on) {
@@ -799,7 +808,7 @@ fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [us
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
-    *out = Some(Published { source: req.src.id, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, ms, errors, notes, compare });
+    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, ms, errors, notes, compare });
     drop(out);
     (sh.wake)();
 }

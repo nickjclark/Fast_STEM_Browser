@@ -102,7 +102,7 @@ fn main() {
         let im = browse_core::reader::open(p, 0).unwrap();
         let d = im.frame().unwrap();
         let info = ImageInfo { w: im.w, h: im.h, scale: im.scale, unit: im.unit.clone(), channels: im.channels.clone(), channel: 0, timing: im.timing.clone() };
-        Arc::new(Source { id: (key, 0, 0), info, plane: Plane::new(im.w, im.h, d), path: p.clone() })
+        Arc::new(Source { id: (key, 0, 0), version: 0, info, plane: Plane::new(im.w, im.h, d), path: p.clone() })
     };
     for (size, path) in &found {
         println!("{size}: {}", path.display());

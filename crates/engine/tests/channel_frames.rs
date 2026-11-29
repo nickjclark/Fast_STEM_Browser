@@ -51,7 +51,7 @@ fn mix(k: usize) -> Layer {
 }
 
 fn viewed(e: &Engine, path: &Path, frame: usize, k: usize) -> Published {
-    let src = Arc::new(Source { id: (40 + frame as u64, 0, frame), info: info(), plane: Plane::new(W, H, vec![pixel(0, frame); W * H]), path: path.to_path_buf() });
+    let src = Arc::new(Source { id: (40 + frame as u64, 0, frame), version: 0, info: info(), plane: Plane::new(W, H, vec![pixel(0, frame); W * H]), path: path.to_path_buf() });
     let layers = [mix(k)];
     let want = Engine::content_of(&src, &layers);
     e.submit(src, &layers, None, true);

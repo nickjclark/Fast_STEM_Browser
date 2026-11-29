@@ -56,7 +56,7 @@ fn layer(crash: bool, slow: bool) -> Layer {
 }
 
 fn source(id: u64) -> Arc<Source> {
-    Arc::new(Source { id: (id, 0, 0), info: info(), plane: Plane::new(W, H, vec![10.0; W * H]), path: PathBuf::new() })
+    Arc::new(Source { id: (id, 0, 0), version: 0, info: info(), plane: Plane::new(W, H, vec![10.0; W * H]), path: PathBuf::new() })
 }
 
 fn wait(e: &Engine, src: &Arc<Source>, layers: &[Layer]) -> Published {

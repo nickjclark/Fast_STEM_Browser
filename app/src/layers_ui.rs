@@ -782,7 +782,7 @@ impl App {
         let (w, h) = (s.meta.w, s.meta.h);
         let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone() } } else { Plane::new(w, h, s.data[f * w * h..(f + 1) * w * h].to_vec()) };
         let info = ImageInfo { w, h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() };
-        Arc::new(Source { id: (s.key, s.channel, f + s.version as usize), info, plane, path: s.path.clone() })
+        Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone() })
     }
 
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
@@ -803,10 +803,11 @@ impl App {
             return;
         };
         let f = self.frame.min(s.nframes.saturating_sub(1));
-        // A 4D-STEM file's image is a single frame whose version changes with its detector: the
-        // version stands in the frame's place, so a new one counts as a new frame.
-        let id = (s.key, s.channel, f + s.version as usize);
-        if self.layers.source.as_ref().is_none_or(|x| x.id != id) {
+        // A new version (a 4D detector, a pixel size set by hand) is a new image to work on, of
+        // the same frame. It used to be added to the frame number, and the comparisons then read
+        // that "frame" from the image's pixels, past their end: the viewer closed.
+        let id = (s.key, s.channel, f);
+        if self.layers.source.as_ref().is_none_or(|x| x.id != id || x.version != s.version) {
             let same_image = self.layers.source.as_ref().is_some_and(|x| (x.id.0, x.id.1) == (id.0, id.1));
             if !same_image {
                 let p = &mut self.layers;
@@ -1028,7 +1029,7 @@ impl App {
             }
         }
         while let Some(r) = p.engine.poll() {
-            if r.source == id && active > 0 {
+            if r.source == id && r.version == s.version && active > 0 {
                 // The window has just computed this frame: the background run needn't.
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
                     if r.errors.is_empty() && r.content == Engine::content_of(&src, &stack) {

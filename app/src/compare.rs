@@ -174,6 +174,7 @@ pub fn raw_id(image: &Loaded, frame: usize) -> u64 {
 /// The pixels of one frame of the file's own image, and their identity.
 pub fn raw_pixels(raw: &Arc<Loaded>, frame: usize, nm_per_px: Option<f64>) -> (u64, Pixels) {
     let (w, h) = (raw.meta.w, raw.meta.h);
+    let frame = frame.min((raw.data.len() / (w * h).max(1)).saturating_sub(1));
     (raw_id(raw, frame), Pixels { data: raw.data.clone(), offset: frame * w * h, w, h, step: 1, nm_per_px })
 }
 
@@ -239,7 +240,8 @@ impl Side {
         }
         if let Some(f) = &self.full {
             let own = Arc::ptr_eq(f, raw);
-            let offset = if own { self.frame * w * h } else { 0 };
+            // Never past the image's own frames, whatever frame was asked for.
+            let offset = if own { self.frame.min((f.data.len() / (w * h).max(1)).saturating_sub(1)) * w * h } else { 0 };
             let id = if own { raw_id(f, self.frame) } else { f.key };
             return Some((id, Pixels { data: f.data.clone(), offset, w, h, step: 1, nm_per_px }));
         }

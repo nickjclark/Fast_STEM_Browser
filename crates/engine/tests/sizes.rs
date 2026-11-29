@@ -146,7 +146,7 @@ fn wait_full(e: &Engine) -> Published {
 fn the_engine_gives_the_smaller_result_and_tells_later_layers() {
     for (w, h) in [(64, 48), (2048, 2048)] {
         let i = info(w, h);
-        let src = Arc::new(Source { id: (w as u64, 0, 0), info: i.clone(), plane: Plane::new(w, h, vec![10.0; w * h]), path: PathBuf::new() });
+        let src = Arc::new(Source { id: (w as u64, 0, 0), version: 0, info: i.clone(), plane: Plane::new(w, h, vec![10.0; w * h]), path: PathBuf::new() });
         let layers = stack(vec![Arc::new(Bin2), Arc::new(Tell)], &i);
         let e = Engine::new(1 << 30, Box::new(|| {}));
         // A large image is previewed reduced first; the full result comes after.

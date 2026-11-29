@@ -106,7 +106,7 @@ impl Filter for FakeSlow {
 
 fn source(w: usize, h: usize, id: u64) -> Arc<Source> {
     let info = ImageInfo { w, h, scale: Some(0.1), unit: "nm".into(), channels: vec!["A".into()], channel: 0, ..Default::default() };
-    Arc::new(Source { id: (id, 0, 0), info, plane: Plane::new(w, h, vec![10.0; w * h]), path: PathBuf::new() })
+    Arc::new(Source { id: (id, 0, 0), version: 0, info, plane: Plane::new(w, h, vec![10.0; w * h]), path: PathBuf::new() })
 }
 
 fn engine(budget: usize) -> Engine {
@@ -467,7 +467,7 @@ fn the_mains_layer_keeps_its_measurement_while_strength_moves() {
     let mut info = ImageInfo { w, h, scale: Some(0.01), unit: "nm".into(), channels: vec!["A".into()], channel: 0, ..Default::default() };
     info.timing.dwell_s = Some(5e-6);
     info.timing.flyback_s = Some(500e-6);
-    let s = Arc::new(Source { id: (77, 0, 0), info: info.clone(), plane: Plane::new(w, h, data.clone()), path: PathBuf::new() });
+    let s = Arc::new(Source { id: (77, 0, 0), version: 0, info: info.clone(), plane: Plane::new(w, h, data.clone()), path: PathBuf::new() });
     let mut st = Stack::default();
     let id = st.add(Layer::new(Registry::builtin().get("mains").unwrap(), &info));
     let e = engine(1 << 30);
@@ -844,4 +844,22 @@ fn a_slow_layer_stops_when_no_layer_is_left() {
         assert!(t.elapsed() < Duration::from_secs(3), "still running with no layer left");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn a_new_version_of_the_same_frame_gets_its_own_result() {
+    // A pixel size set by hand, or a 4D file's next detector: the same file, channel and frame.
+    let s = source(16, 16, 91);
+    let mut st = Stack::default();
+    st.add(layer(Add(Arc::new(AtomicUsize::new(0)), "a"), &s.info, 1.0));
+    let e = engine(1 << 30);
+    e.submit(s.clone(), &st.layers, None, true);
+    let first = wait_full(&e, |p| p.version == 0);
+    let v7 = Arc::new(Source { version: 7, ..(*s).clone() });
+    e.submit(v7.clone(), &st.layers, None, true);
+    let second = wait_full(&e, |p| p.version == 7);
+    // The frame stays the frame; the result is the new version's own.
+    assert_eq!(first.source, second.source);
+    assert_eq!(second.source.2, 0);
+    assert_ne!(e.result_key(&s, &st.layers), e.result_key(&v7, &st.layers));
 }
