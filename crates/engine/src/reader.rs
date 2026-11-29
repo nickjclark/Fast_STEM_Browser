@@ -229,6 +229,12 @@ pub(crate) fn text_fits(ds: &hdf5_pure::Dataset, shape: &[u64]) -> bool {
     refs_fit && ds.vlen_string_payload_size().map_or(true, |text| text <= MOST_TEXT)
 }
 
+/// A HyperSpy file by its name: `.hspy`, or `.hdf5` and `.h5`, which HyperSpy and pyxem also
+/// write (and which can be other HDF5 files, such as a 4D-STEM scan's raw data).
+pub fn hdf5_named(p: &Path) -> bool {
+    matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("hspy" | "hdf5" | "h5"))
+}
+
 pub fn is_image_file(p: &Path) -> bool {
     matches!(
         p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),

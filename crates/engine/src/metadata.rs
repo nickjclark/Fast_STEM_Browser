@@ -114,7 +114,8 @@ pub fn read(path: &Path) -> Result<Meta, MetaError> {
         Some("emd") => Format::Emd,
         Some("dm3") => Format::Dm3,
         Some("dm4") => Format::Dm4,
-        Some("hspy") => Format::Hspy,
+        // HyperSpy files named .hdf5 or .h5 too: Info was empty for them.
+        Some("hspy" | "hdf5" | "h5") => Format::Hspy,
         Some("tif" | "tiff") => Format::Tiff,
         _ => return Err(MetaError::NotAnImageFile),
     };
@@ -129,7 +130,12 @@ pub fn read(path: &Path) -> Result<Meta, MetaError> {
         Format::Tiff => read_tiff(path),
         _ => read_dm(path, format),
     });
-    std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the file is damaged".into())).map_err(MetaError::Unreadable)
+    let r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the file is damaged".into()));
+    // An .hdf5 or .h5 that isn't HyperSpy's (a 4D scan's raw data) has no facts of this kind.
+    if r.is_err() && ext.as_deref() != Some("hspy") && format == Format::Hspy {
+        return Err(MetaError::NotAnImageFile);
+    }
+    r.map_err(MetaError::Unreadable)
 }
 
 fn text(s: Option<&str>) -> Option<String> {
@@ -610,7 +616,7 @@ pub fn all_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, MetaError> {
     let format = match ext.as_deref() {
         Some("emd") => Format::Emd,
         Some("dm3" | "dm4") => Format::Dm4,
-        Some("hspy") => Format::Hspy,
+        Some("hspy" | "hdf5" | "h5") => Format::Hspy,
         Some("tif" | "tiff") => Format::Tiff,
         _ => return Err(MetaError::NotAnImageFile),
     };
@@ -624,7 +630,11 @@ pub fn all_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, MetaError> {
         Format::Tiff => tiff_tags(path),
         _ => dm_tags(path),
     });
-    std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the file is damaged".into())).map_err(MetaError::Unreadable)
+    let r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the file is damaged".into()));
+    if r.is_err() && ext.as_deref() != Some("hspy") && format == Format::Hspy {
+        return Err(MetaError::NotAnImageFile);
+    }
+    r.map_err(MetaError::Unreadable)
 }
 
 fn dm_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {

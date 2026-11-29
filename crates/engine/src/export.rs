@@ -253,8 +253,9 @@ fn made_info(r: &Request, title: &str) -> SourceInfo {
 pub fn source_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     if is_dm(path) {
         dm_info(path, channel)
-    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("hspy")) {
-        hspy_info(path, channel)
+    } else if reader::hdf5_named(path) {
+        // A HyperSpy file named .hdf5 or .h5 was taken for an EMD, and saving from it failed.
+        hspy_info(path, channel).or_else(|e| emd_info(path, channel).map_err(|_| e))
     } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")) {
         tiff_info(path, channel)
     } else {
