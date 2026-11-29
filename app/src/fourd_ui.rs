@@ -374,6 +374,9 @@ pub(crate) struct FourDUi {
     pub turn: Option<(f64, bool)>,
     /// What the CoM image shown was made with.
     com_shown: Option<(ComKind, bool, u64, u64, bool)>,
+    /// iCoM or iDPC being integrated off the window's thread (three FFTs: 0.2-0.4 s at 1024²),
+    /// for that `com_shown` key.
+    int_job: Option<((ComKind, bool, u64, u64, bool), mpsc::Receiver<Vec<f32>>)>,
     /// The microscope's record, and the beam energy (kV), convergence semi-angle (mrad) and scan
     /// step (pm) SSB uses, filled in from it.
     mic: Microscope,
@@ -986,11 +989,42 @@ impl App {
             let key = (kind, quadrants, f.com.as_ref().map_or(0, |(r, _, _)| r.pixels.len() as u64), deg.to_bits(), flip);
             if f.com_shown != Some(key) {
                 let (x, y) = com::turned(&c.x, &c.y, deg, flip);
+                if kind == ComKind::Integrated {
+                    // Integrated off the window's thread; the image shown stays until it is done.
+                    // One at a time: while the turn is dragged, the latest waits for the one going.
+                    let done = match &f.int_job {
+                        Some((_, rx)) => match rx.try_recv() {
+                            Ok(img) => Some(img),
+                            Err(mpsc::TryRecvError::Empty) => return,
+                            Err(mpsc::TryRecvError::Disconnected) => None,
+                        },
+                        None => None,
+                    };
+                    let was = f.int_job.take().map(|j| j.0);
+                    match done {
+                        Some(img) if was == Some(key) => {
+                            f.com_shown = Some(key);
+                            f.made = None;
+                            f.shown_comp = None;
+                            self.fourd_show(img);
+                        }
+                        _ => {
+                            let (tx, rx) = mpsc::channel();
+                            let (scan, c2) = (held.scan, ctx.clone());
+                            std::thread::spawn(move || {
+                                let _ = tx.send(fourd::for_the_view(|| com::integrate(&x, &y, scan)));
+                                c2.request_repaint();
+                            });
+                            f.int_job = Some((key, rx));
+                        }
+                    }
+                    return;
+                }
                 let img = match kind {
                     ComKind::X => x,
                     ComKind::Y => y,
                     ComKind::Size => x.iter().zip(&y).map(|(a, b)| a.hypot(*b)).collect(),
-                    ComKind::Integrated => com::integrate(&x, &y, held.scan),
+                    ComKind::Integrated => unreachable!("integrated above"),
                 };
                 f.com_shown = Some(key);
                 f.made = None;

@@ -73,12 +73,16 @@ pub(crate) struct N2vUi {
     problem: Option<String>,
     /// What the live image is of, and the image itself, put together from the parts sent.
     of: Option<Of>,
-    live: Vec<f32>,
+    live: Arc<Vec<f32>>,
     live_step: u32,
     live_done: bool,
     images_seen: u64,
     /// Weights to train on from: a loaded model, or a finished run (Continue).
     loaded: Option<(String, Json)>,
+    /// Whole pictures of the original and of the live result being made off the window's thread
+    /// (150-300 ms at 8k to 16k): the original's for that frame, and the live one's.
+    orig_job: Option<((u64, usize, usize, u64), std::sync::mpsc::Receiver<egui::ColorImage>)>,
+    live_job: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
     /// The trainer holds weights from a run that did at least one step.
     trained: bool,
     /// Runs seen ending.
@@ -118,11 +122,13 @@ impl Default for N2vUi {
             session: None,
             problem: None,
             of: None,
-            live: Vec::new(),
+            live: Arc::new(Vec::new()),
             live_step: 0,
             live_done: false,
             images_seen: 0,
             loaded: None,
+            orig_job: None,
+            live_job: None,
             trained: false,
             runs_seen: 0,
             times: times_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
@@ -289,7 +295,7 @@ impl N2vUi {
         for r in 0..h {
             let dst = (y0 + r) * full_w + x0;
             if dst + w <= self.live.len() {
-                self.live[dst..dst + w].copy_from_slice(&im.data[r * w..(r + 1) * w]);
+                Arc::make_mut(&mut self.live)[dst..dst + w].copy_from_slice(&im.data[r * w..(r + 1) * w]);
             }
         }
         self.live_step = im.step;
@@ -405,9 +411,24 @@ impl App {
         }
         let [lo, hi] = u.levels.as_ref().unwrap().1;
         if u.tex_orig.as_ref().is_none_or(|t| t.1 != id) {
-            let img = picture_part(&s.data[f * w * h..(f + 1) * w * h], None, w, [0, 0, w, h], fold, lo, hi, map).1;
-            u.tex_orig = Some((ui.ctx().load_texture("n2v original", img, egui::TextureOptions::NEAREST), id));
-            u.tex_live = None;
+            match u.orig_job.as_ref().filter(|j| j.0 == id).map(|j| j.1.try_recv()) {
+                Some(Ok(img)) => {
+                    u.orig_job = None;
+                    u.tex_orig = Some((ui.ctx().load_texture("n2v original", img, egui::TextureOptions::NEAREST), id));
+                    u.tex_live = None;
+                    u.live_job = None;
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
+                _ => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let (data, c) = (s.data.clone(), ui.ctx().clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(picture_part(&data[f * w * h..(f + 1) * w * h], None, w, [0, 0, w, h], fold, lo, hi, map).1);
+                        c.request_repaint();
+                    });
+                    u.orig_job = Some((id, rx));
+                }
+            }
         }
         let of_here = u.of.as_ref().is_some_and(|o| (o.key, o.channel, o.shown, o.version) == id);
         if of_here && u.live.len() == w * h {
@@ -415,10 +436,22 @@ impl App {
             // and zoom while it trains.
             let orig = &s.data[f * w * h..(f + 1) * w * h];
             match (&mut u.tex_live, u.live_dirty.take()) {
-                (None, _) => {
-                    let img = picture_part(&u.live, Some(orig), w, [0, 0, w, h], fold, lo, hi, map).1;
-                    u.tex_live = Some(ui.ctx().load_texture("n2v live", img, egui::TextureOptions::NEAREST));
-                }
+                (None, _) => match u.live_job.as_ref().map(|j| j.try_recv()) {
+                    Some(Ok(img)) => {
+                        u.live_job = None;
+                        u.tex_live = Some(ui.ctx().load_texture("n2v live", img, egui::TextureOptions::NEAREST));
+                    }
+                    Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
+                    _ => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (live, data, c) = (u.live.clone(), s.data.clone(), ui.ctx().clone());
+                        std::thread::spawn(move || {
+                            let _ = tx.send(picture_part(&live, Some(&data[f * w * h..(f + 1) * w * h]), w, [0, 0, w, h], fold, lo, hi, map).1);
+                            c.request_repaint();
+                        });
+                        u.live_job = Some(rx);
+                    }
+                },
                 (Some(t), Some(r)) if r[0] + r[2] <= w && r[1] + r[3] <= h && r[2] * r[3] > 0 => {
                     let (at, img) = picture_part(&u.live, Some(orig), w, r, fold, lo, hi, map);
                     t.set_partial(at, img, egui::TextureOptions::NEAREST);
@@ -859,7 +892,7 @@ impl App {
         let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let of = Of { key: s.key, channel: s.channel, version: s.version, shown: shown_frame, w };
         if self.n2v.of.as_ref() != Some(&of) || self.n2v.live.len() != w * h {
-            self.n2v.live = vec![f32::NAN; w * h];
+            self.n2v.live = Arc::new(vec![f32::NAN; w * h]);
             self.n2v.tex_live = None;
         }
         self.n2v.of = Some(of);
@@ -972,7 +1005,7 @@ impl App {
             Done::Saved(Ok(path)) => u.message = Some((format!("Saved {}", path.display()), false)),
             Done::Preview(of, Ok(v)) => {
                 u.of = Some(of);
-                u.live = v;
+                u.live = Arc::new(v);
                 u.live_step = u.loaded.as_ref().and_then(|l| l.1["steps_done"].as_u64()).unwrap_or(0) as u32;
                 u.live_done = true;
                 u.live_dirty = None;

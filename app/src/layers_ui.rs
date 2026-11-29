@@ -10,7 +10,7 @@ use browse_core::layers::fft_view::Pixels;
 use browse_core::layers::filters::{show_len, show_period};
 use browse_core::layers::video::{self, Video, VideoSource};
 use browse_core::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, bragg, pca_layer};
-use browse_core::loader::{Loaded, shrink4};
+use browse_core::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use serde_json::json;
 
@@ -752,8 +752,7 @@ impl LayerPanel {
             self.pending = None;
             return;
         }
-        let (w, h) = (p.plane.w, p.plane.h);
-        let (small, small_wh) = shrink4(&p.plane.data, w, h, 1);
+        let (small, small_wh) = std::mem::take(&mut p.small);
         let mut meta = template.meta.clone();
         meta.frames = 1;
         let l = Loaded {

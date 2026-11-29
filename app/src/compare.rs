@@ -9,7 +9,7 @@ use std::sync::Arc;
 use browse_core::layers::{Plane, ViewKind};
 use browse_core::layers::engine::{CompareSide, Compared, Probe};
 use browse_core::layers::fft_view::Pixels;
-use browse_core::loader::{Loaded, shrink4};
+use browse_core::loader::Loaded;
 
 use crate::layers_ui::Stats;
 use crate::view;
@@ -382,7 +382,7 @@ impl Compare {
         let from_source = c.probe.before == 0;
         for (i, side) in [c.before, c.after, c.residual].into_iter().enumerate() {
             self.version += 1;
-            let CompareSide { key, plane, sorted, hist, hist_range } = side;
+            let CompareSide { key, plane, sorted, hist, hist_range, small } = side;
             let stats = Stats { sorted: Arc::new(sorted), hist: Arc::new(hist), hist_range };
             let s = &mut self.sides[i];
             if !full {
@@ -408,8 +408,7 @@ impl Compare {
                 s.stats = Some(stats);
                 continue;
             }
-            let (w, h) = (plane.w, plane.h);
-            let (small, small_wh) = shrink4(&plane.data, w, h, 1);
+            let (small, small_wh) = small;
             let mut meta = template.meta.clone();
             meta.frames = 1;
             s.pending = Some(Arc::new(Loaded {
@@ -476,7 +475,7 @@ mod tests {
     }
 
     fn side(key: u64) -> CompareSide {
-        CompareSide { key, plane: Plane::new(2, 2, vec![key as f32; 4]), sorted: vec![key as f32], hist: vec![1], hist_range: (0.0, 1.0) }
+        CompareSide { key, plane: Plane::new(2, 2, vec![key as f32; 4]), sorted: vec![key as f32], hist: vec![1], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) }
     }
 
     fn compared(probe: Probe) -> Compared {

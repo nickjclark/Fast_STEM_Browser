@@ -155,6 +155,8 @@ pub struct Measure {
     scale_how: usize,
     scale_text: String,
     scale_alike: bool,
+    /// Profiles and statistics on their way (`ask`): by set, measurement and side.
+    asked: HashMap<(SetKey, usize, usize), Asked>,
 }
 
 /// Pixel sizes set by hand (Measure, Set scale), in nm, for as long as the viewer is open.
@@ -389,17 +391,32 @@ impl Item {
         Item { tool: self.tool, pts: self.pts.clone(), colour: self.colour, width: self.width, result: None, other: None, fft: self.fft, spans: self.spans.clone() }
     }
 
-    fn update(&mut self, side: usize, plane: u64, pixels: &Pixels, s: &Scale) {
-        if !matches!(self.tool, Tool::Profile | Tool::Region(_)) {
-            return;
-        }
+    /// Whether what side `side` shows of it is out of date for the pixels `plane`.
+    fn stale(&self, side: usize, plane: u64) -> bool {
         let slot = if side == 0 { &self.result } else { &self.other };
-        if slot.as_ref().is_some_and(|r| r.0 == plane && r.1 == self.pts && r.2 == self.width) {
-            return;
+        matches!(self.tool, Tool::Profile | Tool::Region(_)) && !slot.as_ref().is_some_and(|r| r.0 == plane && r.1 == self.pts && r.2 == self.width)
+    }
+
+    fn put(&mut self, side: usize, made: Done) {
+        if side == 0 {
+            self.result = Some(made);
+        } else {
+            self.other = Some(made);
         }
+    }
+
+    /// Work out the profile or statistics now, on this thread.
+    fn update(&mut self, side: usize, plane: u64, pixels: &Pixels, s: &Scale) {
+        if self.stale(side, plane) {
+            let done = self.work(pixels, s);
+            self.put(side, (plane, self.pts.clone(), self.width, done));
+        }
+    }
+
+    fn work(&self, pixels: &Pixels, s: &Scale) -> Result<Worked, String> {
         let k = pixels.step.max(1) as f64;
         let frame = &pixels.data[pixels.offset..pixels.offset + pixels.w * pixels.h];
-        let done = match self.tool {
+        match self.tool {
             Tool::Profile => {
                 let mut req = ProfileRequest::new([self.pts[0][0] / k, self.pts[0][1] / k], [self.pts[1][0] / k, self.pts[1][1] / k]);
                 req.width = self.width.max(1);
@@ -422,14 +439,45 @@ impl Item {
                     _ => measure::stats(frame, pixels.w, pixels.h, Some(sr)).map(Worked::Stats),
                 }
             }
-        };
-        let made = Some((plane, self.pts.clone(), self.width, done));
-        if side == 0 {
-            self.result = made;
-        } else {
-            self.other = made;
         }
     }
+}
+
+/// A profile or statistics being worked out off the window's thread, for one measurement's side:
+/// its pixels and shape, and the answer once there. Worked out on the window's thread they took
+/// 15-150 ms a frame on large images while a region was dragged or a video played.
+struct Asked {
+    plane: u64,
+    pts: Vec<[f64; 2]>,
+    width: usize,
+    answer: Arc<std::sync::Mutex<Option<Result<Worked, String>>>>,
+}
+
+/// Bring `it`'s side `side` up to date with the pixels `plane`: take in an answer that has come,
+/// and ask again, off the window's thread, if it is still out of date and nothing is on its way.
+/// What was worked out last stays on show meanwhile.
+fn ask(asked: &mut HashMap<(SetKey, usize, usize), Asked>, at: (SetKey, usize, usize), it: &mut Item, plane: u64, pixels: &Pixels, s: &Scale, ctx: &egui::Context) {
+    let side = at.2;
+    if let Some(a) = asked.get(&at) {
+        let answer = a.answer.lock().unwrap().take();
+        match answer {
+            Some(done) => {
+                let a = asked.remove(&at).unwrap();
+                it.put(side, (a.plane, a.pts, a.width, done));
+            }
+            None => return,
+        }
+    }
+    if !it.stale(side, plane) {
+        return;
+    }
+    let answer = Arc::new(std::sync::Mutex::new(None));
+    let (job, px, sc, out, c) = (it.bare(), pixels.clone(), s.clone(), answer.clone(), ctx.clone());
+    rayon::spawn(move || {
+        *out.lock().unwrap() = Some(job.work(&px, &sc));
+        c.request_repaint();
+    });
+    asked.insert(at, Asked { plane, pts: it.pts.clone(), width: it.width, answer });
 }
 
 /// A measurement on the FFT in a few words: a distance as |g|, the spacing 1/|g| and its
@@ -979,8 +1027,8 @@ impl App {
         let Some(list) = self.measure.sets.get_mut(&(image, ON_IMAGE)) else { return };
         let side = shown.map_or(0, |sh| sh.side);
         if let Some(sh) = shown.filter(|sh| sh.side < 2) {
-            for it in list.iter_mut() {
-                it.update(sh.side, sh.plane, sh.pixels, &s);
+            for (i, it) in list.iter_mut().enumerate() {
+                ask(&mut self.measure.asked, ((image, ON_IMAGE), i, sh.side), it, sh.plane, sh.pixels, &s, ui.ctx());
             }
             self.measure.scale = Some(s.clone());
         }
@@ -1662,6 +1710,18 @@ mod tests {
         region.update(0, 7, &px, &s);
         // Pixels (1,1), (2,1), (1,2), (2,2): 5, 6, 9, 10.
         assert_eq!(region.value(&s), "mean 7.50  ·  sd 2.06");
+        // Asked for off the window's thread, it comes the same, and isn't asked for again.
+        let mut fresh = region.bare();
+        let (mut asked, ctx) = (HashMap::new(), egui::Context::default());
+        let at = (((1, 0), ON_IMAGE), 0, 0);
+        ask(&mut asked, at, &mut fresh, 7, &px, &s, &ctx);
+        let t = std::time::Instant::now();
+        while fresh.stale(0, 7) && t.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            ask(&mut asked, at, &mut fresh, 7, &px, &s, &ctx);
+        }
+        assert_eq!(fresh.value(&s), "mean 7.50  ·  sd 2.06");
+        assert!(asked.is_empty());
     }
 
     #[test]

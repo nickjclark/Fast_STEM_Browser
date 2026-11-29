@@ -77,6 +77,9 @@ pub struct CompareSide {
     pub sorted: Vec<f32>,
     pub hist: Vec<u32>,
     pub hist_range: (f32, f32),
+    /// A full-resolution side's 4 x 4 shrunk copy (`loader::shrink4`), made here: on the window's
+    /// thread it took 60-120 ms a side at 16k.
+    pub small: (Vec<f32>, (usize, usize)),
 }
 
 /// A comparison, at the same resolution and over the same region as the result it came with.
@@ -108,6 +111,8 @@ pub struct Published {
     pub sorted: Vec<f32>,
     pub hist: Vec<u32>,
     pub hist_range: (f32, f32),
+    /// A full result's 4 x 4 shrunk copy (as `CompareSide::small`).
+    pub small: (Vec<f32>, (usize, usize)),
     /// From the request to this result being ready.
     pub ms: f64,
     /// Layers that could not run (they pass their input through), with the reason.
@@ -813,7 +818,8 @@ pub fn flat_top(lo: f32) -> f32 {
 /// One version of the image for a comparison, with its statistics.
 fn compare_side(key: u64, plane: Plane, full: bool) -> CompareSide {
     let (sorted, hist, hist_range) = display_stats(&plane.data, if full { 1 << 18 } else { 1 << 16 });
-    CompareSide { key, plane, sorted, hist, hist_range }
+    let small = if full { crate::loader::shrink4(&plane.data, plane.w, plane.h, 1) } else { (Vec::new(), (0, 0)) };
+    CompareSide { key, plane, sorted, hist, hist_range, small }
 }
 
 /// The image at the two points asked for, at this level. `trim` cuts a region's margin off:
@@ -843,6 +849,7 @@ fn compared(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, trim: 
 #[allow(clippy::too_many_arguments)]
 fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [usize; 4], step: usize, errors: Vec<(u64, String)>, gen_id: u64, compare: Option<Compared>) {
     let (sorted, hist, hist_range) = display_stats(&plane.data, if full { 1 << 18 } else { 1 << 16 });
+    let small = if full { crate::loader::shrink4(&plane.data, plane.w, plane.h, 1) } else { (Vec::new(), (0, 0)) };
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
@@ -854,7 +861,7 @@ fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [us
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
-    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, ms, errors, notes, compare });
+    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, small, ms, errors, notes, compare });
     drop(out);
     (sh.wake)();
 }

@@ -236,9 +236,15 @@ impl Session {
                 let mut r = BufReader::new(input);
                 loop {
                     let msg = read_message(&mut r);
+                    // An image's pixels are turned into numbers before the state is locked: done
+                    // inside, a 16k picture held the window up.
+                    let pixels = match &msg {
+                        Ok(Some((m, bytes))) if m["msg"].as_str() == Some("image") => Some(floats(bytes)),
+                        _ => None,
+                    };
                     let mut st = sh.state.lock().unwrap();
                     match msg {
-                        Ok(Some((m, bytes))) => take(&mut st, &m, bytes),
+                        Ok(Some((m, bytes))) => take(&mut st, &m, bytes, pixels),
                         Ok(None) | Err(_) => {
                             st.error = Some(match msg {
                                 Err(e) => e,
@@ -360,7 +366,10 @@ impl Session {
         loop {
             if let Some(im) = st.image.as_ref().filter(|im| im.done && im.id == Some(id)) {
                 if im.region == [0, 0, f.w, f.h] {
-                    return Ok(im.data.to_vec());
+                    // Copied after the state is let go.
+                    let data = im.data.clone();
+                    drop(st);
+                    return Ok(Arc::try_unwrap(data).unwrap_or_else(|a| a.as_ref().clone()));
                 }
             }
             if let Some((_, e)) = st.denoise_error.as_ref().filter(|(i, _)| *i == id) {
@@ -475,7 +484,7 @@ fn step_time(st: &mut State, now: Instant) {
 }
 
 /// Fold one message into the state.
-fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
+fn take(st: &mut State, m: &Json, bytes: Vec<u8>, pixels: Option<Vec<f32>>) {
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
     match m["msg"].as_str().unwrap_or("") {
         "ready" if m["protocol"].as_u64() != Some(PROTOCOL) => {
@@ -508,7 +517,7 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
         }
         "image" => {
             let r: Vec<usize> = m["region"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect()).unwrap_or_default();
-            let data = floats(&bytes);
+            let data = pixels.unwrap_or_else(|| floats(&bytes));
             if r.len() == 4 && r[2] * r[3] == data.len() {
                 st.image = Some(Image { step: num(m, "step"), done: m["final"].as_bool().unwrap_or(false), region: [r[0], r[1], r[2], r[3]], data: Arc::new(data), id: m["id"].as_u64() });
                 st.images += 1;
