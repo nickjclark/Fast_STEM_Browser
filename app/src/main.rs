@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use browse_core::listing::{Entry, Listing};
-use browse_core::loader::{Loaded, Loader};
+use browse_core::loader::{self, Loaded, Loader};
 use browse_core::sched::{Scheduler, Stage};
 use browse_core::thumb::{Cache, ThumbMeta};
 use browse_core::{Colormap, Family, fmt_len};
@@ -79,6 +79,24 @@ struct Tile {
     stage: Stage,
     meta: Option<ThumbMeta>,
     err: Option<String>,
+}
+
+impl Tile {
+    /// Take a thumbnail result. Results arrive out of order (newest first): a rough one after the
+    /// final one replaces neither the picture nor the file's facts, which a rough read lacks
+    /// (voltage, detectors; such files passed every detector filter). True when `meta` was taken.
+    fn take(&mut self, stage: Stage, grey: Arc<browse_core::thumb::Thumb>, meta: ThumbMeta) -> bool {
+        let newer = self.grey.is_none() || stage >= self.stage;
+        if newer {
+            self.grey = Some(grey);
+            self.stage = stage;
+        }
+        if newer || self.meta.is_none() {
+            self.meta = Some(meta);
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -200,7 +218,7 @@ struct App {
     /// Undo and Redo, per image.
     history: history::History,
     /// A table being saved as CSV.
-    csv_job: Option<csv_out::CsvJob>,
+    csv_jobs: Vec<csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
     n2v: n2v_ui::N2vUi,
@@ -413,7 +431,7 @@ impl App {
             measure: Default::default(),
             hand_scales: Default::default(),
             history: Default::default(),
-            csv_job: None,
+            csv_jobs: Vec::new(),
             fourd: Default::default(),
             n2v: Default::default(),
             region: region::Region::default(),
@@ -585,24 +603,9 @@ impl App {
     }
 
     fn request_loads(&mut self, forward: bool) {
-        let Some(s) = self.sel else { return };
-        let n = self.order.len() as isize;
-        let steps: [isize; 5] = if forward { [0, 1, 2, -1, 3] } else { [0, -1, -2, 1, -3] };
-        let mut list = Vec::new();
-        for d in steps {
-            let p = s as isize + d;
-            if p < 0 || p >= n {
-                continue;
-            }
-            let e = self.entry_at(p as usize).unwrap();
-            if e.online {
-                continue;
-            }
-            let ch = if d == 0 { self.channel } else { 0 };
-            // The image shown gets all its frames; read-ahead only the first.
-            list.push((e.key, ch, e.path.clone(), d == 0));
-        }
-        self.loader.want(list);
+        let listed: Vec<&Arc<Entry>> = self.order.iter().map(|&i| &self.files[i]).collect();
+        let held = self.held.as_ref().map(|(e, at)| (e, *at));
+        self.loader.want(reads_wanted(&listed, self.sel, held, self.channel, forward));
     }
 
     /// Bring the selection into view: gliding, when it moves on by itself or by a key.
@@ -811,15 +814,11 @@ impl App {
                         minis += 1;
                     }
                     let tile = self.tiles.entry(r.key).or_insert(Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: r.stage, meta: None, err: None });
-                    // Results can arrive out of order: never replace a final picture by a rough one.
-                    if tile.grey.is_none() || r.stage >= tile.stage {
-                        tile.grey = Some(Arc::new(t));
-                        tile.stage = r.stage;
+                    if tile.take(r.stage, Arc::new(t), meta.clone()) {
+                        // A file that arrives not matching drops out of the list.
+                        self.metas_new |= self.meta_want.as_ref().is_some_and(|w| !meta_filter::matches(w, Some(&meta)));
+                        self.metas.insert(r.key, meta);
                     }
-                    // A file that arrives not matching drops out of the list.
-                    self.metas_new |= self.meta_want.as_ref().is_some_and(|w| !meta_filter::matches(w, Some(&meta)));
-                    self.metas.insert(r.key, meta.clone());
-                    tile.meta = Some(meta);
                 }
                 Err(e) => {
                     self.stats.failed += 1;
@@ -1063,8 +1062,7 @@ impl App {
                 _ if pu => Some(back - page),
                 _ => None,
             };
-            if let Some(t) = target {
-                let t = t.clamp(0, n as isize - 1) as usize;
+            if let Some(t) = target.and_then(|t| move_target(t, n, self.held.is_some())) {
                 if Some(t) != self.sel || self.held.is_some() {
                     self.select(t);
                 }
@@ -1090,6 +1088,47 @@ impl App {
             self.pending_frames = 0;
         }
     }
+}
+
+/// The listed file a key moves to from place `target`, of `n` listed: past either end, the last
+/// one that way, or for a file the name filter hides (`held`) nowhere, as it is already the last
+/// one that way (Left on one that sorts before every listed file went to the first listed one).
+fn move_target(target: isize, n: usize, held: bool) -> Option<usize> {
+    if held && !(0..n as isize).contains(&target) {
+        return None;
+    }
+    Some(target.clamp(0, n as isize - 1) as usize)
+}
+
+/// What to read: the file on screen (all its frames, in `channel`), then the first frames of the
+/// listed files most likely next. The one on screen is the selected one in `listed`, or one the
+/// name filter hides (`held`, with its place among the listed ones), which was not read before:
+/// it couldn't change channel or be read again.
+fn reads_wanted(listed: &[&Arc<Entry>], sel: Option<usize>, held: Option<(&Arc<Entry>, usize)>, channel: usize, forward: bool) -> Vec<loader::Req> {
+    let mut list = Vec::new();
+    let around: Vec<isize> = match (sel, held) {
+        (Some(s), _) => {
+            let steps: [isize; 5] = if forward { [0, 1, 2, -1, 3] } else { [0, -1, -2, 1, -3] };
+            steps.iter().map(|d| s as isize + d).collect()
+        }
+        (None, Some((e, at))) => {
+            if !e.online {
+                list.push((e.key, channel, e.path.clone(), true));
+            }
+            // Next is the listed file at its place, previous the one before.
+            vec![at as isize, at as isize - 1, at as isize + 1]
+        }
+        (None, None) => return list,
+    };
+    for (k, p) in around.into_iter().enumerate() {
+        let Some(e) = usize::try_from(p).ok().and_then(|p| listed.get(p)) else { continue };
+        if e.online {
+            continue;
+        }
+        let shown = sel.is_some() && k == 0;
+        list.push((e.key, if shown { channel } else { 0 }, e.path.clone(), shown));
+    }
+    list
 }
 
 /// Where file `fi` of the folder (file times `mtimes`) would be in the listed `order`: how many
@@ -1412,6 +1451,47 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use crate::args::cache_base;
+
+    #[test]
+    fn a_rough_thumbnail_arriving_after_the_final_one_keeps_the_final_one_s_facts() {
+        let grey = |v: u8| Arc::new(browse_core::thumb::Thumb { w: 1, h: 1, grey: vec![v] });
+        let meta = |kv: f64| ThumbMeta { frames: kv as usize, ..Default::default() };
+        let mut tile = Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: Stage::Final, meta: None, err: None };
+        assert!(tile.take(Stage::Final, grey(2), meta(300.0)));
+        assert!(!tile.take(Stage::Rough, grey(1), meta(0.0)));
+        assert_eq!((tile.grey.as_ref().unwrap().grey[0], tile.stage, tile.meta.as_ref().unwrap().frames), (2, Stage::Final, 300));
+        // In order, each is taken.
+        let mut tile = Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: Stage::Rough, meta: None, err: None };
+        assert!(tile.take(Stage::Rough, grey(1), meta(0.0)));
+        assert!(tile.take(Stage::Final, grey(2), meta(300.0)));
+        assert_eq!(tile.meta.as_ref().unwrap().frames, 300);
+    }
+
+    #[test]
+    fn a_hidden_file_at_either_end_stays_put_on_a_move_off_that_end() {
+        // Four listed; one hidden sorts before them all (place 0): Left (to -1) stays.
+        assert_eq!(move_target(-1, 4, true), None);
+        assert_eq!(move_target(0, 4, true), Some(0));
+        // After them all (place 4): Right (to 4) stays.
+        assert_eq!(move_target(4, 4, true), None);
+        // A listed file at an end stays on it.
+        assert_eq!(move_target(-1, 4, false), Some(0));
+        assert_eq!(move_target(9, 4, false), Some(3));
+    }
+
+    #[test]
+    fn a_file_the_name_filter_hides_is_read_first_while_it_is_on_screen() {
+        let entry = |key: u64| Arc::new(Entry { path: format!("f{key}.tif").into(), name: format!("f{key}.tif"), sub: String::new(), size: 1, mtime: 1, online: false, key });
+        let listed: Vec<Arc<Entry>> = (1..=4).map(entry).collect();
+        let listed: Vec<&Arc<Entry>> = listed.iter().collect();
+        let picked = |l: Vec<loader::Req>| l.into_iter().map(|r| (r.0, r.1, r.3)).collect::<Vec<_>>();
+        // Selected: it in its channel with every frame, then the next ones' first frames.
+        assert_eq!(picked(reads_wanted(&listed, Some(1), None, 2, true)), [(2, 2, true), (3, 0, false), (4, 0, false), (1, 0, false)]);
+        // Hidden by the filter between listed files 2 and 3 and on screen: it first, in channel 2.
+        let hidden = entry(9);
+        assert_eq!(picked(reads_wanted(&listed, None, Some((&hidden, 2)), 2, true)), [(9, 2, true), (3, 0, false), (2, 0, false), (4, 0, false)]);
+        assert!(reads_wanted(&listed, None, None, 0, true).is_empty());
+    }
 
     #[test]
     fn a_hidden_file_keeps_its_place_between_the_listed_ones() {
