@@ -118,7 +118,9 @@ pub struct Acquisition {
 
 /// The cube's location in the file.
 pub(super) struct Store {
-    pub file: File,
+    /// Handles to the file, each reading thread using one: on Windows reads through one handle
+    /// take turns, whatever the number of threads.
+    pub files: Vec<File>,
     /// File offset of each scan row. `None`: the row was never written and reads as zero.
     pub rows: Vec<Option<u64>>,
     pub px: Px,
@@ -135,7 +137,7 @@ impl Store {
         debug_assert_eq!(out.len(), w * self.spectrum_bytes());
         match self.rows[y] {
             None => out.fill(0),
-            Some(a) => read_exact_at(&self.file, a + (x * self.spectrum_bytes()) as u64, out).map_err(|e| {
+            Some(a) => read_exact_at(&self.files[rayon::current_thread_index().unwrap_or(0) % self.files.len()], a + (x * self.spectrum_bytes()) as u64, out).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::UnexpectedEof {
                     E::Damaged("the file ended early while reading it".into())
                 } else {
@@ -613,7 +615,10 @@ fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) 
         energy_ranges: num(&cp["AnalyticalDetector[EELS].EnergyRangeCount"]["value"]).map(|v| v as u64),
     };
     let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
-    let store = Store { file, rows, px, ne };
+    // More handles on Windows only: elsewhere one is read from by every thread at once.
+    let more = if cfg!(windows) { 3 } else { 0 };
+    let files = std::iter::once(file).chain((0..more).filter_map(|_| File::open(path).ok())).collect();
+    let store = Store { files, rows, px, ne };
     let spatial = Spatial { dx: 1.0, dy: 1.0, unit: "px".into(), source: SpatialSource::None, field_over_size: None };
     Ok(EelsSignal { id: id.to_string(), title, kind, nx, ny, ne, px, energy, spatial, acquisition, missing_rows, notes, metadata: meta, store })
 }
