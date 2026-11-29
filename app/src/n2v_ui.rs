@@ -336,10 +336,11 @@ impl App {
             if st.finished.is_some_and(|f| f.0 > 0) {
                 self.n2v.trained = true;
             }
-            // A run of 20 steps or more: how long its steps took, for next time.
-            if let (Some(t), Some(dev), Some((n, _))) = (st.per_step, &st.device, st.finished) {
+            // A run of 20 steps or more: how long its steps took, under the settings it ran with,
+            // for next time.
+            if let (Some(t), Some(dev), Some((n, _)), Some(ran)) = (st.per_step, &st.device, st.finished, &st.ran_with) {
                 if n >= 20 {
-                    self.n2v.times.insert(time_key(dev, st.precision.as_deref(), &self.n2v.settings), t);
+                    self.n2v.times.insert(time_key(dev, st.precision.as_deref(), ran), t);
                     if let Some(p) = times_file() {
                         if let Ok(j) = serde_json::to_string_pretty(&self.n2v.times) {
                             let _ = std::fs::write(p, j);

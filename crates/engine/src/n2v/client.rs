@@ -58,8 +58,13 @@ pub struct State {
     /// Steps from earlier runs this one continues, so the plot carries on.
     pub offset: u32,
     pub ms: Option<f64>,
-    /// Seconds a step has taken on average in this run, from when it started.
+    /// Seconds a step has taken on average in this run, from its first step: not the setting up
+    /// before it, which counted for so much in a short run that its figure replaced a long one's.
     pub per_step: Option<f64>,
+    /// The settings this run was started with: the user can change them while it runs.
+    pub ran_with: Option<Settings>,
+    /// When the run's first step was reported, and its number.
+    first_step: Option<(Instant, u32)>,
     /// (step, loss), the steps counted across continued runs.
     pub losses: Vec<(u32, f32)>,
     pub heldout: Vec<(u32, f32)>,
@@ -305,6 +310,9 @@ impl Session {
             st.log.clear();
             st.notes.clear();
             st.started_at = None;
+            st.first_step = None;
+            st.per_step = None;
+            st.ran_with = Some(settings.clone());
         }
         let total: usize = frames.iter().map(|f| f.w * f.h * 4).sum();
         let msg = json!({
@@ -457,6 +465,15 @@ fn num(m: &Json, k: &str) -> u32 {
     m[k].as_u64().unwrap_or(0) as u32
 }
 
+/// The time a step takes, from the steps reported since the first (at `now`, the latest).
+fn step_time(st: &mut State, now: Instant) {
+    match st.first_step {
+        None if st.step > 0 => st.first_step = Some((now, st.step)),
+        Some((t1, s1)) if st.step > s1 => st.per_step = Some(now.duration_since(t1).as_secs_f64() / (st.step - s1) as f64),
+        _ => {}
+    }
+}
+
 /// Fold one message into the state.
 fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
     let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
@@ -478,9 +495,7 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
         "step" => {
             st.step = num(m, "step");
             st.ms = m["ms"].as_f64();
-            if let Some(t0) = st.started_at.filter(|_| st.step > 0) {
-                st.per_step = Some(t0.elapsed().as_secs_f64() / st.step as f64);
-            }
+            step_time(st, Instant::now());
             if let Some(l) = m["loss"].as_f64() {
                 st.losses.push((st.offset + st.step, l as f32));
             }
@@ -529,5 +544,25 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_time_a_step_takes_leaves_out_the_setting_up_before_the_first() {
+        let mut st = State::default();
+        let t0 = Instant::now();
+        // The first step reported after a long set-up: no figure yet.
+        st.step = 1;
+        step_time(&mut st, t0 + Duration::from_secs(30));
+        assert_eq!(st.per_step, None);
+        // Ten more steps in 5 s: half a second each, the 30 s set-up left out.
+        st.step = 11;
+        step_time(&mut st, t0 + Duration::from_secs(35));
+        assert!((st.per_step.unwrap() - 0.5).abs() < 1e-9);
     }
 }
