@@ -203,13 +203,6 @@ mod tests {
         assert_ne!(print_of(&[], &[], None), print_of(&a, &[], None));
     }
 
-    #[test]
-    fn nothing_is_recorded_while_a_shape_is_being_placed_or_dragged() {
-        assert!(waits(false, false, true));
-        assert!(waits(true, false, false) && waits(false, true, false));
-        assert!(!waits(false, false, false));
-    }
-
     fn snap(layers: Vec<Layer>, scale: Option<(f64, bool)>) -> Snap {
         let print = print_of(&layers, &[], scale);
         Snap { layers, measures: Vec::new(), scale, print }

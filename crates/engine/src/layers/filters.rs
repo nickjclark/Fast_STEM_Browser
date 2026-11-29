@@ -1289,29 +1289,29 @@ mod tests {
         let jobs = m.jobs.lock().unwrap();
         let has = |j: &MainsJob| jobs.iter().any(|x| Arc::ptr_eq(&x.cancel, &j.cancel));
         assert!(has(&wanted) && has(&result) && has(&new) && !has(&unwanted));
-    }
-
-    #[test]
-    fn only_a_few_finished_results_are_kept() {
-        let m = Mains::default();
-        let old: Vec<MainsJob> = (0..5).map(|k| parked(k + 1, 0, true)).collect();
-        m.jobs.lock().unwrap().extend(old.iter().cloned());
-        let _new = m.join(&noise(9), timing(), &[1]);
-        assert_eq!(m.jobs.lock().unwrap().len(), MAINS_KEPT + 1);
-        // The newest are the ones kept.
-        assert!(!old[4].cancel.load(Ordering::Relaxed) && !old[3].cancel.load(Ordering::Relaxed) && old[2].cancel.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn asking_again_for_the_same_image_reuses_its_job() {
-        let m = Mains::default();
-        let p = noise(5);
-        let (a, wa) = m.join(&p, timing(), &[1]);
-        let (b, wb) = m.join(&p, timing(), &[1]);
-        assert!(Arc::ptr_eq(&a.cancel, &b.cancel));
-        assert_eq!(a.waiting.load(Ordering::SeqCst), 2);
-        drop((wa, wb));
-        assert_eq!(a.waiting.load(Ordering::SeqCst), 0);
+            // Only a few finished results are kept.
+        {
+            let m = Mains::default();
+            let old: Vec<MainsJob> = (0..5).map(|k| parked(k + 1, 0, true)).collect();
+            m.jobs.lock().unwrap().extend(old.iter().cloned());
+            let _new = m.join(&noise(9), timing(), &[1]);
+            assert_eq!(m.jobs.lock().unwrap().len(), MAINS_KEPT + 1);
+            // The newest are the ones kept.
+            assert!(!old[4].cancel.load(Ordering::Relaxed) && !old[3].cancel.load(Ordering::Relaxed) && old[2].cancel.load(Ordering::Relaxed));
+    
+        }
+            // Asking again for the same image reuses its job.
+        {
+            let m = Mains::default();
+            let p = noise(5);
+            let (a, wa) = m.join(&p, timing(), &[1]);
+            let (b, wb) = m.join(&p, timing(), &[1]);
+            assert!(Arc::ptr_eq(&a.cancel, &b.cancel));
+            assert_eq!(a.waiting.load(Ordering::SeqCst), 2);
+            drop((wa, wb));
+            assert_eq!(a.waiting.load(Ordering::SeqCst), 0);
+    
+        }
     }
 
     /// A lattice whose lines are moved and brightened by known, irregular amounts.
@@ -1396,6 +1396,21 @@ mod tests {
         w[3] = Value::Num(0.5);
         let d = f.tool_data(&p, &w, &info, &stop).unwrap();
         assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
+            // A freed image is not taken for a new one.
+        {
+            let f = ScanLines::default();
+            let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+            let v = shift_on(&f, &info);
+            let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+            let p = jittered();
+            f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
+            f.last.lock().unwrap().last_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
+            drop(p);
+            let other = jittered();
+            let d = f.tool_data(&other, &v, &info, &stop).unwrap();
+            assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
+    
+        }
     }
 
     #[test]
@@ -1415,21 +1430,6 @@ mod tests {
         v[1] = Value::Choice(0);
         let d = f.tool_data(&p, &v, &info, &stop).unwrap();
         assert!(d.charts.is_empty() && d.note.is_none());
-    }
-
-    #[test]
-    fn a_freed_image_is_not_taken_for_a_new_one() {
-        let f = ScanLines::default();
-        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
-        let v = shift_on(&f, &info);
-        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        let p = jittered();
-        f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
-        f.last.lock().unwrap().last_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
-        drop(p);
-        let other = jittered();
-        let d = f.tool_data(&other, &v, &info, &stop).unwrap();
-        assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
     }
 
     #[test]

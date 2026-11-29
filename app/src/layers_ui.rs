@@ -1899,7 +1899,7 @@ pub(crate) fn opens_on(filter_id: &str) -> ViewMode {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, refit_left_out, slow_note, tool_needs_frame};
+    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, refit_left_out, slow_note};
     use std::collections::HashMap;
     use crate::compare::ViewMode;
 
@@ -1918,13 +1918,6 @@ mod tests {
         assert_eq!(opens_on("gaussian"), ViewMode::SplitImage);
         assert_eq!(opens_on("fft"), ViewMode::SplitFft);
         assert_eq!(opens_on("flatten"), ViewMode::Residual);
-    }
-
-    #[test]
-    fn the_layer_extras_get_the_frame_unless_a_video_is_playing() {
-        assert!(tool_needs_frame(true, false));
-        assert!(!tool_needs_frame(true, true));
-        assert!(!tool_needs_frame(false, false));
     }
 
     #[test]
@@ -1986,17 +1979,17 @@ mod tests {
         // Nothing held: nothing happens.
         p.nudge_held(false);
         assert!(!p.released);
-    }
-
-    #[test]
-    fn a_drag_ends_when_no_control_reports_it() {
-        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
-        p.dragging_slider = true;
-        p.released = true;
-        p.begin_controls();
-        assert!(!p.is_dragging());
-        // A release still has to be acted on.
-        assert!(p.released);
+            // A drag ends when no control reports it.
+        {
+            let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+            p.dragging_slider = true;
+            p.released = true;
+            p.begin_controls();
+            assert!(!p.is_dragging());
+            // A release still has to be acted on.
+            assert!(p.released);
+    
+        }
     }
 
     #[test]

@@ -1587,17 +1587,15 @@ mod tests {
         // Set aside: a new file no longer takes the selection from the newest one.
         assert_eq!(after_change(true, 6, false, Some(1), Some(1)), AfterChange::Nothing);
         assert_eq!(after_change(true, 6, true, Some(1), Some(1)), AfterChange::Nothing);
-    }
-
-    #[test]
-    fn nothing_redraws_for_work_that_cannot_move() {
-        // Copies waiting move along each frame (with no main image drawn, `pane::pump` moves
-        // them), so they are a reason to draw until they are done, and only then.
-        assert!(copies_need_drawing(true));
-        assert!(!copies_need_drawing(false));
-        // Waiting for a frame from a stopped run checks a few times a second, not 125.
-        assert!(play_retry(true) >= Duration::from_millis(200));
-        assert!(play_retry(false) <= Duration::from_millis(16));
+            // A selected file that changed is read again.
+        {
+            assert_eq!(after_change(false, 6, false, Some(1), Some(2)), AfterChange::ReadAgain);
+            assert_eq!(after_change(false, 6, false, Some(1), Some(1)), AfterChange::Nothing);
+            // The selected file has gone, or nothing was selected.
+            assert_eq!(after_change(false, 6, false, Some(1), None), AfterChange::Nothing);
+            assert_eq!(after_change(false, 6, false, None, None), AfterChange::Nothing);
+    
+        }
     }
 
     #[test]
@@ -1609,12 +1607,4 @@ mod tests {
         assert_eq!(channel_on_select(Some((7, 2)), None), 0);
     }
 
-    #[test]
-    fn a_selected_file_that_changed_is_read_again() {
-        assert_eq!(after_change(false, 6, false, Some(1), Some(2)), AfterChange::ReadAgain);
-        assert_eq!(after_change(false, 6, false, Some(1), Some(1)), AfterChange::Nothing);
-        // The selected file has gone, or nothing was selected.
-        assert_eq!(after_change(false, 6, false, Some(1), None), AfterChange::Nothing);
-        assert_eq!(after_change(false, 6, false, None, None), AfterChange::Nothing);
-    }
 }

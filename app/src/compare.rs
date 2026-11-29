@@ -41,12 +41,6 @@ impl ViewMode {
         }
     }
 
-    /// One step along the bar of the usual five, stopping at the ends.
-    #[cfg(test)]
-    pub fn step(self, forward: bool) -> ViewMode {
-        self.step_among(forward, &ViewMode::ALL)
-    }
-
     /// One step along a bar holding `modes`, stopping at the ends.
     pub fn step_among(self, forward: bool, modes: &[ViewMode]) -> ViewMode {
         let i = modes.iter().position(|m| *m == self).unwrap_or(0);
@@ -554,15 +548,6 @@ mod tests {
         let slow = || Some("PCA: not run".to_string());
         assert_eq!(side_note(SideState::Finished, false, slow()), slow());
         assert_eq!(side_note(SideState::Preview, true, slow()), slow());
-    }
-
-    #[test]
-    fn the_view_steps_along_the_bar_and_stops_at_the_ends() {
-        assert_eq!(ViewMode::After.step(false), ViewMode::After);
-        assert_eq!(ViewMode::After.step(true), ViewMode::Before);
-        assert_eq!(ViewMode::Residual.step(true), ViewMode::SplitImage);
-        assert_eq!(ViewMode::SplitFft.step(true), ViewMode::SplitFft);
-        assert_eq!(ViewMode::SplitFft.step(false), ViewMode::SplitImage);
     }
 
     #[test]

@@ -1808,6 +1808,32 @@ mod tests {
         // Noise alone: nothing.
         let d = image(512, 512, s, &[], 0, 1.0, 3);
         assert!(find_lattices(&map_of(&d, 512, 512, s), 2).is_empty());
+            // Two twisted lattices.
+        {
+            let (w, h, s) = (640, 640, [0.02, 0.02]);
+            let (ga, gb) = (hex(WS2, 11.0), hex(WS2, 18.3));
+            let d = image(w, h, s, &[(ga, LatticeKind::Hexagonal, 10.0), (gb, LatticeKind::Hexagonal, 7.0)], 3, 0.5, 31);
+            let m = map_of(&d, w, h, s);
+            let seeds = [one(LatticeKind::Hexagonal, vec![ga[0]]), one(LatticeKind::Hexagonal, vec![gb[0]])];
+            let r = fit_lattices(&m, &seeds, &FitOptions::default());
+            let (a, b) = (r.fits[0].as_ref().unwrap(), r.fits[1].as_ref().unwrap());
+            for f in [a, b] {
+                assert!((f.cell.a - WS2).abs() < 3e-4, "{:?}", f.cell);
+                assert!(f.quality.used >= 9, "{:?}", f.quality);
+            }
+            // Each lattice's (1 0) is its own spot.
+            let spot = |f: &LatticeFit| f.reflections.iter().find(|x| (x.h, x.k) == (1, 0)).unwrap().measured.unwrap();
+            let (pa, pb) = (spot(a), spot(b));
+            assert!((pa[0] - ga[0][0]).hypot(pa[1] - ga[0][1]) < 0.02);
+            assert!((pb[0] - gb[0][0]).hypot(pb[1] - gb[0][1]) < 0.02);
+            let (i, j, t) = r.twists[0];
+            assert_eq!((i, j), (0, 1));
+            assert!((t.angle_deg - 7.3).abs() < 0.05, "{t:?}");
+            // y runs down the image, so a turn of +7.3 in array terms is clockwise on screen.
+            assert!((t.signed_deg + 7.3).abs() < 0.05, "{t:?}");
+            assert!(t.err_deg < 0.1 && t.period_deg == 60.0, "{t:?}");
+    
+        }
     }
 
     #[test]
@@ -1936,32 +1962,6 @@ mod tests {
         // And not hopelessly cautious either.
         let rms = (z.iter().map(|v| v * v).sum::<f64>() / z.len() as f64).sqrt();
         assert!(rms > 0.15, "{rms} {z:?}");
-    }
-
-    #[test]
-    fn two_twisted_lattices() {
-        let (w, h, s) = (640, 640, [0.02, 0.02]);
-        let (ga, gb) = (hex(WS2, 11.0), hex(WS2, 18.3));
-        let d = image(w, h, s, &[(ga, LatticeKind::Hexagonal, 10.0), (gb, LatticeKind::Hexagonal, 7.0)], 3, 0.5, 31);
-        let m = map_of(&d, w, h, s);
-        let seeds = [one(LatticeKind::Hexagonal, vec![ga[0]]), one(LatticeKind::Hexagonal, vec![gb[0]])];
-        let r = fit_lattices(&m, &seeds, &FitOptions::default());
-        let (a, b) = (r.fits[0].as_ref().unwrap(), r.fits[1].as_ref().unwrap());
-        for f in [a, b] {
-            assert!((f.cell.a - WS2).abs() < 3e-4, "{:?}", f.cell);
-            assert!(f.quality.used >= 9, "{:?}", f.quality);
-        }
-        // Each lattice's (1 0) is its own spot.
-        let spot = |f: &LatticeFit| f.reflections.iter().find(|x| (x.h, x.k) == (1, 0)).unwrap().measured.unwrap();
-        let (pa, pb) = (spot(a), spot(b));
-        assert!((pa[0] - ga[0][0]).hypot(pa[1] - ga[0][1]) < 0.02);
-        assert!((pb[0] - gb[0][0]).hypot(pb[1] - gb[0][1]) < 0.02);
-        let (i, j, t) = r.twists[0];
-        assert_eq!((i, j), (0, 1));
-        assert!((t.angle_deg - 7.3).abs() < 0.05, "{t:?}");
-        // y runs down the image, so a turn of +7.3 in array terms is clockwise on screen.
-        assert!((t.signed_deg + 7.3).abs() < 0.05, "{t:?}");
-        assert!(t.err_deg < 0.1 && t.period_deg == 60.0, "{t:?}");
     }
 
     #[test]

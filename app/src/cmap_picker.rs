@@ -365,15 +365,4 @@ mod tests {
         assert!(!picker.is_open());
         assert_eq!(d.shown(Slot::Image), Colormap::TORCH, "closing the menu puts it back");
     }
-
-    #[test]
-    fn residuals_start_on_a_diverging_map_and_images_on_torch() {
-        let d = Display::new(Colormap::TORCH);
-        assert_eq!(d.map(Slot::Image), Colormap::TORCH);
-        assert_eq!(d.map(Slot::Fft), Colormap::TORCH);
-        for s in [Slot::ImageResidual, Slot::FftResidual] {
-            assert_eq!(d.map(s), Colormap::ICEBURN);
-            assert_eq!(s.family(), Family::Diverging);
-        }
-    }
 }

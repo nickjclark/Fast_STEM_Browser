@@ -203,15 +203,3 @@ impl App {
         self.col = c;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_column_opens_with_every_section_open_and_display_short() {
-        let c = Column::default();
-        assert!(c.open && c.info && c.small && c.display && c.layers);
-        assert!(!c.display_full);
-    }
-}

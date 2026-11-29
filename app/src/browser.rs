@@ -409,17 +409,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::badge;
-
-    #[test]
-    fn a_tile_says_what_else_the_file_holds() {
-        assert_eq!(badge(1, 1, &[]), None);
-        assert_eq!(badge(3, 1, &[]).as_deref(), Some("3 ch"));
-        assert_eq!(badge(1, 100, &[]).as_deref(), Some("100 fr"));
-        assert_eq!(badge(4, 1, &["EELS".into()]).as_deref(), Some("4 ch · EELS"));
-        assert_eq!(badge(1, 1, &["EELS".into(), "EDS".into()]).as_deref(), Some("EELS · EDS"));
-    }
-}

@@ -124,11 +124,10 @@ fn check_all_frames(chunked: bool, name: &str) {
 #[test]
 fn a_processed_save_covers_frames_beyond_those_in_memory() {
     check_all_frames(false, "plain");
-}
-
-#[test]
-fn a_processed_save_covers_frames_beyond_those_in_memory_when_chunked() {
-    check_all_frames(true, "chunked");
+    // A processed save covers frames beyond those in memory when chunked.
+    {
+        check_all_frames(true, "chunked");
+    }
 }
 
 #[test]

@@ -642,25 +642,6 @@ mod tests {
         assert!(stats(&v, 3, 2, None).is_err());
     }
 
-    /// Timing on a 4k image. Run by hand: `cargo test --release -p browse_core measure_speed -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn measure_speed() {
-        let (w, h) = (4096, 4096);
-        let d: Vec<f32> = (0..w * h).map(|i| (i as f32 * 0.001).sin()).collect();
-        let t = std::time::Instant::now();
-        let s = stats(&d, w, h, None).unwrap();
-        println!("statistics of 4096 x 4096: {:.1} ms ({} pixels)", t.elapsed().as_secs_f64() * 1e3, s.count);
-        let r = ProfileRequest { width: 1, smooth: 0.0, ..ProfileRequest::new([3.0, 7.0], [4090.0, 4088.0]) };
-        let t = std::time::Instant::now();
-        let p = line_profile(&d, w, h, &Scale::pixels(), &r).unwrap();
-        println!("corner-to-corner profile, width 1: {:.2} ms ({} samples)", t.elapsed().as_secs_f64() * 1e3, p.value.len());
-        let r = ProfileRequest { width: 99, smooth: 3.0, ..r };
-        let t = std::time::Instant::now();
-        let p = line_profile(&d, w, h, &Scale::pixels(), &r).unwrap();
-        println!("corner-to-corner profile, width 99, smoothed: {:.2} ms ({} samples)", t.elapsed().as_secs_f64() * 1e3, p.value.len());
-    }
-
     #[test]
     fn statistics_of_a_shape_count_only_the_pixels_inside() {
         let (d, w, h) = test_image();

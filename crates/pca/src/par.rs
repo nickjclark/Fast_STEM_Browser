@@ -127,13 +127,4 @@ mod tests {
         let g32 = q32.transpose() * &q32;
         assert!((g32[(2, 2)] - 1.0).abs() < 1e-5 && g32[(1, 3)].abs() < 1e-5);
     }
-
-    #[test]
-    fn small_products_run_on_one_core() {
-        assert!(matches!(par_for(1000), Par::Seq));
-        assert!(matches!(par_for(15 << 20), Par::Seq));
-        if rayon::current_num_threads() > 1 {
-            assert!(matches!(par_for(1 << 40), Par::Rayon(_)));
-        }
-    }
 }

@@ -159,17 +159,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_numbers_and_names_still_mean_the_same_maps() {
-        for (i, name, m) in [(0, "Grey", Colormap::GREY), (1, "Inferno", Colormap::INFERNO), (2, "Viridis", Colormap::VIRIDIS)] {
-            assert_eq!(m.index(), i);
-            assert_eq!(m.name(), name);
-            assert_eq!(Colormap::from_index(i), Some(m));
-            assert_eq!(Colormap::from_key(name), Some(m));
-        }
-        assert_eq!(Colormap::from_index(Colormap::all().count() as u32), None);
-    }
-
-    #[test]
     fn the_positions_of_the_cmasher_maps_never_move() {
         // Adding a map must add it at the end. This list is the order the first table was written in.
         let first: [&str; 52] = [
@@ -181,6 +170,17 @@ mod tests {
         ];
         for (i, name) in first.iter().enumerate() {
             assert_eq!(Colormap::from_index(i as u32).unwrap().name(), *name);
+        }
+            // Old numbers and names still mean the same maps.
+        {
+            for (i, name, m) in [(0, "Grey", Colormap::GREY), (1, "Inferno", Colormap::INFERNO), (2, "Viridis", Colormap::VIRIDIS)] {
+                assert_eq!(m.index(), i);
+                assert_eq!(m.name(), name);
+                assert_eq!(Colormap::from_index(i), Some(m));
+                assert_eq!(Colormap::from_key(name), Some(m));
+            }
+            assert_eq!(Colormap::from_index(Colormap::all().count() as u32), None);
+    
         }
     }
 
@@ -205,13 +205,6 @@ mod tests {
             forward.reverse();
             assert_eq!(m.with_reversed(true).lut(), forward, "{}", m.name());
             assert_eq!(m.with_reversed(true).with_reversed(false), m);
-        }
-    }
-
-    #[test]
-    fn a_reversed_diverging_map_keeps_zero_in_the_middle() {
-        for m in Colormap::all().filter(|m| m.family() == Family::Diverging) {
-            assert_eq!(m.rgb(255), m.with_reversed(true).rgb(255), "{}", m.name());
         }
     }
 

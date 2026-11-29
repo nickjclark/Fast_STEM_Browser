@@ -254,14 +254,13 @@ fn negative_data_with_poisson_gives_a_clear_error() {
     let src = CubeSlice { data: &cube, nx: 2, ny: 2, ne: 2 };
     let r = spectrum::fit(&src, 2, 2, &SpectrumSettings::default(), &Control::none());
     assert!(matches!(r, Err(Error::Invalid(_))));
-}
-
-#[test]
-fn infinite_values_give_a_clear_error() {
-    let cube = vec![1.0f32, f32::INFINITY, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-    let src = CubeSlice { data: &cube, nx: 2, ny: 2, ne: 2 };
-    let r = spectrum::fit(&src, 2, 2, &SpectrumSettings::default(), &Control::none());
-    assert!(matches!(r, Err(Error::Invalid(_))));
+    // Infinite values give a clear error.
+    {
+        let cube = vec![1.0f32, f32::INFINITY, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let src = CubeSlice { data: &cube, nx: 2, ny: 2, ne: 2 };
+        let r = spectrum::fit(&src, 2, 2, &SpectrumSettings::default(), &Control::none());
+        assert!(matches!(r, Err(Error::Invalid(_))));
+    }
 }
 
 /// Runs `f` on its own thread and fails if it takes longer than `secs`.

@@ -122,6 +122,12 @@ mod tests {
     fn a_stack_stored_by_position_is_refused_rather_than_guessed() {
         let old = json!({"layers": [{"filter": "demo", "on": true, "params": [{"num": 1.5}]}]});
         assert!(Recipe::from_json(&old).unwrap_err().to_string().contains("older format"));
+            // A newer format is refused.
+        {
+            let new = json!({"recipe_version": RECIPE_VERSION + 1, "layers": []});
+            assert!(Recipe::from_json(&new).unwrap_err().to_string().contains("newer format"));
+    
+        }
     }
 
     #[test]
@@ -134,9 +140,4 @@ mod tests {
         assert!(sample().to_json()["layers"][0].get("about").is_none());
     }
 
-    #[test]
-    fn a_newer_format_is_refused() {
-        let new = json!({"recipe_version": RECIPE_VERSION + 1, "layers": []});
-        assert!(Recipe::from_json(&new).unwrap_err().to_string().contains("newer format"));
-    }
 }

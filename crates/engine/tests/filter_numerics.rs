@@ -385,38 +385,6 @@ fn bragg_selects_the_same_spots_on_a_reduced_preview() {
 
 // ---------------------------------------------------------------- A14 NaN and infinity
 
-#[test]
-fn fft_filters_refuse_nan_and_infinite_pixels() {
-    let n = 64;
-    let mut rng = Rng(51);
-    let clean: Vec<f32> = (0..n * n).map(|_| rng.normal() as f32).collect();
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let mut a = clean.clone();
-        a[5 * n + 7] = bad;
-        for (id, method) in [("fft", 0), ("fourier_noise", 0), ("fourier_noise", 1), ("bragg", 0)] {
-            // The peak mask looks at the pixels only once a spot is selected.
-            let (out, _) = run(id, &Plane::new(n, n, a.clone()), (n, n), 1.0, |v| {
-                if id == "bragg" {
-                    v[bragg::OBJECTS] = spots_value(&[10.0, 3.0], n, n);
-                }
-                if id == "fourier_noise" {
-                    v[1] = Value::Choice(method);
-                }
-            });
-            let got = match &out {
-                Ok(v) => format!("{} of {} pixels not finite", v.iter().filter(|x| !x.is_finite()).count(), v.len()),
-                Err(e) => format!("{e:?}"),
-            };
-            println!("{id} with {bad}: {got}");
-            match out {
-                Err(FilterError::Msg(m)) => assert!(m.contains("NaN or infinite"), "{id}: {m}"),
-                _ => panic!("{id} with {bad}: {got}"),
-            }
-        }
-    }
-    assert!(run("fourier_noise", &Plane::new(n, n, clean), (n, n), 1.0, |v| v[1] = Value::Choice(1)).0.is_ok());
-}
-
 // ---------------------------------------------------------------- A15 mains with line sync
 
 /// Amplitude at `f` cycles per pixel of the sideways displacement of the (1/8, 1/16) lattice

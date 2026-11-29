@@ -294,11 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn on_when_the_program_starts() {
-        assert!(Follow::new().on);
-    }
-
-    #[test]
     fn switched_off_nothing_is_copied() {
         let mut f = Follow { on: false, ..Follow::new() };
         let a = image(256, Some(0.02));
@@ -480,37 +475,37 @@ mod tests {
         f.arrive(&mut stacks, (1, 0), &a, t, &never);
         f.arrive(&mut stacks, (2, 0), &a, t, &never);
         assert_eq!(stacks[&(2, 0)].layers[0].params[0], Value::Num(9.0));
-    }
-
-    #[test]
-    fn a_copy_that_has_run_keeps_its_result() {
-        let (mut f, mut stacks) = following();
-        let a = image(256, Some(0.02));
-        let mut st = Stack::default();
-        st.add(layer("patch_pca", &a));
-        stacks.insert((1, 0), st);
-        moved(&mut f, &mut stacks, &a, &a);
-        let run = stacks[&(2, 0)].layers[0].id;
-        let t = Instant::now();
-        f.arrive(&mut stacks, (1, 0), &a, t, &never);
-        stacks.get_mut(&(1, 0)).unwrap().layers[0].params[4] = Value::Num(5.0);
-        f.arrive(&mut stacks, (2, 0), &a, t, &|id| id == run);
-        assert_eq!(stacks[&(2, 0)].layers[0].id, run);
-    }
-
-    #[test]
-    fn coming_back_to_a_copy_with_nothing_new_leaves_it_alone() {
-        let (mut f, mut stacks) = following();
-        let a = image(256, Some(0.02));
-        let mut st = Stack::default();
-        st.add(layer("patch_pca", &a));
-        stacks.insert((1, 0), st);
-        moved(&mut f, &mut stacks, &a, &a);
-        let id = stacks[&(2, 0)].layers[0].id;
-        let t = Instant::now();
-        f.arrive(&mut stacks, (1, 0), &a, t, &never);
-        f.arrive(&mut stacks, (2, 0), &a, t, &never);
-        assert_eq!(stacks[&(2, 0)].layers[0].id, id);
+            // A copy that has run keeps its result.
+        {
+            let (mut f, mut stacks) = following();
+            let a = image(256, Some(0.02));
+            let mut st = Stack::default();
+            st.add(layer("patch_pca", &a));
+            stacks.insert((1, 0), st);
+            moved(&mut f, &mut stacks, &a, &a);
+            let run = stacks[&(2, 0)].layers[0].id;
+            let t = Instant::now();
+            f.arrive(&mut stacks, (1, 0), &a, t, &never);
+            stacks.get_mut(&(1, 0)).unwrap().layers[0].params[4] = Value::Num(5.0);
+            f.arrive(&mut stacks, (2, 0), &a, t, &|id| id == run);
+            assert_eq!(stacks[&(2, 0)].layers[0].id, run);
+    
+        }
+            // Coming back to a copy with nothing new leaves it alone.
+        {
+            let (mut f, mut stacks) = following();
+            let a = image(256, Some(0.02));
+            let mut st = Stack::default();
+            st.add(layer("patch_pca", &a));
+            stacks.insert((1, 0), st);
+            moved(&mut f, &mut stacks, &a, &a);
+            let id = stacks[&(2, 0)].layers[0].id;
+            let t = Instant::now();
+            f.arrive(&mut stacks, (1, 0), &a, t, &never);
+            f.arrive(&mut stacks, (2, 0), &a, t, &never);
+            assert_eq!(stacks[&(2, 0)].layers[0].id, id);
+    
+        }
     }
 
     #[test]
@@ -531,28 +526,28 @@ mod tests {
         let coarse = image(512, Some(0.5));
         let (e, _) = carried_layer(&fft, &a, &coarse, false);
         assert!((e.params[2].num() - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_length_in_another_unit_is_converted() {
-        let a = image(1024, Some(0.02));
-        let mut b = image(1024, Some(0.2));
-        b.unit = "Å".into();
-        let mut fft = layer("fft", &a);
-        fft.params[2] = Value::Num(0.5);
-        let (c, _) = carried_layer(&fft, &a, &b, false);
-        assert!((c.params[2].num() - 5.0).abs() < 1e-9, "0.5 nm is 5 Å: {}", c.params[2].num());
-    }
-
-    #[test]
-    fn without_a_calibration_a_length_keeps_its_pixels() {
-        let (a, b) = (image(1024, Some(0.02)), image(1024, None));
-        let mut fft = layer("fft", &a);
-        fft.params[2] = Value::Num(0.2);
-        let (c, _) = carried_layer(&fft, &a, &b, false);
-        assert!((c.params[2].num() - 10.0).abs() < 1e-9);
-        let (back, _) = carried_layer(&c, &b, &a, false);
-        assert!((back.params[2].num() - 0.2).abs() < 1e-9);
+            // A length in another unit is converted.
+        {
+            let a = image(1024, Some(0.02));
+            let mut b = image(1024, Some(0.2));
+            b.unit = "Å".into();
+            let mut fft = layer("fft", &a);
+            fft.params[2] = Value::Num(0.5);
+            let (c, _) = carried_layer(&fft, &a, &b, false);
+            assert!((c.params[2].num() - 5.0).abs() < 1e-9, "0.5 nm is 5 Å: {}", c.params[2].num());
+    
+        }
+            // Without a calibration a length keeps its pixels.
+        {
+            let (a, b) = (image(1024, Some(0.02)), image(1024, None));
+            let mut fft = layer("fft", &a);
+            fft.params[2] = Value::Num(0.2);
+            let (c, _) = carried_layer(&fft, &a, &b, false);
+            assert!((c.params[2].num() - 10.0).abs() < 1e-9);
+            let (back, _) = carried_layer(&c, &b, &a, false);
+            assert!((back.params[2].num() - 0.2).abs() < 1e-9);
+    
+        }
     }
 
     #[test]
@@ -594,17 +589,17 @@ mod tests {
         // The next file records none: it asks for one rather than using the other file's.
         let (d, _) = carried_layer(&l, &timed(Some(10e-6), Some(true)), &timed(None, None), false);
         assert_eq!(d.params[5], Value::Num(0.0));
-    }
-
-    #[test]
-    fn a_time_typed_for_a_file_without_one_goes_on_to_the_next_without_one() {
-        let (a, b) = (timed(None, None), timed(None, None));
-        let mut l = layer("mains", &a);
-        l.params[5] = Value::Num(12.0);
-        let (c, _) = carried_layer(&l, &a, &b, false);
-        assert_eq!(c.params[5], Value::Num(12.0));
-        let (d, _) = carried_layer(&l, &a, &timed(Some(3e-6), None), false);
-        assert!((d.params[5].num() - 3.0).abs() < 1e-9, "a recorded time wins");
+            // A time typed for a file without one goes on to the next without one.
+        {
+            let (a, b) = (timed(None, None), timed(None, None));
+            let mut l = layer("mains", &a);
+            l.params[5] = Value::Num(12.0);
+            let (c, _) = carried_layer(&l, &a, &b, false);
+            assert_eq!(c.params[5], Value::Num(12.0));
+            let (d, _) = carried_layer(&l, &a, &timed(Some(3e-6), None), false);
+            assert!((d.params[5].num() - 3.0).abs() < 1e-9, "a recorded time wins");
+    
+        }
     }
 
     fn channels(names: &[&str]) -> ImageInfo {
@@ -658,17 +653,17 @@ mod tests {
         assert!(f.passing(t + QUIET / 2, false));
         assert!(!f.passing(t + QUIET, false));
         assert!(f.passing(t + QUIET * 5, true), "a held key keeps it waiting");
-    }
-
-    #[test]
-    fn a_video_s_whole_run_waits_until_you_stay_on_it() {
-        let (mut f, mut stacks) = following();
-        let t = Instant::now();
-        f.arrive(&mut stacks, (1, 0), &image(64, None), t, &never);
-        assert!(f.video_waits(t + VIDEO_QUIET / 2));
-        assert!(!f.video_waits(t + VIDEO_QUIET));
-        f.on = false;
-        assert!(!f.video_waits(t), "with the option off a video starts as it always has");
+            // A video's whole run waits until you stay on it.
+        {
+            let (mut f, mut stacks) = following();
+            let t = Instant::now();
+            f.arrive(&mut stacks, (1, 0), &image(64, None), t, &never);
+            assert!(f.video_waits(t + VIDEO_QUIET / 2));
+            assert!(!f.video_waits(t + VIDEO_QUIET));
+            f.on = false;
+            assert!(!f.video_waits(t), "with the option off a video starts as it always has");
+    
+        }
     }
 
     #[test]

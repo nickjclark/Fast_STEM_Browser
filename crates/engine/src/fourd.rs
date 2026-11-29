@@ -1634,6 +1634,19 @@ mod tests {
         // A small one still is.
         let small: Vec<f32> = (0..n * n).map(|i| if ((i % n) as f64 + 0.5 - 32.0).hypot((i / n) as f64 + 0.5 - 32.0) < 8.0 { 50.0 } else { 2.0 }).collect();
         assert!((bright_disc(&small, [n, n]).unwrap().1 - 8.0).abs() < 0.5);
+            // The bright disc is found past a hot pixel.
+        {
+            // A 60 x 60 pattern: background 1, a disc of radius 10 at (35, 25) at 50, one pixel at 900.
+            let mut m: Vec<f32> = (0..3600).map(|i| {
+                let (x, y) = ((i % 60) as f64 + 0.5, (i / 60) as f64 + 0.5);
+                if (x - 35.0).hypot(y - 25.0) < 10.0 { 50.0 } else { 1.0 }
+            }).collect();
+            m[5 * 60 + 5] = 900.0;
+            let (c, r) = bright_disc(&m, [60, 60]).unwrap();
+            assert!((c[0] - 35.0).abs() < 0.3 && (c[1] - 25.0).abs() < 0.3, "{c:?}");
+            assert!((r - 10.0).abs() < 0.3, "{r}");
+    
+        }
     }
 
     #[test]
@@ -1896,19 +1909,6 @@ mod tests {
     fn shuffled_bytes_go_back_in_order() {
         // Two 16-bit numbers, 0x0201 and 0x0403, shuffled: low bytes first, then high bytes.
         assert_eq!(unshuffle(&[1, 3, 2, 4], 2), vec![1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn the_bright_disc_is_found_past_a_hot_pixel() {
-        // A 60 x 60 pattern: background 1, a disc of radius 10 at (35, 25) at 50, one pixel at 900.
-        let mut m: Vec<f32> = (0..3600).map(|i| {
-            let (x, y) = ((i % 60) as f64 + 0.5, (i / 60) as f64 + 0.5);
-            if (x - 35.0).hypot(y - 25.0) < 10.0 { 50.0 } else { 1.0 }
-        }).collect();
-        m[5 * 60 + 5] = 900.0;
-        let (c, r) = bright_disc(&m, [60, 60]).unwrap();
-        assert!((c[0] - 35.0).abs() < 0.3 && (c[1] - 25.0).abs() < 0.3, "{c:?}");
-        assert!((r - 10.0).abs() < 0.3, "{r}");
     }
 
     #[test]

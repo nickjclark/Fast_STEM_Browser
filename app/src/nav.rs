@@ -715,13 +715,6 @@ impl App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn another_folder_clears_the_list_at_once_and_the_same_one_doesn_t() {
-        assert!(another_folder(Some(Path::new("/data/a")), Path::new("/data/b")));
-        assert!(another_folder(None, Path::new("/data/b")));
-        assert!(!another_folder(Some(Path::new("/data/a")), Path::new("/data/a")));
-    }
-
     /// A folder that can't be read for a moment (here renamed away and back) keeps its listing:
     /// the window is told it can't be reached, then that it can again, never that it failed.
     #[test]

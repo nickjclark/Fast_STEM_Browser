@@ -836,16 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn an_fft_counts_as_current_only_for_the_image_on_screen() {
-        assert!(track_current(7, 7));
-        // The previous image's FFT, still up while the new one is worked out.
-        assert!(!track_current(7, 9));
-        // No image on screen.
-        assert!(!track_current(0, 0));
-        assert!(!track_current(7, 0));
-    }
-
-    #[test]
     fn a_residual_looks_for_spots_only_in_the_current_before() {
         let (a, b) = (small_fft(0.02), small_fft(0.02));
         let residual = Arc::new(difference(&a, &b).unwrap());

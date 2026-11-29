@@ -86,11 +86,10 @@ fn check_two(compression: Compression, name: &str) {
 #[test]
 fn a_compressed_file_with_an_image_and_a_series_reads_back() {
     check_two(Compression::default(), "gzip");
-}
-
-#[test]
-fn an_uncompressed_file_with_an_image_and_a_series_reads_back() {
-    check_two(Compression::None, "plain");
+    // An uncompressed file with an image and a series reads back.
+    {
+        check_two(Compression::None, "plain");
+    }
 }
 
 #[test]

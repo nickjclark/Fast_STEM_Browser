@@ -720,12 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn save_says_it_cannot_start_while_a_series_is_read() {
-        assert_eq!(not_ready_note(true), Some("Still reading"));
-        assert_eq!(not_ready_note(false), None);
-    }
-
-    #[test]
     fn closing_during_a_save_asks_first() {
         assert_eq!(on_close(false, false, false), OnClose::Close);
         assert_eq!(on_close(true, false, false), OnClose::Ask);

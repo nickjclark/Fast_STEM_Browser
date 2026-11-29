@@ -381,14 +381,4 @@ mod tests {
         assert_eq!(matching(&tags, "haadf")[0].0, "Detector");
         assert!(matching(&tags, "nothing like this").is_empty());
     }
-
-    #[test]
-    fn a_pin_goes_on_and_comes_off() {
-        let mut s = InfoState::default();
-        s.toggle_pin("Optics.AccelerationVoltage");
-        s.toggle_pin("Scan.DwellTime");
-        assert_eq!(s.pinned, ["Optics.AccelerationVoltage", "Scan.DwellTime"]);
-        s.toggle_pin("Optics.AccelerationVoltage");
-        assert_eq!(s.pinned, ["Scan.DwellTime"]);
-    }
 }

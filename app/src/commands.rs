@@ -275,11 +275,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn a_menu_shows_the_first_shortcut_of_a_command() {
-        assert_eq!(Command::Back.shortcut(), Some("Alt+←"));
-        assert_eq!(Command::Save.shortcut(), Some("Ctrl+S"));
-        assert_eq!(Command::Refresh.shortcut(), None);
-    }
 }

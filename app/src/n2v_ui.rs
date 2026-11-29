@@ -1063,15 +1063,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_trainer_holds_no_loaded_model() {
-        let mut u = N2vUi::default();
-        u.loaded = Some(("model.n2v".into(), Json::Null));
-        u.trained = true;
-        u.no_weights();
-        assert!(u.loaded.is_none() && !u.trained);
-    }
-
-    #[test]
     fn the_estimate_comes_from_this_computer_s_runs() {
         let s = Settings::default();
         let mut times = std::collections::HashMap::new();

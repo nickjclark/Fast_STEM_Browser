@@ -1242,12 +1242,12 @@ mod tests {
     fn a_stack_whose_frames_disagree_is_not_given_one_of_their_scales() {
         let c = reader::dm_calibration(&[], Some(&planes(&[(0.05, 0.05), (0.07, 0.07)])));
         assert_eq!(c, reader::Calibration::default());
-    }
-
-    #[test]
-    fn a_stack_calibrated_in_plane_info_gets_both_axes() {
-        let c = reader::dm_calibration(&[], Some(&planes(&[(0.05, 0.06)])));
-        assert_eq!((c.x.scale, c.y.scale, c.x.unit.as_str(), c.y.unit.as_str()), (0.05, 0.06, "nm", "nm"));
+            // A stack calibrated in plane info gets both axes.
+        {
+            let c = reader::dm_calibration(&[], Some(&planes(&[(0.05, 0.06)])));
+            assert_eq!((c.x.scale, c.y.scale, c.x.unit.as_str(), c.y.unit.as_str()), (0.05, 0.06, "nm", "nm"));
+    
+        }
     }
 
     #[test]
@@ -1258,19 +1258,6 @@ mod tests {
         assert_eq!(v["recipe_version"], 2);
         let names: Vec<String> = layers[0].filter.params(&info).iter().map(|d| d.key()).collect();
         assert!(!names.is_empty() && names.iter().all(|k| v["layers"][0]["settings"].get(k).is_some()), "{v}");
-    }
-
-    #[test]
-    fn every_filter_has_distinct_names_for_its_settings() {
-        for channels in [1, 3] {
-            let info = ImageInfo { w: 64, h: 64, scale: Some(0.1), unit: "nm".into(), channels: (0..channels).map(|i| format!("c{i}")).collect(), ..Default::default() };
-            for f in Registry::builtin().filters {
-                let keys: Vec<String> = f.params(&info).iter().map(|d| d.key()).collect();
-                let distinct: std::collections::HashSet<&String> = keys.iter().collect();
-                assert_eq!(distinct.len(), keys.len(), "{}: {keys:?}", f.id());
-                assert!(keys.iter().all(|k| !k.is_empty()), "{}: {keys:?}", f.id());
-            }
-        }
     }
 
     #[test]

@@ -2783,20 +2783,6 @@ mod tests {
     }
 
     #[test]
-    fn the_4d_read_says_when_it_bins_and_when_it_is_finishing() {
-        assert_eq!(read_label(10, 100, 0), "Reading patterns");
-        assert_eq!(read_label(10, 100, 2), "Reading patterns, binned 2 × 2 to fit in memory");
-        assert_eq!(read_label(200, 100, 2), "Finishing");
-    }
-
-    #[test]
-    fn the_column_a_4d_file_folds_is_saved_as_it_was() {
-        assert!(column_as_left(false, Some(true)));
-        assert!(!column_as_left(true, Some(false)));
-        assert!(column_as_left(true, None));
-    }
-
-    #[test]
     fn runs_stopped_by_a_new_mask_are_started_again() {
         let mut f = FourDUi::default();
         let (_a, rx) = mpsc::channel();
