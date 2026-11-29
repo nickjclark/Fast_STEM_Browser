@@ -149,6 +149,8 @@ pub struct LayerPanel {
     released: bool,
     /// An arrow key is held down on a setting (`nudge_held`).
     nudging: bool,
+    /// Each Patch-PCA filter's left-out list as last taken from a refit (`refit_left_out`).
+    left_out_taken: HashMap<u64, Vec<usize>>,
     view: Option<ViewHint>,
     errors: HashMap<u64, String>,
     notes: HashMap<u64, String>,
@@ -229,6 +231,7 @@ impl LayerPanel {
             dirty: false,
             dragging_slider: false,
             nudging: false,
+            left_out_taken: HashMap::new(),
             released: false,
             view: None,
             errors: HashMap::new(),
@@ -776,6 +779,22 @@ impl LayerPanel {
     }
 }
 
+/// The left-out list a Patch-PCA refit renumbered, if the settings should take it now: each list
+/// a refit hands back is taken once. The report keeps its list until the next refit, so taking it
+/// every frame undid any component left out or put back after a refit. A run that kept the fit
+/// reports no list, which ends the note: a later refit is taken even when its list is the same.
+fn refit_left_out(taken: &mut HashMap<u64, Vec<usize>>, layer: u64, report: Option<Vec<usize>>, now: &[usize]) -> Option<Vec<usize>> {
+    let Some(out) = report else {
+        taken.remove(&layer);
+        return None;
+    };
+    if taken.get(&layer) == Some(&out) {
+        return None;
+    }
+    taken.insert(layer, out.clone());
+    (out.as_slice() != now).then_some(out)
+}
+
 impl App {
     fn layer_source(&self, s: &Arc<Loaded>) -> Arc<Source> {
         let f = self.frame.min(s.nframes.saturating_sub(1));
@@ -1017,14 +1036,14 @@ impl App {
                 }
             }
         }
-        // A new Patch-PCA fit renumbers its components: the list left out follows what it found.
+        // A new Patch-PCA fit renumbers its components: the list left out follows what it found,
+        // once; a change made after that stands.
         if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
             for l in st.layers.iter_mut().filter(|l| l.filter.id() == "patch_pca") {
-                if let Some(out) = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone()) {
-                    if pca_layer::left_out(&l.params) != out {
-                        l.params[pca_layer::LEAVE_OUT_PARAM] = Value::Weights(out.iter().map(|n| *n as f64).collect());
-                        p.dirty = true;
-                    }
+                let report = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone());
+                if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &pca_layer::left_out(&l.params)) {
+                    l.params[pca_layer::LEAVE_OUT_PARAM] = Value::Weights(out.iter().map(|n| *n as f64).collect());
+                    p.dirty = true;
                 }
             }
         }
@@ -1869,7 +1888,8 @@ pub(crate) fn opens_on(filter_id: &str) -> ViewMode {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, slow_note, tool_needs_frame};
+    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, refit_left_out, slow_note, tool_needs_frame};
+    use std::collections::HashMap;
     use crate::compare::ViewMode;
 
     #[test]
@@ -1920,6 +1940,22 @@ mod tests {
         assert_eq!(slow_note("PCA", st(false, 3, true, true), false), None);
         // Its result is for another frame.
         assert_eq!(slow_note("PCA", st(false, 3, false, true), false).unwrap(), "PCA: not run");
+    }
+
+    #[test]
+    fn a_refit_s_left_out_list_is_taken_once_then_the_user_s_changes_stand() {
+        let mut taken = HashMap::new();
+        // A refit renumbered component 3 as 1: taken.
+        assert_eq!(refit_left_out(&mut taken, 7, Some(vec![1]), &[3]), Some(vec![1]));
+        // Component 3 left out too afterwards: the same report doesn't undo it.
+        assert_eq!(refit_left_out(&mut taken, 7, Some(vec![1]), &[1, 3]), None);
+        // The next refit's list is taken again.
+        assert_eq!(refit_left_out(&mut taken, 7, Some(vec![2, 4]), &[1, 3]), Some(vec![2, 4]));
+        // A run that kept the fit reports no list; a later refit with the same list is taken.
+        assert_eq!(refit_left_out(&mut taken, 7, None, &[2, 4, 5]), None);
+        assert_eq!(refit_left_out(&mut taken, 7, Some(vec![2, 4]), &[2, 4, 5]), Some(vec![2, 4]));
+        // The settings already right: nothing to do.
+        assert_eq!(refit_left_out(&mut taken, 9, Some(vec![2]), &[2]), None);
     }
 
     #[test]
