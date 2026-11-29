@@ -40,7 +40,9 @@ fn main() {
     let cm = com::com(&held, &disc);
     let turn = com::best_turn(&cm.x, &cm.y, held.scan);
     println!("turn {turn:?}");
+    let t = Instant::now();
     let prep = ssb::prepare(&held, [cx, cy], r, mask.as_deref(), &Stop::never()).unwrap();
+    println!("step one, each disc pixel's scan FFT: {:.3} s", t.elapsed().as_secs_f64());
     // TURNS=31.5m,48.6m,84.5: SSB at each turn (m: mirrored) and the curl it leaves, and an ADF
     // image (1.5 to 4 disc radii), which no turn changes: its lattice directions tell the turns
     // apart. Written as <out>_turn_<deg>[m].f32 and <out>_adf.f32.
