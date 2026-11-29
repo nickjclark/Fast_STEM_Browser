@@ -597,6 +597,12 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       caches didn't finish in 70 s in an artificial test on Windows)
 - [ ] Testers: unmanaged PCs or Teams screen share, as managed PCs block the unsigned program
 - [ ] Code signing
+- [ ] Mac trackpad (proposal, 29 Nov; Nick to decide): a pinch zooms the image, the FFT and
+      log-polar (now only the Noise2Void view), and two-finger swipes pan, as in Preview (now an
+      up or down swipe zooms)
+- [ ] Thread priority on the Mac and Linux (proposal, 29 Nov): `background_priority` does nothing
+      there. The Mac's "utility" class and Linux's `nice`, then judge in the window whether
+      dragging stays smooth during 4D, Patch-PCA or a video
 - [ ] Mac "Open with" and double-clicking files
 - [x] Licence: `LICENSE` (GPL-3) and `THIRD_PARTY_NOTICES.md` are in the repository (checked
       28 Nov 2026)
