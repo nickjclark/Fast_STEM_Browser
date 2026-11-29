@@ -324,9 +324,14 @@ enum AfterChange {
     Nothing,
 }
 
+/// Set aside (Nick, 29 Nov): moving the selection onto each new file as it arrives. It moved it
+/// whatever the user was doing on the image shown; work on live acquisitions is for a later
+/// branch, or another program. The selection now stays where the user put it.
+const FOLLOW_NEWEST: bool = false;
+
 fn after_change(was_newest: bool, n: usize, newest_first: bool, key: Option<u64>, key_now: Option<u64>) -> AfterChange {
     match newest_pos(n, newest_first) {
-        Some(pos) if was_newest => AfterChange::Follow(pos),
+        Some(pos) if was_newest && FOLLOW_NEWEST => AfterChange::Follow(pos),
         _ if key_now.is_some() && key_now != key => AfterChange::ReadAgain,
         _ => AfterChange::Nothing,
     }
@@ -1576,8 +1581,9 @@ mod tests {
         assert_eq!(newest_pos(0, true), None);
         assert_eq!(newest_pos(5, false), Some(4));
         assert_eq!(newest_pos(5, true), Some(0));
-        assert_eq!(after_change(true, 6, false, Some(1), Some(1)), AfterChange::Follow(5));
-        assert_eq!(after_change(true, 6, true, Some(1), Some(1)), AfterChange::Follow(0));
+        // Set aside: a new file no longer takes the selection from the newest one.
+        assert_eq!(after_change(true, 6, false, Some(1), Some(1)), AfterChange::Nothing);
+        assert_eq!(after_change(true, 6, true, Some(1), Some(1)), AfterChange::Nothing);
     }
 
     #[test]

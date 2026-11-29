@@ -592,8 +592,7 @@ Also:
     isn't running) keeps the files it had; the rest of the folder keeps updating.
   - Hidden and system files and folders are not listed (names starting with a dot, `__MACOSX`,
     the recycle bin).
-  - If the newest image was selected, the selection follows the newest file, for watching an
-    acquisition. This works with either sort order.
+  - The selection stays where it is when new files arrive.
   - If the selected file changes on disk, it is read again. Its filters are not carried over.
 - **Files holding several images** get one tile with a badge ("11 ch"). The channel menu
   above the image uses Velox's display names (DF-A, HAADF, ...). DPC images are named by how
