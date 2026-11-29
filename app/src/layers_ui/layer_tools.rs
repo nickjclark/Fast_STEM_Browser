@@ -130,6 +130,8 @@ impl App {
 
     /// Each frame: keep what the selected layer's extras need up to date.
     pub(crate) fn layer_tools_step(&mut self, ctx: &egui::Context) {
+        let bragg = self.open_layer().filter(|o| o.filter.id() == "bragg").map(|o| (o.id, o.k));
+        self.layers.extras.bragg.follow(bragg);
         let Some(o) = self.open_layer() else {
             if let Some(j) = &self.layers.extras.data_job {
                 j.cancel.store(true, Ordering::Relaxed);

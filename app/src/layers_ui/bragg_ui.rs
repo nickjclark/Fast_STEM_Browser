@@ -113,11 +113,27 @@ pub(crate) struct BraggUi {
     pub(crate) took_right: bool,
     /// Why the last lattice couldn't be fitted, briefly.
     note: Option<String>,
+    /// The Bragg layer and image the unfinished placing (`first`, `drawing`, `poly`) is for.
+    owner: Option<(u64, (u64, usize))>,
 }
 
 impl BraggUi {
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// Each frame, the Bragg layer selected and its image, if one is: when that changes, a shape
+    /// half placed or dragged is given up. A polygon's points or a Rectangle's first spot carried
+    /// to the next image, and a box whose drag Esc cut short was finished on reselecting.
+    pub(crate) fn follow(&mut self, owner: Option<(u64, (u64, usize))>) {
+        if self.owner != owner {
+            self.first = None;
+            self.drawing = None;
+            self.poly.clear();
+            self.grab = None;
+            self.pending.clear();
+            self.owner = owner;
+        }
     }
 }
 
@@ -942,6 +958,21 @@ mod tests {
         assert!(hit(&list, &f, &[0.04], c + egui::vec2(0.05 * s, 0.0)).is_none());
         // The mirror is held too, the other way.
         assert_eq!(hit(&list, &f, &[0.04], f.to_screen([-0.25, 0.0])).unwrap().sign, -1.0);
+    }
+
+    #[test]
+    fn a_shape_half_placed_is_given_up_on_another_layer_or_image() {
+        let mut b = BraggUi::default();
+        b.follow(Some((5, (1, 0))));
+        b.poly = vec![[0.1, 0.1], [0.2, 0.1]];
+        b.first = Some([0.1, 0.0]);
+        b.follow(Some((5, (1, 0))));
+        assert_eq!(b.poly.len(), 2, "the same layer and image keep it");
+        b.follow(Some((5, (2, 0))));
+        assert!(b.poly.is_empty() && b.first.is_none());
+        b.drawing = Some(([0.0, 0.0], [0.1, 0.1]));
+        b.follow(None);
+        assert!(b.drawing.is_none(), "deselected");
     }
 
     #[test]
