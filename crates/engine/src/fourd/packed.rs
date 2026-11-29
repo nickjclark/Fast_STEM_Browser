@@ -20,8 +20,127 @@ fn to_planes(x: &[u8], out: &mut [u8]) {
     }
 }
 
-/// [`to_planes`] undone.
+/// [`to_planes`] undone: with vector instructions 16 groups of 8 bytes at a time (NEON on ARM,
+/// SSE2 on x86), the rest one group at a time.
 fn from_planes(p: &[u8], out: &mut [u8]) {
+    let g = p.len() / 8;
+    let done = vector::from_planes(p, g, out);
+    from_planes_scalar(p, g, done, out);
+}
+
+/// Groups `from..` of [`from_planes`], one at a time.
+fn from_planes_scalar(p: &[u8], g: usize, from: usize, out: &mut [u8]) {
+    let planes: [&[u8]; 8] = std::array::from_fn(|b| &p[b * g..(b + 1) * g]);
+    for (k, c) in out.as_chunks_mut::<8>().0.iter_mut().enumerate().skip(from) {
+        let mut x = 0u64;
+        for (b, pl) in planes.iter().enumerate() {
+            x |= (pl[k] as u64) << (8 * b);
+        }
+        *c = transpose8(x).to_le_bytes();
+    }
+}
+
+/// The bit planes put back 16 groups at a time. Each group's 8 plane bytes are an 8 x 8 bit
+/// matrix; 16 groups' planes side by side are 8 vectors, transposed by the same three swaps as
+/// [`transpose8`] across the vectors, then interleaved byte by byte into place. How many groups
+/// were done.
+mod vector {
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn from_planes(p: &[u8], g: usize, out: &mut [u8]) -> usize {
+        use std::arch::aarch64::*;
+        let whole = g / 16 * 16;
+        // SAFETY: NEON is always there on aarch64; every load reads 16 bytes of plane b from
+        // k < whole <= g, inside p, and every store writes 128 bytes at 8k inside out.
+        unsafe {
+            for k in (0..whole).step_by(16) {
+                let mut r: [uint8x16_t; 8] = std::array::from_fn(|b| vld1q_u8(p.as_ptr().add(b * g + k)));
+                macro_rules! swap {
+                    ($s:literal, $m:literal) => {
+                        for a in 0..8 {
+                            if a & $s == 0 {
+                                let t = vandq_u8(veorq_u8(vshrq_n_u8::<$s>(r[a]), r[a + $s]), vdupq_n_u8($m));
+                                r[a + $s] = veorq_u8(r[a + $s], t);
+                                r[a] = veorq_u8(r[a], vshlq_n_u8::<$s>(t));
+                            }
+                        }
+                    };
+                }
+                swap!(4, 0x0F);
+                swap!(2, 0x33);
+                swap!(1, 0x55);
+                // r[i][j]: byte i of group k + j. Interleave so each group's 8 bytes lie together.
+                let z = |a: uint8x16_t, b: uint8x16_t| (vzip1q_u8(a, b), vzip2q_u8(a, b));
+                let (a0, a1) = z(r[0], r[1]);
+                let (b0, b1) = z(r[2], r[3]);
+                let (c0, c1) = z(r[4], r[5]);
+                let (d0, d1) = z(r[6], r[7]);
+                let z16 = |a: uint8x16_t, b: uint8x16_t| (vreinterpretq_u8_u16(vzip1q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b))), vreinterpretq_u8_u16(vzip2q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b))));
+                let z32 = |a: uint8x16_t, b: uint8x16_t| (vreinterpretq_u8_u32(vzip1q_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b))), vreinterpretq_u8_u32(vzip2q_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b))));
+                let o = out.as_mut_ptr().add(8 * k);
+                for (h, (ab, cd)) in [(a0, b0, c0, d0), (a1, b1, c1, d1)].into_iter().map(|(a, b, c, d)| (z16(a, b), z16(c, d))).enumerate() {
+                    let (e0, e1) = z32(ab.0, cd.0);
+                    let (f0, f1) = z32(ab.1, cd.1);
+                    for (q, v) in [e0, e1, f0, f1].into_iter().enumerate() {
+                        vst1q_u8(o.add(64 * h + 16 * q), v);
+                    }
+                }
+            }
+        }
+        whole
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn from_planes(p: &[u8], g: usize, out: &mut [u8]) -> usize {
+        use std::arch::x86_64::*;
+        let whole = g / 16 * 16;
+        // SAFETY: SSE2 is always there on x86_64; loads and stores as for aarch64, unaligned.
+        unsafe {
+            for k in (0..whole).step_by(16) {
+                let mut r: [__m128i; 8] = std::array::from_fn(|b| _mm_loadu_si128(p.as_ptr().add(b * g + k) as *const __m128i));
+                // Shifts of 16-bit lanes: the mask keeps only bits from the byte's own lane.
+                macro_rules! swap {
+                    ($s:literal, $m:literal) => {
+                        for a in 0..8 {
+                            if a & $s == 0 {
+                                let t = _mm_and_si128(_mm_xor_si128(_mm_srli_epi16::<$s>(r[a]), r[a + $s]), _mm_set1_epi8($m as i8));
+                                r[a + $s] = _mm_xor_si128(r[a + $s], t);
+                                r[a] = _mm_xor_si128(r[a], _mm_slli_epi16::<$s>(t));
+                            }
+                        }
+                    };
+                }
+                swap!(4, 0x0F);
+                swap!(2, 0x33);
+                swap!(1, 0x55);
+                let z = |a: __m128i, b: __m128i| (_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b));
+                let z16 = |a: __m128i, b: __m128i| (_mm_unpacklo_epi16(a, b), _mm_unpackhi_epi16(a, b));
+                let z32 = |a: __m128i, b: __m128i| (_mm_unpacklo_epi32(a, b), _mm_unpackhi_epi32(a, b));
+                let (a0, a1) = z(r[0], r[1]);
+                let (b0, b1) = z(r[2], r[3]);
+                let (c0, c1) = z(r[4], r[5]);
+                let (d0, d1) = z(r[6], r[7]);
+                let o = out.as_mut_ptr().add(8 * k);
+                for (h, (ab, cd)) in [(a0, b0, c0, d0), (a1, b1, c1, d1)].into_iter().map(|(a, b, c, d)| (z16(a, b), z16(c, d))).enumerate() {
+                    let (e0, e1) = z32(ab.0, cd.0);
+                    let (f0, f1) = z32(ab.1, cd.1);
+                    for (q, v) in [e0, e1, f0, f1].into_iter().enumerate() {
+                        _mm_storeu_si128(o.add(64 * h + 16 * q) as *mut __m128i, v);
+                    }
+                }
+            }
+        }
+        whole
+    }
+
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    pub(super) fn from_planes(_: &[u8], _: usize, _: &mut [u8]) -> usize {
+        0
+    }
+}
+
+/// [`from_planes`] one group at a time, for the tests.
+#[cfg(test)]
+fn from_planes_plain(p: &[u8], out: &mut [u8]) {
     let g = p.len() / 8;
     let planes: [&[u8]; 8] = std::array::from_fn(|b| &p[b * g..(b + 1) * g]);
     for (k, c) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
@@ -147,6 +266,26 @@ mod tests {
                 }
             }
             assert_eq!(transpose8(t), s);
+        }
+    }
+
+    #[test]
+    fn the_vector_planes_match_the_plain_ones() {
+        let mut s = 3u64;
+        for n in [8usize, 120, 128, 136, 256, 1000, 265_224, 8 * 16 * 7 + 40] {
+            let x: Vec<u8> = (0..n)
+                .map(|_| {
+                    s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    (s >> 37) as u8
+                })
+                .collect();
+            let mut p = vec![0u8; n];
+            to_planes(&x, &mut p);
+            let (mut a, mut b) = (vec![0u8; n], vec![0u8; n]);
+            from_planes(&p, &mut a);
+            from_planes_plain(&p, &mut b);
+            assert_eq!(a, b, "{n}");
+            assert_eq!(a, x, "{n}");
         }
     }
 

@@ -202,8 +202,17 @@ impl Full {
         }
     }
 
+    /// Whether every frame's bytes can be used as they are ([`Full::bytes`]).
+    pub(crate) fn byte_frames(&self) -> bool {
+        let px = match &*self.store {
+            Store::Packed(p) => p.px,
+            Store::File(c) => c.px,
+        };
+        self.shift.is_none() && self.bin == 1 && matches!(px, Px::U8)
+    }
+
     /// Frame `i`'s bytes, when they can be used as they are: 8-bit counts, not moved or binned.
-    fn bytes<'a>(&self, i: usize, r: &'a mut Reader) -> Option<&'a [u8]> {
+    pub(crate) fn bytes<'a>(&self, i: usize, r: &'a mut Reader) -> Option<&'a [u8]> {
         if self.shift.is_some() || self.bin != 1 {
             return None;
         }
@@ -235,7 +244,7 @@ impl Full {
     }
 
     /// The work of [`Full::pass`]: `f` given each frame's index and a reader to read it with.
-    fn pass_with<S: Send>(&self, count: usize, stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &mut Reader) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
+    pub(crate) fn pass_with<S: Send>(&self, count: usize, stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &mut Reader) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
         let threads = rayon::current_num_threads().max(1);
         let slots: Vec<std::sync::Mutex<Option<(S, Reader)>>> = (0..threads).map(|_| std::sync::Mutex::new(None)).collect();
         let task = (count / (8 * threads)).clamp(1, 64);
@@ -534,18 +543,18 @@ pub(crate) fn images_into(f: &Full, images: &mut [&mut [f32]], dets: &[&[(u32, f
 }
 
 /// Each frame's total.
-pub(crate) fn totals(f: &Full, n: usize) -> Vec<f32> {
+pub(crate) fn totals(f: &Full, n: usize, stop: &Stop) -> Result<Vec<f32>, String> {
     let mut out = vec![0f32; n];
     let o = super::SharedOut(out.as_mut_ptr());
-    let _ = f.pass_with(n, &Stop::never(), &|| (), &|_, i, r| {
+    f.pass_with(n, stop, &|| (), &|_, i, r| {
         let t = match f.bytes(i, r) {
             Some(b) => b.iter().map(|v| *v as u32).sum::<u32>() as f32,
             None => super::total(f.frame(i, r)) as f32,
         };
         // SAFETY: each frame's own position, written by that frame alone.
         unsafe { *o.at(i) = t };
-    }, &|_| {});
-    out
+    }, &|_| {})?;
+    Ok(out)
 }
 
 /// `sum` plus `sign` times the frames at scan rows `r[0]..r[2]`, columns `r[1]..r[3]`.
@@ -709,6 +718,14 @@ mod tests {
             for method in [reduce::Method::Pca, reduce::Method::Nmf] {
                 let (rf, rh) = (reduce::reduce(&Arc::new(fs.clone_full()), method, 3, None, &Stop::never()).unwrap(), reduce::reduce(&Arc::new(hs.clone_held()), method, 3, None, &Stop::never()).unwrap());
                 assert_eq!(rf.det, rh.det);
+                if method == reduce::Method::Nmf {
+                    // NMF on this small random scan has many equally good answers, and full-size
+                    // passes add their sums in an order that changes from run to run: how well
+                    // it fits is what must agree.
+                    let (a, b) = (rf.misfit.unwrap(), rh.misfit.unwrap());
+                    assert!((a - b).abs() < 1e-3 * b.max(1e-6) + 1e-4, "{name} NMF misfit {a} against {b}");
+                    continue;
+                }
                 for (a, b) in rf.weight.iter().zip(&rh.weight) {
                     assert!((a - b).abs() < 1e-3, "{name} {method:?} share {a} against {b}");
                 }

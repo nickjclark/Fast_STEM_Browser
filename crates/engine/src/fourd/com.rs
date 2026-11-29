@@ -14,6 +14,7 @@ use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use super::{Detector, Held};
+use crate::layers::Stop;
 
 /// The CoM of each pattern, in full pattern pixels from the mean CoM over the scan, and the counts.
 pub struct Com {
@@ -24,29 +25,39 @@ pub struct Com {
 
 /// The CoM over `region` (in held, binned pattern pixels).
 pub fn com(held: &Held, region: &Detector) -> Com {
+    com_while(held, region, &Stop::never()).expect("never stopped")
+}
+
+/// As [`com`], or an error once `stop` says so (a pass over full-size frames takes a second).
+pub fn com_while(held: &Held, region: &Detector, stop: &Stop) -> Result<Com, String> {
     let w = held.det[1];
     let b = held.bin as f32;
-    field(held, region, &|p| ((p % w) as f32 + 0.5) * b, &|p| ((p / w) as f32 + 0.5) * b)
+    field(held, region, &|p| ((p % w) as f32 + 0.5) * b, &|p| ((p / w) as f32 + 0.5) * b, stop)
 }
 
 /// Differential phase contrast from four quadrants of `region` about `centre` (held pattern
 /// pixels, pixel centres at +0.5): (right - left) / all and (bottom - top) / all, from the mean
 /// over the scan. Turned and integrated like the centre of mass.
 pub fn dpc(held: &Held, region: &Detector, centre: [f64; 2]) -> Com {
+    dpc_while(held, region, centre, &Stop::never()).expect("never stopped")
+}
+
+/// As [`dpc`], or an error once `stop` says so.
+pub fn dpc_while(held: &Held, region: &Detector, centre: [f64; 2], stop: &Stop) -> Result<Com, String> {
     let w = held.det[1];
     let side = |v: f64| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
-    field(held, region, &|p| side((p % w) as f64 + 0.5 - centre[0]), &|p| side((p / w) as f64 + 0.5 - centre[1]))
+    field(held, region, &|p| side((p % w) as f64 + 0.5 - centre[0]), &|p| side((p / w) as f64 + 0.5 - centre[1]), stop)
 }
 
 /// Each pattern's counts over `region` weighted by `fx` and by `fy` of the pixel, over its plain
 /// counts there, less their means over the scan.
-fn field(held: &Held, region: &Detector, fx: &dyn Fn(usize) -> f32, fy: &dyn Fn(usize) -> f32) -> Com {
+fn field(held: &Held, region: &Detector, fx: &dyn Fn(usize) -> f32, fy: &dyn Fn(usize) -> f32, stop: &Stop) -> Result<Com, String> {
     let weighted = |f: &dyn Fn(usize) -> f32| -> Vec<(u32, f32)> { region.pixels.iter().map(|(p, wt)| (*p, wt * f(*p as usize))).collect() };
     let xs = weighted(fx);
     let ys = weighted(fy);
     let n = held.scan[0] * held.scan[1];
     // The three images together: one pass over full-size frames.
-    let mut imgs = held.images_while(&[&region.pixels, &xs, &ys], &crate::layers::Stop::never()).expect("never stopped").into_iter();
+    let mut imgs = held.images_while(&[&region.pixels, &xs, &ys], stop)?.into_iter();
     let (sum, mut x, mut y) = (imgs.next().unwrap(), imgs.next().unwrap(), imgs.next().unwrap());
     for i in 0..n {
         let s = sum[i];
@@ -66,7 +77,7 @@ fn field(held: &Held, region: &Detector, fx: &dyn Fn(usize) -> f32, fy: &dyn Fn(
     };
     centre(&mut x);
     centre(&mut y);
-    Com { x, y, sum }
+    Ok(Com { x, y, sum })
 }
 
 /// The field turned by `deg` degrees (after swapping its axes if `flip`), into the scan's axes.

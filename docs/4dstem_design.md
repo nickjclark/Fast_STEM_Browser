@@ -146,12 +146,12 @@ with the 2.3 GB of packed frames beside it), from asking to the result on screen
 
 | | Binned 4 x 4 | Full size |
 |---|---|---|
-| Bright-field disc | 17 ms | 1.5 s |
-| A rectangle's sum of patterns | 16 ms | 0.4 s |
-| Centre of mass | 17 ms | 1.6 s |
-| PCA / NMF, 8 components | 0.4 s / 0.9 s | 13.3 s / 17.1 s |
-| SSB | 0.17 s | 1.2 s |
-| Centred and binned 2 x 2, then the bright field | 2.9 s | 4.6 s |
+| Bright-field disc | 25 ms | 1.24 s |
+| A rectangle's sum of patterns | 16 ms | 0.39 s |
+| Centre of mass | 25 ms | 1.32 s |
+| PCA / NMF, 8 components | 0.6 s / 1.0 s | 10.6 s / 13.5 s |
+| SSB | 0.2 s | 1.04 s |
+| Centred and binned 2 x 2, then the bright field | 1.6 s | 4.0 s |
 
 How it got there:
 - PCA's passes first took 3 times as long as unpacking. Sharing a pass out equally over the
@@ -164,6 +164,21 @@ How it got there:
 - A detector's sum over a frame as one chain of adds was most of a pass; in 8 lanes, from the
   frame's bytes: bright field and ring 1.67 → 1.07 s.
 - 32 frames a product block: 8 was slower, 128 no faster; Accelerate and faer about the same.
+- 8-bit frames kept as bytes in the product blocks, made into numbers 4096 pixels at a time so
+  those stay in the core's cache (floats for whole frames went out to memory and back, 69 GB a
+  pass); PCA's variance in 8 lanes: PCA 11.9 → 9.2 s (`fourd_full_check`).
+- The bit planes put back with NEON (SSE2 on x86): one core unpacks 2.1 → 2.9 GB/s, the whole
+  scan 0.69 → 0.53 s.
+- A review (29 Nov) found: some full-size passes couldn't be stopped (the centre of mass, the
+  whole pattern's sum, PCA's and NMF's passes), so moving a detector again waited for them;
+  patterns read from the file on the window's thread when the frames hadn't been packed;
+  full-size PCA's sums growing with the detector (now within a quarter of the free memory); the
+  centred binned copy waiting for the full-size one; SSB's full-size first step thrown away when
+  a setting changed; hot pixels with data rebuilt from full-size components starting PCA, NMF and
+  SSB again. All fixed. Running full-size jobs are now stopped as soon as a binned one starts.
+- Full-size sums are added in an order that changes from run to run (which core takes which
+  frames), so results differ in the last digits between runs; NMF on a small random test scan
+  magnifies that, and its test compares the fit, not the shares.
 
 Set aside, with the reason:
 - A scratch file: Nick, 29 Nov: no scratch file.
@@ -175,9 +190,9 @@ Set aside, with the reason:
   packed size of counting data.
 
 Next:
-- Bit planes put back with vector instructions (NEON, SSE2): a third of unpacking.
-- PCA's passes at full size are about 1.7 s each against 0.7 s to unpack: the frames' copy into
-  the product and the product itself.
+- PCA's passes at full size are about 1.3 s each against 0.55 s to unpack: the product itself.
+- On x86 each core's full-size sum (pixels x (k + 10)) is larger than its cache and is read and
+  written every 32 frames; to time on the 9950X.
 
 ## The window (`app/src/fourd_ui.rs`)
 26 Nov, Nick: the bottom bar was a mess, Fit, 1:1 and Measure were unclear (which pane?), NMF

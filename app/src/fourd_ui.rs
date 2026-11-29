@@ -327,6 +327,9 @@ pub(crate) struct FourDUi {
     full_shown: Option<FullKey>,
     /// SSB's first step on the full-size patterns.
     ssb_prep_full: Option<Arc<ssb::Prepared>>,
+    /// The full-size copy after the 4D filters being made, after the binned one: for which
+    /// filters, and its Stop.
+    twin_job: Option<((bool, usize), mpsc::Receiver<Option<Held>>, Arc<AtomicBool>)>,
     /// The SSB phase shown is from the full-size patterns.
     ssb_full: bool,
     /// The 4D filters: hot pixels left out, patterns centred, patterns binned 2 x 2.
@@ -343,8 +346,10 @@ pub(crate) struct FourDUi {
     pub rebuild_n: usize,
     /// What the held data is rebuilt from now: the components' identity and how many.
     rebuilt_for: Option<(usize, usize)>,
-    /// Hot pixels of the held data, worked out once for it.
+    /// Hot pixels of the held data, worked out once for it; and of data rebuilt from full-size
+    /// components, at their binning.
     hot_mask: Option<(usize, Vec<bool>)>,
+    hot_extra: Option<(usize, Vec<bool>)>,
     prep_job: Option<(Arc<AtomicBool>, mpsc::Receiver<Result<(Held, Option<Held>, (bool, usize)), String>>, Arc<fourd::Progress>)>,
     job: Option<Job>,
     note: Option<String>,
@@ -490,7 +495,14 @@ impl FourDUi {
 
     /// Stop the full-size result being made: what it is for has changed or gone.
     fn stop_full_job(&mut self) {
-        for j in self.full_job.iter_mut().filter_map(|j| j.take()) {
+        for slot in 0..2 {
+            self.stop_full_slot(slot);
+        }
+    }
+
+    /// Stop the full-size result being made in `slot`, if any.
+    fn stop_full_slot(&mut self, slot: usize) {
+        if let Some(j) = self.full_job[slot].take() {
             j.stop.store(true, Ordering::Relaxed);
         }
     }
@@ -507,7 +519,11 @@ impl FourDUi {
                     self.full_job[slot] = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
-                Err(mpsc::TryRecvError::Disconnected) => self.full_job[slot] = None,
+                // It ended without a result (it failed): not tried again for this key.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.full_done[slot] = Some((job.key.clone(), Arc::new(FullOut::Stopped)));
+                    self.full_job[slot] = None;
+                }
             }
         }
         if let Some((k, out)) = &self.full_done[slot] {
@@ -583,6 +599,7 @@ impl FourDUi {
         self.rebuild = false;
         self.rebuilt_for = None;
         self.hot_mask = None;
+        self.hot_extra = None;
         self.made = None;
         self.region = None;
         self.image_job = None;
@@ -606,7 +623,7 @@ impl FourDUi {
     fn region(&mut self) -> Option<Arc<Detector>> {
         let held = self.held.clone()?;
         let shape = self.chosen_shape()?;
-        let hot_on = self.hot && self.hot_mask.as_ref().is_some_and(|(b, _)| *b == held.bin);
+        let hot_on = self.hot && [&self.hot_mask, &self.hot_extra].into_iter().flatten().any(|(b, _)| *b == held.bin);
         let key = RegionFor { active: self.active, shape: shape.clone(), held: Arc::downgrade(&held), mask: (self.cross, self.cross_width, hot_on) };
         if let Some((k, r)) = &self.region {
             if k.same(&key) {
@@ -687,6 +704,8 @@ impl FourDUi {
                 c2.request_repaint();
             });
             self.pick_job = Some((r, w, rx));
+            // A full-size sum for the last rectangle would hold the cores up.
+            self.stop_full_slot(1);
         }
         ready
     }
@@ -713,7 +732,7 @@ impl FourDUi {
     /// the hot pixels if they are left out.
     fn mask(&self, bin: usize) -> Option<Vec<bool>> {
         let file = self.cube.as_ref()?.mask_binned(bin, self.cross.then_some(self.cross_width));
-        let hot = self.hot_mask.as_ref().filter(|(b, _)| *b == bin && self.hot).map(|(_, m)| m);
+        let hot = [&self.hot_mask, &self.hot_extra].into_iter().flatten().find(|(b, _)| *b == bin && self.hot).map(|(_, m)| m);
         match (file, hot) {
             (Some(f), Some(h)) if f.len() == h.len() => Some(f.iter().zip(h).map(|(a, b)| *a || *b).collect()),
             (None, Some(h)) => Some(h.clone()),
@@ -827,7 +846,7 @@ impl App {
         }
         // The 4D filters: hot pixels for the held data, and a new copy when centring or binning
         // changes.
-        if let Some(h) = f.held.clone() {
+        if let Some(h) = f.data_held.clone() {
             // Found when switched on; when switched off, PCA, NMF and SSB are made again with
             // the hot pixels back in.
             let stale = if f.hot { f.hot_mask.as_ref().is_none_or(|(b, m)| *b != h.bin || m.len() != h.det[0] * h.det[1]) } else { f.hot_mask.is_some() };
@@ -835,6 +854,18 @@ impl App {
                 f.hot_mask = f.hot.then(|| (h.bin, prep::hot_pixels(&h.mean, h.det, 5.0)));
                 f.mask_changed();
             }
+        }
+        // Data rebuilt from full-size components is at another binning: its hot pixels, from the
+        // full-size patterns' mean, without starting PCA, NMF and SSB again (which the change
+        // of binning did each time Rebuild was switched on or off).
+        let other = f.held.clone().filter(|h| f.hot && f.data_held.as_ref().is_some_and(|d| d.bin != h.bin));
+        match other {
+            Some(h) if f.hot_extra.as_ref().is_none_or(|(b, m)| *b != h.bin || m.len() != h.det[0] * h.det[1]) => {
+                let mean = f.full.as_ref().filter(|t| t.bin == h.bin && t.det == h.det).map_or(&h.mean, |t| &t.mean);
+                f.hot_extra = Some((h.bin, prep::hot_pixels(mean, h.det, 5.0)));
+            }
+            None => f.hot_extra = None,
+            _ => {}
         }
         for a in std::mem::take(&mut self.fourd.again) {
             match a {
@@ -854,9 +885,10 @@ impl App {
         if let Some((_, rx, _)) = &f.prep_job {
             match rx.try_recv() {
                 Ok(_) if stopping => f.prep_job = None,
-                Ok(Ok((held, full, applied))) => {
+                Ok(Ok((held, _, applied))) => {
                     let held = Arc::new(held);
-                    f.full = full.map(Arc::new);
+                    // The full-size copy to go with it follows (`twin_job`).
+                    f.full = None;
                     f.data_held = Some(held.clone());
                     f.held = Some(held);
                     f.rebuilt_for = None;
@@ -881,6 +913,9 @@ impl App {
             let want = (f.centre, f.bin.max(1));
             if want == (false, 1) {
                 // Nothing to make: back to the copy as read.
+                if let Some((_, _, s)) = f.twin_job.take() {
+                    s.store(true, Ordering::Relaxed);
+                }
                 f.full = f.raw_full.clone();
                 f.data_held = Some(raw.clone());
                 f.held = Some(raw);
@@ -896,39 +931,73 @@ impl App {
                 let mask = f.mask(raw.bin);
                 let raw_full = f.raw_full.clone();
                 let (tx, rx) = mpsc::channel();
+                let (ftx, frx) = mpsc::channel();
                 let progress = fourd::Progress::new();
                 let pg = progress.clone();
+                let c2 = ctx.clone();
                 std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
+                    let mut shift: Option<Vec<(f64, f64)>> = None;
                     let r = (|| -> Result<(Held, Option<Held>, (bool, usize)), String> {
                         let mut h: Option<Held> = None;
-                        // The full-size copy gets the same: its frames are moved and binned as
-                        // they are read, so only its mean pattern is made again.
-                        let mut hf: Option<Held> = None;
                         if want.0 {
                             fourd::report(0.0, "Centring patterns");
                             let (c, r) = fourd::bright_disc(&raw.mean, raw.det).ok_or("Centre patterns: no bright disc found to centre on")?;
                             let disc = Detector::ring(raw.det, c[0], c[1], 0.0, r).without(mask.as_deref());
-                            let shift = prep::descan(&raw, &disc);
-                            h = Some(raw.shifted_while(&shift, &st).ok_or("stopped")?);
-                            if let Some(rf) = &raw_full {
-                                let b = (raw.bin / rf.bin.max(1)).max(1) as f64;
-                                let full_shift: Vec<(f64, f64)> = shift.iter().map(|(x, y)| (x * b, y * b)).collect();
-                                hf = Some(rf.shifted_while(&full_shift, &st).ok_or("stopped")?);
-                            }
+                            let s = prep::descan(&raw, &disc);
+                            h = Some(raw.shifted_while(&s, &st).ok_or("stopped")?);
+                            shift = Some(s);
                         }
                         if want.1 > 1 {
                             fourd::report(0.5, "Binning patterns");
                             let from = h.as_ref().unwrap_or(&raw);
                             h = Some(from.binned_while(want.1, &st).ok_or("stopped")?);
-                            if let Some(from) = hf.as_ref().or(raw_full.as_deref()) {
-                                hf = Some(from.binned_while(want.1, &st).ok_or("stopped")?);
-                            }
                         }
-                        Ok((h.ok_or("nothing to do")?, hf, want))
+                        Ok((h.ok_or("nothing to do")?, None, want))
                     })();
+                    let ok = r.is_ok();
                     let _ = tx.send(r);
+                    c2.request_repaint();
+                    // Then the full-size copy, sent once made: its frames are moved and binned as
+                    // they are read, so only its mean pattern is made again (a pass over every
+                    // frame, which the binned copy doesn't wait for).
+                    let Some(rf) = raw_full.filter(|_| ok) else { return };
+                    let hf = (|| -> Option<Held> {
+                        let mut hf: Option<Held> = None;
+                        if let Some(s) = &shift {
+                            let b = (raw.bin / rf.bin.max(1)).max(1) as f64;
+                            let full_shift: Vec<(f64, f64)> = s.iter().map(|(x, y)| (x * b, y * b)).collect();
+                            hf = Some(rf.shifted_while(&full_shift, &st)?);
+                        }
+                        if want.1 > 1 {
+                            hf = Some(hf.as_ref().unwrap_or(&rf).binned_while(want.1, &st)?);
+                        }
+                        hf
+                    })();
+                    let _ = ftx.send(hf);
+                    c2.request_repaint();
                 }));
+                if let Some((_, _, s)) = f.twin_job.take() {
+                    s.store(true, Ordering::Relaxed);
+                }
+                f.twin_job = Some((want, frx, stop.clone()));
                 f.prep_job = Some((stop, rx, progress));
+            }
+        }
+        // The full-size copy after the 4D filters, once made: the full-size results start again
+        // from it.
+        if let Some((want, rx, _)) = &f.twin_job {
+            match rx.try_recv() {
+                Ok(hf) => {
+                    if *want == f.applied && f.prep_job.is_none() {
+                        f.full = hf.map(Arc::new);
+                        f.stop_full_job();
+                        f.full_done = Default::default();
+                        f.full_shown = None;
+                    }
+                    f.twin_job = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => f.twin_job = None,
             }
         }
         // Components arriving: binned, then made again from the full-size patterns, which replace
@@ -1038,9 +1107,10 @@ impl App {
         if let Some(job) = &f.ssb_job {
             match job.rx.try_recv() {
                 Ok(Ok((phase, _, prep))) if job.full => {
+                    // The first step doesn't depend on the settings: kept either way.
+                    f.ssb_prep_full = Some(prep);
                     if job.key == f.ssb_settings() {
                         f.ssb = Some(Arc::new(phase));
-                        f.ssb_prep_full = Some(prep);
                         f.ssb_full = true;
                         f.ssb_shown = false;
                     }
@@ -1172,6 +1242,7 @@ impl App {
                     c2.request_repaint();
                 });
                 f.com_job = Some(ComJob { region, quadrants, held: w, rx });
+                f.stop_full_slot(0);
             }
             // Made again from the full-size patterns once still, when the held copy is binned.
             let mut full_com: Option<Arc<FullOut>> = None;
@@ -1179,7 +1250,7 @@ impl App {
                 if let (Some(twin), Some(cube)) = (f.twin(), f.cube.clone()) {
                     let key = FullKey::Com { shape: shape.clone(), quadrants, mask: (f.cross, f.cross_width, f.hot), data: Arc::as_ptr(&twin) as usize };
                     let (cross, hot, sh) = (f.cross.then_some(f.cross_width), f.hot, shape.clone());
-                    full_com = f.full_result(0, key, ctx, move |_| {
+                    full_com = f.full_result(0, key, ctx, move |st| {
                         let mask = twin_mask_of(&cube, &twin, cross, hot);
                         let det = sh.pixels(twin.det, twin.bin, mask.as_deref());
                         let b = twin.bin as f64;
@@ -1187,7 +1258,8 @@ impl App {
                             DetShape::Ring { c, .. } => [c[0] / b, c[1] / b],
                             _ => fourd::bright_disc(&twin.mean, twin.det).map_or([twin.det[1] as f64 / 2.0, twin.det[0] as f64 / 2.0], |(c, _)| c),
                         };
-                        Ok(FullOut::Com(if quadrants { com::dpc(&twin, &det, centre) } else { com::com(&twin, &det) }))
+                        let c = if quadrants { com::dpc_while(&twin, &det, centre, &st) } else { com::com_while(&twin, &det, &st) };
+                        c.map(FullOut::Com)
                     });
                 }
             }
@@ -1306,7 +1378,7 @@ impl App {
                 let det = shape.pixels(twin.det, twin.bin, mask.as_deref());
                 // The whole pattern: each pattern's total, quicker than adding its pixels one by one.
                 if det.pixels.len() == twin.det[0] * twin.det[1] && det.pixels.iter().all(|(_, w)| *w == 1.0) {
-                    return Ok(FullOut::Image(twin.totals()));
+                    return twin.totals_while(&st).map(FullOut::Image);
                 }
                 twin.images_while(&[&det.pixels], &st).map(|mut v| FullOut::Image(v.remove(0)))
             });
@@ -1334,6 +1406,8 @@ impl App {
             c2.request_repaint();
         });
         f.image_job = Some(ImageJob { active: f.active, det: want, held: w, rx });
+        // A full-size image for the last detector would hold the cores up.
+        f.stop_full_slot(0);
     }
 
     /// Show `data` (one value per scan position) as the file's image, as a new version of it,
@@ -1530,7 +1604,9 @@ impl App {
             let st = Stop::flag(s2);
             let r = (|| {
                 let mask = cube.as_deref().and_then(|c| twin_mask_of(c, &full, cross, hot));
-                let prep = Arc::new(reduce::prepare(&full, full.bin, mask.as_deref(), &st)?);
+                // Binned further only where its sums wouldn't fit in memory (a large detector on
+                // many cores).
+                let prep = Arc::new(reduce::prepare(&full, full.bin * reduce::full_size_bin(&full, k), mask.as_deref(), &st)?);
                 let r = reduce::run(&prep, method, k, &st)?;
                 Ok((prep, r))
             })();
@@ -1555,6 +1631,9 @@ impl App {
             j.stop.store(true, Ordering::Relaxed);
         }
         if let Some((s, _, _)) = f.prep_job.take() {
+            s.store(true, Ordering::Relaxed);
+        }
+        if let Some((_, _, s)) = f.twin_job.take() {
             s.store(true, Ordering::Relaxed);
         }
         if let Some((s, _, _)) = f.guess_job.take() {
@@ -1677,8 +1756,12 @@ impl App {
         // At full size when the held copy is binned: one pattern and the mean at once (a pattern
         // is one frame unpacked), a rectangle's sum once it has been still a moment.
         let twin = f.twin().filter(|_| comp.is_none());
-        let full_sum = match (several, &twin, &summed) {
-            (Some(r), Some(t), Some(_)) => {
+        // Read from the file (the packed frames didn't fit), one pattern comes off the window's
+        // thread too, like a rectangle's sum: a slow share would freeze the window.
+        let from_file = twin.as_ref().is_some_and(|t| t.full_from_file() == Some(true));
+        let one = f.pick.filter(|r| comp.is_none() && from_file && r[2].saturating_sub(r[0]) * r[3].saturating_sub(r[1]) == 1);
+        let full_sum = match (several.or(one), &twin, several.is_none() || summed.is_some()) {
+            (Some(r), Some(t), true) => {
                 let t2 = t.clone();
                 f.full_result(1, FullKey::Sum { r, data: Arc::as_ptr(t) as usize }, ui.ctx(), move |st| t2.patterns_sum_while(r, &st).map(FullOut::Sum))
             }
@@ -1694,8 +1777,8 @@ impl App {
                     let (pat, det) = match (f.pick, full_sum.as_deref(), summed, &twin) {
                         (_, Some(FullOut::Sum(s)), _, Some(t)) => (s.iter().map(|v| *v as f32).collect(), t.det),
                         (_, _, Some(s), _) => (s.iter().map(|v| *v as f32).collect(), held.det),
-                        (Some([y, x, ..]), _, None, Some(t)) => (t.pattern(y, x), t.det),
-                        (Some([y, x, ..]), _, None, None) => (held.pattern(y, x), held.det),
+                        (Some([y, x, ..]), _, None, Some(t)) if !from_file => (t.pattern(y, x), t.det),
+                        (Some([y, x, ..]), _, None, _) => (held.pattern(y, x), held.det),
                         (None, _, _, Some(t)) => (t.mean.clone(), t.det),
                         (None, _, _, None) => (held.mean.clone(), held.det),
                     };
@@ -2306,6 +2389,11 @@ impl App {
             let (fr, what) = j.progress.get();
             let what = if what.is_empty() { "SSB".into() } else { what };
             jobs.push((fr, if j.full { format!("{what}, full size") } else { what }, Some(j.stop.clone())));
+        }
+        if let Some((_, _, stop)) = &f.twin_job {
+            if f.prep_job.is_none() {
+                jobs.push((-1.0, "Making the full-size copy after the 4D filters".into(), Some(stop.clone())));
+            }
         }
         // Full-size results being made: no fraction to show.
         for (j, what) in f.full_job.iter().zip(["Making the image at full size", "Summing the patterns at full size"]) {

@@ -113,8 +113,8 @@ enum TableData {
     /// The held data itself, at its own binning.
     Held(Arc<Held>),
     /// Full-size frames read one at a time (`HeldData::Full`), binned as the table is: each
-    /// product is one pass over them.
-    Full(Arc<Held>),
+    /// product is one pass over them, which `Stop` ends part-way (its result then thrown away).
+    Full(Arc<Held>, Stop),
 }
 
 /// Run `$f` on the table's numbers, whatever their type.
@@ -130,7 +130,7 @@ macro_rules! on_data {
                 HeldData::Rank(_) => unreachable!("rebuilt data is copied into a table"),
                 HeldData::Full(_) => unreachable!("full-size frames are held as TableData::Full"),
             },
-            TableData::Full(_) => unreachable!("full-size frames are read by the passes in `frames`"),
+            TableData::Full(..) => unreachable!("full-size frames are read by the passes in `frames`"),
         }
     };
 }
@@ -323,8 +323,8 @@ impl Table {
                 return Mat::from_fn(self.n, l, |i, c| y[c * self.n + i]);
             }
         }
-        if let Some(f) = self.frames() {
-            return frames::mul(f, &self.cols, self.n, x, None).0;
+        if let Some((f, st)) = self.frames() {
+            return frames::mul(f, &self.cols, self.n, x, None, st).0;
         }
         on_data!(self, d => self.mul_as(d, x))
     }
@@ -373,8 +373,8 @@ impl Table {
                 return Mat::from_fn(p, l, |j, c| z[c * p + j]);
             }
         }
-        if let Some(f) = self.frames() {
-            return frames::mul_t(f, &self.cols, self.n, y, false).0;
+        if let Some((f, st)) = self.frames() {
+            return frames::mul_t(f, &self.cols, self.n, y, false, st).0;
         }
         on_data!(self, d => self.mul_t_as(d, y))
     }
@@ -384,7 +384,7 @@ impl Table {
         let Some(gpu) = card() else { return };
         let elem = match &self.data {
             // Read a frame at a time, they have no matrix to put on the card.
-            TableData::Full(_) => return,
+            TableData::Full(..) => return,
             TableData::U16(_) => gpu_core::Elem::U16,
             TableData::F32(_) => gpu_core::Elem::F32,
             TableData::Held(h) => match &h.data {
@@ -449,8 +449,8 @@ impl Table {
 
     /// Each column's sum, and each column's sum of squares about `mean` (if given).
     fn col_sums(&self, mean: Option<&[f32]>) -> Vec<f64> {
-        if let Some(f) = self.frames() {
-            return frames::col_sums(f, &self.cols, self.n, mean);
+        if let Some((f, st)) = self.frames() {
+            return frames::col_sums(f, &self.cols, self.n, mean, st);
         }
         fn go<T: Cell>(d: &[T], starts: &[usize], n: usize, mean: Option<&[f32]>) -> Vec<f64> {
             starts.par_iter().enumerate().map(|(j, s)| {
@@ -472,17 +472,17 @@ impl Table {
     /// The value at position `i` of column `j`.
     #[cfg(test)]
     fn at(&self, i: usize, j: usize) -> f32 {
-        if let TableData::Full(h) = &self.data {
+        if let TableData::Full(h, _) = &self.data {
             return h.pattern(i / h.scan[1], i % h.scan[1])[self.cols[j] as usize];
         }
         on_data!(self, d => d[self.starts[j] + i].f())
     }
 
-    /// The full-size frames the table reads, when it is made of them.
-    fn frames(&self) -> Option<&full::Full> {
+    /// The full-size frames the table reads, when it is made of them, and what stops a pass.
+    fn frames(&self) -> Option<(&full::Full, &Stop)> {
         match &self.data {
-            TableData::Full(h) => match &h.data {
-                HeldData::Full(f) => Some(f),
+            TableData::Full(h, stop) => match &h.data {
+                HeldData::Full(f) => Some((f, stop)),
                 _ => None,
             },
             _ => None,
@@ -542,9 +542,173 @@ mod frames {
         }
     }
 
+    /// Frames in a block of 8-bit frames, and kept pixels turned into numbers at a time: the
+    /// numbers (32 x 4096 floats, 512 KB) stay in the core's cache for their product, where
+    /// floats for whole frames went out to memory and back (69 GB a pass on a 17 GB scan).
+    const RB: usize = 32;
+    const PS: usize = 4096;
+
+    /// One core's block of 8-bit frames: their bytes, their positions, and room for a slice of
+    /// their kept pixels as numbers.
+    struct Bytes {
+        b: Vec<u8>,
+        at: Vec<usize>,
+        a: Vec<f32>,
+    }
+
+    impl Bytes {
+        fn new(len: usize) -> Bytes {
+            Bytes { b: vec![0u8; RB * len], at: Vec::with_capacity(RB), a: vec![0f32; RB * PS] }
+        }
+
+        /// Kept pixels `cols[j0..j1]` of the block's frames as numbers, frame by frame (by
+        /// columns, `j1 - j0` x rows).
+        fn slice(&mut self, len: usize, cols: &[u32], j0: usize, j1: usize) -> &[f32] {
+            let w = j1 - j0;
+            for r in 0..self.at.len() {
+                let src = &self.b[r * len..(r + 1) * len];
+                for (o, c) in self.a[r * w..(r + 1) * w].iter_mut().zip(&cols[j0..j1]) {
+                    *o = src[*c as usize] as f32;
+                }
+            }
+            &self.a[..w * self.at.len()]
+        }
+    }
+
+    /// A frame's sum of squares about `mean`, its kept pixel `j` being `at(j)`, in 8 lanes (one
+    /// chain of adds in 64-bit floats took a second a pass on a 17 GB scan).
+    #[inline(always)]
+    fn squares_about(mean: &[f32], at: impl Fn(usize) -> f32) -> f64 {
+        let (m, rest) = mean.as_chunks::<8>();
+        let mut acc = [0f32; 8];
+        for (k, mm) in m.iter().enumerate() {
+            for (l, (a, mu)) in acc.iter_mut().zip(mm).enumerate() {
+                let d = at(8 * k + l) - mu;
+                *a += d * d;
+            }
+        }
+        let tail = 8 * m.len();
+        acc.iter().map(|v| *v as f64).sum::<f64>() + rest.iter().enumerate().map(|(l, mu)| ((at(tail + l) - mu) as f64).powi(2)).sum::<f64>()
+    }
+
+    /// A frame's kept pixels' total and sum of squares, in 8 lanes of whole numbers.
+    fn total_and_squares(cols: &[u32], fr: &[u8]) -> (u64, u64) {
+        let (c, rest) = cols.as_chunks::<8>();
+        let (mut t, mut q) = ([0u32; 8], [0u64; 8]);
+        for cc in c {
+            for ((a, b), col) in t.iter_mut().zip(q.iter_mut()).zip(cc) {
+                let v = fr[*col as usize] as u32;
+                *a += v;
+                *b += (v * v) as u64;
+            }
+        }
+        let (mut tt, mut qq) = (t.iter().map(|v| *v as u64).sum::<u64>(), q.iter().sum::<u64>());
+        for col in rest {
+            let v = fr[*col as usize] as u64;
+            tt += v;
+            qq += v * v;
+        }
+        (tt, qq)
+    }
+
+    /// `mul` over 8-bit frames as they are: each block of frames' bytes, a slice of pixels at a
+    /// time as numbers, times that slice of x.
+    fn mul_bytes(f: &full::Full, cols: &[u32], n: usize, x: &Mat<f32>, mean: Option<&[f32]>, stop: &Stop) -> (Mat<f32>, f64) {
+        let (p, l) = (cols.len(), x.ncols());
+        let len = f.det()[0] * f.det()[1];
+        let xr: Vec<f32> = (0..p * l).map(|t| x[(t / l, t % l)]).collect();
+        let mut y = vec![0f32; n * l];
+        let yo = super::super::SharedOut(y.as_mut_ptr());
+        let flush = |b: &mut Bytes| {
+            let rows = b.at.len();
+            if rows == 0 {
+                return;
+            }
+            let mut out = vec![0f32; l * rows];
+            for j0 in (0..p).step_by(PS) {
+                let j1 = (j0 + PS).min(p);
+                let a = b.slice(len, cols, j0, j1);
+                // y^T (l x rows) += x^T's slice (l x w) A_slice^T (w x rows).
+                gemm_add(l, rows, j1 - j0, &xr[j0 * l..], l, a, j1 - j0, &mut out, l);
+            }
+            for (r, i) in b.at.iter().enumerate() {
+                // SAFETY: each position's row is written by the block holding it alone.
+                let dst = unsafe { std::slice::from_raw_parts_mut(yo.at(i * l), l) };
+                dst.copy_from_slice(&out[r * l..(r + 1) * l]);
+            }
+            b.at.clear();
+        };
+        let parts = f
+            .pass_with(n, stop, &|| (Bytes::new(len), 0f64), &|(b, spread), i, r| {
+                let Some(fr) = f.bytes(i, r) else { return };
+                let k = b.at.len();
+                b.b[k * len..(k + 1) * len].copy_from_slice(fr);
+                if let Some(m) = mean {
+                    *spread += squares_about(m, |j| fr[cols[j] as usize] as f32);
+                }
+                b.at.push(i);
+                if b.at.len() == RB {
+                    flush(b);
+                }
+            }, &|(b, _)| flush(b))
+            .unwrap_or_default();
+        (Mat::from_fn(n, l, |i, c| y[i * l + c]), parts.iter().map(|(_, s)| s).sum())
+    }
+
+    /// `mul_t` over 8-bit frames as they are, as [`mul_bytes`].
+    fn mul_t_bytes(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, sums: bool, stop: &Stop) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+        let (p, l) = (cols.len(), y.ncols());
+        let len = f.det()[0] * f.det()[1];
+        let mut rows_out = vec![0f32; if sums { n } else { 0 }];
+        let ro = super::super::SharedOut(rows_out.as_mut_ptr());
+        let flush = |b: &mut Bytes, acc: &mut Vec<f32>| {
+            let k = b.at.len();
+            if k == 0 {
+                return;
+            }
+            let yb: Vec<f32> = (0..k * l).map(|t| y[(b.at[t % k], t / k)]).collect();
+            for j0 in (0..p).step_by(PS) {
+                let j1 = (j0 + PS).min(p);
+                let a = b.slice(len, cols, j0, j1);
+                // The sum's slice (w x l, stride p) += A_slice^T (w x rows) y_block (rows x l).
+                gemm_add(j1 - j0, l, k, a, j1 - j0, &yb, k, &mut acc[j0..], p);
+            }
+            b.at.clear();
+        };
+        let parts = f
+            .pass_with(n, stop, &|| (Bytes::new(len), vec![0f32; p * l], 0f64), &|(b, acc, sq), i, r| {
+                let Some(fr) = f.bytes(i, r) else { return };
+                let k = b.at.len();
+                b.b[k * len..(k + 1) * len].copy_from_slice(fr);
+                if sums {
+                    let (t, s2) = total_and_squares(cols, fr);
+                    // SAFETY: each position's total is written by its frame alone.
+                    unsafe { *ro.at(i) = t as f32 };
+                    *sq += s2 as f64;
+                }
+                b.at.push(i);
+                if b.at.len() == RB {
+                    flush(b, acc);
+                }
+            }, &|(b, acc, _)| flush(b, acc))
+            .unwrap_or_default();
+        let sq: f64 = parts.iter().map(|(_, _, s)| s).sum();
+        let accs: Vec<&Vec<f32>> = parts.iter().map(|(_, a, _)| a).collect();
+        let mut z = vec![0f32; p * l];
+        z.par_chunks_mut(4096).enumerate().for_each(|(c, out)| {
+            for (k, o) in out.iter_mut().enumerate() {
+                *o = accs.iter().map(|a| a[c * 4096 + k] as f64).sum::<f64>() as f32;
+            }
+        });
+        (Mat::from_fn(p, l, |j, c| z[c * p + j]), sums.then_some((rows_out, sq)))
+    }
+
     /// A times `x` (pixels x l): positions x l; and, when `mean` is given, the sum of squares
     /// of A less `mean`, from the same pass (PCA's total variance, which took a pass of its own).
-    pub(super) fn mul(f: &full::Full, cols: &[u32], n: usize, x: &Mat<f32>, mean: Option<&[f32]>) -> (Mat<f32>, f64) {
+    pub(super) fn mul(f: &full::Full, cols: &[u32], n: usize, x: &Mat<f32>, mean: Option<&[f32]>, stop: &Stop) -> (Mat<f32>, f64) {
+        if f.byte_frames() {
+            return mul_bytes(f, cols, n, x, mean, stop);
+        }
         let (p, l) = (cols.len(), x.ncols());
         // x by rows is x^T (l x p) by columns.
         let xr: Vec<f32> = (0..p * l).map(|t| x[(t / l, t % l)]).collect();
@@ -567,10 +731,11 @@ mod frames {
             b.at.clear();
         };
         let parts = f
-            .pass_rows(n, cols, &crate::layers::Stop::never(), &|| (Block::new(p), 0f64), &|(b, _)| b.next(p), &|(b, spread), i| {
+            .pass_rows(n, cols, stop, &|| (Block::new(p), 0f64), &|(b, _)| b.next(p), &|(b, spread), i| {
                 b.at.push(i);
                 if let Some(m) = mean {
-                    *spread += b.last(p).iter().zip(m).map(|(v, mu)| ((v - mu) as f64).powi(2)).sum::<f64>();
+                    let row = b.last(p);
+                    *spread += squares_about(m, |j| row[j]);
                 }
                 if b.at.len() == R {
                     flush(b);
@@ -584,7 +749,10 @@ mod frames {
     /// sum of its own, pixels x l; the cores' sums are added at the end. With `sums`, from the
     /// same pass: each position's total and the sum of every value squared (NMF's start and
     /// misfit, which took two passes of their own).
-    pub(super) fn mul_t(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, sums: bool) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+    pub(super) fn mul_t(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, sums: bool, stop: &Stop) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+        if f.byte_frames() {
+            return mul_t_bytes(f, cols, n, y, sums, stop);
+        }
         let (p, l) = (cols.len(), y.ncols());
         let mut rows = vec![0f32; if sums { n } else { 0 }];
         let ro = super::super::SharedOut(rows.as_mut_ptr());
@@ -599,7 +767,7 @@ mod frames {
             b.at.clear();
         };
         let parts = f
-            .pass_rows(n, cols, &crate::layers::Stop::never(), &|| (Block::new(p), vec![0f32; p * l], 0f64), &|(b, _, _)| b.next(p), &|(b, acc, sq), i| {
+            .pass_rows(n, cols, stop, &|| (Block::new(p), vec![0f32; p * l], 0f64), &|(b, _, _)| b.next(p), &|(b, acc, sq), i| {
                 b.at.push(i);
                 if sums {
                     let row = b.last(p);
@@ -625,10 +793,10 @@ mod frames {
     }
 
     /// Each column's sum, or its sum of squares about `mean`.
-    pub(super) fn col_sums(f: &full::Full, cols: &[u32], n: usize, mean: Option<&[f32]>) -> Vec<f64> {
+    pub(super) fn col_sums(f: &full::Full, cols: &[u32], n: usize, mean: Option<&[f32]>, stop: &Stop) -> Vec<f64> {
         let p = cols.len();
         let parts = f
-            .pass_rows(n, cols, &crate::layers::Stop::never(), &|| (vec![0f64; p], vec![0f32; p]), &|(_, row)| row, &|(s, row), _| match mean {
+            .pass_rows(n, cols, stop, &|| (vec![0f64; p], vec![0f32; p]), &|(_, row)| row, &|(s, row), _| match mean {
                 None => s.iter_mut().zip(row.iter()).for_each(|(a, v)| *a += *v as f64),
                 Some(m) => s.iter_mut().zip(row.iter()).zip(m).for_each(|((a, v), mu)| {
                     let d = (v - mu) as f64;
@@ -642,6 +810,21 @@ mod frames {
         }
         out
     }
+}
+
+/// The binning, on top of full-size frames' own, for PCA or NMF of `k` components over them
+/// that leaves every core's sums and blocks (each about pixels x (k + 10 + 32) floats, plus 32
+/// frames' bytes) within a quarter of the free memory: 1 for a 515 x 515 detector on any
+/// computer here, more for a 1024 x 1024 one on many cores.
+pub fn full_size_bin(held: &Held, k: usize) -> usize {
+    let room = crate::memory_free(0).unwrap_or(8 << 30) / 4;
+    let cores = rayon::current_num_threads().max(1) as u64;
+    let raw = (held.det[0] * held.det[1]) as u64;
+    let mut b = 1usize;
+    while b < 16 && cores * (raw / (b * b) as u64 * 4 * (k as u64 + 42) + raw * 32) > room {
+        b *= 2;
+    }
+    b
 }
 
 /// The binning on top of the held one that brings the pixels down to `MOST_PIXELS`.
@@ -664,7 +847,7 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
     let cols: Vec<u32> = (0..dh * dw).filter(|&p| !masked(p / dw, p % dw)).map(|p| p as u32).collect();
     if let HeldData::Full(_) = held.data {
         let h = if extra > 1 { Arc::new(held.binned(extra)) } else { held.clone() };
-        return Ok(Table { data: TableData::Full(h), card: None, card_name: None, starts: Vec::new(), n, cols, det: [dh, dw], bin: held.bin * extra });
+        return Ok(Table { data: TableData::Full(h, stop.clone()), card: None, card_name: None, starts: Vec::new(), n, cols, det: [dh, dw], bin: held.bin * extra });
     }
     if extra == 1 && !held.is_rebuilt() {
         let starts = cols.iter().map(|p| *p as usize * n).collect();
@@ -726,7 +909,7 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
     super::report(0.05, "PCA");
     // The mean pattern: the held data has it already when the table is the held data itself.
     let mean: Vec<f32> = match &t.data {
-        TableData::Held(h) | TableData::Full(h) if h.mean.len() == h.det[0] * h.det[1] => t.cols.iter().map(|c| h.mean[*c as usize]).collect(),
+        TableData::Held(h) | TableData::Full(h, _) if h.mean.len() == h.det[0] * h.det[1] => t.cols.iter().map(|c| h.mean[*c as usize]).collect(),
         _ => t.col_sums(None).iter().map(|s| (s / n.max(1) as f64) as f32).collect(),
     };
     let l = (k + 10).min(p).min(n).max(1);
@@ -762,8 +945,8 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
         // 45 % with a third of the work still to go).
         // Over full-size frames the total variance comes from this first pass.
         let first = match t.frames() {
-            Some(f) => {
-                let (y, s) = frames::mul(f, &t.cols, t.n, &omega, Some(&mean));
+            Some((f, st)) => {
+                let (y, s) = frames::mul(f, &t.cols, t.n, &omega, Some(&mean), st);
                 *spread.lock().unwrap() = s;
                 centred(y, &omega)
             }
@@ -781,6 +964,8 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
         stop.check().map_err(|_| "stopped".to_string())?;
         // B^T = A_c^T Q; its small Gram matrix gives the singular values and right vectors.
         let z = times_t(&q);
+        // A pass over full-size frames ended part-way gives nothing to use.
+        stop.check().map_err(|_| "stopped".to_string())?;
         super::report(0.9, "PCA");
         Ok((q, z))
     };
@@ -827,7 +1012,7 @@ fn compress(t: &Table, pca_q: &Mat<f32>) -> (Mat<f32>, Mat<f32>, Option<(Vec<f32
     let z = Mat::<f32>::from_fn(n, l + 1, |i, j| if j < l { pca_q[(i, j)] } else { 1.0 });
     let q = thin_q(&z);
     let (zt, sums) = match t.frames() {
-        Some(f) => frames::mul_t(f, &t.cols, t.n, &q, true),
+        Some((f, st)) => frames::mul_t(f, &t.cols, t.n, &q, true, st),
         None => (t.mul_t(&q), None),
     };
     (q, zt.transpose().to_owned(), sums)

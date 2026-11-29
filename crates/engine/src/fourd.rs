@@ -1061,9 +1061,18 @@ impl Held {
 
     /// Each scan position's sum over every pattern pixel.
     pub fn totals(&self) -> Vec<f32> {
+        self.totals_while(&Stop::never()).expect("never stopped")
+    }
+
+    /// As [`Held::totals`], or an error once `stop` says so.
+    pub fn totals_while(&self, stop: &Stop) -> Result<Vec<f32>, String> {
         if let HeldData::Full(f) = &self.data {
-            return full::totals(f, self.n());
+            return full::totals(f, self.n(), stop);
         }
+        Ok(self.totals_held())
+    }
+
+    fn totals_held(&self) -> Vec<f32> {
         let per = (self.det[0] * self.det[1]) as u32;
         let all: Vec<(u32, f32)> = (0..per).map(|p| (p, 1.0)).collect();
         let mut img = vec![0f32; self.n()];

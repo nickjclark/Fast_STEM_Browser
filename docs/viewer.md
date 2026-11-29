@@ -368,8 +368,13 @@ panes to share the width differently.
   - PCA, NMF and SSB run on the binned patterns first, then again at full size with a progress
     bar of their own ("PCA, full size"); the full-size result replaces the binned one.
   - On a 24 GB Mac (M4 Pro), a 254 × 255 scan of 515 × 515 patterns, from letting go to the
-    full-size result on screen: bright field 1.5 s, centre of mass 1.6 s, a rectangle's sum
-    0.4 s, PCA 13 s, NMF 17 s, SSB 1.2 s (binned 4 × 4: 17 ms, 17 ms, 16 ms, 0.4 s, 0.9 s, 0.17 s).
+    full-size result on screen: bright field 1.2 s, centre of mass 1.3 s, a rectangle's sum
+    0.4 s, PCA 10.6 s, NMF 13.5 s, SSB 1.0 s (binned 4 × 4: 25 ms, 25 ms, 16 ms, 0.6 s, 1.0 s,
+    0.2 s).
+  - Centring and binning show the binned patterns first; the full-size copy follows ("Making the
+    full-size copy after the 4D filters").
+  - PCA and NMF at full size keep their working sums within a quarter of the free memory,
+    binning further if a very large detector needs it.
   - The binning is chosen to leave room for the packed patterns: a sample of them is packed when
     the file opens, and the patterns are binned further if both copies don't fit in half the free
     memory.

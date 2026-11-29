@@ -425,8 +425,8 @@ Things only a person at the screen can check. Nick judges anything about the loo
       (the 17 GB scan in 2.3 GB), each result made again from it a moment after things stop
 - [ ] Full size: check on the real 17 GB MIB (on this Mac it was online-only and didn't fit on
       the disk; tested on the 64 x 64 cut tiled to 254 x 255), on Windows and on Linux
-- [ ] Full size: bit planes put back with vector instructions (a third of unpacking); PCA's
-      full-size passes (1.7 s each against 0.7 s to unpack)
+- [ ] Full size: time on the 9950X (the SSE2 bit planes, and PCA's per-core sums, larger than an
+      x86 core's cache); PCA's full-size passes (1.3 s each against 0.55 s to unpack)
 - [ ] SSB with coma and higher aberrations, if wanted
 - [ ] Later: raw MIB frames (`R64`), flyback frames, the WS2 4D files, ptychography results
 
