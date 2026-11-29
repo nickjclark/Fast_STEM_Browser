@@ -55,6 +55,7 @@ pub(crate) fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
 
 /// The non-redundant half of a 2-D FFT of a real image, stored as `kx * h + ky` with
 /// kx in 0..=w/2 and ky in 0..h (above h/2 meaning negative frequencies).
+#[derive(Clone)]
 pub struct Spectrum {
     pub nx: usize,
     pub h: usize,
@@ -356,14 +357,27 @@ pub(crate) fn fft_size(n: usize) -> usize {
         .unwrap()
 }
 
-/// The same, and even, so the real FFT along the rows works on half its length: a 2048 px image
-/// with its border was 2187 = 3^7 across, an FFT a third slower than one of 2250.
+/// The size at or above `n` whose FFT is quickest: a power of 2 times 1, 3, 5, 9 or 15 (even, so
+/// the real FFT along the rows works on half its length), each counted as m^2 log m, a third
+/// more with a factor besides 2. Measured on an M4 Pro, 2 threads, a 2-D FFT forward: 2304
+/// (2^8 3^2) 7.5 ms, 2250 (2 3^2 5^3) 14.8 ms, 2187 (3^7) 16.2 ms; 3200 (2^7 5^2) 21.4 ms,
+/// 3840 (2^8 3 5) 23.0 ms, 4096 19.6 ms. More 3s and 5s than these were always slower.
 fn fft_size_even(n: usize) -> usize {
-    let mut m = fft_size(n);
-    while m % 2 == 1 {
-        m = fft_size(m + 1);
-    }
-    m
+    let cost = |m: usize, k: usize| {
+        let m = m as f64;
+        m * m * m.log2() * if k == 1 { 1.0 } else { 1.33 }
+    };
+    [1usize, 3, 5, 9, 15]
+        .into_iter()
+        .map(|k| {
+            let mut m = 2 * k;
+            while m < n {
+                m *= 2;
+            }
+            (m, k)
+        })
+        .min_by(|a, b| cost(a.0, a.1).total_cmp(&cost(b.0, b.1)))
+        .map_or(2, |(m, _)| m)
 }
 
 /// Index into `0..n` after reflecting about the image's edges.
@@ -456,6 +470,16 @@ impl Bordered {
         big.par_chunks_mut(self.w).skip(self.y0).zip(src.par_chunks(w)).for_each(|(o, s)| {
             o[self.x0..self.x0 + w].copy_from_slice(s);
         });
+    }
+
+    /// [`Bordered::run`] from `prep`: the bordered image's first FFT and smooth part already made.
+    fn finish(&self, prep: &FourierPrep, src: &[f32], keep_smooth: bool, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
+        let (w, h) = (prep.w, prep.h);
+        let mut x = filtered(prep.first.clone(), &prep.smooth, true, self.w, self.h, stop, &gain)?;
+        self.put_back(&mut x, src, w);
+        let f = rfft2(&x, self.w, self.h, stop)?;
+        let out = filtered(f, &smooth_spectrum(&x, self.w, self.h), keep_smooth, self.w, self.h, stop, &gain)?;
+        Ok(crop(&out, self.w, self.x0, self.y0, w, h))
     }
 
     /// Filter the bordered image with `gain`, refining the border once, and crop it off.
@@ -601,40 +625,83 @@ pub fn noise_profile(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<NoiseP
     })
 }
 
-/// Average background subtraction: subtract `strength` x the mean noise amplitude of each ring
-/// from every amplitude (not below zero), keeping the phases. The noise amplitude comes from
-/// the ring's background power, which leaves out bright spots: for noise with exponentially
-/// distributed power, mean amplitude = sqrt(pi / 4 x mean power).
-pub fn absf(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+/// What ABSF and Wiener work out before the strength comes in, kept between moves of the
+/// Strength slider: the noise level in each ring of the bordered FFT, and the bordered image's
+/// first FFT and smooth part. A move at 4096 px then takes 32 ms instead of 78 (M4 Pro, 14
+/// threads), with the same result.
+pub struct FourierPrep {
+    b: Bordered,
+    r: Rings,
+    /// Each bordered ring's noise power, before the strength.
+    noise: Vec<f64>,
+    first: Spectrum,
+    smooth: Spectrum,
+    w: usize,
+    h: usize,
+}
+
+impl FourierPrep {
+    /// The memory it takes.
+    pub fn bytes(&self) -> usize {
+        8 * (self.first.data.len() + self.smooth.data.len() + self.noise.len())
+    }
+
+    /// Memory one for a `w` x `h` image would take.
+    pub fn bytes_for(w: usize, h: usize) -> usize {
+        let b = Bordered::new(w, h);
+        16 * (b.w / 2 + 1) * b.h
+    }
+}
+
+/// The part of [`absf`] and [`wiener`] that doesn't depend on the strength.
+pub fn fourier_prepare(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<FourierPrep> {
     let b = Bordered::new(w, h);
     let r = Rings::new(b.w, b.h);
     let (sp, gain) = tapered(src, w, h, stop)?;
     let power = background_power(&sp, w, Rings::new(w, h));
-    let bg: Vec<f32> = noise_rings(&power, gain, w, h, r, b).iter().map(|v| ((std::f64::consts::FRAC_PI_4 * v).sqrt() * strength) as f32).collect();
+    let noise = noise_rings(&power, gain, w, h, r, b);
     let waves = lattice_waves(&sp, w, h, &power);
     drop(sp);
     stop.check()?;
-    b.run(src, w, h, &waves, true, stop, |kx, ky, z| {
+    let x = b.filled(src, w, h, &waves);
+    stop.check()?;
+    let first = rfft2(&x, b.w, b.h, stop)?;
+    let smooth = smooth_spectrum(&x, b.w, b.h);
+    Ok(FourierPrep { b, r, noise, first, smooth, w, h })
+}
+
+/// [`absf`] from its prepared part, for the same `src`.
+pub fn absf_with(prep: &FourierPrep, src: &[f32], strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    let bg: Vec<f32> = prep.noise.iter().map(|v| ((std::f64::consts::FRAC_PI_4 * v).sqrt() * strength) as f32).collect();
+    let r = prep.r;
+    prep.b.finish(prep, src, true, stop, |kx, ky, z| {
         let a = z.norm();
         if a > 0.0 { ((a - bg[r.of(kx, ky)]) / a).max(0.0) } else { 0.0 }
     })
 }
 
-/// Wiener filter with the noise power taken from the background of each ring:
-/// gain = max(P - strength x N, 0) / P.
-pub fn wiener(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
-    let b = Bordered::new(w, h);
-    let r = Rings::new(b.w, b.h);
-    let (sp, gain) = tapered(src, w, h, stop)?;
-    let power = background_power(&sp, w, Rings::new(w, h));
-    let noise: Vec<f64> = noise_rings(&power, gain, w, h, r, b).iter().map(|v| v * strength).collect();
-    let waves = lattice_waves(&sp, w, h, &power);
-    drop(sp);
-    stop.check()?;
-    b.run(src, w, h, &waves, true, stop, |kx, ky, z| {
+/// [`wiener`] from its prepared part, for the same `src`.
+pub fn wiener_with(prep: &FourierPrep, src: &[f32], strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    let noise: Vec<f64> = prep.noise.iter().map(|v| v * strength).collect();
+    let r = prep.r;
+    prep.b.finish(prep, src, true, stop, |kx, ky, z| {
         let pw = z.norm_sqr() as f64;
         if pw > 0.0 { ((pw - noise[r.of(kx, ky)]) / pw).max(0.0) as f32 } else { 0.0 }
     })
+}
+
+/// Average background subtraction: subtract `strength` x the mean noise amplitude of each ring
+/// from every amplitude (not below zero), keeping the phases. The noise amplitude comes from
+/// the ring's background power, which leaves out bright spots: for noise with exponentially
+/// distributed power, mean amplitude = sqrt(pi / 4 x mean power).
+pub fn absf(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    absf_with(&fourier_prepare(src, w, h, stop)?, src, strength, stop)
+}
+
+/// Wiener filter with the noise power taken from the background of each ring:
+/// gain = max(P - strength x N, 0) / P.
+pub fn wiener(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
+    wiener_with(&fourier_prepare(src, w, h, stop)?, src, strength, stop)
 }
 
 /// Bins closer than this to the centre of the FFT are the image's slow variations.
@@ -1038,6 +1105,35 @@ fn stamp_apertures(spots: &[Aperture], soft: f64, a: [f64; 2], bw: usize, nx: us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kept_part_gives_what_the_whole_filter_gives() {
+        let (w, h) = (96, 80);
+        let mut img = white(w, h, 1.0);
+        for (i, v) in img.iter_mut().enumerate() {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            *v += 3.0 * (0.7 * x + 0.3 * y).sin();
+        }
+        let stop = Stop::never();
+        let prep = fourier_prepare(&img, w, h, &stop).unwrap();
+        for s in [0.5, 1.0, 2.0] {
+            assert_eq!(wiener_with(&prep, &img, s, &stop).unwrap(), wiener(&img, w, h, s, &stop).unwrap());
+            assert_eq!(absf_with(&prep, &img, s, &stop).unwrap(), absf(&img, w, h, s, &stop).unwrap());
+        }
+    }
+
+    #[test]
+    fn borders_are_the_quickest_fft_sizes() {
+        // 2048 px and its 64 px border each side: 2304, not 2250.
+        assert_eq!(fft_size_even(2048 + 128), 2304);
+        assert_eq!(fft_size_even(1024 + 128), 1152);
+        // 4096 is quicker than 3200 or 3840 though larger.
+        assert_eq!(fft_size_even(3000 + 128), 4096);
+        for n in [2, 3, 17, 100, 513, 2177, 5000] {
+            let m = fft_size_even(n);
+            assert!(m >= n && m % 2 == 0 && m < 2 * n.max(2), "{n} -> {m}");
+        }
+    }
 
     fn white(w: usize, h: usize, sigma: f32) -> Vec<f32> {
         let mut x = 987654321u32;

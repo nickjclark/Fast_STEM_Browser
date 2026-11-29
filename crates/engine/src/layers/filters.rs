@@ -339,7 +339,40 @@ fn noise_data(p: &Plane, info: &ImageInfo, factor: f64, stop: &Stop) -> Result<T
 /// Wiener and ABSF, one filter (Nick, 28 Nov): both measure the noise in each ring of the FFT and
 /// take it off every bin, Wiener from the power (gain `(P - strength x N) / P`), ABSF from the
 /// amplitude (`strength x sqrt(pi / 4 x N)` off each amplitude, keeping the phase).
-pub struct FourierNoise;
+#[derive(Default)]
+pub struct FourierNoise {
+    /// The part that doesn't depend on Strength, for the image last filtered (see
+    /// `spectral::FourierPrep`), so a move of the slider doesn't make it again.
+    kept: Mutex<Option<(std::sync::Weak<Vec<f32>>, Arc<spectral::FourierPrep>)>>,
+}
+
+/// Images larger than this many pixels (a little over 4096 x 4096) aren't kept: at 4096 px the
+/// kept part is about 150 MB.
+const FOURIER_KEEP_PIXELS: usize = 4608 * 4608;
+
+impl FourierNoise {
+    /// The part of the filter that doesn't depend on Strength, for `p`: kept from the last call
+    /// on the same image, or made and kept. `None` for an image too large to keep, or when free
+    /// memory is under four times what it would take.
+    fn prepared(&self, p: &Plane, stop: &Stop) -> Result<Option<Arc<spectral::FourierPrep>>, FilterError> {
+        if p.w * p.h > FOURIER_KEEP_PIXELS {
+            return Ok(None);
+        }
+        let bytes = spectral::FourierPrep::bytes_for(p.w, p.h) as u64;
+        if crate::memory_free(0).is_some_and(|free| free < 4 * bytes) {
+            *self.kept.lock().unwrap() = None;
+            return Ok(None);
+        }
+        if let Some((w, prep)) = &*self.kept.lock().unwrap() {
+            if w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data)) {
+                return Ok(Some(prep.clone()));
+            }
+        }
+        let prep = Arc::new(spectral::fourier_prepare(&p.data, p.w, p.h, stop)?);
+        *self.kept.lock().unwrap() = Some((Arc::downgrade(&p.data), prep.clone()));
+        Ok(Some(prep))
+    }
+}
 
 /// The setting choosing Wiener (0) or ABSF (1).
 pub const FOURIER_METHOD: usize = 1;
@@ -380,7 +413,13 @@ impl Filter for FourierNoise {
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         require_finite(p)?;
         let s = v[0].num();
-        Ok(if v[FOURIER_METHOD].choice() == 1 { spectral::absf(&p.data, p.w, p.h, s, cx.stop)? } else { spectral::wiener(&p.data, p.w, p.h, s, cx.stop)? })
+        let absf = v[FOURIER_METHOD].choice() == 1;
+        Ok(match self.prepared(p, cx.stop)? {
+            Some(prep) if absf => spectral::absf_with(&prep, &p.data, s, cx.stop)?,
+            Some(prep) => spectral::wiener_with(&prep, &p.data, s, cx.stop)?,
+            None if absf => spectral::absf(&p.data, p.w, p.h, s, cx.stop)?,
+            None => spectral::wiener(&p.data, p.w, p.h, s, cx.stop)?,
+        })
     }
 }
 
@@ -1370,17 +1409,17 @@ mod tests {
         let p = noise(21);
         let stop = Stop::never();
         let level = |d: &ToolData, s: usize, i: usize| d.charts[0].series[s].points[i][1];
-        let wiener = FourierNoise.tool_data(&p, &vec![Value::Num(2.0), Value::Choice(0)], &info, &stop).unwrap();
+        let wiener = FourierNoise::default().tool_data(&p, &vec![Value::Num(2.0), Value::Choice(0)], &info, &stop).unwrap();
         assert_eq!(wiener.charts[0].series.len(), 3);
         assert!((level(&wiener, 2, 10) - level(&wiener, 1, 10) - 2f32.log10()).abs() < 1e-4);
-        let absf = FourierNoise.tool_data(&p, &vec![Value::Num(2.0), Value::Choice(1)], &info, &stop).unwrap();
+        let absf = FourierNoise::default().tool_data(&p, &vec![Value::Num(2.0), Value::Choice(1)], &info, &stop).unwrap();
         assert!((level(&absf, 2, 10) - level(&absf, 1, 10) - std::f32::consts::PI.log10()).abs() < 1e-4);
         // At strength 1 the Wiener level is the noise level: one line, named as both.
-        let one = FourierNoise.tool_data(&p, &vec![Value::Num(1.0), Value::Choice(0)], &info, &stop).unwrap();
+        let one = FourierNoise::default().tool_data(&p, &vec![Value::Num(1.0), Value::Choice(0)], &info, &stop).unwrap();
         assert_eq!(one.charts[0].series.len(), 2);
         assert_eq!(one.charts[0].series[1].name, "Measured noise, taken off");
         // At no strength nothing is taken off.
-        assert_eq!(FourierNoise.tool_data(&p, &vec![Value::Num(0.0), Value::Choice(0)], &info, &stop).unwrap().charts[0].series.len(), 2);
+        assert_eq!(FourierNoise::default().tool_data(&p, &vec![Value::Num(0.0), Value::Choice(0)], &info, &stop).unwrap().charts[0].series.len(), 2);
         // The highest frequency is one cycle per two pixels, here 10 per nm.
         let last = *wiener.charts[0].series[0].points.last().unwrap();
         assert!((last[0] - 10.0).abs() < 1e-3);
