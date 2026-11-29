@@ -534,7 +534,7 @@ impl App {
         // Measuring on the FFT in the main area takes the pointer first.
         // Bragg's apertures go on the FFT of its input; measuring on the FFT in the main area.
         let held = (which == Which::Before && self.fft.is_current(which) && self.bragg_input_fft(ui, &resp, rect, &m, &v))
-            || (in_main && self.fft.is_current(which) && self.measure_input_fft(ui, &resp, rect, &v, m.nm_per_px.is_some()));
+            || (in_main && self.fft.is_current(which) && self.measure_input_fft(ui, &resp, rect, &v, unit_of(&m)));
         if !held && resp.dragged_by(egui::PointerButton::Primary) {
             let k = v.per_point(rect);
             v.centre[0] -= resp.drag_delta().x as f64 * k;
@@ -564,7 +564,7 @@ impl App {
         self.draw_fft(ui, rect, slot, &m, &v, levels);
         self.fft_tools_draw(ui, rect, &m, &v);
         if in_main {
-            self.measure_draw_fft(ui, rect, &v);
+            self.measure_draw_fft(ui, rect, &v, unit_of(&m));
         } else {
             self.small_zoom_buttons(ui, rect, &m, v);
         }

@@ -93,8 +93,9 @@ pub struct Item {
     /// right half of a split.
     result: Option<Done>,
     other: Option<Done>,
-    /// On the FFT: points are spatial frequencies (1/nm if calibrated, `Some(true)`, else 1/px).
-    recip: Option<bool>,
+    /// On the FFT: points are spatial frequencies in cycles per pixel, read in 1/nm with the pixel
+    /// size as it is now. They were kept in the units shown, and went stale when it changed.
+    fft: bool,
     /// Profile: spans measured on its plot, each from one place to another along the line, 0 to 1.
     pub spans: Vec<[f64; 2]>,
 }
@@ -302,8 +303,8 @@ impl Item {
     /// The measurement's value in a few words.
     fn value(&self, s: &Scale) -> String {
         let p = &self.pts;
-        if let Some(calibrated) = self.recip {
-            return recip_value(self.tool, p, calibrated);
+        if self.fft {
+            return recip_value(self.tool, p, s);
         }
         match self.tool {
             Tool::Distance => {
@@ -334,13 +335,14 @@ impl Item {
         let deg = || "degrees".to_string();
         let unit = s.unit.clone();
         let mut q = Vec::new();
-        if let Some(calibrated) = self.recip {
+        if self.fft {
+            let (calibrated, per_cycle) = recip_unit(s);
             let per = if calibrated { "1/nm" } else { "1/px" };
             match self.tool {
                 Tool::Angle if p.len() == 3 => q.extend(measure::angle_at(p[0], p[1], p[2], &Scale::pixels()).map(|a| ("angle", a, deg()))),
                 Tool::Angle => {}
                 _ => {
-                    let g = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+                    let g = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * per_cycle;
                     q.push(("|g|", g, per.to_string()));
                     if g > 0.0 {
                         q.push(("spacing", 1.0 / g, if calibrated { "nm" } else { "px" }.to_string()));
@@ -384,7 +386,7 @@ impl Item {
     /// The measurement without what was worked out from the pixels (a profile can be a few
     /// hundred kB), which is worked out again when it is next drawn: for the undo history.
     fn bare(&self) -> Item {
-        Item { tool: self.tool, pts: self.pts.clone(), colour: self.colour, width: self.width, result: None, other: None, recip: self.recip, spans: self.spans.clone() }
+        Item { tool: self.tool, pts: self.pts.clone(), colour: self.colour, width: self.width, result: None, other: None, fft: self.fft, spans: self.spans.clone() }
     }
 
     fn update(&mut self, side: usize, plane: u64, pixels: &Pixels, s: &Scale) {
@@ -432,13 +434,24 @@ impl Item {
 
 /// A measurement on the FFT in a few words: a distance as |g|, the spacing 1/|g| and its
 /// direction; an angle in degrees.
-fn recip_value(tool: Tool, p: &[[f64; 2]], calibrated: bool) -> String {
+/// Whether the image `s` is of has a pixel size, and the reciprocal units (1/nm, or 1/px) in a
+/// cycle per pixel.
+fn recip_unit(s: &Scale) -> (bool, f64) {
+    match s.unit == "nm" && s.x > 0.0 {
+        true => (true, 1.0 / s.x),
+        false => (false, 1.0),
+    }
+}
+
+/// A measurement on the FFT (points in cycles per pixel) in words, for an image of scale `s`.
+fn recip_value(tool: Tool, p: &[[f64; 2]], s: &Scale) -> String {
+    let (calibrated, per_cycle) = recip_unit(s);
     let unit = if calibrated { "nm" } else { "px" };
     match tool {
         Tool::Angle if p.len() == 3 => measure::angle_at(p[0], p[1], p[2], &Scale::pixels()).map_or("–".into(), |a| format!("{a:.1}°")),
         Tool::Angle => "–".into(),
         _ => {
-            let g = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+            let g = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * per_cycle;
             if g <= 0.0 {
                 return format!("|g| 0 /{unit}");
             }
@@ -484,7 +497,7 @@ impl App {
         if self.measure_key().is_none_or(|k| k.1 != ON_PATTERN) {
             return false;
         }
-        self.measure_input_on(ui, resp, None, to_pt, to_scr)
+        self.measure_input_on(ui, resp, false, to_pt, to_scr)
     }
 
     /// A 4D file's measurements on its patterns, over the pattern pane.
@@ -740,22 +753,26 @@ impl App {
             [v.x.clamp(0.0, pane.w as f32) as f64, v.y.clamp(0.0, pane.h as f32) as f64]
         };
         let to_scr = |p: [f64; 2]| pane.view.to_screen(pane.rect, Vec2::new(p[0] as f32, p[1] as f32));
-        self.measure_input_on(ui, resp, None, &to_img, &to_scr)
+        self.measure_input_on(ui, resp, false, &to_img, &to_scr)
     }
 
     /// A press or drag on the FFT in the main area. True if it was used, so that it doesn't pan.
-    pub(crate) fn measure_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, v: &FftView, calibrated: bool) -> bool {
+    /// `unit`: the FFT's reciprocal units (1/nm, or 1/px) in a cycle per pixel.
+    pub(crate) fn measure_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, v: &FftView, unit: f64) -> bool {
         if !self.measure_on_fft() {
             return false;
         }
-        let to_g = |q: Pos2| v.to_g(rect, q);
-        let to_scr = |g: [f64; 2]| v.to_screen(rect, g);
-        self.measure_input_on(ui, resp, Some(calibrated), &to_g, &to_scr)
+        let to_c = |q: Pos2| {
+            let g = v.to_g(rect, q);
+            [g[0] / unit, g[1] / unit]
+        };
+        let to_scr = |c: [f64; 2]| v.to_screen(rect, [c[0] * unit, c[1] * unit]);
+        self.measure_input_on(ui, resp, true, &to_c, &to_scr)
     }
 
     /// Measuring with the pointer, in points that `to_pt` and `to_scr` convert: image pixels, or
     /// spatial frequencies on the FFT (`recip`).
-    fn measure_input_on(&mut self, ui: &egui::Ui, resp: &egui::Response, recip: Option<bool>, to_img: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
+    fn measure_input_on(&mut self, ui: &egui::Ui, resp: &egui::Response, fft: bool, to_img: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
         if (self.measure.tool.is_some() || self.measure.open_poly.is_some()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             // Esc drops a polygon being drawn; with none, it puts the tool away.
             if !self.drop_open_poly() {
@@ -767,7 +784,7 @@ impl App {
         self.measure_follow_image(key);
         // Profiles and regions read pixels, so only Distance and Angle work on the FFT and on a
         // 4D file's patterns.
-        let tool = self.measure.tool.filter(|t| (recip.is_none() && key.1 != ON_PATTERN) || matches!(t, Tool::Distance | Tool::Angle));
+        let tool = self.measure.tool.filter(|t| (!fft && key.1 != ON_PATTERN) || matches!(t, Tool::Distance | Tool::Angle));
         let list = self.measure.sets.entry(key).or_default();
         // Right-click: on a measurement, pick it and open its menu; elsewhere, put the tool away.
         if resp.secondary_clicked() {
@@ -836,7 +853,7 @@ impl App {
                     self.measure.chosen = Some(i);
                 } else {
                     let a = to_img(q);
-                    list.push(Item { tool: Tool::Region(ShapeKind::Polygon), pts: vec![a, a], colour: self.measure.next_colour % COLOURS.len(), width: 1, result: None, other: None, recip, spans: Vec::new() });
+                    list.push(Item { tool: Tool::Region(ShapeKind::Polygon), pts: vec![a, a], colour: self.measure.next_colour % COLOURS.len(), width: 1, result: None, other: None, fft, spans: Vec::new() });
                     self.measure.next_colour += 1;
                     self.measure.open_poly = Some(list.len() - 1);
                     self.measure.chosen = Some(list.len() - 1);
@@ -871,7 +888,7 @@ impl App {
             } else if let Some(t) = tool.filter(|t| *t != Tool::Region(ShapeKind::Polygon)) {
                 let a = to_img(start);
                 let pts = if t == Tool::Angle { vec![a, a, a] } else { vec![a, a] };
-                list.push(Item { tool: t, pts, colour: self.measure.next_colour % COLOURS.len(), width: 1, result: None, other: None, recip, spans: Vec::new() });
+                list.push(Item { tool: t, pts, colour: self.measure.next_colour % COLOURS.len(), width: 1, result: None, other: None, fft, spans: Vec::new() });
                 self.measure.next_colour += 1;
                 self.measure.drawing_angle = t == Tool::Angle;
                 self.measure.creating = true;
@@ -981,12 +998,14 @@ impl App {
     }
 
     /// The FFT's measurements, over the FFT in the main area.
-    pub(crate) fn measure_draw_fft(&self, ui: &egui::Ui, rect: Rect, v: &FftView) {
+    /// `unit` as for `measure_input_fft`.
+    pub(crate) fn measure_draw_fft(&self, ui: &egui::Ui, rect: Rect, v: &FftView, unit: f64) {
         let Some(image) = self.measure_image() else { return };
         let Some(list) = self.measure.sets.get(&(image, ON_FFT)) else { return };
-        let to_scr = |g: [f64; 2]| v.to_screen(rect, g);
+        let to_scr = |c: [f64; 2]| v.to_screen(rect, [c[0] * unit, c[1] * unit]);
         let chosen = self.measure.chosen.filter(|_| self.measure_key() == Some((image, ON_FFT)));
-        Self::draw_items(ui, rect, list, chosen, None, 1.0, &Scale::pixels(), 0, &to_scr);
+        let s = if unit != 1.0 { Scale::square(1.0 / unit, "nm") } else { Scale::pixels() };
+        Self::draw_items(ui, rect, list, chosen, None, 1.0, &s, 0, &to_scr);
     }
 
     /// Measurements drawn over a pane: `to_scr` puts their points on screen, `zoom` is screen
@@ -1070,7 +1089,7 @@ impl App {
         self.args.measure_demo = false;
         let (w, h) = (s.meta.w as f64, s.meta.h as f64);
         let at = |x: f64, y: f64| [x * w, y * h];
-        let item = |tool, pts: Vec<[f64; 2]>, colour, width| Item { tool, pts, colour, width, result: None, other: None, recip: None, spans: Vec::new() };
+        let item = |tool, pts: Vec<[f64; 2]>, colour, width| Item { tool, pts, colour, width, result: None, other: None, fft: false, spans: Vec::new() };
         self.measure.sets.insert(
             (image, ON_IMAGE),
             vec![
@@ -1524,18 +1543,18 @@ mod tests {
 
     #[test]
     fn a_measurement_table_holds_numbers_with_their_units() {
-        let item = |tool: Tool, pts: Vec<[f64; 2]>, recip: Option<bool>| Item { tool, pts, colour: 0, width: 1, result: None, other: None, recip, spans: Vec::new() };
+        let item = |tool: Tool, pts: Vec<[f64; 2]>, fft: bool| Item { tool, pts, colour: 0, width: 1, result: None, other: None, fft, spans: Vec::new() };
         let s = Scale::square(0.5, "nm");
         // A line 30 px across, 40 px up: 25 nm long at 0.5 nm a pixel, 53.13 degrees.
-        let q = item(Tool::Distance, vec![[0.0, 40.0], [30.0, 0.0]], None).quantities(&s);
+        let q = item(Tool::Distance, vec![[0.0, 40.0], [30.0, 0.0]], false).quantities(&s);
         assert_eq!((q[0].0, q[0].1, q[0].2.as_str()), ("length", 25.0, "nm"));
         assert_eq!((q[1].0, q[1].2.as_str()), ("direction", "degrees"));
         assert!((q[1].1 - 53.130102).abs() < 1e-5);
-        // On the FFT: 0.25 cycles a nm is a 4 nm spacing.
-        let q = item(Tool::Distance, vec![[0.0, 0.0], [0.25, 0.0]], Some(true)).quantities(&s);
+        // On the FFT: 0.125 cycles a pixel at 0.5 nm a pixel is 0.25 cycles a nm, a 4 nm spacing.
+        let q = item(Tool::Distance, vec![[0.0, 0.0], [0.125, 0.0]], true).quantities(&s);
         assert_eq!(q.iter().map(|x| (x.0, x.1, x.2.as_str())).collect::<Vec<_>>()[..2], [("|g|", 0.25, "1/nm"), ("spacing", 4.0, "nm")]);
         // A rectangle not yet measured: its size.
-        let q = item(Tool::Region(ShapeKind::Rect), vec![[0.0, 0.0], [10.0, 4.0]], None).quantities(&s);
+        let q = item(Tool::Region(ShapeKind::Rect), vec![[0.0, 0.0], [10.0, 4.0]], false).quantities(&s);
         assert_eq!(q.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), [("width", 5.0), ("height", 2.0)]);
     }
 
@@ -1632,12 +1651,12 @@ mod tests {
     #[test]
     fn values_follow_the_shape() {
         let s = Scale::square(0.1, "nm");
-        let line = Item { tool: Tool::Distance, pts: vec![[0.0, 0.0], [30.0, 40.0]], colour: 0, width: 1, result: None, other: None, recip: None, spans: Vec::new() };
+        let line = Item { tool: Tool::Distance, pts: vec![[0.0, 0.0], [30.0, 40.0]], colour: 0, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
         // 50 px at 0.1 nm, going down the screen: 126.9 degrees from the horizontal, so 126.9 within 0 to 180.
         assert_eq!(line.value(&s), "5.000 nm  ·  126.9°");
-        let angle = Item { tool: Tool::Angle, pts: vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]], colour: 0, width: 1, result: None, other: None, recip: None, spans: Vec::new() };
+        let angle = Item { tool: Tool::Angle, pts: vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]], colour: 0, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
         assert_eq!(angle.value(&s), "90.0°");
-        let mut region = Item { tool: Tool::Region(ShapeKind::Rect), pts: vec![[1.0, 1.0], [3.0, 3.0]], colour: 0, width: 1, result: None, other: None, recip: None, spans: Vec::new() };
+        let mut region = Item { tool: Tool::Region(ShapeKind::Rect), pts: vec![[1.0, 1.0], [3.0, 3.0]], colour: 0, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
         let data: Vec<f32> = (0..16).map(|v| v as f32).collect();
         let px = Pixels { data: std::sync::Arc::new(data), offset: 0, w: 4, h: 4, step: 1, nm_per_px: Some(0.1) };
         region.update(0, 7, &px, &s);
@@ -1655,7 +1674,7 @@ mod tests {
             Some((_, _, _, Ok(Worked::Stats(st)))) => (st.count, st.mean.unwrap()),
             _ => panic!("no statistics"),
         };
-        let item = |tool, pts| Item { tool, pts, colour: 0, width: 1, result: None, other: None, recip: None, spans: Vec::new() };
+        let item = |tool, pts| Item { tool, pts, colour: 0, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
         let mut disc = item(Tool::Region(ShapeKind::Circle), vec![[32.0, 32.0], [52.0, 32.0]]);
         disc.update(0, 1, &px, &s);
         let (n, mean) = count(&disc);
@@ -1681,7 +1700,7 @@ mod tests {
     #[test]
     fn regions_are_hit_inside_and_on_their_edge() {
         let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
-        let item = |tool, pts| Item { tool, pts, colour: 0, width: 1, result: None, other: None, recip: None, spans: Vec::new() };
+        let item = |tool, pts| Item { tool, pts, colour: 0, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
         let list = vec![item(Tool::Distance, vec![[0.0, 100.0], [50.0, 100.0]]), item(Tool::Region(ShapeKind::Circle), vec![[100.0, 100.0], [120.0, 100.0]]), item(Tool::Region(ShapeKind::Polygon), vec![[200.0, 0.0], [260.0, 0.0], [200.0, 60.0]])];
         assert_eq!(hit(&list, Pos2::new(105.0, 95.0), &to_scr), Some(1), "inside the circle");
         assert_eq!(hit(&list, Pos2::new(126.0, 100.0), &to_scr), Some(1), "just outside its rim");
@@ -1692,10 +1711,12 @@ mod tests {
 
     #[test]
     fn on_the_fft_a_distance_reads_as_frequency_and_spacing() {
-        // From 0 to (3, 4) /nm: |g| 5 /nm, a spacing of 0.2 nm.
-        let line = Item { tool: Tool::Distance, pts: vec![[0.0, 0.0], [3.0, 4.0]], colour: 0, width: 1, result: None, other: None, recip: Some(true), spans: Vec::new() };
-        assert_eq!(line.value(&Scale::pixels()), "|g| 5.000 /nm  ·  d 200.0 pm  ·  126.9°");
-        let px = Item { recip: Some(false), pts: vec![[0.0, 0.0], [0.1, 0.0]], ..line.clone() };
+        // From 0 to (0.3, 0.4) cycles a pixel at 0.1 nm a pixel: |g| 5 /nm, a spacing of 0.2 nm.
+        let line = Item { tool: Tool::Distance, pts: vec![[0.0, 0.0], [0.3, 0.4]], colour: 0, width: 1, result: None, other: None, fft: true, spans: Vec::new() };
+        assert_eq!(line.value(&Scale::square(0.1, "nm")), "|g| 5.000 /nm  ·  d 200.0 pm  ·  126.9°");
+        // The pixel size set again: the same spot, read with it.
+        assert_eq!(line.value(&Scale::square(0.2, "nm")), "|g| 2.500 /nm  ·  d 400.0 pm  ·  126.9°");
+        let px = Item { pts: vec![[0.0, 0.0], [0.1, 0.0]], ..line.clone() };
         assert_eq!(px.value(&Scale::pixels()), "|g| 0.100 /px  ·  d 10.00 px  ·  0.0°");
     }
 }
