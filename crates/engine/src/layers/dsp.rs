@@ -1204,6 +1204,40 @@ pub fn subtract_keep_mean(src: &[f32], bg: &[f32]) -> Vec<f32> {
 // ---------------------------------------------------------------- resizing
 
 /// Average blocks of `k` x `k` pixels. The last row and column of blocks may be partial.
+/// A small copy of an image for a picture of a filter's work (`small_view`).
+pub struct SmallView {
+    pub data: Vec<f32>,
+    pub w: usize,
+    pub h: usize,
+    /// Image pixels in one of its pixels.
+    pub k: usize,
+    /// The central piece of the image it is of, when not the whole image.
+    pub piece: Option<[usize; 2]>,
+}
+
+/// A copy at most `side` pixels across in which spatial frequencies up to `finest` cycles per
+/// pixel survive: the image shrunk as far as they allow, and when that leaves it more than `side`
+/// across, a central piece `side` x the shrink across. Shrinking the whole image to `side` lost
+/// fine lattices: Strain's maps came out empty and Bragg's outputs flat.
+pub fn small_view(src: &[f32], w: usize, h: usize, side: usize, finest: f64) -> SmallView {
+    let by_size = w.max(h).div_ceil(side.max(1)).max(1);
+    // Kept below the shrunk image's Nyquist frequency (0.5), with room for an aperture.
+    let by_freq = if finest > 0.0 && finest.is_finite() { ((0.45 / finest).floor() as usize).max(1) } else { by_size };
+    let k = by_size.min(by_freq);
+    if k == by_size {
+        let (data, sw, sh) = box_down(src, w, h, k);
+        return SmallView { data, w: sw, h: sh, k, piece: None };
+    }
+    let (pw, ph) = ((side * k).min(w), (side * k).min(h));
+    let (x0, y0) = ((w - pw) / 2, (h - ph) / 2);
+    let mut piece = Vec::with_capacity(pw * ph);
+    for y in y0..y0 + ph {
+        piece.extend_from_slice(&src[y * w + x0..y * w + x0 + pw]);
+    }
+    let (data, sw, sh) = box_down(&piece, pw, ph, k);
+    SmallView { data, w: sw, h: sh, k, piece: Some([pw, ph]) }
+}
+
 pub fn box_down(src: &[f32], w: usize, h: usize, k: usize) -> (Vec<f32>, usize, usize) {
     let (nw, nh) = (w.div_ceil(k), h.div_ceil(k));
     let mut out = vec![0f32; nw * nh];

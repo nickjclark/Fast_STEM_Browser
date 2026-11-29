@@ -198,6 +198,11 @@ fn side_px(v: &Params, info: &ImageInfo) -> usize {
     }
 }
 
+/// Where the patches come from: the level chosen, if it is the size of the layer's input.
+fn patches_from<'a>(chosen: Option<&'a Plane>, input: &'a Plane) -> &'a Plane {
+    chosen.filter(|p| (p.w, p.h) == (input.w, input.h)).unwrap_or(input)
+}
+
 fn settings(v: &Params, info: &ImageInfo) -> PatchSettings {
     PatchSettings {
         // The control shows the patch's full width as a length; the library takes half of it in
@@ -567,11 +572,10 @@ impl Filter for PatchPca {
         }
         let s = settings(v, cx.info);
         let key = fit_key(v);
-        // The patches come from the chosen level, the peaks from this layer's input.
-        let patches = cx.second.unwrap_or(input).clone();
-        if (patches.w, patches.h) != (input.w, input.h) {
-            return Err(FilterError::Msg("Patches-from level is another size".into()));
-        }
+        // The patches come from the chosen level, the peaks from this layer's input. A level below a
+        // crop, bin or rotate is another size: the layer's own input stands in for it (it stopped
+        // the layer with an error, and Patches from starts at the original).
+        let patches = patches_from(cx.second, input).clone();
         let cached = {
             let g = self.fit.lock().unwrap();
             g.as_ref()
@@ -843,6 +847,16 @@ mod tests {
             assert_ne!(fit_key(&w), fit_key(&v), "a new fit");
             assert_ne!(run(&w), plain, "setting {i}");
         }
+    }
+
+    #[test]
+    fn a_patches_level_of_another_size_gives_way_to_the_layer_s_input() {
+        let input = Plane::new(8, 8, vec![1.0; 64]);
+        let same = Plane::new(8, 8, vec![2.0; 64]);
+        let before_a_crop = Plane::new(16, 16, vec![3.0; 256]);
+        assert_eq!(patches_from(Some(&same), &input).data[0], 2.0);
+        assert_eq!(patches_from(Some(&before_a_crop), &input).data[0], 1.0);
+        assert_eq!(patches_from(None, &input).data[0], 1.0);
     }
 
     #[test]

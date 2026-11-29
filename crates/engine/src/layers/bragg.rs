@@ -222,6 +222,18 @@ const VIEWS: &[LayerView] = &[LayerView { name: "Outputs", kind: ViewKind::Tiles
 /// Outputs view pictures are at most this many pixels across.
 const OUTPUT_SIDE: usize = 512;
 
+/// The highest frequency an object's apertures reach, in cycles per pixel; `shared` is the
+/// Aperture setting, in bins of an FFT `across` bins wide.
+fn reach(o: &Object, shared: f64, across: f64) -> f64 {
+    let r = o.radius_or(shared).max(0.0) / across;
+    let far = match o.shape {
+        Shape::Box => (o.g[0][0].abs() + o.g[1][0].abs()).hypot(o.g[0][1].abs() + o.g[1][1].abs()),
+        Shape::Polygon => o.pts.iter().map(|q| q[0].hypot(q[1])).fold(0.0, f64::max),
+        _ => o.spots().iter().map(|(_, _, q)| q[0].hypot(q[1])).fold(0.0, f64::max),
+    };
+    far + r
+}
+
 pub struct Bragg;
 
 impl Filter for Bragg {
@@ -241,11 +253,26 @@ impl Filter for Bragg {
             return Ok(ToolData::default());
         }
         let lattices = list.iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).count().min(4);
-        let k = p.w.max(p.h).div_ceil(OUTPUT_SIDE).max(1);
-        let (small, sw, sh) = dsp::box_down(&p.data, p.w, p.h, k);
-        let plane = Plane::new(sw, sh, small);
+        let shared = v[RADIUS].num();
+        let across = info.w.max(info.h).max(1) as f64;
+        let finest = list.iter().map(|o| reach(o, shared, across)).fold(0.0, f64::max);
+        let view = dsp::small_view(&p.data, p.w, p.h, OUTPUT_SIDE, finest);
+        let (sw, sh, k) = (view.w, view.h, view.k);
+        let plane = Plane::new(sw, sh, view.data);
+        // A central piece is an image of its own size: the apertures' radii, in bins of the whole
+        // image's FFT, are the same frequencies in fewer bins of the piece's.
+        let (info, v) = match view.piece {
+            Some([pw, ph]) => {
+                let ratio = pw as f64 / info.w.max(1) as f64;
+                let mut v = v.clone();
+                v[RADIUS] = Value::Num(shared * ratio);
+                v[OBJECTS] = to_value(&list.iter().map(|o| Object { radius: o.radius * ratio, ..o.clone() }).collect::<Vec<_>>());
+                (ImageInfo { w: pw, h: ph, ..info.clone() }, v)
+            }
+            None => (info.clone(), v.clone()),
+        };
         let (progress, note) = (std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
-        let cx = Cx { info, step: k as f64, stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let cx = Cx { info: &info, step: k as f64, stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
         let mut tiles = Vec::new();
         for out in std::iter::once(0).chain(1..=lattices).chain([OUTPUT_REST]) {
             let mut w = v.clone();
@@ -254,7 +281,8 @@ impl Filter for Bragg {
             let (lo, hi) = dsp::robust_range(&data);
             tiles.push(Tile { label: OUTPUTS[out].to_string(), w: sw, h: sh, data, range: Some([lo, hi]), keep: None, left_out: false, rgba: None });
         }
-        Ok(ToolData { tiles: vec![TileGroup { title: "Outputs".into(), columns: tiles.len(), tiles }], ..Default::default() })
+        let title = if view.piece.is_some() { "Outputs, centre" } else { "Outputs" };
+        Ok(ToolData { tiles: vec![TileGroup { title: title.into(), columns: tiles.len(), tiles }], ..Default::default() })
     }
     fn group(&self) -> &'static str {
         "FFT"
@@ -351,6 +379,25 @@ impl Filter for Bragg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fine_lattice_on_a_large_image_still_shows_in_its_outputs() {
+        // 1024 px, spots at 0.3 cycles a pixel: shrunk to 512 px they were past its finest
+        // frequency, and Lattice 1 came out flat.
+        let n = 1024;
+        let t = std::f64::consts::TAU;
+        let data: Vec<f32> = (0..n * n).map(|i| (2.0 + (t * 0.3 * (i % n) as f64).cos() + (t * 0.3 * (i / n) as f64).cos()) as f32).collect();
+        let p = Plane::new(n, n, data);
+        let info = ImageInfo { w: n, h: n, ..Default::default() };
+        let mut v: Params = Bragg.params(&info).into_iter().map(|d| d.default).collect();
+        v[OBJECTS] = to_value(&[Object::lattice(LatticeKind::Rectangular, [[0.3, 0.0], [0.0, 0.3]], 1, true)]);
+        let d = Bragg.tool_data(&p, &v, &info, &Stop::never()).unwrap();
+        assert_eq!(d.tiles[0].title, "Outputs, centre");
+        let one = &d.tiles[0].tiles[1].data;
+        let mean = one.iter().map(|x| *x as f64).sum::<f64>() / one.len() as f64;
+        let sd = (one.iter().map(|x| (*x as f64 - mean).powi(2)).sum::<f64>() / one.len() as f64).sqrt();
+        assert!(sd > 0.5, "Lattice 1 is flat: sd {sd}");
+    }
 
     #[test]
     fn objects_go_into_the_setting_and_back() {

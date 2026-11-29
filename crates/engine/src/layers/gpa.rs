@@ -316,8 +316,9 @@ impl Filter for Gpa {
     /// their limit, the shear in its colours, and the key to those.
     fn tool_data(&self, p: &Plane, v: &Params, _info: &ImageInfo, stop: &Stop) -> Result<ToolData, FilterError> {
         let Some(g) = spots(v) else { return Ok(ToolData::default()) };
-        let k = p.w.max(p.h).div_ceil(MAP_SIDE).max(1);
-        let (small, sw, sh) = dsp::box_down(&p.data, p.w, p.h, k);
+        let finest = g.iter().map(|q| q[0].hypot(q[1])).fold(0.0, f64::max);
+        let view = dsp::small_view(&p.data, p.w, p.h, MAP_SIDE, finest);
+        let (small, sw, sh, k) = (view.data, view.w, view.h, view.k);
         let g = [[g[0][0] * k as f64, g[0][1] * k as f64], [g[1][0] * k as f64, g[1][1] * k as f64]];
         if g.iter().any(|q| q[0].hypot(q[1]) >= 0.5) || !small.iter().all(|x| x.is_finite()) {
             return Ok(ToolData::default());
@@ -361,7 +362,8 @@ impl Filter for Gpa {
         tiles.push(Tile { label: format!("Shear  {:.2} %", lim * 100.0), w: sw, h: sh, data, range: Some([0.0, lim * 100.0]), keep: None, left_out: false, rgba: Some(rgba) });
         let side = 96;
         tiles.push(Tile { label: "Shear key".into(), w: side, h: side, data: vec![0.0; side * side], range: Some([0.0, 1.0]), keep: None, left_out: false, rgba: Some(shear_key(side)) });
-        Ok(ToolData { tiles: vec![TileGroup { title: "Maps".into(), columns: 3, tiles }], ..Default::default() })
+        let title = if view.piece.is_some() { "Maps, centre" } else { "Maps" };
+        Ok(ToolData { tiles: vec![TileGroup { title: title.into(), columns: 3, tiles }], ..Default::default() })
     }
     fn output_is_other_quantity(&self, _: &Params) -> bool {
         true
@@ -431,6 +433,21 @@ fn spots(v: &Params) -> Option<[[f64; 2]; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fine_lattice_on_a_large_image_still_has_its_maps() {
+        // 1536 px with 6 px spacing: shrunk to 512 px it was past the small copy's finest frequency.
+        let n = 1536;
+        let g = [[1.0 / 6.0, 0.0], [0.0, 1.0 / 7.0]];
+        let p = Plane::new(n, n, lattice(n, g, 0.0, 0.0));
+        let info = ImageInfo { w: n, h: n, ..Default::default() };
+        let mut v: Params = Gpa.params(&info).into_iter().map(|d| d.default).collect();
+        v[SPOTS] = Value::Weights(vec![g[0][0], g[0][1], g[1][0], g[1][1]]);
+        let d = Gpa.tool_data(&p, &v, &info, &Stop::never()).unwrap();
+        assert_eq!(d.tiles.len(), 1);
+        assert_eq!(d.tiles[0].title, "Maps, centre");
+        assert!(d.tiles[0].tiles.len() >= 7);
+    }
 
     /// A lattice of two waves, stretched by `exx` along x and turned by `rot` radians.
     fn lattice(n: usize, g: [[f64; 2]; 2], exx: f64, rot: f64) -> Vec<f32> {
