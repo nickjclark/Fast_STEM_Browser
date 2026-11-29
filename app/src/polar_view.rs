@@ -9,8 +9,6 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use crate::compare::Which;
 use crate::display::Active;
 use crate::fft_pane::{FftHover, unit_of};
-use crate::display::Slot;
-use crate::view::{MODE_DIVERGING, MODE_LOG, MODE_PLAIN};
 use crate::{App, pane};
 
 /// Width of the radial profile and height of the angle profile, with their axis labels.
@@ -279,18 +277,8 @@ impl App {
         let shared = which == Which::After && self.layers.cmp.shared;
         let before = if shared { self.fft.current_before().and_then(|b| b.polar()) } else { None };
         let levels = before.map_or(polar.levels, |b| b.levels);
-        let look = self.disp.fft;
-        let l = look.limits();
-        let c = if polar.signed {
-            let limit = levels.limit * look.residual.limit;
-            pane::Colouring { lo: -limit, hi: limit, gamma: look.residual.gamma, cmap: self.disp.shown(Slot::FftResidual).gpu_row(), mode: MODE_DIVERGING }
-        } else if look.log {
-            let s = levels.log_max - levels.log_min;
-            pane::Colouring { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, cmap: self.disp.shown(Slot::Fft).gpu_row(), mode: MODE_LOG }
-        } else {
-            let s = levels.max - levels.min;
-            pane::Colouring { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, cmap: self.disp.shown(Slot::Fft).gpu_row(), mode: MODE_PLAIN }
-        };
+        let l = self.fft_limits(levels, polar.signed);
+        let c = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: self.disp.shown(l.slot).gpu_row(), mode: l.mode };
         let mut u = pane::uniforms(&self.gpu, &polar.picture, 0, origin, [zx, zy], ppp, c, if self.args.software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, pic, slot, &polar.picture, u, None, false);

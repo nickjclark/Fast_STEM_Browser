@@ -9,9 +9,8 @@ use std::sync::Arc;
 use crate::compare::{self, Part, ViewMode, Which};
 use browse_core::layers::ViewKind;
 use crate::display::Active;
-use crate::display::Slot;
 use crate::overlays::{ImagePane, Shown};
-use crate::view::{self, MODE_DIVERGING, MODE_PLAIN};
+use crate::view;
 use crate::{App, pane};
 
 impl App {
@@ -283,14 +282,9 @@ impl App {
             let looks_like;
             {
                 let d = self.layers.stats_for(which, &s);
-                let look = self.disp.image;
-                let colouring = if which == Which::Residual {
-                    let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-                    pane::Colouring { lo: -limit, hi: limit, gamma: look.residual.gamma, cmap: self.disp.shown(Slot::ImageResidual).gpu_row(), mode: MODE_DIVERGING }
-                } else {
-                    pane::Colouring { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, cmap: self.disp.shown(Slot::Image).gpu_row(), mode: MODE_PLAIN }
-                };
-                let shown_map = self.disp.shown(if which == Which::Residual { Slot::ImageResidual } else { Slot::Image });
+                let l = self.image_limits(&d, which);
+                let shown_map = self.disp.shown(l.slot);
+                let colouring = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: shown_map.gpu_row(), mode: l.mode };
                 looks_like = (colouring.lo, colouring.hi, colouring.gamma, shown_map);
                 let u = pane::uniforms(&self.gpu, &s, draw_frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
                 let overlay = match self.layers.cmp.side(which) {

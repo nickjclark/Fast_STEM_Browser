@@ -11,10 +11,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKin
 
 use crate::compare::{Part, Which};
 use crate::display::Active;
-use crate::display::Slot;
 use crate::overlays::shapes::ShapeKind;
 use crate::pane_export::Wanted;
-use crate::view::{MODE_DIVERGING, MODE_LOG, MODE_PLAIN};
 use crate::{App, pane};
 
 /// After the file or frame changes, wait this long before working out its FFT, so that a key
@@ -596,19 +594,8 @@ impl App {
         let k = v.per_point(rect);
         let zoom = (m.df * m.reduce as f64 * unit / k) as f32;
         let origin = v.to_screen(rect, { let f = m.freq_at([0.0, 0.0]); [f[0] * unit, f[1] * unit] });
-        let look = self.disp.fft;
-        let l = look.limits();
-        let c = if m.signed {
-            // Always the diverging map, centred on zero.
-            let limit = levels.limit * look.residual.limit;
-            pane::Colouring { lo: -limit, hi: limit, gamma: look.residual.gamma, cmap: self.disp.shown(Slot::FftResidual).gpu_row(), mode: MODE_DIVERGING }
-        } else if look.log {
-            let s = levels.log_max - levels.log_min;
-            pane::Colouring { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, cmap: self.disp.shown(Slot::Fft).gpu_row(), mode: MODE_LOG }
-        } else {
-            let s = levels.max - levels.min;
-            pane::Colouring { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, cmap: self.disp.shown(Slot::Fft).gpu_row(), mode: MODE_PLAIN }
-        };
+        let l = self.fft_limits(levels, m.signed);
+        let c = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: self.disp.shown(l.slot).gpu_row(), mode: l.mode };
         let mut u = pane::uniforms(&self.gpu, &m.picture, 0, origin, [zoom, zoom], ppp, c, if self.args.software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, rect, slot, &m.picture, u, None, false);

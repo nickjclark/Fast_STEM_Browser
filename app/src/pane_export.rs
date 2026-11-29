@@ -772,21 +772,54 @@ fn draw_polar(p: &PolarPanel, w: usize, h: usize) -> RgbaImage {
 
 // ---------------------------------------------------------------- from the window
 
+/// How an image or an FFT is coloured, but for the colour map itself: one working out for the
+/// screen and for export, so the two can't differ. The screen takes the map being previewed
+/// for `slot`, export the one chosen.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub lo: f32,
+    pub hi: f32,
+    pub gamma: f32,
+    pub mode: u32,
+    pub slot: Slot,
+}
+
 impl App {
-    /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
-    fn fft_colours(&self, levels: browse_core::layers::fft_view::Levels, signed: bool) -> Colours {
+    /// The FFT's limits, for the FFT pane, the log-polar view and export.
+    pub(crate) fn fft_limits(&self, levels: browse_core::layers::fft_view::Levels, signed: bool) -> Limits {
         let look = self.disp.fft;
         let l = look.limits();
         if signed {
             let limit = levels.limit * look.residual.limit;
-            Colours { lo: -limit, hi: limit, gamma: look.residual.gamma, map: self.disp.map(Slot::FftResidual), mode: MODE_DIVERGING }
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::FftResidual }
         } else if look.log {
             let s = levels.log_max - levels.log_min;
-            Colours { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, map: self.disp.map(Slot::Fft), mode: MODE_LOG }
+            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: MODE_LOG, slot: Slot::Fft }
         } else {
             let s = levels.max - levels.min;
-            Colours { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, map: self.disp.map(Slot::Fft), mode: MODE_PLAIN }
+            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: MODE_PLAIN, slot: Slot::Fft }
         }
+    }
+
+    /// The image's limits from its statistics, for the main area and export.
+    pub(crate) fn image_limits(&self, d: &crate::layers_ui::Stats, which: Which) -> Limits {
+        let look = self.disp.image;
+        if which == Which::Residual {
+            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual }
+        } else {
+            Limits { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, mode: MODE_PLAIN, slot: Slot::Image }
+        }
+    }
+
+    /// The colouring export draws with.
+    fn colours(&self, l: Limits) -> Colours {
+        Colours { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.map(l.slot), mode: l.mode }
+    }
+
+    /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
+    fn fft_colours(&self, levels: browse_core::layers::fft_view::Levels, signed: bool) -> Colours {
+        self.colours(self.fft_limits(levels, signed))
     }
 
     fn fft_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
@@ -826,13 +859,7 @@ impl App {
             None => (self.layers.base_image(&raw), self.layers.final_pixels(&raw, frame).1),
         };
         let d = self.layers.stats_for(which, &image);
-        let look = self.disp.image;
-        let colours = if which == Which::Residual {
-            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Colours { lo: -limit, hi: limit, gamma: look.residual.gamma, map: self.disp.map(Slot::ImageResidual), mode: MODE_DIVERGING }
-        } else {
-            Colours { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, map: self.disp.map(Slot::Image), mode: MODE_PLAIN }
-        };
+        let colours = self.colours(self.image_limits(&d, which));
         let (iw, ih) = (raw.meta.w, raw.meta.h);
         let view = if in_main { self.im } else { self.im_small };
         let (a, b) = (view.to_image(rect, rect.min), view.to_image(rect, rect.max));
