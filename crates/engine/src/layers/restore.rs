@@ -337,9 +337,27 @@ multiversion! {
 }
 
 multiversion! {
-    fn add_sub_row(o: &mut [f32], a: &[f32], b: &[f32]) {
-        for ((d, x), y) in o.iter_mut().zip(a).zip(b) {
-            *d += *x - *y;
+    /// The running column sum moved down a row (if `step`: `add` in, `take` out), its weights
+    /// (as `weights_row`), and both added into `sum` and `wt` (as `accumulate`), in one pass.
+    #[allow(clippy::too_many_arguments)]
+    fn fused_row(col: &mut [f32], add: &[f32], take: &[f32], g: &mut [f32], sum: &mut [f32], wt: &mut [f32], other: &[f32], norm: f32, sub: f32, scale: f32, step: bool) {
+        let n = col.len();
+        let (add, take, g, sum, wt, other) = (&add[..n], &take[..n], &mut g[..n], &mut sum[..n], &mut wt[..n], &other[..n]);
+        for i in 0..n {
+            if step {
+                col[i] += add[i] - take[i];
+            }
+            let x = hi((col[i] * norm - sub) * scale, 0.0);
+            // 2^-k x exp(-r), with r in [0, ln 2), as weights_row.
+            let t = x * std::f32::consts::LOG2_E;
+            let k = t as i32;
+            let r = (t - k as f32) * std::f32::consts::LN_2;
+            let p = 1.0 + r * (-1.0 + r * (0.5 + r * (-0.16666667 + r * (0.041666668 - r * 0.008333334))));
+            let e = f32::from_bits(((127 - k.min(126)) as u32) << 23) * p;
+            let e = if x < 5.0 { e } else { 0.0 };
+            g[i] = e;
+            sum[i] += e * other[i];
+            wt[i] += e;
         }
     }
 }
@@ -348,14 +366,6 @@ multiversion! {
     fn sum_rows(o: &mut [f32], a: &[f32], b: &[f32]) {
         for ((d, x), y) in o.iter_mut().zip(a).zip(b) {
             *d = *x + *y;
-        }
-    }
-}
-
-multiversion! {
-    fn scaled(o: &mut [f32], a: &[f32], k: f32) {
-        for (d, x) in o.iter_mut().zip(a) {
-            *d = *x * k;
         }
     }
 }
@@ -449,16 +459,17 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
     let done = AtomicUsize::new(0);
     let offsets = &offsets;
     let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(TILE * w).enumerate().try_for_each(|(b, chunk)| {
-        let y0 = b * TILE;
-        let y1 = (y0 + TILE).min(h);
-        // Buffers for this block of rows.
-        let (mut reg, mut sum, mut wt, mut sq, mut box_x, mut boxed, mut g) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
-        let (mut col, mut pa, mut pb) = (vec![], vec![], vec![]);
-        let mut x0 = 0;
-        while x0 < w {
+    let nbx = w.div_ceil(TILE);
+    let out_at = OutPtr(out.as_mut_ptr());
+    let out_at = &out_at;
+    // Tiles handed out one at a time, not bands of rows: a 4096 px image's 32 bands left some of
+    // 14 cores idle. Each core keeps its buffers from tile to tile.
+    (0..total).into_par_iter().with_max_len(1).try_for_each_init(NlmBuffers::default, |bf, t| {
+        let NlmBuffers { reg, sum, wt, sq, box_x, boxed, g, col, pa, pb } = bf;
+        {
             stop.check()?;
-            let x1 = (x0 + TILE).min(w);
+            let (y0, x0) = ((t / nbx) * TILE, (t % nbx) * TILE);
+            let (y1, x1) = ((y0 + TILE).min(h), (x0 + TILE).min(w));
             let (tw, th) = (x1 - x0, y1 - y0);
             // The tile plus the search window: results here receive weights from both ends of
             // each pixel pair. `reg` adds the patch margin and one more search offset.
@@ -508,38 +519,38 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
                             add_scaled(o, &sq[j * bw + k..j * bw + k + ew], pw[k]);
                         }
                     } else {
-                        box_sum(o, &sq[j * bw..(j + 1) * bw], side, &mut pa, &mut pb);
+                        box_sum(o, &sq[j * bw..(j + 1) * bw], side, pa, pb);
                     }
                 }
                 let (ody, odx) = (dy as usize, dx);
                 for j in 0..eh {
+                    // Pixel (i, j) gets the value at (i + dx, j + dy) and the reverse.
+                    let (a0, b0) = ((j + m) * rw + m, (j + m + ody) * rw);
+                    let bo = (m as isize + odx) as usize;
+                    let (sj, wj, other) = (&mut sum[j * ew..(j + 1) * ew], &mut wt[j * ew..(j + 1) * ew], &reg[b0 + bo..b0 + bo + ew]);
                     if gauss_patch {
                         boxed.copy_from_slice(&box_x[j * ew..(j + 1) * ew]);
                         boxed.iter_mut().for_each(|v| *v *= pw[0]);
                         for k in 1..side {
-                            add_scaled(&mut boxed, &box_x[(j + k) * ew..(j + k + 1) * ew], pw[k]);
+                            add_scaled(boxed, &box_x[(j + k) * ew..(j + k + 1) * ew], pw[k]);
                         }
                         for v in boxed.iter_mut() {
                             *v *= norm;
                         }
-                    } else {
+                        weights_row(boxed, g, sub, scale);
+                        accumulate(sj, wj, g, other);
+                    } else if j == 0 {
                         // Down the columns as a running sum: the row entering added, the row
-                        // leaving taken away, instead of adding all `side` rows each time.
-                        if j == 0 {
-                            col.copy_from_slice(&box_x[..ew]);
-                            for k in 1..side {
-                                add_row(&mut col, &box_x[k * ew..(k + 1) * ew]);
-                            }
-                        } else {
-                            add_sub_row(&mut col, &box_x[(j + side - 1) * ew..(j + side) * ew], &box_x[(j - 1) * ew..j * ew]);
+                        // leaving taken away, instead of adding all `side` rows each time; the
+                        // weights and their sums in the same pass.
+                        col.copy_from_slice(&box_x[..ew]);
+                        for k in 1..side {
+                            add_row(col, &box_x[k * ew..(k + 1) * ew]);
                         }
-                        scaled(&mut boxed, &col, norm);
+                        fused_row(col, &box_x[..ew], &box_x[..ew], g, sj, wj, other, norm, sub, scale, false);
+                    } else {
+                        fused_row(col, &box_x[(j + side - 1) * ew..(j + side) * ew], &box_x[(j - 1) * ew..j * ew], g, sj, wj, other, norm, sub, scale, true);
                     }
-                    weights_row(&boxed, &mut g, sub, scale);
-                    // Pixel (i, j) gets the value at (i + dx, j + dy) and the reverse.
-                    let (a0, b0) = ((j + m) * rw + m, (j + m + ody) * rw);
-                    let bo = (m as isize + odx) as usize;
-                    accumulate(&mut sum[j * ew..(j + 1) * ew], &mut wt[j * ew..(j + 1) * ew], &g, &reg[b0 + bo..b0 + bo + ew]);
                     if j + ody < eh {
                         // The reverse direction, clipped to the stored area.
                         let t = j + ody;
@@ -550,13 +561,13 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
                 }
             }
             for j in 0..th {
-                let o = &mut chunk[j * w + x0..j * w + x1];
+                // SAFETY: each tile writes only its own pixels.
+                let o = unsafe { std::slice::from_raw_parts_mut(out_at.0.add((y0 + j) * w + x0), tw) };
                 let (s, t) = (&sum[(j + d) * ew + d..(j + d) * ew + d + tw], &wt[(j + d) * ew + d..(j + d) * ew + d + tw]);
                 for ((v, a), b) in o.iter_mut().zip(s).zip(t) {
                     *v = *a / *b;
                 }
             }
-            x0 = x1;
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(n as f64 / total as f64);
         }
@@ -564,6 +575,26 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
     })?;
     Ok(out)
 }
+
+/// A non-local means worker's buffers, kept from tile to tile.
+#[derive(Default)]
+struct NlmBuffers {
+    reg: Vec<f32>,
+    sum: Vec<f32>,
+    wt: Vec<f32>,
+    sq: Vec<f32>,
+    box_x: Vec<f32>,
+    boxed: Vec<f32>,
+    g: Vec<f32>,
+    col: Vec<f32>,
+    pa: Vec<f32>,
+    pb: Vec<f32>,
+}
+
+/// The output, written by tiles that never overlap.
+struct OutPtr(*mut f32);
+// SAFETY: each tile writes a part of the output no other tile writes.
+unsafe impl Sync for OutPtr {}
 
 #[cfg(test)]
 mod nlm_tests {
