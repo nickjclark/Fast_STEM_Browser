@@ -598,6 +598,9 @@ impl Cube {
                 if let Some(s) = sums.and_then(|s| s.get(i)) {
                     s.store(total.to_bits(), Ordering::Relaxed);
                 }
+                // Counted as each frame is unpacked, and again as its group is turned round:
+                // `done` goes to twice the frames, smoothly (it went in 1 GB steps).
+                done.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             })?;
             Ok(m)
@@ -1131,6 +1134,17 @@ thread_local! {
     static CURRENT: std::cell::RefCell<Option<std::sync::Arc<Progress>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// A way to report on the background job on this thread from any thread: inside a parallel loop
+/// `report` reaches nothing, as the job's progress is kept per thread (SSB's bar sat at 0 %).
+pub fn reporter() -> impl Fn(f32, &str) + Send + Sync {
+    let p = CURRENT.with(|c| c.borrow().clone());
+    move |frac: f32, what: &str| {
+        if let Some(p) = &p {
+            p.set(frac, what);
+        }
+    }
+}
+
 /// Report how far the background job on this thread has got, if it is being watched.
 pub fn report(frac: f32, what: &str) {
     CURRENT.with(|c| {
@@ -1390,6 +1404,21 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_reported_from_a_parallel_loop_reaches_the_job() {
+        use rayon::prelude::*;
+        let p = Progress::new();
+        in_background_with(Some(p.clone()), || {
+            let rep = reporter();
+            (0..64).into_par_iter().for_each(|i| {
+                if i == 63 {
+                    rep(0.75, "Testing");
+                }
+            });
+        });
+        assert_eq!(p.get(), (0.75, "Testing".to_string()));
+    }
 
     #[test]
     fn a_bright_disc_over_half_the_pattern_is_found() {

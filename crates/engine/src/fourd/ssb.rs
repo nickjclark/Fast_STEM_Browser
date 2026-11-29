@@ -132,13 +132,14 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
     let (row_fft, col_fft) = (planner.plan_fft_forward(sw), planner.plan_fft_forward(sh));
     let done = std::sync::atomic::AtomicUsize::new(0);
     super::report(0.0, "SSB");
+    let report = super::reporter();
     let g: Vec<Vec<Complex<f32>>> = disc
         .par_iter()
         .map(|(p, _, _)| -> Result<Vec<Complex<f32>>, String> {
             stop.check().map_err(|_| "stopped".to_string())?;
             let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if k % 256 == 0 {
-                super::report(0.8 * k as f32 / disc.len() as f32, "SSB");
+                report(0.8 * k as f32 / disc.len() as f32, "SSB");
             }
             let mut run = vec![0f32; n];
             let (y, x) = (p / dw, p % dw);

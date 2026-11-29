@@ -150,8 +150,11 @@ enum Part {
 
 /// The background reading of a file.
 struct Job {
+    /// Frames unpacked plus frames turned round: twice `total` when all are held.
     done: Arc<AtomicUsize>,
     total: usize,
+    /// Patterns binned this many times each way to fit in memory, once known (0 before).
+    bin: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Held, String>>,
     /// Each pattern's total as it is read (f32 bits), starting from the coarse image.
@@ -625,14 +628,16 @@ impl App {
             let total = s.meta.w * s.meta.h;
             let live: Arc<Vec<AtomicU32>> = Arc::new(s.data.iter().take(total).map(|v| AtomicU32::new(v.to_bits())).collect());
             let (d2, s2, c2, l2) = (done.clone(), stop.clone(), ctx.clone(), live.clone());
+            let bin = Arc::new(AtomicUsize::new(0));
+            let b2 = bin.clone();
             let cube_slot = Arc::new(std::sync::Mutex::new(None::<(Arc<Cube>, Microscope)>));
             let slot2 = cube_slot.clone();
             std::thread::spawn(move || fourd::in_background(move || {
-                let r = hold_file(&path, &d2, &s2, &slot2, &l2);
+                let r = hold_file(&path, &d2, &s2, &slot2, &l2, &b2);
                 let _ = tx.send(r);
                 c2.request_repaint();
             }));
-            f.job = Some(Job { done, total, stop, rx, live, shown_at: Instant::now() });
+            f.job = Some(Job { done, total, bin, stop, rx, live, shown_at: Instant::now() });
             if f.want == 0 {
                 f.want = 8;
             }
@@ -1993,7 +1998,8 @@ impl App {
         let f = &mut self.fourd;
         let mut jobs: Vec<(f32, String, Option<Arc<AtomicBool>>)> = Vec::new();
         if let Some(j) = &f.job {
-            jobs.push((j.done.load(Ordering::Relaxed) as f32 / j.total.max(1) as f32, "Reading patterns".into(), Some(j.stop.clone())));
+            let done = j.done.load(Ordering::Relaxed);
+            jobs.push((done as f32 / (2 * j.total).max(1) as f32, read_label(done, j.total, j.bin.load(Ordering::Relaxed)), Some(j.stop.clone())));
         }
         if let Some((stop, _, pg)) = &f.prep_job {
             let (fr, what) = pg.get();
@@ -2026,10 +2032,8 @@ impl App {
             let first = h.unread.1.as_deref().map_or(String::new(), |e| format!(" ({e})"));
             format!("{n} {} couldn't be read and {} shown as 0{first}", if n == 1 { "frame" } else { "frames" }, if n == 1 { "is" } else { "are" })
         });
-        let note = match (unread, f.prep_note.as_ref().filter(|e| e.as_str() != "stopped")) {
-            (Some(a), Some(b)) => Some(format!("{a}. {b}")),
-            (a, b) => a.or(b.cloned()),
-        };
+        // And why reading, PCA or NMF, or SSB failed: those showed only inside the menus.
+        let note = failure_notes(&[unread, f.note.clone(), f.prep_note.clone(), f.comp_note.clone(), f.ssb_note.clone()]);
         if jobs.is_empty() && note.is_none() {
             return;
         }
@@ -2139,7 +2143,25 @@ fn column_as_left(open: bool, was: Option<bool>) -> bool {
     was.unwrap_or(open)
 }
 
-fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32]) -> Result<Held, String> {
+/// What went wrong, in one line: every note there is, but none for a run the user stopped.
+fn failure_notes(notes: &[Option<String>]) -> Option<String> {
+    let all: Vec<&str> = notes.iter().flatten().map(|n| n.as_str()).filter(|n| !n.is_empty() && *n != "stopped").collect();
+    (!all.is_empty()).then(|| all.join(". "))
+}
+
+/// What the bar says while a 4D file is read: binning to fit in memory said, and "Finishing" once
+/// every pattern is in (it sat at 100 % saying nothing while the mean and the card started).
+fn read_label(done: usize, total: usize, bin: usize) -> String {
+    if total > 0 && done >= 2 * total {
+        return "Finishing".into();
+    }
+    match bin {
+        b if b > 1 => format!("Reading patterns, binned {b} × {b} to fit in memory"),
+        _ => "Reading patterns".into(),
+    }
+}
+
+fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32], binned: &AtomicUsize) -> Result<Held, String> {
     let cube = Arc::new(fourd::open(path)?);
     // The microscope's record beside the file is read here too, not on the window's thread, where
     // a slow share froze the window. A damaged one is no record.
@@ -2147,6 +2169,7 @@ fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &
     *slot.lock().unwrap() = Some((cube.clone(), mic));
     let room = browse_core::memory_free(0).map_or(u64::MAX, |r| r / 2);
     let bin = cube.bin_for(room).ok_or("too large to hold in memory, even binned 16 × 16")?;
+    binned.store(bin, Ordering::Relaxed);
     let live = (live.len() == cube.frames()).then_some(live);
     let held = cube.hold_with(bin, &Stop::flag(stop.clone()), done, live);
     // The graphics card started now, so PCA and NMF don't wait for it.
@@ -2321,6 +2344,19 @@ fn component_picture(pat: &[f32], det: [usize; 2], signed: bool) -> egui::ColorI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_4d_failure_shows_under_the_image_but_not_a_stop() {
+        assert_eq!(failure_notes(&[None, Some("no bright disc".into()), Some("stopped".into()), Some("PCA: out of memory".into())]).as_deref(), Some("no bright disc. PCA: out of memory"));
+        assert_eq!(failure_notes(&[None, Some("stopped".into())]), None);
+    }
+
+    #[test]
+    fn the_4d_read_says_when_it_bins_and_when_it_is_finishing() {
+        assert_eq!(read_label(10, 100, 0), "Reading patterns");
+        assert_eq!(read_label(10, 100, 2), "Reading patterns, binned 2 × 2 to fit in memory");
+        assert_eq!(read_label(200, 100, 2), "Finishing");
+    }
 
     #[test]
     fn the_column_a_4d_file_folds_is_saved_as_it_was() {

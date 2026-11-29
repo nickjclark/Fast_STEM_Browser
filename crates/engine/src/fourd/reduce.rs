@@ -482,16 +482,21 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
     let passes = || -> Result<(Mat<f32>, Mat<f32>), String> {
         let g = gaussian(7, p * l);
         let omega = Mat::<f32>::from_fn(p, l, |i, j| g[j * p + i]);
+        // Six passes over the data in all, each about as long: reported after each (it stopped at
+        // 45 % with a third of the work still to go).
         let mut q = thin_q(&times(&omega));
+        super::report(0.2, "PCA");
         for pass in 0..2 {
-            super::report(0.2 + 0.25 * pass as f32, "PCA");
             stop.check().map_err(|_| "stopped".to_string())?;
             let z = thin_q(&times_t(&q));
+            super::report(0.2 + 0.15 * (2 * pass + 1) as f32, "PCA");
             q = thin_q(&times(&z));
+            super::report(0.2 + 0.15 * (2 * pass + 2) as f32, "PCA");
         }
         stop.check().map_err(|_| "stopped".to_string())?;
         // B^T = A_c^T Q; its small Gram matrix gives the singular values and right vectors.
         let z = times_t(&q);
+        super::report(0.9, "PCA");
         Ok((q, z))
     };
     let (done, total) = rayon::join(passes, || t.col_sums(Some(&mean)).iter().sum::<f64>());
