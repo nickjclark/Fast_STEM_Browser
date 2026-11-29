@@ -71,10 +71,10 @@ const VIEWS: &[LayerView] = &[
     LayerView { name: "Component maps", kind: ViewKind::Maps, follows: &[] },
 ];
 
-/// The last fit, to rebuild at another number of components.
+/// A fit kept, to rebuild at another number of components.
 struct Fit {
-    /// What the peaks were found on: the layer's input.
-    input: Plane,
+    /// What the peaks were found on: the layer's input. Not kept alive by the fit.
+    input: Weak<Vec<f32>>,
     /// What the patches were cut from.
     patches: Plane,
     others: Vec<Plane>,
@@ -117,10 +117,24 @@ impl Located {
     }
 }
 
+/// Fits and peak searches kept, the latest last. The registry holds one filter object that every
+/// Patch-PCA layer, video run and save shares: with one of each kept, two passes, or a save
+/// beside the window, threw each other's away and fitted again from scratch.
+const KEPT_FITS: usize = 3;
+
 #[derive(Default)]
 pub struct PatchPca {
-    fit: Mutex<Option<Fit>>,
-    peaks: Mutex<Option<PeakCache>>,
+    fit: Mutex<Vec<Fit>>,
+    peaks: Mutex<Vec<PeakCache>>,
+}
+
+/// Keep `item` as the latest of at most `KEPT_FITS`, in place of any that `same` matches.
+fn keep_latest<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) {
+    list.retain(|x| !same(x));
+    list.push(item);
+    if list.len() > KEPT_FITS {
+        list.remove(0);
+    }
 }
 
 impl PatchPca {
@@ -130,7 +144,7 @@ impl PatchPca {
         let key = Arc::downgrade(&input.data);
         let kept = {
             let g = self.peaks.lock().unwrap();
-            g.as_ref().filter(|c| c.input.ptr_eq(&key)).map(|c| (c.spacing.clone(), c.flat.clone(), c.candidates.clone()))
+            g.iter().find(|c| c.input.ptr_eq(&key)).map(|c| (c.spacing.clone(), c.flat.clone(), c.candidates.clone()))
         };
         let (spacing, flat, mut candidates) = match kept {
             Some(k) => k,
@@ -143,7 +157,10 @@ impl PatchPca {
                 }
                 let across = spacing.as_ref().map_or(columns::FALLBACK_DISTANCE as f64 / columns::DISTANCE_SHARE, |s| s.px);
                 let flat = Arc::new(columns::flatten(&input.data, input.w, input.h, across, stop).map_err(msg)?);
-                *self.peaks.lock().unwrap() = Some(PeakCache { input: key.clone(), spacing: spacing.clone(), flat: flat.clone(), candidates: Vec::new() });
+                let mut g = self.peaks.lock().unwrap();
+                // Searches on images no longer held go first.
+                g.retain(|c| c.input.strong_count() > 0);
+                keep_latest(&mut g, PeakCache { input: key.clone(), spacing: spacing.clone(), flat: flat.clone(), candidates: Vec::new() }, |c| c.input.ptr_eq(&key));
                 (spacing, flat, Vec::new())
             }
         };
@@ -165,7 +182,7 @@ impl PatchPca {
                 if candidates.len() > KEPT_DISTANCES {
                     candidates.remove(0);
                 }
-                if let Some(cache) = self.peaks.lock().unwrap().as_mut().filter(|c| c.input.ptr_eq(&key)) {
+                if let Some(cache) = self.peaks.lock().unwrap().iter_mut().find(|c| c.input.ptr_eq(&key)) {
                     cache.candidates = candidates;
                 }
                 c
@@ -439,7 +456,7 @@ impl Filter for PatchPca {
         let key = fit_key(v);
         let found = {
             let g = self.fit.lock().unwrap();
-            g.as_ref().filter(|f| f.key == key && Arc::ptr_eq(&f.input.data, &input.data)).map(|f| (f.model.clone(), f.patches.clone(), f.others.clone()))
+            g.iter().rev().find(|f| f.key == key && f.input.ptr_eq(&Arc::downgrade(&input.data))).map(|f| (f.model.clone(), f.patches.clone(), f.others.clone()))
         };
         let values = vec![(PATCH, side as f64 * info.px_len()), (DISTANCE, at.distance as f64), (THRESHOLD, at.threshold)];
         let Some((model, first, others)) = found else {
@@ -578,10 +595,11 @@ impl Filter for PatchPca {
         let patches = patches_from(cx.second, input).clone();
         let cached = {
             let g = self.fit.lock().unwrap();
-            g.as_ref()
-                .filter(|f| {
+            g.iter()
+                .rev()
+                .find(|f| {
                     f.key == key
-                        && Arc::ptr_eq(&f.input.data, &input.data)
+                        && f.input.ptr_eq(&Arc::downgrade(&input.data))
                         && Arc::ptr_eq(&f.patches.data, &patches.data)
                         && f.others.len() == others.len()
                         && f.others.iter().zip(&others).all(|(a, b)| Arc::ptr_eq(&a.data, &b.data))
@@ -602,7 +620,11 @@ impl Filter for PatchPca {
         // A new fit's components are numbered afresh: what was left out of the last one stays out
         // only where a new component matches it (Nick, 28 Nov), so the run leaves out nothing
         // until the match is known.
-        let earlier = self.fit.lock().unwrap().as_ref().map(|f| f.model.clone()).filter(|_| !s.exclude.is_empty());
+        // The fit it renumbers from: the last one on this input, else the last one.
+        let earlier = {
+            let g = self.fit.lock().unwrap();
+            g.iter().rev().find(|f| f.input.ptr_eq(&Arc::downgrade(&input.data))).or(g.last()).map(|f| f.model.clone()).filter(|_| !s.exclude.is_empty())
+        };
         let mut s = s;
         let asked = std::mem::take(&mut s.exclude);
         if earlier.is_none() {
@@ -621,7 +643,11 @@ impl Filter for PatchPca {
             emit(built.images.swap_remove(0), Quality::Complete);
         }
         report(cx, &r.model, &r.settings, &at, r.used_k, refs.len(), left);
-        *self.fit.lock().unwrap() = Some(Fit { input: input.clone(), patches, others, key, model: Arc::new(r.model), resolved: r.settings });
+        let fit = Fit { input: Arc::downgrade(&input.data), patches, others, key, model: Arc::new(r.model), resolved: r.settings };
+        let mut g = self.fit.lock().unwrap();
+        g.retain(|f| f.input.strong_count() > 0);
+        let same = Arc::downgrade(&input.data);
+        keep_latest(&mut g, fit, |f| f.key == key && f.input.ptr_eq(&same));
         Ok(())
     }
 }
@@ -697,7 +723,7 @@ mod tests {
         assert!(d.marks.is_some());
         assert_eq!(d.tiles.len(), 1);
         assert!(d.tiles[0].tiles.iter().all(|t| (t.w, t.h, t.data.len(), t.keep) == (11, 11, 121, None)));
-        assert!(f.fit.lock().unwrap().is_none());
+        assert!(f.fit.lock().unwrap().is_empty());
 
         fitted(&f, &p, &v, &info);
         let d = f.tool_data(&p, &v, &info, &Stop::never()).unwrap();
@@ -781,13 +807,13 @@ mod tests {
             out.unwrap()
         };
         let all = run(&v);
-        let model = f.fit.lock().unwrap().as_ref().unwrap().model.clone();
+        let model = f.fit.lock().unwrap().last().unwrap().model.clone();
         let mut without = v.clone();
         without[LEAVE_OUT] = Value::Weights(vec![2.0]);
         let less = run(&without);
         assert_ne!(all, less);
         // The same fit was used: no new model.
-        assert!(Arc::ptr_eq(&model, &f.fit.lock().unwrap().as_ref().unwrap().model));
+        assert!(Arc::ptr_eq(&model, &f.fit.lock().unwrap().last().unwrap().model));
         let mut fixed = v.clone();
         fixed[CENTRE] = Value::Num(2.0);
         assert_ne!(all, run(&fixed));
@@ -850,6 +876,18 @@ mod tests {
     }
 
     #[test]
+    fn several_fits_are_kept_so_two_passes_don_t_throw_each_other_s_away() {
+        let mut list = Vec::new();
+        for i in 0..5 {
+            keep_latest(&mut list, i, |x| *x == i);
+        }
+        assert_eq!(list, [2, 3, 4]);
+        // The same one again replaces itself and becomes the latest.
+        keep_latest(&mut list, 3, |x| *x == 3);
+        assert_eq!(list, [2, 4, 3]);
+    }
+
+    #[test]
     fn a_patches_level_of_another_size_gives_way_to_the_layer_s_input() {
         let input = Plane::new(8, 8, vec![1.0; 64]);
         let same = Plane::new(8, 8, vec![2.0; 64]);
@@ -888,7 +926,7 @@ mod tests {
         v[PATCH] = Value::Num(11.0);
         v[COMPONENTS] = Value::Num(4.0);
         fitted(&f, &p, &v, &info);
-        let model = f.fit.lock().unwrap().as_ref().unwrap().model.clone();
+        let model = f.fit.lock().unwrap().last().unwrap().model.clone();
         // A patch that runs off the edge is filled by reflection, and is left out.
         let inside = |c: [u32; 2]| (5..155).contains(&c[0]) && (5..155).contains(&c[1]);
         let examples: Vec<_> = model.example_patches(&[p.data.as_slice()], 4, 8).into_iter().filter(|e| inside(e.centre)).collect();

@@ -466,8 +466,13 @@ struct LineFit {
 
 #[derive(Default)]
 pub struct ScanLines {
-    last: Mutex<Option<LineFit>>,
+    /// The last few runs' measurements, the latest last: every layer, video run and save shares
+    /// this one filter object, and with one kept they threw each other's away.
+    last: Mutex<Vec<LineFit>>,
 }
+
+/// Runs of scan-line correction kept.
+const KEPT_LINE_FITS: usize = 3;
 
 impl ScanLines {
     fn options(v: &Params) -> (bool, scanline::Options) {
@@ -479,14 +484,20 @@ impl ScanLines {
     }
 
     fn keep(&self, p: &Plane, columns: bool, o: &scanline::Options, c: &scanline::Corrected) {
-        *self.last.lock().unwrap() = Some(LineFit { input: Arc::downgrade(&p.data), key: Self::key(columns, o), offsets: Arc::new(c.offsets.clone()), shifts: Arc::new(c.shifts.clone()) });
+        let key = Self::key(columns, o);
+        let mut g = self.last.lock().unwrap();
+        g.retain(|f| f.input.strong_count() > 0 && !(f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))));
+        g.push(LineFit { input: Arc::downgrade(&p.data), key, offsets: Arc::new(c.offsets.clone()), shifts: Arc::new(c.shifts.clone()) });
+        if g.len() > KEPT_LINE_FITS {
+            g.remove(0);
+        }
     }
 
     /// The brightness and shift of each line: from the last run if it was on this image with
     /// these settings, otherwise measured now.
     fn measured(&self, p: &Plane, columns: bool, o: scanline::Options, stop: &Stop) -> Result<(Arc<Vec<f32>>, Arc<Vec<f32>>), FilterError> {
         let key = Self::key(columns, &o);
-        if let Some(f) = self.last.lock().unwrap().as_ref().filter(|f| f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))) {
+        if let Some(f) = self.last.lock().unwrap().iter().find(|f| f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))) {
             return Ok((f.offsets.clone(), f.shifts.clone()));
         }
         require_finite_for(p, "Scan-line correction")?;
@@ -1299,12 +1310,17 @@ mod tests {
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
         // Mark the stored result: if the window measured again, the mark would be gone.
-        f.last.lock().unwrap().as_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
+        f.last.lock().unwrap().last_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
         let d = f.tool_data(&p, &v, &info, &stop).unwrap();
         assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
         // A reduced preview must not replace it.
         let small = Plane::new(80, 80, dsp::box_down(&p.data, 160, 160, 2).0);
         f.apply(&small, &v, &scan_cx(&info, 2.0, &stop, &progress, &note)).unwrap();
+        let d = f.tool_data(&p, &v, &info, &stop).unwrap();
+        assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
+        // Nor another image run in between (a second pass, a video, a save).
+        let other = jittered();
+        f.apply(&other, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
         let d = f.tool_data(&p, &v, &info, &stop).unwrap();
         assert!(d.charts[0].series[0].points.iter().all(|q| q[1] == 7.5));
         // Another strength doesn't match, so it is measured.
@@ -1341,7 +1357,7 @@ mod tests {
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         let p = jittered();
         f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
-        f.last.lock().unwrap().as_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
+        f.last.lock().unwrap().last_mut().unwrap().shifts = Arc::new(vec![7.5; 160]);
         drop(p);
         let other = jittered();
         let d = f.tool_data(&other, &v, &info, &stop).unwrap();
