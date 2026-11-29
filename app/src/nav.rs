@@ -154,6 +154,11 @@ fn lister(rx: Receiver<ListReq>, tx: Sender<ListRes>, back: Sender<ListReq>, wak
 
 // ---------------------------------------------------------------- paths
 
+/// Whether listing `path` leaves the folder on screen, `now`: not when it is the same one again.
+fn another_folder(now: Option<&Path>, path: &Path) -> bool {
+    now != Some(path)
+}
+
 /// A full, readable path. Doesn't touch the disk, so it can't stall on a disconnected drive.
 pub(crate) fn tidy(p: PathBuf) -> PathBuf {
     strip_unc(std::path::absolute(&p).unwrap_or(p))
@@ -261,6 +266,12 @@ impl App {
 
     /// Start listing a folder (or a file's folder). History is not touched.
     pub(crate) fn load(&mut self, path: PathBuf, restore: Option<Place>) {
+        // Another folder's files and image go at once: they stayed on screen, and could be
+        // opened, until the new listing arrived.
+        if another_folder(self.folder.as_deref(), &path) {
+            self.set_files(Listing { files: vec![], dirs: vec![] }, false);
+            self.clear_shown();
+        }
         self.open_gen += 1;
         self.restore = restore;
         self.quiet_open = false;
@@ -703,6 +714,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_folder_clears_the_list_at_once_and_the_same_one_doesn_t() {
+        assert!(another_folder(Some(Path::new("/data/a")), Path::new("/data/b")));
+        assert!(another_folder(None, Path::new("/data/b")));
+        assert!(!another_folder(Some(Path::new("/data/a")), Path::new("/data/a")));
+    }
 
     /// A folder that can't be read for a moment (here renamed away and back) keeps its listing:
     /// the window is told it can't be reached, then that it can again, never that it failed.
