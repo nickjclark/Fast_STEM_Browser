@@ -546,8 +546,11 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       1.1 s at 4096²); the Gaussian local entropy made 1.6 to 1.8 times faster everywhere (4096²,
       window 9: 739 to 415 ms) and the median's bit select without BMI2 (a circle of radius 5,
       about 25 %); non-local means with large patches 1.6 times faster everywhere (patch 11,
-      search 31, 2048²: 2.8 to 1.7 s; 4096² with the Mac busy, 8.2 to 5.2 s). Slowest left: that
-      setting at 4096² and median radius 25 (0.4 s at 4096²)
+      search 31, 2048²: 2.8 to 1.7 s; 4096² with the Mac busy, 8.2 to 5.2 s). Second round the
+      same afternoon (`docs/archive/mac_speed_2026-11-29.md`): median 1.3 to 2.7 times faster,
+      non-local means 1.3, Mains 1.4 to 1.8, Wiener / ABSF 1.1, all the same output. Nick to
+      choose: Wiener / ABSF's border at 2304 for 2048 px (1.4 times, changes the edges), keeping
+      what Strength doesn't change (a slider move 2 to 2.4 times), non-local means' larger tiles
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
       threads. (Skipped when nothing shows it since 28 Nov: no measurement needed for that)
 - [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
