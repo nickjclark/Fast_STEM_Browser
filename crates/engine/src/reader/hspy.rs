@@ -172,7 +172,7 @@ pub(super) fn open(path: &Path, channel: usize) -> Result<Image, String> {
             if let Some(room) = crate::memory_room(0).filter(|r| bytes > *r) {
                 return Err(format!("it needs {} of memory and {} is available", gb(bytes), gb(room)));
             }
-            let m = ds.read_raw().map_err(err)?;
+            let m = super::read_raw_parallel(&ds).map_err(err)?;
             if (m.len() as u64) < bytes {
                 return Err("the file holds fewer pixels than it declares".into());
             }

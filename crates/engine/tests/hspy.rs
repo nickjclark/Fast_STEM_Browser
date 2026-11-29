@@ -149,3 +149,21 @@ fn files_hyperspy_wrote_read_as_hyperspy_reads_them() {
         }
     }
 }
+
+#[test]
+fn a_compressed_file_of_many_tiles_reads_back_exactly() {
+    // Tiles of at most 600 bytes: dozens of them, uneven at the edges, read on every core at once.
+    let (n, h, w) = (5, 37, 53);
+    let series: Vec<u16> = (0..n * h * w).map(|i| ((i * 7919) % 65521) as u16).collect();
+    let img: Vec<f32> = (0..h * w).map(|i| (i as f32 * 0.37).sin() * 100.0).collect();
+    for (name, compression) in [("gzip", Compression::default()), ("plain", Compression::None)] {
+        let p = folder(&format!("tiles_{name}")).join("tiles.hspy");
+        let opt = Hdf5Options { compression, if_exists: IfExists::Replace, chunk_bytes: 600, ..Hdf5Options::default() };
+        save_hdf5(&p, &[Signal::series("Series", n, h, w, &series), Signal::image("Image", h, w, &img)], &opt, &Job::new()).unwrap();
+        let s = reader::open(&p, 0).unwrap();
+        assert_eq!((s.w, s.h, s.frames), (w, h, n), "{name}");
+        assert_eq!(s.frames_up_to(n).unwrap(), series.iter().map(|v| *v as f32).collect::<Vec<_>>(), "{name}");
+        let i = reader::open(&p, 1).unwrap();
+        assert_eq!(i.frame().unwrap(), img, "{name}");
+    }
+}

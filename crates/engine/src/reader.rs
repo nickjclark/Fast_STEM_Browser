@@ -448,6 +448,67 @@ fn emd_spectra(f: &hdf5_pure::File) -> Vec<String> {
     [("EELS", "Data/EelsSpectrumImage"), ("EDS", "Data/SpectrumImage")].iter().filter(|(_, p)| any(p)).map(|(k, _)| k.to_string()).collect()
 }
 
+/// A dataset's bytes in row-major order, as `read_raw` gives them, with its chunks read and
+/// decompressed on every core at once, each copied straight to its place: `read_raw` does them
+/// one after another (a 16k image saved by the viewer took 0.53 s that way, 0.1 s this way). A
+/// dataset that isn't chunked, or is one chunk, goes through `read_raw`.
+pub(crate) fn read_raw_parallel(ds: &hdf5_pure::Dataset) -> Result<Vec<u8>, hdf5_pure::Error> {
+    use rayon::prelude::*;
+    let shape = ds.shape()?;
+    let rank = shape.len();
+    let Some(chunk) = ds.chunk_shape()?.filter(|c| c.len() == rank && rank > 0 && c.iter().all(|v| *v > 0)) else { return ds.read_raw() };
+    let grid: Vec<u64> = shape.iter().zip(&chunk).map(|(s, c)| s.div_ceil(*c)).collect();
+    let tiles: u64 = grid.iter().product();
+    if tiles < 2 {
+        return ds.read_raw();
+    }
+    let elem = ds.element_size()? as usize;
+    let total = usize::try_from(shape.iter().product::<u64>()).map_err(|_| hdf5_pure::Error::Format(hdf5_pure::FormatError::ChunkedReadError("too large".into())))?;
+    let mut out = vec![0u8; total * elem];
+    // Bytes from one place in the output to the next along each axis.
+    let mut stride = vec![elem; rank];
+    for d in (0..rank - 1).rev() {
+        stride[d] = stride[d + 1] * shape[d + 1] as usize;
+    }
+    struct Out(*mut u8);
+    // SAFETY: each tile writes only its own part of `out`, and tiles don't overlap.
+    unsafe impl Sync for Out {}
+    let base = Out(out.as_mut_ptr());
+    let base = &base;
+    (0..tiles).into_par_iter().try_for_each(|k| -> Result<(), hdf5_pure::Error> {
+        let (mut idx, mut r) = (vec![0u64; rank], k);
+        for d in (0..rank).rev() {
+            idx[d] = r % grid[d];
+            r /= grid[d];
+        }
+        let start: Vec<u64> = idx.iter().zip(&chunk).map(|(i, c)| i * c).collect();
+        let count: Vec<u64> = start.iter().zip(&chunk).zip(&shape).map(|((s, c), n)| (*c).min(n - s)).collect();
+        let b = ds.read_raw_region(&start, &count)?;
+        let run = count[rank - 1] as usize * elem;
+        let rows = count[..rank - 1].iter().product::<u64>() as usize;
+        if b.len() != rows * run {
+            return Err(hdf5_pure::Error::Format(hdf5_pure::FormatError::ChunkedReadError(format!("a tile of {} bytes, not {}", b.len(), rows * run))));
+        }
+        // Each row of the tile along the last axis, to its place.
+        let mut at = vec![0u64; rank - 1];
+        for row in 0..rows {
+            let off: usize = (0..rank - 1).map(|d| (start[d] + at[d]) as usize * stride[d]).sum::<usize>() + start[rank - 1] as usize * elem;
+            // SAFETY: off + run is inside `out` (the tile is inside the dataset), and no other tile
+            // writes there.
+            unsafe { std::ptr::copy_nonoverlapping(b.as_ptr().add(row * run), base.0.add(off), run) };
+            for d in (0..rank - 1).rev() {
+                at[d] += 1;
+                if at[d] < count[d] {
+                    break;
+                }
+                at[d] = 0;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     // open_streaming reads only the parts asked for (File::open reads the whole file).
     let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
@@ -510,7 +571,7 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
         if let Some(room) = crate::memory_room(0).filter(|r| bytes > *r) {
             return Err(format!("it needs {} of memory and {} is available", gb(bytes), gb(room)));
         }
-        let m = ds.read_raw().map_err(err)?;
+        let m = read_raw_parallel(&ds).map_err(err)?;
         if (m.len() as u64) < bytes {
             return Err("the file holds fewer pixels than it declares".into());
         }
