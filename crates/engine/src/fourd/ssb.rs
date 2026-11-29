@@ -125,8 +125,11 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
     let (hh, hw) = (held.det[0], held.det[1]);
     // The disc's own binning, on top of the held one, to keep it to MOST_DISC pixels.
     let r_held = radius / held.bin as f64;
+    // Each disc pixel's FFT over the scan takes 8 bytes a position: kept to a quarter of the free
+    // memory (a full-size disc of 6,000 pixels on a 254 x 255 scan is 3.1 GB).
+    let room = crate::memory_free(0).map_or(u64::MAX, |f| f / 4);
     let mut extra = 1usize;
-    while std::f64::consts::PI * (r_held / extra as f64).powi(2) > MOST_DISC as f64 {
+    while std::f64::consts::PI * (r_held / extra as f64).powi(2) > MOST_DISC as f64 || extra < 64 && (std::f64::consts::PI * (r_held / extra as f64).powi(2)) as u64 * n as u64 * 8 > room {
         extra *= 2;
     }
     let (dh, dw) = (hh / extra, hw / extra);
@@ -155,24 +158,32 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
     let done = std::sync::atomic::AtomicUsize::new(0);
     super::report(0.0, "SSB");
     let report = super::reporter();
-    let g: Vec<Vec<Complex<f32>>> = disc
-        .par_iter()
-        .map(|(p, _, _)| -> Result<Vec<Complex<f32>>, String> {
-            stop.check().map_err(|_| "stopped".to_string())?;
-            let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if k % 256 == 0 {
-                report(0.8 * k as f32 / disc.len() as f32, "SSB");
-            }
-            let mut run = vec![0f32; n];
+    // Each disc pixel's run over the scan, a batch at a time (read in one pass over full-size
+    // frames), then its FFT.
+    let groups: Vec<Vec<usize>> = disc
+        .iter()
+        .map(|(p, _, _)| {
             let (y, x) = (p / dw, p % dw);
-            for yy in y * extra..(y + 1) * extra {
-                for xx in x * extra..(x + 1) * extra {
-                    held.add_run(yy * hw + xx, &mut run);
-                }
-            }
-            Ok(fft2(&run, sh, sw, &*row_fft, &*col_fft))
+            (y * extra..(y + 1) * extra).flat_map(|yy| (x * extra..(x + 1) * extra).map(move |xx| yy * hw + xx)).collect()
         })
-        .collect::<Result<_, _>>()?;
+        .collect();
+    let batch = ((512usize << 20) / (4 * n.max(1))).max(1);
+    let mut g: Vec<Vec<Complex<f32>>> = Vec::with_capacity(disc.len());
+    for part in groups.chunks(batch) {
+        let runs = held.runs_of(part, stop)?;
+        let ffts: Vec<Vec<Complex<f32>>> = runs
+            .par_chunks(n)
+            .map(|run| -> Result<Vec<Complex<f32>>, String> {
+                stop.check().map_err(|_| "stopped".to_string())?;
+                let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k % 256 == 0 {
+                    report(0.8 * k as f32 / disc.len() as f32, "SSB");
+                }
+                Ok(fft2(run, sh, sw, &*row_fft, &*col_fft))
+            })
+            .collect::<Result<_, _>>()?;
+        g.extend(ffts);
+    }
     Ok(Prepared { disc, g, scan: held.scan, r })
 }
 

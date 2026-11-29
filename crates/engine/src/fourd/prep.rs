@@ -10,7 +10,7 @@
 
 use rayon::prelude::*;
 
-use super::{Cell, Detector, Held, HeldData, com};
+use super::{Cell, Detector, Held, HeldData, com, full};
 use crate::layers::Stop;
 
 /// Pattern pixels brighter in the mean pattern than `ratio` times the median of their eight
@@ -83,6 +83,12 @@ impl Held {
     /// must be able to end part-way.
     pub fn shifted_while(&self, shift: &[(f64, f64)], stop: &Stop) -> Option<Held> {
         let n = self.n();
+        if let HeldData::Full(f) = &self.data {
+            // Full-size frames are moved as they are read; only the mean pattern is made again.
+            let g = f.shifted(shift, n);
+            let mean = full::mean(&g, n, stop).ok()?;
+            return Some(Held { scan: self.scan, det: self.det, bin: self.bin, mean, data: HeldData::Full(g), unread: (0, None) });
+        }
         let (h, w) = (self.det[0], self.det[1]);
         let s: Vec<(i64, i64)> = (0..n).map(|i| shift.get(i).map_or((0, 0), |v| (v.0.round() as i64, v.1.round() as i64))).collect();
         fn go<T: Cell>(d: &[T], n: usize, h: usize, w: usize, s: &[(i64, i64)], stop: &Stop) -> Vec<T> {
@@ -106,6 +112,7 @@ impl Held {
             HeldData::U16(d) => HeldData::U16(go(d, n, h, w, &s, stop)),
             HeldData::F32(d) => HeldData::F32(go(d, n, h, w, &s, stop)),
             HeldData::Rank(_) => HeldData::F32(go(&self.runs(), n, h, w, &s, stop)),
+            HeldData::Full(_) => unreachable!("moved as read, above"),
         };
         stop.check().ok()?;
         Some(Held::made(self.scan, self.det, self.bin, data))
@@ -121,6 +128,12 @@ impl Held {
         let b = b.max(1);
         let n = self.n();
         let (dh, dw) = (self.det[0] / b, self.det[1] / b);
+        if let HeldData::Full(f) = &self.data {
+            // Full-size frames are binned as they are read; the mean pattern binned is exact.
+            let w = self.det[1];
+            let mean = (0..dh * dw).map(|p| (0..b * b).map(|k| self.mean[((p / dw) * b + k / b) * w + (p % dw) * b + k % b]).sum()).collect();
+            return Some(Held { scan: self.scan, det: [dh, dw], bin: self.bin * b, mean, data: HeldData::Full(f.binned(b)), unread: (0, None) });
+        }
         let sum = |p: usize, run: &mut [f32]| {
             let (oy, ox) = (p / dw, p % dw);
             for y in oy * b..(oy + 1) * b {
@@ -171,6 +184,7 @@ impl Held {
             HeldData::U16(d) => means(d, n),
             HeldData::F32(d) => means(d, n),
             HeldData::Rank(r) => r.mean_pattern(n),
+            HeldData::Full(f) => full::mean(f, n, &Stop::never()).unwrap_or_default(),
         };
         Held { scan, det, bin, mean, data, unread: (0, None) }
     }

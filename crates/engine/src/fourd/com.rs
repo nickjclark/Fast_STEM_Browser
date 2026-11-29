@@ -45,12 +45,9 @@ fn field(held: &Held, region: &Detector, fx: &dyn Fn(usize) -> f32, fy: &dyn Fn(
     let xs = weighted(fx);
     let ys = weighted(fy);
     let n = held.scan[0] * held.scan[1];
-    let mut sum = vec![0f32; n];
-    let mut x = vec![0f32; n];
-    let mut y = vec![0f32; n];
-    held.add_pixels(&mut sum, &region.pixels);
-    held.add_pixels(&mut x, &xs);
-    held.add_pixels(&mut y, &ys);
+    // The three images together: one pass over full-size frames.
+    let mut imgs = held.images_while(&[&region.pixels, &xs, &ys], &crate::layers::Stop::never()).expect("never stopped").into_iter();
+    let (sum, mut x, mut y) = (imgs.next().unwrap(), imgs.next().unwrap(), imgs.next().unwrap());
     for i in 0..n {
         let s = sum[i];
         if s > 0.0 {

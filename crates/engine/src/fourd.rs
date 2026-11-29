@@ -18,9 +18,13 @@ use std::path::Path;
 use rayon::prelude::*;
 
 pub mod com;
+mod full;
+pub mod packed;
 pub mod prep;
 pub mod reduce;
 pub mod ssb;
+
+pub use full::{FullParts, Packed};
 
 use crate::layers::Stop;
 use crate::reader::{Px, hspy};
@@ -463,11 +467,13 @@ struct Scratch {
     stored: Vec<u8>,
     f: Vec<f32>,
     inflater: flate2::Decompress,
+    /// For packing frames as they are held, or unpacking them; made when first needed.
+    packer: Option<packed::Packer>,
 }
 
 impl Scratch {
     fn new() -> Self {
-        Scratch { raw: Vec::new(), stored: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true) }
+        Scratch { raw: Vec::new(), stored: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true), packer: None }
     }
 }
 
@@ -497,6 +503,8 @@ enum HeldData {
     F32(Vec<f32>),
     /// Rebuilt from components: never written out, worked out where it is read.
     Rank(Rank),
+    /// The full-size frames, packed in memory or read from the file, read a frame at a time.
+    Full(full::Full),
 }
 
 /// Data rebuilt from components: the mean pattern (PCA; zeros for NMF) plus each component's
@@ -552,11 +560,24 @@ impl Cube {
     /// As [`Cube::hold`], also writing each pattern's total counts into `sums` (f32 bits, one per
     /// scan position) as it goes, so the summed image can be shown while the file is read.
     pub fn hold_with(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>) -> Result<Held, String> {
-        match held_bytes(self.px, bin.max(1)) {
-            1 => self.hold_as::<u8>(bin, stop, done, sums).map(|(d, h)| h.with(HeldData::U8(d))),
-            2 => self.hold_as::<u16>(bin, stop, done, sums).map(|(d, h)| h.with(HeldData::U16(d))),
-            _ => self.hold_as::<f32>(bin, stop, done, sums).map(|(d, h)| h.with(HeldData::F32(d))),
-        }
+        self.hold_keeping(bin, stop, done, sums, None).map(|(h, _)| h)
+    }
+
+    /// As [`Cube::hold_with`]; binned, the same read also packs every frame at full size into
+    /// at most `keep` bytes of memory (see `packed`) and adds up the full-size mean pattern, for
+    /// a full-size copy ([`Held::full`]). The packed frames are `None` if they didn't fit.
+    pub fn hold_keeping(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>, keep: Option<u64>) -> Result<(Held, Option<FullParts>), String> {
+        let k = keep.filter(|_| bin > 1).map(|room| full::Keep::new(self, room));
+        let held = match held_bytes(self.px, bin.max(1)) {
+            1 => self.hold_as::<u8>(bin, stop, done, sums, k.as_ref()).map(|(d, h)| h.with(HeldData::U8(d))),
+            2 => self.hold_as::<u16>(bin, stop, done, sums, k.as_ref()).map(|(d, h)| h.with(HeldData::U16(d))),
+            _ => self.hold_as::<f32>(bin, stop, done, sums, k.as_ref()).map(|(d, h)| h.with(HeldData::F32(d))),
+        }?;
+        let parts = k.map(|k| {
+            let (packed, mean) = k.finish(self.frames());
+            FullParts { packed, mean }
+        });
+        Ok((held, parts))
     }
 
     /// Holding goes a group of frames at a time, in two stages that overlap from one group to the
@@ -565,7 +586,7 @@ impl Cube {
     /// and writes each pixel's run for the group in one piece. Writing the pixel-by-pixel layout straight from single frames scatters
     /// 64-byte pieces over the whole of memory, which is slow on the processor's address
     /// translation (and took twice as long).
-    fn hold_as<T: Cell>(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>) -> Result<(Vec<T>, Held), String> {
+    fn hold_as<T: Cell>(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>, keep: Option<&full::Keep>) -> Result<(Vec<T>, Held), String> {
         use std::sync::atomic::Ordering;
         let bin = bin.max(1);
         let n = self.frames();
@@ -576,16 +597,24 @@ impl Cube {
         let group = (GROUP_BYTES / (per * std::mem::size_of::<T>()).max(1)).clamp(64, 8192).min(n.max(1));
         let bytes = matches!(self.px, Px::U8);
         // Frame `i` into `dst`, binned; its total counts.
+        // Kept at full size too (packed) when `keep` is given.
         let frame = |i: usize, sc: &mut Scratch, dst: &mut [T]| -> Result<f32, String> {
+            let Scratch { raw, stored, f, inflater, packer } = sc;
+            let r = self.raw(i, raw, stored, inflater)?;
             Ok(if bytes {
                 // 8-bit counts are copied or binned as integers, never through floats.
-                let r = self.raw(i, &mut sc.raw, &mut sc.stored, &mut sc.inflater)?;
+                if let Some(k) = keep {
+                    k.add(i, r, None, packer);
+                }
                 bin_bytes_into(r, self.det[1], bin, dh, dw, dst);
                 r.iter().map(|v| *v as u32).sum::<u32>() as f32
             } else {
-                self.decode(i, sc)?;
-                bin_into(&sc.f, self.det[1], bin, dh, dw, dst);
-                sc.f.iter().sum::<f32>()
+                to_f32_into(r, self.px, f);
+                if let Some(k) = keep {
+                    k.add(i, r, Some(f), packer);
+                }
+                bin_into(f, self.det[1], bin, dh, dw, dst);
+                f.iter().sum::<f32>()
             })
         };
         // A frame that can't be read is left at 0 and counted, so that one bad frame doesn't lose
@@ -608,6 +637,9 @@ impl Cube {
                 Ok(t) => t,
                 Err(e) => {
                     dst.fill(T::default());
+                    if let Some(k) = keep {
+                        k.add_unread(i, &mut sc.packer);
+                    }
                     let k = unread.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut first = first_unread.lock().unwrap();
                     let first = first.get_or_insert_with(|| format!("frame {i}: {e}"));
@@ -636,6 +668,9 @@ impl Cube {
                         if let Some((block, run, stride)) = self.raw_run(i0 + j, k - j, &mut sc.stored) {
                             for t in 0..run {
                                 let r = &block[t * stride..t * stride + raw_n];
+                                if let Some(k) = keep {
+                                    k.add(i0 + j + t, r, None, &mut sc.packer);
+                                }
                                 bin_bytes_into(r, self.det[1], bin, dh, dw, &mut dsts[(j + t) * per..(j + t + 1) * per]);
                                 note(i0 + j + t, r.iter().map(|v| *v as u32).sum::<u32>() as f32);
                             }
@@ -881,6 +916,9 @@ impl Held {
             }
             return;
         }
+        if let HeldData::Full(f) = &self.data {
+            return full::add_run(f, n, p, out);
+        }
         fn add<T: Cell>(d: &[T], out: &mut [f32]) {
             for (o, v) in out.iter_mut().zip(d) {
                 *o += v.f();
@@ -890,7 +928,7 @@ impl Held {
             HeldData::U8(d) => add(&d[p * n..(p + 1) * n], out),
             HeldData::U16(d) => add(&d[p * n..(p + 1) * n], out),
             HeldData::F32(d) => add(&d[p * n..(p + 1) * n], out),
-            HeldData::Rank(_) => {}
+            HeldData::Rank(_) | HeldData::Full(_) => {}
         }
     }
 
@@ -907,6 +945,7 @@ impl Held {
             HeldData::U16(d) => get(d, n, i, per),
             HeldData::F32(d) => get(d, n, i, per),
             HeldData::Rank(r) => (0..per).into_par_iter().map(|p| r.at(p, i)).collect(),
+            HeldData::Full(f) => f.frame(i, &mut full::Reader::new()).to_vec(),
         }
     }
 
@@ -931,6 +970,9 @@ impl Held {
             HeldData::U8(d) => add(d, sum, n, sw, r, sign),
             HeldData::U16(d) => add(d, sum, n, sw, r, sign),
             HeldData::F32(d) => add(d, sum, n, sw, r, sign),
+            HeldData::Full(f) => {
+                let _ = full::add_patterns(f, sw, sum, r, sign, &Stop::never());
+            }
             HeldData::Rank(rk) => {
                 // The mean times the positions, plus each component's pattern times its map's sum.
                 let count = area(r) as f64;
@@ -1004,6 +1046,7 @@ impl Held {
             HeldData::U8(d) => add(d, n, image, &good),
             HeldData::U16(d) => add(d, n, image, &good),
             HeldData::F32(d) => add(d, n, image, &good),
+            HeldData::Full(f) => full::add_pixels(f, image, &good),
             HeldData::Rank(r) => {
                 // A detector over rebuilt data: its sum over the mean, plus each component's
                 // sum over its pattern times the component's map.
@@ -1018,6 +1061,9 @@ impl Held {
 
     /// Each scan position's sum over every pattern pixel.
     pub fn totals(&self) -> Vec<f32> {
+        if let HeldData::Full(f) = &self.data {
+            return full::totals(f, self.n());
+        }
         let per = (self.det[0] * self.det[1]) as u32;
         let all: Vec<(u32, f32)> = (0..per).map(|p| (p, 1.0)).collect();
         let mut img = vec![0f32; self.n()];
@@ -1031,8 +1077,8 @@ impl Held {
     /// data of as many pattern pixels as it adds.
     pub fn image_of(&self, to: &Detector, from: Option<(&Detector, &[f32])>, totals: Option<&[f32]>) -> Vec<f32> {
         let n = self.n();
-        if let HeldData::Rank(_) = self.data {
-            // Rebuilt data: a few sums, whatever the detector.
+        if let HeldData::Rank(_) | HeldData::Full(_) = self.data {
+            // Rebuilt data: a few sums, whatever the detector. Full-size frames: one pass.
             let mut img = vec![0f32; n];
             self.add_pixels(&mut img, &to.pixels);
             return img;
@@ -1068,6 +1114,69 @@ impl Held {
 
     /// Each detector's scan image. Detector pixels are in binned pattern pixels.
     pub fn images(&self, dets: &[Detector]) -> Vec<Vec<f32>> {
+        let refs: Vec<&[(u32, f32)]> = dets.iter().map(|d| d.pixels.as_slice()).collect();
+        self.images_while(&refs, &Stop::never()).expect("never stopped")
+    }
+
+    /// Each detector's scan image (its pixels and their weights), or an error once `stop` says
+    /// so. Full-size frames give them all in one pass.
+    pub fn images_while(&self, dets: &[&[(u32, f32)]], stop: &Stop) -> Result<Vec<Vec<f32>>, String> {
+        let n = self.n();
+        if let HeldData::Full(f) = &self.data {
+            let per = (self.det[0] * self.det[1]) as u32;
+            let good: Vec<Vec<(u32, f32)>> = dets.iter().map(|d| d.iter().copied().filter(|(p, _)| *p < per).collect()).collect();
+            let refs: Vec<&[(u32, f32)]> = good.iter().map(|d| d.as_slice()).collect();
+            let mut out = vec![vec![0f32; n]; dets.len()];
+            let mut views: Vec<&mut [f32]> = out.iter_mut().map(|v| v.as_mut_slice()).collect();
+            full::images_into(f, &mut views, &refs, stop)?;
+            return Ok(out);
+        }
+        let mut out = Vec::with_capacity(dets.len());
+        for d in dets {
+            stop.check().map_err(|_| "stopped".to_string())?;
+            let mut img = vec![0f32; n];
+            self.add_pixels(&mut img, d);
+            out.push(img);
+        }
+        Ok(out)
+    }
+
+    /// The sum of the patterns at the scan positions in `r`, as [`Held::patterns_sum`] from
+    /// nothing, or an error once `stop` says so.
+    pub fn patterns_sum_while(&self, r: [usize; 4], stop: &Stop) -> Result<Vec<f64>, String> {
+        let mut out = vec![0f64; self.det[0] * self.det[1]];
+        let r = clip(r, self.scan);
+        if area(r) == 0 {
+            return Ok(out);
+        }
+        match &self.data {
+            HeldData::Full(f) => full::add_patterns(f, self.scan[1], &mut out, r, 1.0, stop)?,
+            _ => self.add_patterns(&mut out, r, 1.0),
+        }
+        Ok(out)
+    }
+
+    /// Each group of pattern pixels' summed values over the scan, one run of every scan position
+    /// after another; or an error once `stop` says so. Full-size frames give them in one pass.
+    pub fn runs_of(&self, groups: &[Vec<usize>], stop: &Stop) -> Result<Vec<f32>, String> {
+        let n = self.n();
+        if let HeldData::Full(f) = &self.data {
+            return full::runs_of(f, n, groups, stop);
+        }
+        let mut out = vec![0f32; groups.len() * n];
+        out.par_chunks_mut(n.max(1)).zip(groups.par_iter()).try_for_each(|(run, g)| -> Result<(), String> {
+            stop.check().map_err(|_| "stopped".to_string())?;
+            for p in g {
+                self.add_run(*p, run);
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// The older way of [`Held::images`], one detector at a time.
+    #[cfg(test)]
+    fn images_one_by_one(&self, dets: &[Detector]) -> Vec<Vec<f32>> {
         dets.iter()
             .map(|d| {
                 let mut img = vec![0f32; self.n()];

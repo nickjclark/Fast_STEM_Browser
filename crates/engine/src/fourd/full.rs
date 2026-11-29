@@ -1,0 +1,612 @@
+//! The scan at full size when it is too large to hold as it is: its frames packed in memory
+//! (`packed`), or, when they don't pack small enough, read from the file again on each pass.
+//!
+//! Held this way, the data reads like any held data (`HeldData::Full`), frame by frame: a
+//! pattern is one frame unpacked; a detector image, a rectangle's sum, the centre of mass are each
+//! one pass over every frame, spread over every core. Centring and binning aren't written out as
+//! a new copy: each frame is moved and binned as it is read.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use rayon::prelude::*;
+
+use super::packed::Packer;
+use super::{Cube, Held, HeldData, Scratch, bin_into, to_f32_into};
+use crate::layers::Stop;
+use crate::reader::Px;
+
+/// Every frame, packed (see `packed`).
+pub struct Packed {
+    frames: Vec<Box<[u8]>>,
+    elem: usize,
+    px: Px,
+    /// Bytes the frames take packed.
+    pub bytes: u64,
+}
+
+/// Where full-size frames come from.
+pub(crate) enum Store {
+    Packed(Packed),
+    File(Arc<Cube>),
+}
+
+/// Full-size frames, each moved by its scan position's shift (whole pattern pixels, x then y:
+/// the pixel at p shows what was at p + shift) and binned `bin` x `bin` as it is read.
+#[derive(Clone)]
+pub(crate) struct Full {
+    store: Arc<Store>,
+    /// The patterns' size in the file.
+    full: [usize; 2],
+    shift: Option<Arc<Vec<(i32, i32)>>>,
+    bin: usize,
+}
+
+/// One core's buffers for reading full-size frames.
+pub(crate) struct Reader {
+    sc: Scratch,
+    bytes: Vec<u8>,
+    f: Vec<f32>,
+    moved: Vec<f32>,
+    out: Vec<f32>,
+}
+
+impl Reader {
+    pub(crate) fn new() -> Reader {
+        Reader { sc: Scratch::new(), bytes: Vec::new(), f: Vec::new(), moved: Vec::new(), out: Vec::new() }
+    }
+}
+
+impl Full {
+    /// The patterns' size as read: the file's, binned.
+    pub(crate) fn det(&self) -> [usize; 2] {
+        [self.full[0] / self.bin, self.full[1] / self.bin]
+    }
+
+    /// Whether the frames come from the file on every pass, not from memory.
+    pub(crate) fn reads_the_file(&self) -> bool {
+        matches!(*self.store, Store::File(_))
+    }
+
+    /// The same frames binned `b` x `b` further.
+    pub(crate) fn binned(&self, b: usize) -> Full {
+        Full { bin: self.bin * b.max(1), ..self.clone() }
+    }
+
+    /// The same frames moved by `shift` (in pixels of the patterns as read) as well.
+    pub(crate) fn shifted(&self, shift: &[(f64, f64)], n: usize) -> Full {
+        let b = self.bin as f64;
+        let old = self.shift.clone();
+        let s: Vec<(i32, i32)> = (0..n)
+            .map(|i| {
+                let (x, y) = shift.get(i).copied().unwrap_or((0.0, 0.0));
+                let (ox, oy) = old.as_ref().map_or((0, 0), |o| o[i]);
+                (ox + (x * b).round() as i32, oy + (y * b).round() as i32)
+            })
+            .collect();
+        Full { shift: Some(Arc::new(s)), ..self.clone() }
+    }
+
+    /// Frame `i` as read (moved, binned), `det()` rows x columns. A frame that can't be read is 0s,
+    /// as when the file was first read.
+    pub(crate) fn frame<'a>(&self, i: usize, r: &'a mut Reader) -> &'a [f32] {
+        let [h, w] = self.full;
+        let ok = match &*self.store {
+            Store::Packed(p) => {
+                r.bytes.resize(h * w * p.elem, 0);
+                let packer = r.sc.packer.get_or_insert_with(|| Packer::new().expect("zstd starts"));
+                let ok = p.frames.get(i).is_some_and(|f| packer.unpack(f, p.elem, true, &mut r.bytes).is_ok());
+                if ok {
+                    to_f32_into(&r.bytes, p.px, &mut r.f);
+                }
+                ok
+            }
+            Store::File(c) => match c.raw(i, &mut r.sc.raw, &mut r.sc.stored, &mut r.sc.inflater) {
+                Ok(b) => {
+                    to_f32_into(b, c.px, &mut r.f);
+                    true
+                }
+                Err(_) => false,
+            },
+        };
+        if !ok || r.f.len() != h * w {
+            r.f.clear();
+            r.f.resize(h * w, 0.0);
+        }
+        let src: &[f32] = match &self.shift {
+            Some(s) => {
+                let (sx, sy) = s.get(i).copied().unwrap_or((0, 0));
+                r.moved.clear();
+                r.moved.resize(h * w, 0.0);
+                // Row y shows row y + sy; within it, x shows x + sx.
+                for y in 0..h {
+                    let yy = y as i64 + sy as i64;
+                    if yy < 0 || yy >= h as i64 {
+                        continue;
+                    }
+                    let (x0, x1) = ((-(sx as i64)).clamp(0, w as i64) as usize, (w as i64 - sx as i64).clamp(0, w as i64) as usize);
+                    if x0 < x1 {
+                        let from = yy as usize * w + (x0 as i64 + sx as i64) as usize;
+                        r.moved[y * w + x0..y * w + x1].copy_from_slice(&r.f[from..from + (x1 - x0)]);
+                    }
+                }
+                &r.moved
+            }
+            None => &r.f,
+        };
+        if self.bin == 1 {
+            // Not binned: the frame itself (moved, or straight from unpacking).
+            return if self.shift.is_some() { &r.moved } else { &r.f };
+        }
+        let [dh, dw] = self.det();
+        r.out.resize(dh * dw, 0.0);
+        bin_into(src, w, self.bin, dh, dw, &mut r.out);
+        &r.out
+    }
+
+    /// `f` called on frames `idx(0)`, ..., `idx(count - 1)` as read, a stretch of them at a time
+    /// on whichever core is free, with a state for each core made by `init` when it first
+    /// needs one; `end` is called on a core's state after each stretch. The states, one for each
+    /// core that took part. Stops with an error once `stop` says so.
+    ///
+    /// Stretches are small and taken as cores come free: an M4 Pro's four slower cores, given an
+    /// equal share each, held every pass up.
+    pub(crate) fn pass<S: Send>(&self, count: usize, idx: &(dyn Fn(usize) -> usize + Sync), stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &[f32]) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
+        self.pass_with(count, stop, init, &|s, k, r| f(s, k, self.frame(idx(k), r)), end)
+    }
+
+    /// As [`Full::pass`] over every frame, each frame's pixels `cols` written straight into the
+    /// row `row` gives in the state (no copy of the whole frame between), then `done` called.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pass_rows<S: Send>(&self, count: usize, cols: &[u32], stop: &Stop, init: &(dyn Fn() -> S + Sync), row: &(dyn Fn(&mut S) -> &mut [f32] + Sync), done: &(dyn Fn(&mut S, usize) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
+        self.pass_with(
+            count,
+            stop,
+            init,
+            &|s, k, r| {
+                self.gather(k, r, cols, row(s));
+                done(s, k);
+            },
+            end,
+        )
+    }
+
+    /// Frame `i`'s pixels `cols`, as read, into `out`. Unmoved, unbinned 8-bit frames go
+    /// straight from their unpacked bytes.
+    fn gather(&self, i: usize, r: &mut Reader, cols: &[u32], out: &mut [f32]) {
+        if let (None, 1, Store::Packed(p)) = (&self.shift, self.bin, &*self.store)
+            && matches!(p.px, Px::U8)
+        {
+            {
+                let n = self.full[0] * self.full[1];
+                r.bytes.resize(n, 0);
+                let packer = r.sc.packer.get_or_insert_with(|| Packer::new().expect("zstd starts"));
+                if p.frames.get(i).is_some_and(|f| packer.unpack(f, 1, true, &mut r.bytes).is_ok()) {
+                    for (o, c) in out.iter_mut().zip(cols) {
+                        *o = r.bytes[*c as usize] as f32;
+                    }
+                } else {
+                    out.fill(0.0);
+                }
+                return;
+            }
+        }
+        let fr = self.frame(i, r);
+        for (o, c) in out.iter_mut().zip(cols) {
+            *o = fr[*c as usize];
+        }
+    }
+
+    /// The work of [`Full::pass`]: `f` given each frame's index and a reader to read it with.
+    fn pass_with<S: Send>(&self, count: usize, stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &mut Reader) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
+        let threads = rayon::current_num_threads().max(1);
+        let slots: Vec<std::sync::Mutex<Option<(S, Reader)>>> = (0..threads).map(|_| std::sync::Mutex::new(None)).collect();
+        let task = (count / (8 * threads)).clamp(1, 64);
+        let stopped = AtomicBool::new(false);
+        (0..count.div_ceil(task)).into_par_iter().for_each(|t| {
+            if stopped.load(Ordering::Relaxed) || stop.check().is_err() {
+                stopped.store(true, Ordering::Relaxed);
+                return;
+            }
+            // Each core its own slot, so the lock is never waited for.
+            let mut g = slots[rayon::current_thread_index().unwrap_or(0) % threads].lock().unwrap();
+            let (s, r) = g.get_or_insert_with(|| (init(), Reader::new()));
+            for k in t * task..((t + 1) * task).min(count) {
+                f(s, k, r);
+            }
+            end(s);
+        });
+        if stopped.into_inner() || stop.check().is_err() {
+            return Err("stopped".into());
+        }
+        Ok(slots.into_iter().filter_map(|m| m.into_inner().unwrap().map(|(s, _)| s)).collect())
+    }
+}
+
+/// How a held copy also keeps the full-size frames, packed, while the file is read: each
+/// frame's bytes packed as it comes, and every frame added into a full-size sum (for the mean
+/// pattern). Packing gives up, and the frames are read from the file instead, once they take
+/// more than `room`.
+pub(crate) struct Keep {
+    slots: Vec<std::sync::OnceLock<Box<[u8]>>>,
+    elem: usize,
+    px: Px,
+    room: u64,
+    used: AtomicU64,
+    gave_up: AtomicBool,
+    /// Full-size sums, one for each core: integers for 8-bit counts, floats for anything else.
+    sums: Vec<std::sync::Mutex<Sums>>,
+    len: usize,
+}
+
+enum Sums {
+    U32(Vec<u32>),
+    F64(Vec<f64>),
+}
+
+impl Keep {
+    pub(crate) fn new(cube: &Cube, room: u64) -> Keep {
+        let len = cube.det[0] * cube.det[1];
+        let small = matches!(cube.px, Px::U8) && (cube.frames() as u64) * 255 < u32::MAX as u64;
+        let sums = (0..rayon::current_num_threads().max(1))
+            .map(|_| std::sync::Mutex::new(if small { Sums::U32(Vec::new()) } else { Sums::F64(Vec::new()) }))
+            .collect();
+        Keep { slots: (0..cube.frames()).map(|_| std::sync::OnceLock::new()).collect(), elem: cube.px.bytes(), px: cube.px, room, used: AtomicU64::new(0), gave_up: AtomicBool::new(false), sums, len }
+    }
+
+    /// Frame `i`'s bytes as read (little-endian), packed and added to the sum; `f`, its values,
+    /// when they have been worked out already.
+    pub(crate) fn add(&self, i: usize, raw: &[u8], f: Option<&[f32]>, packer: &mut Option<Packer>) {
+        let t = rayon::current_thread_index().unwrap_or(0) % self.sums.len();
+        {
+            let mut s = self.sums[t].lock().unwrap();
+            match &mut *s {
+                Sums::U32(v) => {
+                    v.resize(self.len, 0);
+                    for (a, b) in v.iter_mut().zip(raw) {
+                        *a += *b as u32;
+                    }
+                }
+                Sums::F64(v) => {
+                    v.resize(self.len, 0.0);
+                    let mut tmp = Vec::new();
+                    let vals = match f {
+                        Some(f) => f,
+                        None => {
+                            to_f32_into(raw, self.px, &mut tmp);
+                            &tmp
+                        }
+                    };
+                    for (a, b) in v.iter_mut().zip(vals) {
+                        *a += *b as f64;
+                    }
+                }
+            }
+        }
+        if self.gave_up.load(Ordering::Relaxed) {
+            return;
+        }
+        let p = packer.get_or_insert_with(|| Packer::new().expect("zstd starts"));
+        match p.pack(raw, self.elem, true) {
+            Ok(b) => {
+                let used = self.used.fetch_add(b.len() as u64, Ordering::Relaxed) + b.len() as u64;
+                if used > self.room {
+                    self.gave_up.store(true, Ordering::Relaxed);
+                } else {
+                    let _ = self.slots[i].set(b);
+                }
+            }
+            Err(_) => self.gave_up.store(true, Ordering::Relaxed),
+        }
+    }
+
+    /// A frame that couldn't be read, kept as 0s.
+    pub(crate) fn add_unread(&self, i: usize, packer: &mut Option<Packer>) {
+        let zeros = vec![0u8; self.len * self.elem];
+        self.add(i, &zeros, None, packer);
+    }
+
+    /// The frames packed (`None` if packing gave up, or a frame is missing), and the mean pattern.
+    pub(crate) fn finish(self, n: usize) -> (Option<Packed>, Vec<f32>) {
+        let mut total = vec![0f64; self.len];
+        for s in self.sums {
+            match s.into_inner().unwrap() {
+                Sums::U32(v) => total.iter_mut().zip(v).for_each(|(a, b)| *a += b as f64),
+                Sums::F64(v) => total.iter_mut().zip(v).for_each(|(a, b)| *a += b),
+            }
+        }
+        let mean = total.iter().map(|t| (t / n.max(1) as f64) as f32).collect();
+        if self.gave_up.into_inner() {
+            return (None, mean);
+        }
+        let bytes = self.used.into_inner();
+        let frames: Option<Vec<Box<[u8]>>> = self.slots.into_iter().map(|s| s.into_inner()).collect();
+        (frames.map(|frames| Packed { frames, elem: self.elem, px: self.px, bytes }), mean)
+    }
+}
+
+/// What holding a file binned gives besides the binned copy, for its full-size copy: the frames
+/// packed if they fitted, and the full-size mean pattern.
+pub struct FullParts {
+    pub packed: Option<Packed>,
+    pub mean: Vec<f32>,
+}
+
+impl Held {
+    /// The scan at full size, read frame by frame: from `parts.packed` when the frames were packed,
+    /// else from `cube`, the file, on each pass.
+    pub fn full(cube: Arc<Cube>, parts: FullParts) -> Held {
+        let (scan, det) = (cube.scan, cube.det);
+        let store = match parts.packed {
+            Some(p) => Store::Packed(p),
+            None => Store::File(cube),
+        };
+        let full = Full { store: Arc::new(store), full: det, shift: None, bin: 1 };
+        Held { scan, det, bin: 1, mean: parts.mean, data: HeldData::Full(full), unread: (0, None) }
+    }
+
+    /// Whether this is the full-size scan read frame by frame, and if so whether from the file.
+    pub fn full_from_file(&self) -> Option<bool> {
+        match &self.data {
+            HeldData::Full(f) => Some(f.reads_the_file()),
+            _ => None,
+        }
+    }
+
+    /// The memory the held data takes.
+    pub fn bytes(&self) -> u64 {
+        match &self.data {
+            HeldData::U8(d) => d.len() as u64,
+            HeldData::U16(d) => 2 * d.len() as u64,
+            HeldData::F32(d) => 4 * d.len() as u64,
+            HeldData::Rank(r) => 4 * (r.mean.len() + r.patterns.iter().chain(&r.maps).map(|v| v.len()).sum::<usize>()) as u64,
+            HeldData::Full(f) => match &*f.store {
+                Store::Packed(p) => p.bytes,
+                Store::File(_) => 0,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+impl Held {
+    /// A copy of full-size held data (the frames shared).
+    fn clone_full(&self) -> Held {
+        match &self.data {
+            HeldData::Full(f) => Held { scan: self.scan, det: self.det, bin: self.bin, mean: self.mean.clone(), data: HeldData::Full(f.clone()), unread: (0, None) },
+            _ => panic!("not full-size frames"),
+        }
+    }
+
+    /// A copy of held data.
+    fn clone_held(&self) -> Held {
+        let data = match &self.data {
+            HeldData::U8(d) => HeldData::U8(d.clone()),
+            HeldData::U16(d) => HeldData::U16(d.clone()),
+            HeldData::F32(d) => HeldData::F32(d.clone()),
+            _ => panic!("not held as it is"),
+        };
+        Held { scan: self.scan, det: self.det, bin: self.bin, mean: self.mean.clone(), data, unread: (0, None) }
+    }
+}
+
+/// Every frame's values at pattern pixel `p`, added to `out`.
+pub(crate) fn add_run(f: &Full, n: usize, p: usize, out: &mut [f32]) {
+    let out = super::SharedOut(out.as_mut_ptr());
+    let _ = f.pass(n, &|k| k, &Stop::never(), &|| (), &|_, i, fr| {
+        // SAFETY: each frame's own position, written by that frame alone.
+        unsafe { *out.at(i) += fr.get(p).copied().unwrap_or(0.0) };
+    }, &|_| {});
+}
+
+/// `image` plus each frame's sum of `pixels` (pixel, weight).
+pub(crate) fn add_pixels(f: &Full, image: &mut [f32], pixels: &[(u32, f32)]) {
+    let _ = images_into(f, &mut [image], &[pixels], &Stop::never());
+}
+
+/// Each of `images` plus each frame's sum over its detector's `pixels`: one pass for them all.
+pub(crate) fn images_into(f: &Full, images: &mut [&mut [f32]], dets: &[&[(u32, f32)]], stop: &Stop) -> Result<(), String> {
+    let n = images.first().map_or(0, |i| i.len());
+    let outs: Vec<super::SharedOut<f32>> = images.iter_mut().map(|i| super::SharedOut(i.as_mut_ptr())).collect();
+    f.pass(n, &|k| k, stop, &|| (), &|_, i, fr| {
+        for (o, d) in outs.iter().zip(dets) {
+            let s: f32 = d.iter().map(|(p, w)| fr.get(*p as usize).copied().unwrap_or(0.0) * w).sum();
+            // SAFETY: each frame's own position, written by that frame alone.
+            unsafe { *o.at(i) += s };
+        }
+    }, &|_| {})?;
+    Ok(())
+}
+
+/// Each frame's total.
+pub(crate) fn totals(f: &Full, n: usize) -> Vec<f32> {
+    let mut out = vec![0f32; n];
+    let o = super::SharedOut(out.as_mut_ptr());
+    let _ = f.pass(n, &|k| k, &Stop::never(), &|| (), &|_, i, fr| {
+        // SAFETY: each frame's own position, written by that frame alone.
+        unsafe { *o.at(i) = super::total(fr) as f32 };
+    }, &|_| {});
+    out
+}
+
+/// `sum` plus `sign` times the frames at scan rows `r[0]..r[2]`, columns `r[1]..r[3]`.
+pub(crate) fn add_patterns(f: &Full, sw: usize, sum: &mut [f64], r: [usize; 4], sign: f64, stop: &Stop) -> Result<(), String> {
+    let [y0, x0, y1, x1] = r;
+    let (rw, count) = (x1 - x0, (y1 - y0) * (x1 - x0));
+    let len = sum.len();
+    let parts = f.pass(count, &|k| (y0 + k / rw) * sw + x0 + k % rw, stop, &|| vec![0f64; len], &|s, _, fr| {
+        for (a, v) in s.iter_mut().zip(fr) {
+            *a += *v as f64;
+        }
+    }, &|_| {})?;
+    for p in parts {
+        for (a, v) in sum.iter_mut().zip(p) {
+            *a += sign * v;
+        }
+    }
+    Ok(())
+}
+
+/// The mean of every frame as read.
+pub(crate) fn mean(f: &Full, n: usize, stop: &Stop) -> Result<Vec<f32>, String> {
+    let [dh, dw] = f.det();
+    let mut sum = vec![0f64; dh * dw];
+    add_patterns(f, n, &mut sum, [0, 0, 1, n], 1.0, stop)?;
+    Ok(sum.iter().map(|s| (s / n.max(1) as f64) as f32).collect())
+}
+
+/// Each group of pattern pixels' summed values over the scan, one run of `n` after another: one
+/// pass over the frames, a tile of frames at a time so that each run is written in pieces.
+pub(crate) fn runs_of(f: &Full, n: usize, groups: &[Vec<usize>], stop: &Stop) -> Result<Vec<f32>, String> {
+    const T: usize = 64;
+    let g = groups.len();
+    let mut out = vec![0f32; g * n];
+    let o = super::SharedOut(out.as_mut_ptr());
+    let tiles = n.div_ceil(T);
+    let stopped = AtomicBool::new(false);
+    (0..tiles).into_par_iter().for_each_init(
+        || (Reader::new(), vec![0f32; g * T]),
+        |(r, buf), t| {
+            if stopped.load(Ordering::Relaxed) || stop.check().is_err() {
+                stopped.store(true, Ordering::Relaxed);
+                return;
+            }
+            let (i0, i1) = (t * T, ((t + 1) * T).min(n));
+            for i in i0..i1 {
+                let fr = f.frame(i, r);
+                for (k, grp) in groups.iter().enumerate() {
+                    buf[k * T + i - i0] = grp.iter().map(|p| fr.get(*p).copied().unwrap_or(0.0)).sum();
+                }
+            }
+            for k in 0..g {
+                // SAFETY: tile t alone writes positions i0..i1 of each run.
+                let run = unsafe { std::slice::from_raw_parts_mut(o.at(k * n + i0), i1 - i0) };
+                run.copy_from_slice(&buf[k * T..k * T + i1 - i0]);
+            }
+        },
+    );
+    if stopped.into_inner() {
+        return Err("stopped".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Data, Detector, Frames, com, reduce};
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A Merlin-like file of 12 x 12 frames on a 5 x 6 scan, `elem` bytes a pixel big-endian
+    /// behind 64-byte headers: mostly small counts, now and then a large one, and a bright disc
+    /// that drifts across the scan.
+    fn file(name: &str, elem: usize) -> (std::path::PathBuf, Arc<Cube>) {
+        let dir = std::env::temp_dir().join(format!("stem_full_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan.mib");
+        let (sh, sw, side) = (5usize, 6usize, 12usize);
+        let mut bytes = Vec::new();
+        let mut s = 11u64;
+        for f in 0..sh * sw {
+            bytes.extend([b'H'; 64]);
+            let (cx, cy) = (4 + f % sw / 2, 5 + f / sw / 2);
+            for p in 0..side * side {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let (x, y) = (p % side, p / side);
+                let disc = if x.abs_diff(cx) <= 1 && y.abs_diff(cy) <= 1 { 40 } else { 0 };
+                let big = if elem > 1 && s >> 58 == 0 { 3000 } else { 0 };
+                let v = ((s >> 33) % 3) as u32 + disc + big;
+                if elem == 1 {
+                    bytes.push(v.min(255) as u8);
+                } else {
+                    bytes.extend((v as u16).to_be_bytes());
+                }
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let px = if elem == 1 { Px::U8 } else { Px::U16 };
+        let c = Cube { scan: [sh, sw], det: [side, side], px, scan_step: None, det_step: None, mask: None, quad: false, data: Data::handles(&path).unwrap(), frames: Frames::Strided { first: 64, stride: 64 + (side * side * elem) as u64, big: true, skip: 0, row: sw } };
+        (dir, Arc::new(c))
+    }
+
+    fn close(a: &[f32], b: &[f32], what: &str) {
+        assert_eq!(a.len(), b.len(), "{what}");
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!((x - y).abs() <= 1e-3 * (1.0 + x.abs().max(y.abs())), "{what} [{i}]: {x} against {y}");
+        }
+    }
+
+    #[test]
+    fn full_size_frames_read_like_the_scan_held_as_it_is() {
+        for (name, elem, room) in [("u8", 1usize, u64::MAX), ("u16", 2, u64::MAX), ("file", 1, 0)] {
+            let (dir, cube) = file(name, elem);
+            let n = cube.frames();
+            let (binned, parts) = cube.hold_keeping(2, &Stop::never(), &AtomicUsize::new(0), None, Some(room)).unwrap();
+            assert_eq!(binned.det, [6, 6]);
+            let parts = parts.expect("kept");
+            assert_eq!(parts.packed.is_none(), room == 0, "{name}");
+            let fullh = Held::full(cube.clone(), parts);
+            assert_eq!(fullh.full_from_file(), Some(room == 0));
+            let held = cube.hold(1, &Stop::never(), &AtomicUsize::new(0)).unwrap();
+            close(&fullh.mean, &held.mean, "mean");
+            for y in 0..5 {
+                for x in 0..6 {
+                    assert_eq!(fullh.pattern(y, x), held.pattern(y, x), "{name} pattern ({y}, {x})");
+                }
+            }
+            let ring = Detector::ring([12, 12], 6.0, 6.0, 2.0, 5.0);
+            let disc = Detector::ring([12, 12], 5.0, 6.0, 0.0, 3.0);
+            let (a, b) = (fullh.images(&[ring.clone(), disc.clone()]), held.images_one_by_one(&[ring.clone(), disc.clone()]));
+            close(&a[0], &b[0], "ring");
+            close(&a[1], &b[1], "disc");
+            close(&fullh.image_of(&ring, None, None), &b[0], "image_of");
+            close(&fullh.totals(), &held.totals(), "totals");
+            for r in [[1, 2, 4, 5], [0, 0, 5, 6], [2, 3, 3, 4]] {
+                let (s1, s2) = (fullh.patterns_sum(r, None), held.patterns_sum(r, None));
+                close(&s1.iter().map(|v| *v as f32).collect::<Vec<_>>(), &s2.iter().map(|v| *v as f32).collect::<Vec<_>>(), "rectangle");
+            }
+            let groups = vec![vec![0, 13, 14], vec![77], vec![]];
+            close(&fullh.runs_of(&groups, &Stop::never()).unwrap(), &held.runs_of(&groups, &Stop::never()).unwrap(), "runs");
+            let mut r1 = vec![0f32; n];
+            let mut r2 = vec![0f32; n];
+            fullh.add_run(50, &mut r1);
+            held.add_run(50, &mut r2);
+            close(&r1, &r2, "run");
+            // Centred, then binned: as the copies made from the scan held as it is.
+            let shift: Vec<(f64, f64)> = (0..n).map(|i| ((i % 6) as f64 / 2.0 - 1.2, (i / 6) as f64 / 2.0 - 1.0)).collect();
+            let (fs, hs) = (fullh.shifted(&shift), held.shifted(&shift));
+            close(&fs.mean, &hs.mean, "centred mean");
+            for (y, x) in [(0, 0), (4, 5), (2, 3)] {
+                assert_eq!(fs.pattern(y, x), hs.pattern(y, x), "{name} centred ({y}, {x})");
+            }
+            let (fb, hb) = (fs.binned(2), hs.binned(2));
+            assert_eq!((fb.det, fb.bin), (hb.det, hb.bin));
+            close(&fb.mean, &hb.mean, "binned mean");
+            assert_eq!(fb.pattern(3, 1), hb.pattern(3, 1), "{name} binned");
+            let (c1, c2) = (com::com(&fullh, &disc), com::com(&held, &disc));
+            close(&c1.x, &c2.x, "CoM x");
+            close(&c1.y, &c2.y, "CoM y");
+            // PCA and NMF: the same components (up to sign) and shares.
+            for method in [reduce::Method::Pca, reduce::Method::Nmf] {
+                let (rf, rh) = (reduce::reduce(&Arc::new(fs.clone_full()), method, 3, None, &Stop::never()).unwrap(), reduce::reduce(&Arc::new(hs.clone_held()), method, 3, None, &Stop::never()).unwrap());
+                assert_eq!(rf.det, rh.det);
+                for (a, b) in rf.weight.iter().zip(&rh.weight) {
+                    assert!((a - b).abs() < 1e-3, "{name} {method:?} share {a} against {b}");
+                }
+                let m = rf.maps[0].iter().zip(&rh.maps[0]).map(|(a, b)| a * b).sum::<f32>().signum();
+                close(&rf.maps[0].iter().map(|v| v * m).collect::<Vec<_>>(), &rh.maps[0], "first map");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn packing_gives_up_once_the_frames_take_more_than_their_room() {
+        let (dir, cube) = file("room", 1);
+        let (_, parts) = cube.hold_keeping(2, &Stop::never(), &AtomicUsize::new(0), None, Some(200)).unwrap();
+        let parts = parts.unwrap();
+        assert!(parts.packed.is_none());
+        assert_eq!(parts.mean.len(), 144);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

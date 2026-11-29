@@ -23,6 +23,8 @@ pca_core = { path = "../pca" }
 save_core = { path = "../save" }
 gpu_core = { path = "../gpu" }
 bytemuck = "1"
+# 4D data held at full size in memory, packed: bit planes then zstd.
+zstd = { version = "0.13", default-features = false }
 # TIFF files. All three were already in the build, for the clipboard and the DM reader.
 tiff = "=0.11.3"
 weezl = "=0.1.12"
