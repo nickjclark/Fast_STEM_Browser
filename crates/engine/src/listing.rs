@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::reader::is_image_file;
 use crate::thumb::fnv;
@@ -218,22 +218,101 @@ pub fn natural(s: &str) -> Vec<(u8, u64, String)> {
     out
 }
 
+/// File system types of network drives (Linux's mount table, a Mac's `mount`).
+#[cfg_attr(windows, allow(dead_code))]
+const NETWORK_FS: &[&str] = &["nfs", "nfs4", "cifs", "smb3", "smbfs", "smb2", "afpfs", "webdav", "sshfs", "fuse.sshfs", "9p", "ceph", "glusterfs", "fuse.glusterfs", "lustre"];
+
+/// Whether `path` is on a network drive: a share, or a drive letter mapped to one.
+#[cfg(windows)]
+pub fn on_network(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    const DRIVE_REMOTE: u32 = 4;
+    let p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let Some(Component::Prefix(x)) = p.components().next() else { return false };
+    match x.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+            let root: Vec<u16> = std::ffi::OsString::from(format!("{}:\\", d as char)).encode_wide().chain(Some(0)).collect();
+            // SAFETY: a plain call with a nul-terminated string made here.
+            unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
+}
+#[cfg(target_os = "linux")]
+pub fn on_network(path: &Path) -> bool {
+    let p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    fs::read_to_string("/proc/self/mounts").ok().and_then(|m| mount_type(&linux_mounts(&m), &p)).is_some_and(|t| NETWORK_FS.contains(&t.as_str()))
+}
+#[cfg(target_os = "macos")]
+pub fn on_network(path: &Path) -> bool {
+    let p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let out = std::process::Command::new("/sbin/mount").output().ok();
+    out.and_then(|o| mount_type(&mac_mounts(&String::from_utf8_lossy(&o.stdout)), &p)).is_some_and(|t| NETWORK_FS.contains(&t.as_str()))
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn on_network(_: &Path) -> bool {
+    false
+}
+
+/// (mount point, type) from Linux's mount table: "device point type options 0 0", spaces in
+/// the point written \040.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_mounts(text: &str) -> Vec<(PathBuf, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (_, at, ty) = (f.next()?, f.next()?, f.next()?);
+            Some((PathBuf::from(at.replace("\\040", " ").replace("\\011", "\t")), ty.to_string()))
+        })
+        .collect()
+}
+
+/// (mount point, type) from a Mac's `mount`: "device on point (type, options...)".
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_mounts(text: &str) -> Vec<(PathBuf, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (_, rest) = l.split_once(" on ")?;
+            let i = rest.rfind(" (")?;
+            Some((PathBuf::from(&rest[..i]), rest[i + 2..].split([',', ')']).next()?.trim().to_string()))
+        })
+        .collect()
+}
+
+/// The type of the mount that holds `path`: the deepest mount point it is under.
+#[cfg_attr(windows, allow(dead_code))]
+fn mount_type(mounts: &[(PathBuf, String)], path: &Path) -> Option<String> {
+    mounts.iter().filter(|(at, _)| path.starts_with(at)).max_by_key(|(at, _)| at.as_os_str().len()).map(|(_, t)| t.clone())
+}
+
+/// How long a new or changed file must stay the same before the watcher passes it on, beyond
+/// one poll: on a network drive longer than its own caching of file sizes (3 to 10 s for SMB
+/// and NFS), during which a file still growing looked unchanged.
+pub fn settle_time(dir: &Path) -> Duration {
+    if on_network(dir) { Duration::from_secs(12) } else { Duration::ZERO }
+}
+
 /// Polls a folder (listing is a few ms). New files are only shown once their size and time
-/// have stayed the same between two polls, so a file still being written by the microscope
-/// software is not read half-finished.
+/// have stayed the same between two polls (and for `settle_time`), so a file still being written
+/// by the microscope software is not read half-finished.
 pub struct Watch {
     pub dir: PathBuf,
     pub recursive: bool,
     /// The entries last handed to the window.
     shown: HashMap<PathBuf, Arc<Entry>>,
-    pending: HashMap<PathBuf, (u64, u64)>,
+    /// Files new or changing: their size and time, and since when they have been so.
+    pending: HashMap<PathBuf, ((u64, u64), Instant)>,
     dirs: Vec<PathBuf>,
+    settle: Duration,
 }
 
 impl Watch {
     pub fn new(dir: PathBuf, recursive: bool, first: &Listing) -> Self {
         let shown = first.files.iter().map(|e| (e.path.clone(), e.clone())).collect();
-        Watch { dir, recursive, shown, pending: HashMap::new(), dirs: first.dirs.clone() }
+        let settle = settle_time(&dir);
+        Watch { dir, recursive, shown, pending: HashMap::new(), dirs: first.dirs.clone(), settle }
     }
 
     /// A new listing when something changed (stable new files, changed or removed files). An
@@ -242,10 +321,10 @@ impl Watch {
     /// (a link to a share that's gone) stopped all updates before.
     pub fn poll(&mut self) -> Result<Option<Listing>, String> {
         let (l, failed) = list_whole(&self.dir, self.recursive, &|| true).expect("never called off");
-        self.take(l, &failed)
+        self.take(l, &failed, Instant::now())
     }
 
-    fn take(&mut self, l: Listing, failed: &[PathBuf]) -> Result<Option<Listing>, String> {
+    fn take(&mut self, l: Listing, failed: &[PathBuf], now: Instant) -> Result<Option<Listing>, String> {
         if failed.contains(&self.dir) {
             return Err("The folder can't be read".into());
         }
@@ -259,11 +338,12 @@ impl Watch {
             let shown = self.shown.get(&e.path);
             if shown.is_some_and(|s| (s.size, s.mtime) == st) {
                 keep.push(e);
-            } else if self.pending.get(&e.path) == Some(&st) {
+            } else if self.pending.get(&e.path).is_some_and(|(s, since)| *s == st && now.duration_since(*since) >= self.settle) {
                 changed = true;
                 keep.push(e);
             } else {
-                pending.insert(e.path.clone(), st);
+                let since = self.pending.get(&e.path).filter(|(s, _)| *s == st).map_or(now, |(_, t)| *t);
+                pending.insert(e.path.clone(), (st, since));
                 // A shown file that is changing stays as it was shown until it settles: its new
                 // entry would have the window read it half-written whenever another file settled
                 // in the same poll.
@@ -334,18 +414,44 @@ mod tests {
         let failed = vec![PathBuf::from("/top/cloud")];
         // Every poll fails on the subfolder; a new file in the folder still comes through.
         let c = entry("/top/c.tif", 30, 1);
-        assert!(w.take(listing(&[&a, &c], &["/top/cloud"]), &failed).unwrap().is_none(), "not settled yet");
-        let l = w.take(listing(&[&a, &c], &["/top/cloud"]), &failed).unwrap().expect("c settled");
+        assert!(w.take(listing(&[&a, &c], &["/top/cloud"]), &failed, Instant::now()).unwrap().is_none(), "not settled yet");
+        let l = w.take(listing(&[&a, &c], &["/top/cloud"]), &failed, Instant::now()).unwrap().expect("c settled");
         assert_eq!(names(&l), [("a.tif".into(), 10), ("c.tif".into(), 30), ("b.tif".into(), 20)]);
-        assert!(w.take(listing(&[&a, &c], &["/top/cloud"]), &failed).unwrap().is_none());
+        assert!(w.take(listing(&[&a, &c], &["/top/cloud"]), &failed, Instant::now()).unwrap().is_none());
         // Gone for real once the subfolder reads again without it.
-        let l = w.take(listing(&[&a, &c], &["/top/cloud"]), &[]).unwrap().expect("b removed");
+        let l = w.take(listing(&[&a, &c], &["/top/cloud"]), &[], Instant::now()).unwrap().expect("b removed");
         assert_eq!(names(&l), [("a.tif".into(), 10), ("c.tif".into(), 30)]);
         // A subfolder of the folder that can't be looked up stays in the folder list.
-        let l = w.take(listing(&[&a, &c], &[]), &[PathBuf::from("/top/cloud")]).unwrap();
+        let l = w.take(listing(&[&a, &c], &[]), &[PathBuf::from("/top/cloud")], Instant::now()).unwrap();
         assert!(l.is_none());
         // The folder itself: an error.
-        assert!(w.take(listing(&[], &[]), &[PathBuf::from("/top")]).is_err());
+        assert!(w.take(listing(&[], &[]), &[PathBuf::from("/top")], Instant::now()).is_err());
+    }
+
+    #[test]
+    fn on_a_network_drive_a_file_must_stay_the_same_for_a_while() {
+        let a = entry("/top/a.tif", 10, 1);
+        let mut w = Watch::new("/top".into(), false, &listing(&[], &[]));
+        w.settle = Duration::from_secs(12);
+        let t0 = Instant::now();
+        assert!(w.take(listing(&[&a], &[]), &[], t0).unwrap().is_none());
+        // Unchanged at the next poll, but the drive's cache may be hiding its growth.
+        assert!(w.take(listing(&[&a], &[]), &[], t0 + Duration::from_secs(5)).unwrap().is_none());
+        assert!(w.take(listing(&[&a], &[]), &[], t0 + Duration::from_secs(13)).unwrap().is_some());
+    }
+
+    #[test]
+    fn mount_tables_give_the_drive_a_folder_is_on() {
+        let linux = "/dev/nvme0n1p2 / ext4 rw 0 0\nserver:/data /mnt/my\\040data nfs4 rw 0 0\n//nas/scans /mnt/scans cifs rw 0 0\n";
+        let m = linux_mounts(linux);
+        assert_eq!(mount_type(&m, Path::new("/mnt/my data/run1")).as_deref(), Some("nfs4"));
+        assert_eq!(mount_type(&m, Path::new("/mnt/scans/a.tif")).as_deref(), Some("cifs"));
+        assert_eq!(mount_type(&m, Path::new("/home/nick")).as_deref(), Some("ext4"));
+        let mac = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n//nick@nas._smb._tcp.local/scans on /Volumes/scans (smbfs, nodev, nosuid, mounted by nick)\n";
+        let m = mac_mounts(mac);
+        assert_eq!(mount_type(&m, Path::new("/Volumes/scans/x")).as_deref(), Some("smbfs"));
+        assert_eq!(mount_type(&m, Path::new("/Users/nick")).as_deref(), Some("apfs"));
+        assert!(NETWORK_FS.contains(&"smbfs") && !NETWORK_FS.contains(&"apfs"));
     }
 
     #[test]
@@ -371,14 +477,14 @@ mod tests {
         let a = entry("/top/a.tif", 10, 1);
         let mut w = Watch::new("/top".into(), false, &listing(&[&a], &[]));
         let (a2, b) = (entry("/top/a.tif", 15, 2), entry("/top/b.tif", 5, 1));
-        assert!(w.take(listing(&[&a2, &b], &[]), &[]).unwrap().is_none());
+        assert!(w.take(listing(&[&a2, &b], &[]), &[], Instant::now()).unwrap().is_none());
         // b settles while a grows again: the window gets a as it was, not half-written.
         let a3 = entry("/top/a.tif", 25, 3);
-        let l = w.take(listing(&[&a3, &b], &[]), &[]).unwrap().expect("b settled");
+        let l = w.take(listing(&[&a3, &b], &[]), &[], Instant::now()).unwrap().expect("b settled");
         assert_eq!(names(&l), [("a.tif".into(), 10), ("b.tif".into(), 5)]);
         assert_eq!(l.files[0].key, a.key);
         // a settles: its new entry.
-        let l = w.take(listing(&[&a3, &b], &[]), &[]).unwrap().expect("a settled");
+        let l = w.take(listing(&[&a3, &b], &[]), &[], Instant::now()).unwrap().expect("a settled");
         assert_eq!(names(&l), [("a.tif".into(), 25), ("b.tif".into(), 5)]);
     }
 }
