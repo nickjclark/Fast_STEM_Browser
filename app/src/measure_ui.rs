@@ -161,6 +161,9 @@ pub struct Measure {
 pub struct HandScales {
     files: HashMap<u64, f64>,
     alike: Vec<Alike>,
+    /// The image a size was last set on or cleared from by hand: a step in its history. On any
+    /// other image a change comes from a rule set elsewhere (`history_step`).
+    pub(crate) set_on: Option<u64>,
 }
 
 /// Images like one: in this folder, of this size, recorded with this pixel size (None: none).
@@ -183,11 +186,16 @@ fn same_recorded(a: &Option<(f64, String)>, scale: Option<f64>, unit: &str) -> b
 impl HandScales {
     /// The pixel size set by hand for this image (as read, with its own calibration), if any.
     pub fn of(&self, l: &Loaded) -> Option<f64> {
+        self.source(l).map(|s| s.0)
+    }
+
+    /// As `of`, and whether it comes from a rule for images alike.
+    pub fn source(&self, l: &Loaded) -> Option<(f64, bool)> {
         if let Some(nm) = self.files.get(&l.key) {
-            return Some(*nm);
+            return Some((*nm, false));
         }
         let folder = l.path.parent()?;
-        self.alike.iter().rev().find(|a| a.folder == folder && a.size == (l.meta.w, l.meta.h) && same_recorded(&a.recorded, l.meta.scale, &l.meta.unit)).map(|a| a.nm)
+        self.alike.iter().rev().find(|a| a.folder == folder && a.size == (l.meta.w, l.meta.h) && same_recorded(&a.recorded, l.meta.scale, &l.meta.unit)).map(|a| (a.nm, true))
     }
 
     fn set(&mut self, l: &Loaded, nm: f64, alike: bool) {
@@ -202,10 +210,11 @@ impl HandScales {
         }
     }
 
-    /// As undo puts it back: this image's own, set or not.
-    pub(crate) fn put(&mut self, l: &Loaded, nm: Option<f64>) {
+    /// As undo puts it back: this image's own or a rule for images alike (Redo put back only
+    /// this image's own, and the rule was lost), or none.
+    pub(crate) fn put(&mut self, l: &Loaded, nm: Option<(f64, bool)>) {
         match nm {
-            Some(v) => self.set(l, v, false),
+            Some((v, alike)) => self.set(l, v, alike),
             None => self.clear(l),
         }
     }
@@ -446,6 +455,11 @@ impl App {
         Some((e.key, self.channel))
     }
 
+    /// An angle or polygon is being placed: one point follows the pointer.
+    pub(crate) fn measure_placing(&self) -> bool {
+        self.measure.open_angle.is_some() || self.measure.open_poly.is_some()
+    }
+
     /// The FFT is in the main area (not log-polar), so measuring there is on the FFT.
     pub(crate) fn measure_on_fft(&self) -> bool {
         !self.fft.polar.on && matches!(self.parts().0.first(), Some(Part::Fft(_)))
@@ -665,6 +679,9 @@ impl App {
         }
         if clear {
             self.hand_scales.clear(&own);
+        }
+        if set.is_some() || clear {
+            self.hand_scales.set_on = Some(own.key);
         }
         if set.is_some() || clear {
             self.replace_shown(own);

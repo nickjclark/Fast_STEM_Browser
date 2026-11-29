@@ -493,6 +493,9 @@ pub struct Registry {
     pub filters: Vec<Arc<dyn Filter>>,
 }
 
+/// Filters that had another name: the old name, the filter now, and its Method then.
+const OLD_NAMES: &[(&str, &str, usize)] = &[("wiener", "fourier_noise", 0), ("absf", "fourier_noise", 1)];
+
 impl Registry {
     /// Every built-in filter, in Add-menu order. A new filter is one more line here.
     pub fn builtin() -> Self {
@@ -522,6 +525,19 @@ impl Registry {
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn Filter>> {
         self.filters.iter().find(|f| f.id() == id).cloned()
+    }
+    /// A filter by its id or an older name (`--layers wiener`), with the settings the old name
+    /// stood for.
+    pub fn by_name(&self, name: &str) -> Option<(Arc<dyn Filter>, Vec<(usize, Value)>)> {
+        if let Some(f) = self.get(name) {
+            return Some((f, Vec::new()));
+        }
+        let &(_, id, choice) = OLD_NAMES.iter().find(|o| o.0 == name)?;
+        Some((self.get(id)?, vec![(filters::FOURIER_METHOD, Value::Choice(choice))]))
+    }
+    /// The id a filter has now, for an id or an older name.
+    pub fn id_now(name: &str) -> &str {
+        OLD_NAMES.iter().find(|o| o.0 == name).map_or(name, |o| o.1)
     }
     /// The filters under their menu headings, in the order the headings first appear.
     pub fn grouped(&self) -> Vec<(&'static str, Vec<Arc<dyn Filter>>)> {

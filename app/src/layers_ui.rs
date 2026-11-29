@@ -835,6 +835,8 @@ impl App {
                 for l in p.follow.take_leaving() {
                     p.engine.stop_slow(l);
                 }
+                let carried = self.layers.current_layers(id.0, id.1);
+                self.history.window_layers((id.0, id.1), carried);
             }
             let active = self.layers.stacks.get(&(id.0, id.1)).map_or(0, |x| x.active());
             let runs_whole = self.layers.stacks.get(&(id.0, id.1)).is_some_and(|x| self.layers.runs_as_video((id.0, id.1), &x.layers));
@@ -869,13 +871,19 @@ impl App {
             let info = self.layers.source.as_ref().unwrap().info.clone();
             let st = self.layers.stacks.entry((id.0, id.1)).or_default();
             for n in names {
-                if let Some(fl) = self.layers.reg.get(&n) {
-                    let slow = fl.slow();
-                    let lid = st.add(Layer::new(fl, &info));
-                    self.layers.selected = Some(lid);
-                    if slow {
-                        self.layers.slow_want.insert(lid);
-                    }
+                let Some((fl, set)) = self.layers.reg.by_name(&n) else {
+                    eprintln!("No filter called {n}");
+                    continue;
+                };
+                let slow = fl.slow();
+                let mut layer = Layer::new(fl, &info);
+                for (i, v) in set {
+                    layer.params[i] = v;
+                }
+                let lid = st.add(layer);
+                self.layers.selected = Some(lid);
+                if slow {
+                    self.layers.slow_want.insert(lid);
                 }
             }
             self.layers.dirty = true;
@@ -1020,6 +1028,7 @@ impl App {
             for l in st.layers.iter_mut().filter(|l| l.filter.id() == "gpa") {
                 if l.params[browse_core::layers::gpa::SPOTS] != want {
                     l.params[browse_core::layers::gpa::SPOTS] = want.clone();
+                    self.history.window_set((id.0, id.1), l.id, browse_core::layers::gpa::SPOTS, &want);
                     p.dirty = true;
                 }
             }
@@ -1032,6 +1041,7 @@ impl App {
                 let now = &l.params[pca_layer::LATTICE_HINT];
                 if now.num().to_bits() != want.num().to_bits() {
                     l.params[pca_layer::LATTICE_HINT] = want.clone();
+                    self.history.window_set((id.0, id.1), l.id, pca_layer::LATTICE_HINT, &want);
                     p.dirty = true;
                 }
             }
@@ -1042,7 +1052,9 @@ impl App {
             for l in st.layers.iter_mut().filter(|l| l.filter.id() == "patch_pca") {
                 let report = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone());
                 if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &pca_layer::left_out(&l.params)) {
-                    l.params[pca_layer::LEAVE_OUT_PARAM] = Value::Weights(out.iter().map(|n| *n as f64).collect());
+                    let v = Value::Weights(out.iter().map(|n| *n as f64).collect());
+                    self.history.window_set((id.0, id.1), l.id, pca_layer::LEAVE_OUT_PARAM, &v);
+                    l.params[pca_layer::LEAVE_OUT_PARAM] = v;
                     p.dirty = true;
                 }
             }

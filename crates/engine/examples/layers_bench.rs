@@ -66,7 +66,7 @@ fn main() {
     // --filters fourier_noise,local_wiener: only these filters.
     let mut ids: Option<Vec<String>> = None;
     if let Some(i) = a.iter().position(|x| x == "--filters") {
-        ids = a.get(i + 1).map(|v| v.split(',').map(str::to_string).collect());
+        ids = a.get(i + 1).map(|v| v.split(',').map(|n| Registry::id_now(n).to_string()).collect());
         a.drain(i..=i + 1);
     }
     let out = PathBuf::from(&a[0]);

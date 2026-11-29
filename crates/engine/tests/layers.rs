@@ -863,3 +863,15 @@ fn a_new_version_of_the_same_frame_gets_its_own_result() {
     assert_eq!(second.source.2, 0);
     assert_ne!(e.result_key(&s, &st.layers), e.result_key(&v7, &st.layers));
 }
+
+#[test]
+fn old_filter_names_still_give_their_filter() {
+    let reg = Registry::builtin();
+    let (f, set) = reg.by_name("absf").unwrap();
+    assert_eq!((f.id(), set), ("fourier_noise", vec![(1, Value::Choice(1))]));
+    assert_eq!(reg.by_name("wiener").unwrap().1, vec![(1, Value::Choice(0))]);
+    assert!(reg.by_name("gaussian").unwrap().1.is_empty());
+    assert!(reg.by_name("no_such_filter").is_none());
+    assert_eq!(Registry::id_now("absf"), "fourier_noise");
+    assert_eq!(Registry::id_now("median"), "median");
+}
