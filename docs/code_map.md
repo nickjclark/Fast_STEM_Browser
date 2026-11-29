@@ -73,7 +73,8 @@
 | Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v_addon_ui.rs` |
 | Noise2Void: settings and presets, the client that runs the trainer (and checks its protocol), the filter, the add-on's download | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`, `addon.rs`); tests against a stand-in trainer in `engine/tests/n2v.rs`, the add-on in `engine/tests/n2v_addon.rs` |
 | Noise2Void: the trainer program (libtorch), outside the workspace | `crates/n2v_train/` |
-| PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
+| PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, `tsqr`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
+| Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`), `engine/src/fourd/reduce.rs` (`mod accelerate`) |
 | Saving files | `save/`, and `engine/src/export.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
 | Programs that check or time the engine on real files, with no window (each file's first lines say how to run it) | `engine/examples/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`; saving `export_check`; spectra `spectrum_check`. Also `pca/examples/pca_tool.rs`, `save/examples/roundtrip.rs`, `gpu/examples/speed.rs` |

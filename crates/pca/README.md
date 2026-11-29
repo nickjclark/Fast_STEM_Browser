@@ -68,6 +68,12 @@ Work runs on the current rayon thread pool, so the viewer's pool sets the thread
 
 ## Results
 
+On an M4 Pro Mac, 29 Nov 2026 (`../../docs/archive/mac_speed_2026-11-29.md`), after that day's
+changes: Patch-PCA on Auto with the quick preview, 4096 px 0.48 s (was 0.99), a 15 Mx 4096 px image
+0.48 s (0.93); 2048 px with 61 px half patches 0.28 s (0.54). On a Mac the big products go through
+Apple's Accelerate; the rebuild in blocks of 32 patches, the orthonormal step in pieces (`tsqr`),
+the scores from the last pass and the preview's measurements used again help every system.
+
 Windows 11, Ryzen 9 7950X, 127 GB RAM. Other programs were running, so treat times as
 approximate. Python's peak search runs on one thread.
 
