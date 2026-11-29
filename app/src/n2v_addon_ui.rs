@@ -47,6 +47,8 @@ pub(crate) struct AddonUi {
     note: Option<(String, bool)>,
     /// What was found last time it was looked for; None to look again.
     state: Option<(Option<Addon>, bool)>,
+    /// The installed add-on's size on disk, added up once (every file of it is looked at).
+    bytes: Option<u64>,
     /// Folders asked about, and whether the viewer may write there (asking writes a file).
     writable: Vec<(PathBuf, bool)>,
 }
@@ -106,6 +108,7 @@ impl App {
                     });
                     a.removing = None;
                     a.state = None;
+                    a.bytes = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ui.label(RichText::new("Removing the add-on…").size(11.5).color(p.text2));
@@ -163,6 +166,7 @@ impl App {
                     Err(e) => a.note = Some((e, true)),
                 }
                 a.state = None;
+                a.bytes = None;
             }
         }
 
@@ -186,13 +190,14 @@ impl App {
         }
         match &installed {
             Some(i) => {
+                let bytes = *a.bytes.get_or_insert_with(|| i.bytes());
                 ui.label(format!("Installed: {} add-on (libtorch {})", i.kind.name(), i.libtorch));
-                ui.label(small(format!("{} · {}", size(i.bytes()), i.folder.display())));
+                ui.label(small(format!("{} · {}", size(bytes), i.folder.display())));
                 if let Some(Some(c)) = &a.card {
                     ui.label(small(format!("Graphics card: {c}")));
                 }
                 if a.confirm_remove {
-                    ui.label(RichText::new(format!("Remove the add-on ({})?", size(i.bytes()))).color(p.warn));
+                    ui.label(RichText::new(format!("Remove the add-on ({})?", size(bytes))).color(p.warn));
                     ui.horizontal(|ui| {
                         if ui.button("Remove").clicked() {
                             // A trainer still running holds the libraries open.

@@ -1754,7 +1754,8 @@ impl App {
         f.pz.apply_fit(rect, full[1] as f32, full[0] as f32);
         // The pattern: under the pointer on the scan image, or the chosen component's, or the mean.
         let comp = match (f.source, &f.comps) {
-            (Source::Component(c), Some(r)) if f.pick.is_none() => r.patterns.get(c).map(|p| (p.clone(), r.det, r.method == Method::Pca)),
+            // The components themselves, not a copy of the pattern every frame.
+            (Source::Component(c), Some(r)) if f.pick.is_none() && c < r.patterns.len() => Some((r.clone(), c)),
             _ => None,
         };
         let lim = look.limits();
@@ -1788,7 +1789,7 @@ impl App {
         let key = (f.pick, src, look_key);
         if (f.tex_for != Some(key) || f.tex.is_none()) && !waiting {
             let (img, hist) = match comp {
-                Some((pat, det, signed)) => pattern_picture(&pat, det, if signed { Spread::Signed } else { Spread::Unsigned }, lim, map),
+                Some((r, c)) => pattern_picture(&r.patterns[c], r.det, if r.method == Method::Pca { Spread::Signed } else { Spread::Unsigned }, lim, map),
                 None => {
                     let (pat, det) = match (f.pick, full_sum.as_deref(), summed, &twin) {
                         (_, Some(FullOut::Sum(s)), _, Some(t)) => (s.iter().map(|v| *v as f32).collect(), t.det),
