@@ -462,7 +462,12 @@ impl App {
             });
             let nf = s.nframes.max(1);
             let mut f = self.frame.min(nf - 1);
-            let read = if s.nframes < s.meta.frames { format!("  ({} read)", s.nframes) } else { String::new() };
+            let read = match self.loader.reading() {
+                // The rest of the series on its way.
+                Some((k, c, done, of)) if k == s.key && c == s.channel => format!("  (reading {done} of {of})"),
+                _ if s.nframes < s.meta.frames => format!("  ({} read)", s.nframes),
+                _ => String::new(),
+            };
             ui.label(RichText::new(format!("{} / {}{read}{}", f + 1, s.meta.frames, self.layers.video_label())).size(11.5).color(p.text2));
             ui.spacing_mut().slider_width = 170.0;
             let frames = ui.add(egui::Slider::new(&mut f, 0..=nf - 1).show_value(false));

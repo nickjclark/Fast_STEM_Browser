@@ -78,6 +78,8 @@ struct State {
     /// images wanted changes. Read again, it would be dropped again, without end (a folder of
     /// 1 GB images at the budget's edge was read over and over).
     no_room: HashSet<(u64, usize)>,
+    /// The series being read whole: (key, channel, frames read, frames to read).
+    reading: Option<(u64, usize, usize, usize)>,
     stop: bool,
 }
 
@@ -98,7 +100,7 @@ impl Loader {
     /// `budget`: bytes of images to keep in memory.
     pub fn new(threads: usize, budget: usize, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let sh = Arc::new(Shared {
-            m: Mutex::new(State { want: vec![], have: HashMap::new(), inflight: HashSet::new(), no_room: HashSet::new(), stop: false }),
+            m: Mutex::new(State { want: vec![], have: HashMap::new(), inflight: HashSet::new(), no_room: HashSet::new(), reading: None, stop: false }),
             cv: Condvar::new(),
             budget,
             wake,
@@ -127,6 +129,11 @@ impl Loader {
 
     pub fn set_hook(&self, f: Box<dyn Fn(&Arc<Loaded>) + Send + Sync>) {
         *self.sh.hook.lock().unwrap() = Some(f);
+    }
+
+    /// A series being read whole: (key, channel, frames read, frames to read).
+    pub fn reading(&self) -> Option<(u64, usize, usize, usize)> {
+        self.sh.m.lock().unwrap().reading
     }
 
     /// Images currently held in memory.
@@ -159,17 +166,40 @@ fn evict(s: &mut State, budget: usize) {
     }
 }
 
-fn load(key: u64, channel: usize, path: PathBuf, all: bool) -> Result<Loaded, String> {
+/// Said by a read given up because its image is no longer wanted.
+const NOT_WANTED: &str = "no longer wanted";
+
+/// Read `all` frames of a series (as many as fit in `MAX_SERIES_BYTES`) or only the first.
+/// `progress` hears the frames read so far and of how many, and says whether to go on: a series
+/// is read in pieces, and given up once it isn't wanted (a read couldn't be stopped).
+fn load(key: u64, channel: usize, path: PathBuf, all: bool, shown: bool, progress: &dyn Fn(usize, usize) -> bool) -> Result<Loaded, String> {
     let t = Instant::now();
     let im = reader::open(&path, channel)?;
     let plane = (im.w * im.h * 4).max(1);
     let nframes = if all { im.frames.min((MAX_SERIES_BYTES / plane).max(1)) } else { 1 };
-    let data = im.frames_up_to(nframes)?;
+    let data = if nframes <= 1 {
+        im.frames_up_to(nframes)?
+    } else {
+        // At most 16 pieces: Velox interleaves frames, so each piece reads across the whole file.
+        let piece = nframes.div_ceil(16).max((64 << 20) / plane).max(1);
+        let mut d = Vec::with_capacity(nframes * im.w * im.h);
+        let mut at = 0;
+        while at < nframes {
+            if !progress(at, nframes) {
+                return Err(NOT_WANTED.into());
+            }
+            let n = piece.min(nframes - at);
+            d.extend(im.frames_range(at, n)?);
+            at += n;
+        }
+        progress(nframes, nframes);
+        d
+    };
     let complete = all || im.frames == 1;
     let read_ms = t.elapsed().as_secs_f64() * 1e3;
     let mut l = loaded_from(key, channel, path, ThumbMeta::of(&im), data, nframes, 0);
     l.complete = complete;
-    l.shown_now = all;
+    l.shown_now = shown;
     l.read_ms = read_ms;
     Ok(l)
 }
@@ -225,7 +255,7 @@ pub fn shrink4(data: &[f32], w: usize, h: usize, nframes: usize) -> (Vec<f32>, (
 fn worker(sh: Arc<Shared>) {
     crate::background_priority(1);
     loop {
-        let (key, ch, path, all) = {
+        let (key, ch, path, all, shown) = {
             let mut s = sh.m.lock().unwrap();
             loop {
                 if s.stop {
@@ -247,14 +277,32 @@ fn worker(sh: Arc<Shared>) {
                     .cloned();
                 if let Some(r) = next {
                     s.inflight.insert((r.0, r.1));
-                    break r;
+                    // A series to show that isn't held at all: its first frame first, so that it
+                    // is on screen at once, then the rest (it showed only "Reading…" until every
+                    // frame was read).
+                    let first = r.3 && !s.have.contains_key(&(r.0, r.1));
+                    break (r.0, r.1, r.2, r.3 && !first, r.3);
                 }
                 s = sh.cv.wait(s).unwrap();
             }
         };
-        let r = std::panic::catch_unwind(|| load(key, ch, path, all))
+        let progress = |done: usize, of: usize| {
+            let mut s = sh.m.lock().unwrap();
+            s.reading = Some((key, ch, done, of));
+            let wanted = !s.stop && s.want.iter().any(|w| w.0 == key && w.1 == ch);
+            drop(s);
+            (sh.wake)();
+            wanted
+        };
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(key, ch, path, all, shown, &progress)))
             .unwrap_or_else(|_| Err("unreadable (reader crashed)".into()))
             .map(Arc::new);
+        sh.m.lock().unwrap().reading = None;
+        // Given up as no longer wanted: nothing to keep.
+        if r.as_ref().is_err_and(|e| e == NOT_WANTED) {
+            sh.m.lock().unwrap().inflight.remove(&(key, ch));
+            continue;
+        }
         let kept = {
             let mut s = sh.m.lock().unwrap();
             s.inflight.remove(&(key, ch));
@@ -303,6 +351,46 @@ mod read_ahead_tests {
         std::fs::write(path, b).unwrap();
     }
 
+    /// An uncompressed 8-bit TIFF of `pages` pages of `side` x `side` px.
+    fn tiff_pages(path: &Path, side: u32, pages: u32) {
+        let entry = |tag: u16, kind: u16, value: u32| -> Vec<u8> { [tag.to_le_bytes().to_vec(), kind.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec(), value.to_le_bytes().to_vec()].concat() };
+        let (n, short, long) = (8u16, 3u16, 4u16);
+        let ifd_len = 2 + 12 * n as u32 + 4;
+        let page_len = ifd_len + side * side;
+        let mut b: Vec<u8> = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        for k in 0..pages {
+            let at = 8 + k * page_len;
+            b.extend(n.to_le_bytes());
+            for e in [entry(256, long, side), entry(257, long, side), entry(258, short, 8), entry(259, short, 1), entry(262, short, 1), entry(273, long, at + ifd_len), entry(278, long, side), entry(279, long, side * side)] {
+                b.extend(e);
+            }
+            let next = if k + 1 < pages { at + page_len } else { 0 };
+            b.extend(next.to_le_bytes());
+            b.extend((0..side * side).map(|i| ((i + k * 7) % 251) as u8));
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_series_shown_comes_first_frame_first_then_whole() {
+        let dir = std::env::temp_dir().join(format!("stem_series_first_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("series.tif");
+        tiff_pages(&p, 32, 6);
+        let loader = Loader::new(1, 1 << 30, Box::new(|| {}));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        loader.set_hook(Box::new(move |l| s2.lock().unwrap().push((l.nframes, l.complete, l.shown_now))));
+        loader.want(vec![(1, 0, p.clone(), true)]);
+        let t = Instant::now();
+        while seen.lock().unwrap().len() < 2 && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*seen.lock().unwrap(), [(1, false, true), (6, true, true)]);
+        drop(loader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_image_dropped_for_room_as_soon_as_it_is_read_is_not_read_again() {
         let dir = std::env::temp_dir().join(format!("stem_read_ahead_{}", std::process::id()));
@@ -330,6 +418,7 @@ mod read_ahead_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(reads.load(Ordering::SeqCst), 5, "each image read once");
+        assert!(loader.reading().is_none());
         assert_eq!(loader.held().len(), 3);
         drop(loader);
         let _ = std::fs::remove_dir_all(&dir);
