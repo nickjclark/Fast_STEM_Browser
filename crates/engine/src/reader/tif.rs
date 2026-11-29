@@ -111,13 +111,24 @@ fn num(v: &Value) -> Option<f64> {
     v.as_str().and_then(|s| s.trim().parse().ok()).or(v.as_f64()).filter(|x: &f64| x.is_finite())
 }
 
-fn decoder(path: &Path) -> Result<Reader, String> {
+/// The most a tag's values may take in memory while the directories are read: the `tiff` crate
+/// checks a tag's count only against the decoding buffer's size (not `ifd_value_size`), so with
+/// that unlimited one tag claiming 4 billion values asked for 137 GB and ended the program.
+/// A tag over this is skipped; real metadata is far smaller (an ICC profile is a few MB).
+const SCAN_BUFFER: usize = 16 << 20;
+
+/// A decoder for reading the directories (`for_pixels` false) or the pixels. Memory for the
+/// pixels is checked before decoding, so the one that decodes them limits neither the whole image
+/// nor one strip (the crate's default stops at a 128 MiB strip: the viewer's own 16-bit exports
+/// above 8192 x 8192 px are one strip). It only runs on pages `scan` has already read with limits.
+fn decoder(path: &Path, for_pixels: bool) -> Result<Reader, String> {
     let mut limits = Limits::default();
-    // Memory for the pixels is checked before decoding, so neither the whole image nor one strip
-    // is limited here (the crate's default stops at a 128 MiB strip: the viewer's own 16-bit
-    // exports above 8192 x 8192 px are one strip). Tag values are metadata text.
-    limits.decoding_buffer_size = usize::MAX;
-    limits.intermediate_buffer_size = usize::MAX;
+    if for_pixels {
+        limits.decoding_buffer_size = usize::MAX;
+        limits.intermediate_buffer_size = usize::MAX;
+    } else {
+        limits.decoding_buffer_size = SCAN_BUFFER;
+    }
     limits.ifd_value_size = MOST_TEXT as usize;
     Ok(Decoder::new(BufReader::new(File::open(path).map_err(err)?)).map_err(err)?.with_limits(limits))
 }
@@ -396,7 +407,7 @@ fn imagej_cal(j: &Map<String, Value>, xres: Option<f64>, yres: Option<f64>, seri
 /// Read a TIFF file's directories: its size, kind, pages and metadata.
 pub(crate) fn scan(path: &Path) -> Result<Tiff, String> {
     let file_len = file_size(path)?;
-    let mut d = decoder(path)?;
+    let mut d = decoder(path, false)?;
     let little_endian = matches!(d.byte_order(), ByteOrder::LittleEndian);
     // The first full-size page says what the image is.
     let mut index = 0;
@@ -660,7 +671,7 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
             }
             let mut mem = buffer(usize::try_from(total).ok(), crate::memory_room(0))?;
             let out_plane = t.w * t.h * out_px.bytes();
-            let mut d = decoder(path)?;
+            let mut d = decoder(path, true)?;
             let file = open_pixels(path).map_err(err)?;
             let mut at = 0;
             for (k, p) in t.pages.iter().enumerate() {
