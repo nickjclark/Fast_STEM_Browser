@@ -81,6 +81,12 @@ impl Filter for Noise2Void {
     fn slow(&self) -> bool {
         true
     }
+    fn about(&self) -> Option<String> {
+        Some(match &self.model {
+            Some(m) => format!("model {}, {} steps", m.name, m.steps_done()),
+            None => "no model".into(),
+        })
+    }
     fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
         let mut out = vec![ParamDef { label: "Average flips", kind: Kind::Choice(&["Off", "On"]), default: Value::Choice(0), show_if: None }];
         if self.deco() {
@@ -133,7 +139,14 @@ impl Filter for Noise2Void {
                 emit(d);
                 Ok(())
             }
-            Err(_) if cx.stop.stale() => Err(FilterError::Cancelled),
+            Err(_) if cx.stop.stale() => {
+                // The trainer goes on with a denoise given up on, and the next model load waited
+                // behind it, failing after a minute: it is ended, and the next use starts another.
+                if let Some((s, _)) = slot.take() {
+                    s.kill();
+                }
+                Err(FilterError::Cancelled)
+            }
             Err(e) => Err(FilterError::Msg(e)),
         }
     }

@@ -26,7 +26,9 @@ fn bin_factor(w: usize, h: usize, scale_nm: f64) -> usize {
         by_freq = ((nyquist / MAX_FREQ_INV_NM).floor() as usize).max(1);
     }
     let by_size = w.max(h).div_ceil(FFT_MAX_PAD / 2).max(1);
-    by_freq.max(by_size)
+    // At least 8 pixels a side left: an absurdly small pixel size asked for more binning than the
+    // image has pixels, and binning to nothing ended the program.
+    by_freq.max(by_size).min((w.min(h) / 8).max(1))
 }
 
 fn bin2d(src: &[f32], w: usize, h: usize, b: usize) -> (Vec<f32>, usize, usize) {
@@ -183,4 +185,17 @@ pub fn estimate_spacings(img: &[f32], w: usize, h: usize, scale_nm: f64, n_latti
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_absurd_pixel_size_is_no_crash() {
+        let img: Vec<f32> = (0..64 * 64).map(|i| (i % 7) as f32).collect();
+        assert!(bin_factor(64, 64, 1e-12) <= 8);
+        let _ = estimate_spacings(&img, 64, 64, 1e-12, 1, 0.1, 10.0);
+        let _ = estimate_spacings(&img, 64, 64, f64::MIN_POSITIVE, 1, 0.1, 10.0);
+    }
 }

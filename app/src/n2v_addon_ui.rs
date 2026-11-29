@@ -25,7 +25,9 @@ pub(crate) fn load_pointer() {
 }
 
 struct Install {
-    kind: Kind,
+    /// The package's kind, once known: an install from a file knows it only once the file is
+    /// chosen and read (it named the choice on screen, while the file picker was still open).
+    kind: Arc<std::sync::Mutex<Option<Kind>>>,
     folder: PathBuf,
     pr: Arc<Progress>,
     rx: Receiver<Result<Addon, String>>,
@@ -168,7 +170,12 @@ impl App {
         if let Some(job) = &a.install {
             let (done, total) = (job.pr.done.load(Ordering::Relaxed), job.pr.total.load(Ordering::Relaxed));
             let stage = job.pr.stage.lock().unwrap().clone();
-            ui.label(format!("Installing the {} add-on into {}", job.kind.name(), job.folder.display()));
+            let Some(kind) = *job.kind.lock().unwrap() else {
+                ui.label("Choose the package file");
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            };
+            ui.label(format!("Installing the {} add-on into {}", kind.name(), job.folder.display()));
             let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
             ui.add(egui::ProgressBar::new(frac).desired_height(12.0).text(RichText::new(format!("{stage}  {} of {}", size(done), size(total))).size(10.5)));
             if ui.button("Cancel").clicked() {
@@ -292,7 +299,7 @@ impl App {
                 c.request_repaint();
             });
             a.note = None;
-            a.install = Some(Install { kind: pkg.kind, folder, pr, rx });
+            a.install = Some(Install { kind: Arc::new(std::sync::Mutex::new(Some(pkg.kind))), folder, pr, rx });
             return;
         }
         // A computer without internet: the package fetched on another one.
@@ -301,17 +308,22 @@ impl App {
             let future = rfd::AsyncFileDialog::new().add_filter("libtorch package", &["zip"]).pick_file();
             let pr = Arc::new(Progress::default());
             let (tx, rx) = channel();
-            let (pr2, f2, c) = (pr.clone(), folder.clone(), ui.ctx().clone());
+            let kind = Arc::new(std::sync::Mutex::new(None));
+            let (pr2, f2, k2, c) = (pr.clone(), folder.clone(), kind.clone(), ui.ctx().clone());
             std::thread::spawn(move || {
                 let r = match pollster::block_on(future).map(|h| h.path().to_path_buf()) {
-                    Some(zip) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| addon::install_from_file(&zip, &f2, &pr2))).unwrap_or_else(|_| Err("The install stopped unexpectedly".into())),
+                    Some(zip) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        *k2.lock().unwrap() = Some(addon::package_kind(&zip)?);
+                        addon::install_from_file(&zip, &f2, &pr2)
+                    }))
+                    .unwrap_or_else(|_| Err("The install stopped unexpectedly".into())),
                     None => Err("No file chosen".into()),
                 };
                 let _ = tx.send(r);
                 c.request_repaint();
             });
             a.note = None;
-            a.install = Some(Install { kind: pkg.kind, folder, pr, rx });
+            a.install = Some(Install { kind, folder, pr, rx });
         }
     }
 }

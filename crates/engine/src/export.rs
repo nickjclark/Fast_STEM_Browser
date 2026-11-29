@@ -228,7 +228,7 @@ pub fn recipe_of(layers: &[Layer], info: &ImageInfo) -> Result<Recipe, String> {
                 return Err(format!("{}: two settings share the name \"{}\", so they can't be stored safely", l.filter.name(), d.key()));
             }
         }
-        out.push(RecipeLayer { filter: l.filter.id().to_string(), on: l.on, settings });
+        out.push(RecipeLayer { filter: l.filter.id().to_string(), on: l.on, settings, about: l.filter.about() });
     }
     Ok(Recipe { layers: out })
 }
@@ -783,16 +783,22 @@ impl Drop for EndWatcher {
     }
 }
 
+/// `info` with the pixel size set by hand, if there is one.
+fn hand_calibrated(mut info: SourceInfo, nm: Option<f64>) -> SourceInfo {
+    if let Some(nm) = nm {
+        let cal = reader::Cal { scale: nm, offset: 0.0, unit: "nm".into() };
+        (info.x, info.y) = (cal.clone(), cal);
+    }
+    info
+}
+
 /// Save or export. Runs until done, failed or cancelled; call it on a background thread.
 pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outcome, String> {
-    let mut src = match &r.made {
+    let src = match &r.made {
         Some(t) => made_info(r, t),
         None => source_info(&r.file, r.channel)?,
     };
-    if let Some(nm) = r.pixel_size {
-        let cal = reader::Cal { scale: nm, offset: 0.0, unit: "nm".into() };
-        (src.x, src.y) = (cal.clone(), cal);
-    }
+    let src = hand_calibrated(src, r.pixel_size);
     let (w, h) = (r.info.w, r.info.h);
     let picture = matches!(r.format, Format::Png | Format::Clipboard);
     let needs_processing = r.what == What::Processed;
@@ -865,7 +871,10 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                         return Err("Cancelled".into());
                     }
                     let im = reader::open(&r.file, ch)?;
-                    let info = if ch == r.channel { src.clone() } else { source_info(&r.file, ch)? };
+                    // A pixel size set by hand is the file's: every channel of the same size has
+                    // it, not only the one on screen.
+                    let same_size = (im.w, im.h) == (w, h);
+                    let info = if ch == r.channel { src.clone() } else { hand_calibrated(source_info(&r.file, ch)?, r.pixel_size.filter(|_| same_size)) };
                     let title = r.info.channels.get(ch).cloned().unwrap_or_else(|| info.title.clone());
                     let held = channels.iter().map(|c| c.bytes.len() as u64).sum();
                     let bytes = im.raw_frames(held)?;
@@ -935,6 +944,14 @@ fn bytemuck_bytes(d: &[f32]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::layers::Registry;
+
+    #[test]
+    fn a_hand_set_pixel_size_goes_on_both_axes_in_nm() {
+        let info = SourceInfo { x: reader::Cal { scale: 3.0, offset: 1.0, unit: "px".into() }, ..Default::default() };
+        let got = hand_calibrated(info.clone(), Some(0.02));
+        assert_eq!((got.x.scale, got.y.scale, got.x.unit.as_str(), got.y.unit.as_str(), got.x.offset), (0.02, 0.02, "nm", "nm", 0.0));
+        assert_eq!(hand_calibrated(info, None).x.scale, 3.0);
+    }
 
     #[test]
     fn a_crash_inside_a_save_becomes_a_failure() {

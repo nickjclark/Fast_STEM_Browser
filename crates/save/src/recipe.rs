@@ -25,6 +25,8 @@ pub struct RecipeLayer {
     pub on: bool,
     /// The settings, by name, so that a filter's settings can be reordered safely.
     pub settings: BTreeMap<String, RecipeValue>,
+    /// What it worked with that isn't a setting (Noise2Void's model), for whoever reads the file.
+    pub about: Option<String>,
 }
 
 /// An ordered list of layers. Index 0 is applied first.
@@ -50,7 +52,11 @@ impl Recipe {
                 RecipeValue::Choice(v) => json!({"choice": v}),
                 RecipeValue::Weights(w) => json!({"weights": w.iter().map(|x| num_json(*x)).collect::<Vec<_>>()}),
             })).collect();
-            json!({"filter": l.filter, "on": l.on, "settings": settings})
+            let mut v = json!({"filter": l.filter, "on": l.on, "settings": settings});
+            if let Some(a) = &l.about {
+                v["about"] = json!(a);
+            }
+            v
         }).collect();
         json!({"recipe_version": RECIPE_VERSION, "layers": layers})
     }
@@ -83,6 +89,7 @@ impl Recipe {
                 filter: l.get("filter").and_then(Value::as_str).ok_or_else(bad)?.to_string(),
                 on: l.get("on").and_then(Value::as_bool).ok_or_else(bad)?,
                 settings,
+                about: l.get("about").and_then(Value::as_str).map(str::to_string),
             });
         }
         Ok(Recipe { layers })
@@ -99,7 +106,7 @@ mod tests {
             ("mode".to_string(), RecipeValue::Choice(2)),
             ("weights".to_string(), RecipeValue::Weights(vec![0.5, f64::INFINITY])),
         ]);
-        Recipe { layers: vec![RecipeLayer { filter: "demo".into(), on: true, settings }] }
+        Recipe { layers: vec![RecipeLayer { filter: "demo".into(), on: true, settings, about: None }] }
     }
 
     #[test]
@@ -115,6 +122,16 @@ mod tests {
     fn a_stack_stored_by_position_is_refused_rather_than_guessed() {
         let old = json!({"layers": [{"filter": "demo", "on": true, "params": [{"num": 1.5}]}]});
         assert!(Recipe::from_json(&old).unwrap_err().to_string().contains("older format"));
+    }
+
+    #[test]
+    fn a_layer_s_model_is_kept_beside_its_settings() {
+        let mut r = sample();
+        r.layers[0].about = Some("model run 3, 4000 steps".into());
+        let j = r.to_json();
+        assert_eq!(j["layers"][0]["about"], "model run 3, 4000 steps");
+        assert_eq!(Recipe::from_json(&j).unwrap(), r);
+        assert!(sample().to_json()["layers"][0].get("about").is_none());
     }
 
     #[test]

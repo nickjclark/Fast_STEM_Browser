@@ -108,7 +108,8 @@ pub fn save_hdf5(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job) 
     let done = tmp.commit()?;
     job.report(data_bytes, data_bytes, Stage::Done);
     Ok(SaveReport {
-        file_bytes: std::fs::metadata(&done)?.len(),
+        // The file is saved: a share that can't say its size just then doesn't make it a failure.
+        file_bytes: std::fs::metadata(&done).map_or(data_bytes, |m| m.len()),
         path: done,
         data_bytes,
         seconds: t.elapsed().as_secs_f64(),

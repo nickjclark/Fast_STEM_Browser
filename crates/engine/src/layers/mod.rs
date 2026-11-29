@@ -475,6 +475,11 @@ pub trait Filter: Send + Sync {
     fn slow(&self) -> bool {
         false
     }
+    /// What the layer works with that isn't one of its settings, for a saved file's record of the
+    /// filters: Noise2Void's model.
+    fn about(&self) -> Option<String> {
+        None
+    }
     /// Slow layers: call `emit` with the current result after each iteration and return when
     /// done or when `cx.stop` is set. The latest emitted result is kept.
     fn iterate(&self, _input: &Plane, _v: &Params, _cx: &Cx, _emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {

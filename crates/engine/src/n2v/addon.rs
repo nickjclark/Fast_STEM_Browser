@@ -220,8 +220,9 @@ pub fn install_from_file(zip: &Path, folder: &Path, pr: &Progress) -> Result<Add
     finish(result, kind, folder)
 }
 
-/// A package's kind, from its files, once its version is the one the trainer was built for.
-fn package_kind(zip: &Path) -> Result<Kind, String> {
+/// A package's kind, from its files, once its version is the one the trainer was built for and
+/// it is for this system (another's said only that it had no libraries).
+pub fn package_kind(zip: &Path) -> Result<Kind, String> {
     let file = std::fs::File::open(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
     let mut z = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| format!("Not a libtorch package: {e}"))?;
     let mut version = String::new();
@@ -232,7 +233,25 @@ fn package_kind(zip: &Path) -> Result<Kind, String> {
     if !version.starts_with(LIBTORCH) {
         return Err(if version.is_empty() { "Not a libtorch package".into() } else { format!("This is libtorch {version}; the trainer needs {LIBTORCH}") });
     }
-    let cuda = (0..z.len()).any(|i| z.by_index_raw(i).is_ok_and(|e| e.name().contains("torch_cuda")));
+    let names: Vec<String> = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|e| e.name().to_string())).collect();
+    if !names.iter().any(|n| wanted(n).is_some()) {
+        let has = |f: &dyn Fn(&str) -> bool| names.iter().any(|n| n.strip_prefix("libtorch/lib/").is_some_and(|r| f(r)));
+        let other = if has(&|r| r.to_ascii_lowercase().ends_with(".dll")) {
+            Some("Windows")
+        } else if has(&|r| r.ends_with(".dylib")) {
+            Some("a Mac")
+        } else if has(&|r| r.contains(".so")) {
+            Some("Linux")
+        } else {
+            None
+        };
+        let here = if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "a Mac" } else { "Linux" };
+        return Err(match other {
+            Some(o) => format!("This package is for {o}: this computer needs the one for {here}"),
+            None => "The package has no libraries in it".into(),
+        });
+    }
+    let cuda = names.iter().any(|n| n.contains("torch_cuda"));
     Ok(if cuda { Kind::Nvidia } else if cfg!(target_os = "macos") { Kind::Mac } else { Kind::Cpu })
 }
 
@@ -395,6 +414,12 @@ mod tests {
         let e = install_from_file(&old, &folder, &Progress::default()).unwrap_err();
         assert!(e.contains("2.4.1") && e.contains(LIBTORCH), "{e}");
         assert!(folder.join("lib").join(format!("torch_cuda.{ext}")).is_file());
+        // Another system's package says so.
+        let (other, name) = if cfg!(windows) { ("libtorch_cpu.so", "Linux") } else { ("torch_cpu.dll", "Windows") };
+        let foreign = d.join("foreign.zip");
+        package(&foreign, &format!("{LIBTORCH}+cpu"), other);
+        let e = install_from_file(&foreign, &folder, &Progress::default()).unwrap_err();
+        assert!(e.contains(&format!("for {name}")), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

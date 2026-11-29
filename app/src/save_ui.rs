@@ -3,7 +3,7 @@
 //! `browse_core::export`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -70,6 +70,15 @@ struct Task {
     status: Status,
     cancel: Arc<AtomicBool>,
     rx: Receiver<Result<Outcome, String>>,
+    /// Files written so far: they stay when a later one fails or is cancelled.
+    saved: Arc<AtomicUsize>,
+}
+
+/// What a save of `files` files that stopped with `e` says, with how many were written first
+/// (only "Cancelled" was said, though those files were left).
+fn stopped_text(label: &str, e: &str, saved: usize, files: usize) -> String {
+    let first = if e == "Cancelled" { "Cancelled".to_string() } else { format!("{label} failed: {e}") };
+    if saved > 0 && files > 1 { format!("{first} ({saved} of {files} saved)") } else { first }
 }
 
 /// What the system's save dialog is open for.
@@ -306,6 +315,8 @@ impl App {
         let (tx, rx) = channel();
         let (st, c2, ctx) = (status.clone(), cancel.clone(), self.ctx.clone());
         let files = rs.len();
+        let saved = Arc::new(AtomicUsize::new(0));
+        let s2 = saved.clone();
         let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
             browse_core::background_priority(1);
             let result = export::guarded(|| {
@@ -318,6 +329,7 @@ impl App {
                     all.bytes += o.bytes;
                     all.notes.append(&mut o.notes);
                     all.path = all.path.or(o.path);
+                    s2.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(all)
             });
@@ -325,7 +337,7 @@ impl App {
             ctx.request_repaint();
         });
         match spawned {
-            Ok(_) => self.save.task = Some(Task { label, files, copied: "Image copied to the clipboard", status, cancel, rx }),
+            Ok(_) => self.save.task = Some(Task { label, files, copied: "Image copied to the clipboard", status, cancel, rx, saved }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -360,7 +372,7 @@ impl App {
             ctx.request_repaint();
         });
         match spawned {
-            Ok(_) => self.save.task = Some(Task { label, files: 1, copied, status, cancel, rx }),
+            Ok(_) => self.save.task = Some(Task { label, files: 1, copied, status, cancel, rx, saved: Arc::new(AtomicUsize::new(0)) }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -489,7 +501,7 @@ impl App {
             };
             if let Some(res) = answer {
                 let label = t.label.clone();
-                let (copied, files) = (t.copied, t.files);
+                let (copied, files, saved) = (t.copied, t.files, t.saved.load(Ordering::Relaxed));
                 self.save.task = None;
                 self.save.asking_close = false;
                 let text = match &res {
@@ -498,8 +510,7 @@ impl App {
                         Some(p) => format!("Saved {} ({})", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), human(o.bytes)),
                         None => copied.to_string(),
                     },
-                    Err(e) if e == "Cancelled" => "Cancelled".to_string(),
-                    Err(e) => format!("{label} failed: {e}"),
+                    Err(e) => stopped_text(&label, e, saved, files),
                 };
                 let failed = res.as_ref().err().is_some_and(|e| e != "Cancelled");
                 if self.save.quit_after {
@@ -696,6 +707,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_that_stopped_says_how_many_files_it_wrote_first() {
+        assert_eq!(stopped_text("Save", "Cancelled", 3, 8), "Cancelled (3 of 8 saved)");
+        assert_eq!(stopped_text("Save", "disk full", 2, 8), "Save failed: disk full (2 of 8 saved)");
+        assert_eq!(stopped_text("Save", "Cancelled", 0, 8), "Cancelled");
+        assert_eq!(stopped_text("Save", "disk full", 0, 1), "Save failed: disk full");
+    }
 
     #[test]
     fn save_says_it_cannot_start_while_a_series_is_read() {

@@ -242,8 +242,16 @@ impl N2vUi {
         }
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
-        self.trained = false;
+        self.no_weights();
         n2v::filter::end_apply();
+    }
+
+    /// A new trainer holds no weights: neither a run's nor a loaded model's. A model loaded into
+    /// the last one was still taken as loaded, and Train from model failed on every press.
+    fn no_weights(&mut self) {
+        self.trained = false;
+        self.loaded = None;
+        self.runs_seen = 0;
     }
 
     fn training(&self) -> bool {
@@ -260,8 +268,7 @@ impl N2vUi {
         // The trainer reports every step: a redraw every 100 ms is enough for the progress.
         let s = Arc::new(Session::start(&t, move || c.request_repaint_after(Duration::from_millis(100)))?);
         self.session = Some(s.clone());
-        self.trained = false;
-        self.runs_seen = 0;
+        self.no_weights();
         Ok(s)
     }
 
@@ -1028,6 +1035,15 @@ fn loss_chart(st: &browse_core::n2v::client::State) -> Chart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_trainer_holds_no_loaded_model() {
+        let mut u = N2vUi::default();
+        u.loaded = Some(("model.n2v".into(), Json::Null));
+        u.trained = true;
+        u.no_weights();
+        assert!(u.loaded.is_none() && !u.trained);
+    }
 
     #[test]
     fn the_estimate_comes_from_this_computer_s_runs() {
