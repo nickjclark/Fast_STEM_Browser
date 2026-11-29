@@ -337,6 +337,75 @@ multiversion! {
 }
 
 multiversion! {
+    fn add_sub_row(o: &mut [f32], a: &[f32], b: &[f32]) {
+        for ((d, x), y) in o.iter_mut().zip(a).zip(b) {
+            *d += *x - *y;
+        }
+    }
+}
+
+multiversion! {
+    fn sum_rows(o: &mut [f32], a: &[f32], b: &[f32]) {
+        for ((d, x), y) in o.iter_mut().zip(a).zip(b) {
+            *d = *x + *y;
+        }
+    }
+}
+
+multiversion! {
+    fn scaled(o: &mut [f32], a: &[f32], k: f32) {
+        for (d, x) in o.iter_mut().zip(a) {
+            *d = *x * k;
+        }
+    }
+}
+
+/// `out[i]` = the sum of `a[i..i + side]`, put together from sums of 1, 2, 4, 8... values (one per
+/// set bit of `side`), each made from the last: 11 values take 5 additions a value, not 10.
+/// `pa` and `pb` hold the sums of each width in turn.
+fn box_sum(out: &mut [f32], a: &[f32], side: usize, pa: &mut Vec<f32>, pb: &mut Vec<f32>) {
+    let n = out.len();
+    let (mut width, mut off, mut first) = (1, 0, true);
+    // Which holds the sums of `width` values: 0 `a` itself, 1 `pa`, 2 `pb`.
+    let mut at = 0;
+    loop {
+        let cur: &[f32] = [a, &pa[..], &pb[..]][at];
+        if side & width != 0 {
+            if first {
+                out.copy_from_slice(&cur[off..off + n]);
+                first = false;
+            } else {
+                add_row(out, &cur[off..off + n]);
+            }
+            off += width;
+        }
+        if width * 2 > side {
+            return;
+        }
+        let len = cur.len() - width;
+        // The sums of twice the width, into the buffer not being read.
+        match at {
+            0 => {
+                pa.resize(len, 0.0);
+                sum_rows(pa, &a[..len], &a[width..width + len]);
+                at = 1;
+            }
+            1 => {
+                pb.resize(len, 0.0);
+                sum_rows(pb, &pa[..len], &pa[width..width + len]);
+                at = 2;
+            }
+            _ => {
+                pa.resize(len, 0.0);
+                sum_rows(pa, &pb[..len], &pb[width..width + len]);
+                at = 1;
+            }
+        }
+        width *= 2;
+    }
+}
+
+multiversion! {
     fn add_scaled(o: &mut [f32], a: &[f32], k: f32) {
         for (d, x) in o.iter_mut().zip(a) {
             *d += *x * k;
@@ -385,6 +454,7 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
         let y1 = (y0 + TILE).min(h);
         // Buffers for this block of rows.
         let (mut reg, mut sum, mut wt, mut sq, mut box_x, mut boxed, mut g) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+        let (mut col, mut pa, mut pb) = (vec![], vec![], vec![]);
         let mut x0 = 0;
         while x0 < w {
             stop.check()?;
@@ -418,6 +488,7 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
             sq.resize(bw * bh, 0f32);
             box_x.resize(ew * bh, 0f32);
             boxed.resize(ew, 0f32);
+            col.resize(ew, 0f32);
             g.resize(ew, 0f32);
             for &(dy, dx) in offsets {
                 // Squared differences between each pixel and the one at the offset.
@@ -430,33 +501,39 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
                 // Sum across the patch.
                 for j in 0..bh {
                     let o = &mut box_x[j * ew..(j + 1) * ew];
-                    o.copy_from_slice(&sq[j * bw..j * bw + ew]);
                     if gauss_patch {
+                        o.copy_from_slice(&sq[j * bw..j * bw + ew]);
                         o.iter_mut().for_each(|v| *v *= pw[0]);
                         for k in 1..side {
                             add_scaled(o, &sq[j * bw + k..j * bw + k + ew], pw[k]);
                         }
                     } else {
-                        for k in 1..side {
-                            add_row(o, &sq[j * bw + k..j * bw + k + ew]);
-                        }
+                        box_sum(o, &sq[j * bw..(j + 1) * bw], side, &mut pa, &mut pb);
                     }
                 }
                 let (ody, odx) = (dy as usize, dx);
                 for j in 0..eh {
-                    boxed.copy_from_slice(&box_x[j * ew..(j + 1) * ew]);
                     if gauss_patch {
+                        boxed.copy_from_slice(&box_x[j * ew..(j + 1) * ew]);
                         boxed.iter_mut().for_each(|v| *v *= pw[0]);
                         for k in 1..side {
                             add_scaled(&mut boxed, &box_x[(j + k) * ew..(j + k + 1) * ew], pw[k]);
                         }
-                    } else {
-                        for k in 1..side {
-                            add_row(&mut boxed, &box_x[(j + k) * ew..(j + k + 1) * ew]);
+                        for v in boxed.iter_mut() {
+                            *v *= norm;
                         }
-                    }
-                    for v in boxed.iter_mut() {
-                        *v *= norm;
+                    } else {
+                        // Down the columns as a running sum: the row entering added, the row
+                        // leaving taken away, instead of adding all `side` rows each time.
+                        if j == 0 {
+                            col.copy_from_slice(&box_x[..ew]);
+                            for k in 1..side {
+                                add_row(&mut col, &box_x[k * ew..(k + 1) * ew]);
+                            }
+                        } else {
+                            add_sub_row(&mut col, &box_x[(j + side - 1) * ew..(j + side) * ew], &box_x[(j - 1) * ew..j * ew]);
+                        }
+                        scaled(&mut boxed, &col, norm);
                     }
                     weights_row(&boxed, &mut g, sub, scale);
                     // Pixel (i, j) gets the value at (i + dx, j + dy) and the reverse.
@@ -486,4 +563,80 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
         Ok::<(), Cancelled>(())
     })?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod nlm_tests {
+    use super::*;
+
+    /// Non-local means worked out directly from its definition, one pixel at a time.
+    #[allow(clippy::too_many_arguments)]
+    fn nlm_direct(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength: f64, sigma: f64, gauss_patch: bool, circle: bool) -> Vec<f32> {
+        let side = 2 * p + 1;
+        let pw: Vec<f64> = (0..side).map(|k| if gauss_patch { let x = k as f64 - p as f64; let s = side as f64 / 3.0; (-x * x / (2.0 * s * s)).exp() } else { 1.0 }).collect();
+        let pw_sum: f64 = pw.iter().sum();
+        let v = |x: isize, y: isize| src[reflect(y, h) * w + reflect(x, w)] as f64;
+        let mut out = vec![0f32; w * h];
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                let (mut s, mut t) = (v(x, y), 1.0);
+                for dy in -(d as isize)..=d as isize {
+                    for dx in -(d as isize)..=d as isize {
+                        if (dx, dy) == (0, 0) || circle && dx * dx + dy * dy > (d * d) as isize {
+                            continue;
+                        }
+                        let mut dist = 0.0;
+                        for j in 0..side {
+                            for i in 0..side {
+                                let (oi, oj) = (i as isize - p as isize, j as isize - p as isize);
+                                let e = v(x + oi, y + oj) - v(x + dx + oi, y + dy + oj);
+                                dist += pw[i] * pw[j] * e * e;
+                            }
+                        }
+                        let a = ((dist / (pw_sum * pw_sum) - 2.0 * sigma * sigma) / (strength * strength)).max(0.0);
+                        let wt = if a < 5.0 { (-a).exp() } else { 0.0 };
+                        s += wt * v(x + dx, y + dy);
+                        t += wt;
+                    }
+                }
+                out[y as usize * w + x as usize] = (s / t) as f32;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn box_sums_match_adding_each_window() {
+        let a: Vec<f32> = (0..80).map(|i| ((i * 37) % 11) as f32 - 3.0).collect();
+        let (mut pa, mut pb) = (vec![], vec![]);
+        for side in 1..=23 {
+            let n = a.len() + 1 - side;
+            let mut out = vec![0f32; n];
+            box_sum(&mut out, &a, side, &mut pa, &mut pb);
+            for i in 0..n {
+                assert_eq!(out[i], a[i..i + side].iter().sum::<f32>(), "width {side} at {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn non_local_means_matches_its_definition() {
+        // Larger than one 128 px tile, with a lattice, a step and noise, so weights vary.
+        let (w, h) = (150, 133);
+        let mut seed = 12345u32;
+        let src: Vec<f32> = (0..w * h)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                100.0 + 40.0 * (x * 0.7).sin() * (y * 0.5).cos() + if x > 70.0 { 30.0 } else { 0.0 } + (seed >> 24) as f32 * 0.1
+            })
+            .collect();
+        let sigma = estimate_noise(&src, w, h);
+        for (p, d, gauss, circle) in [(2, 5, false, false), (5, 7, false, true), (2, 4, true, false), (1, 3, false, false)] {
+            let got = nlm_shaped(&src, w, h, p, d, 0.8 * sigma, sigma, gauss, circle, &Stop::never(), &|_| {}).unwrap();
+            let want = nlm_direct(&src, w, h, p, d, 0.8 * sigma, sigma, gauss, circle);
+            let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(worst < 2e-3, "patch {p} search {d} gaussian {gauss} circle {circle}: off by {worst}");
+        }
+    }
 }
