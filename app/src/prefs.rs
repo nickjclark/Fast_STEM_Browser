@@ -424,7 +424,7 @@ impl App {
                 "newest_first": self.newest_first,
                 "subfolders": self.recursive,
                 "side_bar": self.show_side,
-                "right_column": self.col.open,
+                "right_column": self.column_setting(),
                 "colormap": self.disp.image.cmap.key(),
                 "fft_colormap": self.disp.fft.cmap.key(),
                 "residual_colormap": self.disp.image.residual.cmap.key(),

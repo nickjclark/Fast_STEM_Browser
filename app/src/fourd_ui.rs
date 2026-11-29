@@ -1308,6 +1308,11 @@ impl App {
     }
 
     /// The 4D view is on: a 4D file is shown, as a plain image (not split or swapped).
+    /// The right-hand column as the user left it (`column_as_left`).
+    pub(crate) fn column_setting(&self) -> bool {
+        column_as_left(self.col.open, self.fourd.col_was)
+    }
+
     pub(crate) fn fourd_on(&self) -> bool {
         self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key)
     }
@@ -2094,6 +2099,12 @@ impl App {
 /// Open and hold a 4D file, binned to fit in half the free main memory (on Windows not counting
 /// the page file, which `memory_room` does: a 16 GB PC would otherwise hold a 17 GB scan binned
 /// 2 x 2 and page). The opened file goes into `slot` as soon as it is open.
+/// The column as the user left it, `open` now: a 4D file folds it away while it is shown (`was`
+/// what it was before), and the fold was saved as the user's setting.
+fn column_as_left(open: bool, was: Option<bool>) -> bool {
+    was.unwrap_or(open)
+}
+
 fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32]) -> Result<Held, String> {
     let cube = Arc::new(fourd::open(path)?);
     // The microscope's record beside the file is read here too, not on the window's thread, where
@@ -2276,6 +2287,13 @@ fn component_picture(pat: &[f32], det: [usize; 2], signed: bool) -> egui::ColorI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_column_a_4d_file_folds_is_saved_as_it_was() {
+        assert!(column_as_left(false, Some(true)));
+        assert!(!column_as_left(true, Some(false)));
+        assert!(column_as_left(true, None));
+    }
 
     #[test]
     fn runs_stopped_by_a_new_mask_are_started_again() {
