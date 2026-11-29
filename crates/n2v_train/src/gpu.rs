@@ -88,6 +88,20 @@ pub fn half() -> bool {
     HALF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static MAC_LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Mac's graphics (MPS) in 16 bits: training in bfloat16 with float32 weights, denoising with
+/// BatchNorm folded into the convolutions in float16 (`net.rs`). Autocast does nothing there, and
+/// libtorch 2.9's 16-bit BatchNorm on MPS fails, so the network does it itself. Set once at
+/// start-up.
+pub fn set_mac_low(on: bool) {
+    MAC_LOW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn mac_low() -> bool {
+    MAC_LOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the processor has bfloat16 arithmetic (AVX-512 BF16 on x86: Zen 4 and later, Intel's
 /// Sapphire Rapids and later; BF16 on ARM: Apple M2 and later). There, training and denoising in
 /// bfloat16 ran 2.3 and 2.2 times faster than float32 (Ryzen 9 9950X, 32 threads). Without it,

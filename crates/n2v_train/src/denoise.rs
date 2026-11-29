@@ -105,12 +105,13 @@ pub fn network_output(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: 
         let zp = Tensor::from_slice(&padded).view([1, 1, fh as i64, fw as i64]).to(dev);
         let o = Tensor::empty([1, 1, hp as i64, wp as i64], (Kind::Float, dev));
         let (wy, wx, c) = ((ty + 2 * ctx) as i64, (tx + 2 * ctx) as i64, ctx as i64);
+        let ew = net.eval_weights();
         for chunk in wins.chunks(k) {
             let parts: Vec<Tensor> = chunk.iter()
                 .map(|&(y, x)| zp.narrow(2, y as i64, wy).narrow(3, x as i64, wx)).collect();
             let x = Tensor::cat(&parts, 0);
             let x = if net.cl { channels_last(&x) } else { x };
-            let y = net.forward(&x, false).to_kind(Kind::Float);
+            let y = net.forward_eval(&x, ew.as_ref()).to_kind(Kind::Float);
             for (i, &(y0, x0)) in chunk.iter().enumerate() {
                 let oi = y.narrow(0, i as i64, 1).narrow(2, c, ty as i64).narrow(3, c, tx as i64);
                 let mut d = o.narrow(2, y0 as i64, ty as i64).narrow(3, x0 as i64, tx as i64);

@@ -104,8 +104,9 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
   CPU-only one, on a Mac the macOS arm64 one. It links only libtorch's CPU part and loads the
   CUDA library at start-up when it is there. Training and denoising run in bfloat16 on an NVIDIA
   card from the RTX 30 series on, and on a processor with bfloat16 arithmetic (AVX-512 BF16:
-  Zen 4 and later, recent Intel Xeons; ARM BF16: Apple M2 and later); in float32 on older cards, a
-  Mac's GPU and other processors. `N2V_FLOAT32=1` forces float32. On the processor the network is
+  Zen 4 and later, recent Intel Xeons; ARM BF16: Apple M2 and later); in float32 on older cards
+  and other processors. On a Mac's GPU, training in bfloat16 and denoising in float16 with
+  BatchNorm folded in (`crates/n2v_train/README.md`, "Mac"). `N2V_FLOAT32=1` forces float32. On the processor the network is
   stored channels-last, which is a quarter faster even in float32. Which files of each package it
   needs:
   `crates/n2v_train/README.md`.
@@ -215,8 +216,11 @@ Results (27 Nov, RTX 4080 SUPER):
 
 ## Later
 
-- Mac (MPS): written, not yet built or run there. The Ubuntu PC is done (27 Nov 2026, in
-  `TODO.md`): the trainer checked on the processor, and training on the NVIDIA card works.
+- Mac (MPS): built and run on an M4 Pro, 29 Nov 2026 (`crates/n2v_train/README.md`, "Mac"). The
+  Ubuntu PC is done (27 Nov 2026, in `TODO.md`): the trainer checked on the processor, and
+  training on the NVIDIA card works.
+- BatchNorm folded into the convolutions for denoising on CUDA and the processor too (10 % in
+  float32 on the Mac, the output the same to 5e-5): not timed there yet.
 - Struct length Auto: measure the noise correlation along the scan line from the power
   spectrum above 0.3 cycles per pixel (`../n2v_options/notes/docs/options.md`, "Noise
   correlation in the data") and take the shortest odd length covering lags with correlation

@@ -118,7 +118,7 @@ fn heldout_loss(net: &Net, sets: &[EvalSet], blur: Option<(&Tensor, i64)>) -> f6
             let outs: Vec<Tensor> = (0..set.n).step_by(4).map(|i| {
                 let x = set.xm.narrow(0, i, 4.min(set.n - i));
                 let x = if net.cl { channels_last(&x) } else { x };
-                net.forward(&x, false).to_kind(Kind::Float)
+                net.forward_f32(&x, false).to_kind(Kind::Float)
             }).collect();
             let mut out = Tensor::cat(&outs, 0);
             if let Some((w, r)) = blur { out = deco::apply_deco(&out, w, &set.p, r); }
