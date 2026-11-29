@@ -282,7 +282,7 @@ impl App {
                     let len = self.order.len();
                     if b.i == 0 {
                         let s = self.sel.unwrap_or(0);
-                        b.dir = if len - 1 - s.min(len.saturating_sub(1)) >= s { 1 } else { -1 };
+                        b.dir = if len.saturating_sub(1).saturating_sub(s) >= s { 1 } else { -1 };
                     }
                     let to = self.sel.and_then(|s| s.checked_add_signed(b.dir)).filter(|t| *t < len);
                     if b.i < count && to.is_some() {

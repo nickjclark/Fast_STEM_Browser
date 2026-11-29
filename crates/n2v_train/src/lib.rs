@@ -154,7 +154,7 @@ pub fn run() {
     let mac_low = !float32 && dev == Device::Mps;
     gpu::set_mac_low(mac_low);
     let mut st = State {
-        dev, half, cl: half || dev == Device::Cpu, precision: if half || mac_low { "bfloat16" } else { "float32" }.into(),
+        dev, half, cl: half || dev == Device::Cpu, precision: if mac_low { "bfloat16, denoising float16" } else if half { "bfloat16" } else { "float32" }.into(),
         device_name: gpu::device_name(dev), current: None, loaded: None, pending: VecDeque::new(), quit: false,
         started: false, bpp: HashMap::new(),
     };

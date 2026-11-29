@@ -50,7 +50,6 @@ impl FftView {
     }
 }
 
-/// Reciprocal units (1/nm, or 1/px) per cycle per image pixel.
 /// An FFT pane's picture, and the strip under it for its profiles: in the main area, when it is
 /// tall enough for both.
 pub(crate) fn picture_and_strip(rect: Rect, in_main: bool) -> (Rect, Option<Rect>) {
@@ -62,6 +61,7 @@ pub(crate) fn picture_and_strip(rect: Rect, in_main: bool) -> (Rect, Option<Rect
     }
 }
 
+/// Reciprocal units (1/nm, or 1/px) per cycle per image pixel.
 pub fn unit_of(im: &FftImage) -> f64 {
     im.nm_per_px.map_or(1.0, |nm| 1.0 / nm)
 }

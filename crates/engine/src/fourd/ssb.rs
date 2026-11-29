@@ -536,7 +536,6 @@ fn simplex(start: [f64; 3], step: f64, tol: f64, f: &dyn Fn([f64; 3]) -> Result<
     Ok(pts[0].0)
 }
 
-/// A real `h` x `w` grid's 2-D FFT.
 /// A real `h` x `w` grid's 2-D FFT: real FFTs along the rows (half the work), the half of the
 /// columns they give in one call, the other half from symmetry. 1.7 times as fast as complex FFTs
 /// throughout on a 254-row scan, whose 127 goes through rustfft's slowest method.

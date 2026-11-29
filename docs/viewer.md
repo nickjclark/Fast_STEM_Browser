@@ -726,7 +726,7 @@ alone, to the clipboard.
 - **TIFF** offers each type the image can be saved in, with what it loses and the file's size for
   the image chosen, for example `uint16 (0% information loss, 33.6 MB)`. The first is the data's
   own type (a 16-bit image stays 16-bit; a filtered image is 32-bit float). 32-bit float is
-  offered for integer data; `uint16, scaled` (the data's range spread over 0 to 65535) for data
+  offered for any data that isn't 32-bit float already; `uint16, scaled` (the data's range spread over 0 to 65535) for data
   that isn't 8- or 16-bit already. The loss is the rounding error (root mean square) as a share of
   the image's spread of values, estimated from a sample of the frame shown. **PNG** and the clipboard use the colour map and contrast
   on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).

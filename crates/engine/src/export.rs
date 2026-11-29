@@ -46,7 +46,8 @@ pub struct TiffChoice {
     pub type_name: &'static str,
     pub scaled: bool,
     /// Rounding error, root mean square, as a share of the image's spread (standard deviation),
-    /// in percent: 0 when every value is kept. A fast estimate from a sample of the frame shown.
+    /// in percent: 0 when every value is kept. A fast estimate from a sample of the frame shown;
+    /// NaN when that frame's filtered result isn't made yet.
     pub loss_pct: f64,
     /// The pixels in the file, every frame.
     pub bytes: u64,
@@ -56,6 +57,11 @@ impl TiffChoice {
     /// "uint16 (0% information loss, 32.0 MB)".
     pub fn label(&self) -> String {
         let p = self.loss_pct;
+        if p.is_nan() {
+            let b = self.bytes as f64;
+            let size = if b >= 1e9 { format!("{:.1} GB", b / 1e9) } else { format!("{:.1} MB", b / 1e6) };
+            return format!("{}{} (loss not known yet, {size})", self.type_name, if self.scaled { ", scaled" } else { "" });
+        }
         let pct = if p == 0.0 {
             "0%".to_string()
         } else if p < 1e-4 {
@@ -99,7 +105,9 @@ pub fn tiff_choices(c: &Capture, what: What) -> Vec<TiffChoice> {
     let sample: Vec<f64> = px.iter().step_by(step).map(|v| *v as f64).filter(|v| v.is_finite()).collect();
     let mean = sample.iter().sum::<f64>() / sample.len().max(1) as f64;
     let sd = (sample.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / sample.len().max(1) as f64).sqrt();
-    let pct = |rms: f64| if sd > 0.0 && rms > 0.0 { 100.0 * rms / sd } else { 0.0 };
+    // A filtered frame not made yet: what the unfiltered image would lose says nothing about it.
+    let known = !processed || shown.is_some();
+    let pct = |rms: f64| if !known { f64::NAN } else if sd > 0.0 && rms > 0.0 { 100.0 * rms / sd } else { 0.0 };
     let mut out = vec![TiffChoice { ty: TiffType::Own, type_name: own, scaled: false, loss_pct: 0.0, bytes: bytes_of(own) }];
     if own != "float32" {
         // Integers above 2^24 and 64-bit floats lose their last bits as 32-bit floats.
@@ -1121,10 +1129,16 @@ mod tests {
         assert!(tiff_choices(&c, What::Original).iter().all(|c| c.loss_pct == 0.0));
         // A filtered result is 32-bit float; 16-bit scaled rounds it.
         c.data = Arc::new((0..64 * 64).map(|i| (i as f32 * 0.37).sin()).collect());
+        c.finished = vec![Some(c.data.clone())];
         let ch = tiff_choices(&c, What::Processed);
         assert_eq!(ch.iter().map(|c| (c.ty, c.type_name)).collect::<Vec<_>>(), [(TiffType::Own, "float32"), (TiffType::Scaled16, "uint16")]);
         assert!(ch[1].loss_pct > 0.0 && ch[1].loss_pct < 0.01, "{}", ch[1].label());
         assert!(ch[1].label().starts_with("uint16, scaled (0.00"), "{}", ch[1].label());
+        // With no filtered result made yet, the loss isn't guessed from the unfiltered image.
+        c.finished = vec![None];
+        c.layers = vec![Layer::new(Registry::builtin().get("gaussian").unwrap(), &c.info)];
+        let ch = tiff_choices(&c, What::Processed);
+        assert!(ch[1].loss_pct.is_nan() && ch[1].label() == "uint16, scaled (loss not known yet, 0.0 MB)", "{}", ch[1].label());
         let big = TiffChoice { ty: TiffType::Own, type_name: "float32", scaled: false, loss_pct: 2.345, bytes: 3_400_000_000 };
         assert_eq!(big.label(), "float32 (2.3% information loss, 3.4 GB)");
     }

@@ -283,10 +283,6 @@ impl Cube {
         Some(out)
     }
 
-    /// The pixel bytes of frame `i` (scan row-major), little-endian, filters undone: straight from
-    /// the file's map when they can be, else in `raw` (with `stored` for the bytes as stored).
-    /// Reusing the buffers matters: 32 cores each allocating a megabyte a frame wait for one
-    /// another in the allocator.
     /// Frames `i` to `i + k` (as many of them as are in `i`'s scan row) in one read, where they
     /// lie one after another in the file in their own byte order: the bytes, how many frames, and
     /// the distance between frames. `None` for anything else, or when the read fails (each frame
@@ -305,6 +301,10 @@ impl Cube {
         Some((bytes, k, *stride as usize))
     }
 
+    /// The pixel bytes of frame `i` (scan row-major), little-endian, filters undone: straight from
+    /// the file's map when they can be, else in `raw` (with `stored` for the bytes as stored).
+    /// Reusing the buffers matters: 32 cores each allocating a megabyte a frame wait for one
+    /// another in the allocator.
     fn raw<'a>(&'a self, i: usize, raw: &'a mut Vec<u8>, stored: &'a mut Vec<u8>, inflater: &mut flate2::Decompress) -> Result<&'a [u8], String> {
         let n = self.det[0] * self.det[1] * self.px.bytes();
         Ok(match &self.frames {

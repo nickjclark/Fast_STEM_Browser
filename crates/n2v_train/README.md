@@ -68,7 +68,7 @@ The files it needs from the Windows `lib` folder (tried with only these present)
 
 ## Mac
 
-Built and run on an M4 Pro (24 GB), 29 Nov 2026. With libtorch 2.9.0 for macOS arm64 (`libtorch-macos-arm64-2.9.0.zip`) unzipped
+Checked on an M4 Pro (24 GB). With libtorch 2.9.0 for macOS arm64 (`libtorch-macos-arm64-2.9.0.zip`) unzipped
 somewhere outside Dropbox:
 
 ```
