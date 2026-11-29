@@ -26,7 +26,7 @@ struct U {
     ntx: u32,            // tiles across
     frame: u32,          // frame of a series to show
     ntiles: u32,         // tiles per frame
-    sf: u32,             // 4 when a 4x shrunk copy exists (very large images), else 0
+    sf: u32,             // the shrunk copy's factor (4, more above 32k px) when one exists, else 0
     sw: u32,
     sh: u32,
     interp: u32,         // 1: interpolate when magnified (reduced previews)

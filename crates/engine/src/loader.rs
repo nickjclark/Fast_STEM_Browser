@@ -20,7 +20,8 @@ pub struct Loaded {
     /// `nframes` frames, one after another.
     pub data: Arc<Vec<f32>>,
     pub nframes: usize,
-    /// For images 6000 px or more across: every frame box-averaged 4 x 4, used when zoomed
+    /// For images 6000 px or more across: every frame box-averaged 4 x 4 (more above 32k px,
+    /// `small_factor`), used when zoomed
     /// far out so the GPU averages enough pixels to avoid false patterns.
     pub small: Vec<f32>,
     pub small_wh: (usize, usize),
@@ -227,22 +228,34 @@ pub fn loaded_from(key: u64, channel: usize, path: PathBuf, meta: ThumbMeta, dat
     Loaded { key, channel, path, meta, data: Arc::new(data), nframes, complete: true, shown_now: true, small, small_wh, sorted, hist, hist_range: (lo, hi), read_ms: 0.0, stats_ms, version }
 }
 
-/// 4 x 4 box average of every frame, for images 6000 px or more across (else empty).
+/// The most pixels across a shrunk copy may have: every graphics card takes 8192.
+const SMALL_SIDE: usize = 8192;
+
+/// How many times a shrunk copy of a `w` x `h` image is smaller each way: 4, or more for an image
+/// whose 4 x 4 copy would be over `SMALL_SIDE` (above 32,768 px), which had none and showed false
+/// patterns zoomed out.
+pub fn small_factor(w: usize, h: usize) -> usize {
+    [4, 8, 16, 32].into_iter().find(|k| w.max(h).div_ceil(*k) <= SMALL_SIDE).unwrap_or(64)
+}
+
+/// A box average of every frame, `small_factor` pixels each way, for images 6000 px or more
+/// across (else empty).
 pub fn shrink4(data: &[f32], w: usize, h: usize, nframes: usize) -> (Vec<f32>, (usize, usize)) {
     if w.max(h) < 6000 {
         return (Vec::new(), (0, 0));
     }
-    let (sw, sh) = (w.div_ceil(4), h.div_ceil(4));
+    let k = small_factor(w, h);
+    let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
     let mut out = vec![0f32; sw * sh * nframes];
     // One row of the shrunk copy at a time, on all cores: this also runs on the window's thread.
     out.par_chunks_mut(sw).enumerate().for_each(|(j, dst)| {
         let (f, row) = (j / sh, j % sh);
         let src = &data[f * w * h..(f + 1) * w * h];
-        let mut cnt = vec![0u8; sw];
-        for y in row * 4..((row + 1) * 4).min(h) {
+        let mut cnt = vec![0u16; sw];
+        for y in row * k..((row + 1) * k).min(h) {
             for (x, v) in src[y * w..(y + 1) * w].iter().enumerate() {
-                dst[x / 4] += *v;
-                cnt[x / 4] += 1;
+                dst[x / k] += *v;
+                cnt[x / k] += 1;
             }
         }
         for (d, c) in dst.iter_mut().zip(cnt) {
@@ -458,5 +471,17 @@ mod shrink_tests {
             assert_eq!(out, plain(&data, w, h, n), "{w} x {h} x {n}");
         }
         assert_eq!(shrink4(&[1.0; 16], 4, 4, 1).1, (0, 0));
+    }
+
+    #[test]
+    fn a_shrunk_copy_always_fits_the_graphics_card() {
+        use super::small_factor;
+        assert_eq!(small_factor(16384, 16384), 4);
+        assert_eq!(small_factor(32768, 100), 4);
+        assert_eq!(small_factor(40000, 100), 8);
+        assert_eq!(small_factor(100, 70000), 16);
+        for side in [6000usize, 32769, 65537, 131072] {
+            assert!(side.div_ceil(small_factor(side, 1)) <= 8192, "{side}");
+        }
     }
 }
