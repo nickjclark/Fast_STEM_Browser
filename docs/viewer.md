@@ -9,7 +9,7 @@ Where each part is in the code: [code_map.md](code_map.md).
 Building: [windows_build.md](windows_build.md), [mac_build.md](mac_build.md) and
 [linux_build.md](linux_build.md).
 
-With no folder on the command line the viewer opens nothing. Use **Open Folder** at the top left.
+With no folder on the command line the viewer opens nothing. Use **Open folder** at the top left.
 A folder path opens that folder. A file path opens its folder with that file selected.
 
 Options:
@@ -446,8 +446,8 @@ Design, timings and what is still to come: `docs/4dstem_design.md`.
 
 ### Opening and moving between folders
 
-- **Open:** the Open Folder button at the top left, File > Open Folder (Ctrl+O), File > Open File,
-  or drop a file or folder on the window. With nothing open, the image area offers Open Folder
+- **Open:** the Open folder button at the top left, File > Open folder (Ctrl+O), File > Open file,
+  or drop a file or folder on the window. With nothing open, the image area offers Open folder
   and the recent folders. The window's title is the selected file's name.
 - **Back, Forward, Up:** the buttons at the top of the left panel, Alt+Left, Alt+Right, Alt+Up,
   Backspace (except while typing) and the mouse's back and forward buttons. Back and Forward
@@ -479,7 +479,7 @@ Nothing, unless you turn it on in **File > Settings**, except Noise2Void's step 
 Thumbnails are kept in memory until the viewer closes. Both options are off to start with:
 
 - **Remember my folders and settings** keeps the last folder, view options and up to 10 recent
-  folders, adds File > Open Recent, and reopens the last folder at start-up if it still exists,
+  folders, adds File > Open recent, and reopens the last folder at start-up if it still exists,
   with the image you had selected. The filters on the image on screen when you closed go back on
   that image, but only in the same build of the viewer (a rebuilt or updated program starts with
   none), and only if every one of them still fits what its filter takes; otherwise there are no
@@ -768,7 +768,7 @@ its spots.
 
 **Set** applies it to this image, or with **All like it in this folder** ticked, to every image
 in the folder of the same size recorded with the same pixel size (within 0.5 %), or with none.
-**File's own** goes back. It lasts until the viewer closes. Everything uses it: filters set in
+**From file** goes back. It lasts until the viewer closes. Everything uses it: filters set in
 nm, the FFT, measurements, the scale bar, and saved files, which carry it.
 
 - **Distance:** drag a line. Its length (in pm, nm or µm, or pixels without a calibration) and
@@ -787,7 +787,7 @@ nm, the FFT, measurements, the scale bar, and saved files, which carry it.
     move the whole span, right-click it to delete it; **Clear spans** removes them all. A
     profile can have any number. They are drawn on the profile's line in the image too: the
     stretch wide, a tick at each end, and the letter.
-  **Copy the values** copies distance and value pairs as text for a
+  **Copy values** copies distance and value pairs as text for a
   spreadsheet; **Save CSV…** saves them as a file. Above the plot, the **strongest repeat along the line**: the period of the
   profile's strongest wave (between two repeats and one every four samples), which over several
   columns is their spacing along the line.

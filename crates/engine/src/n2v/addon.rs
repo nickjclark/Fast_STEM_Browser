@@ -29,7 +29,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Nvidia => "NVIDIA",
-            Kind::Cpu => "processor only",
+            Kind::Cpu => "processor-only",
             Kind::Mac => "Mac",
         }
     }

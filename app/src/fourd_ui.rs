@@ -1298,7 +1298,7 @@ impl App {
                 (Some(e), _) => format!("Can't read the patterns: {e}"),
                 // How far, in the bar at the bottom left.
                 (None, Some(_)) if f.pick.is_some() => "A rectangle's sum shows once the patterns are read".to_string(),
-                (None, Some(_)) => "Click the scan image to see a pattern; all of them show once read".to_string(),
+                (None, Some(_)) => "Click the scan image".to_string(),
                 _ => String::new(),
             };
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), p.text2);
@@ -1755,7 +1755,7 @@ impl App {
                     let text = if *r0 > 0.0 { format!("{r0:.1} – {r1:.1} px") } else { format!("{r1:.1} px") };
                     ui.label(RichText::new(text).color(p.text2));
                 }
-                if ui.small_button("×").clicked() {
+                if ui.small_button("×").on_hover_text("Delete").clicked() {
                     remove = Some(i);
                 }
             });
@@ -1783,7 +1783,7 @@ impl App {
         let mut auto = false;
         if let Some((deg, flip)) = &mut f.turn {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(deg).range(0.0..=360.0).speed(0.2).fixed_decimals(1).prefix("turn ").suffix("°"));
+                ui.add(egui::DragValue::new(deg).range(0.0..=360.0).speed(0.2).fixed_decimals(1).prefix("Turn ").suffix("°"));
                 ui.checkbox(flip, "Mirror");
                 auto = ui.small_button("Auto").clicked();
             });
@@ -1946,7 +1946,7 @@ impl App {
             // Made by itself, for PCA and NMF to start at once: no Stop of its own (it stops when its
             // data changes or the file is left).
             let (fr, what) = pg.get();
-            let what = if what.is_empty() { "Making the matrix for PCA and NMF".to_string() } else { what };
+            let what = if what.is_empty() { "Preparing PCA and NMF".to_string() } else { what };
             jobs.push((fr, what, None));
         }
         // Frames the reading had to leave at 0, and why centring or binning couldn't be done.

@@ -70,14 +70,14 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
 
 /// Keys that aren't commands, for the shortcuts window.
 const OTHER_KEYS: &[(&str, &str)] = &[
-    ("← →", "previous / next image, or nudge a setting"),
+    ("← →", "previous / next image or view, or a step of a setting"),
     ("↑ ↓", "frames, grid rows or filters"),
-    ("Esc", "close a menu, deselect filters"),
+    ("Esc", "close a menu, put a measuring tool away, deselect filters"),
     ("Home End", "first / last image"),
     ("Page Up / Down", "a screen of images"),
     ("Enter", "open the subfolder picked out"),
     ("mouse back / forward", "back / forward a folder"),
-    ("drag, wheel", "pan, zoom"),
+    ("drag, wheel, double-click", "pan, zoom, fit"),
 ];
 
 impl Command {
@@ -104,7 +104,7 @@ impl Command {
             Command::PlayPause => "play / pause a video",
             Command::PrevFrame => "previous frame",
             Command::NextFrame => "next frame",
-            Command::Undo => "undo, on the image on screen",
+            Command::Undo => "undo",
             Command::Redo => "redo",
         }
     }
@@ -120,9 +120,9 @@ impl App {
     /// Its name in a menu, which for some depends on the state.
     fn label(&self, c: Command) -> &'static str {
         match c {
-            Command::OpenFolder => "Open Folder…",
-            Command::OpenFile => "Open File…",
-            Command::TypePath => "Type a Path",
+            Command::OpenFolder => "Open folder…",
+            Command::OpenFile => "Open file…",
+            Command::TypePath => "Type a path",
             Command::Refresh => "Refresh",
             Command::Save => "Save…",
             Command::ExportTiff => "Export TIFF…",
@@ -133,7 +133,7 @@ impl App {
             Command::ActualPixels => "Actual pixels",
             Command::NextChannel => "Next channel",
             Command::KeepLayers => "Keep filters when changing image",
-            Command::KeyboardShortcuts => "Keyboard shortcuts",
+            Command::KeyboardShortcuts => "Keyboard shortcuts…",
             Command::Back => "Back",
             Command::Forward => "Forward",
             Command::Up => "Up",

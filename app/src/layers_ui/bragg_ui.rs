@@ -393,7 +393,7 @@ impl App {
                 Some(a) => match reduced(a, p.freq) {
                     None => {
                         b.first = Some(a);
-                        b.note = Some("Second spot not in line with the first".into());
+                        b.note = Some("Second spot in line with the first".into());
                         None
                     }
                     Some(r) => {
@@ -738,22 +738,22 @@ impl App {
                 } else {
                     // Its own aperture size; ↺ goes back to the shared one.
                     let mut r = obj.radius_or(o.vals[RADIUS].num());
-                    if ui.add(egui::DragValue::new(&mut r).range(1.0..=40.0).speed(0.05).fixed_decimals(1).prefix("○ ").suffix(" px")).changed() {
+                    if ui.add(egui::DragValue::new(&mut r).range(1.0..=40.0).speed(0.05).fixed_decimals(1).prefix("○ ").suffix(" px")).on_hover_text("Aperture radius").changed() {
                         obj.radius = r;
                         edited = true;
                     }
-                    if obj.radius > 0.0 && ui.small_button("↺").clicked() {
+                    if obj.radius > 0.0 && ui.small_button("↺").on_hover_text("Shared aperture").clicked() {
                         obj.radius = 0.0;
                         edited = true;
                     }
                 }
                 if matches!(obj.shape, Shape::Lattice(_)) {
-                    if ui.add_enabled(obj.order > 1, egui::Button::new(small("−".into()))).clicked() {
+                    if ui.add_enabled(obj.order > 1, egui::Button::new(small("−".into()))).on_hover_text("Order").clicked() {
                         obj.order -= 1;
                         edited = true;
                     }
                     ui.label(small(format!("{}", obj.order)));
-                    if ui.add_enabled(obj.order < MAX_ORDER, egui::Button::new(small("+".into()))).clicked() {
+                    if ui.add_enabled(obj.order < MAX_ORDER, egui::Button::new(small("+".into()))).on_hover_text("Order").clicked() {
                         obj.order += 1;
                         edited = true;
                         fit = Some(i);
@@ -770,7 +770,7 @@ impl App {
                 if matches!(obj.shape, Shape::Lattice(_)) && ui.add(fit_button("Fit")).clicked() {
                     fit = Some(i);
                 }
-                if ui.button(small("×".into())).clicked() {
+                if ui.button(small("×".into())).on_hover_text("Delete").clicked() {
                     remove = Some(i);
                 }
             });

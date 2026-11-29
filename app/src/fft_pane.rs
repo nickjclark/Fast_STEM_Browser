@@ -604,9 +604,9 @@ impl App {
 
     fn fft_caption(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, which: Which) {
         let mut text = if m.whole {
-            if m.bin > 1 { format!("FFT  ·  whole image, binned {}x", m.bin) } else { "FFT  ·  whole image".to_string() }
+            if m.bin > 1 { format!("FFT  ·  whole image, binned {0} × {0}", m.bin) } else { "FFT  ·  whole image".to_string() }
         } else {
-            format!("FFT  ·  Region {} x {} px", m.area.w, m.area.h)
+            format!("FFT  ·  region {} × {} px", m.area.w, m.area.h)
         };
         if self.fft.says_out_of_date(which) {
             text += OUT_OF_DATE;

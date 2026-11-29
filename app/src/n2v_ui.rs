@@ -588,7 +588,7 @@ impl App {
             let s = &mut u.settings;
             egui::Grid::new("n2v main").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("Steps");
-                ui.add(egui::DragValue::new(&mut s.steps).range(10..=200_000).speed(10.0)).on_hover_text("The most steps a run takes. Stop ends it sooner.");
+                ui.add(egui::DragValue::new(&mut s.steps).range(10..=200_000).speed(10.0));
                 ui.end_row();
                 ui.label("Struct length");
                 egui::ComboBox::from_id_salt("n2v struct").selected_text(s.struct_length.to_string()).show_ui(ui, |ui| {
@@ -651,7 +651,7 @@ impl App {
                         }
                     }
                     ui.label("Average flips");
-                    ui.checkbox(&mut s.average_flips, "").on_hover_text("Average the results of the four flips of the image. Four times the denoising time.");
+                    ui.checkbox(&mut s.average_flips, "").on_hover_text("4× slower");
                     ui.end_row();
                     ui.label("Update every");
                     ui.add(egui::DragValue::new(&mut s.update_seconds).range(0.2..=30.0).speed(0.1).suffix(" s"));
@@ -751,13 +751,13 @@ impl App {
         }
         let wait = if has_weights { "Wait until training ends" } else { "Train a model, or load one, first" };
         let r = ui.add_enabled(idle && has_weights, big("Use as filter", p.accent, w));
-        if r.on_hover_text("Apply this model in the filter stack, to this image or any other").on_disabled_hover_text(wait).clicked() {
+        if r.on_disabled_hover_text(wait).clicked() {
             self.n2v_for_filter();
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if training {
-                if ui.add(big("Stop", p.err, w)).on_hover_text("End the run, keeping what it has learnt").clicked() {
+                if ui.add(big("Stop", p.err, w)).clicked() {
                     self.n2v_stop();
                 }
                 return;
@@ -766,14 +766,14 @@ impl App {
             let can_continue = self.n2v.trained;
             let wide = if can_continue { w - CONTINUE_W - ui.spacing().item_spacing.x } else { w };
             let ok = problem.is_none() && self.n2v.busy.is_none();
-            let why = problem.clone().unwrap_or_else(|| "Busy: wait a moment".into());
+            let why = problem.clone().unwrap_or_else(|| "Busy".into());
             let r = ui.add_enabled(ok, big(if from_model { "Train from model" } else { "Train" }, p.accent, wide));
             if r.on_disabled_hover_text(&why).clicked() {
                 self.n2v_train(ui.ctx(), if from_model { From::Model } else { From::Scratch });
             }
             if can_continue {
                 let r = ui.add_enabled(ok, egui::Button::new(RichText::new("Continue").size(13.0)).min_size(Vec2::new(CONTINUE_W, BIG_H)));
-                if r.on_hover_text("Train a further Steps from where it stopped").on_disabled_hover_text(&why).clicked() {
+                if r.on_hover_text("Train Steps more").on_disabled_hover_text(&why).clicked() {
                     self.n2v_train(ui.ctx(), From::Current);
                 }
             }
@@ -806,7 +806,7 @@ impl App {
                         Some(t) => format!("{}/{} · {} left", st.step, st.steps, secs(t)),
                         None => format!("{}/{}", st.step, st.steps),
                     },
-                    (false, Some((n, true))) => format!("Stopped at {n}"),
+                    (false, Some((n, true))) => format!("Stopped at step {n}"),
                     (false, Some((n, false))) => format!("Done: {n} steps"),
                     _ => String::new(),
                 };
@@ -865,7 +865,7 @@ impl App {
             let _ = tx.send(Done::Sent(session.train(&settings, &frames, show, region, from, &name)));
             ctx.request_repaint();
         });
-        self.n2v.busy = Some(("Passing the frames to the trainer…", rx, Instant::now()));
+        self.n2v.busy = Some(("Starting…", rx, Instant::now()));
     }
 
     fn n2v_save_model(&mut self) {
@@ -945,7 +945,7 @@ impl App {
             let _ = tx.send(Done::ForFilter(got));
             ctx.request_repaint();
         });
-        self.n2v.busy = Some(("Handing the model over…", rx, Instant::now()));
+        self.n2v.busy = Some(("Adding the filter…", rx, Instant::now()));
     }
 
     fn n2v_done(&mut self, d: Done) {

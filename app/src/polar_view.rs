@@ -305,7 +305,7 @@ impl App {
     }
 
     fn polar_caption(&self, ui: &egui::Ui, pic: Rect, m: &FftImage, out_of_date: bool) {
-        let what = if m.whole { "whole image".to_string() } else { format!("Region {} x {} px", m.area.w, m.area.h) };
+        let what = if m.whole { "whole image".to_string() } else { format!("region {} × {} px", m.area.w, m.area.h) };
         let tail = if out_of_date { crate::fft_pane::OUT_OF_DATE } else { "" };
         let painter = ui.painter_at(pic);
         let g = painter.layout_no_wrap(format!("FFT log-polar  ·  {what}{tail}"), egui::FontId::proportional(11.0), Color32::WHITE);

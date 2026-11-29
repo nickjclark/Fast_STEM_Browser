@@ -378,7 +378,7 @@ impl App {
             }
         }
         if full {
-            ui.label(RichText::new(format!("Limit {:.2} × automatic", look.limit)).size(11.0).color(p.text3));
+            ui.label(RichText::new(format!("Limit ×{:.2}", look.limit)).size(11.0).color(p.text3));
             gamma_row(ui, &p, &mut look.gamma, 0.1..=3.0);
         }
     }

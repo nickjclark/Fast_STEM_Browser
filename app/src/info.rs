@@ -40,7 +40,7 @@ fn spectrum_lines(path: &Path) -> Vec<String> {
     match spectrum::open(path) {
         Ok(f) => f.summary(),
         Err(E::NotEmd | E::NoSpectrumImage | E::OnlineOnly) => Vec::new(),
-        Err(E::EdsOnly(what)) => vec![format!("EDS: {what} (not read yet)")],
+        Err(E::EdsOnly(what)) => vec![format!("EDS: {what} (not supported)")],
         Err(e) => vec![format!("Spectrum data: {e}")],
     }
 }

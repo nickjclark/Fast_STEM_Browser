@@ -154,7 +154,7 @@ impl App {
                         addon::set_chosen((!usual).then(|| job.folder.clone()));
                         a.note = Some(match saved {
                             Ok(()) => (format!("Installed: {} add-on, {}", done.kind.name(), size(done.bytes())), false),
-                            Err(e) => (format!("Installed, but its place couldn't be noted for next time: {e}"), true),
+                            Err(e) => (format!("Installed; its folder not remembered: {e}"), true),
                         });
                     }
                     Err(e) if e == "Cancelled" => a.note = Some(("Cancelled: nothing was kept".into(), false)),
@@ -185,9 +185,9 @@ impl App {
                     ui.label(small(format!("Graphics card: {c}")));
                 }
                 if a.confirm_remove {
-                    ui.label(RichText::new(format!("Delete the add-on ({})?", size(i.bytes()))).color(p.warn));
+                    ui.label(RichText::new(format!("Remove the add-on ({})?", size(i.bytes()))).color(p.warn));
                     ui.horizontal(|ui| {
-                        if ui.button("Delete").clicked() {
+                        if ui.button("Remove").clicked() {
                             // A trainer still running holds the libraries open.
                             self.n2v.stop_trainers();
                             let (tx, rx) = channel();
@@ -243,10 +243,10 @@ impl App {
         let all = addon::packages();
         let Some(first) = addon::suggested(card.as_deref()) else { return };
         let kind = *a.kind.get_or_insert(first.kind);
-        ui.label("Noise2Void needs its add-on: PyTorch's libraries, downloaded once from pytorch.org.");
+        ui.label("Needs the Noise2Void add-on: PyTorch's libraries, from pytorch.org.");
         match (&card, cfg!(target_os = "macos")) {
             (Some(c), _) => ui.label(small(format!("Graphics card: {c}"))),
-            (None, false) => ui.label(small("No NVIDIA graphics card found: Noise2Void would run on the processor, much more slowly".into())),
+            (None, false) => ui.label(small("No NVIDIA graphics card: runs on the processor".into())),
             (None, true) => ui.label(small(String::new())),
         };
         if all.len() > 1 {
@@ -279,7 +279,7 @@ impl App {
             Some(f) => ui.label(small(f.display().to_string())),
             None => ui.label(RichText::new("The viewer's own folder can't be written to: choose a folder").size(11.5).color(p.warn)),
         };
-        ui.label(small(format!("While it installs it needs about {} free there.", size(pkg.download + pkg.kept))));
+        ui.label(small(format!("Needs {} free while installing", size(pkg.download + pkg.kept))));
         let can = folder.as_ref().is_some_and(|f| a.can_write(f));
         if ui.add_enabled(can, egui::Button::new(format!("Download and install ({})", size(pkg.download)))).clicked() {
             let folder = folder.unwrap();

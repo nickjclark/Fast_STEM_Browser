@@ -762,7 +762,7 @@ impl App {
                 }
                 ListRes::Unreachable { generation, message } => {
                     if generation == self.open_gen {
-                        self.list_warning = Some(format!("{message}: can't reach the folder just now. Trying again."));
+                        self.list_warning = Some(format!("{message}: folder unreachable, retrying"));
                     }
                 }
                 ListRes::Reachable { generation } => {
@@ -1132,7 +1132,7 @@ impl App {
                 self.item(ui, C::OpenFolder);
                 self.item(ui, C::OpenFile);
                 if self.prefs.remember {
-                    ui.menu_button("Open Recent", |ui| {
+                    ui.menu_button("Open recent", |ui| {
                         if self.prefs.recent.is_empty() {
                             ui.add_enabled(false, egui::Button::new("No recent folders"));
                         }

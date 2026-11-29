@@ -47,7 +47,7 @@ impl App {
             }
             // Visibility.
             let eye = Rect::from_center_size(Pos2::new(rect.left() + 27.0, rect.center().y), egui::vec2(22.0, 22.0));
-            let eye_r = ui.interact(eye, ui.scope_id().with(("eye", *id)), Sense::click());
+            let eye_r = ui.interact(eye, ui.scope_id().with(("eye", *id)), Sense::click()).on_hover_text(if l.on { "Hide" } else { "Show" });
             draw_eye(ui.painter(), eye.center(), l.on, if eye_r.hovered() { p.text } else if l.on { p.text2 } else { p.text3 });
             if eye_r.clicked() {
                 toggled = Some((*id, !l.on));
@@ -55,7 +55,7 @@ impl App {
             self.layers.rects.insert(format!("eye{d}"), eye);
             // Delete.
             let del = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
-            let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click());
+            let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click()).on_hover_text("Delete");
             if del_r.hovered() {
                 ui.painter().rect_filled(del, 3.0, p.line2);
             }

@@ -254,7 +254,7 @@ impl SpectrumFile {
             })
             .collect();
         if self.eds.any() {
-            out.push(format!("EDS: {} (not read yet)", self.eds.describe()));
+            out.push(format!("EDS: {} (not supported)", self.eds.describe()));
         }
         out
     }

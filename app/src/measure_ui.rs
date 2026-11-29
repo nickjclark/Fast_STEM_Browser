@@ -565,7 +565,7 @@ impl App {
                     self.measure.scale_how = i;
                 }
             }
-            if ui.small_button("×").clicked() {
+            if ui.small_button("×").on_hover_text("Close").clicked() {
                 self.measure.set_scale = false;
             }
         });
@@ -611,7 +611,7 @@ impl App {
         let mut clear = false;
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.measure.scale_alike, "All like it in this folder");
-            clear = ui.add_enabled(by_hand.is_some(), egui::Button::new("File's own").small()).clicked();
+            clear = ui.add_enabled(by_hand.is_some(), egui::Button::new("From file").small()).clicked();
         });
         if let Some(nm) = set {
             self.hand_scales.set(&own, nm, self.measure.scale_alike);
@@ -1116,7 +1116,7 @@ impl App {
                                 it.width = w;
                             }
                         }
-                        if ui.small_button("×").clicked() {
+                        if ui.small_button("×").on_hover_text("Delete").clicked() {
                             remove = Some(n);
                         }
                     });
@@ -1142,7 +1142,7 @@ impl App {
                             let unit_s = if prof.unit == "nm" { Scale::square(1.0, "nm") } else { Scale::pixels() };
                             ui.label(RichText::new(format!("Strongest repeat {}  ({cycles:.1}×)", length_text(period, &unit_s))).size(11.5).color(p.text));
                         }
-                        if ui.small_button("Copy the values").clicked() {
+                        if ui.small_button("Copy values").clicked() {
                             let mut text = format!("distance ({})\tvalue\n", prof.unit);
                             for (x, v) in prof.position.iter().zip(&prof.value) {
                                 text += &format!("{x}\t{v}\n");

@@ -182,7 +182,7 @@ Built in stages. Each is one commit, made only when it builds and all tests pass
   draws a square or a circle on the image. Drag
   inside it to slide it, drag an edge or corner to resize it (32 px up to the image). Dragging
   outside it still pans.
-- The FFT follows live while sliding, and says what it shows, such as `Region 512 x 512 px`.
+- The FFT follows live while sliding, and says what it shows, such as `region 512 × 512 px`.
 - A region is padded to the same size as the whole image's FFT, so frequency bins line up and spots
   stay in place when the region changes.
 - Flicking keeps the region on, at the same relative position and the same size in nm (or the same

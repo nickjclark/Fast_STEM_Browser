@@ -243,7 +243,7 @@ impl App {
         if o.filter.fft_overlay() {
             ui.add_space(6.0);
             let mut show = !self.layers.extras.hide_mask;
-            if ui.checkbox(&mut show, RichText::new("Show the filter on the FFT").size(12.0)).changed() {
+            if ui.checkbox(&mut show, RichText::new("Show on FFT").size(12.0)).changed() {
                 self.layers.extras.hide_mask = !show;
             }
         }

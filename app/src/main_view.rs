@@ -314,7 +314,7 @@ impl App {
                 self.primary_drawn = true;
                 pane::paint_part(ui, rect, slot, &s, u, overlay, primary, hide_base);
                 if nothing {
-                    let text = if self.layers.compare_note(which).is_some_and(|n| n.contains("stopped")) { "Not worked out: stopped" } else { "Working out…" };
+                    let text = if self.layers.compare_note(which).is_some_and(|n| n.contains("stopped")) { "Stopped" } else { "Working…" };
                     ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), self.pal.text3);
                 }
             }
@@ -346,7 +346,7 @@ impl App {
             if which == Which::Final {
                 let arriving = (drawn != want).then(|| {
                     if want >= held {
-                        format!("Frame {} too large for the GPU  ·  showing {}", want + 1, drawn + 1)
+                        format!("Frame {} too large for the graphics card  ·  showing {}", want + 1, drawn + 1)
                     } else {
                         format!("Frame {} loading  ·  showing {}", want + 1, drawn + 1)
                     }
@@ -441,7 +441,7 @@ impl App {
                     ui.label(small(reciprocal_text(h.g, h.calibrated), p.text));
                 }
                 if self.gpu.refused.load(std::sync::atomic::Ordering::Relaxed) {
-                    ui.label(small("GPU refused part of the image".into(), p.warn));
+                    ui.label(small("The graphics card couldn't show all of the image".into(), p.warn));
                 }
             });
         });

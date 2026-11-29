@@ -525,7 +525,7 @@ impl App {
         if button(ui, "↑", self.can_up(), &crate::style::keys("Up one folder (Alt+Up)")) {
             self.go_up();
         }
-        if ui.add(egui::Button::new(RichText::new(if ui.available_width() < 150.0 { "Open" } else { "Open Folder" }).size(12.5)).min_size(egui::vec2(0.0, 22.0))).clicked() {
+        if ui.add(egui::Button::new(RichText::new(if ui.available_width() < 150.0 { "Open" } else { "Open folder" }).size(12.5)).min_size(egui::vec2(0.0, 22.0))).clicked() {
             self.pick_folder();
         }
     }
@@ -640,7 +640,7 @@ impl App {
                 None
             }
         } else if self.order.is_empty() && self.dirs.is_empty() {
-            let s = if self.filter.is_empty() { "Empty" } else { "No matches" };
+            let s = if self.filter.is_empty() { "No images" } else { "No matches" };
             Some((s.to_string(), p.text3))
         } else {
             None
@@ -665,7 +665,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Open a folder of images: EMD, DM3 and DM4, TIFF, HyperSpy, 4D-STEM").size(12.5).color(p.text2));
                 ui.add_space(14.0);
-                if ui.add(egui::Button::new(RichText::new("Open Folder…").size(14.0).color(egui::Color32::WHITE)).fill(p.accent).min_size(egui::vec2(180.0, 32.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new("Open folder…").size(14.0).color(egui::Color32::WHITE)).fill(p.accent).min_size(egui::vec2(180.0, 32.0))).clicked() {
                     self.pick_folder();
                 }
                 ui.add_space(4.0);
@@ -688,7 +688,7 @@ impl App {
         let msg = match &self.list_error {
             Some(e) => e.clone(),
             None if self.loading => "Reading folder…".to_string(),
-            None if self.order.is_empty() => "No images in this folder".to_string(),
+            None if self.order.is_empty() => "No images".to_string(),
             None => "Choose an image".to_string(),
         };
         let c = if self.list_error.is_some() { p.warn } else { p.text3 };

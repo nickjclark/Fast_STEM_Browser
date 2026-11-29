@@ -541,7 +541,7 @@ impl App {
         let label = self.save.task.as_ref().map(|t| t.label.clone()).unwrap_or_default();
         egui::Window::new("Close while saving?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_min_width(300.0);
-            ui.label(format!("{label} running"));
+            ui.label(format!("{label}…"));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 keep = ui.button("Keep saving").clicked();

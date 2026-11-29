@@ -246,7 +246,7 @@ impl App {
                     }
                 }
                 let Some(shown) = shown else {
-                    ui.label(RichText::new("Working out…").size(12.0).color(p.text3));
+                    ui.label(RichText::new("Working…").size(12.0).color(p.text3));
                     return;
                 };
                 if let Some(n) = &shown.data.note {
