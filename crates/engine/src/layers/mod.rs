@@ -406,7 +406,7 @@ pub trait Filter: Send + Sync {
         None
     }
     /// A level of the stack it also reads, besides its input (see [`Kind::Level`]). It arrives
-    /// as [`Cx::second`]. Only slow layers are given it.
+    /// as [`Cx::second`].
     fn second_input(&self, _v: &Params) -> Option<usize> {
         None
     }
@@ -519,6 +519,8 @@ impl Registry {
         r.add(filters::Sobel);
         r.add(filters::Entropy);
         r.add(filters::ChannelMix);
+        r.add(filters::Mask);
+        r.add(filters::Blend);
         r
     }
     pub fn add(&mut self, f: impl Filter + 'static) {

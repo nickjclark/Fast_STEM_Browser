@@ -674,6 +674,10 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
     // The filters this pass runs, for the bar over the whole stack.
     let running = active.iter().skip(first).filter(|l| !l.filter.slow()).count() as u32;
     let mut ran = 0u32;
+    // The image at each level made in this pass, for a layer that also reads one further down
+    // (`Filter::second_input`); one below where the pass started is worked out when asked for.
+    let mut levels: Vec<Option<Plane>> = vec![None; active.len() + 1];
+    levels[first] = Some(cur.clone());
     for (j, l) in active.iter().enumerate().skip(first) {
         stop.check()?;
         let out_key = keys[j + 1];
@@ -694,6 +698,7 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
                 cur = derive(&p, level);
             }
             sh.cache.lock().unwrap().put(level_key(out_key, level), cur.clone());
+            levels[j + 1] = Some(cur.clone());
             continue;
         }
         sh.progress.store(0, Ordering::Relaxed);
@@ -703,7 +708,18 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         }
         ran += 1;
         let note = Mutex::new(None);
-        let cx = Cx { info: &infos[j], step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: None };
+        let second = match l.filter.second_input(&l.params) {
+            Some(k) if k < j => Some(match levels[k].clone() {
+                Some(p) => p,
+                None => {
+                    let p = eval(sh, req, keys, level, k, stop)?.plane;
+                    levels[k] = Some(p.clone());
+                    p
+                }
+            }),
+            _ => None,
+        };
+        let cx = Cx { info: &infos[j], step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: second.as_ref() };
         let megapixels = (cur.w * cur.h) as f64 / 1e6;
         let started = Instant::now();
         if level == Level::Full {
@@ -735,6 +751,7 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         }
         stop.check()?;
         sh.cache.lock().unwrap().put(level_key(out_key, level), cur.clone());
+        levels[j + 1] = Some(cur.clone());
     }
     let errors = layer_errors(sh, &active, keys);
     Ok(Evaluated { plane: cur, errors })

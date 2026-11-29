@@ -30,7 +30,7 @@ Options:
 | `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
 | `--bench out.json` | Run the timing script, save the results, quit |
 | `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
-| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`) |
+| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`) |
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Test switch: put one of each measurement on the first image shown, for screenshots |
@@ -248,7 +248,7 @@ the final image. Click the bar, and Left and Right step through its views. **Sav
 
 Selecting a filter opens it on the view that suits it:
 - Split image: Gaussian, Median, Wiener (local), Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
-  correction, Mains noise, CLAHE.
+  correction, Mains noise, CLAHE, Mask, Blend.
 - Split FFT: the FFT filter, Wiener / ABSF.
 - Residual: Background flatten.
 - After: the FFT peak mask (its own layout), Strain (GPA), Sobel, Local entropy, Channel mix.
@@ -1132,6 +1132,8 @@ using, with their settings and on/off state.
 | | Sobel edges | None | Edge strength |
 | | Local entropy | Window size; square, circular or Gaussian-weighted; 32–256 grey levels | Shannon entropy in the window |
 | Channels | Channel mix | A weight for each channel of the file | Weighted sum of the filter below and the file's other channels. Only offered for files with several channels |
+| Combine | Mask | Apply to (a level of the stack: the original by default); Threshold, in % of the range, or Auto; Softness (%); Keep: Bright or Dark; Strength | Keeps the level chosen where the filter below is bright (or dark) and takes the rest away, by Strength. The filter below decides, so a blurred copy can mask the original: Gaussian, then Mask applied to the original. Auto splits the values in two (Otsu) |
+| | Blend | With (a level of the stack: the original by default); Amount | Mixes the filter below with the level chosen: Amount 0 is the filter below, 1 that level. With the original, how much of a filter to keep |
 
 Window shapes are offered where they change the result in a useful way. Median and despike have
 no Gaussian-weighted window, because a weighted median would be many times slower. CLAHE's tiles

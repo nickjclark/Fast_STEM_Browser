@@ -1890,7 +1890,7 @@ fn s_info(s: &Loaded) -> ImageInfo {
 /// another quantity is seen as it is.
 pub(crate) fn opens_on(filter_id: &str) -> ViewMode {
     match filter_id {
-        "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" => ViewMode::SplitImage,
+        "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" => ViewMode::SplitImage,
         "fft" | "fourier_noise" => ViewMode::SplitFft,
         "flatten" => ViewMode::Residual,
         _ => ViewMode::After,

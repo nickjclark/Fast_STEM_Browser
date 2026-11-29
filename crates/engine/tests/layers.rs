@@ -875,3 +875,35 @@ fn old_filter_names_still_give_their_filter() {
     assert_eq!(Registry::id_now("absf"), "fourier_noise");
     assert_eq!(Registry::id_now("median"), "median");
 }
+#[test]
+fn a_mask_from_a_blurred_copy_keeps_the_original_and_a_blend_mixes_it_back() {
+    // Left half bright with a fine checker on it, right half dark: blurred, the checker goes, so
+    // the image the mask keeps must be the original's.
+    let (w, h) = (64, 48);
+    let img: Vec<f32> = (0..w * h).map(|i| if i % w < w / 2 { 100.0 + 20.0 * ((i % w + i / w) % 2) as f32 } else { 10.0 }).collect();
+    let info = ImageInfo { w, h, channels: vec!["A".into()], ..Default::default() };
+    let src = Arc::new(Source { id: (77, 0, 0), version: 0, info: info.clone(), plane: Plane::new(w, h, img.clone()), path: PathBuf::new() });
+    let reg = Registry::builtin();
+    let blur = layer_of(&reg, "gaussian", &info, &[(0, Value::Num(2.0))]);
+    let mask = layer_of(&reg, "mask", &info, &[(2, Value::Num(0.0))]);
+    let e = engine(1 << 30);
+    e.submit(src.clone(), &[blur.clone(), mask], None, true);
+    let out = wait_full(&e, |_| true).plane;
+    for y in [5, 24, 40] {
+        assert_eq!(out.data[y * w + 5], img[y * w + 5], "kept from the original");
+        assert_eq!(out.data[y * w + 60], 0.0, "taken away");
+    }
+    // Blend with the original at 1: the original again.
+    let blend = layer_of(&reg, "blend", &info, &[(1, Value::Num(1.0))]);
+    e.submit(src, &[blur, blend], None, true);
+    let out = wait_full(&e, |p| p.plane.data[5] != 0.0).plane;
+    assert_eq!(*out.data, img);
+}
+
+fn layer_of(reg: &Registry, id: &str, info: &ImageInfo, set: &[(usize, Value)]) -> Layer {
+    let mut l = Layer::new(reg.get(id).unwrap(), info);
+    for (i, v) in set {
+        l.params[*i] = v.clone();
+    }
+    l
+}

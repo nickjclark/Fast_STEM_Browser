@@ -1271,6 +1271,177 @@ impl Filter for ChannelMix {
     }
 }
 
+// ---------------------------------------------------------------- joins: Mask and Blend
+
+/// The setting of Mask naming the level it applies to.
+pub const MASK_APPLY: usize = 0;
+const MASK_THRESHOLD: usize = 1;
+const MASK_KEEP: &[&str] = &["Bright", "Dark"];
+
+/// The finite range of `v`, and the threshold that best splits it in two (Otsu's), on 256 levels.
+fn split_level(v: &[f32]) -> Option<(f32, f32, f32)> {
+    let none = || (f32::INFINITY, f32::NEG_INFINITY);
+    let (lo, hi) = v.par_iter().filter(|x| x.is_finite()).fold(none, |(a, b), x| (a.min(*x), b.max(*x))).reduce(none, |p, q| (p.0.min(q.0), p.1.max(q.1)));
+    if !(hi > lo) {
+        return None;
+    }
+    let scale = 255.0 / (hi - lo);
+    let hist = v
+        .par_chunks(1 << 16)
+        .map(|c| {
+            let mut h = [0u64; 256];
+            for x in c.iter().filter(|x| x.is_finite()) {
+                h[(((x - lo) * scale) as usize).min(255)] += 1;
+            }
+            h
+        })
+        .reduce(|| [0u64; 256], |mut a, b| {
+            a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+            a
+        });
+    let total = hist.iter().sum::<u64>() as f64;
+    let all: f64 = hist.iter().enumerate().map(|(i, c)| i as f64 * *c as f64).sum();
+    let (mut below, mut below_sum, mut best, mut at) = (0f64, 0f64, -1f64, 0usize);
+    for (i, c) in hist.iter().enumerate().take(255) {
+        below += *c as f64;
+        below_sum += i as f64 * *c as f64;
+        let above = total - below;
+        if below == 0.0 || above == 0.0 {
+            continue;
+        }
+        let d = below_sum / below - (all - below_sum) / above;
+        let between = below * above * d * d;
+        if between > best {
+            (best, at) = (between, i);
+        }
+    }
+    Some((lo, hi, lo + (at as f32 + 1.0) / scale))
+}
+
+/// Keeps a level of the stack (Apply to) where this filter's input is bright, or dark, and takes
+/// the rest away by Strength: the input decides, so a blurred or smoothed copy below it can mask
+/// the original. Threshold in % of the input's range, or Auto (Otsu's split); Softness, also in
+/// %, makes the edge a ramp.
+pub struct Mask;
+
+impl Mask {
+    fn threshold(p: &Plane, v: &Params) -> Option<(f32, f32, f32)> {
+        let (lo, hi, auto) = split_level(&p.data)?;
+        let t = v[MASK_THRESHOLD].num();
+        Some((lo, hi, if t.is_nan() { auto } else { lo + (t / 100.0) as f32 * (hi - lo) }))
+    }
+}
+
+impl Filter for Mask {
+    fn group(&self) -> &'static str {
+        "Combine"
+    }
+    fn id(&self) -> &'static str {
+        "mask"
+    }
+    fn name(&self) -> &'static str {
+        "Mask"
+    }
+    fn main_settings(&self) -> &'static [usize] {
+        &[MASK_THRESHOLD, 4]
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![
+            ParamDef { label: "Apply to", kind: Kind::Level, default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Threshold", kind: Kind::Auto { min: 0.0, max: 100.0, log: false, int: false, unit: Unit::None }, default: Value::Num(f64::NAN), show_if: None },
+            num("Softness", 0.0, 50.0, false, false, Unit::None, 5.0),
+            choice("Keep", MASK_KEEP, 0),
+            num("Strength", 0.0, 1.0, false, false, Unit::None, 1.0),
+        ]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let t = v[MASK_THRESHOLD].num();
+        let at = if t.is_nan() { "Auto".to_string() } else { format!("{t:.0} %") };
+        let keep = if v[3].choice() == 0 { "above" } else { "below" };
+        format!("keeps {keep} {at}, strength {:.2}", v[4].num())
+    }
+    fn second_input(&self, v: &Params) -> Option<usize> {
+        Some(v[MASK_APPLY].choice())
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        // Auto's threshold comes from the whole input.
+        None
+    }
+    fn live_tool_data(&self) -> bool {
+        true
+    }
+    fn tool_data(&self, input: &Plane, v: &Params, _: &ImageInfo, _: &Stop) -> Result<ToolData, FilterError> {
+        let values = Mask::threshold(input, v).map(|(lo, hi, t)| vec![(MASK_THRESHOLD, (100.0 * (t - lo) / (hi - lo)) as f64)]).unwrap_or_default();
+        Ok(ToolData { values, ..Default::default() })
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        require_finite_for(p, "Mask")?;
+        let target = cx.second.unwrap_or(p);
+        if (target.w, target.h) != (p.w, p.h) {
+            return Err(FilterError::Msg("The level it applies to is another size: a crop, bin or rotate lies between".into()));
+        }
+        let Some((lo, hi, t)) = Mask::threshold(p, v) else { return Ok(target.data.to_vec()) };
+        let soft = (v[2].num() / 100.0) as f32 * (hi - lo);
+        let (bright, s) = (v[3].choice() == 0, v[4].num() as f32);
+        Ok(target
+            .data
+            .par_iter()
+            .zip(p.data.par_iter())
+            .map(|(a, m)| {
+                let x = if bright { m - t } else { t - m };
+                let keep = if soft > 0.0 { (0.5 + x / soft).clamp(0.0, 1.0) } else if x >= 0.0 { 1.0 } else { 0.0 };
+                a * (1.0 - s * (1.0 - keep))
+            })
+            .collect())
+    }
+}
+
+/// The setting of Blend naming the level mixed in.
+pub const BLEND_WITH: usize = 0;
+
+/// This filter's input mixed with a level of the stack below it: Amount 0 is the input, 1 the
+/// level (the original, by default: how much of a filter to keep).
+pub struct Blend;
+
+impl Filter for Blend {
+    fn group(&self) -> &'static str {
+        "Combine"
+    }
+    fn id(&self) -> &'static str {
+        "blend"
+    }
+    fn name(&self) -> &'static str {
+        "Blend"
+    }
+    fn main_settings(&self) -> &'static [usize] {
+        &[1]
+    }
+    fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
+        vec![ParamDef { label: "With", kind: Kind::Level, default: Value::Choice(0), show_if: None }, num("Amount", 0.0, 1.0, false, false, Unit::None, 0.5)]
+    }
+    fn summary(&self, v: &Params, _: &ImageInfo) -> String {
+        let with = match v[BLEND_WITH].choice() {
+            0 => "the original".to_string(),
+            k => format!("level {k}"),
+        };
+        format!("{:.0} % {with}", 100.0 * v[1].num())
+    }
+    fn second_input(&self, v: &Params) -> Option<usize> {
+        Some(v[BLEND_WITH].choice())
+    }
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        Some(0)
+    }
+    fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
+        let other = cx.second.unwrap_or(p);
+        if (other.w, other.h) != (p.w, p.h) {
+            return Err(FilterError::Msg("That level is another size: a crop, bin or rotate lies between".into()));
+        }
+        let t = v[1].num() as f32;
+        Ok(p.data.par_iter().zip(other.data.par_iter()).map(|(a, b)| a + t * (b - a)).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::NoChannels;
