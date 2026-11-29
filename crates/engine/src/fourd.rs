@@ -287,6 +287,24 @@ impl Cube {
     /// the file's map when they can be, else in `raw` (with `stored` for the bytes as stored).
     /// Reusing the buffers matters: 32 cores each allocating a megabyte a frame wait for one
     /// another in the allocator.
+    /// Frames `i` to `i + k` (as many of them as are in `i`'s scan row) in one read, where they
+    /// lie one after another in the file in their own byte order: the bytes, how many frames, and
+    /// the distance between frames. `None` for anything else, or when the read fails (each frame
+    /// is then read by itself, and any it can't read is counted).
+    fn raw_run<'a>(&'a self, i: usize, k: usize, buf: &'a mut Vec<u8>) -> Option<(&'a [u8], usize, usize)> {
+        let Frames::Strided { first, stride, big, skip, row } = &self.frames else { return None };
+        let sw = self.scan[1].max(1);
+        let k = k.min(sw - i % sw).min(self.frames().saturating_sub(i));
+        if k < 2 || *big && self.px.bytes() > 1 {
+            return None;
+        }
+        let n = (self.det[0] * self.det[1] * self.px.bytes()) as u64;
+        let f = skip + (i / sw) * row + i % sw;
+        let len = (k as u64 - 1) * stride + n;
+        let bytes = self.data.bytes(first + f as u64 * stride, len, buf).ok()?;
+        Some((bytes, k, *stride as usize))
+    }
+
     fn raw<'a>(&'a self, i: usize, raw: &'a mut Vec<u8>, stored: &'a mut Vec<u8>, inflater: &mut flate2::Decompress) -> Result<&'a [u8], String> {
         let n = self.det[0] * self.det[1] * self.px.bytes();
         Ok(match &self.frames {
@@ -576,31 +594,58 @@ impl Cube {
         let unread = std::sync::atomic::AtomicUsize::new(0);
         let first_unread: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
         let most_unread = (n / 100).max(16);
-        // Stage one: frames g0.. of one group, unpacked into `buf` frame after frame.
+        // Frame `i`'s total noted; counted as each frame is unpacked, and again as its group is
+        // turned round: `done` goes to twice the frames, smoothly (it went in 1 GB steps).
+        let note = |i: usize, total: f32| {
+            if let Some(s) = sums.and_then(|s| s.get(i)) {
+                s.store(total.to_bits(), Ordering::Relaxed);
+            }
+            done.fetch_add(1, Ordering::Relaxed);
+        };
+        // One frame read by itself.
+        let one = |i: usize, sc: &mut Scratch, dst: &mut [T]| -> Result<(), String> {
+            let total = match frame(i, sc, dst) {
+                Ok(t) => t,
+                Err(e) => {
+                    dst.fill(T::default());
+                    let k = unread.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut first = first_unread.lock().unwrap();
+                    let first = first.get_or_insert_with(|| format!("frame {i}: {e}"));
+                    if k > most_unread {
+                        return Err(format!("{k} frames can't be read; the first, {first}"));
+                    }
+                    0.0
+                }
+            };
+            note(i, total);
+            Ok(())
+        };
+        let raw_n = self.det[0] * self.det[1];
+        // Stage one: frames g0.. of one group, unpacked into `buf` frame after frame, `RUN` frames
+        // to a task. Frames side by side in the file (8-bit, along a scan row of a MIB) come in one
+        // read: a read for each 256 KB frame reached 2.2 to 2.9 GB a second from an M4 Pro's disk,
+        // 16 at a time 3.9 to 4.5.
         let unpack = |g0: usize, buf: &mut [T]| -> Result<usize, String> {
             let m = group.min(n - g0);
-            buf[..m * per].par_chunks_mut(per).enumerate().try_for_each_init(Scratch::new, |sc, (f, dst)| -> Result<(), String> {
-                stop.check().map_err(|_| "stopped".to_string())?;
-                let i = g0 + f;
-                let total = match frame(i, sc, dst) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        dst.fill(T::default());
-                        let k = unread.fetch_add(1, Ordering::Relaxed) + 1;
-                        let mut first = first_unread.lock().unwrap();
-                        let first = first.get_or_insert_with(|| format!("frame {i}: {e}"));
-                        if k > most_unread {
-                            return Err(format!("{k} frames can't be read; the first, {first}"));
+            buf[..m * per].par_chunks_mut(per * RUN).enumerate().try_for_each_init(Scratch::new, |sc, (c, dsts)| -> Result<(), String> {
+                let (i0, k) = (g0 + c * RUN, dsts.len() / per);
+                let mut j = 0;
+                while j < k {
+                    stop.check().map_err(|_| "stopped".to_string())?;
+                    if bytes {
+                        if let Some((block, run, stride)) = self.raw_run(i0 + j, k - j, &mut sc.stored) {
+                            for t in 0..run {
+                                let r = &block[t * stride..t * stride + raw_n];
+                                bin_bytes_into(r, self.det[1], bin, dh, dw, &mut dsts[(j + t) * per..(j + t + 1) * per]);
+                                note(i0 + j + t, r.iter().map(|v| *v as u32).sum::<u32>() as f32);
+                            }
+                            j += run;
+                            continue;
                         }
-                        0.0
                     }
-                };
-                if let Some(s) = sums.and_then(|s| s.get(i)) {
-                    s.store(total.to_bits(), Ordering::Relaxed);
+                    one(i0 + j, sc, &mut dsts[j * per..(j + 1) * per])?;
+                    j += 1;
                 }
-                // Counted as each frame is unpacked, and again as its group is turned round:
-                // `done` goes to twice the frames, smoothly (it went in 1 GB steps).
-                done.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             })?;
             Ok(m)
@@ -647,6 +692,8 @@ impl Cube {
 
 /// The most a group of frames being held takes in memory.
 const GROUP_BYTES: usize = 1 << 30;
+/// Frames unpacked by one task while holding, read together where they lie together.
+const RUN: usize = 16;
 
 /// Frames per block of the summed images, for one core.
 const BLOCK: usize = 64;
@@ -715,6 +762,13 @@ fn bin_bytes_into<T: Cell>(f: &[u8], w: usize, bin: usize, dh: usize, dw: usize,
         }
         return;
     }
+    match bin {
+        2 => return bin_bytes_fixed::<T, 2>(f, w, dh, dw, dst),
+        4 => return bin_bytes_fixed::<T, 4>(f, w, dh, dw, dst),
+        8 => return bin_bytes_fixed::<T, 8>(f, w, dh, dw, dst),
+        16 => return bin_bytes_fixed::<T, 16>(f, w, dh, dw, dst),
+        _ => {}
+    }
     let mut row = vec![0u32; dw];
     for oy in 0..dh {
         row.fill(0);
@@ -725,6 +779,24 @@ fn bin_bytes_into<T: Cell>(f: &[u8], w: usize, bin: usize, dh: usize, dw: usize,
         }
         for (d, v) in dst[oy * dw..(oy + 1) * dw].iter_mut().zip(&row) {
             *d = T::of(*v as f32);
+        }
+    }
+}
+
+/// `bin_bytes_into` for a bin size known when compiled: the rows added as 16-bit integers (at
+/// most 255 x 16 x 16 = 65,280), then `B` at a time across. Dividing by a bin size known only
+/// when running managed 0.75 GB a second on a core, this 12.
+fn bin_bytes_fixed<T: Cell, const B: usize>(f: &[u8], w: usize, dh: usize, dw: usize, dst: &mut [T]) {
+    let mut col = vec![0u16; dw * B];
+    for oy in 0..dh {
+        col.fill(0);
+        for y in oy * B..(oy + 1) * B {
+            for (c, v) in col.iter_mut().zip(&f[y * w..y * w + dw * B]) {
+                *c += *v as u16;
+            }
+        }
+        for (d, c) in dst[oy * dw..(oy + 1) * dw].iter_mut().zip(col.chunks_exact(B)) {
+            *d = T::of(c.iter().sum::<u16>() as f32);
         }
     }
 }
@@ -1551,6 +1623,43 @@ mod tests {
         // Evenly spaced: no rows found.
         assert_eq!(mib_rows(&(0..50).map(|i| Some(i as f64 * 0.001)).collect::<Vec<_>>()), None);
         assert_eq!(mib_time(b"MQ1,000001,00768,04,0512,0512,U08,   2x2,0F,2024-01-26 09:49:54.409794,0.0006"), Some(9.0 * 3600.0 + 49.0 * 60.0 + 54.409794));
+    }
+
+    #[test]
+    fn a_merlin_scan_with_flyback_frames_is_held_binned_as_its_frames_say() {
+        // 8-bit 8 x 8 frames behind 64-byte headers: 3 frames before the scan, then 5 rows of 6
+        // with one flyback frame each, so a row's frames are read together and never past it.
+        let dir = std::env::temp_dir().join(format!("stem_mib_rows_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows.mib");
+        let (skip, row, sw, sh, side) = (3usize, 7usize, 6usize, 5usize, 8usize);
+        let n = skip + sh * row;
+        let px = |f: usize, p: usize| ((f * 31 + p * 7 + f * p) % 256) as u8;
+        let mut bytes = Vec::new();
+        for f in 0..n {
+            bytes.extend([b'H'; 64]);
+            bytes.extend((0..side * side).map(|p| px(f, p)));
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let c = Cube { scan: [sh, sw], det: [side, side], px: Px::U8, scan_step: None, det_step: None, mask: None, quad: false, data: Data::handles(&path).unwrap(), frames: Frames::Strided { first: 64, stride: 64 + 64, big: true, skip, row } };
+        for bin in [1, 2, 3, 4, 8] {
+            let held = c.hold(bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
+            let d = side / bin;
+            for y in 0..sh {
+                for x in 0..sw {
+                    let f = skip + y * row + x;
+                    let want: Vec<f32> = (0..d * d)
+                        .map(|q| {
+                            let (oy, ox) = (q / d, q % d);
+                            (0..bin * bin).map(|k| px(f, (oy * bin + k / bin) * side + ox * bin + k % bin) as f32).sum()
+                        })
+                        .collect();
+                    assert_eq!(held.pattern(y, x), want, "bin {bin}, scan ({y}, {x})");
+                }
+            }
+        }
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
