@@ -395,7 +395,7 @@ impl Bordered {
         let tau = std::f64::consts::TAU;
         let phases = |n: usize, o: usize, f: fn(&Wave) -> f64| -> Vec<Vec<C>> {
             waves
-                .iter()
+                .par_iter()
                 .map(|v| {
                     (0..n)
                         .map(|i| {
@@ -408,9 +408,16 @@ impl Bordered {
         };
         let (px, py) = (phases(self.w, self.x0, |v| v.fx), phases(self.h, self.y0, |v| v.fy));
         // The x phases column by column, every wave's together, so the sum over waves at a pixel
-        // reads one run of memory: 18 ms instead of 30 at 2048 px on 2 threads.
-        let nw = waves.len();
-        let pxt: Vec<C> = (0..self.w).flat_map(|x| px.iter().map(move |p| p[x])).collect();
+        // reads one run of memory: 18 ms instead of 30 at 2048 px on 2 threads. Real and imaginary
+        // parts apart, padded with zeros to a multiple of 8 waves, so that sum runs in 8 lanes
+        // instead of one chain of adds (38 to 25 ms at 4096 px on 2 threads).
+        let nw = (waves.len().div_ceil(8) * 8).max(8);
+        let (mut pre, mut pim) = (vec![0f32; self.w * nw], vec![0f32; self.w * nw]);
+        pre.par_chunks_mut(nw).zip(pim.par_chunks_mut(nw)).enumerate().for_each(|(x, (a, b))| {
+            for (k, p) in px.iter().enumerate() {
+                (a[k], b[k]) = (p[x].re, p[x].im);
+            }
+        });
         let cols: Vec<usize> = (0..self.w).map(|x| reflect(x as isize - self.x0 as isize, w)).collect();
         // Bordered column of the reflected pixel, to look up its wave phases.
         let back: Vec<usize> = cols.iter().map(|c| c + self.x0).collect();
@@ -419,19 +426,27 @@ impl Bordered {
             let sy = reflect(y as isize - self.y0 as isize, h);
             let row = &src[sy * w..(sy + 1) * w];
             let inside_row = y >= self.y0 && y < self.y0 + h;
-            let here: Vec<C> = waves.iter().zip(&py).map(|(v, p)| v.c * p[y]).collect();
-            let there: Vec<C> = waves.iter().zip(&py).map(|(v, p)| v.c * p[sy + self.y0]).collect();
+            // This row's and its reflection's wave terms, real and imaginary parts apart.
+            let (mut hr, mut hi, mut tr, mut ti) = (vec![0f32; nw], vec![0f32; nw], vec![0f32; nw], vec![0f32; nw]);
+            for (k, (v, p)) in waves.iter().zip(&py).enumerate() {
+                let (a, b) = (v.c * p[y], v.c * p[sy + self.y0]);
+                (hr[k], hi[k], tr[k], ti[k]) = (a.re, a.im, b.re, b.im);
+            }
+            let (hr, hi, tr, ti) = (hr.as_chunks::<8>().0, hi.as_chunks::<8>().0, tr.as_chunks::<8>().0, ti.as_chunks::<8>().0);
             for (x, v) in o.iter_mut().enumerate() {
                 *v = row[cols[x]];
                 if inside_row && x >= self.x0 && x < self.x0 + w {
                     continue;
                 }
-                let (a, b) = (&pxt[x * nw..(x + 1) * nw], &pxt[back[x] * nw..(back[x] + 1) * nw]);
-                let mut d = 0f32;
-                for k in 0..nw {
-                    d += here[k].re * a[k].re - here[k].im * a[k].im - (there[k].re * b[k].re - there[k].im * b[k].im);
+                let (ar, ai) = (pre[x * nw..(x + 1) * nw].as_chunks::<8>().0, pim[x * nw..(x + 1) * nw].as_chunks::<8>().0);
+                let (br, bi) = (pre[back[x] * nw..(back[x] + 1) * nw].as_chunks::<8>().0, pim[back[x] * nw..(back[x] + 1) * nw].as_chunks::<8>().0);
+                let mut d = [0f32; 8];
+                for c in 0..ar.len() {
+                    for l in 0..8 {
+                        d[l] += hr[c][l] * ar[c][l] - hi[c][l] * ai[c][l] - (tr[c][l] * br[c][l] - ti[c][l] * bi[c][l]);
+                    }
                 }
-                *v += d;
+                *v += ((d[0] + d[4]) + (d[1] + d[5])) + ((d[2] + d[6]) + (d[3] + d[7]));
             }
         });
         out
