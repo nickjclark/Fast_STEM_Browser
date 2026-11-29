@@ -723,8 +723,8 @@ alone, to the clipboard.
   holds. Frames not yet processed are processed as they are written, with progress.
 - **If a filter fails** on any frame, the save stops, names the filter and frame, and writes nothing.
   A quick Patch-PCA preview is never saved: the full calculation runs instead.
-- **TIFF** is 32-bit float, which keeps the values, or 16-bit, which scales the data's range to
-  0–65535. **PNG** and the clipboard use the colour map and contrast
+- **TIFF** is Exact, in the data's own type (a 16-bit image stays 16-bit; a filtered image is
+  32-bit float), or 16-bit, which scales the data's range to 0–65535. **PNG** and the clipboard use the colour map and contrast
   on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
 - **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
   save leaves nothing behind. Each output keeps the files it has already written, and says how

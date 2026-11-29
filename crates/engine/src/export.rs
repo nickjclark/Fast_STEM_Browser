@@ -907,7 +907,7 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 Ok(Outcome { path: Some(rep.path), bytes: rep.file_bytes, notes: rep.notes, image: None })
             }
             Format::Tiff { sixteen_bit } => {
-                let depth = if sixteen_bit { TiffDepth::U16(U16Scaling::Auto) } else { TiffDepth::Float32 };
+                let depth = if sixteen_bit { TiffDepth::U16(U16Scaling::Auto) } else { TiffDepth::Native };
                 let p = tiff::export_tiff(&r.path, &signals[0], &TiffOptions { depth, if_exists: r.if_exists }, &job).map_err(why)?;
                 let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 Ok(Outcome { path: Some(p), bytes, ..Default::default() })

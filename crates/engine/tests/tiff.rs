@@ -242,6 +242,35 @@ fn the_viewers_own_tiffs_read_back_with_their_calibration() {
 }
 
 #[test]
+fn exact_tiffs_keep_the_data_s_own_type_and_values() {
+    // Each type written as it is (no wider than the data), read back as the same type and values.
+    let d = folder("exact_types");
+    fn check<T: save_core::Element + Copy + Into<f64>>(d: &Path, name: &str, px: reader::Px, data: &[T]) {
+        let p = d.join(format!("{name}.tif"));
+        export_tiff(&p, &Signal::image(name, H, W, data), &TiffOptions { depth: TiffDepth::Native, if_exists: IfExists::Replace }, &Job::new()).unwrap();
+        assert!(std::fs::metadata(&p).unwrap().len() < (H * W * size_of::<T>()) as u64 + 1024, "{name}: larger than its pixels");
+        let im = reader::open(&p, 0).unwrap();
+        assert_eq!((im.w, im.h, im.px), (W, H, px), "{name}");
+        let back = im.frame().unwrap();
+        for (got, want) in back.iter().zip(data) {
+            assert_eq!(*got as f64, (*want).into() as f32 as f64, "{name}");
+        }
+    }
+    check(&d, "u8", reader::Px::U8, &(0..H * W).map(|i| (i * 7) as u8).collect::<Vec<u8>>());
+    check(&d, "u16", reader::Px::U16, &(0..H * W).map(|i| (i * 2000) as u16).collect::<Vec<u16>>());
+    check(&d, "i16", reader::Px::I16, &(0..H * W).map(|i| i as i16 * 900 - 12000).collect::<Vec<i16>>());
+    check(&d, "u32", reader::Px::U32, &(0..H * W).map(|i| i as u32 * 140_000).collect::<Vec<u32>>());
+    check(&d, "f32", reader::Px::F32, &(0..H * W).map(|i| i as f32 * 0.37 - 4.0).collect::<Vec<f32>>());
+    // A series: every frame.
+    let raw: Vec<u16> = (0..3 * H * W).map(|i| i as u16 * 11).collect();
+    let p = d.join("series.tif");
+    export_tiff(&p, &Signal::series("Series", 3, H, W, &raw), &TiffOptions { depth: TiffDepth::Native, if_exists: IfExists::Replace }, &Job::new()).unwrap();
+    let im = reader::open(&p, 0).unwrap();
+    assert_eq!((im.frames, im.px), (3, reader::Px::U16));
+    assert_eq!(im.frames_up_to(3).unwrap(), raw.iter().map(|v| *v as f32).collect::<Vec<_>>());
+}
+
+#[test]
 fn a_strip_over_128_mib_opens() {
     // The viewer's 16-bit export of an 8200 x 8200 image: one strip of 134 MB, with a value mapping,
     // so the reader decodes it rather than reading the file directly.

@@ -624,7 +624,7 @@ impl App {
                 }
                 if d.kind == Kind::Tiff {
                     ui.horizontal(|ui| {
-                        if ui.selectable_label(!d.sixteen_bit, "32-bit float").clicked() {
+                        if ui.selectable_label(!d.sixteen_bit, "Exact").clicked() {
                             d.sixteen_bit = false;
                         }
                         if ui.selectable_label(d.sixteen_bit, "16-bit").clicked() {

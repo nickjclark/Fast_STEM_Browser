@@ -27,6 +27,9 @@ pub enum U16Scaling {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TiffDepth {
+    /// The data's own type, written as it is: a 16-bit image stays 16-bit integers, a filtered
+    /// result (32-bit floats) stays 32-bit float. No more precision than the data has.
+    Native,
     Float32,
     U16(U16Scaling),
 }
@@ -39,7 +42,7 @@ pub struct TiffOptions {
 
 impl Default for TiffOptions {
     fn default() -> Self {
-        TiffOptions { depth: TiffDepth::Float32, if_exists: IfExists::Refuse }
+        TiffOptions { depth: TiffDepth::Native, if_exists: IfExists::Refuse }
     }
 }
 
@@ -102,7 +105,7 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
     if s.pixel_type.is_complex() {
         return Err(SaveError::Invalid("Complex images can't be saved as TIFF".into()));
     }
-    let bytes_per = match opt.depth { TiffDepth::Float32 => 4u64, TiffDepth::U16(_) => 2 };
+    let bytes_per = match opt.depth { TiffDepth::Native => s.pixel_type.bytes() as u64, TiffDepth::Float32 => 4u64, TiffDepth::U16(_) => 2 };
     let frame_bytes = w as u64 * h as u64 * bytes_per;
     if frame_bytes > u32::MAX as u64 {
         return Err(SaveError::Invalid("One frame is too large for a TIFF file".into()));
@@ -111,7 +114,7 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
 
     // Find the 16-bit mapping first: it can need a pass through all the data.
     let mapping = match opt.depth {
-        TiffDepth::Float32 => None,
+        TiffDepth::Native | TiffDepth::Float32 => None,
         TiffDepth::U16(U16Scaling::Exact) => Some((0.0, 1.0)),
         TiffDepth::U16(U16Scaling::Range { min, max }) => {
             if !(max > min) || !min.is_finite() || !max.is_finite() {
@@ -159,7 +162,19 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
         for v in [xres.0, xres.1, yres.0, yres.1] {
             f.write_all(&v.to_le_bytes())?;
         }
-        let (bits, format) = match opt.depth { TiffDepth::Float32 => (32u32, 3u32), TiffDepth::U16(_) => (16, 1) };
+        let (bits, format) = match opt.depth {
+            TiffDepth::Native => {
+                use PixelType::*;
+                let format = match s.pixel_type {
+                    U8 | U16 | U32 | U64 => 1u32,
+                    I8 | I16 | I32 | I64 => 2,
+                    _ => 3,
+                };
+                (8 * s.pixel_type.bytes() as u32, format)
+            }
+            TiffDepth::Float32 => (32u32, 3u32),
+            TiffDepth::U16(_) => (16, 1),
+        };
         for i in 0..n_ifds {
             let strip = data_off + i as u64 * frame_bytes;
             let (d_count, d_off) = if i == 0 { (desc_len as u32, desc_off as u32) } else { (2, u32::from_le_bytes(*b"-\0\0\0")) };
@@ -201,6 +216,11 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
             for y0 in (0..h).step_by(band) {
                 job.check()?;
                 s.read_rows(frame, y0, band.min(h - y0), &mut raw)?;
+                if opt.depth == TiffDepth::Native {
+                    // In the machine's byte order, which is little-endian like the file ("II").
+                    f.write_all(&raw)?;
+                    continue;
+                }
                 match mapping {
                     None => {
                         to_f32(s.pixel_type, &raw, &mut floats);
