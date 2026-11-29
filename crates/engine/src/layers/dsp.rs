@@ -266,12 +266,46 @@ fn select_bit<const BMI: bool>(v: u64, k: u32) -> u32 {
     if BMI {
         return unsafe { std::arch::x86_64::_pdep_u64(1u64 << k, v) }.trailing_zeros();
     }
-    let mut v = v;
-    for _ in 0..k {
-        v &= v - 1;
-    }
-    v.trailing_zeros()
+    select_bit_broadword(v, k)
 }
+
+/// The `k`-th set bit of `v` without BMI2 (Apple silicon, ARM Linux, older x86): each byte's
+/// count of set bits by arithmetic, the byte holding the bit found in one step, then a table
+/// for the bit within that byte. Clearing bits one at a time took up to 63 steps, each waiting
+/// on the last.
+#[inline(always)]
+fn select_bit_broadword(v: u64, k: u32) -> u32 {
+    const L8: u64 = 0x0101_0101_0101_0101;
+    const H8: u64 = 0x8080_8080_8080_8080;
+    let mut s = v - ((v >> 1) & 0x5555_5555_5555_5555);
+    s = (s & 0x3333_3333_3333_3333) + ((s >> 2) & 0x3333_3333_3333_3333);
+    s = (s + (s >> 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+    // Byte i: the set bits in bytes 0 to i (at most 64, so the top bit of each byte is free).
+    let upto = s.wrapping_mul(L8);
+    // The top bit of byte i is set where more than k bits are in bytes 0 to i.
+    let more = ((upto | H8) - (k as u64 + 1) * L8) & H8;
+    let byte = more.trailing_zeros() >> 3;
+    let before = ((upto << 8) >> (8 * byte)) as u32 & 0xFF;
+    8 * byte + SELECT_IN_BYTE[(((v >> (8 * byte)) & 0xFF) as usize) * 8 + (k - before) as usize] as u32
+}
+
+/// Entry `b * 8 + k`: the position of the k-th set bit of byte b (8 where b has no such bit).
+static SELECT_IN_BYTE: [u8; 2048] = {
+    let mut t = [8u8; 2048];
+    let mut b = 0;
+    while b < 256 {
+        let (mut k, mut bit) = (0, 0);
+        while bit < 8 {
+            if b & (1 << bit) != 0 {
+                t[b * 8 + k] = bit as u8;
+                k += 1;
+            }
+            bit += 1;
+        }
+        b += 1;
+    }
+    t
+};
 
 /// Buffers reused between tiles.
 #[derive(Default)]
@@ -1295,6 +1329,55 @@ pub fn crop(src: &[f32], w: usize, x0: usize, y0: usize, cw: usize, ch: usize) -
         o.copy_from_slice(&src[a..a + cw]);
     });
     out
+}
+
+#[cfg(test)]
+mod median_tests {
+    use super::*;
+
+    #[test]
+    fn the_broadword_bit_select_finds_every_bit() {
+        let mut v = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..20000 {
+            v ^= v << 13;
+            v ^= v >> 7;
+            v ^= v << 17;
+            // Sparse and dense words as well as even ones.
+            for w in [v, v & (v >> 3) & (v >> 5), v | (v << 1) | (v << 2), u64::MAX, 1 << (v % 64)] {
+                let mut x = w;
+                for k in 0..w.count_ones() {
+                    assert_eq!(select_bit_broadword(w, k), x.trailing_zeros(), "{w:#x} bit {k}");
+                    x &= x - 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn median_matches_sorting_each_window() {
+        let (w, h) = (75, 70);
+        // Many equal values, so ties are covered.
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 7919 + i * i * 31) % 53) as f32).collect();
+        for shape in [Shape::Square, Shape::Circle] {
+            for r in [1, 2, 3, 6] {
+                let got = median_shaped(&src, w, h, r, shape, &Stop::never()).unwrap();
+                let spans = half_widths(r, shape);
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut v = Vec::new();
+                        for (k, &s) in spans.iter().enumerate() {
+                            let sy = reflect(y as isize + k as isize - r as isize, h);
+                            for dx in -(s as isize)..=s as isize {
+                                v.push(src[sy * w + reflect(x as isize + dx, w)]);
+                            }
+                        }
+                        v.sort_by(f32::total_cmp);
+                        assert_eq!(got[y * w + x], v[(v.len() - 1) / 2], "{shape:?} r {r} at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
