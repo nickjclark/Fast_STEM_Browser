@@ -153,6 +153,18 @@ with the 2.3 GB of packed frames beside it), from asking to the result on screen
 | SSB | 0.2 s | 1.04 s |
 | Centred and binned 2 x 2, then the bright field | 1.6 s | 4.0 s |
 
+The real 094941 MIB (64,770 frames of 512 x 512, 17 GB) in the window, the binning chosen from
+the free memory: held binned 4 x 4 in 5.7 s with every frame packed beside it in 2.33 GB.
+
+| | Binned 4 x 4 | Full size |
+|---|---|---|
+| Bright-field disc | 17 ms | 1.20 s |
+| A rectangle's sum of patterns | 15 ms | 0.38 s |
+| Centre of mass | 17 ms | 1.29 s |
+| PCA / NMF, 8 components | 0.4 s / 0.9 s | 10.8 s / 14.0 s |
+| SSB | 0.23 s | 1.06 s |
+| Centred and binned 2 x 2, then the bright field | 1.3 s | 3.7 s |
+
 How it got there:
 - PCA's passes first took 3 times as long as unpacking. Sharing a pass out equally over the
   cores left the M4 Pro's 4 slower cores holding the rest up; small stretches taken as cores come
