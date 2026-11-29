@@ -359,8 +359,15 @@ impl Table {
             gpu_core::Elem::U16 => 2,
             gpu_core::Elem::F32 => 4,
         };
+        let host = host_budget(size);
+        // A card sharing main memory (a Mac's) that can't keep the whole matrix makes it again
+        // for every product. On an M4 Pro that was 3 to 7 times slower than the processor, whose
+        // products are as fast as the card's there.
+        if gpu.shared_memory && size > host {
+            return;
+        }
         let done = |f: f64| super::report(f as f32, "Putting the data on the graphics card");
-        if let Ok(m) = gpu_core::Matrix::new(&gpu, self.n, self.p(), elem, CARD_BUDGET, host_budget(size), &|j, out| self.fill(j, out), &done) {
+        if let Ok(m) = gpu_core::Matrix::new(&gpu, self.n, self.p(), elem, CARD_BUDGET, host, &|j, out| self.fill(j, out), &done) {
             self.card = Some(m);
             self.card_name = Some(gpu.name.clone());
         }
