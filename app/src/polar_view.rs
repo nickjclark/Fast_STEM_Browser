@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use browse_core::layers::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::compare::Which;
 use crate::display::Active;
@@ -192,14 +192,14 @@ impl App {
             v.y = [v.y[0] + dy, v.y[1] + dy];
         }
         // Wheel or pinch zooms about the pointer, two fingers on a trackpad pan.
-        let (by, moved) = crate::pane::gesture(ui);
+        let (by, moved) = pane::gesture(ui);
         let wheel = by != 1.0;
         let zoom = 1.0 / by as f64;
         if let Some(q) = resp.hover_pos() {
             if wheel {
                 v = v.zoomed(Some(v.angle_at(pic, q.x)), Some(v.log_at(pic, q.y)), zoom);
             }
-            if moved != egui::Vec2::ZERO {
+            if moved != Vec2::ZERO {
                 let da = moved.x as f64 / pic.width() as f64 * (v.a[1] - v.a[0]);
                 let dy = moved.y as f64 / pic.height() as f64 * (v.y[1] - v.y[0]);
                 v.a = [v.a[0] - da, v.a[1] - da];

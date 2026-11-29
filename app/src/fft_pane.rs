@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use browse_core::layers::fft_view::{Area, FftImage, FftWorker, Job, Levels, Padding, Pixels, Request, Window, Work, open_span};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::compare::{Part, Which};
 use crate::display::Active;
@@ -554,7 +554,7 @@ impl App {
         }
         if let Some(q) = resp.hover_pos() {
             // Wheel or pinch zooms about the pointer, two fingers on a trackpad pan.
-            let (by, moved) = crate::pane::gesture(ui);
+            let (by, moved) = pane::gesture(ui);
             if by != 1.0 {
                 let under = v.to_g(rect, q);
                 let top = 2.0 * m.nyquist() * unit_of(&m);
@@ -562,7 +562,7 @@ impl App {
                 let k = v.per_point(rect);
                 v.centre = [under[0] - (q.x - rect.center().x) as f64 * k, under[1] - (q.y - rect.center().y) as f64 * k];
             }
-            if moved != egui::Vec2::ZERO {
+            if moved != Vec2::ZERO {
                 let k = v.per_point(rect);
                 v.centre[0] -= moved.x as f64 * k;
                 v.centre[1] -= moved.y as f64 * k;

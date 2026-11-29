@@ -558,8 +558,10 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       non-local means about the same once corrected (a review found its running sum wrong below bright pixels), Mains 1.4 to 1.8, Wiener / ABSF 1.1, all the same output. Nick chose all
       three (evening): Wiener / ABSF's border at the quickest FFT size (2304 for 2048 px, changes
       the edges), keeping what Strength doesn't change (a slider move about 2 times, up to a little
-      over 4096 px), non-local means' 256 px tiles. To time on the 9950X: the border sizes
-      (`fft_speed`) and the tiles
+      over 4096 px), non-local means' 256 px tiles. Timed on the 9950X the same night
+      (`docs/archive/mac_speed_2026-11-29.md`): 256 px tiles faster there too; the border sizes
+      have their own rule on x86, where 4096 is not quick; the kept part now kept for two
+      images, as the reduced preview pushed out the full image's (a move at 4096 px 213 to 95 ms)
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
       threads. (Skipped when nothing shows it since 28 Nov: no measurement needed for that)
 - [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
@@ -569,9 +571,8 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       compressed half of it: a pattern 87 ms); the products through faer, 2 to 3 times faster
       without AVX2; the Mac's graphics not used when the copy doesn't fit, which there it never
       does. Still for a 16 GB computer: which binning is held, and is there paging. Decides: f32
-      or f64; whether faer's product beats the AVX2 blocks on x86: to run on the 9950X (Nick, 29
-      Nov; commands in `../STEM_Viewer_testing/README.md`, "Still to do on one computer").
-      AVX2 products done 28 Nov: processor-only
+      or f64. faer's product beats the AVX2 blocks on the 9950X too (29 Nov: full size PCA 6.7 to
+      4.7 s, NMF 9.1 to 6.7 s), so they were removed. AVX2 products done 28 Nov: processor-only
       PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s on the 9950X; the turn with least curl in
       under 1 ms instead of 70
 - [ ] The 2-D FFT on all threads with its thread limit at 4, 8, 16 and none (`fft_speed`,
