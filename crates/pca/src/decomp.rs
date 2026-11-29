@@ -346,9 +346,10 @@ pub fn gemm_f32(m: usize, n: usize, k: usize, a: &[f32], lda: usize, b: &[f32], 
     matmul(MatMut::from_column_major_slice_with_stride_mut(c, m, n, ldc), Accum::Replace, a, b, 1.0, Par::Seq);
 }
 
-/// Apple's Accelerate (macOS only).
+/// Apple's Accelerate, part of macOS: its matrix products use the processor's matrix units. Also
+/// used by the 4D PCA and NMF (`engine/src/fourd/reduce.rs`).
 #[cfg(target_os = "macos")]
-pub(crate) mod accelerate {
+pub mod accelerate {
     pub const COL_MAJOR: i32 = 102;
     pub const NO_TRANS: i32 = 111;
     pub const TRANS: i32 = 112;

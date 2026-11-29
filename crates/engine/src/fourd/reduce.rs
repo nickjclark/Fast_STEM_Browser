@@ -223,20 +223,10 @@ fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l:
     acc
 }
 
-/// Apple's Accelerate library, part of macOS: its matrix product uses the processor's matrix
-/// unit. On an M4 Pro the 4D products' blocks took 47 and 44 ms through it, 73 and 72 ms through
-/// faer.
+/// Apple's Accelerate on a Mac (the PCA crate's bindings): on an M4 Pro the 4D products' blocks
+/// took 47 and 44 ms through it, 73 and 72 ms through faer.
 #[cfg(target_os = "macos")]
-mod accelerate {
-    pub const COL_MAJOR: i32 = 102;
-    pub const NO_TRANS: i32 = 111;
-    pub const TRANS: i32 = 112;
-    #[link(name = "Accelerate", kind = "framework")]
-    unsafe extern "C" {
-        #[allow(clippy::too_many_arguments)]
-        pub fn cblas_sgemm(order: i32, trans_a: i32, trans_b: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
-    }
-}
+use pca_core::decomp::accelerate;
 
 /// One block of `Table::mul`: positions `i0..i1` of A times x (`xr`, p x l by rows), as l columns.
 #[cfg(target_arch = "x86_64")]
