@@ -1304,6 +1304,10 @@ impl App {
             let out = f.full_result(0, key.clone(), ctx, move |st| {
                 let mask = twin_mask_of(&cube, &twin, cross, hot);
                 let det = shape.pixels(twin.det, twin.bin, mask.as_deref());
+                // The whole pattern: each pattern's total, quicker than adding its pixels one by one.
+                if det.pixels.len() == twin.det[0] * twin.det[1] && det.pixels.iter().all(|(_, w)| *w == 1.0) {
+                    return Ok(FullOut::Image(twin.totals()));
+                }
                 twin.images_while(&[&det.pixels], &st).map(|mut v| FullOut::Image(v.remove(0)))
             });
             if let Some(FullOut::Image(img)) = out.as_deref().filter(|o| matches!(o, FullOut::Image(i) if i.len() == n)) {

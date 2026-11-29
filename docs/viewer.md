@@ -39,6 +39,7 @@ Options:
 | `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
 | `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
+| `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one: the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
 | `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
 | `--threads N` | Use at most N threads for background work, for a slower PC |
 | `--integrated` | Draw with the processor's built-in graphics instead of the graphics card |
@@ -356,6 +357,25 @@ panes to share the width differently.
     bottom left says how many. More than one in a hundred stops the reading with the reason.
   - A file whose scan has no frames yet (an acquisition stopped early, or still being written)
     is refused with a message.
+- **Full size, when the patterns had to be binned:** the same read also keeps every pattern at
+  full size, packed in memory. A counting detector's patterns pack to about an eighth: the
+  17 GB MoS2 scan takes 2.3 GB. The binned patterns are for following a detector while you
+  drag it; about a quarter of a second after you stop, the image is made again from the
+  full-size patterns and replaces it. Until then its label ends "binned 4 × 4" (or whatever the
+  binning is).
+  - The same goes for the centre of mass and DPC, and for a rectangle's sum of patterns. A single
+    pattern and the mean pattern show at full size at once.
+  - PCA, NMF and SSB run on the binned patterns first, then again at full size with a progress
+    bar of their own ("PCA, full size"); the full-size result replaces the binned one.
+  - On a 24 GB Mac (M4 Pro), a 254 × 255 scan of 515 × 515 patterns, from letting go to the
+    full-size result on screen: bright field 1.5 s, centre of mass 1.6 s, a rectangle's sum
+    0.4 s, PCA 13 s, NMF 17 s, SSB 1.2 s (binned 4 × 4: 17 ms, 17 ms, 16 ms, 0.4 s, 0.9 s, 0.17 s).
+  - The binning is chosen to leave room for the packed patterns: a sample of them is packed when
+    the file opens, and the patterns are binned further if both copies don't fit in half the free
+    memory.
+  - Patterns that don't pack small enough (a detector that gives decimals or high counts) are
+    read from the file again for each full-size result: the same, but slower.
+  - **Stop** on a full-size bar keeps the binned result until something changes.
 - **Work in the background** (reading, PCA, NMF, SSB, the 4D filters) shows at the bottom left
   of the panes, each with a progress bar and **Stop**. It runs on worker threads of its own, so
   the window carries on. Detector images and the centre of mass are made on threads of their
@@ -389,8 +409,9 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
     (a ring detector's own centre if it is a ring), right less left and bottom less top over
     the total, so the patterns needn't be centred. It shares the centre of mass's turn.
     **Integrated** is iDPC.
-- **Decompose:** **PCA** or **NMF**, with the number of components, on the held patterns as they
-  are after the 4D filters, at their own size (bin them with the Bin filter for speed). The
+- **Decompose:** **PCA** or **NMF**, with the number of components, on the patterns as they are
+  after the 4D filters (bin them with the Bin filter for speed): on the held patterns, then at
+  full size when those are binned (above). The
   components appear in a strip under the panes that scrolls left and right: each one's pattern,
   number and share (of the variance for PCA, of the counts for NMF). Click one to show its map
   as the scan image and its pattern on the pattern pane; choosing a detector goes back. PCA's

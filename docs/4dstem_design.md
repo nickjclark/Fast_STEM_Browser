@@ -87,6 +87,98 @@ Set aside, with the reason:
 - Holding frame by frame: a detector is then a scattered read of every frame. Pixel by pixel
   makes detector moves a few milliseconds.
 
+## Full size beside a binned copy (`fourd/packed.rs`, `fourd/full.rs`)
+Nick, 29 Nov: full-size results must be possible on computers that can't hold the scan, with no
+scratch file; the view can look binned and fill in at full size if you wait; for every 4D tool.
+
+- When a scan is held binned, the same read packs every frame at full size
+  (`Cube::hold_keeping`) and adds up the full-size mean pattern. Packing: each frame's bytes as
+  bit planes (wider pixels' bytes grouped first, as HDF5's shuffle does), then zstd level 1.
+- `Held::full` is held data like any other (`HeldData::Full`), read a frame at a time:
+  - a pattern is one frame unpacked;
+  - detector images, rectangle sums, the centre of mass, the mean are one pass each, every core
+    taking small stretches of frames as it comes free;
+  - SSB's first step reads its disc pixels' runs in one pass, in batches of 512 MB;
+  - PCA and NMF (`reduce.rs`, `mod frames`): each product is one pass, 32 frames' kept pixels at
+    a time as one matrix product; PCA's total variance comes from its first pass, NMF's totals and
+    sum of squares from its compressing pass;
+  - centring and binning aren't written out: each frame is moved and binned as it is read
+    (8-bit frames as bytes), and only the mean pattern is made again.
+- Frames that don't fit in the room left are read from the file again (`Store::File`).
+- The binning (`bin_with_full`): the least that leaves room for the packed frames beside the
+  binned copy, estimated from 64 frames packed when the file opens; if none does, the least that
+  fits, as before.
+- The window shows the binned result while anything moves, and makes it again from the full-size
+  patterns `SETTLE` (0.25 s) after it stops (`full_result`); PCA, NMF and SSB run binned, then
+  again at full size.
+
+How small and how fast, the 64 x 64 cut of the MoS2 scan (0.9 counts a pixel on average, 80 %
+zeros, 1.4 bits a pixel of information), one core:
+
+| | Size of the 17 GB scan | Packs | Unpacks |
+|---|---|---|---|
+| bit planes + zstd 1 (used) | 2.33 GB | 1.15 GB/s | 2.1 to 2.3 GB/s |
+| zstd 1 alone | 2.96 GB | 0.66 GB/s | 1.6 GB/s |
+| bit planes + lz4 (numcodecs) | 3.2 GB | 1.5 GB/s | 1.7 GB/s |
+| lz4 alone (numcodecs) | 5.5 GB | 1.1 GB/s | 2.5 GB/s |
+| a 2-byte place and 1-byte count for each non-zero | 10.5 GB | | |
+
+Unpacking every frame of the 254 x 255 scan on the M4 Pro's 14 cores: 0.69 s. Of one core's
+unpacking, zstd alone runs at 3.3 GB/s: putting the bit planes back is about a third.
+
+Times on the M4 Pro (24 GB) for a 254 x 255 scan of 515 x 515 patterns (the 64 x 64 cut tiled,
+`examples/fourd_full_check.rs`, from the file cache):
+
+| | Time |
+|---|---|
+| Hold binned 4 x 4 / and pack every frame as well | 1.5 s / 3.0 s |
+| One full-size pattern | 0.17 ms |
+| Bright field and a ring of 205,000 pixels together | 1.07 s |
+| Each pattern's total | 0.70 s |
+| Centre of mass | 0.79 s |
+| Centred (descan and the new mean pattern) | 1.8 s |
+| SSB's first step | 0.9 s |
+| PCA / NMF, 8 components, 515 x 515 | 11.9 s / 15.5 s |
+| The same binned 2 x 2 as frames are read | 6.5 s / 8.1 s |
+
+In the window (`--bench-4d`), the same scan, the binning chosen from the free memory (4 x 4,
+with the 2.3 GB of packed frames beside it), from asking to the result on screen:
+
+| | Binned 4 x 4 | Full size |
+|---|---|---|
+| Bright-field disc | 17 ms | 1.5 s |
+| A rectangle's sum of patterns | 16 ms | 0.4 s |
+| Centre of mass | 17 ms | 1.6 s |
+| PCA / NMF, 8 components | 0.4 s / 0.9 s | 13.3 s / 17.1 s |
+| SSB | 0.17 s | 1.2 s |
+| Centred and binned 2 x 2, then the bright field | 2.9 s | 4.6 s |
+
+How it got there:
+- PCA's passes first took 3 times as long as unpacking. Sharing a pass out equally over the
+  cores left the M4 Pro's 4 slower cores holding the rest up; small stretches taken as cores come
+  free fixed that. Writing each frame straight into its matrix row, adding the cores' sums on
+  every core, and folding PCA's variance and NMF's sums into passes already made: PCA 17.5 →
+  11.9 s.
+- 8-bit frames binned through floats made the 2 x 2 binned PCA slower than the full-size one
+  (15.8 s); binned as bytes, 6.5 s.
+- A detector's sum over a frame as one chain of adds was most of a pass; in 8 lanes, from the
+  frame's bytes: bright field and ring 1.67 → 1.07 s.
+- 32 frames a product block: 8 was slower, 128 no faster; Accelerate and faer about the same.
+
+Set aside, with the reason:
+- A scratch file: Nick, 29 Nov: no scratch file.
+- Reading the file again for every full-size result, with no packed copy: 4 to 5 s a pass from
+  this Mac's disk, 30 s or more from a SATA disk, minutes from a share. Kept only for frames that
+  don't pack small enough.
+- zstd alone, lz4, bit planes with lz4: larger, and no quicker to unpack (table above).
+- Holding the full-size patterns as 16-bit floats: shelved earlier (TODO), and twice the
+  packed size of counting data.
+
+Next:
+- Bit planes put back with vector instructions (NEON, SSE2): a third of unpacking.
+- PCA's passes at full size are about 1.7 s each against 0.7 s to unpack: the frames' copy into
+  the product and the product itself.
+
 ## The window (`app/src/fourd_ui.rs`)
 26 Nov, Nick: the bottom bar was a mess, Fit, 1:1 and Measure were unclear (which pane?), NMF
 locked the window up, the right column isn't needed. Redesigned:

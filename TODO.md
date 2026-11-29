@@ -420,6 +420,13 @@ Things only a person at the screen can check. Nick judges anything about the loo
       EMD). Now saved from memory under its name, with the scan's pixel size (27 Nov)
 - [ ] Leaving a 4D file throws away its detectors, results and optics settings (audit 26 Nov,
       usability second pass, 2)
+- [x] Full size for every 4D tool when the scan doesn't fit (Nick, 29 Nov: no scratch file; binned
+      while moving, full size if you wait): every frame packed in memory beside the binned copy
+      (the 17 GB scan in 2.3 GB), each result made again from it a moment after things stop
+- [ ] Full size: check on the real 17 GB MIB (on this Mac it was online-only and didn't fit on
+      the disk; tested on the 64 x 64 cut tiled to 254 x 255), on Windows and on Linux
+- [ ] Full size: bit planes put back with vector instructions (a third of unpacking); PCA's
+      full-size passes (1.7 s each against 0.7 s to unpack)
 - [ ] SSB with coma and higher aberrations, if wanted
 - [ ] Later: raw MIB frames (`R64`), flyback frames, the WS2 4D files, ptychography results
 
