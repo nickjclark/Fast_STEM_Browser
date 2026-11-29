@@ -34,6 +34,15 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       Output and Outputs and carried lattices, Bragg's boxes, Save's Each output, Strain (GPA)
       and its Maps, the profiles under the FFT, Save CSV, the FFT during a video, Patch size in
       the bar, the 4D sign, hyperstack channels, the Noise2Void estimate
+- [x] The Mac's speed changes checked on the 9950X, and a sweep for speed and repeated code, 29 Nov
+      evening (`docs/archive/sweep_2026-11-29.md`): frames read on every core through several
+      handles on Windows, kept work for the FFT filter, Wiener / ABSF and Bragg, 4D Centre and Bin
+      in one pass, 42 built-in tests fewer. Still to do from it, in its "Found, not changed":
+      compressed series unpacked whole for a thumbnail; two passes after holding a 4D scan; Strain,
+      scan lines, Despike and local Wiener keeping their first half; the window's smaller per-frame
+      costs; one tick-mark helper (Nick's call: some axes would look different)
+- [ ] The 4D window at full size on the 9950X (`../STEM_Viewer_testing/README.md`, "Still to do",
+      item 2): opens a window, so for Nick
 - [ ] Interface pass, 29 Nov (`docs/archive/interface_pass_2026-11-29.md`): wording changed; left
       for Nick: one name for the filters' window-shape settings (needs the saved names mapped),
       a dozen naming choices, the Mac's delete key, and nine things to judge by looking

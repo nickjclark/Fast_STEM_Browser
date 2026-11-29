@@ -1226,6 +1226,9 @@ the scan-line filter can't fix it.
   150 ms. It replaces the preview once it has been copied to the GPU, a few MB per frame.
 - Each filter's result is stored. Changing a filter recomputes only from that filter upward, and
   switching a filter off or on usually needs no computing at all.
+- The FFT filter, Wiener / ABSF and Bragg also keep the part of their work their sliders don't
+  change, for the last two images (the preview's and the full one), on images up to a little
+  over 4096 × 4096: moving a slider again takes about half as long.
 - Stored results are limited to 4 GB, dropping the least recently used.
 
 **Slow filters** (Patch-PCA, Noise2Void) run in the background with Run, Stop and progress in
