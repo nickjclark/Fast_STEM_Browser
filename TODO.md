@@ -32,6 +32,9 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       Output and Outputs and carried lattices, Bragg's boxes, Save's Each output, Strain (GPA)
       and its Maps, the profiles under the FFT, Save CSV, the FFT during a video, Patch size in
       the bar, the 4D sign, hyperstack channels, the Noise2Void estimate
+- [ ] Interface pass, 29 Nov (`docs/archive/interface_pass_2026-11-29.md`): wording changed; left
+      for Nick: one name for the filters' window-shape settings (needs the saved names mapped),
+      a dozen naming choices, the Mac's delete key, and nine things to judge by looking
 - [ ] Full review, night of 28 Nov (`docs/archive/full_review_2026-11-28_night.md`): 44 findings,
       three of which can close the program (comparing filters on an image with a hand-set pixel
       size; a damaged TIFF while browsing; a 4D file on a Thunderbolt or network disk that goes
