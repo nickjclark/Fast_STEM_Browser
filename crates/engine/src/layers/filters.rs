@@ -341,35 +341,49 @@ fn noise_data(p: &Plane, info: &ImageInfo, factor: f64, stop: &Stop) -> Result<T
 /// amplitude (`strength x sqrt(pi / 4 x N)` off each amplitude, keeping the phase).
 #[derive(Default)]
 pub struct FourierNoise {
-    /// The part that doesn't depend on Strength, for the image last filtered (see
-    /// `spectral::FourierPrep`), so a move of the slider doesn't make it again.
-    kept: Mutex<Option<(std::sync::Weak<Vec<f32>>, Arc<spectral::FourierPrep>)>>,
+    /// The part that doesn't depend on Strength (see `spectral::FourierPrep`) for the last two
+    /// images filtered, newest first, so a move of the slider doesn't make it again. Two, because
+    /// a large image's reduced preview runs before it at every move.
+    kept: Mutex<Vec<(Weak<Vec<f32>>, Arc<spectral::FourierPrep>)>>,
 }
+
+/// How many images' prepared parts are kept.
+const FOURIER_KEPT: usize = 2;
 
 /// Images larger than this many pixels (a little over 4096 x 4096) aren't kept: at 4096 px the
 /// kept part is about 150 MB.
 const FOURIER_KEEP_PIXELS: usize = 4608 * 4608;
 
 impl FourierNoise {
-    /// The part of the filter that doesn't depend on Strength, for `p`: kept from the last call
+    /// The part of the filter that doesn't depend on Strength, for `p`: kept from an earlier call
     /// on the same image, or made and kept. `None` for an image too large to keep, or when free
-    /// memory is under four times what it would take.
+    /// memory is under four times what it would take. Parts of images that are gone are let go.
     fn prepared(&self, p: &Plane, stop: &Stop) -> Result<Option<Arc<spectral::FourierPrep>>, FilterError> {
         if p.w * p.h > FOURIER_KEEP_PIXELS {
             return Ok(None);
         }
         let bytes = spectral::FourierPrep::bytes_for(p.w, p.h) as u64;
-        if crate::memory_free(0).is_some_and(|free| free < 4 * bytes) {
-            *self.kept.lock().unwrap() = None;
-            return Ok(None);
-        }
-        if let Some((w, prep)) = &*self.kept.lock().unwrap() {
-            if w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data)) {
-                return Ok(Some(prep.clone()));
+        {
+            let mut kept = self.kept.lock().unwrap();
+            kept.retain(|(w, _)| w.strong_count() > 0);
+            if crate::memory_free(0).is_some_and(|free| free < 4 * bytes) {
+                kept.clear();
+                return Ok(None);
             }
+            let same = |(w, prep): &(Weak<Vec<f32>>, Arc<spectral::FourierPrep>)| w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data)) && prep.size() == (p.w, p.h);
+            if let Some(i) = kept.iter().position(same) {
+                let e = kept.remove(i);
+                let prep = e.1.clone();
+                kept.insert(0, e);
+                return Ok(Some(prep));
+            }
+            // The oldest let go before this one is made, so no more than the limit are held.
+            kept.truncate(FOURIER_KEPT - 1);
         }
         let prep = Arc::new(spectral::fourier_prepare(&p.data, p.w, p.h, stop)?);
-        *self.kept.lock().unwrap() = Some((Arc::downgrade(&p.data), prep.clone()));
+        let mut kept = self.kept.lock().unwrap();
+        kept.insert(0, (Arc::downgrade(&p.data), prep.clone()));
+        kept.truncate(FOURIER_KEPT);
         Ok(Some(prep))
     }
 }
@@ -1249,6 +1263,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn wiener_keeps_the_preview_and_the_full_image_apart() {
+        let f = FourierNoise::default();
+        let stop = Stop::never();
+        let (full, preview) = (noise(21), noise(22));
+        let first = f.prepared(&full, &stop).unwrap().unwrap();
+        f.prepared(&preview, &stop).unwrap().unwrap();
+        // The full image's part is still there after the preview's, and used again.
+        assert!(Arc::ptr_eq(&first, &f.prepared(&full, &stop).unwrap().unwrap()));
+        // A third image pushes out the oldest; an image that is gone is let go.
+        drop(preview);
+        f.prepared(&noise(23), &stop).unwrap().unwrap();
+        assert_eq!(f.kept.lock().unwrap().len(), 2);
+        assert!(Arc::ptr_eq(&first, &f.prepared(&full, &stop).unwrap().unwrap()));
+    }
     #[test]
     fn a_new_image_stops_only_what_nobody_is_waiting_for() {
         let m = Mains::default();

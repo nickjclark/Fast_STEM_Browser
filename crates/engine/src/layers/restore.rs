@@ -436,8 +436,8 @@ pub fn nlm(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength: f64, s
 #[allow(clippy::too_many_arguments)]
 pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength: f64, sigma: f64, gauss_patch: bool, circle: bool, stop: &Stop, progress: &(dyn Fn(f64) + Sync)) -> Res<Vec<f32>> {
     // Tiles of 256 px: at 2048², patch 11 and search 31 took 370 ms against 465 with 128 on an
-    // M4 Pro, the default settings 38 against 41 to 53. Its working set may not suit a 1 MB
-    // cache: to time on the 9950X.
+    // M4 Pro, the default settings 38 against 41 to 53. Ryzen 9 9950X, 32 threads: 311 against
+    // 407 ms, 40 against 44; 2 threads 2.5 s against 3.2. 192 and 384 were slower on 32 threads.
     const TILE: usize = 256;
     let m = d + p;
     let side = 2 * p + 1;

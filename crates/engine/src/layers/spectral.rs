@@ -342,42 +342,58 @@ const EDGE_WAVES: usize = 64;
 /// A spot must be this far above the noise in the tapered FFT to be continued into the border.
 const EDGE_WAVE_RATIO: f64 = 16.0;
 
-/// The smallest size at or above `n` with only the factors 2, 3 and 5, which FFTs handle fastest.
-pub(crate) fn fft_size(n: usize) -> usize {
-    (n.max(1)..)
-        .find(|m| {
-            let mut v = *m;
-            for f in [2, 3, 5] {
-                while v % f == 0 {
-                    v /= f;
-                }
-            }
-            v == 1
-        })
-        .unwrap()
+/// Whether `m`'s only factors are 2, 3 and 5, which FFTs handle fastest.
+fn smooth(m: usize) -> bool {
+    let mut v = m;
+    for f in [2, 3, 5] {
+        while v % f == 0 {
+            v /= f;
+        }
+    }
+    v == 1
 }
 
-/// The size at or above `n` whose FFT is quickest: a power of 2 times 1, 3, 5, 9 or 15 (even, so
-/// the real FFT along the rows works on half its length), each counted as m^2 log m, a third
-/// more with a factor besides 2. Measured on an M4 Pro, 2 threads, a 2-D FFT forward: 2304
-/// (2^8 3^2) 7.5 ms, 2250 (2 3^2 5^3) 14.8 ms, 2187 (3^7) 16.2 ms; 3200 (2^7 5^2) 21.4 ms,
-/// 3840 (2^8 3 5) 23.0 ms, 4096 19.6 ms. More 3s and 5s than these were always slower.
+/// The smallest size at or above `n` with only the factors 2, 3 and 5.
+pub(crate) fn fft_size(n: usize) -> usize {
+    (n.max(1)..).find(|m| smooth(*m)).unwrap()
+}
+
+/// The size at or above `n` whose FFT is quickest, and even, so the real FFT along the rows works
+/// on half its length. Each size is counted as m^2 log m, more for the factors that slow it.
+///
+/// On ARM (Apple silicon) only a power of 2 times 1, 3, 5, 9 or 15 is tried, a third more with a
+/// factor besides 2. An M4 Pro, 2 threads, a 2-D FFT forward: 2304 (2^8 3^2) 7.5 ms, 2250 (2 3^2
+/// 5^3) 14.8 ms, 2187 (3^7) 16.2 ms; 3200 (2^7 5^2) 21.4 ms, 3840 (2^8 3 5) 23.0 ms, 4096 19.6 ms.
+/// More 3s and 5s than these were always slower.
+///
+/// Elsewhere every even size with only the factors 2, 3 and 5 is tried, 15 % more with 5^3. A
+/// Ryzen 9 9950X, 2 threads: 2187 8.1 ms, 2250 9.3, 2304 8.0, 2400 8.6; 3200 17.9, 3240 18.3,
+/// 4096 29.2; 4320 33.6, 4500 41.1, 4608 38.0: the time follows the size, and 4096 is not quick.
+/// So near the edges a Wiener, ABSF or Bragg result differs slightly between the two kinds.
 fn fft_size_even(n: usize) -> usize {
-    let cost = |m: usize, k: usize| {
+    let n = n.max(2);
+    let cost = |m: usize, more: f64| {
         let m = m as f64;
-        m * m * m.log2() * if k == 1 { 1.0 } else { 1.33 }
+        m * m * m.log2() * more
     };
-    [1usize, 3, 5, 9, 15]
-        .into_iter()
-        .map(|k| {
-            let mut m = 2 * k;
-            while m < n {
-                m *= 2;
-            }
-            (m, k)
-        })
-        .min_by(|a, b| cost(a.0, a.1).total_cmp(&cost(b.0, b.1)))
-        .map_or(2, |(m, _)| m)
+    let best = |c: Vec<(usize, f64)>| c.into_iter().min_by(|a, b| cost(a.0, a.1).total_cmp(&cost(b.0, b.1))).map_or(2, |(m, _)| m);
+    if cfg!(target_arch = "aarch64") {
+        best(
+            [1usize, 3, 5, 9, 15]
+                .into_iter()
+                .map(|k| {
+                    let mut m = 2 * k;
+                    while m < n {
+                        m *= 2;
+                    }
+                    (m, if k == 1 { 1.0 } else { 1.33 })
+                })
+                .collect(),
+        )
+    } else {
+        // Every size from n to 2n whose factors are 2, 3 and 5; a power of 2 is always among them.
+        best((n..=2 * n).filter(|m| m % 2 == 0 && smooth(*m)).map(|m| (m, if m % 125 == 0 { 1.15 } else { 1.0 })).collect())
+    }
 }
 
 /// Index into `0..n` after reflecting about the image's edges.
@@ -641,9 +657,9 @@ pub struct FourierPrep {
 }
 
 impl FourierPrep {
-    /// The memory it takes.
-    pub fn bytes(&self) -> usize {
-        8 * (self.first.data.len() + self.smooth.data.len() + self.noise.len())
+    /// The image's width and height.
+    pub fn size(&self) -> (usize, usize) {
+        (self.w, self.h)
     }
 
     /// Memory one for a `w` x `h` image would take.
@@ -1127,8 +1143,9 @@ mod tests {
         // 2048 px and its 64 px border each side: 2304, not 2250.
         assert_eq!(fft_size_even(2048 + 128), 2304);
         assert_eq!(fft_size_even(1024 + 128), 1152);
-        // 4096 is quicker than 3200 or 3840 though larger.
-        assert_eq!(fft_size_even(3000 + 128), 4096);
+        // On Apple silicon 4096 is quicker than 3200 or 3840 though larger; on x86 it isn't.
+        assert_eq!(fft_size_even(3000 + 128), if cfg!(target_arch = "aarch64") { 4096 } else { 3200 });
+        assert_eq!(fft_size_even(4096 + 128), if cfg!(target_arch = "aarch64") { 4608 } else { 4320 });
         for n in [2, 3, 17, 100, 513, 2177, 5000] {
             let m = fft_size_even(n);
             assert!(m >= n && m % 2 == 0 && m < 2 * n.max(2), "{n} -> {m}");
