@@ -137,32 +137,18 @@ macro_rules! on_data {
 
 /// Scan positions per block in `Table::mul`, and per stretch in `Table::mul_t`.
 const ROWS: usize = 2048;
-/// Columns per block in `Table::mul_t` with AVX2.
-const COLS: usize = 16;
 /// Columns per block in `Table::mul_t`, and columns turned into floats at a time in `Table::mul`,
 /// where each is one matrix product (`mul_block_gemm`, `mul_t_block_gemm`).
 const GEMM_COLS_T: usize = 64;
 const GEMM_COLS: usize = 256;
 
-/// The processor has AVX2 (eight numbers at a time, and bytes to numbers in one step), so the
-/// products' blocks run in the version compiled for it. Asked once. Everywhere else (Apple
-/// silicon, ARM Linux, x86 without AVX2, or `STEM_NO_AVX2` set) each block is turned into floats
-/// and handed to faer's matrix product, which has its own fast code for each processor: on an
-/// M4 Pro twice as fast as the plain loops for `mul`, 1.4 times for `mul_t`.
-fn avx2() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *HAS.get_or_init(|| std::is_x86_feature_detected!("avx2") && std::env::var_os("STEM_NO_AVX2").is_none())
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        false
-    }
-}
-
+/// Each block of the products is turned into floats and handed to a matrix product (faer's, which
+/// has fast code for each processor, or Accelerate on a Mac). On a Ryzen 9 9950X this beat the
+/// AVX2 loops it replaced: the 094941 scan at full size, PCA 6.7 to 4.7 s, NMF 9.1 to 6.7 s (all
+/// threads), PCA 19.7 to 14.1 s on 4; on an M4 Pro twice the plain loops' speed.
+///
 /// `Table::mul`'s block as matrix products: `GEMM_COLS` columns of A at a time turned into
-/// floats, times their rows of x. The same sums as `mul_block`, added in another order.
+/// floats, times their rows of x.
 fn mul_block_gemm<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: usize, i1: usize) -> Vec<f32> {
     let (len, p) = (i1 - i0, starts.len());
     let mut o = vec![0f32; len * l];
@@ -233,81 +219,6 @@ fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l:
 #[cfg(target_os = "macos")]
 use pca_core::decomp::accelerate;
 
-/// One block of `Table::mul`: positions `i0..i1` of A times x (`xr`, p x l by rows), as l columns.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn mul_block<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: usize, i1: usize) -> Vec<f32> {
-    let len = i1 - i0;
-    let mut o = vec![0f32; len * l];
-    for (j, st) in starts.iter().enumerate() {
-        let a = &d[st + i0..st + i1];
-        for c in 0..l {
-            let s = xr[j * l + c];
-            if s != 0.0 {
-                for (oo, aa) in o[c * len..(c + 1) * len].iter_mut().zip(a) {
-                    *oo += s * aa.f();
-                }
-            }
-        }
-    }
-    o
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn mul_block_avx2<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: usize, i1: usize) -> Vec<f32> {
-    mul_block(d, starts, xr, l, i0, i1)
-}
-
-/// One block of `Table::mul_t`: columns `j0..j1` of A^T times y (`yc`, n x l by columns).
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn mul_t_block<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l: usize, j0: usize, j1: usize) -> Vec<f64> {
-    let mut acc = vec![0f64; (j1 - j0) * l];
-    // A stretch of the block's columns, as floats, then eight columns at a time against each
-    // column of y: every y value read is used eight times.
-    let mut af = vec![0f32; COLS * ROWS];
-    for i0 in (0..n).step_by(ROWS) {
-        let i1 = (i0 + ROWS).min(n);
-        let len = i1 - i0;
-        for j in j0..j1 {
-            for (o, v) in af[(j - j0) * ROWS..(j - j0) * ROWS + len].iter_mut().zip(&d[starts[j] + i0..starts[j] + i1]) {
-                *o = v.f();
-            }
-        }
-        for j8 in (j0..j1).step_by(8) {
-            let cols = (j1 - j8).min(8);
-            for c in 0..l {
-                let yv = &yc[c * n + i0..c * n + i1];
-                let mut s8 = [[0f32; 8]; 8];
-                let full = len / 8 * 8;
-                for i in (0..full).step_by(8) {
-                    let yy: [f32; 8] = yv[i..i + 8].try_into().unwrap();
-                    for (k, sk) in s8.iter_mut().enumerate().take(cols) {
-                        let base = (j8 - j0 + k) * ROWS + i;
-                        let av: &[f32; 8] = af[base..base + 8].try_into().unwrap();
-                        for t in 0..8 {
-                            sk[t] += av[t] * yy[t];
-                        }
-                    }
-                }
-                for k in 0..cols {
-                    let base = (j8 - j0 + k) * ROWS;
-                    let tail: f32 = (full..len).map(|i| af[base + i] * yv[i]).sum();
-                    acc[(j8 - j0 + k) * l + c] += (s8[k].iter().sum::<f32>() + tail) as f64;
-                }
-            }
-        }
-    }
-    acc
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn mul_t_block_avx2<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l: usize, j0: usize, j1: usize) -> Vec<f64> {
-    mul_t_block(d, starts, yc, n, l, j0, j1)
-}
-
 impl Table {
     fn p(&self) -> usize {
         self.cols.len()
@@ -335,19 +246,11 @@ impl Table {
         // At least four blocks a core, so a core held up by another program delays a small part
         // (a 254 x 255 scan was 32 blocks for 32 cores).
         let rows = (n / (4 * rayon::current_num_threads().max(1))).clamp(256, ROWS) / 8 * 8;
-        let fast = avx2();
         let blocks: Vec<(usize, Vec<f32>)> = (0..n.div_ceil(rows))
             .into_par_iter()
             .map(|b| {
                 let (i0, i1) = (b * rows, ((b + 1) * rows).min(n));
-                let starts = &self.starts[..p];
-                #[cfg(target_arch = "x86_64")]
-                if fast {
-                    // SAFETY: only where the processor has AVX2 (`avx2`).
-                    return (i0, unsafe { mul_block_avx2(d, starts, &xr, l, i0, i1) });
-                }
-                let _ = fast;
-                (i0, mul_block_gemm(d, starts, &xr, l, i0, i1))
+                (i0, mul_block_gemm(d, &self.starts[..p], &xr, l, i0, i1))
             })
             .collect();
         let mut out = Mat::<f32>::zeros(n, l);
@@ -424,17 +327,11 @@ impl Table {
     fn mul_t_as<T: Cell>(&self, d: &[T], y: &Mat<f32>) -> Mat<f32> {
         let (n, p, l) = (self.n, self.p(), y.ncols());
         let yc: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
-        let fast = avx2();
-        let cols = if fast { COLS } else { GEMM_COLS_T };
+        let cols = GEMM_COLS_T;
         let blocks: Vec<Vec<f64>> = (0..p.div_ceil(cols))
             .into_par_iter()
             .map(|b| {
                 let (j0, j1) = (b * cols, ((b + 1) * cols).min(p));
-                #[cfg(target_arch = "x86_64")]
-                if fast {
-                    // SAFETY: only where the processor has AVX2 (`avx2`).
-                    return unsafe { mul_t_block_avx2(d, &self.starts, &yc, n, l, j0, j1) };
-                }
                 mul_t_block_gemm(d, &self.starts, &yc, n, l, j0, j1)
             })
             .collect();

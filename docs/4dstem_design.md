@@ -441,16 +441,18 @@ whole matrix runs at full speed, a small one streams. On the RTX 4080 SUPER (16 
   spare buffer by the processor). Full size, 6.4 GB of it made again: 1.8 s a product in the
   synthetic test against 0.3 to 0.5 s kept, but nothing is pushed out to disk. On the Ryzen 9
   7950X (127 GB) everything is kept.
-- 28 Nov, AVX2 on the processor: the products' blocks are compiled twice, plain and for AVX2, and
-  the AVX2 version runs where the processor has it (`STEM_NO_AVX2=1` turns it off). Processor
+- 28 Nov, AVX2 on the processor (set aside 29 Nov: faer's product, below, is faster on the
+  9950X too): the products' blocks were compiled twice, plain and for AVX2. Processor
   only, Ryzen 9 9950X, 32 threads: PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s; binned
   2 x 2, 3.1 to 2.1 s and 3.9 to 2.9 s; the same results.
-- 29 Nov, without AVX2 (Apple silicon, ARM Linux, older x86, or `STEM_NO_AVX2=1`): each block
+- 29 Nov, every processor: each block
   is turned into floats and handed to faer's matrix product, which has its own code for each
   processor. Mac (M4 Pro, 14 cores), 094941 binned 4 x 4, processor only: PCA 2.6 to 1.0 s, NMF
   4.0 to 2.4 s; on 4 threads PCA 4.1 to 1.3 s (the 9950X with AVX2: 1.3 s). The same weights and
-  misfit to 7 figures. On the 9950X the AVX2 blocks stay until this route is timed there
-  (`STEM_NO_AVX2=1` runs it).
+  misfit to 7 figures. The 9950X, processor only, the 094941 scan held whole: faer against the
+  AVX2 blocks, 32 threads, binned 4 x 4 PCA 0.57 to 0.41 s, NMF 1.08 to 0.93 s; 2 x 2 2.16 to
+  1.61 s, 3.04 to 2.46 s; full size 6.70 to 4.70 s, 9.10 to 6.67 s; 4 threads, full size 19.7 to
+  14.1 s, 26.1 to 21.1 s. The same weights. So the AVX2 blocks were removed: one route everywhere.
 - 29 Nov, a card sharing main memory that can't keep the whole matrix (pieces made again for
   every product) is not used: the processor does PCA and NMF. On the Mac (24 GB) there was never
   room while the scan was held binned 4 x 4 (free memory about 7 GB, less 6 GB kept back): PCA
