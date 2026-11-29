@@ -8,10 +8,12 @@ use std::sync::mpsc::{Receiver, channel};
 
 use crate::App;
 
-/// A table as CSV: a header row, then the rows; fields with a comma or quote are quoted.
+/// A table as CSV: a header row, then the rows; fields with a comma or quote are quoted. It
+/// starts with the UTF-8 mark, without which Excel shows "°" as "Â°".
 pub(crate) fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
     let field = |f: &str| if f.contains([',', '"', '\n']) { format!("\"{}\"", f.replace('"', "\"\"")) } else { f.to_string() };
-    let mut out = header.iter().map(|h| field(h)).collect::<Vec<_>>().join(",");
+    let mut out = String::from('\u{feff}');
+    out += &header.iter().map(|h| field(h)).collect::<Vec<_>>().join(",");
     out.push('\n');
     for r in rows {
         out += &r.iter().map(|f| field(f)).collect::<Vec<_>>().join(",");
@@ -20,7 +22,7 @@ pub(crate) fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// A save in progress: what it will say when done.
+/// A save in progress: what it will say when done. Several can be in progress at once.
 pub(crate) type CsvJob = Receiver<Result<PathBuf, String>>;
 
 impl App {
@@ -47,25 +49,33 @@ impl App {
             }
             ctx.request_repaint();
         });
-        self.csv_job = Some(rx);
+        self.csv_jobs.push(rx);
     }
 
-    /// Once a frame: say how a CSV save went.
+    /// Once a frame: say how each CSV save went, a failure as an error.
     pub(crate) fn csv_step(&mut self) {
-        let Some(rx) = &self.csv_job else { return };
-        match rx.try_recv() {
-            Ok(r) => {
-                let text = match r {
-                    Ok(p) => format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                    Err(e) => e,
-                };
-                self.save.message = Some((text, false, std::time::Instant::now()));
-                self.csv_job = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.csv_job = None,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        for (text, failed) in finished(&mut self.csv_jobs) {
+            self.save.message = Some((text, failed, std::time::Instant::now()));
         }
     }
+}
+
+/// What the saves that have ended say, and whether each failed; those ended are taken off `jobs`.
+fn finished(jobs: &mut Vec<CsvJob>) -> Vec<(String, bool)> {
+    let mut said = Vec::new();
+    jobs.retain(|rx| match rx.try_recv() {
+        Ok(Ok(p)) => {
+            said.push((format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false));
+            false
+        }
+        Ok(Err(e)) => {
+            said.push((format!("Could not save: {e}"), true));
+            false
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        Err(std::sync::mpsc::TryRecvError::Empty) => true,
+    });
+    said
 }
 
 #[cfg(test)]
@@ -75,6 +85,20 @@ mod tests {
     #[test]
     fn fields_with_commas_or_quotes_are_quoted() {
         let t = csv(&["a", "b"], &[vec!["1".into(), "x, y".into()], vec!["say \"hi\"".into(), "2".into()]]);
-        assert_eq!(t, "a,b\n1,\"x, y\"\n\"say \"\"hi\"\"\",2\n");
+        assert_eq!(t, "\u{feff}a,b\n1,\"x, y\"\n\"say \"\"hi\"\"\",2\n");
+    }
+
+    #[test]
+    fn each_save_says_how_it_went_and_a_failure_is_an_error() {
+        let (a, ra) = channel();
+        let (b, rb) = channel();
+        let mut jobs = vec![ra, rb];
+        assert!(finished(&mut jobs).is_empty());
+        // The second ends first; the first still gets its say.
+        b.send(Err("disk full".into())).unwrap();
+        assert_eq!(finished(&mut jobs), [("Could not save: disk full".to_string(), true)]);
+        a.send(Ok(PathBuf::from("x/t.csv"))).unwrap();
+        assert_eq!(finished(&mut jobs), [("Saved t.csv".to_string(), false)]);
+        assert!(jobs.is_empty());
     }
 }

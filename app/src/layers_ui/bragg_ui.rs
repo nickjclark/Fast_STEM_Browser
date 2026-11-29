@@ -839,15 +839,18 @@ impl App {
                 self.bragg_duplicate(o);
             }
             if ui.add_enabled(!list.is_empty(), egui::Button::new(small("Save CSV…".into()))).clicked() {
+                // Numbers, with the unit in the heading.
+                let (per_px, unit) = o.info.nm_per_px().map_or((1.0, "px"), |nm| (nm, "nm"));
                 let rows: Vec<Vec<String>> = list.iter().enumerate().map(|(n, x)| {
                     let (d, ang) = spacing_and_angle(x.g[0]);
                     let (d2, ang2) = spacing_and_angle(x.g[1]);
                     let second = matches!(x.shape, Shape::Lattice(_));
-                    vec![(n + 1).to_string(), shape_name(x.shape).into(), spacing_text(d, &o.info), format!("{ang:.2}"),
-                         if second { spacing_text(d2, &o.info) } else { String::new() }, if second { format!("{ang2:.2}") } else { String::new() },
+                    vec![(n + 1).to_string(), shape_name(x.shape).into(), (d * per_px).to_string(), ang.to_string(),
+                         if second { (d2 * per_px).to_string() } else { String::new() }, if second { ang2.to_string() } else { String::new() },
                          if second { x.order.to_string() } else { String::new() }, if x.keep { "keep".into() } else { "remove".into() }]
                 }).collect();
-                let text = crate::csv_out::csv(&["number", "shape", "spacing 1", "direction 1 (degrees)", "spacing 2", "direction 2 (degrees)", "order", "keep or remove"], &rows);
+                let (s1, s2) = (format!("spacing 1 ({unit})"), format!("spacing 2 ({unit})"));
+                let text = crate::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "keep or remove"], &rows);
                 self.save_csv("lattices", text);
             }
             if ui.add_enabled(!list.is_empty(), egui::Button::new(small("Clear".into()))).clicked() {

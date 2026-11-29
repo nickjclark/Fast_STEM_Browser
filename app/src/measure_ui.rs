@@ -319,6 +319,53 @@ impl Item {
         }
     }
 
+    /// The measurement as numbers for a table: each quantity's name, value and unit, unrounded.
+    fn quantities(&self, s: &Scale) -> Vec<(&'static str, f64, String)> {
+        let p = &self.pts;
+        let deg = || "degrees".to_string();
+        let unit = s.unit.clone();
+        let mut q = Vec::new();
+        if let Some(calibrated) = self.recip {
+            let per = if calibrated { "1/nm" } else { "1/px" };
+            match self.tool {
+                Tool::Angle if p.len() == 3 => q.extend(measure::angle_at(p[0], p[1], p[2], &Scale::pixels()).map(|a| ("angle", a, deg()))),
+                Tool::Angle => {}
+                _ => {
+                    let g = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+                    q.push(("|g|", g, per.to_string()));
+                    if g > 0.0 {
+                        q.push(("spacing", 1.0 / g, if calibrated { "nm" } else { "px" }.to_string()));
+                    }
+                    q.extend(measure::direction_deg(p[0], p[1], &Scale::pixels()).map(|a| ("direction", a.rem_euclid(180.0), deg())));
+                }
+            }
+            return q;
+        }
+        match self.tool {
+            Tool::Distance | Tool::Profile => {
+                q.push(("length", measure::distance(p[0], p[1], s), unit));
+                q.extend(measure::direction_deg(p[0], p[1], s).map(|a| ("direction", a.rem_euclid(180.0), deg())));
+            }
+            Tool::Angle if p.len() == 3 => q.extend(measure::angle_at(p[0], p[1], p[2], s).map(|a| ("angle", a, deg()))),
+            Tool::Angle => {}
+            Tool::Region(k) => match &self.result {
+                Some((_, _, _, Ok(Worked::Stats(st)))) => {
+                    q.extend(st.mean.map(|m| ("mean", m, String::new())));
+                    q.extend(st.std.map(|sd| ("sd", sd, String::new())));
+                }
+                _ => match k {
+                    ShapeKind::Rect => {
+                        q.push(("width", ((p[1][0] - p[0][0]) * s.x).abs(), unit.clone()));
+                        q.push(("height", ((p[1][1] - p[0][1]) * s.y).abs(), unit));
+                    }
+                    ShapeKind::Circle => q.push(("radius", (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) * s.x, unit)),
+                    ShapeKind::Polygon => q.push(("corners", p.len() as f64, String::new())),
+                },
+            },
+        }
+        q
+    }
+
     /// The second half's result, if it is for the measurement's present shape.
     fn other_now(&self) -> Option<&Worked> {
         self.other.as_ref().filter(|r| r.1 == self.pts && r.2 == self.width).and_then(|r| r.3.as_ref().ok())
@@ -1050,8 +1097,12 @@ impl App {
             let any = self.measure.sets.get(&image).is_some_and(|l| !l.is_empty());
             clear = ui.add_enabled(any, egui::Button::new("Clear all").small()).clicked();
             if ui.add_enabled(any, egui::Button::new("Save CSV…").small()).clicked() {
-                let rows: Vec<Vec<String>> = self.measure.sets.get(&image).map_or(vec![], |l| l.iter().enumerate().map(|(n, it)| vec![(n + 1).to_string(), it.tool.name().to_string(), it.value(&s)]).collect());
-                table = Some(("measurements", crate::csv_out::csv(&["number", "tool", "value"], &rows)));
+                // One row per quantity, as numbers: a measurement can have several (a line's length
+                // and direction).
+                let rows: Vec<Vec<String>> = self.measure.sets.get(&image).map_or(vec![], |l| {
+                    l.iter().enumerate().flat_map(|(n, it)| it.quantities(&s).into_iter().map(move |(what, v, unit)| vec![(n + 1).to_string(), it.tool.name().to_string(), what.to_string(), v.to_string(), unit])).collect()
+                });
+                table = Some(("measurements", crate::csv_out::csv(&["number", "tool", "quantity", "value", "unit"], &rows)));
             }
         });
         if let Some((what, text)) = table.take() {
@@ -1455,6 +1506,23 @@ fn profile_plot(ui: &mut egui::Ui, p: &crate::style::Pal, prof: &measure::Profil
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_measurement_table_holds_numbers_with_their_units() {
+        let item = |tool: Tool, pts: Vec<[f64; 2]>, recip: Option<bool>| Item { tool, pts, colour: 0, width: 1, result: None, other: None, recip, spans: Vec::new() };
+        let s = Scale::square(0.5, "nm");
+        // A line 30 px across, 40 px up: 25 nm long at 0.5 nm a pixel, 53.13 degrees.
+        let q = item(Tool::Distance, vec![[0.0, 40.0], [30.0, 0.0]], None).quantities(&s);
+        assert_eq!((q[0].0, q[0].1, q[0].2.as_str()), ("length", 25.0, "nm"));
+        assert_eq!((q[1].0, q[1].2.as_str()), ("direction", "degrees"));
+        assert!((q[1].1 - 53.130102).abs() < 1e-5);
+        // On the FFT: 0.25 cycles a nm is a 4 nm spacing.
+        let q = item(Tool::Distance, vec![[0.0, 0.0], [0.25, 0.0]], Some(true)).quantities(&s);
+        assert_eq!(q.iter().map(|x| (x.0, x.1, x.2.as_str())).collect::<Vec<_>>()[..2], [("|g|", 0.25, "1/nm"), ("spacing", 4.0, "nm")]);
+        // A rectangle not yet measured: its size.
+        let q = item(Tool::Region(ShapeKind::Rect), vec![[0.0, 0.0], [10.0, 4.0]], None).quantities(&s);
+        assert_eq!(q.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>(), [("width", 5.0), ("height", 2.0)]);
+    }
 
     #[test]
     fn a_known_length_gives_the_pixel_size() {
