@@ -405,6 +405,8 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
     let shape = [s.batch as i64, 1, s.crop as i64, s.crop as i64];
     let crop_px = (s.crop * s.crop) as i64;
     let mut p_live: Option<f64> = None;
+    // How long the last live image took.
+    let mut live_cost = 0.0f64;
     let (mut stopped, mut done) = (false, 0usize);
     let mut last_image = Instant::now();
     let mut failure: Option<String> = None;
@@ -496,9 +498,14 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
             if p_live.is_none() { out.note("GPU memory short: no live image until training ends"); }
         }
         if let Some(p) = p_live {
-            if s.update_seconds > 0.0 && step < s.steps && last_image.elapsed().as_secs_f64() >= s.update_seconds {
+            // At most a quarter of the time on live images: a 4096 px one on a Mac's GPU took 1.2 s,
+            // which every second left training under half the time.
+            let wait = s.update_seconds.max(3.0 * live_cost);
+            if s.update_seconds > 0.0 && step < s.steps && last_image.elapsed().as_secs_f64() >= wait {
+                let t = Instant::now();
                 let (img, reg) = live(&model.net, widths, region, p);
                 send_image(out, step, false, reg, &img, mean, scale);
+                live_cost = t.elapsed().as_secs_f64();
                 last_image = Instant::now();
             }
         }
