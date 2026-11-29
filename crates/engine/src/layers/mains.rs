@@ -156,13 +156,38 @@ impl Measured {
 }
 
 multiversion! {
+    /// The dot product in 8 lanes, so the adds don't each wait on the last (one chain of adds
+    /// was most of the shift search's time).
     fn dot_into(u: &[f32], v: &[f32], out: &mut f32) {
-        let mut s = 0f32;
-        for (a, b) in u.iter().zip(v) {
-            s += *a * *b;
+        let n = u.len().min(v.len());
+        let ((uc, ur), (vc, vr)) = (u[..n].as_chunks::<8>(), v[..n].as_chunks::<8>());
+        let mut acc = [0f32; 8];
+        for (a, b) in uc.iter().zip(vc) {
+            for l in 0..8 {
+                acc[l] += a[l] * b[l];
+            }
         }
-        *out = s;
+        *out = lanes(&acc) + ur.iter().zip(vr).map(|(a, b)| a * b).sum::<f32>();
     }
+}
+
+/// Eight lanes added up.
+#[inline(always)]
+fn lanes(a: &[f32; 8]) -> f32 {
+    ((a[0] + a[4]) + (a[1] + a[5])) + ((a[2] + a[6]) + (a[3] + a[7]))
+}
+
+/// A sum in 8 lanes, as `dot_into`.
+#[inline(always)]
+fn sum8(u: &[f32]) -> f32 {
+    let (uc, ur) = u.as_chunks::<8>();
+    let mut acc = [0f32; 8];
+    for a in uc {
+        for l in 0..8 {
+            acc[l] += a[l];
+        }
+    }
+    lanes(&acc) + ur.iter().sum::<f32>()
 }
 
 /// Median-centred image, clipped so hot pixels don't dominate the correlations.
@@ -219,7 +244,7 @@ fn segment_shifts(a: &[f32], w: usize, h: usize, lag: usize, refine: bool, stop:
             let line = &a[y * w..(y + 1) * w];
             for j in 0..SEG {
                 let (u, v) = (&line[j * n..(j + 1) * n], &rf[j * n..(j + 1) * n]);
-                let (mu, mv) = (u.iter().sum::<f32>() / n as f32, v.iter().sum::<f32>() / n as f32);
+                let (mu, mv) = (sum8(u) / n as f32, sum8(v) / n as f32);
                 for i in 0..n {
                     uw[i] = (u[i] - mu) * win[i];
                     vw[i] = (v[i] - mv) * win[i];
@@ -229,9 +254,24 @@ fn segment_shifts(a: &[f32], w: usize, h: usize, lag: usize, refine: bool, stop:
                 dot_into(vw, vw, &mut vv);
                 if refine {
                     let (lx, ly, nr) = (&gx[j * n..(j + 1) * n], &gy[j * n..(j + 1) * n], &near[j * n..(j + 1) * n]);
-                    let mn = nr.iter().sum::<f32>() / n as f32;
-                    let (mut xx, mut xy, mut yy, mut ex, mut ey) = (0f32, 0f32, 0f32, 0f32, 0f32);
-                    for i in 0..n {
+                    let mn = sum8(nr) / n as f32;
+                    // Eight lanes of each sum, as in `dot_into`, then the rest one by one.
+                    let mut acc = [[0f32; 8]; 5];
+                    let m8 = n / 8 * 8;
+                    let (wc, uc, nc) = (win[..m8].as_chunks::<8>().0, u[..m8].as_chunks::<8>().0, nr[..m8].as_chunks::<8>().0);
+                    let (xc, yc) = (lx[..m8].as_chunks::<8>().0, ly[..m8].as_chunks::<8>().0);
+                    for ((((t, u8), n8), x8), y8) in wc.iter().zip(uc).zip(nc).zip(xc).zip(yc) {
+                        for l in 0..8 {
+                            let e = (u8[l] - mu) - (n8[l] - mn);
+                            acc[0][l] += x8[l] * x8[l] * t[l];
+                            acc[1][l] += x8[l] * y8[l] * t[l];
+                            acc[2][l] += y8[l] * y8[l] * t[l];
+                            acc[3][l] += e * x8[l] * t[l];
+                            acc[4][l] += e * y8[l] * t[l];
+                        }
+                    }
+                    let (mut xx, mut xy, mut yy, mut ex, mut ey) = (lanes(&acc[0]), lanes(&acc[1]), lanes(&acc[2]), lanes(&acc[3]), lanes(&acc[4]));
+                    for i in m8..n {
                         let t = win[i];
                         let e = (u[i] - mu) - (nr[i] - mn);
                         xx += lx[i] * lx[i] * t;
