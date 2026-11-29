@@ -163,10 +163,44 @@ pub fn fnv(parts: &[&[u8]]) -> u64 {
     h
 }
 
-const CACHE_VERSION: &[u8] = b"thumb-v1";
+/// Part of every saved thumbnail's name: a new one makes every thumbnail again. v2 (29 Nov): those
+/// saved before stacks had their units showed "no unit".
+const CACHE_VERSION: &[u8] = b"thumb-v2";
+
+/// The most the saved thumbnails take on disk; past it the least recently used go first. They
+/// were never trimmed.
+const DISK_BYTES: u64 = 2 << 30;
 
 /// Most memory for thumbnails kept for the session when they aren't being saved to disk.
 const MEM_BYTES: usize = 256 << 20;
+
+/// Remove saved thumbnails, least recently used first, until those left take at most `most`
+/// bytes. A thumbnail read is used: its file's time is the last write (or read where the system
+/// keeps it), which is close enough for this.
+fn trim(dir: &Path, most: u64) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "thumb"))
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.accessed().or_else(|_| m.modified()).ok()?, m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= most {
+        return;
+    }
+    files.sort_by_key(|f| f.0);
+    for (_, len, path) in files {
+        if total <= most {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
 
 #[derive(Default)]
 struct Mem {
@@ -186,6 +220,14 @@ impl Cache {
     /// Saves thumbnails in `dir`, creating it.
     pub fn new(dir: PathBuf, size: usize) -> Self {
         let _ = fs::create_dir_all(&dir);
+        let d = dir.clone();
+        std::thread::Builder::new()
+            .name("thumb cache trim".into())
+            .spawn(move || {
+                crate::background_priority(2);
+                trim(&d, DISK_BYTES);
+            })
+            .ok();
         Cache { dir: RwLock::new(Some(dir)), mem: Mutex::default(), size }
     }
 
@@ -275,6 +317,28 @@ pub fn is_thumb_file(p: &Path) -> bool {
     let ext_ok = matches!(p.extension().and_then(|e| e.to_str()), Some("thumb" | "tmp"));
     let name_ok = p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     ext_ok && name_ok && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::trim;
+
+    #[test]
+    fn saved_thumbnails_are_trimmed_oldest_first_to_the_limit() {
+        let d = std::env::temp_dir().join(format!("stem_thumb_trim_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for i in 0..4 {
+            std::fs::write(d.join(format!("{i}.thumb")), vec![0u8; 1000]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        std::fs::write(d.join("other.txt"), b"kept").unwrap();
+        trim(&d, 2500);
+        let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["2.thumb", "3.thumb", "other.txt"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 #[cfg(test)]
