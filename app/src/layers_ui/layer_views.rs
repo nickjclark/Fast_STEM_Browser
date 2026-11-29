@@ -19,10 +19,35 @@ use crate::display::Slot;
 
 /// Below this radius on screen, in points, peaks are drawn as dots instead of rings.
 const RING_SMALLEST: f32 = 2.5;
-/// At most this many dots are drawn; past it, every n-th.
-const MOST_DOTS: usize = 200_000;
 /// At most this many marks are drawn; past it, every n-th.
 const MOST_MARKS: usize = 8000;
+
+/// Dots this small, often hundreds of thousands, painted into one picture of `rect` at `ppp`
+/// pixels a point: each (centre, half its side in points, colour), later ones over earlier ones.
+/// Drawn one by one they were up to 200,000 shapes a frame, and every n-th past that.
+fn dots_picture(rect: Rect, ppp: f32, dots: &[(Pos2, f32, Color32)]) -> egui::ColorImage {
+    let (w, h) = (((rect.width() * ppp).round() as usize).max(1), ((rect.height() * ppp).round() as usize).max(1));
+    let mut rgba = vec![0u8; w * h * 4];
+    for (q, half, c) in dots {
+        let (cx, cy, r) = ((q.x - rect.min.x) * ppp, (q.y - rect.min.y) * ppp, (half * ppp).max(0.5));
+        let span = |a: f32, n: usize| (((a - r).floor().max(0.0)) as usize, ((a + r).ceil().max(0.0) as usize).min(n));
+        let ((x0, x1), (y0, y1)) = (span(cx, w), span(cy, h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                rgba[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&c.to_array());
+            }
+        }
+    }
+    egui::ColorImage::from_rgba_premultiplied([w, h], &rgba)
+}
+
+/// What a dots picture shows, to keep it while that stays the same.
+fn dots_key(parts: &[u64]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut h);
+    h.finish()
+}
 
 /// A colour for marks that stands out against every colour of `map`: of a few strong colours,
 /// the one furthest (in OKLab) from the nearest colour of the map.
@@ -115,6 +140,21 @@ impl App {
         let Some(shown) = self.layers.extras.shown_for(id, self.layers.source.as_ref().map(|x| x.id)) else { return };
         let painter = ui.painter_at(rect);
         let at = |p: [f32; 2]| origin + Vec2::new(p[0] * zoom, p[1] * zoom);
+        let ppp = ui.ctx().pixels_per_point();
+        let view = [origin.x.to_bits() as u64, origin.y.to_bits() as u64, zoom.to_bits() as u64, rect.min.x.to_bits() as u64, rect.min.y.to_bits() as u64, rect.max.x.to_bits() as u64, rect.max.y.to_bits() as u64, ppp.to_bits() as u64];
+        let mut picture = |key: u64, dots: &dyn Fn() -> Vec<(Pos2, f32, Color32)>| {
+            let cached = self.layers.extras.dots.as_ref().filter(|(k, _)| *k == key).map(|(_, t)| t.id());
+            let tex = match cached {
+                Some(t) => t,
+                None => {
+                    let t = ui.ctx().load_texture("layer view dots", dots_picture(rect, ppp, &dots()), egui::TextureOptions::NEAREST);
+                    let id = t.id();
+                    self.layers.extras.dots = Some((key, t));
+                    id
+                }
+            };
+            painter.image(tex, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        };
         match kind {
             ViewKind::Marks => {
                 let Some(m) = &shown.data.marks else { return };
@@ -124,15 +164,13 @@ impl App {
                 if r < RING_SMALLEST {
                     // Zoomed out: rings would run into each other, so every peak is a dot, which
                     // still shows where there are peaks and where there are none.
-                    let step = inside.len().div_ceil(MOST_DOTS).max(1);
-                    for q in inside.iter().step_by(step) {
-                        painter.rect_filled(Rect::from_center_size(*q, Vec2::splat(4.0)), 0.0, Color32::from_black_alpha(170));
-                        painter.rect_filled(Rect::from_center_size(*q, Vec2::splat(2.2)), 0.0, colour);
-                    }
-                    if step > 1 {
-                        let t = format!("1 in {step} drawn");
-                        painter.text(rect.left_top() + Vec2::new(8.0, 56.0), egui::Align2::LEFT_TOP, t, egui::FontId::proportional(11.5), Color32::WHITE);
-                    }
+                    let mut parts = vec![0, std::sync::Arc::as_ptr(&m.points) as u64, m.points.len() as u64, u32::from_ne_bytes(colour.to_array()) as u64];
+                    parts.extend(view);
+                    picture(dots_key(&parts), &|| {
+                        let mut d: Vec<(Pos2, f32, Color32)> = inside.iter().map(|q| (*q, 2.0, Color32::from_black_alpha(170))).collect();
+                        d.extend(inside.iter().map(|q| (*q, 1.1, colour)));
+                        d
+                    });
                 } else {
                     let step = inside.len().div_ceil(MOST_MARKS).max(1);
                     for q in inside.iter().step_by(step) {
@@ -172,17 +210,20 @@ impl App {
                 painter.rect_filled(rect, 0.0, Color32::from_black_alpha(120));
                 let r = (maps.dot * zoom).min(30.0);
                 let inside: Vec<(Pos2, f32)> = maps.centres.iter().zip(w).map(|(p, v)| (at(*p), *v)).filter(|(q, _)| rect.expand(20.0).contains(*q)).collect();
-                let small = r < RING_SMALLEST;
-                let step = inside.len().div_ceil(if small { MOST_DOTS } else { MOST_MARKS }).max(1);
-                for (q, v) in inside.iter().step_by(step) {
+                let colour_of = |v: f32| {
                     let t = (0.5 + 0.5 * v / top).clamp(0.0, 1.0);
                     let k = lut[(t * (lut.len() - 1) as f32).round() as usize];
-                    let c = Color32::from_rgb(k[0], k[1], k[2]);
-                    if small {
-                        // Zoomed out: a small square each, so that every patch still shows.
-                        painter.rect_filled(Rect::from_center_size(*q, Vec2::splat((2.0 * r).max(1.6))), 0.0, c);
-                    } else {
-                        painter.circle_filled(*q, r, c);
+                    Color32::from_rgb(k[0], k[1], k[2])
+                };
+                if r < RING_SMALLEST {
+                    // Zoomed out: a small square each, so that every patch still shows.
+                    let mut parts = vec![1, std::sync::Arc::as_ptr(&maps.centres) as u64, c as u64, w.as_ptr() as u64, lut.as_ptr() as u64];
+                    parts.extend(view);
+                    picture(dots_key(&parts), &|| inside.iter().map(|(q, v)| (*q, (2.0 * r).max(1.6) / 2.0, colour_of(*v))).collect());
+                } else {
+                    let step = inside.len().div_ceil(MOST_MARKS).max(1);
+                    for (q, v) in inside.iter().step_by(step) {
+                        painter.circle_filled(*q, r, colour_of(*v));
                     }
                 }
             }
@@ -275,6 +316,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dots_are_painted_into_one_picture_later_ones_on_top() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(8.0, 4.0));
+        let red = Color32::from_rgb(255, 0, 0);
+        let im = dots_picture(rect, 2.0, &[(Pos2::new(12.0, 12.0), 1.0, Color32::BLACK), (Pos2::new(12.0, 12.0), 0.5, red), (Pos2::new(100.0, 100.0), 1.0, red)]);
+        assert_eq!(im.size, [16, 8]);
+        // The dot at (12, 12) is pixels 2 to 5; its middle is red, its edge black, the rest clear.
+        assert_eq!(im.pixels[4 * 16 + 4], red);
+        assert_eq!(im.pixels[2 * 16 + 2], Color32::BLACK);
+        assert_eq!(im.pixels[7 * 16 + 15], Color32::TRANSPARENT);
+    }
 
     #[test]
     fn several_overlay_colours_differ_from_the_map_and_each_other() {

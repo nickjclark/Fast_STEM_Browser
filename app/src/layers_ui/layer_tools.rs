@@ -107,6 +107,9 @@ pub(crate) struct LayerTools {
     pub(crate) hide_mask: bool,
     /// The component shown in the component maps, from 0.
     pub(crate) map_component: usize,
+    /// Peaks or a component map zoomed out, painted as one picture, and what it shows
+    /// (`layer_views::dots_picture`).
+    pub(crate) dots: Option<(u64, egui::TextureHandle)>,
 }
 
 impl LayerTools {
