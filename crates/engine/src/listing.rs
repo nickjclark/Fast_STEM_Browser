@@ -46,46 +46,81 @@ pub struct Listing {
     pub dirs: Vec<PathBuf>,
 }
 
+/// A name no one means to open: dot files (the Mac's `._` companions among them), the Mac's
+/// `__MACOSX` folder in unpacked archives, and Windows' recycle bin.
+fn hidden_name(name: &std::ffi::OsStr) -> bool {
+    let n = name.to_string_lossy();
+    n.starts_with('.') || n == "__MACOSX" || n.eq_ignore_ascii_case("$RECYCLE.BIN")
+}
+
+/// Marked hidden or system on Windows (System Volume Information, the recycle bin).
+#[cfg(windows)]
+fn hidden_attributes(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+    m.file_attributes() & 0x6 != 0
+}
+#[cfg(not(windows))]
+fn hidden_attributes(_: &fs::Metadata) -> bool {
+    false
+}
+
 /// An error that means the drive couldn't be read, not that something was taken away or is
 /// closed to us.
 fn unreadable(e: &std::io::Error) -> bool {
     !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
 }
 
-/// Walk `dir` into `files` and `dirs`. False when part of it couldn't be read (a network share
-/// dropping part-way): the listing is then not to be taken as files removed.
-fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool, files: &mut Vec<Arc<Entry>>, dirs: &mut Vec<PathBuf>) -> bool {
+/// Walk `dir` into `files` and `dirs`, and into `failed` each folder or entry that couldn't be
+/// read (a network share dropping part-way, an online-only subfolder while Dropbox isn't running,
+/// a link to a share that's gone): what was there is not to be taken as removed.
+fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool, files: &mut Vec<Arc<Entry>>, dirs: &mut Vec<PathBuf>, failed: &mut Vec<PathBuf>) {
     if !keep_going() {
-        return true;
+        return;
     }
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) => return !unreadable(&e),
+        Err(e) => {
+            if unreadable(&e) {
+                failed.push(dir.to_path_buf());
+            }
+            return;
+        }
     };
-    let mut whole = true;
     for e in rd {
         let e = match e {
             Ok(e) => e,
+            // The folder's listing broke off: what is missing from it can't be told.
             Err(err) => {
-                whole &= !unreadable(&err);
-                continue;
+                if unreadable(&err) {
+                    failed.push(dir.to_path_buf());
+                }
+                break;
             }
         };
+        if hidden_name(&e.file_name()) {
+            continue;
+        }
         // On Windows the directory listing already carries size, times and attributes.
         let m = match e.metadata() {
             Ok(m) => m,
             Err(err) => {
-                whole &= !unreadable(&err);
+                if unreadable(&err) {
+                    failed.push(e.path());
+                }
                 continue;
             }
         };
+        if hidden_attributes(&m) {
+            continue;
+        }
         let p = e.path();
         if m.is_dir() {
             if dir == root {
                 dirs.push(p.clone());
             }
             if recursive {
-                whole &= walk(root, &p, true, keep_going, files, dirs);
+                walk(root, &p, true, keep_going, files, dirs, failed);
             }
         } else if is_image_file(&p) {
             let mtime = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
@@ -103,7 +138,6 @@ fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool,
             }));
         }
     }
-    whole
 }
 
 /// Image files in `dir` (and its subfolders if `recursive`), sorted by folder then name,
@@ -118,27 +152,42 @@ pub fn list_while(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) ->
     list_whole(dir, recursive, keep_going).map(|(l, _)| l)
 }
 
-/// As `list_while`, also saying whether all of it could be read.
-fn list_whole(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) -> Option<(Listing, bool)> {
+/// As `list_while`, also giving the folders and entries that couldn't be read (`walk`).
+fn list_whole(dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool) -> Option<(Listing, Vec<PathBuf>)> {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
-    let whole = walk(dir, dir, recursive, keep_going, &mut files, &mut dirs);
+    let mut failed = Vec::new();
+    walk(dir, dir, recursive, keep_going, &mut files, &mut dirs, &mut failed);
     if !keep_going() {
         return None;
     }
-    // Each name's sort key made once, not at every comparison (a folder of 100,000 files took
-    // about a second, and the folder watcher sorts again at every change).
-    files.sort_by_cached_key(|a| (a.sub.clone(), natural(&a.name)));
+    sort_files(&mut files);
+    sort_dirs(&mut dirs);
+    Some((Listing { files, dirs }, failed))
+}
+
+/// By folder, then name, both in natural order ("run2" before "run10"). Each name's sort key is
+/// made once, not at every comparison (a folder of 100,000 files took about a second, and the
+/// folder watcher sorts again at every change).
+fn sort_files(files: &mut [Arc<Entry>]) {
+    files.sort_by_cached_key(|a| (a.sub.split(['/', '\\']).map(natural).collect::<Vec<_>>(), natural(&a.name)));
+}
+
+fn sort_dirs(dirs: &mut [PathBuf]) {
     dirs.sort_by_cached_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-    Some((Listing { files, dirs }, whole))
 }
 
 /// Subfolders only (for the folder tree).
 pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|rd| rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).collect())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| !hidden_name(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir()) && !e.metadata().is_ok_and(|m| hidden_attributes(&m)))
+                .map(|e| e.path())
+                .collect()
+        })
         .unwrap_or_default();
-    v.sort_by_cached_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    sort_dirs(&mut v);
     v
 }
 
@@ -175,61 +224,161 @@ pub fn natural(s: &str) -> Vec<(u8, u64, String)> {
 pub struct Watch {
     pub dir: PathBuf,
     pub recursive: bool,
-    shown: HashMap<PathBuf, (u64, u64)>,
+    /// The entries last handed to the window.
+    shown: HashMap<PathBuf, Arc<Entry>>,
     pending: HashMap<PathBuf, (u64, u64)>,
     dirs: Vec<PathBuf>,
 }
 
 impl Watch {
     pub fn new(dir: PathBuf, recursive: bool, first: &Listing) -> Self {
-        let shown = first.files.iter().map(|e| (e.path.clone(), (e.size, e.mtime))).collect();
+        let shown = first.files.iter().map(|e| (e.path.clone(), e.clone())).collect();
         Watch { dir, recursive, shown, pending: HashMap::new(), dirs: first.dirs.clone() }
     }
 
     /// A new listing when something changed (stable new files, changed or removed files). An
-    /// error when part of the folder couldn't be read: nothing is taken as removed then.
+    /// error when the folder itself couldn't be read. A subfolder or entry that couldn't be read
+    /// keeps what was shown of it, and the rest is kept up to date: one that failed every time
+    /// (a link to a share that's gone) stopped all updates before.
     pub fn poll(&mut self) -> Result<Option<Listing>, String> {
-        let (l, whole) = list_whole(&self.dir, self.recursive, &|| true).expect("never called off");
-        if !whole {
-            return Err("Part of the folder can't be read".into());
+        let (l, failed) = list_whole(&self.dir, self.recursive, &|| true).expect("never called off");
+        self.take(l, &failed)
+    }
+
+    fn take(&mut self, l: Listing, failed: &[PathBuf]) -> Result<Option<Listing>, String> {
+        if failed.contains(&self.dir) {
+            return Err("The folder can't be read".into());
         }
         let mut changed = false;
         let mut keep = Vec::with_capacity(l.files.len());
-        let mut seen = HashMap::with_capacity(l.files.len());
+        let mut seen = std::collections::HashSet::with_capacity(l.files.len());
         let mut pending = HashMap::new();
         for e in l.files {
             let st = (e.size, e.mtime);
-            seen.insert(e.path.clone(), st);
-            match self.shown.get(&e.path) {
-                Some(s) if *s == st => keep.push(e),
-                _ => {
-                    if self.pending.get(&e.path) == Some(&st) {
-                        changed = true;
-                        keep.push(e);
-                    } else {
-                        pending.insert(e.path.clone(), st);
-                        // A shown file that is changing stays shown (with its old picture)
-                        // until it settles.
-                        if self.shown.contains_key(&e.path) {
-                            keep.push(e);
-                        }
-                    }
+            seen.insert(e.path.clone());
+            let shown = self.shown.get(&e.path);
+            if shown.is_some_and(|s| (s.size, s.mtime) == st) {
+                keep.push(e);
+            } else if self.pending.get(&e.path) == Some(&st) {
+                changed = true;
+                keep.push(e);
+            } else {
+                pending.insert(e.path.clone(), st);
+                // A shown file that is changing stays as it was shown until it settles: its new
+                // entry would have the window read it half-written whenever another file settled
+                // in the same poll.
+                if let Some(s) = shown {
+                    keep.push(s.clone());
                 }
             }
         }
-        if self.shown.keys().any(|p| !seen.contains_key(p)) {
-            changed = true;
+        // What couldn't be read this time stays as it was.
+        let lost = |p: &Path| failed.iter().any(|f| p.starts_with(f));
+        let mut held = false;
+        for (p, e) in &self.shown {
+            if !seen.contains(p) {
+                if lost(p) {
+                    keep.push(e.clone());
+                    held = true;
+                } else {
+                    changed = true;
+                }
+            }
+        }
+        if held {
+            sort_files(&mut keep);
         }
         self.pending = pending;
-        if l.dirs != self.dirs {
-            self.dirs = l.dirs.clone();
+        let mut dirs = l.dirs;
+        let before = dirs.len();
+        dirs.extend(self.dirs.iter().filter(|d| failed.contains(d) && !dirs.contains(d)).cloned().collect::<Vec<_>>());
+        if dirs.len() > before {
+            sort_dirs(&mut dirs);
+        }
+        if dirs != self.dirs {
+            self.dirs = dirs.clone();
             changed = true;
         }
         if changed {
-            self.shown = keep.iter().map(|e| (e.path.clone(), (e.size, e.mtime))).collect();
-            Ok(Some(Listing { files: keep, dirs: l.dirs }))
+            self.shown = keep.iter().map(|e| (e.path.clone(), e.clone())).collect();
+            Ok(Some(Listing { files: keep, dirs }))
         } else {
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, size: u64, mtime: u64) -> Arc<Entry> {
+        let p = PathBuf::from(path);
+        let sub = p.parent().and_then(|q| q.strip_prefix("/top").ok()).map(|q| q.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        Arc::new(Entry { key: fnv(&[path.as_bytes(), &size.to_le_bytes(), &mtime.to_le_bytes()]), path: p, name, sub, size, mtime, online: false })
+    }
+
+    fn listing(files: &[&Arc<Entry>], dirs: &[&str]) -> Listing {
+        Listing { files: files.iter().map(|e| (*e).clone()).collect(), dirs: dirs.iter().map(PathBuf::from).collect() }
+    }
+
+    fn names(l: &Listing) -> Vec<(String, u64)> {
+        l.files.iter().map(|e| (e.name.clone(), e.size)).collect()
+    }
+
+    #[test]
+    fn a_subfolder_that_cant_be_read_keeps_its_files_and_the_rest_still_updates() {
+        let (a, b) = (entry("/top/a.tif", 10, 1), entry("/top/cloud/b.tif", 20, 1));
+        let mut w = Watch::new("/top".into(), true, &listing(&[&a, &b], &["/top/cloud"]));
+        let failed = vec![PathBuf::from("/top/cloud")];
+        // Every poll fails on the subfolder; a new file in the folder still comes through.
+        let c = entry("/top/c.tif", 30, 1);
+        assert!(w.take(listing(&[&a, &c], &["/top/cloud"]), &failed).unwrap().is_none(), "not settled yet");
+        let l = w.take(listing(&[&a, &c], &["/top/cloud"]), &failed).unwrap().expect("c settled");
+        assert_eq!(names(&l), [("a.tif".into(), 10), ("c.tif".into(), 30), ("b.tif".into(), 20)]);
+        assert!(w.take(listing(&[&a, &c], &["/top/cloud"]), &failed).unwrap().is_none());
+        // Gone for real once the subfolder reads again without it.
+        let l = w.take(listing(&[&a, &c], &["/top/cloud"]), &[]).unwrap().expect("b removed");
+        assert_eq!(names(&l), [("a.tif".into(), 10), ("c.tif".into(), 30)]);
+        // A subfolder of the folder that can't be looked up stays in the folder list.
+        let l = w.take(listing(&[&a, &c], &[]), &[PathBuf::from("/top/cloud")]).unwrap();
+        assert!(l.is_none());
+        // The folder itself: an error.
+        assert!(w.take(listing(&[], &[]), &[PathBuf::from("/top")]).is_err());
+    }
+
+    #[test]
+    fn hidden_entries_are_left_out_and_subfolders_sort_naturally() {
+        let dir = std::env::temp_dir().join(format!("stem_listing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["run10", "run2", "__MACOSX", ".hidden"] {
+            fs::create_dir_all(dir.join(sub)).unwrap();
+            fs::write(dir.join(sub).join("a.tif"), b"x").unwrap();
+        }
+        fs::write(dir.join("._b.tif"), b"x").unwrap();
+        fs::write(dir.join("b.tif"), b"x").unwrap();
+        let l = list(&dir, true);
+        let got: Vec<String> = l.files.iter().map(|e| if e.sub.is_empty() { e.name.clone() } else { format!("{}/{}", e.sub, e.name) }).collect();
+        assert_eq!(got, ["b.tif", "run2/a.tif", "run10/a.tif"]);
+        let dirs: Vec<String> = subdirs(&dir).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(dirs, ["run2", "run10"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_still_being_written_is_handed_on_as_it_was_while_another_settles() {
+        let a = entry("/top/a.tif", 10, 1);
+        let mut w = Watch::new("/top".into(), false, &listing(&[&a], &[]));
+        let (a2, b) = (entry("/top/a.tif", 15, 2), entry("/top/b.tif", 5, 1));
+        assert!(w.take(listing(&[&a2, &b], &[]), &[]).unwrap().is_none());
+        // b settles while a grows again: the window gets a as it was, not half-written.
+        let a3 = entry("/top/a.tif", 25, 3);
+        let l = w.take(listing(&[&a3, &b], &[]), &[]).unwrap().expect("b settled");
+        assert_eq!(names(&l), [("a.tif".into(), 10), ("b.tif".into(), 5)]);
+        assert_eq!(l.files[0].key, a.key);
+        // a settles: its new entry.
+        let l = w.take(listing(&[&a3, &b], &[]), &[]).unwrap().expect("a settled");
+        assert_eq!(names(&l), [("a.tif".into(), 25), ("b.tif".into(), 5)]);
     }
 }
