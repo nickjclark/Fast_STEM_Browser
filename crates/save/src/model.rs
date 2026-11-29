@@ -182,15 +182,24 @@ impl<'a> Signal<'a> {
 
     /// Read one frame of an image or series as bytes.
     pub(crate) fn read_frame(&self, frame: usize, out: &mut Vec<u8>) -> Result<(), SaveError> {
+        let (_, h, _) = self.frame_shape()?;
+        self.read_rows(frame, 0, h, out)
+    }
+
+    /// Read rows `y0..y0 + rows` of one frame of an image or series as bytes.
+    pub(crate) fn read_rows(&self, frame: usize, y0: usize, rows: usize, out: &mut Vec<u8>) -> Result<(), SaveError> {
         let (n, h, w) = self.frame_shape()?;
         if frame >= n {
             return Err(SaveError::Invalid(format!("{}: no frame {frame} (it has {n})", self.title)));
         }
-        out.resize(h * w * self.pixel_type.bytes(), 0);
+        if y0 + rows > h {
+            return Err(SaveError::Invalid(format!("{}: no rows {y0} to {} (it has {h})", self.title, y0 + rows)));
+        }
+        out.resize(rows * w * self.pixel_type.bytes(), 0);
         if self.shape.len() == 2 {
-            self.read_block(&[0, 0], &[h, w], out)
+            self.read_block(&[y0, 0], &[rows, w], out)
         } else {
-            self.read_block(&[frame, 0, 0], &[1, h, w], out)
+            self.read_block(&[frame, y0, 0], &[1, rows, w], out)
         }
     }
 }

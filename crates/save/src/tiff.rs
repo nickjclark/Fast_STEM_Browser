@@ -196,21 +196,24 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
         let mut floats = Vec::new();
         let mut out = Vec::new();
         job.report(0, total, Stage::Writing);
+        let band = band_rows(w, s.pixel_type.bytes());
         for frame in 0..frames {
-            job.check()?;
-            s.read_frame(frame, &mut raw)?;
-            match mapping {
-                None => {
-                    to_f32(s.pixel_type, &raw, &mut floats);
-                    f.write_all(bytemuck::cast_slice(&floats))?;
-                }
-                Some(_) if exact => {
-                    to_u16_exact(s.pixel_type, &raw, &mut out)?;
-                    f.write_all(bytemuck::cast_slice(&out))?;
-                }
-                Some((lo, step)) => {
-                    to_u16_mapped(s.pixel_type, &raw, lo, step, &mut out);
-                    f.write_all(bytemuck::cast_slice(&out))?;
+            for y0 in (0..h).step_by(band) {
+                job.check()?;
+                s.read_rows(frame, y0, band.min(h - y0), &mut raw)?;
+                match mapping {
+                    None => {
+                        to_f32(s.pixel_type, &raw, &mut floats);
+                        f.write_all(bytemuck::cast_slice(&floats))?;
+                    }
+                    Some(_) if exact => {
+                        to_u16_exact(s.pixel_type, &raw, &mut out)?;
+                        f.write_all(bytemuck::cast_slice(&out))?;
+                    }
+                    Some((lo, step)) => {
+                        to_u16_mapped(s.pixel_type, &raw, lo, step, &mut out);
+                        f.write_all(bytemuck::cast_slice(&out))?;
+                    }
                 }
             }
             job.report((frame as u64 + 1) * frame_bytes, total, Stage::Writing);
@@ -258,18 +261,29 @@ fn describe(s: &Signal, frames: usize, depth: TiffDepth, mapping: Option<(f64, f
     d
 }
 
+/// Rows of a frame read and converted at a time: about 8 MB of the source's pixels. A whole
+/// frame at once held a copy of it in bytes and another converted (2.4 GB more for a 16k image
+/// to 16-bit, finding its range in 64-bit floats).
+fn band_rows(w: usize, elem: usize) -> usize {
+    ((8 << 20) / (w * elem).max(1)).max(1)
+}
+
 fn finite_range(s: &Signal, frames: usize, job: &Job) -> Result<(f64, f64), SaveError> {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut raw = Vec::new();
     let mut vals = Vec::new();
+    let (_, h, w) = s.frame_shape()?;
+    let band = band_rows(w, s.pixel_type.bytes());
     for frame in 0..frames {
-        job.check()?;
-        s.read_frame(frame, &mut raw)?;
-        to_f64(s.pixel_type, &raw, &mut vals);
-        for &v in &vals {
-            if v.is_finite() {
-                lo = lo.min(v);
-                hi = hi.max(v);
+        for y0 in (0..h).step_by(band) {
+            job.check()?;
+            s.read_rows(frame, y0, band.min(h - y0), &mut raw)?;
+            to_f64(s.pixel_type, &raw, &mut vals);
+            for &v in &vals {
+                if v.is_finite() {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
             }
         }
     }
