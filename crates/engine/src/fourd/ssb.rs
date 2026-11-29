@@ -61,13 +61,35 @@ impl Optics {
 
     /// The aberration phase at the angle (`tx`, `ty`), radians, on the pattern's axes.
     pub fn chi(&self, tx: f64, ty: f64) -> f64 {
-        let t2 = tx * tx + ty * ty;
+        self.phase().at(tx, ty)
+    }
+
+    /// The aberration phase's angles worked out once, for many points.
+    fn phase(&self) -> Phase {
         let (c2, s2) = ((2.0 * self.astig.1).to_radians().cos(), (2.0 * self.astig.1).to_radians().sin());
         let (c3, s3) = ((3.0 * self.trefoil.1).to_radians().cos(), (3.0 * self.trefoil.1).to_radians().sin());
+        Phase { o: *self, c2, s2, c3, s3 }
+    }
+}
+
+/// [`Optics::chi`] with its sines and cosines worked out: the Guess asked for them twice for
+/// every pixel of every trotter, a third of its time.
+struct Phase {
+    o: Optics,
+    c2: f64,
+    s2: f64,
+    c3: f64,
+    s3: f64,
+}
+
+impl Phase {
+    fn at(&self, tx: f64, ty: f64) -> f64 {
+        let (o, c2, s2, c3, s3) = (&self.o, self.c2, self.s2, self.c3, self.s3);
+        let t2 = tx * tx + ty * ty;
         // theta^2 cos 2(phi - a) and theta^3 cos 3(phi - b), from the components.
         let two = (tx * tx - ty * ty) * c2 + 2.0 * tx * ty * s2;
         let three = (tx * tx * tx - 3.0 * tx * ty * ty) * c3 + (3.0 * tx * tx * ty - ty * ty * ty) * s3;
-        std::f64::consts::TAU / self.wavelength * (0.5 * self.defocus * t2 + 0.5 * self.astig.0 * two + self.trefoil.0 * three / 3.0 + 0.25 * self.cs * t2 * t2)
+        std::f64::consts::TAU / o.wavelength * (0.5 * o.defocus * t2 + 0.5 * o.astig.0 * two + o.trefoil.0 * three / 3.0 + 0.25 * o.cs * t2 * t2)
     }
 }
 
@@ -196,8 +218,11 @@ fn spectrum_at(prep: &Prepared, optics: &Optics, qs: &[usize], stop: &Stop) -> R
     // The aberration phase at a point of the pattern, in disc pixels from its centre: the angle
     // is pixels x semi-angle / r.
     let per_px = optics.semi_angle / r;
-    let chi = |x: f64, y: f64| optics.chi(x * per_px, y * per_px);
+    let phase = optics.phase();
+    let chi = |x: f64, y: f64| phase.at(x * per_px, y * per_px);
     let aberrated = optics.aberrated();
+    // Each disc pixel's own phase, the same for every frequency.
+    let own: Vec<f64> = if aberrated { disc.iter().map(|(_, kx, ky)| chi(*kx, *ky)).collect() } else { Vec::new() };
     let turned = |v: Complex<f32>, phase: f64| v * Complex::from_polar(1.0f32, (CHI_SIGN * phase) as f32);
     let r2 = r * r;
     stop.check().map_err(|_| "stopped".to_string())?;
@@ -220,11 +245,11 @@ fn spectrum_at(prep: &Prepared, optics: &Optics, qs: &[usize], stop: &Stop) -> R
                 let in_m = (kx + sx).powi(2) + (ky + sy).powi(2) < r2;
                 if in_p && !in_m {
                     let v = g[k][q];
-                    plus += if aberrated { turned(v, chi(*kx, *ky) - chi(kx - sx, ky - sy)) } else { v };
+                    plus += if aberrated { turned(v, own[k] - chi(kx - sx, ky - sy)) } else { v };
                     np += 1;
                 } else if in_m && !in_p {
                     let v = g[k][q];
-                    minus += if aberrated { turned(v, chi(kx + sx, ky + sy) - chi(*kx, *ky)) } else { v };
+                    minus += if aberrated { turned(v, chi(kx + sx, ky + sy) - own[k]) } else { v };
                     nm += 1;
                 }
             }
