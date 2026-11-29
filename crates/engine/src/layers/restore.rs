@@ -340,14 +340,14 @@ multiversion! {
     /// The running column sum moved down a row (if `step`: `add` in, `take` out), its weights
     /// (as `weights_row`), and both added into `sum` and `wt` (as `accumulate`), in one pass.
     #[allow(clippy::too_many_arguments)]
-    fn fused_row(col: &mut [f32], add: &[f32], take: &[f32], g: &mut [f32], sum: &mut [f32], wt: &mut [f32], other: &[f32], norm: f32, sub: f32, scale: f32, step: bool) {
+    fn fused_row(col: &mut [f64], add: &[f32], take: &[f32], g: &mut [f32], sum: &mut [f32], wt: &mut [f32], other: &[f32], norm: f32, sub: f32, scale: f32, step: bool) {
         let n = col.len();
         let (add, take, g, sum, wt, other) = (&add[..n], &take[..n], &mut g[..n], &mut sum[..n], &mut wt[..n], &other[..n]);
         for i in 0..n {
             if step {
-                col[i] += add[i] - take[i];
+                col[i] += add[i] as f64 - take[i] as f64;
             }
-            let x = hi((col[i] * norm - sub) * scale, 0.0);
+            let x = hi((col[i] as f32 * norm - sub) * scale, 0.0);
             // 2^-k x exp(-r), with r in [0, ln 2), as weights_row.
             let t = x * std::f32::consts::LOG2_E;
             let k = t as i32;
@@ -499,7 +499,7 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
             sq.resize(bw * bh, 0f32);
             box_x.resize(ew * bh, 0f32);
             boxed.resize(ew, 0f32);
-            col.resize(ew, 0f32);
+            col.resize(ew, 0f64);
             g.resize(ew, 0f32);
             for &(dy, dx) in offsets {
                 // Squared differences between each pixel and the one at the offset.
@@ -543,9 +543,11 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
                         // Down the columns as a running sum: the row entering added, the row
                         // leaving taken away, instead of adding all `side` rows each time; the
                         // weights and their sums in the same pass.
-                        col.copy_from_slice(&box_x[..ew]);
-                        for k in 1..side {
-                            add_row(col, &box_x[k * ew..(k + 1) * ew]);
+                        // In 64-bit: a bright pixel's squares (about 1e13 for a 16-bit hot pixel)
+                        // pass through the running sum, and in 32-bit their rounding stayed in it
+                        // for every row below, a weight wrong by up to the whole.
+                        for (i, c) in col.iter_mut().enumerate() {
+                            *c = (0..side).map(|k| box_x[k * ew + i] as f64).sum();
                         }
                         fused_row(col, &box_x[..ew], &box_x[..ew], g, sj, wj, other, norm, sub, scale, false);
                     } else {
@@ -586,7 +588,7 @@ struct NlmBuffers {
     box_x: Vec<f32>,
     boxed: Vec<f32>,
     g: Vec<f32>,
-    col: Vec<f32>,
+    col: Vec<f64>,
     pa: Vec<f32>,
     pb: Vec<f32>,
 }
@@ -634,6 +636,31 @@ mod nlm_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_hot_pixel_leaves_no_error_in_the_rows_below_it() {
+        // Quiet 16-bit counts with one hot pixel near the top of the first tile: its squared
+        // differences (about 4e9) pass through the running column sums and must not stay there.
+        let (w, h) = (140, 140);
+        let mut seed = 99u32;
+        let mut src: Vec<f32> = (0..w * h)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                1000.0 + 300.0 * (x * 0.9).sin() * (y * 0.7).cos() + (seed >> 24) as f32 * 0.05
+            })
+            .collect();
+        for x in [20, 40, 60, 80] {
+            src[5 * w + x] = 4.0e6;
+        }
+        // The noise the image has (the hot pixels would inflate an estimate from the image).
+        let sigma = 3.7;
+        let got = nlm_shaped(&src, w, h, 2, 5, 0.8 * sigma, sigma, false, false, &Stop::never(), &|_| {}).unwrap();
+        let want = nlm_direct(&src, w, h, 2, 5, 0.8 * sigma, sigma, false, false);
+        // Well below the hot pixel's rows, where any error left in the sums would show.
+        let worst = (40 * w..h * w).map(|i| (got[i] - want[i]).abs()).fold(0f32, f32::max);
+        assert!(worst < 0.05, "off by {worst} below the hot pixel");
     }
 
     #[test]
