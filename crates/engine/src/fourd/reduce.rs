@@ -169,9 +169,20 @@ fn mul_block_gemm<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: 
                 *f = v.f();
             }
         }
-        let a = MatRef::from_column_major_slice(&af[..len * (j1 - j0)], len, j1 - j0);
-        let x = MatRef::from_row_major_slice(&xr[j0 * l..j1 * l], j1 - j0, l);
-        matmul(faer::MatMut::from_column_major_slice_mut(&mut o, len, l), Accum::Add, a, x, 1.0, faer::Par::Seq);
+        #[cfg(target_os = "macos")]
+        {
+            // o (len x l, by columns) += a (len x jb, by columns) x (x by rows, which by columns
+            // is its transpose).
+            let jb = j1 - j0;
+            // SAFETY: the sizes and strides below are those of the slices passed.
+            unsafe { accelerate::cblas_sgemm(accelerate::COL_MAJOR, accelerate::NO_TRANS, accelerate::TRANS, len as i32, l as i32, jb as i32, 1.0, af.as_ptr(), len as i32, xr[j0 * l..].as_ptr(), l as i32, 1.0, o.as_mut_ptr(), len as i32) };
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let a = MatRef::from_column_major_slice(&af[..len * (j1 - j0)], len, j1 - j0);
+            let x = MatRef::from_row_major_slice(&xr[j0 * l..j1 * l], j1 - j0, l);
+            matmul(faer::MatMut::from_column_major_slice_mut(&mut o, len, l), Accum::Add, a, x, 1.0, faer::Par::Seq);
+        }
     }
     o
 }
@@ -192,14 +203,39 @@ fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l:
                 *f = v.f();
             }
         }
-        let a = MatRef::from_column_major_slice(&af[..len * jb], len, jb);
         // `t` by rows, as `acc` is: column j's l values together.
-        matmul(faer::MatMut::from_row_major_slice_mut(&mut t, jb, l), Accum::Replace, a.transpose(), y.subrows(i0, len), 1.0, faer::Par::Seq);
+        #[cfg(target_os = "macos")]
+        {
+            // t by rows is t^T (l x jb) by columns = (y's stretch, len x l by columns, stride n)^T x a.
+            let _ = &y;
+            // SAFETY: the sizes and strides below are those of the slices passed.
+            unsafe { accelerate::cblas_sgemm(accelerate::COL_MAJOR, accelerate::TRANS, accelerate::NO_TRANS, l as i32, jb as i32, len as i32, 1.0, yc[i0..].as_ptr(), n as i32, af.as_ptr(), len as i32, 0.0, t.as_mut_ptr(), l as i32) };
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let a = MatRef::from_column_major_slice(&af[..len * jb], len, jb);
+            matmul(faer::MatMut::from_row_major_slice_mut(&mut t, jb, l), Accum::Replace, a.transpose(), y.subrows(i0, len), 1.0, faer::Par::Seq);
+        }
         for (s, v) in acc.iter_mut().zip(&t) {
             *s += *v as f64;
         }
     }
     acc
+}
+
+/// Apple's Accelerate library, part of macOS: its matrix product uses the processor's matrix
+/// unit. On an M4 Pro the 4D products' blocks took 47 and 44 ms through it, 73 and 72 ms through
+/// faer.
+#[cfg(target_os = "macos")]
+mod accelerate {
+    pub const COL_MAJOR: i32 = 102;
+    pub const NO_TRANS: i32 = 111;
+    pub const TRANS: i32 = 112;
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        #[allow(clippy::too_many_arguments)]
+        pub fn cblas_sgemm(order: i32, trans_a: i32, trans_b: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
+    }
 }
 
 /// One block of `Table::mul`: positions `i0..i1` of A times x (`xr`, p x l by rows), as l columns.
