@@ -118,6 +118,56 @@ impl Held {
         Some(Held::made(self.scan, self.det, self.bin, data))
     }
 
+    /// As [`Held::shifted_while`] then [`Held::binned_while`], in one pass: each binned pixel
+    /// summed straight from the moved positions, in the same order, so the same numbers, without
+    /// the centred copy (8.6 GB more for the 17 GB scan held binned 2 x 2).
+    pub fn shifted_binned_while(&self, shift: &[(f64, f64)], b: usize, stop: &Stop) -> Option<Held> {
+        let b = b.max(1);
+        if b == 1 || matches!(self.data, HeldData::Full(_) | HeldData::Rank(_)) {
+            let s = self.shifted_while(shift, stop)?;
+            return if b == 1 { Some(s) } else { s.binned_while(b, stop) };
+        }
+        let n = self.n();
+        let (h, w) = (self.det[0], self.det[1]);
+        let (dh, dw) = (h / b, w / b);
+        let s: Vec<(i64, i64)> = (0..n).map(|i| shift.get(i).map_or((0, 0), |v| (v.0.round() as i64, v.1.round() as i64))).collect();
+        #[allow(clippy::too_many_arguments)]
+        fn fill<T: Cell, O: Cell>(d: &[T], n: usize, [h, w]: [usize; 2], b: usize, [dh, dw]: [usize; 2], s: &[(i64, i64)], stop: &Stop) -> Vec<O> {
+            let mut out = vec![O::default(); dh * dw * n];
+            out.par_chunks_mut(n.max(1)).enumerate().for_each_init(|| vec![0f32; n], |buf, (p, run)| {
+                if stop.check().is_err() {
+                    return;
+                }
+                buf.fill(0.0);
+                let (oy, ox) = (p / dw, p % dw);
+                for y in oy * b..(oy + 1) * b {
+                    for x in ox * b..(ox + 1) * b {
+                        for (i, v) in buf.iter_mut().enumerate() {
+                            let (sy, sx) = (y as i64 + s[i].1, x as i64 + s[i].0);
+                            if (0..h as i64).contains(&sy) && (0..w as i64).contains(&sx) {
+                                *v += d[(sy as usize * w + sx as usize) * n + i].f();
+                            }
+                        }
+                    }
+                }
+                for (o, v) in run.iter_mut().zip(buf.iter()) {
+                    *o = O::of(*v);
+                }
+            });
+            out
+        }
+        let (hw, out) = ([h, w], [dh, dw]);
+        let data = match &self.data {
+            HeldData::U8(d) if b * b * 255 <= 65535 => HeldData::U16(fill::<u8, u16>(d, n, hw, b, out, &s, stop)),
+            HeldData::U8(d) => HeldData::F32(fill::<u8, f32>(d, n, hw, b, out, &s, stop)),
+            HeldData::U16(d) => HeldData::F32(fill::<u16, f32>(d, n, hw, b, out, &s, stop)),
+            HeldData::F32(d) => HeldData::F32(fill::<f32, f32>(d, n, hw, b, out, &s, stop)),
+            HeldData::Rank(_) | HeldData::Full(_) => unreachable!("in two steps, above"),
+        };
+        stop.check().ok()?;
+        Some(Held::made(self.scan, [dh, dw], self.bin * b, data))
+    }
+
     /// The patterns binned `b` x `b` further.
     pub fn binned(&self, b: usize) -> Held {
         self.binned_while(b, &Stop::never()).expect("never stopped")
@@ -202,6 +252,25 @@ mod tests {
         assert!(held.shifted_while(&[(1.0, 0.0); 12], &stopped).is_none());
         let b = held.binned_while(2, &Stop::never()).unwrap();
         assert_eq!((b.det, b.bin), ([2, 2], 2));
+    }
+
+    #[test]
+    fn centring_and_binning_in_one_pass_gives_what_two_give() {
+        let (scan, det) = ([5, 6], [9, 8]);
+        let n = scan[0] * scan[1];
+        let shift: Vec<(f64, f64)> = (0..n).map(|i| ((i % 5) as f64 - 2.2, (i % 3) as f64 - 1.4)).collect();
+        let bytes: Vec<u8> = (0..det[0] * det[1] * n).map(|i| ((i * 7919) % 251) as u8).collect();
+        let floats: Vec<f32> = bytes.iter().map(|v| *v as f32 * 0.5 - 3.0).collect();
+        for held in [Held::made(scan, det, 1, HeldData::U8(bytes)), Held::from_f32(scan, det, floats)] {
+            for b in [1, 2, 3] {
+                let stop = Stop::never();
+                let one = held.shifted_binned_while(&shift, b, &stop).unwrap();
+                let two = held.shifted_while(&shift, &stop).unwrap().binned_while(b, &stop).unwrap();
+                assert_eq!((one.det, one.bin), (two.det, two.bin));
+                assert_eq!(one.mean, two.mean);
+                assert_eq!(one.runs(), two.runs(), "bin {b}");
+            }
+        }
     }
 
     #[test]

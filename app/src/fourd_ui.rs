@@ -950,13 +950,12 @@ impl App {
                             let (c, r) = fourd::bright_disc(&raw.mean, raw.det).ok_or("Centre patterns: no bright disc found to centre on")?;
                             let disc = Detector::ring(raw.det, c[0], c[1], 0.0, r).without(mask.as_deref());
                             let s = prep::descan(&raw, &disc);
-                            h = Some(raw.shifted_while(&s, &st).ok_or("stopped")?);
+                            // Centred and binned in one pass, without a centred copy.
+                            h = Some(raw.shifted_binned_while(&s, want.1, &st).ok_or("stopped")?);
                             shift = Some(s);
-                        }
-                        if want.1 > 1 {
+                        } else if want.1 > 1 {
                             fourd::report(0.5, "Binning patterns");
-                            let from = h.as_ref().unwrap_or(&raw);
-                            h = Some(from.binned_while(want.1, &st).ok_or("stopped")?);
+                            h = Some(raw.binned_while(want.1, &st).ok_or("stopped")?);
                         }
                         Ok((h.ok_or("nothing to do")?, None, want))
                     })();
