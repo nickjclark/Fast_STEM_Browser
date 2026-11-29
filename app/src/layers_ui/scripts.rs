@@ -354,7 +354,11 @@ impl App {
                     return false;
                 };
                 let crate::compare::Part::Fft(w) = part else { return false };
-                sc.value0 = self.fft.shown_of(w).map_or(0.0, |m| self.fft.view_of(&m).per_point(r) * 150.0);
+                // The picture, above the profiles' strip.
+                let r = crate::fft_pane::picture_and_strip(r, true).0;
+                // The drag's length in cycles per pixel, as FFT measurements are kept: the view's
+                // units (1/nm when calibrated) a point, over those units in a cycle per pixel.
+                sc.value0 = self.fft.shown_of(w).map_or(0.0, |m| self.fft.view_of(&m).per_point(r) * 150.0 / crate::fft_pane::unit_of(&m));
                 sc.events = drag_events(r.center() + Vec2::new(-75.0, 40.0), r.center() + Vec2::new(75.0, 40.0), 10);
                 sc.next(41);
             }

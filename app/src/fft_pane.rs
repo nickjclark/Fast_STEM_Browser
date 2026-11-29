@@ -51,6 +51,17 @@ impl FftView {
 }
 
 /// Reciprocal units (1/nm, or 1/px) per cycle per image pixel.
+/// An FFT pane's picture, and the strip under it for its profiles: in the main area, when it is
+/// tall enough for both.
+pub(crate) fn picture_and_strip(rect: Rect, in_main: bool) -> (Rect, Option<Rect>) {
+    if in_main && rect.height() > 3.0 * crate::polar_view::UNDER_H {
+        let cut = rect.bottom() - crate::polar_view::UNDER_H;
+        (Rect::from_min_max(rect.min, egui::pos2(rect.right(), cut)), Some(Rect::from_min_max(egui::pos2(rect.left(), cut), rect.max)))
+    } else {
+        (rect, None)
+    }
+}
+
 pub fn unit_of(im: &FftImage) -> f64 {
     im.nm_per_px.map_or(1.0, |nm| 1.0 / nm)
 }
@@ -503,12 +514,7 @@ impl App {
     pub(crate) fn fft_in(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, in_main: bool, side: usize) {
         let p = self.pal;
         // In the main area its radial and angle profiles take a strip under it.
-        let (rect, under) = if in_main && rect.height() > 3.0 * crate::polar_view::UNDER_H {
-            let cut = rect.bottom() - crate::polar_view::UNDER_H;
-            (Rect::from_min_max(rect.min, egui::pos2(rect.right(), cut)), Some(Rect::from_min_max(egui::pos2(rect.left(), cut), rect.max)))
-        } else {
-            (rect, None)
-        };
+        let (rect, under) = picture_and_strip(rect, in_main);
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         if resp.is_pointer_button_down_on() {
             self.disp.active = Active::Fft;
