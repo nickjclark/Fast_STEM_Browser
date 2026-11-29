@@ -60,7 +60,7 @@ impl Window {
             Window::Off => "Off",
         }
     }
-    fn weights(self, n: usize) -> Vec<f32> {
+    pub(crate) fn weights(self, n: usize) -> Vec<f32> {
         let tau = std::f64::consts::TAU;
         let m = n.saturating_sub(1).max(1) as f64;
         (0..n)
@@ -88,7 +88,7 @@ impl Window {
         }) as f32
     }
     /// Half-width of the central peak, in bins of the unpadded transform.
-    fn lobe(self) -> f64 {
+    pub(crate) fn lobe(self) -> f64 {
         match self {
             Window::Hann => 2.0,
             Window::Blackman => 3.0,

@@ -349,7 +349,7 @@ fn display_entry(v: &serde_json::Value, follow: impl Fn(&str) -> Option<serde_js
 }
 
 /// The names Velox shows for a file's images, by UUID, from either file layout.
-fn emd_labels(f: &hdf5_pure::File) -> std::collections::HashMap<String, String> {
+pub(crate) fn emd_labels(f: &hdf5_pure::File) -> std::collections::HashMap<String, String> {
     let mut labels = std::collections::HashMap::new();
     for base in ["Presentation/Displays/ImageDisplay", "Displays/ImageDisplay"] {
         let Ok(g) = f.group(base) else { continue };

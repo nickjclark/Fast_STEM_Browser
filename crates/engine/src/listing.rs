@@ -177,20 +177,6 @@ fn sort_dirs(dirs: &mut [PathBuf]) {
     dirs.sort_by_cached_key(|d| natural(&d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
 }
 
-/// Subfolders only (for the folder tree).
-pub fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| !hidden_name(&e.file_name()) && e.file_type().is_ok_and(|t| t.is_dir()) && !e.metadata().is_ok_and(|m| hidden_attributes(&m)))
-                .map(|e| e.path())
-                .collect()
-        })
-        .unwrap_or_default();
-    sort_dirs(&mut v);
-    v
-}
-
 /// Sort key that orders "img2" before "img10".
 pub fn natural(s: &str) -> Vec<(u8, u64, String)> {
     let mut out = Vec::new();
@@ -455,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_entries_are_left_out_and_subfolders_sort_naturally() {
+    fn hidden_entries_are_left_out_and_subfolders_sort_naturally_in_the_list() {
         let dir = std::env::temp_dir().join(format!("stem_listing_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for sub in ["run10", "run2", "__MACOSX", ".hidden"] {
@@ -467,8 +453,6 @@ mod tests {
         let l = list(&dir, true);
         let got: Vec<String> = l.files.iter().map(|e| if e.sub.is_empty() { e.name.clone() } else { format!("{}/{}", e.sub, e.name) }).collect();
         assert_eq!(got, ["b.tif", "run2/a.tif", "run10/a.tif"]);
-        let dirs: Vec<String> = subdirs(&dir).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(dirs, ["run2", "run10"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

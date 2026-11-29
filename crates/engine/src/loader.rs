@@ -141,10 +141,6 @@ impl Loader {
     pub fn held(&self) -> Vec<(u64, usize)> {
         self.sh.m.lock().unwrap().have.keys().copied().collect()
     }
-
-    pub fn clear(&self) {
-        self.sh.m.lock().unwrap().have.clear();
-    }
 }
 
 impl Drop for Loader {

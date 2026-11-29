@@ -283,7 +283,7 @@ fn length_text(v: f64, s: &Scale) -> String {
     }
 }
 
-fn number(v: f64) -> String {
+pub(crate) fn number(v: f64) -> String {
     if v.abs() >= 1e5 || (v != 0.0 && v.abs() < 1e-2) { format!("{v:.4e}") } else { format!("{v:.2}") }
 }
 

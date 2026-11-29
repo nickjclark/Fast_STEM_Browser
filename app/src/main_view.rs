@@ -434,7 +434,7 @@ impl App {
                     if let Some(sc) = s.meta.scale {
                         t += &format!("   {} , {}", fmt_len(x as f64 * sc, &s.meta.unit), fmt_len(y as f64 * sc, &s.meta.unit));
                     }
-                    t += &format!("   value {}", if v.abs() >= 1e5 || (v != 0.0 && v.abs() < 1e-2) { format!("{v:.4e}") } else { format!("{v:.2}") });
+                    t += &format!("   value {}", crate::measure_ui::number(v as f64));
                     ui.label(small(t, p.text));
                 }
                 if let Some(h) = self.fft.hover {

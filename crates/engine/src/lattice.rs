@@ -95,29 +95,6 @@ impl Default for FftOptions {
     }
 }
 
-fn window_weights(window: Window, n: usize) -> Vec<f32> {
-    let tau = std::f64::consts::TAU;
-    let m = n.saturating_sub(1).max(1) as f64;
-    (0..n)
-        .map(|i| {
-            let t = tau * i as f64 / m;
-            (match window {
-                Window::Hann => 0.5 - 0.5 * t.cos(),
-                Window::Blackman => 0.42 - 0.5 * t.cos() + 0.08 * (2.0 * t).cos(),
-                Window::Off => 1.0,
-            }) as f32
-        })
-        .collect()
-}
-
-fn window_lobe(window: Window) -> f64 {
-    match window {
-        Window::Hann => 2.0,
-        Window::Blackman => 3.0,
-        Window::Off => 1.0,
-    }
-}
-
 /// A little above each window's first side lobe (-31 dB Hann, -58 dB Blackman, -13 dB none).
 fn window_side_lobe(window: Window) -> f32 {
     match window {
@@ -150,7 +127,7 @@ impl FftMap {
             return Err("the image has no valid pixels".into());
         }
         let mean = sum / count as f64;
-        let (wx, wy) = (window_weights(opts.window, bw), window_weights(opts.window, bh));
+        let (wx, wy) = (opts.window.weights(bw), opts.window.weights(bh));
         let mut src = vec![0f32; bw * bh];
         src.par_chunks_mut(bw).enumerate().for_each(|(y, out)| {
             for (x, o) in out.iter_mut().enumerate() {
@@ -179,7 +156,7 @@ impl FftMap {
                 *o = (sp.data[kx as usize * n + ky.rem_euclid(n as isize) as usize] * norm).norm_sqr();
             }
         });
-        let l = window_lobe(opts.window);
+        let l = opts.window.lobe();
         Ok(FftMap {
             nx: n,
             ny: n,

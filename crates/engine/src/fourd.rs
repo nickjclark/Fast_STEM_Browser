@@ -1262,11 +1262,6 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Whether the file holds 4D-STEM data this module reads, without reading any frames.
-pub fn is_4d(path: &Path) -> bool {
-    open(path).is_ok()
-}
-
 /// Run heavy 4D work (holding, PCA, NMF, SSB, the 4D filters) on worker threads of its own,
 /// two fewer than the cores, so the window's own parallel work (drawing patterns, detector
 /// images) never waits behind it. Everything parallel inside `work` stays on these threads.

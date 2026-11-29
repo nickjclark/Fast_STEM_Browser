@@ -396,12 +396,7 @@ fn fft_size_even(n: usize) -> usize {
     }
 }
 
-/// Index into `0..n` after reflecting about the image's edges.
-#[inline]
-fn reflect(i: isize, n: usize) -> usize {
-    let m = i.rem_euclid(2 * n as isize) as usize;
-    if m < n { m } else { 2 * n - 1 - m }
-}
+use super::dsp::reflect;
 
 /// The image with its border: `w` x `h` with the image's top-left corner at (x0, y0).
 #[derive(Clone, Copy)]

@@ -369,41 +369,6 @@ fn read_dm(path: &Path, format: Format) -> Result<Meta, String> {
 
 // ---------------------------------------------------------------- EMD (Velox)
 
-fn json_text(f: &hdf5_pure::File, path: &str) -> Option<serde_json::Value> {
-    let d = f.dataset(path).ok()?;
-    // Read only at a size a real file has: a damaged one can declare any.
-    if !crate::reader::text_fits(&d, &d.shape().ok()?) {
-        return None;
-    }
-    let s = d.read_string().ok()?;
-    serde_json::from_str(s.first()?.trim_matches(char::from(0))).ok()
-}
-
-/// The image a display entry shows, and its label. Older files give both in the entry. Newer ones
-/// give a title and point to a reference that holds the image's path.
-fn display_entry(v: &serde_json::Value, follow: impl Fn(&str) -> Option<serde_json::Value>) -> Option<(String, String)> {
-    let (path, label) = match (v["dataPath"].as_str(), v["display"]["label"].as_str()) {
-        (Some(p), Some(l)) => (p.to_string(), l),
-        _ => (follow(v["data"].as_str()?)?["dataPath"].as_str()?.to_string(), v["title"].as_str()?),
-    };
-    let id = path.rsplit('/').next().filter(|s| !s.is_empty())?;
-    Some((id.to_string(), label.to_string()))
-}
-
-fn display_labels(f: &hdf5_pure::File) -> std::collections::HashMap<String, String> {
-    let mut labels = std::collections::HashMap::new();
-    for base in ["Presentation/Displays/ImageDisplay", "Displays/ImageDisplay"] {
-        let Ok(g) = f.group(base) else { continue };
-        for k in g.datasets().unwrap_or_default() {
-            let Some(v) = json_text(f, &format!("{base}/{k}")) else { continue };
-            if let Some((id, label)) = display_entry(&v, |p| json_text(f, p.trim_start_matches('/'))) {
-                labels.insert(id, label);
-            }
-        }
-    }
-    labels
-}
-
 /// The metadata of an image's first frame: one JSON text per frame, stored as a column of bytes.
 fn emd_frame_json(f: &hdf5_pure::File, uuid: &str) -> Option<serde_json::Value> {
     let md = f.dataset(&format!("Data/Image/{uuid}/Metadata")).ok()?;
@@ -428,7 +393,8 @@ fn read_emd(path: &Path) -> Result<Meta, String> {
     // A file holding only spectra has no images, which is not an error.
     let Ok(group) = f.group("Data/Image") else { return Ok(meta) };
     let uuids = group.groups().map_err(|e| e.to_string())?;
-    let labels = if uuids.len() > 1 { display_labels(&f) } else { Default::default() };
+    // The viewer's own names for them, so Info and the channel list agree.
+    let labels = if uuids.len() > 1 { crate::reader::emd_labels(&f) } else { Default::default() };
     for id in &uuids {
         let ds = f.dataset(&format!("Data/Image/{id}/Data")).map_err(|e| e.to_string())?;
         let shape = ds.shape().map_err(|e| e.to_string())?;
@@ -781,15 +747,6 @@ mod tests {
         // An impossible clock value is ignored.
         let a = dm_acquired(Some(5.0), Some("25/04/2025"), None, None).unwrap();
         assert_eq!((a.date.as_deref(), a.epoch_s), (Some("2025-04-25"), None));
-    }
-
-    #[test]
-    fn velox_display_names_from_either_layout() {
-        let old = serde_json::json!({"dataPath": "/Data/Image/abc", "display": {"label": "iDPC"}});
-        assert_eq!(display_entry(&old, |_| None), Some(("abc".into(), "iDPC".into())));
-        let new = serde_json::json!({"title": "Ref DF-S", "data": "/SharedProperties/ImageSeriesDataReference/r1"});
-        let follow = |p: &str| (p == "/SharedProperties/ImageSeriesDataReference/r1").then(|| serde_json::json!({"dataPath": "/Data/Image/def"}));
-        assert_eq!(display_entry(&new, follow), Some(("def".into(), "Ref DF-S".into())));
     }
 
     #[test]

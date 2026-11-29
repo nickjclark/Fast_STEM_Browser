@@ -142,11 +142,6 @@ impl Scheduler {
         self.sh.m.lock().unwrap().done.remove(&key);
     }
 
-    /// Forget everything.
-    pub fn reset(&self) {
-        self.sh.m.lock().unwrap().done.clear();
-    }
-
     pub fn busy(&self) -> usize {
         self.sh.m.lock().unwrap().inflight.len()
     }
