@@ -74,6 +74,10 @@ struct State {
     want: Vec<Req>,
     have: HashMap<(u64, usize), Result<Arc<Loaded>, String>>,
     inflight: HashSet<(u64, usize)>,
+    /// Read, then dropped at once to keep within the budget: not read again until the list of
+    /// images wanted changes. Read again, it would be dropped again, without end (a folder of
+    /// 1 GB images at the budget's edge was read over and over).
+    no_room: HashSet<(u64, usize)>,
     stop: bool,
 }
 
@@ -94,7 +98,7 @@ impl Loader {
     /// `budget`: bytes of images to keep in memory.
     pub fn new(threads: usize, budget: usize, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let sh = Arc::new(Shared {
-            m: Mutex::new(State { want: vec![], have: HashMap::new(), inflight: HashSet::new(), stop: false }),
+            m: Mutex::new(State { want: vec![], have: HashMap::new(), inflight: HashSet::new(), no_room: HashSet::new(), stop: false }),
             cv: Condvar::new(),
             budget,
             wake,
@@ -111,6 +115,7 @@ impl Loader {
     pub fn want(&self, list: Vec<Req>) {
         let mut s = self.sh.m.lock().unwrap();
         s.want = list;
+        s.no_room.clear();
         evict(&mut s, self.sh.budget);
         drop(s);
         self.sh.cv.notify_all();
@@ -232,6 +237,7 @@ fn worker(sh: Arc<Shared>) {
                     .iter()
                     .find(|r| {
                         !s.inflight.contains(&(r.0, r.1))
+                            && !s.no_room.contains(&(r.0, r.1))
                             && match s.have.get(&(r.0, r.1)) {
                                 None => true,
                                 Some(Ok(l)) => r.3 && !l.complete,
@@ -256,6 +262,9 @@ fn worker(sh: Arc<Shared>) {
             if s.want.iter().any(|w| w.0 == key && w.1 == ch) {
                 s.have.insert((key, ch), r.clone());
                 evict(&mut s, sh.budget);
+                if !s.have.contains_key(&(key, ch)) {
+                    s.no_room.insert((key, ch));
+                }
                 true
             } else {
                 false
@@ -268,6 +277,62 @@ fn worker(sh: Arc<Shared>) {
             }
         }
         (sh.wake)();
+    }
+}
+
+#[cfg(test)]
+mod read_ahead_tests {
+    use super::Loader;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// An uncompressed 8-bit TIFF of `side` x `side` px.
+    fn tiff(path: &Path, side: u32) {
+        let entry = |tag: u16, kind: u16, value: u32| -> Vec<u8> { [tag.to_le_bytes().to_vec(), kind.to_le_bytes().to_vec(), 1u32.to_le_bytes().to_vec(), value.to_le_bytes().to_vec()].concat() };
+        let (n, short, long) = (8u16, 3u16, 4u16);
+        let data_at = 8 + 2 + 12 * n as u32 + 4;
+        let mut b: Vec<u8> = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        b.extend(n.to_le_bytes());
+        for e in [entry(256, long, side), entry(257, long, side), entry(258, short, 8), entry(259, short, 1), entry(262, short, 1), entry(273, long, data_at), entry(278, long, side), entry(279, long, side * side)] {
+            b.extend(e);
+        }
+        b.extend(0u32.to_le_bytes());
+        b.extend((0..side * side).map(|i| (i % 251) as u8));
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn an_image_dropped_for_room_as_soon_as_it_is_read_is_not_read_again() {
+        let dir = std::env::temp_dir().join(format!("stem_read_ahead_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let side = 64;
+        let paths: Vec<_> = (0..5).map(|i| dir.join(format!("im{i}.tif"))).collect();
+        paths.iter().for_each(|p| tiff(p, side));
+        // Room for three of the five.
+        let one = (side * side * 4) as usize;
+        let loader = Loader::new(1, 3 * one, Box::new(|| {}));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let r = reads.clone();
+        loader.set_hook(Box::new(move |_| {
+            r.fetch_add(1, Ordering::SeqCst);
+        }));
+        loader.want(paths.iter().enumerate().map(|(i, p)| (i as u64 + 1, 0, p.clone(), i == 0)).collect());
+        // Wait until it has read nothing for a while.
+        let t = Instant::now();
+        let mut last = (0, Instant::now());
+        while last.1.elapsed() < Duration::from_millis(400) && t.elapsed() < Duration::from_secs(10) {
+            let n = reads.load(Ordering::SeqCst);
+            if n != last.0 {
+                last = (n, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 5, "each image read once");
+        assert_eq!(loader.held().len(), 3);
+        drop(loader);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
