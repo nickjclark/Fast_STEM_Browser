@@ -682,9 +682,7 @@ impl App {
         }
         if set.is_some() || clear {
             self.hand_scales.set_on = Some(own.key);
-        }
-        if set.is_some() || clear {
-            self.replace_shown(own);
+            self.rescaled(own);
         }
         ui.separator();
     }

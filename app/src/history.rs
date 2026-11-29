@@ -175,7 +175,7 @@ impl App {
         if let Some(Ok(own)) = self.loader.get(image.0, image.1) {
             if self.hand_scales.source(&own) != snap.scale {
                 self.hand_scales.put(&own, snap.scale);
-                self.replace_shown(own);
+                self.rescaled(own);
             }
         }
     }

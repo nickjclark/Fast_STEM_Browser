@@ -196,6 +196,14 @@ struct SsbJob {
 /// turn used.
 type GuessJob = (Arc<AtomicBool>, mpsc::Receiver<Result<(ssb::Optics, Arc<ssb::Prepared>, (f64, bool)), String>>, Arc<fourd::Progress>);
 
+/// A run stopped because the pixels left out changed, to start again on the new mask.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Again {
+    Reduce(Method),
+    Ssb,
+    Guess,
+}
+
 /// The held data as PCA and NMF's matrix (on the graphics card when there is one), made once by
 /// whichever comes first: the making in the background after reading, or a PCA or NMF.
 type MatrixCell = Arc<std::sync::OnceLock<Result<Arc<Prepared>, String>>>;
@@ -263,7 +271,8 @@ pub(crate) struct FourDUi {
     key: Option<u64>,
     cube: Option<Arc<Cube>>,
     /// Where the reading thread puts the file once it is open.
-    cube_slot: Option<Arc<std::sync::Mutex<Option<Arc<Cube>>>>>,
+    /// The file opened, and the microscope's record beside it, both read in the background.
+    cube_slot: Option<Arc<std::sync::Mutex<Option<(Arc<Cube>, Microscope)>>>>,
     held: Option<Arc<Held>>,
     /// The held data as read, before the 4D filters that make a new copy.
     raw_held: Option<Arc<Held>>,
@@ -389,6 +398,8 @@ pub(crate) struct FourDUi {
     prep_note: Option<String>,
     guess_job: Option<GuessJob>,
     ssb_note: Option<String>,
+    /// Runs to start again on the new mask (`mask_changed`).
+    again: Vec<Again>,
     ssb_shown: bool,
 }
 
@@ -405,14 +416,19 @@ impl FourDUi {
     /// The pixels left out changed (hot pixels, the cross): PCA, NMF and SSB's first steps are made
     /// again without them, and an SSB phase on screen is made again rather than staying as if
     /// current.
+    /// One running is started again on the new mask: a first run was stopped without a word.
     fn mask_changed(&mut self) {
+        self.again.extend(self.comp_job.as_ref().map(|j| Again::Reduce(j.method)));
+        self.again.extend(self.ssb_job.as_ref().map(|_| Again::Ssb));
+        self.again.extend(self.guess_job.as_ref().map(|_| Again::Guess));
+        self.again.dedup();
         self.stop_data_jobs();
         self.stop_premaking();
         self.made = None;
         drop_later(self.prepared.take());
         drop_later(self.ssb_prep.take());
         self.ssb_key = None;
-        self.ssb_again = self.source == Source::Ssb;
+        self.ssb_again = self.source == Source::Ssb && !self.again.contains(&Again::Ssb);
     }
 
     /// Stop making PCA and NMF's matrix in the background: its data has changed or gone. It stays
@@ -606,7 +622,7 @@ impl App {
             let total = s.meta.w * s.meta.h;
             let live: Arc<Vec<AtomicU32>> = Arc::new(s.data.iter().take(total).map(|v| AtomicU32::new(v.to_bits())).collect());
             let (d2, s2, c2, l2) = (done.clone(), stop.clone(), ctx.clone(), live.clone());
-            let cube_slot = Arc::new(std::sync::Mutex::new(None::<Arc<Cube>>));
+            let cube_slot = Arc::new(std::sync::Mutex::new(None::<(Arc<Cube>, Microscope)>));
             let slot2 = cube_slot.clone();
             std::thread::spawn(move || fourd::in_background(move || {
                 let r = hold_file(&path, &d2, &s2, &slot2, &l2);
@@ -623,16 +639,14 @@ impl App {
         }
         let f = &mut self.fourd;
         if f.cube.is_none() {
-            if let Some(c) = f.cube_slot.as_ref().and_then(|m| m.lock().unwrap().clone()) {
+            if let Some((c, mic)) = f.cube_slot.as_ref().and_then(|m| m.lock().unwrap().clone()) {
                 // A Merlin Quad's raw frames have no mask of their own: the cross is left out.
                 (f.cross, f.cross_width) = (c.quad && c.mask.is_none(), 1);
-                if let Some(path) = f.base.as_ref().map(|b| b.path.clone()) {
-                    f.mic = fourd::microscope(&path);
-                    f.kv = f.mic.volts.map_or(f.kv, |v| v / 1e3);
-                    f.mrad = f.mic.semi_angle.map_or(f.mrad, |a| a * 1e3);
-                    f.step_pm = f.mic.step_m.or(c.scan_step.as_ref().filter(|s| s.unit == "nm").map(|s| s.size * 1e-9)).map_or(f.step_pm, |m| m * 1e12);
-                    f.defocus_nm = f.mic.defocus_m.map_or(0.0, |d| d * 1e9);
-                }
+                f.mic = mic;
+                f.kv = f.mic.volts.map_or(f.kv, |v| v / 1e3);
+                f.mrad = f.mic.semi_angle.map_or(f.mrad, |a| a * 1e3);
+                f.step_pm = f.mic.step_m.or(c.scan_step.as_ref().filter(|s| s.unit == "nm").map(|s| s.size * 1e-9)).map_or(f.step_pm, |m| m * 1e12);
+                f.defocus_nm = f.mic.defocus_m.map_or(0.0, |d| d * 1e9);
                 f.cube = Some(c);
             }
         }
@@ -681,6 +695,14 @@ impl App {
                 f.mask_changed();
             }
         }
+        for a in std::mem::take(&mut self.fourd.again) {
+            match a {
+                Again::Reduce(m) => self.fourd_reduce(m),
+                Again::Ssb => self.fourd_ssb(),
+                Again::Guess => self.fourd_guess(),
+            }
+        }
+        let f = &mut self.fourd;
         // Stop on centring or binning: the filters go back to what the data has at once. The copy
         // being made stops within moments; nothing new starts until it has (two copies at once
         // could take twice the memory), and what it sends is thrown away.
@@ -726,6 +748,9 @@ impl App {
                 let stop = Arc::new(AtomicBool::new(false));
                 let st = Stop::flag(stop.clone());
                 f.prep_note = None;
+                // The pixels left out (hot pixels, the cross) don't count where each pattern's
+                // disc is: a raw Merlin Quad's cross through it under-corrected the drift.
+                let mask = f.mask(raw.bin);
                 let (tx, rx) = mpsc::channel();
                 let progress = fourd::Progress::new();
                 let pg = progress.clone();
@@ -735,7 +760,7 @@ impl App {
                         if want.0 {
                             fourd::report(0.0, "Centring patterns");
                             let (c, r) = fourd::bright_disc(&raw.mean, raw.det).ok_or("Centre patterns: no bright disc found to centre on")?;
-                            let disc = Detector::ring(raw.det, c[0], c[1], 0.0, r);
+                            let disc = Detector::ring(raw.det, c[0], c[1], 0.0, r).without(mask.as_deref());
                             h = Some(raw.shifted_while(&prep::descan(&raw, &disc), &st).ok_or("stopped")?);
                         }
                         if want.1 > 1 {
@@ -856,6 +881,38 @@ impl App {
                 Err(mpsc::TryRecvError::Disconnected) => f.ssb_job = None,
             }
         }
+        let f = &mut self.fourd;
+        // The data rebuilt from the first n components, in the held data's place: before the centre
+        // of mass, DPC and SSB, which return early and were never given it.
+        let want_rebuilt = match (&f.comps, f.rebuild) {
+            (Some(r), true) => Some((Arc::as_ptr(r) as usize, f.rebuild_n.clamp(1, r.patterns.len().max(1)))),
+            _ => None,
+        };
+        if want_rebuilt != f.rebuilt_for {
+            f.held = match (want_rebuilt, &f.comps) {
+                (Some((_, n)), Some(r)) => Some(Arc::new(r.rebuilt(n))),
+                _ => f.data_held.clone(),
+            };
+            f.rebuilt_for = want_rebuilt;
+            // SSB and Guess were working on the data as it was. (PCA and NMF use the data before
+            // rebuilding, and the hot pixels are the detector's: both stay.)
+            for s in [f.ssb_job.take().map(|j| j.stop), f.guess_job.take().map(|j| j.0)].into_iter().flatten() {
+                s.store(true, Ordering::Relaxed);
+            }
+            f.made = None;
+            f.region = None;
+            f.image_job = None;
+            f.com_job = None;
+            f.com = None;
+            f.com_shown = None;
+            drop_later(f.ssb_prep.take());
+            f.ssb_key = None;
+            f.ssb = None;
+            f.tex_for = None;
+            if f.source == Source::Ssb {
+                f.source = Source::Detector;
+            }
+        }
         if let (Source::Ssb, Some(phase)) = (f.source, f.ssb.clone()) {
             // Settings changed since: run step two again (a tenth of a second); the mask: both.
             if f.ssb_job.is_none() && (f.ssb_again || f.ssb_key.is_some_and(|k| k != f.ssb_settings())) {
@@ -943,36 +1000,6 @@ impl App {
             return;
         }
         let f = &mut self.fourd;
-        // The data rebuilt from the first n components, in the held data's place.
-        let want_rebuilt = match (&f.comps, f.rebuild) {
-            (Some(r), true) => Some((Arc::as_ptr(r) as usize, f.rebuild_n.clamp(1, r.patterns.len().max(1)))),
-            _ => None,
-        };
-        if want_rebuilt != f.rebuilt_for {
-            f.held = match (want_rebuilt, &f.comps) {
-                (Some((_, n)), Some(r)) => Some(Arc::new(r.rebuilt(n))),
-                _ => f.data_held.clone(),
-            };
-            f.rebuilt_for = want_rebuilt;
-            // SSB and Guess were working on the data as it was. (PCA and NMF use the data before
-            // rebuilding, and the hot pixels are the detector's: both stay.)
-            for s in [f.ssb_job.take().map(|j| j.stop), f.guess_job.take().map(|j| j.0)].into_iter().flatten() {
-                s.store(true, Ordering::Relaxed);
-            }
-            f.made = None;
-            f.region = None;
-            f.image_job = None;
-            f.com_job = None;
-            f.com = None;
-            f.com_shown = None;
-            drop_later(f.ssb_prep.take());
-            f.ssb_key = None;
-            f.ssb = None;
-            f.tex_for = None;
-            if f.source == Source::Ssb {
-                f.source = Source::Detector;
-            }
-        }
         // A component's map as the image.
         if let (Source::Component(c), Some(r)) = (f.source, f.comps.clone()) {
             if f.shown_comp != Some(c) {
@@ -1036,8 +1063,9 @@ impl App {
         f.image_job = Some(ImageJob { active: f.active, det: want, held: w, rx });
     }
 
-    /// Show `data` (one value per scan position) as the file's image, as a new version of it.
-    fn fourd_show(&mut self, data: Vec<f32>) {
+    /// Show `data` (one value per scan position) as the file's image, as a new version of it,
+    /// with the pixel size set by hand on the file if there is one (it was left off).
+    pub(crate) fn fourd_show(&mut self, data: Vec<f32>) {
         let f = &mut self.fourd;
         let Some(base) = f.base.clone() else { return };
         if data.len() != base.meta.w * base.meta.h {
@@ -1048,7 +1076,11 @@ impl App {
         if meta.scale.is_none() && f.step_pm > 0.0 && f.mic.step_m.is_some() {
             (meta.scale, meta.unit) = (Some(f.step_pm / 1000.0), "nm".into());
         }
-        let l = Arc::new(loaded_from(base.key, base.channel, base.path.clone(), meta, data, 1, f.version));
+        let l = loaded_from(base.key, base.channel, base.path.clone(), meta, data, 1, f.version);
+        let l = Arc::new(match self.hand_scales.of(&base) {
+            Some(nm) => l.with_pixel_size(nm),
+            None => l,
+        });
         self.gpu.offer_first(&l);
         self.shown = Some(l);
     }
@@ -2062,9 +2094,12 @@ impl App {
 /// Open and hold a 4D file, binned to fit in half the free main memory (on Windows not counting
 /// the page file, which `memory_room` does: a 16 GB PC would otherwise hold a 17 GB scan binned
 /// 2 x 2 and page). The opened file goes into `slot` as soon as it is open.
-fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<Arc<Cube>>>, live: &[AtomicU32]) -> Result<Held, String> {
+fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32]) -> Result<Held, String> {
     let cube = Arc::new(fourd::open(path)?);
-    *slot.lock().unwrap() = Some(cube.clone());
+    // The microscope's record beside the file is read here too, not on the window's thread, where
+    // a slow share froze the window. A damaged one is no record.
+    let mic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fourd::microscope(path))).unwrap_or_default();
+    *slot.lock().unwrap() = Some((cube.clone(), mic));
     let room = browse_core::memory_free(0).map_or(u64::MAX, |r| r / 2);
     let bin = cube.bin_for(room).ok_or("too large to hold in memory, even binned 16 × 16")?;
     let live = (live.len() == cube.frames()).then_some(live);
@@ -2241,6 +2276,23 @@ fn component_picture(pat: &[f32], det: [usize; 2], signed: bool) -> egui::ColorI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_stopped_by_a_new_mask_are_started_again() {
+        let mut f = FourDUi::default();
+        let (_a, rx) = mpsc::channel();
+        f.comp_job = Some(CompJob { method: Method::Nmf, stop: Arc::new(AtomicBool::new(false)), progress: fourd::Progress::new(), rx });
+        let stop = Arc::new(AtomicBool::new(false));
+        let (_b, rx) = mpsc::channel();
+        f.guess_job = Some((stop.clone(), rx, fourd::Progress::new()));
+        f.mask_changed();
+        assert_eq!(f.again, [Again::Reduce(Method::Nmf), Again::Guess]);
+        assert!(f.comp_job.is_none() && f.guess_job.is_none() && stop.load(Ordering::Relaxed));
+        // Nothing running: nothing to start.
+        let mut g = FourDUi::default();
+        g.mask_changed();
+        assert!(g.again.is_empty());
+    }
 
     #[test]
     fn work_on_data_that_changes_is_stopped_and_never_arrives() {

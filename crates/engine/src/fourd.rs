@@ -215,6 +215,14 @@ pub struct Detector {
 }
 
 impl Detector {
+    /// The same detector without the pixels `mask` leaves out (hot pixels, a Merlin Quad's cross).
+    pub fn without(mut self, mask: Option<&[bool]>) -> Self {
+        if let Some(m) = mask {
+            self.pixels.retain(|(i, _)| !m.get(*i as usize).copied().unwrap_or(false));
+        }
+        self
+    }
+
     /// Every pixel whose centre is at least `r0` and less than `r1` pixels from (`cx`, `cy`):
     /// a disc (bright field) when `r0` is 0, a ring (annular dark field) otherwise.
     pub fn ring(det: [usize; 2], cx: f64, cy: f64, r0: f64, r1: f64) -> Self {
@@ -1134,15 +1142,22 @@ pub fn report(frac: f32, what: &str) {
 
 /// The bright disc of a mean pattern `det` (rows, columns): its centre (pixel centres at +0.5)
 /// and radius, in its own pixels. The disc is every pixel brighter than halfway between the
-/// background (the median) and the disc's level (the 99.5th percentile), so a few hot pixels
-/// don't set it; the centre is that area's centre of mass.
+/// background (the median of the pattern's edge) and the disc's level (the 99.5th percentile), so
+/// a few hot pixels don't set it; the centre is that area's centre of mass. The background was
+/// the whole pattern's median, which is inside a disc covering over half of it.
 pub fn bright_disc(mean: &[f32], det: [usize; 2]) -> Option<([f64; 2], f64)> {
     let mut s: Vec<f32> = mean.iter().copied().filter(|v| v.is_finite()).collect();
-    if s.len() < 16 {
+    if s.len() < 16 || mean.len() != det[0] * det[1] {
         return None;
     }
     s.sort_by(f32::total_cmp);
-    let (bg, top) = (s[s.len() / 2], s[(s.len() - 1) * 995 / 1000]);
+    let (h, w) = (det[0], det[1]);
+    let mut edge: Vec<f32> = (0..h).flat_map(|y| (0..w).filter(move |&x| y == 0 || y + 1 == h || x == 0 || x + 1 == w).map(move |x| y * w + x)).map(|i| mean[i]).filter(|v| v.is_finite()).collect();
+    if edge.is_empty() {
+        return None;
+    }
+    edge.sort_by(f32::total_cmp);
+    let (bg, top) = (edge[edge.len() / 2], s[(s.len() - 1) * 995 / 1000]);
     if !(top > bg) {
         return None;
     }
@@ -1180,7 +1195,8 @@ pub fn microscope(path: &Path) -> Microscope {
     let Some(dir) = path.parent() else { return Microscope::default() };
     for name in [format!("{base}.hdf"), format!("{base}.hdf5")] {
         let p = dir.join(&name);
-        if p == path || !p.is_file() {
+        // Not one only in the cloud: reading it would download it.
+        if p == path || !std::fs::metadata(&p).is_ok_and(|m| m.is_file() && !crate::listing::online_only(&m)) {
             continue;
         }
         let Ok(f) = hdf5_pure::File::open_streaming(&p) else { continue };
@@ -1374,6 +1390,44 @@ fn open_hdf5(path: &Path) -> Result<Cube, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bright_disc_over_half_the_pattern_is_found() {
+        let (n, r) = (64usize, 26.0);
+        let mean: Vec<f32> = (0..n * n).map(|i| if ((i % n) as f64 + 0.5 - 30.0).hypot((i / n) as f64 + 0.5 - 33.0) < r { 100.0 } else { 1.0 }).collect();
+        assert!(mean.iter().filter(|v| **v > 50.0).count() > n * n / 2);
+        let (c, got) = bright_disc(&mean, [n, n]).expect("found");
+        assert!((c[0] - 30.0).abs() < 0.5 && (c[1] - 33.0).abs() < 0.5, "{c:?}");
+        assert!((got - r).abs() < 0.5, "{got}");
+        // A small one still is.
+        let small: Vec<f32> = (0..n * n).map(|i| if ((i % n) as f64 + 0.5 - 32.0).hypot((i / n) as f64 + 0.5 - 32.0) < 8.0 { 50.0 } else { 2.0 }).collect();
+        assert!((bright_disc(&small, [n, n]).unwrap().1 - 8.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_detector_leaves_out_the_masked_pixels() {
+        let disc = Detector::ring([4, 4], 2.0, 2.0, 0.0, 3.0);
+        let n = disc.pixels.len();
+        let mut mask = vec![false; 16];
+        mask[5] = true;
+        mask[6] = true;
+        let kept = disc.clone().without(Some(&mask));
+        assert_eq!(kept.pixels.len(), n - 2);
+        assert!(kept.pixels.iter().all(|(i, _)| *i != 5 && *i != 6));
+        assert_eq!(disc.clone().without(None).pixels.len(), n);
+    }
+
+    #[test]
+    fn a_damaged_or_missing_side_file_is_no_record() {
+        let dir = std::env::temp_dir().join(format!("stem_side_file_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = dir.join("scan_data.mib");
+        std::fs::write(&data, b"x").unwrap();
+        assert_eq!(microscope(&data), Microscope::default());
+        std::fs::write(dir.join("scan.hdf"), b"\x89HDF\r\n\x1a\n not really").unwrap();
+        assert_eq!(microscope(&data), Microscope::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_coarse_image_reads_no_more_patterns_than_asked() {

@@ -554,6 +554,16 @@ impl App {
         }
     }
 
+    /// The pixel size set by hand on `own` (the image as read) changed: show the image with it. A
+    /// 4D file's image is made again from the one on screen, its detector's: it was swapped for
+    /// the file's summed image.
+    pub(crate) fn rescaled(&mut self, own: Arc<Loaded>) {
+        match remade_from(self.fourd_on(), self.shown.as_deref()) {
+            Some(data) => self.fourd_show(data),
+            None => self.replace_shown(own),
+        }
+    }
+
     /// The window's title: the selected file's name, then the program's.
     fn title_step(&mut self, ctx: &egui::Context) {
         let name = self.sel_entry().and_then(|e| e.path.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -1090,6 +1100,13 @@ impl App {
     }
 }
 
+/// The pixels a 4D file's image on screen is made again from when its pixel size changes (its
+/// first frame), or None for any other image, which is shown afresh from the file.
+fn remade_from(fourd_on: bool, shown: Option<&Loaded>) -> Option<Vec<f32>> {
+    let s = shown.filter(|_| fourd_on)?;
+    s.data.get(..s.meta.w * s.meta.h).map(|d| d.to_vec())
+}
+
 /// The listed file a key moves to from place `target`, of `n` listed: past either end, the last
 /// one that way, or for a file the name filter hides (`held`) nowhere, as it is already the last
 /// one that way (Left on one that sorts before every listed file went to the first listed one).
@@ -1451,6 +1468,15 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use crate::args::cache_base;
+
+    #[test]
+    fn a_4d_file_s_image_is_made_again_from_the_one_on_screen_when_its_scale_changes() {
+        let meta = ThumbMeta { w: 2, h: 2, frames: 1, ..Default::default() };
+        let shown = loader::loaded_from(1, 0, "a.mib".into(), meta, vec![1.0, 2.0, 3.0, 4.0], 1, 7);
+        assert_eq!(remade_from(true, Some(&shown)), Some(vec![1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(remade_from(false, Some(&shown)), None);
+        assert_eq!(remade_from(true, None), None);
+    }
 
     #[test]
     fn a_rough_thumbnail_arriving_after_the_final_one_keeps_the_final_one_s_facts() {
