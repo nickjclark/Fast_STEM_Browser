@@ -601,6 +601,13 @@ results in the kit should be taken again after the 28 Nov evening's speed change
 - [ ] Code signing
 - [ ] Set aside (Nick, 29 Nov: shelve): images held in memory in a smaller type than 32-bit
       float (perhaps float16, scaled), to halve what a 16-bit image takes
+- [ ] The window's thread, from the 29 Nov window review (`docs/archive/mac_speed_2026-11-29.md`):
+      a 4D detector, iCoM or SSB result is sorted for its contrast on the window's thread
+      (`fourd_show`: 1.7 ms at 256 x 256, 4.7 ms at 512 x 512; to do in the seven workers that
+      make the images); a 4096 px image not read ahead goes to the graphics card in one frame
+      (64 MB, 7 ms on the Mac: `AT_ONCE_BYTES` at 32 MB would take two frames, or fill the
+      buffer on the loader's thread). A radix sort for the first was tried: no faster than
+      Rust's own sort
 - [ ] Mac trackpad (proposal, 29 Nov; Nick to decide): a pinch zooms the image, the FFT and
       log-polar (now only the Noise2Void view), and two-finger swipes pan, as in Preview (now an
       up or down swipe zooms)
