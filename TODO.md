@@ -574,8 +574,10 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       randomised fit built 28 Nov (10.3 to 2.5 s on 32 threads, `crates/pca/README.md`)
 - [ ] Saving: 16-bit TIFF and compressed HSPY of a 4k image, a 16k image and a 100-frame series;
       peak memory as well as time. Decides: converting in blocks (16k float to 16-bit TIFF needs
-      about 3.5 GB extra now, estimate). 4k done on the Mac, 29 Nov: 0.14 to 0.29 s, at most 380 MB
-      (`export_check`); 16k and a 100-frame series still to do
+      about 3.5 GB extra now, estimate). Mac, 29 Nov (`export_check`): 4k 0.14 to 0.29 s, at most
+      380 MB; 16k 1 to 2 s, and TIFF now written in bands of rows (16-bit peak 3.8 to 1.4 GB, with a
+      Gaussian 6.2 to 3.4 GB; the same files); `.hspy` of 16k with a Gaussian peaks at 3.5 GB, the
+      100-frame series at 0.9 GB. Still to do on a 16 GB computer
 - [ ] Drawing: frame time at 4k zoomed out, video playback frames a second at 2k and 4k, with the
       card, `--integrated` and `--software`. Decides: whether the shader's averaging needs a
       cheaper path for weak graphics
