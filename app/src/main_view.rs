@@ -195,7 +195,7 @@ impl App {
         match part {
             Part::Image(w) => self.image_in(ui, rect, in_main, w, slot, side),
             Part::Fft(w) if self.fft.polar.on => self.polar_in(ui, rect, slot, w, in_main, side),
-            Part::Fft(w) => self.fft_in(ui, rect, slot, w, in_main),
+            Part::Fft(w) => self.fft_in(ui, rect, slot, w, in_main, side),
         }
     }
 

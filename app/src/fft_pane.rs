@@ -500,7 +500,7 @@ impl App {
     }
 
     /// Draw the FFT of this version in `rect`, with its pan, zoom and right-click menu.
-    pub(crate) fn fft_in(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, in_main: bool) {
+    pub(crate) fn fft_in(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, in_main: bool, side: usize) {
         let p = self.pal;
         // In the main area its radial and angle profiles take a strip under it.
         let (rect, under) = if in_main && rect.height() > 3.0 * crate::polar_view::UNDER_H {
@@ -571,7 +571,7 @@ impl App {
         self.fft_caption(ui, rect, &m, which);
         self.pane_outline(ui, rect, Active::Fft);
         if let Some(s) = under {
-            self.profiles_under_fft(ui, s, &m, slot);
+            self.profiles_under_fft(ui, s, &m, slot, side);
         }
         if !self.measure.took_right && !self.layers.bragg_took_right() {
             self.fft_menu(&resp, Some(&m), which);

@@ -381,7 +381,10 @@ impl App {
     /// log scale, and its angle profile, from the same sums as the log-polar view's. Dragging on one
     /// chooses the band the other averages over, the same bands as the log-polar view's; a
     /// double-click goes back to all of it.
-    pub(crate) fn profiles_under_fft(&mut self, ui: &egui::Ui, strip: Rect, m: &Arc<FftImage>, slot: usize) {
+    pub(crate) fn profiles_under_fft(&mut self, ui: &egui::Ui, strip: Rect, m: &Arc<FftImage>, slot: usize, side: usize) {
+        // Each half of a split keeps its own: with one between them, two FFTs worked theirs out
+        // again every frame.
+        let side = side.min(1);
         let p = self.pal;
         let painter = ui.painter_at(strip);
         painter.rect_filled(strip, 0.0, p.bg);
@@ -430,12 +433,12 @@ impl App {
             self.disp.active = Active::Fft;
         }
         let bands = [self.fft.polar.angle_band, self.fft.polar.radius_band];
-        let fresh = self.fft.polar.profiles[0].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
+        let fresh = self.fft.polar.profiles[side].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
         if !fresh {
             let radius = bands[1].map(|(a, b)| (a.exp() / unit, b.exp() / unit));
-            self.fft.polar.profiles[0] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
+            self.fft.polar.profiles[side] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
         }
-        let Some(c) = &self.fft.polar.profiles[0] else { return };
+        let Some(c) = &self.fft.polar.profiles[side] else { return };
         // Right-click either profile: both, as a table.
         let mut save = false;
         for r in [&rs, &st] {
@@ -457,7 +460,7 @@ impl App {
             self.save_csv("fft_profiles", text);
             return;
         }
-        let Some(c) = &self.fft.polar.profiles[0] else { return };
+        let Some(c) = &self.fft.polar.profiles[side] else { return };
         let line = Stroke::new(1.3, p.text);
         let band_fill = p.accent.gamma_multiply(0.18);
         let small = egui::FontId::proportional(10.0);
