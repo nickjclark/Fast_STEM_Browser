@@ -191,11 +191,19 @@ impl App {
             v.a = [v.a[0] - da, v.a[1] - da];
             v.y = [v.y[0] + dy, v.y[1] + dy];
         }
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        let zoom = (-wheel as f64 / 300.0).exp();
+        // Wheel or pinch zooms about the pointer, two fingers on a trackpad pan.
+        let (by, moved) = crate::pane::gesture(ui);
+        let wheel = by != 1.0;
+        let zoom = 1.0 / by as f64;
         if let Some(q) = resp.hover_pos() {
-            if wheel != 0.0 {
+            if wheel {
                 v = v.zoomed(Some(v.angle_at(pic, q.x)), Some(v.log_at(pic, q.y)), zoom);
+            }
+            if moved != egui::Vec2::ZERO {
+                let da = moved.x as f64 / pic.width() as f64 * (v.a[1] - v.a[0]);
+                let dy = moved.y as f64 / pic.height() as f64 * (v.y[1] - v.y[0]);
+                v.a = [v.a[0] - da, v.a[1] - da];
+                v.y = [v.y[0] + dy, v.y[1] + dy];
             }
             self.fft.hover = Some(FftHover { g: g_at(v.angle_at(pic, q.x), v.log_at(pic, q.y).exp()), calibrated: m.nm_per_px.is_some() });
         }
@@ -204,7 +212,7 @@ impl App {
             let strip = ui.interact(r, ui.scope_id().with(("radial profile", slot)), Sense::click_and_drag());
             pressed |= strip.is_pointer_button_down_on();
             if let Some(q) = strip.hover_pos() {
-                if wheel != 0.0 {
+                if wheel {
                     v = v.zoomed(None, Some(v.log_at(pic, q.y)), zoom);
                 }
                 let (a0, a1) = self.fft.polar.angle_band.unwrap_or((v.a[0], v.a[1]));
@@ -223,7 +231,7 @@ impl App {
             let strip = ui.interact(r, ui.scope_id().with(("angle profile", slot)), Sense::click_and_drag());
             pressed |= strip.is_pointer_button_down_on();
             if let Some(q) = strip.hover_pos() {
-                if wheel != 0.0 {
+                if wheel {
                     v = v.zoomed(Some(v.angle_at(pic, q.x)), None, zoom);
                 }
                 let (y0, y1) = self.fft.polar.radius_band.unwrap_or((v.y[0], v.y[1]));

@@ -75,8 +75,9 @@ Fit, 1:1, Before and After, grid or list, and the channel are visible controls, 
 that can't do anything at the moment (Save with no image, Next channel on a one-channel file,
 Back with nowhere to go back to) is greyed out, and its shortcut does nothing.
 
-Mouse: drag the image to pan, use the wheel to zoom, double-click to fit. Help › Keyboard
-shortcuts lists the keys in the app.
+Mouse: drag the image to pan, use the wheel to zoom, double-click to fit. On a trackpad, pinch to
+zoom and move two fingers to pan, as in Preview; the same on the FFT, the log-polar view and the
+4D panes. Help › Keyboard shortcuts lists the keys in the app.
 
 
 ## What it does
@@ -330,7 +331,8 @@ panes to share the width differently.
   phase and so on).
 - **The pattern** can also be the chosen component's. Its label says which (Sum, a scan
   position, or the rectangle summed).
-- **Moving about:** wheel to zoom, right-drag or middle-drag to pan (a left drag picks),
+- **Moving about:** wheel or pinch to zoom, two fingers on a trackpad or a right-drag or
+  middle-drag to pan (a left drag picks),
   double-click to fit. **Each pane has its own Fit and 1:1** at its top right; the pattern's also
   has **Log**. The tools bar's Fit and 1:1 are hidden for a 4D file.
 - **The pattern's look**, as for the FFT: right-click the pattern (away from a detector) for
@@ -989,7 +991,8 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 
 - The image is split down the middle: the original on the left and the network's result on the
   right, which updates about once a second while it trains. Drag the line to move the split.
-  Drag elsewhere to pan, scroll (or pinch) to zoom, and double-click to fit. On images larger
+  Drag elsewhere to pan (or two fingers on a trackpad), the wheel or a pinch to zoom, and
+  double-click to fit. On images larger
   than 2048 × 2048 only the part on screen updates during training; the whole image follows at
   the end. An image wider or taller than the graphics card's largest picture (usually 8192 or
   16384 px) is shown at half size, or less, in this view; training uses every pixel. A part the result hasn't reached yet shows the original, dimmed. The settings bar and

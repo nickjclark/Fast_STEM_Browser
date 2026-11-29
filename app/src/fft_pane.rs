@@ -553,13 +553,19 @@ impl App {
             }
         }
         if let Some(q) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            // Wheel or pinch zooms about the pointer, two fingers on a trackpad pan.
+            let (by, moved) = crate::pane::gesture(ui);
+            if by != 1.0 {
                 let under = v.to_g(rect, q);
                 let top = 2.0 * m.nyquist() * unit_of(&m);
-                v.span = (v.span * (-scroll as f64 / 300.0).exp()).clamp(top / 4000.0, top);
+                v.span = (v.span / by as f64).clamp(top / 4000.0, top);
                 let k = v.per_point(rect);
                 v.centre = [under[0] - (q.x - rect.center().x) as f64 * k, under[1] - (q.y - rect.center().y) as f64 * k];
+            }
+            if moved != egui::Vec2::ZERO {
+                let k = v.per_point(rect);
+                v.centre[0] -= moved.x as f64 * k;
+                v.centre[1] -= moved.y as f64 * k;
             }
             self.fft.hover = Some(FftHover { g: v.to_g(rect, q), calibrated: m.nm_per_px.is_some() });
         }

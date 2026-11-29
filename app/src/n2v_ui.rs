@@ -474,15 +474,8 @@ impl App {
                 u.dragging_split = false;
             }
         } else {
+            // Wheel, pinch and two-finger pan as everywhere (`pane::gesture`).
             u.pz.input(ui, &resp, rect, true);
-            // Ctrl with the wheel, and a trackpad pinch, come as a zoom.
-            let pinch = ui.input(|i| i.zoom_delta());
-            if let (Some(ptr), true) = (resp.hover_pos(), pinch != 1.0) {
-                let before = u.pz.to_image(rect, ptr);
-                u.pz.zoom = crate::pane::zoomed(u.pz.zoom, pinch);
-                u.pz.center = before - (ptr - rect.center()) / u.pz.zoom;
-                u.pz.fit = false;
-            }
         }
         if resp.hover_pos().is_some_and(|q| (q.x - split_x).abs() < 8.0) || u.dragging_split {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);

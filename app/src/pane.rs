@@ -54,8 +54,8 @@ impl PanZoom {
         self.zoom = 1.0 / pixels_per_point;
     }
 
-    /// Drag to pan (a left drag only when `pan` is true; a right or middle drag always), wheel to
-    /// zoom about the pointer, double-click to fit.
+    /// Drag to pan (a left drag only when `pan` is true; a right or middle drag always), wheel or
+    /// pinch to zoom about the pointer, two fingers on a trackpad to pan, double-click to fit.
     pub fn input(&mut self, ui: &egui::Ui, resp: &egui::Response, r: Rect, pan: bool) {
         let other = resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle);
         if (pan && resp.dragged_by(egui::PointerButton::Primary)) || other {
@@ -66,14 +66,45 @@ impl PanZoom {
             self.fit = true;
         }
         if let Some(ptr) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            let (by, moved) = gesture(ui);
+            if by != 1.0 {
                 let before = self.to_image(r, ptr);
-                self.zoom = zoomed(self.zoom, (scroll / 300.0).exp());
+                self.zoom = zoomed(self.zoom, by);
                 self.center = before - (ptr - r.center()) / self.zoom;
                 self.fit = false;
             }
+            if moved != Vec2::ZERO {
+                self.center -= moved / self.zoom;
+                self.fit = false;
+            }
         }
+    }
+}
+
+/// What the wheel and trackpad ask of a picture under the pointer this frame: a zoom factor (a
+/// pinch, Ctrl with the wheel, or a mouse wheel) and a pan in screen points (two fingers on a
+/// trackpad, as in Preview). A trackpad is told from a wheel by its scrolling, which comes in
+/// points rather than lines; the last kind seen is kept while the scroll glides on.
+pub fn gesture(ui: &egui::Ui) -> (f32, Vec2) {
+    let id = egui::Id::unique("trackpad scrolling");
+    let (pinch, scroll, unit) = ui.input(|i| {
+        let unit = i.raw.events.iter().rev().find_map(|e| match e {
+            egui::Event::MouseWheel { unit, modifiers, .. } if !modifiers.ctrl && !modifiers.command => Some(*unit == egui::MouseWheelUnit::Point),
+            _ => None,
+        });
+        (i.zoom_delta(), i.smooth_scroll_delta, unit)
+    });
+    let trackpad = match unit {
+        Some(t) => {
+            ui.ctx().data_mut(|d| d.insert_temp(id, t));
+            t
+        }
+        None => ui.ctx().data(|d| d.get_temp(id)).unwrap_or(false),
+    };
+    if trackpad {
+        (pinch, scroll)
+    } else {
+        (pinch * (scroll.y / 300.0).exp(), Vec2::ZERO)
     }
 }
 
