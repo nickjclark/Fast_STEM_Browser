@@ -260,10 +260,12 @@ fn frames_copied(next: Option<(bool, u32)>, ntiles: u32, nf: u32) -> u32 {
     }
 }
 
-/// An image waited for is copied in one go if it is small or a single frame. A longer series
-/// gets its first frame now and the rest a slice per screen refresh.
-fn copy_at_once(nframes: usize, bytes: usize) -> bool {
-    nframes <= 1 || bytes <= AT_ONCE_BYTES
+/// An image waited for is copied in one go if it is small, or a single frame with no shrunk
+/// copy. A longer series gets its first frame now and the rest a slice per screen refresh; a very
+/// large single image (`shrunk`) its shrunk copy now, which is what shows while it fits the
+/// window, and the rest in slices: copied whole, a 16k image held the window for 0.15-0.4 s.
+fn copy_at_once(nframes: usize, bytes: usize, shrunk: bool) -> bool {
+    bytes <= AT_ONCE_BYTES || (nframes <= 1 && !shrunk)
 }
 
 /// The frame that can be drawn when `f` is wanted, while a series is still being copied.
@@ -447,6 +449,11 @@ impl Gpu {
                 y += rows;
             }
         };
+        // A single very large image: its shrunk copy first (`copy_at_once`).
+        let small_first = nf == 1 && small.is_some();
+        if small_first {
+            add(true, 0, 0, sw as usize * 4, sw, sh);
+        }
         for f in 0..nf as usize {
             for ty in 0..nty as usize {
                 for tx in 0..ntx as usize {
@@ -458,8 +465,8 @@ impl Gpu {
                 }
             }
         }
-        // The shrunk copy of a very large image, one layer per frame.
-        if small.is_some() {
+        // The shrunk copy of a very large series, one layer per frame.
+        if small.is_some() && !small_first {
             for f in 0..nf as usize {
                 add(true, f as u32, f * (sw * sh) as usize * 4, sw as usize * 4, sw, sh);
             }
@@ -672,7 +679,12 @@ impl Paint {
             Some(b) if b.shows(id, nframes) => (b, None),
             other => (r.gpu.start(self.image.clone()), other),
         };
-        let now = if copy_at_once(nframes, b.total_bytes()) { usize::MAX } else { b.frame_bytes };
+        let shrunk = b.small.is_some();
+        let now = match (copy_at_once(nframes, b.total_bytes(), shrunk), nframes <= 1) {
+            (true, _) => usize::MAX,
+            (false, true) => b.l.small.len() * 4,
+            (false, false) => b.frame_bytes,
+        };
         r.gpu.advance(&mut b, now);
         if b.bands.is_empty() {
             // An older copy of this same image must not replace it when it finishes.
@@ -801,11 +813,16 @@ impl egui_wgpu::CallbackTrait for Paint {
             // While a series is arriving, draw the nearest frame that is there. Its shrunk copy,
             // if it has one, comes last.
             let shown = r.current[self.slot].as_ref();
-            let copying = r.building.as_ref().filter(|b| b.shows(id, nframes) && shown.is_some_and(|c| Arc::ptr_eq(&c.1, &b.g))).map(|b| (id, b.frames_done()));
+            let building = r.building.as_ref().filter(|b| b.shows(id, nframes) && shown.is_some_and(|c| Arc::ptr_eq(&c.1, &b.g)));
+            let copying = building.map(|b| (id, b.frames_done()));
+            // A single very large image's shrunk copy goes first: drawn from while the rest comes.
+            let small_there = building.is_some_and(|b| b.small.is_some() && !b.bands.iter().any(|x| x.small));
             *r.gpu.copying.lock().unwrap() = copying;
             if copying.is_some() {
                 u.frame = drawable_frame(copying, id, u.frame as usize) as u32;
-                u.sf = 0;
+                if !small_there {
+                    u.sf = 0;
+                }
             }
         }
         queue.write_buffer(&r.gpu.ubuf, r.gpu.uniform_offset(self.slot, false) as u64, bytemuck::bytes_of(&u));
@@ -866,9 +883,12 @@ mod tests {
     #[test]
     fn long_series_are_copied_in_slices() {
         // A single frame is always copied at once, however large.
-        assert!(copy_at_once(1, 4 << 30));
-        assert!(copy_at_once(8, AT_ONCE_BYTES));
-        assert!(!copy_at_once(8, AT_ONCE_BYTES + 1));
+        assert!(copy_at_once(1, 4 << 30, false));
+        assert!(copy_at_once(8, AT_ONCE_BYTES, false));
+        assert!(!copy_at_once(8, AT_ONCE_BYTES + 1, false));
+        // A single very large image with a shrunk copy: that first, the rest in slices.
+        assert!(!copy_at_once(1, 1 << 30, true));
+        assert!(copy_at_once(1, AT_ONCE_BYTES, true));
     }
 
     #[test]
