@@ -483,6 +483,23 @@ unsafe fn median_tile_bmi(keys: &[u32], w: usize, h: usize, r: usize, spans: &[u
     median_tile_impl::<true>(keys, w, h, r, spans, x0, x1, y0, y1, out, t)
 }
 
+/// BMI2 is there and its bit deposit is quick: on AMD before Zen 3 it takes up to a few hundred
+/// cycles, against a few for `select_bit_broadword`. On a Ryzen 9 9950X it was 5 to 10 % faster
+/// than that (4096 px, radius 5 circle: 43-50 against 55-57 ms).
+#[cfg(target_arch = "x86_64")]
+fn quick_pdep() -> bool {
+    static QUICK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *QUICK.get_or_init(|| {
+        if !(std::arch::is_x86_feature_detected!("bmi2") && std::arch::is_x86_feature_detected!("popcnt")) {
+            return false;
+        }
+        let (v, f) = (std::arch::x86_64::__cpuid(0), std::arch::x86_64::__cpuid(1));
+        let amd = (v.ebx, v.edx, v.ecx) == (0x6874_7541, 0x6974_6E65, 0x444D_4163); // "AuthenticAMD"
+        let family = ((f.eax >> 8) & 0xF) + if (f.eax >> 8) & 0xF == 0xF { (f.eax >> 20) & 0xFF } else { 0 };
+        !amd || family >= 0x19
+    })
+}
+
 /// Same result as `scipy.ndimage.median_filter(img, size=2*r+1, mode="reflect")`.
 pub fn median(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<Vec<f32>> {
     median_shaped(src, w, h, r, Shape::Square, stop)
@@ -499,7 +516,7 @@ pub fn median_shaped(src: &[f32], w: usize, h: usize, r: usize, shape: Shape, st
     let spans = &spans;
     const TILE: usize = 64;
     #[cfg(target_arch = "x86_64")]
-    let bmi = std::arch::is_x86_feature_detected!("bmi2") && std::arch::is_x86_feature_detected!("popcnt");
+    let bmi = quick_pdep();
     // Every pixel's value as an integer in total_cmp's order, once, for the tiles' radix sorts.
     let keys: Vec<u32> = src.par_iter().map(|v| order_key(*v)).collect();
     let keys = &keys;
