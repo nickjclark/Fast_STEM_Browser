@@ -81,6 +81,9 @@ impl Filter for Noise2Void {
     fn slow(&self) -> bool {
         true
     }
+    fn model(&self) -> Option<Arc<Model>> {
+        self.model.clone()
+    }
     fn about(&self) -> Option<String> {
         Some(match &self.model {
             Some(m) => format!("model {}, {} steps", m.name, m.steps_done()),

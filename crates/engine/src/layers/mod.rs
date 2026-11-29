@@ -472,6 +472,10 @@ pub trait Filter: Send + Sync {
     fn about(&self) -> Option<String> {
         None
     }
+    /// Noise2Void's model, to keep with the settings remembered between sessions.
+    fn model(&self) -> Option<Arc<crate::n2v::filter::Model>> {
+        None
+    }
     /// Slow layers: call `emit` with the current result after each iteration and return when
     /// done or when `cx.stop` is set. The latest emitted result is kept.
     fn iterate(&self, _input: &Plane, _v: &Params, _cx: &Cx, _emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {

@@ -63,13 +63,41 @@ fn value_from(j: &Json, kind: &Kind, default: &Value) -> Option<Value> {
     fits.then_some(v)
 }
 
+/// Where Noise2Void models kept with the remembered layers go: beside the settings file.
+fn models_dir() -> Option<PathBuf> {
+    Some(crate::prefs::settings_file()?.parent()?.join("n2v_models"))
+}
+
+/// A Noise2Void model kept with the layers (`layers_json`): its file and what it is. A filter
+/// stack came back with its Noise2Void filter but not the model, and said "no model".
+fn model_json(m: &browse_core::n2v::filter::Model, dir: Option<&Path>) -> Option<Json> {
+    let dir = dir?;
+    let file = dir.join(format!("{:016x}.n2v", browse_core::thumb::fnv(&[m.bytes.as_slice()])));
+    if !file.is_file() {
+        std::fs::create_dir_all(dir).ok()?;
+        std::fs::write(&file, m.bytes.as_slice()).ok()?;
+    }
+    Some(json!({ "file": file.to_string_lossy(), "name": m.name, "meta": m.meta }))
+}
+
+/// The model `model_json` kept, as the filter that uses it.
+fn model_from(j: &Json) -> Option<std::sync::Arc<dyn browse_core::layers::Filter>> {
+    let bytes = std::fs::read(j["file"].as_str()?).ok()?;
+    let model = browse_core::n2v::filter::Model::new(j["name"].as_str()?.to_string(), bytes, j["meta"].clone());
+    Some(std::sync::Arc::new(browse_core::n2v::filter::Noise2Void::with(model)))
+}
+
 /// The saved layers, made for `info`, or `None` if any of them doesn't fit.
 pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
     raw["layers"]
         .as_array()?
         .iter()
         .map(|l| {
-            let filter = reg.get(l["filter"].as_str()?)?;
+            let filter = match l.get("model").filter(|m| !m.is_null()) {
+                // A model that has gone: the filter comes back without it, as before.
+                Some(m) => model_from(m).or_else(|| reg.get(l["filter"].as_str()?))?,
+                None => reg.get(l["filter"].as_str()?)?,
+            };
             let defs = filter.params(info);
             let saved = l["settings"].as_array()?;
             if saved.len() != defs.len() {
@@ -86,7 +114,17 @@ pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Optio
 
 /// What `layers_from` reads, for these layers on this file.
 pub(crate) fn layers_json(file: &Path, layers: &[Layer], build: Option<String>) -> Json {
-    let list: Vec<Json> = layers.iter().map(|l| json!({ "filter": l.filter.id(), "on": l.on, "settings": l.params.iter().map(value_json).collect::<Vec<_>>() })).collect();
+    let dir = models_dir();
+    let list: Vec<Json> = layers
+        .iter()
+        .map(|l| {
+            let mut j = json!({ "filter": l.filter.id(), "on": l.on, "settings": l.params.iter().map(value_json).collect::<Vec<_>>() });
+            if let Some(m) = l.filter.model().and_then(|m| model_json(&m, dir.as_deref())) {
+                j["model"] = m;
+            }
+            j
+        })
+        .collect();
     json!({ "build": build, "file": file.to_string_lossy(), "layers": list })
 }
 
@@ -117,6 +155,18 @@ impl LayerPanel {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_noise2void_model_comes_back_with_its_filter() {
+        let d = std::env::temp_dir().join(format!("stem_saved_model_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = browse_core::n2v::filter::Model::new("run 3".into(), vec![1, 2, 3, 4], json!({"steps_done": 400}));
+        let j = model_json(&m, Some(&d)).unwrap();
+        let back = model_from(&j).unwrap().model().unwrap();
+        assert_eq!((back.name.as_str(), back.bytes.as_slice(), back.steps_done()), ("run 3", &[1u8, 2, 3, 4][..], 400));
+        // The file gone: nothing to bring back.
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(model_from(&j).is_none());
+    }
     #[test]
     fn layers_come_back_as_saved_or_not_at_all() {
         let reg = Registry::builtin();
