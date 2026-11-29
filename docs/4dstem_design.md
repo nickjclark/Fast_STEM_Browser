@@ -339,6 +339,17 @@ whole matrix runs at full speed, a small one streams. On the RTX 4080 SUPER (16 
   1.8 to 2.7 s against 0.87 s. With the whole matrix on its graphics, the M4 Pro's products
   take as long as the processor's (`gpu/examples/speed.rs`: A x 73 ms, A^T y 83 ms; processor
   72 and 72 ms).
+- 29 Nov, later, on the Mac (094941 binned 4 x 4):
+  - A MIB's frames along a scan row are read 16 at a time, and 8-bit frames binned with the bin
+    size fixed when compiled: holding 4.0-4.8 to 3.5-3.7 s with part of the file in the cache;
+    straight from disk, a read per frame reached 2.2-2.9 GB a second, 16 at a time 3.9-4.5.
+  - The products on a Mac through Apple's Accelerate (the processor's matrix unit): PCA 0.57-0.65
+    to 0.37-0.38 s, NMF 1.10 to 0.90 s, the same results to 6 figures.
+  - SSB: the aberration phase's angles worked out once a run (the Guess 1.64 to 0.85 s, the same
+    output byte for byte); step one's FFTs real along the rows (0.12 to 0.08 s).
+  - Set aside: column sums as integers (no change in PCA or NMF, which do them alongside the
+    passes); the Guess's trotter pixels listed once per frequency (tens of MB for about a third of
+    0.85 s).
 - Full 094941, 8 components: PCA 4.7 to 3.1 s, NMF 7.6 to 5.4 s; binned 4 x 4: 0.65 to 0.31 s
   and 1.34 to 1.07 s. NMF's own passes (90 to 135, on the compressed table) are 0.5 s binned
   and 1.6 s at full size, on the processor: small matrices, where the card would gain little
