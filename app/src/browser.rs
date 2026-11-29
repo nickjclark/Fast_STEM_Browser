@@ -89,8 +89,9 @@ impl App {
     fn meta_menu(&mut self, ui: &mut egui::Ui) {
         let label = self.meta_want.as_ref().map_or_else(|| "All".to_string(), meta_filter::want_text);
         let mut pick: Option<Option<meta_filter::Want>> = None;
-        let keys: HashSet<u64> = self.files.iter().map(|e| e.key).collect();
         let r = ui.menu_button(label, |ui| {
+            // Only while the menu is open: every file's key, a set of thousands in a big folder.
+            let keys: HashSet<u64> = self.files.iter().map(|e| e.key).collect();
             if ui.selectable_label(self.meta_want.is_none(), "All").clicked() {
                 pick = Some(None);
                 ui.close();

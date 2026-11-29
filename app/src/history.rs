@@ -95,7 +95,10 @@ fn print_of(layers: &[Layer], measures: &[(u8, &[Item])], scale: Option<(f64, bo
             match v {
                 Value::Num(x) => (0u8, x.to_bits()).hash(&mut h),
                 Value::Choice(c) => (1u8, *c).hash(&mut h),
-                Value::Weights(w) => (2u8, w.iter().map(|x| x.to_bits()).collect::<Vec<_>>()).hash(&mut h),
+                Value::Weights(w) => {
+                    (2u8, w.len()).hash(&mut h);
+                    w.iter().for_each(|x| x.to_bits().hash(&mut h));
+                }
             }
         }
     }

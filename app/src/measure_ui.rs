@@ -233,7 +233,11 @@ impl HandScales {
 /// A measurement's fingerprint, for the undo history: what it is and where.
 pub(crate) fn item_print(it: &Item, h: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
-    format!("{:?}", it.tool).hash(h);
+    // Done every frame (`history_step`): the tool's kind hashed, not written out as text.
+    std::mem::discriminant(&it.tool).hash(h);
+    if let Tool::Region(k) = it.tool {
+        std::mem::discriminant(&k).hash(h);
+    }
     for q in &it.pts {
         (q[0].to_bits(), q[1].to_bits()).hash(h);
     }
