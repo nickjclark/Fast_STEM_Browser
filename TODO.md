@@ -545,8 +545,8 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       1.1 s at 4096²); the Gaussian local entropy made 1.6 to 1.8 times faster everywhere (4096²,
       window 9: 739 to 415 ms) and the median's bit select without BMI2 (a circle of radius 5,
       about 25 %); non-local means with large patches 1.6 times faster everywhere (patch 11,
-      search 31, 2048²: 2.8 to 1.7 s). Slowest left: that setting at 4096² (about 2 s) and median
-      radius 25 (0.4 s at 4096²)
+      search 31, 2048²: 2.8 to 1.7 s; 4096² with the Mac busy, 8.2 to 5.2 s). Slowest left: that
+      setting at 4096² and median radius 25 (0.4 s at 4096²)
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
       threads. (Skipped when nothing shows it since 28 Nov: no measurement needed for that)
 - [ ] 4D, the 17 GB 094941 scan and a 4 x 4 binned copy: open, hold, a detector drag step, a pick
