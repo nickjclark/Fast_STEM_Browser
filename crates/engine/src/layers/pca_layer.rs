@@ -569,7 +569,11 @@ impl Filter for PatchPca {
     }
     fn iterate_marked(&self, input: &Plane, v: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>, Quality)) -> Result<(), FilterError> {
         let stop = || cx.stop.stale();
-        let progress = |_: &'static str, f: f64| cx.report(f);
+        // Its stage in words as well as how far: the words were thrown away.
+        let progress = |stage: &'static str, f: f64| {
+            cx.report(f);
+            cx.say(stage.to_string());
+        };
         let ctl = Control::new(&stop, &progress);
         let fail = |e: Error| match e {
             Error::Cancelled => FilterError::Cancelled,

@@ -13,6 +13,18 @@ use crate::App;
 
 const ROW: f32 = 30.0;
 
+/// A slow layer's row while it runs: what it is doing, how far, and the time left once that can
+/// be told ("Fitting · 40 % · 12 s left").
+fn run_text(stage: Option<&str>, fraction: f32, took: std::time::Duration) -> String {
+    let mut t = stage.filter(|s| !s.is_empty()).map_or_else(|| "Running".to_string(), |s| s[..1].to_uppercase() + &s[1..]);
+    t += &format!(" · {:.0} %", (fraction * 100.0).clamp(0.0, 100.0));
+    if fraction >= 0.05 && fraction < 1.0 && took.as_secs_f32() >= 2.0 {
+        let left = took.as_secs_f32() * (1.0 - fraction) / fraction;
+        t += &if left >= 90.0 { format!(" · {:.0} min left", left / 60.0) } else { format!(" · {:.0} s left", left.max(1.0)) };
+    }
+    t
+}
+
 impl App {
     pub(super) fn layer_rows(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
@@ -81,6 +93,8 @@ impl App {
                 }
                 right = b.left() - 3.0;
                 if running {
+                    // Moving while it runs: it redrew only when the mouse moved.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                     let fraction = self.layers.engine.slow_detail(*id).map_or(0.0, |x| x.1);
                     let y = rect.bottom() - 1.0;
                     ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(2.0, p.line2));
@@ -95,10 +109,12 @@ impl App {
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
             let has_run = l.filter.slow() && self.layers.engine.slow_status(*id).is_some();
             let arrival = self.layers.follow.row_note(&l, has_run, self.layers.slow_want.contains(id));
-            let (sub, col) = match (self.layers.errors.get(id), arrival) {
-                (Some(e), _) => (e.clone(), p.warn),
-                (None, Some(t)) => (t.to_string(), p.warn),
-                (None, None) => (l.filter.summary(&l.params, info), p.text3),
+            let running = l.filter.slow().then(|| self.layers.engine.slow_stage(*id)).flatten();
+            let (sub, col) = match (self.layers.errors.get(id), arrival, running) {
+                (Some(e), _, _) => (e.clone(), p.warn),
+                (None, Some(t), _) => (t.to_string(), p.warn),
+                (None, None, Some((stage, f, took))) => (run_text(stage.as_deref(), f, took), p.text2),
+                (None, None, None) => (l.filter.summary(&l.params, info), p.text3),
             };
             clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), col);
             if row.clicked() {
@@ -269,5 +285,19 @@ impl OpenLayer {
             !matches!(d.kind, Kind::Points) && d.show_if.is_none_or(|(c, a)| a.contains(&self.vals[c].choice()))
         };
         (0..self.defs.len()).any(|pi| !main.contains(&pi) && shown(pi)) || self.filter.slow() || (self.filter.plot(&self.vals, &self.info).is_some() && !in_row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_text;
+    use std::time::Duration;
+
+    #[test]
+    fn a_running_layer_says_what_it_is_doing_how_far_and_how_long_is_left() {
+        assert_eq!(run_text(Some("measuring"), 0.4, Duration::from_secs(8)), "Measuring · 40 % · 12 s left");
+        // Too early to tell the time left.
+        assert_eq!(run_text(None, 0.02, Duration::from_secs(1)), "Running · 2 %");
+        assert_eq!(run_text(Some("solving"), 0.1, Duration::from_secs(60)), "Solving · 10 % · 9 min left");
     }
 }

@@ -201,6 +201,8 @@ struct SlowJob {
     revision: u64,
     report: Arc<Mutex<SlowReport>>,
     progress: Arc<AtomicU32>,
+    /// What it is doing now, in a few words, as the filter says (`Cx::say`).
+    stage: Arc<Mutex<Option<String>>>,
     error: Option<String>,
     /// When it started, so the oldest results for other images go first.
     started: Instant,
@@ -233,6 +235,11 @@ struct Shared {
     stack_at: AtomicU32,
     stack_of: AtomicU32,
     busy_full: AtomicBool,
+    /// Seconds a megapixel each filter took at full resolution, from its runs so far, and when
+    /// the one running now started and how long it should take: for a filter that reports no
+    /// progress of its own, which left the bar at 0 % until it finished.
+    rates: Mutex<HashMap<&'static str, f64>>,
+    timing: Mutex<Option<(Instant, Option<f64>)>>,
     pool: rayon::ThreadPool,
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -306,6 +313,8 @@ impl Engine {
             stack_at: AtomicU32::new(0),
             stack_of: AtomicU32::new(1),
             busy_full: AtomicBool::new(false),
+            rates: Mutex::new(HashMap::new()),
+            timing: Mutex::new(None),
             pool,
             wake,
         });
@@ -380,7 +389,9 @@ impl Engine {
     pub fn progress(&self) -> Option<f32> {
         let of = self.sh.stack_of.load(Ordering::Relaxed).max(1) as f32;
         let at = self.sh.stack_at.load(Ordering::Relaxed) as f32;
-        self.sh.busy_full.load(Ordering::Relaxed).then(|| ((at + self.sh.progress.load(Ordering::Relaxed) as f32 / 1000.0) / of).min(1.0))
+        let timing = *self.sh.timing.lock().unwrap();
+        let this = guessed(self.sh.progress.load(Ordering::Relaxed) as f32 / 1000.0, timing.map(|(t, e)| (t.elapsed().as_secs_f64(), e)));
+        self.sh.busy_full.load(Ordering::Relaxed).then(|| ((at + this) / of).min(1.0))
     }
 
     /// The newest result since the last call, if any.
@@ -466,6 +477,15 @@ impl Engine {
     }
 
     /// What a slow layer found, how far it has got (0 to 1) and any error.
+    /// What a slow layer's run is doing, how far it has got (0 to 1) and how long it has run: for
+    /// its row while it runs.
+    pub fn slow_stage(&self, layer: u64) -> Option<(Option<String>, f32, std::time::Duration)> {
+        let slow = self.sh.slow.lock().unwrap();
+        let j = slow.get(&layer).filter(|j| j.running)?;
+        let stage = j.stage.lock().unwrap().clone();
+        Some((stage, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.started.elapsed()))
+    }
+
     pub fn slow_detail(&self, layer: u64) -> Option<(SlowReport, f32, Option<String>)> {
         let slow = self.sh.slow.lock().unwrap();
         let j = slow.get(&layer)?;
@@ -679,7 +699,23 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
         ran += 1;
         let note = Mutex::new(None);
         let cx = Cx { info: &infos[j], step, stop, channels: &chans, progress: &sh.progress, note: &note, slow: None, second: None };
-        match super::guarded(|| l.filter.apply_plane(&cur, &l.params, &cx)).and_then(|p| super::sized(p, &infos[j + 1], level == Level::Full && l.filter.output_info(&l.params, &infos[j]).is_some())) {
+        let megapixels = (cur.w * cur.h) as f64 / 1e6;
+        let started = Instant::now();
+        if level == Level::Full {
+            let expected = sh.rates.lock().unwrap().get(l.filter.id()).map(|r| r * megapixels);
+            *sh.timing.lock().unwrap() = Some((started, expected));
+        }
+        let result = super::guarded(|| l.filter.apply_plane(&cur, &l.params, &cx)).and_then(|p| super::sized(p, &infos[j + 1], level == Level::Full && l.filter.output_info(&l.params, &infos[j]).is_some()));
+        if level == Level::Full {
+            *sh.timing.lock().unwrap() = None;
+            if result.is_ok() && megapixels > 0.0 {
+                let rate = started.elapsed().as_secs_f64() / megapixels;
+                let mut rates = sh.rates.lock().unwrap();
+                let r = rates.entry(l.filter.id()).or_insert(rate);
+                *r = 0.5 * *r + 0.5 * rate;
+            }
+        }
+        match result {
             Ok(p) => {
                 cur = p;
                 sh.errs.lock().unwrap().remove(&out_key);
@@ -697,6 +733,16 @@ fn eval(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, upto: usiz
     }
     let errors = layer_errors(sh, &active, keys);
     Ok(Evaluated { plane: cur, errors })
+}
+
+/// How far a filter has got: what it reports, or for one that reports nothing, its time so far
+/// against what its last runs at this size took (`timing`: seconds so far and expected), short
+/// of the end until it is done.
+fn guessed(reported: f32, timing: Option<(f64, Option<f64>)>) -> f32 {
+    match timing {
+        Some((so_far, Some(expected))) if reported <= 0.0 && expected > 0.0 => (so_far / expected).min(0.95) as f32,
+        _ => reported,
+    }
 }
 
 /// What to compute first so that something appears at once; `None` if the full result is
@@ -876,14 +922,15 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
             revision: 0,
             report: Arc::new(Mutex::new(report)),
             progress: Arc::new(AtomicU32::new(0)),
+            stage: Arc::new(Mutex::new(None)),
             error: None,
             started: Instant::now(),
         });
     }
-    let (report, progress) = {
+    let (report, progress, stage) = {
         let slow = sh.slow.lock().unwrap();
         let j = &slow[&id];
-        (j.report.clone(), j.progress.clone())
+        (j.report.clone(), j.progress.clone(), j.stage.clone())
     };
     let (sh2, req2) = (sh.clone(), req.clone());
     std::thread::Builder::new()
@@ -892,8 +939,7 @@ fn start_slow(sh: &Arc<Shared>, req: &Arc<Req>, id: u64, stop: &Stop) -> Result<
             crate::background_priority(1);
             let st = Stop::flag(flag.clone());
             let chans = FileChannels { sh: sh2.clone(), src: req2.src.clone(), level: Level::Full };
-            let note = Mutex::new(None);
-            let cx = Cx { info: &info, step: 1.0, stop: &st, channels: &chans, progress: &progress, note: &note, slow: Some(&report), second: second.as_ref() };
+            let cx = Cx { info: &info, step: 1.0, stop: &st, channels: &chans, progress: &progress, note: &stage, slow: Some(&report), second: second.as_ref() };
             let (w, h) = (input.w, input.h);
             // A result of the wrong size is the layer's own error (taken in, it would panic with
             // the results' lock held, and the window's next look at them would end the program).
@@ -1034,5 +1080,22 @@ fn worker(sh: Arc<Shared>) {
         if std::panic::catch_unwind(work).is_err() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| show_after_crash(&sh, &req, gen_id)));
         }
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::guessed;
+
+    #[test]
+    fn a_filter_that_reports_nothing_moves_on_from_its_last_time() {
+        // It reports: that is what shows.
+        assert_eq!(guessed(0.3, Some((5.0, Some(10.0)))), 0.3);
+        // It doesn't: half its last time gone, half way; never the end until it is done.
+        assert_eq!(guessed(0.0, Some((5.0, Some(10.0)))), 0.5);
+        assert_eq!(guessed(0.0, Some((50.0, Some(10.0)))), 0.95);
+        // Never run before: nothing to go on.
+        assert_eq!(guessed(0.0, Some((5.0, None))), 0.0);
+        assert_eq!(guessed(0.0, None), 0.0);
     }
 }

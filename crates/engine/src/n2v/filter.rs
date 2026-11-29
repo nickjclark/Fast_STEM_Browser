@@ -113,6 +113,7 @@ impl Filter for Noise2Void {
     fn iterate(&self, input: &Plane, v: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
         let model = self.model.as_ref().ok_or_else(|| FilterError::Msg("No model: train one or load one in the Noise2Void view".into()))?;
         cx.report(0.05);
+        cx.say("Starting the trainer".into());
         let mut slot = APPLY.lock().unwrap();
         if slot.as_ref().is_none_or(|s| s.0.with_state(|st| st.ended)) {
             let t = super::find_trainer().map_err(FilterError::Msg)?;
@@ -120,6 +121,7 @@ impl Filter for Noise2Void {
         }
         let (session, held) = slot.as_mut().unwrap();
         if *held != Some(model.uid) {
+            cx.say("Loading the model".into());
             *held = None;
             session.load(Err(&model.bytes)).map_err(FilterError::Msg)?;
             *held = Some(model.uid);
@@ -128,6 +130,7 @@ impl Filter for Noise2Void {
             return Err(FilterError::Cancelled);
         }
         cx.report(0.2);
+        cx.say("Denoising".into());
         let nm = cx.info.nm_per_px().map(|n| n * cx.step);
         let output = if v.get(OUTPUT).map_or(0, Value::choice) == 1 { "deconvolved" } else { "denoised" };
         let flips = v.get(FLIPS).map_or(0, Value::choice) == 1;
