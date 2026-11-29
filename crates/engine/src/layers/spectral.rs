@@ -492,8 +492,9 @@ fn hann_response(n: usize, d: f64) -> Complex<f64> {
 }
 
 /// The strongest lattice spots of a tapered spectrum, with their exact frequencies and phases.
-fn lattice_waves(sp: &Spectrum, w: usize, h: usize) -> Vec<Wave> {
-    let peaks = find_peaks(sp, w, Rings::new(w, h), EDGE_WAVE_RATIO);
+/// `bg`: its `background_power` on `Rings::new(w, h)`.
+fn lattice_waves(sp: &Spectrum, w: usize, h: usize, bg: &[f64]) -> Vec<Wave> {
+    let peaks = find_peaks(sp, Rings::new(w, h), EDGE_WAVE_RATIO, bg);
     let at = |kx: isize, ky: isize| -> f32 {
         let (kx, ky) = if kx < 0 { (-kx, -ky) } else { (kx, ky) };
         if kx as usize >= sp.nx {
@@ -538,9 +539,11 @@ fn tapered(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<(Spectrum, f64)>
 /// pixel, and the noise power per bin grows with the number of pixels transformed: the image's
 /// level is scaled by the bordered area over the image's. Without that, the filters took off a
 /// quarter of the noise at 128 px (its border doubles each side) and 88 % at 2048 px.
-fn noise_rings(sp: &Spectrum, gain: f64, w: usize, h: usize, big: Rings, b: Bordered) -> Vec<f64> {
+/// `bg`: the tapered spectrum's `background_power` on `Rings::new(w, h)`, worked out once for
+/// this and `lattice_waves` (it was worked out for each, a third of Wiener's time on 2 threads).
+fn noise_rings(bg: &[f64], gain: f64, w: usize, h: usize, big: Rings, b: Bordered) -> Vec<f64> {
     let area = (b.w * b.h) as f64 / (w * h) as f64;
-    let mut m = background_power(sp, w, Rings::new(w, h));
+    let mut m = bg.to_vec();
     if m.len() > 1 {
         m[0] = m[1];
     }
@@ -591,8 +594,9 @@ pub fn absf(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Res<
     let b = Bordered::new(w, h);
     let r = Rings::new(b.w, b.h);
     let (sp, gain) = tapered(src, w, h, stop)?;
-    let bg: Vec<f32> = noise_rings(&sp, gain, w, h, r, b).iter().map(|v| ((std::f64::consts::FRAC_PI_4 * v).sqrt() * strength) as f32).collect();
-    let waves = lattice_waves(&sp, w, h);
+    let power = background_power(&sp, w, Rings::new(w, h));
+    let bg: Vec<f32> = noise_rings(&power, gain, w, h, r, b).iter().map(|v| ((std::f64::consts::FRAC_PI_4 * v).sqrt() * strength) as f32).collect();
+    let waves = lattice_waves(&sp, w, h, &power);
     drop(sp);
     stop.check()?;
     b.run(src, w, h, &waves, true, stop, |kx, ky, z| {
@@ -607,8 +611,9 @@ pub fn wiener(src: &[f32], w: usize, h: usize, strength: f64, stop: &Stop) -> Re
     let b = Bordered::new(w, h);
     let r = Rings::new(b.w, b.h);
     let (sp, gain) = tapered(src, w, h, stop)?;
-    let noise: Vec<f64> = noise_rings(&sp, gain, w, h, r, b).iter().map(|v| v * strength).collect();
-    let waves = lattice_waves(&sp, w, h);
+    let power = background_power(&sp, w, Rings::new(w, h));
+    let noise: Vec<f64> = noise_rings(&power, gain, w, h, r, b).iter().map(|v| v * strength).collect();
+    let waves = lattice_waves(&sp, w, h, &power);
     drop(sp);
     stop.check()?;
     b.run(src, w, h, &waves, true, stop, |kx, ky, z| {
@@ -625,9 +630,8 @@ const LATTICE_MAX_SPOTS: usize = 256;
 /// Local maxima of the power spectrum at least `threshold` x the ring's background, as
 /// (kx, signed ky, ratio), strongest first and at most [`LATTICE_MAX_SPOTS`]. Used only to fit
 /// the lattice that fills the border. It never decides what a filter keeps.
-fn find_peaks(sp: &Spectrum, w: usize, r: Rings, threshold: f64) -> Vec<(usize, isize, f64)> {
+fn find_peaks(sp: &Spectrum, r: Rings, threshold: f64, bg: &[f64]) -> Vec<(usize, isize, f64)> {
     let h = sp.h;
-    let bg = background_power(sp, w, r);
     let d = &sp.data;
     let at = |kx: isize, ky: isize| -> f32 {
         // Outside the stored half, use the conjugate-symmetric bin.
@@ -858,7 +862,7 @@ pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[Aperture], remove: &[
         return Ok(src.iter().zip(&taken).map(|(a, t)| a - (t - mean)).collect());
     }
     let (sp, _) = tapered(src, w, h, stop)?;
-    let waves = lattice_waves(&sp, w, h);
+    let waves = lattice_waves(&sp, w, h, &background_power(&sp, w, Rings::new(w, h)));
     drop(sp);
     stop.check()?;
     let b = Bordered::new(w, h);
