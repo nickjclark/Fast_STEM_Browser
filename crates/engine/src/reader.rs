@@ -1031,24 +1031,38 @@ impl Image {
                 }
             }
             (Layout::Chunks(_), Some((chunks, [ch, cw, cf]))) => {
+                use rayon::prelude::*;
                 let (ch, cw, cf) = (*ch, *cw, *cf);
-                let mut buf = vec![0u8; ch * cw * cf * b];
-                let mut vals = vec![0f32; ch * cw * cf];
-                for &(y0, x0, f0, addr) in chunks {
+                struct Out(*mut f32);
+                // SAFETY: each tile writes its own rows of its own frames, which no other writes.
+                unsafe impl Sync for Out {}
+                let at = Out(out.as_mut_ptr());
+                let at = &at;
+                // Tiles read on every core, each row copied whole where a tile holds one frame
+                // (Velox's series): 100 frames of 1024 px took 79-119 ms a value at a time, 6-14.
+                chunks.par_iter().try_for_each_init(|| (vec![0u8; ch * cw * cf * b], vec![0f32; ch * cw * cf]), |(buf, vals), &(y0, x0, f0, addr)| -> Result<(), String> {
                     if f0 >= first + n || f0 + cf <= first {
-                        continue;
+                        return Ok(());
                     }
-                    self.read(addr, &mut buf).map_err(err)?;
-                    decode_into(self.px, &buf, 1, &mut vals);
+                    self.read(addr, buf).map_err(err)?;
+                    decode_into(self.px, buf, 1, vals);
                     let (from, to) = (f0.max(first), (f0 + cf).min(first + n).min(total));
+                    let cols = cw.min(w - x0);
                     for r in 0..ch.min(h - y0) {
-                        for x in 0..cw.min(w - x0) {
-                            for t in from..to {
-                                out[(t - first) * plane + (y0 + r) * w + x0 + x] = vals[(r * cw + x) * cf + (t - f0)];
+                        for t in from..to {
+                            // SAFETY: inside `out` (the tile is inside the image), and this tile's alone.
+                            let dst = unsafe { std::slice::from_raw_parts_mut(at.0.add((t - first) * plane + (y0 + r) * w + x0), cols) };
+                            if cf == 1 {
+                                dst.copy_from_slice(&vals[r * cw..r * cw + cols]);
+                            } else {
+                                for (x, d) in dst.iter_mut().enumerate() {
+                                    *d = vals[(r * cw + x) * cf + (t - f0)];
+                                }
                             }
                         }
                     }
-                }
+                    Ok(())
+                })?;
             }
             _ => return self.frame(),
         }
