@@ -90,6 +90,9 @@ pub(crate) struct Bench {
     pub(crate) slow: Vec<serde_json::Value>,
     pub(crate) res: serde_json::Map<String, serde_json::Value>,
     pub(crate) switch_base: usize,
+    /// Which way the stepping goes: towards whichever end has more files (+1 forward, -1 back),
+    /// so a short folder still gets its presses.
+    pub(crate) dir: isize,
 }
 
 impl Bench {
@@ -110,6 +113,7 @@ impl Bench {
             slow: vec![],
             res: Default::default(),
             switch_base: 0,
+            dir: 1,
         }
     }
     pub(crate) fn listed(&mut self, ms: f64) {
@@ -275,9 +279,14 @@ impl App {
                 let paced = b.step == Step::FlickPaced;
                 let (gap, count) = if paced { (400, 20usize) } else { (33, 40usize) };
                 if now >= b.next_at {
-                    if b.i < count && self.sel.is_some_and(|s| s + 1 < self.order.len()) {
-                        let s = self.sel.unwrap();
-                        self.select(s + 1);
+                    let len = self.order.len();
+                    if b.i == 0 {
+                        let s = self.sel.unwrap_or(0);
+                        b.dir = if len - 1 - s.min(len.saturating_sub(1)) >= s { 1 } else { -1 };
+                    }
+                    let to = self.sel.and_then(|s| s.checked_add_signed(b.dir)).filter(|t| *t < len);
+                    if b.i < count && to.is_some() {
+                        self.select(to.unwrap());
                         b.i += 1;
                         b.next_at = now + Duration::from_millis(gap);
                     } else if self.pending.is_none() || el > 30_000.0 {
@@ -291,7 +300,7 @@ impl App {
                         sizes.sort();
                         sizes.dedup();
                         b.res.insert(if paced { "flick_every_400ms" } else { "flick_held_key_30_per_s" }.into(), serde_json::json!({
-                            "presses": b.i, "shown": sw.len(), "image_sizes": sizes,
+                            "presses": b.i, "shown": sw.len(), "image_sizes": sizes, "folder_too_short": b.i < count, "backwards": b.dir < 0,
                             "key_to_drawn_ms": stats_json(&ms), "read_ahead_hits_ms": stats_json(&pre), "not_read_ahead_ms": stats_json(&cold),
                             "upload_ms": stats_json(&up), "read_ms": stats_json(&rd),
                         }));
