@@ -38,6 +38,15 @@ fn main() {
             std::hint::black_box(s);
             t.elapsed().as_secs_f64() * full_scan / big as f64
         };
+        // zstd alone, without the bit planes put back.
+        if planes {
+            let t = Instant::now();
+            let mut d = zstd::bulk::Decompressor::new().unwrap();
+            for b in &packed {
+                d.decompress_to_buffer(b, &mut out[..]).unwrap();
+            }
+            println!("  of one core's unpacking, zstd alone: {:.0} MB/s", (n * len) as f64 / 1e6 / t.elapsed().as_secs_f64());
+        }
         let only = go(&|o| o[7] as f32);
         let summed = go(&|o| o.iter().map(|v| *v as u32).sum::<u32>() as f32);
         let mb = (n * len) as f64 / 1e6;

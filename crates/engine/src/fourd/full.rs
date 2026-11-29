@@ -46,6 +46,7 @@ pub(crate) struct Full {
 pub(crate) struct Reader {
     sc: Scratch,
     bytes: Vec<u8>,
+    moved_bytes: Vec<u8>,
     f: Vec<f32>,
     moved: Vec<f32>,
     out: Vec<f32>,
@@ -53,7 +54,7 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn new() -> Reader {
-        Reader { sc: Scratch::new(), bytes: Vec::new(), f: Vec::new(), moved: Vec::new(), out: Vec::new() }
+        Reader { sc: Scratch::new(), bytes: Vec::new(), moved_bytes: Vec::new(), f: Vec::new(), moved: Vec::new(), out: Vec::new() }
     }
 }
 
@@ -91,54 +92,58 @@ impl Full {
     /// as when the file was first read.
     pub(crate) fn frame<'a>(&self, i: usize, r: &'a mut Reader) -> &'a [f32] {
         let [h, w] = self.full;
+        let px = match &*self.store {
+            Store::Packed(p) => p.px,
+            Store::File(c) => c.px,
+        };
+        let len = h * w * px.bytes();
         let ok = match &*self.store {
             Store::Packed(p) => {
-                r.bytes.resize(h * w * p.elem, 0);
+                r.bytes.resize(len, 0);
                 let packer = r.sc.packer.get_or_insert_with(|| Packer::new().expect("zstd starts"));
-                let ok = p.frames.get(i).is_some_and(|f| packer.unpack(f, p.elem, true, &mut r.bytes).is_ok());
-                if ok {
-                    to_f32_into(&r.bytes, p.px, &mut r.f);
-                }
-                ok
+                p.frames.get(i).is_some_and(|f| packer.unpack(f, p.elem, true, &mut r.bytes).is_ok())
             }
             Store::File(c) => match c.raw(i, &mut r.sc.raw, &mut r.sc.stored, &mut r.sc.inflater) {
-                Ok(b) => {
-                    to_f32_into(b, c.px, &mut r.f);
+                Ok(b) if b.len() == len => {
+                    r.bytes.clear();
+                    r.bytes.extend_from_slice(b);
                     true
                 }
-                Err(_) => false,
+                _ => false,
             },
         };
-        if !ok || r.f.len() != h * w {
-            r.f.clear();
-            r.f.resize(h * w, 0.0);
+        if !ok {
+            r.bytes.clear();
+            r.bytes.resize(len, 0);
         }
-        let src: &[f32] = match &self.shift {
-            Some(s) => {
-                let (sx, sy) = s.get(i).copied().unwrap_or((0, 0));
-                r.moved.clear();
-                r.moved.resize(h * w, 0.0);
-                // Row y shows row y + sy; within it, x shows x + sx.
-                for y in 0..h {
-                    let yy = y as i64 + sy as i64;
-                    if yy < 0 || yy >= h as i64 {
-                        continue;
-                    }
-                    let (x0, x1) = ((-(sx as i64)).clamp(0, w as i64) as usize, (w as i64 - sx as i64).clamp(0, w as i64) as usize);
-                    if x0 < x1 {
-                        let from = yy as usize * w + (x0 as i64 + sx as i64) as usize;
-                        r.moved[y * w + x0..y * w + x1].copy_from_slice(&r.f[from..from + (x1 - x0)]);
-                    }
+        let shift = self.shift.as_ref().map(|s| s.get(i).copied().unwrap_or((0, 0)));
+        let [dh, dw] = self.det();
+        if matches!(px, Px::U8) {
+            // 8-bit counts are moved and binned as bytes (binned with integer sums), and turned
+            // into numbers only at the end: through floats, binning took longer than not.
+            let src: &[u8] = match shift {
+                Some((sx, sy)) => {
+                    moved(&r.bytes, &mut r.moved_bytes, h, w, sx, sy);
+                    &r.moved_bytes
                 }
+                None => &r.bytes,
+            };
+            let out = if self.bin == 1 { &mut r.f } else { &mut r.out };
+            out.resize(dh * dw, 0.0);
+            super::bin_bytes_into(src, w, self.bin, dh, dw, out);
+            return if self.bin == 1 { &r.f } else { &r.out };
+        }
+        to_f32_into(&r.bytes, px, &mut r.f);
+        let src: &[f32] = match shift {
+            Some((sx, sy)) => {
+                moved(&r.f, &mut r.moved, h, w, sx, sy);
                 &r.moved
             }
             None => &r.f,
         };
         if self.bin == 1 {
-            // Not binned: the frame itself (moved, or straight from unpacking).
-            return if self.shift.is_some() { &r.moved } else { &r.f };
+            return if shift.is_some() { &r.moved } else { &r.f };
         }
-        let [dh, dw] = self.det();
         r.out.resize(dh * dw, 0.0);
         bin_into(src, w, self.bin, dh, dw, &mut r.out);
         &r.out
@@ -197,6 +202,38 @@ impl Full {
         }
     }
 
+    /// Frame `i`'s bytes, when they can be used as they are: 8-bit counts, not moved or binned.
+    fn bytes<'a>(&self, i: usize, r: &'a mut Reader) -> Option<&'a [u8]> {
+        if self.shift.is_some() || self.bin != 1 {
+            return None;
+        }
+        let len = self.full[0] * self.full[1];
+        match &*self.store {
+            Store::Packed(p) if matches!(p.px, Px::U8) => {
+                r.bytes.resize(len, 0);
+                let packer = r.sc.packer.get_or_insert_with(|| Packer::new().expect("zstd starts"));
+                if !p.frames.get(i).is_some_and(|f| packer.unpack(f, 1, true, &mut r.bytes).is_ok()) {
+                    r.bytes.fill(0);
+                }
+                Some(&r.bytes)
+            }
+            Store::File(c) if matches!(c.px, Px::U8) => {
+                match c.raw(i, &mut r.sc.raw, &mut r.sc.stored, &mut r.sc.inflater) {
+                    Ok(b) if b.len() == len => {
+                        r.bytes.clear();
+                        r.bytes.extend_from_slice(b);
+                    }
+                    _ => {
+                        r.bytes.clear();
+                        r.bytes.resize(len, 0);
+                    }
+                }
+                Some(&r.bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// The work of [`Full::pass`]: `f` given each frame's index and a reader to read it with.
     fn pass_with<S: Send>(&self, count: usize, stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &mut Reader) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
         let threads = rayon::current_num_threads().max(1);
@@ -220,6 +257,24 @@ impl Full {
             return Err("stopped".into());
         }
         Ok(slots.into_iter().filter_map(|m| m.into_inner().unwrap().map(|(s, _)| s)).collect())
+    }
+}
+
+/// Frame `src` (`h` x `w`) moved by (`sx`, `sy`) into `dst`: the pixel at p shows what was at
+/// p + shift, 0 where that is outside.
+fn moved<T: Copy + Default>(src: &[T], dst: &mut Vec<T>, h: usize, w: usize, sx: i32, sy: i32) {
+    dst.clear();
+    dst.resize(h * w, T::default());
+    let (x0, x1) = ((-(sx as i64)).clamp(0, w as i64) as usize, (w as i64 - sx as i64).clamp(0, w as i64) as usize);
+    if x0 >= x1 {
+        return;
+    }
+    for y in 0..h {
+        let yy = y as i64 + sy as i64;
+        if (0..h as i64).contains(&yy) {
+            let from = yy as usize * w + (x0 as i64 + sx as i64) as usize;
+            dst[y * w + x0..y * w + x1].copy_from_slice(&src[from..from + (x1 - x0)]);
+        }
     }
 }
 
@@ -441,13 +496,36 @@ pub(crate) fn add_pixels(f: &Full, image: &mut [f32], pixels: &[(u32, f32)]) {
     let _ = images_into(f, &mut [image], &[pixels], &Stop::never());
 }
 
+/// A detector's sum over one frame: `pixels` (pixel, weight) of values `at` gives, in 8 lanes
+/// (one chain of adds over a ring of 200,000 pixels was most of a full-size pass).
+#[inline(always)]
+fn weighted(pixels: &[(u32, f32)], at: impl Fn(usize) -> f32) -> f32 {
+    let (c, rest) = pixels.as_chunks::<8>();
+    let mut acc = [0f32; 8];
+    for ch in c {
+        for (a, (p, w)) in acc.iter_mut().zip(ch) {
+            *a += at(*p as usize) * w;
+        }
+    }
+    acc.iter().sum::<f32>() + rest.iter().map(|(p, w)| at(*p as usize) * w).sum::<f32>()
+}
+
 /// Each of `images` plus each frame's sum over its detector's `pixels`: one pass for them all.
+/// 8-bit frames are read as their bytes, never made into numbers whole.
 pub(crate) fn images_into(f: &Full, images: &mut [&mut [f32]], dets: &[&[(u32, f32)]], stop: &Stop) -> Result<(), String> {
     let n = images.first().map_or(0, |i| i.len());
     let outs: Vec<super::SharedOut<f32>> = images.iter_mut().map(|i| super::SharedOut(i.as_mut_ptr())).collect();
-    f.pass(n, &|k| k, stop, &|| (), &|_, i, fr| {
-        for (o, d) in outs.iter().zip(dets) {
-            let s: f32 = d.iter().map(|(p, w)| fr.get(*p as usize).copied().unwrap_or(0.0) * w).sum();
+    let per = f.det()[0] * f.det()[1];
+    let dets: Vec<Vec<(u32, f32)>> = dets.iter().map(|d| d.iter().copied().filter(|(p, _)| (*p as usize) < per).collect()).collect();
+    f.pass_with(n, stop, &|| (), &|_, i, r| {
+        let sums: Vec<f32> = match f.bytes(i, r) {
+            Some(b) => dets.iter().map(|d| weighted(d, |p| b[p] as f32)).collect(),
+            None => {
+                let fr = f.frame(i, r);
+                dets.iter().map(|d| weighted(d, |p| fr[p])).collect()
+            }
+        };
+        for (o, s) in outs.iter().zip(sums) {
             // SAFETY: each frame's own position, written by that frame alone.
             unsafe { *o.at(i) += s };
         }
@@ -459,9 +537,13 @@ pub(crate) fn images_into(f: &Full, images: &mut [&mut [f32]], dets: &[&[(u32, f
 pub(crate) fn totals(f: &Full, n: usize) -> Vec<f32> {
     let mut out = vec![0f32; n];
     let o = super::SharedOut(out.as_mut_ptr());
-    let _ = f.pass(n, &|k| k, &Stop::never(), &|| (), &|_, i, fr| {
+    let _ = f.pass_with(n, &Stop::never(), &|| (), &|_, i, r| {
+        let t = match f.bytes(i, r) {
+            Some(b) => b.iter().map(|v| *v as u32).sum::<u32>() as f32,
+            None => super::total(f.frame(i, r)) as f32,
+        };
         // SAFETY: each frame's own position, written by that frame alone.
-        unsafe { *o.at(i) = super::total(fr) as f32 };
+        unsafe { *o.at(i) = t };
     }, &|_| {});
     out
 }
