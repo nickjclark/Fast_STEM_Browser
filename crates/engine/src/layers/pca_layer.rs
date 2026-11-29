@@ -231,7 +231,12 @@ fn round(v: &Params) -> bool {
 
 fn fit_key(v: &Params) -> [u64; 9] {
     let choice = |i: usize| v.get(i).map_or(0, |c| c.choice()) as u64;
-    let hint = v.get(LATTICE_HINT).map_or(0, |x| x.num().to_bits());
+    // A lattice's spacing counts only through the Auto peak distance it gives (`locate`): with the
+    // distance set by hand, or a spacing giving the same distance, a Bragg edit is no new fit.
+    let hint = match v[DISTANCE].num().is_nan() {
+        true => v.get(LATTICE_HINT).map(|x| x.num()).filter(|d| d.is_finite() && *d > 0.0).map_or(0, |d| columns::auto_distance(d) as u64 + 1),
+        false => 0,
+    };
     [v[PATCH].num().to_bits(), v[DISTANCE].num().to_bits(), v[THRESHOLD].num().to_bits(), choice(CHANNELS), choice(SOURCE), choice(SCALING), choice(SUBPIXEL), choice(SHAPE), hint]
 }
 
@@ -838,6 +843,26 @@ mod tests {
             assert_ne!(fit_key(&w), fit_key(&v), "a new fit");
             assert_ne!(run(&w), plain, "setting {i}");
         }
+    }
+
+    #[test]
+    fn a_lattice_spacing_is_a_new_fit_only_when_it_changes_the_auto_peak_distance() {
+        let f = PatchPca::default();
+        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let with = |v: &Params, d: f64| {
+            let mut w = v.clone();
+            w[LATTICE_HINT] = Value::Num(d);
+            fit_key(&w)
+        };
+        // Auto peak distance: a spacing that changes the distance is a new fit, one that doesn't isn't.
+        let (a, b) = (8.0, 30.0);
+        assert_ne!(columns::auto_distance(a), columns::auto_distance(b));
+        assert_ne!(with(&v, a), with(&v, b));
+        assert_eq!(with(&v, a), with(&v, a + 1e-6));
+        // Peak distance set by hand: the spacing plays no part.
+        v[DISTANCE] = Value::Num(6.0);
+        assert_eq!(with(&v, a), with(&v, b));
     }
 
     #[test]
