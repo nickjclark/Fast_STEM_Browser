@@ -404,6 +404,9 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
     holds 11 GB of the data and has the rest sent across each pass; a card that holds it all is
     faster. Binned 4 x 4: 0.3 s and 1.1 s. On the processor alone (a Ryzen 9 9950X, 32 threads):
     6.7 s and 9.1 s at full size, 2.1 s and 2.9 s binned 2 x 2, 0.5 s and 0.9 s binned 4 x 4.
+  - On a Mac the graphics share the computer's memory. They are used only when their copy of the
+    data fits in what is free; otherwise the result says "processor", which is as fast there. A
+    24 GB Mac (M4 Pro) holding a 17 GB scan binned 4 x 4: PCA about 0.5 to 1 s, NMF 1 to 2.4 s.
   - **Rebuild from** with a number puts the data rebuilt from that many components (PCA: the
     mean pattern plus them; NMF: their sum) in place of the data: detectors, centre of mass,
     SSB and the pattern under the pointer all come from it. Switch it off to go back.
