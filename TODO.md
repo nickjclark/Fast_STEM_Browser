@@ -268,7 +268,8 @@ Noise2Void (`PLANNING.md`, Noise2Void and GPU)
       mirrored over a 40 px disc, 84.9° and not mirrored over the whole bright disc (the first
       detector the window gives). SSB uses it. Which is right? Nick: it should come from the
       metadata; the whole bright disc is probably right. Researched (build list): Nick to choose
-      the automatic method
+      the automatic method. Also on the binning: held binned 4 x 4 (all a 24 GB Mac holds), the
+      MIB gives 175.5° mirrored, and the Guess then a defocus of -1.0 nm (29 Nov, `ssb_check`)
 - [x] 4D files show in the browser like any other, with the summed counts as the thumbnail (a few
       seconds each to make). Is that right? Nick: yes, at the lowest priority, with a 4D icon
       until made
