@@ -556,7 +556,8 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       compressed half of it: a pattern 87 ms); the products through faer, 2 to 3 times faster
       without AVX2; the Mac's graphics not used when the copy doesn't fit, which there it never
       does. Still for a 16 GB computer: which binning is held, and is there paging. Decides: f32
-      or f64; whether faer's product beats the AVX2 blocks on x86 (`STEM_NO_AVX2=1` on the 9950X).
+      or f64; whether faer's product beats the AVX2 blocks on x86: to run on the 9950X (Nick, 29
+      Nov; commands in `../STEM_Viewer_testing/README.md`, "Still to do on one computer").
       AVX2 products done 28 Nov: processor-only
       PCA at full size 15.3 to 6.7 s, NMF 19.0 to 9.1 s on the 9950X; the turn with least curl in
       under 1 ms instead of 70
