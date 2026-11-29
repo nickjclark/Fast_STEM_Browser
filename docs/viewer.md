@@ -753,10 +753,12 @@ alone, to the clipboard.
   A quick Patch-PCA preview is never saved: the full calculation runs instead.
 - **TIFF** offers each type the image can be saved in, with what it loses and the file's size for
   the image chosen, for example `uint16 (0% information loss, 33.6 MB)`. The first is the data's
-  own type (a 16-bit image stays 16-bit; a filtered image is 32-bit float). 32-bit float is
+  own type (a 16-bit image stays 16-bit; a filtered image is 32-bit float; 64-bit data and 8-bit
+  signed data, which ImageJ can't read as they are, are 32-bit float). 32-bit float is
   offered for any data that isn't 32-bit float already; `uint16, scaled` (the data's range spread over 0 to 65535) for data
   that isn't 8- or 16-bit already. The loss is the rounding error (root mean square) as a share of
-  the image's spread of values, estimated from a sample of the frame shown. **PNG** and the clipboard use the colour map and contrast
+  the image's spread of values, estimated from a sample of the frame shown (scaled to 16 bits, a
+  series uses the range of every frame, so it can lose more than shown). **PNG** and the clipboard use the colour map and contrast
   on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
 - **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
   save leaves nothing behind. Each output keeps the files it has already written, and says how

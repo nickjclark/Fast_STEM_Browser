@@ -31,6 +31,8 @@ pub enum Format {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TiffType {
     /// The data's own type, as it is: a 16-bit image stays 16-bit, a filtered result 32-bit float.
+    /// 64-bit numbers and 8-bit signed integers go as 32-bit floats: ImageJ and Fiji can't read
+    /// the first and read the second as unsigned.
     #[default]
     Own,
     Float32,
@@ -81,7 +83,8 @@ impl TiffChoice {
 /// it can't make smaller).
 pub fn tiff_choices(c: &Capture, what: What) -> Vec<TiffChoice> {
     let made = what == What::Processed || c.made.is_some();
-    let own: &'static str = if made { "float32" } else { own_type_name(&c.own_type) };
+    let file_own: &'static str = if made { "float32" } else { own_type_name(&c.own_type) };
+    let own = if matches!(file_own, "float64" | "int8") { "float32" } else { file_own };
     let bytes_of = |name: &str| -> u64 {
         let per = match name {
             "uint8" | "int8" => 1,
@@ -108,14 +111,15 @@ pub fn tiff_choices(c: &Capture, what: What) -> Vec<TiffChoice> {
     // A filtered frame not made yet: what the unfiltered image would lose says nothing about it.
     let known = !processed || shown.is_some();
     let pct = |rms: f64| if !known { f64::NAN } else if sd > 0.0 && rms > 0.0 { 100.0 * rms / sd } else { 0.0 };
-    let mut out = vec![TiffChoice { ty: TiffType::Own, type_name: own, scaled: false, loss_pct: 0.0, bytes: bytes_of(own) }];
+    // Integers above 2^24 and 64-bit floats lose their last bits as 32-bit floats.
+    let float_rms = (sample.iter().map(|v| {
+        let e = if integer && v.abs() < 16_777_216.0 { 0.0 } else { v.abs() * f32::EPSILON as f64 / 2.0 };
+        e * e
+    }).sum::<f64>() / sample.len().max(1) as f64).sqrt();
+    let own_loss = if file_own == "float64" { pct(float_rms) } else { 0.0 };
+    let mut out = vec![TiffChoice { ty: TiffType::Own, type_name: own, scaled: false, loss_pct: own_loss, bytes: bytes_of(own) }];
     if own != "float32" {
-        // Integers above 2^24 and 64-bit floats lose their last bits as 32-bit floats.
-        let rms = (sample.iter().map(|v| {
-            let e = if integer && v.abs() < 16_777_216.0 { 0.0 } else { v.abs() * f32::EPSILON as f64 / 2.0 };
-            e * e
-        }).sum::<f64>() / sample.len().max(1) as f64).sqrt();
-        out.push(TiffChoice { ty: TiffType::Float32, type_name: "float32", scaled: false, loss_pct: pct(rms), bytes: bytes_of("float32") });
+        out.push(TiffChoice { ty: TiffType::Float32, type_name: "float32", scaled: false, loss_pct: pct(float_rms), bytes: bytes_of("float32") });
     }
     if !matches!(own, "uint8" | "int8" | "uint16" | "int16") {
         let (lo, hi) = sample.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
@@ -1015,7 +1019,9 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
             }
             Format::Tiff { ty } => {
                 let depth = match ty {
-                    TiffType::Own => TiffDepth::Native,
+                    // The types ImageJ reads as they are; anything else as 32-bit float (`tiff_choices`).
+                    TiffType::Own if matches!(signals[0].pixel_type, PixelType::U8 | PixelType::U16 | PixelType::I16 | PixelType::U32 | PixelType::I32 | PixelType::F32) => TiffDepth::Native,
+                    TiffType::Own => TiffDepth::Float32,
                     TiffType::Float32 => TiffDepth::Float32,
                     TiffType::Scaled16 => TiffDepth::U16(U16Scaling::Auto),
                 };
@@ -1124,6 +1130,12 @@ mod tests {
         let ch = tiff_choices(&c, What::Original);
         assert_eq!(ch.iter().map(|c| c.ty).collect::<Vec<_>>(), [TiffType::Own, TiffType::Float32, TiffType::Scaled16]);
         assert!(ch[1].loss_pct > 0.0 && ch[1].loss_pct < ch[2].loss_pct, "{ch:?}");
+        // 64-bit floats and signed bytes go as 32-bit floats, which ImageJ reads.
+        for (t, want) in [("float64", "float32"), ("int8", "float32"), ("int16", "int16")] {
+            c.own_type = t.into();
+            assert_eq!(tiff_choices(&c, What::Original)[0].type_name, want, "{t}");
+        }
+        c.own_type = "uint32".into();
         // 32-bit counts that fit 16 bits lose nothing either way.
         c.data = Arc::new((0..64 * 64).map(|i| (i % 5000) as f32).collect());
         assert!(tiff_choices(&c, What::Original).iter().all(|c| c.loss_pct == 0.0));

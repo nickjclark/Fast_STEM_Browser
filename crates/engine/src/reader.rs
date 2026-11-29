@@ -1040,7 +1040,10 @@ impl Image {
                 let at = &at;
                 // Tiles read on every core, each row copied whole where a tile holds one frame
                 // (Velox's series): 100 frames of 1024 px took 79-119 ms a value at a time, 6-14.
-                chunks.par_iter().try_for_each_init(|| (vec![0u8; ch * cw * cf * b], vec![0f32; ch * cw * cf]), |(buf, vals), &(y0, x0, f0, addr)| -> Result<(), String> {
+                // Each core holds a tile as read and as numbers, so tiles over 32 MB go one at a time.
+                let tile = ch * cw * cf;
+                let new = || (vec![0u8; tile * b], vec![0f32; tile]);
+                let one = |(buf, vals): &mut (Vec<u8>, Vec<f32>), &(y0, x0, f0, addr): &(usize, usize, usize, u64)| -> Result<(), String> {
                     if f0 >= first + n || f0 + cf <= first {
                         return Ok(());
                     }
@@ -1062,7 +1065,13 @@ impl Image {
                         }
                     }
                     Ok(())
-                })?;
+                };
+                if tile * (b + 4) > 32 << 20 {
+                    let mut bufs = new();
+                    chunks.iter().try_for_each(|c| one(&mut bufs, c))?;
+                } else {
+                    chunks.par_iter().try_for_each_init(new, one)?;
+                }
             }
             _ => return self.frame(),
         }
