@@ -548,7 +548,7 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       about 25 %); non-local means with large patches 1.6 times faster everywhere (patch 11,
       search 31, 2048²: 2.8 to 1.7 s; 4096² with the Mac busy, 8.2 to 5.2 s). Second round the
       same afternoon (`docs/archive/mac_speed_2026-11-29.md`): median 1.3 to 2.7 times faster,
-      non-local means 1.3, Mains 1.4 to 1.8, Wiener / ABSF 1.1, all the same output. Nick to
+      non-local means about the same once corrected (a review found its running sum wrong below bright pixels), Mains 1.4 to 1.8, Wiener / ABSF 1.1, all the same output. Nick to
       choose: Wiener / ABSF's border at 2304 for 2048 px (1.4 times, changes the edges), keeping
       what Strength doesn't change (a slider move 2 to 2.4 times), non-local means' larger tiles
 - [ ] The FFT pane and log-polar: time per new image and per drag of a filter's slider, on 2 and 4
