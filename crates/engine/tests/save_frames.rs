@@ -227,7 +227,7 @@ fn a_tiff_of_a_processed_stack_has_every_frame() {
     let d = folder("tiff");
     let (file, out) = (d.join("in.emd"), d.join("out.tif"));
     write_emd(&file, 5, false);
-    run(&request(&file, &out, 2, Format::Tiff { sixteen_bit: false }, None)).unwrap();
+    run(&request(&file, &out, 2, Format::Tiff { ty: browse_core::export::TiffType::Own }, None)).unwrap();
     // 5 frames of float32, after the header and directories.
     let size = std::fs::metadata(&out).unwrap().len() as usize;
     assert!(size >= 5 * H * W * 4, "only {size} bytes");
@@ -272,6 +272,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         threads: 2,
         made: None,
         pixel_size: None,
+        own_type: "uint16".into(),
     };
     let rs = c.each_bragg_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
     assert_eq!(rs.len(), 4);

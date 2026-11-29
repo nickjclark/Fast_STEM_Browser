@@ -598,6 +598,8 @@ results in the kit should be taken again after the 28 Nov evening's speed change
       caches didn't finish in 70 s in an artificial test on Windows)
 - [ ] Testers: unmanaged PCs or Teams screen share, as managed PCs block the unsigned program
 - [ ] Code signing
+- [ ] Set aside (Nick, 29 Nov: shelve): images held in memory in a smaller type than 32-bit
+      float (perhaps float16, scaled), to halve what a 16-bit image takes
 - [ ] Mac trackpad (proposal, 29 Nov; Nick to decide): a pinch zooms the image, the FFT and
       log-polar (now only the Noise2Void view), and two-finger swipes pan, as in Preview (now an
       up or down swipe zooms)

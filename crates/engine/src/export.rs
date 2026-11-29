@@ -22,9 +22,106 @@ use crate::reader::{self, Px};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Format {
     Hspy,
-    Tiff { sixteen_bit: bool },
+    Tiff { ty: TiffType },
     Png,
     Clipboard,
+}
+
+/// How a TIFF holds the pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TiffType {
+    /// The data's own type, as it is: a 16-bit image stays 16-bit, a filtered result 32-bit float.
+    #[default]
+    Own,
+    Float32,
+    /// 16-bit integers, the data's range scaled to 0 to 65535.
+    Scaled16,
+}
+
+/// One way of saving the capture as TIFF, with what it would cost: for the dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TiffChoice {
+    pub ty: TiffType,
+    /// The type in the file: "uint16", "float32", ...
+    pub type_name: &'static str,
+    pub scaled: bool,
+    /// Rounding error, root mean square, as a share of the image's spread (standard deviation),
+    /// in percent: 0 when every value is kept. A fast estimate from a sample of the frame shown.
+    pub loss_pct: f64,
+    /// The pixels in the file, every frame.
+    pub bytes: u64,
+}
+
+impl TiffChoice {
+    /// "uint16 (0% information loss, 32.0 MB)".
+    pub fn label(&self) -> String {
+        let p = self.loss_pct;
+        let pct = if p == 0.0 {
+            "0%".to_string()
+        } else if p < 1e-4 {
+            "under 0.0001%".to_string()
+        } else {
+            let decimals = (1 - p.log10().floor() as i32).max(0) as usize;
+            format!("{p:.decimals$}%")
+        };
+        let b = self.bytes as f64;
+        let size = if b >= 1e9 { format!("{:.1} GB", b / 1e9) } else { format!("{:.1} MB", b / 1e6) };
+        format!("{}{} ({pct} information loss, {size})", self.type_name, if self.scaled { ", scaled" } else { "" })
+    }
+}
+
+/// The TIFF choices for saving `c` as `what`: its own type first, then 32-bit float and 16-bit
+/// scaled where they differ from it (16-bit scaled isn't offered for 8- and 16-bit data, which
+/// it can't make smaller).
+pub fn tiff_choices(c: &Capture, what: What) -> Vec<TiffChoice> {
+    let made = what == What::Processed || c.made.is_some();
+    let own: &'static str = if made { "float32" } else { own_type_name(&c.own_type) };
+    let bytes_of = |name: &str| -> u64 {
+        let per = match name {
+            "uint8" | "int8" => 1,
+            "uint16" | "int16" => 2,
+            "float64" => 8,
+            _ => 4,
+        };
+        (c.info.w * c.info.h * c.total_frames.max(1) * per) as u64
+    };
+    let integer = own.contains("int");
+    // The frame shown, as it would be saved.
+    let n = c.info.w * c.info.h;
+    let frame = c.frame.min(c.nframes.saturating_sub(1));
+    let processed = what == What::Processed && !c.layers.is_empty();
+    let shown = processed.then(|| c.finished.get(frame).cloned().flatten()).flatten();
+    let px: &[f32] = match &shown {
+        Some(f) => f,
+        None => c.data.get(frame * n..(frame + 1) * n).unwrap_or(&[]),
+    };
+    let step = (px.len() / 65536).max(1);
+    let sample: Vec<f64> = px.iter().step_by(step).map(|v| *v as f64).filter(|v| v.is_finite()).collect();
+    let mean = sample.iter().sum::<f64>() / sample.len().max(1) as f64;
+    let sd = (sample.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / sample.len().max(1) as f64).sqrt();
+    let pct = |rms: f64| if sd > 0.0 && rms > 0.0 { 100.0 * rms / sd } else { 0.0 };
+    let mut out = vec![TiffChoice { ty: TiffType::Own, type_name: own, scaled: false, loss_pct: 0.0, bytes: bytes_of(own) }];
+    if own != "float32" {
+        // Integers above 2^24 and 64-bit floats lose their last bits as 32-bit floats.
+        let rms = (sample.iter().map(|v| {
+            let e = if integer && v.abs() < 16_777_216.0 { 0.0 } else { v.abs() * f32::EPSILON as f64 / 2.0 };
+            e * e
+        }).sum::<f64>() / sample.len().max(1) as f64).sqrt();
+        out.push(TiffChoice { ty: TiffType::Float32, type_name: "float32", scaled: false, loss_pct: pct(rms), bytes: bytes_of("float32") });
+    }
+    if !matches!(own, "uint8" | "int8" | "uint16" | "int16") {
+        let (lo, hi) = sample.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
+        let level = if hi > lo { (hi - lo) / 65535.0 } else { 0.0 };
+        // Whole numbers a level or more apart all keep their own level.
+        let rms = if integer && level <= 1.0 { 0.0 } else { level / 12f64.sqrt() };
+        out.push(TiffChoice { ty: TiffType::Scaled16, type_name: "uint16", scaled: true, loss_pct: pct(rms), bytes: bytes_of("uint16") });
+    }
+    out
+}
+
+/// The reader's name for a pixel type, as a fixed string ("float32" when not known).
+fn own_type_name(name: &str) -> &'static str {
+    ["uint8", "int8", "uint16", "int16", "uint32", "int32", "float32", "float64"].into_iter().find(|n| *n == name).unwrap_or("float32")
 }
 
 /// The original pixels, or the result of the layers.
@@ -108,6 +205,8 @@ pub struct Capture {
     pub made: Option<String>,
     /// See [`Request::pixel_size`].
     pub pixel_size: Option<f64>,
+    /// The file's pixel type ("uint16", "float32", ...), for the TIFF choices.
+    pub own_type: String,
 }
 
 impl Capture {
@@ -906,8 +1005,12 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 let rep = save_hdf5(&r.path, &signals, &opt, &job).map_err(why)?;
                 Ok(Outcome { path: Some(rep.path), bytes: rep.file_bytes, notes: rep.notes, image: None })
             }
-            Format::Tiff { sixteen_bit } => {
-                let depth = if sixteen_bit { TiffDepth::U16(U16Scaling::Auto) } else { TiffDepth::Native };
+            Format::Tiff { ty } => {
+                let depth = match ty {
+                    TiffType::Own => TiffDepth::Native,
+                    TiffType::Float32 => TiffDepth::Float32,
+                    TiffType::Scaled16 => TiffDepth::U16(U16Scaling::Auto),
+                };
                 let p = tiff::export_tiff(&r.path, &signals[0], &TiffOptions { depth, if_exists: r.if_exists }, &job).map_err(why)?;
                 let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 Ok(Outcome { path: Some(p), bytes, ..Default::default() })
@@ -990,7 +1093,40 @@ mod tests {
             threads: 2,
             made: None,
             pixel_size: None,
+            own_type: "uint16".into(),
         }
+    }
+
+    #[test]
+    fn tiff_choices_name_each_type_with_its_loss_and_size() {
+        let mut c = capture("a.emd", 1, 0, 0);
+        c.info.w = 64;
+        c.info.h = 64;
+        c.nframes = 1;
+        c.total_frames = 1;
+        c.data = Arc::new((0..64 * 64).map(|i| (i % 3000) as f32).collect());
+        // A 16-bit file as it is: its own type and 32-bit float, nothing lost by either.
+        let ch = tiff_choices(&c, What::Original);
+        assert_eq!(ch.iter().map(|c| (c.ty, c.type_name)).collect::<Vec<_>>(), [(TiffType::Own, "uint16"), (TiffType::Float32, "float32")]);
+        assert_eq!(ch[0].label(), "uint16 (0% information loss, 0.0 MB)");
+        assert_eq!((ch[0].bytes, ch[1].bytes, ch[1].loss_pct), (8192, 16384, 0.0));
+        // 32-bit counts above 2^24 lose their last bits as floats; scaled to 16 bits, more.
+        c.own_type = "uint32".into();
+        c.data = Arc::new((0..64 * 64).map(|i| 3.0e7 + (i * 977) as f32).collect());
+        let ch = tiff_choices(&c, What::Original);
+        assert_eq!(ch.iter().map(|c| c.ty).collect::<Vec<_>>(), [TiffType::Own, TiffType::Float32, TiffType::Scaled16]);
+        assert!(ch[1].loss_pct > 0.0 && ch[1].loss_pct < ch[2].loss_pct, "{ch:?}");
+        // 32-bit counts that fit 16 bits lose nothing either way.
+        c.data = Arc::new((0..64 * 64).map(|i| (i % 5000) as f32).collect());
+        assert!(tiff_choices(&c, What::Original).iter().all(|c| c.loss_pct == 0.0));
+        // A filtered result is 32-bit float; 16-bit scaled rounds it.
+        c.data = Arc::new((0..64 * 64).map(|i| (i as f32 * 0.37).sin()).collect());
+        let ch = tiff_choices(&c, What::Processed);
+        assert_eq!(ch.iter().map(|c| (c.ty, c.type_name)).collect::<Vec<_>>(), [(TiffType::Own, "float32"), (TiffType::Scaled16, "uint16")]);
+        assert!(ch[1].loss_pct > 0.0 && ch[1].loss_pct < 0.01, "{}", ch[1].label());
+        assert!(ch[1].label().starts_with("uint16, scaled (0.00"), "{}", ch[1].label());
+        let big = TiffChoice { ty: TiffType::Own, type_name: "float32", scaled: false, loss_pct: 2.345, bytes: 3_400_000_000 };
+        assert_eq!(big.label(), "float32 (2.3% information loss, 3.4 GB)");
     }
 
     #[test]
@@ -1053,6 +1189,7 @@ mod tests {
             threads: 1,
             made: None,
             pixel_size: None,
+            own_type: "uint16".into(),
         };
         c.request(Format::Hspy, What::Processed, false, PathBuf::from("never.hspy"), IfExists::Refuse, false)
     }
@@ -1151,7 +1288,7 @@ mod tests {
         b.params[bragg::OBJECTS] = bragg::to_value(&[lattice([[0.1, 0.0], [0.0, 0.1]]), bragg::Object::spot([0.2, 0.2], false), lattice([[0.15, 0.0], [0.0, 0.15]])]);
         c.layers.push(b);
         c.finished = vec![Some(Arc::new(vec![0.0; 2])); 4];
-        let rs = c.each_bragg_output(Format::Tiff { sixteen_bit: false }, PathBuf::from("dir/out.tif"), IfExists::Refuse, false);
+        let rs = c.each_bragg_output(Format::Tiff { ty: TiffType::Own }, PathBuf::from("dir/out.tif"), IfExists::Refuse, false);
         let names: Vec<String> = rs.iter().map(|r| r.path.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(names, ["dir/out.tif", "dir/out_lattice1.tif", "dir/out_lattice2.tif", "dir/out_rest.tif"]);
         let outputs: Vec<usize> = rs.iter().map(|r| r.layers[1].params[bragg::OUTPUT].choice()).collect();

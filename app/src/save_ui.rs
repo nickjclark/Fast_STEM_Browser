@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use browse_core::export::{self, Capture, Format, Outcome, Request, Status, What};
+use browse_core::export::{self, Capture, Format, Outcome, Request, Status, TiffType, What};
 use browse_core::layers::ImageInfo;
 use eframe::egui::{self, RichText};
 use save_core::IfExists;
@@ -23,7 +23,7 @@ struct Dialog {
     kind: Kind,
     what: What,
     all_channels: bool,
-    sixteen_bit: bool,
+    tiff: TiffType,
     scale_bar: bool,
     /// A Bragg filter's outputs, one file each (`export::Capture::each_bragg_output`).
     each_output: bool,
@@ -259,7 +259,7 @@ impl App {
             return;
         };
         let what = if capture.layers.iter().any(|l| l.on) { What::Processed } else { What::Original };
-        self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, sixteen_bit: false, scale_bar: true, each_output: false });
+        self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
     }
 
     pub(crate) fn shown_for_save(&self) -> Option<Arc<browse_core::loader::Loaded>> {
@@ -305,6 +305,7 @@ impl App {
             // A 4D file's image is made from its patterns: saved from memory, under its name.
             made: if self.fourd_on() { self.fourd_image_name() } else { None },
             pixel_size: self.loader.get(s.key, s.channel).and_then(|r| r.ok()).and_then(|own| self.hand_scales.of(&own)),
+            own_type: s.meta.dtype.clone(),
         })
     }
 
@@ -418,14 +419,14 @@ impl App {
             return;
         }
         let each = d.each_output && d.what == What::Processed;
-        self.begin_at(&d.capture, d.kind, d.what, d.all_channels, d.sixteen_bit, d.scale_bar, each, path, if_exists);
+        self.begin_at(&d.capture, d.kind, d.what, d.all_channels, d.tiff, d.scale_bar, each, path, if_exists);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, sixteen_bit: bool, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
+    fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, tiff: TiffType, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
         let format = match kind {
             Kind::Hspy => Format::Hspy,
-            Kind::Tiff => Format::Tiff { sixteen_bit },
+            Kind::Tiff => Format::Tiff { ty: tiff },
             Kind::Png => Format::Png,
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -449,7 +450,7 @@ impl App {
                 let t = self.save.test.take().unwrap();
                 self.save.quit_after = true;
                 if let Some(c) = self.capture() {
-                    self.begin_at(&c, t.kind, t.what, t.all_channels, false, true, false, t.path, IfExists::Refuse);
+                    self.begin_at(&c, t.kind, t.what, t.all_channels, TiffType::Own, true, false, t.path, IfExists::Refuse);
                 }
                 if self.save.task.is_none() {
                     eprintln!("save test: nothing to save");
@@ -623,14 +624,16 @@ impl App {
                     }
                 }
                 if d.kind == Kind::Tiff {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(!d.sixteen_bit, "Exact").clicked() {
-                            d.sixteen_bit = false;
+                    // Each type the image can be saved in, with what it loses and its size.
+                    let choices = export::tiff_choices(&d.capture, d.what);
+                    if !choices.iter().any(|c| c.ty == d.tiff) {
+                        d.tiff = TiffType::Own;
+                    }
+                    for c in &choices {
+                        if ui.selectable_label(d.tiff == c.ty, c.label()).clicked() {
+                            d.tiff = c.ty;
                         }
-                        if ui.selectable_label(d.sixteen_bit, "16-bit").clicked() {
-                            d.sixteen_bit = true;
-                        }
-                    });
+                    }
                 }
                 if d.kind == Kind::Png {
                     ui.checkbox(&mut d.scale_bar, "Scale bar");

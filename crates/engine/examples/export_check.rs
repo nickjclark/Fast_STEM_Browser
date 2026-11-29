@@ -1,5 +1,5 @@
 //! Saves real files through the same code as the viewer's File menu, for `scripts/check_save.py`:
-//!   export_check <image file> <out.hspy> original|processed [all] [tiff|tiff16|png] [cancel]
+//!   export_check <image file> <out.hspy> original|processed [all] [tiff|tiff32|tiff16|png] [cancel]
 //! `processed` applies a Gaussian blur of sigma 2 px. Online-only files are refused.
 
 use std::path::PathBuf;
@@ -20,9 +20,11 @@ fn main() {
     let what = if a[2] == "processed" { What::Processed } else { What::Original };
     let rest: Vec<&str> = a[3..].iter().map(String::as_str).collect();
     let format = if rest.contains(&"tiff16") {
-        Format::Tiff { sixteen_bit: true }
+        Format::Tiff { ty: browse_core::export::TiffType::Scaled16 }
+    } else if rest.contains(&"tiff32") {
+        Format::Tiff { ty: browse_core::export::TiffType::Float32 }
     } else if rest.contains(&"tiff") {
-        Format::Tiff { sixteen_bit: false }
+        Format::Tiff { ty: browse_core::export::TiffType::Own }
     } else if rest.contains(&"png") {
         Format::Png
     } else {
