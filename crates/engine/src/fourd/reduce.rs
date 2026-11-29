@@ -132,12 +132,18 @@ macro_rules! on_data {
 
 /// Scan positions per block in `Table::mul`, and per stretch in `Table::mul_t`.
 const ROWS: usize = 2048;
-/// Columns per block in `Table::mul_t`.
+/// Columns per block in `Table::mul_t` with AVX2.
 const COLS: usize = 16;
+/// Columns per block in `Table::mul_t`, and columns turned into floats at a time in `Table::mul`,
+/// where each is one matrix product (`mul_block_gemm`, `mul_t_block_gemm`).
+const GEMM_COLS_T: usize = 64;
+const GEMM_COLS: usize = 256;
 
 /// The processor has AVX2 (eight numbers at a time, and bytes to numbers in one step), so the
-/// products' blocks run in the version compiled for it. Asked once; the plain version runs
-/// everywhere else, so the program still works on older processors.
+/// products' blocks run in the version compiled for it. Asked once. Everywhere else (Apple
+/// silicon, ARM Linux, x86 without AVX2, or `STEM_NO_AVX2` set) each block is turned into floats
+/// and handed to faer's matrix product, which has its own fast code for each processor: on an
+/// M4 Pro twice as fast as the plain loops for `mul`, 1.4 times for `mul_t`.
 fn avx2() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -150,7 +156,54 @@ fn avx2() -> bool {
     }
 }
 
+/// `Table::mul`'s block as matrix products: `GEMM_COLS` columns of A at a time turned into
+/// floats, times their rows of x. The same sums as `mul_block`, added in another order.
+fn mul_block_gemm<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: usize, i1: usize) -> Vec<f32> {
+    let (len, p) = (i1 - i0, starts.len());
+    let mut o = vec![0f32; len * l];
+    let mut af = vec![0f32; len * GEMM_COLS.min(p)];
+    for j0 in (0..p).step_by(GEMM_COLS) {
+        let j1 = (j0 + GEMM_COLS).min(p);
+        for j in j0..j1 {
+            for (f, v) in af[(j - j0) * len..(j - j0 + 1) * len].iter_mut().zip(&d[starts[j] + i0..starts[j] + i1]) {
+                *f = v.f();
+            }
+        }
+        let a = MatRef::from_column_major_slice(&af[..len * (j1 - j0)], len, j1 - j0);
+        let x = MatRef::from_row_major_slice(&xr[j0 * l..j1 * l], j1 - j0, l);
+        matmul(faer::MatMut::from_column_major_slice_mut(&mut o, len, l), Accum::Add, a, x, 1.0, faer::Par::Seq);
+    }
+    o
+}
+
+/// `Table::mul_t`'s block as matrix products: for each stretch of `ROWS` positions, the block's
+/// columns as floats, transposed, times that stretch of y; the stretches added in 64-bit floats.
+fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l: usize, j0: usize, j1: usize) -> Vec<f64> {
+    let jb = j1 - j0;
+    let mut acc = vec![0f64; jb * l];
+    let mut af = vec![0f32; jb * ROWS.min(n)];
+    let mut t = vec![0f32; jb * l];
+    let y = MatRef::from_column_major_slice(yc, n, l);
+    for i0 in (0..n).step_by(ROWS) {
+        let i1 = (i0 + ROWS).min(n);
+        let len = i1 - i0;
+        for j in j0..j1 {
+            for (f, v) in af[(j - j0) * len..(j - j0 + 1) * len].iter_mut().zip(&d[starts[j] + i0..starts[j] + i1]) {
+                *f = v.f();
+            }
+        }
+        let a = MatRef::from_column_major_slice(&af[..len * jb], len, jb);
+        // `t` by rows, as `acc` is: column j's l values together.
+        matmul(faer::MatMut::from_row_major_slice_mut(&mut t, jb, l), Accum::Replace, a.transpose(), y.subrows(i0, len), 1.0, faer::Par::Seq);
+        for (s, v) in acc.iter_mut().zip(&t) {
+            *s += *v as f64;
+        }
+    }
+    acc
+}
+
 /// One block of `Table::mul`: positions `i0..i1` of A times x (`xr`, p x l by rows), as l columns.
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn mul_block<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: usize, i1: usize) -> Vec<f32> {
     let len = i1 - i0;
@@ -176,6 +229,7 @@ unsafe fn mul_block_avx2<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usiz
 }
 
 /// One block of `Table::mul_t`: columns `j0..j1` of A^T times y (`yc`, n x l by columns).
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn mul_t_block<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l: usize, j0: usize, j1: usize) -> Vec<f64> {
     let mut acc = vec![0f64; (j1 - j0) * l];
@@ -259,7 +313,7 @@ impl Table {
                     return (i0, unsafe { mul_block_avx2(d, starts, &xr, l, i0, i1) });
                 }
                 let _ = fast;
-                (i0, mul_block(d, starts, &xr, l, i0, i1))
+                (i0, mul_block_gemm(d, starts, &xr, l, i0, i1))
             })
             .collect();
         let mut out = Mat::<f32>::zeros(n, l);
@@ -325,23 +379,23 @@ impl Table {
         let (n, p, l) = (self.n, self.p(), y.ncols());
         let yc: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
         let fast = avx2();
-        let blocks: Vec<Vec<f64>> = (0..p.div_ceil(COLS))
+        let cols = if fast { COLS } else { GEMM_COLS_T };
+        let blocks: Vec<Vec<f64>> = (0..p.div_ceil(cols))
             .into_par_iter()
             .map(|b| {
-                let (j0, j1) = (b * COLS, ((b + 1) * COLS).min(p));
+                let (j0, j1) = (b * cols, ((b + 1) * cols).min(p));
                 #[cfg(target_arch = "x86_64")]
                 if fast {
                     // SAFETY: only where the processor has AVX2 (`avx2`).
                     return unsafe { mul_t_block_avx2(d, &self.starts, &yc, n, l, j0, j1) };
                 }
-                let _ = fast;
-                mul_t_block(d, &self.starts, &yc, n, l, j0, j1)
+                mul_t_block_gemm(d, &self.starts, &yc, n, l, j0, j1)
             })
             .collect();
         let mut out = Mat::<f32>::zeros(p, l);
         for (b, acc) in blocks.into_iter().enumerate() {
             for (t, v) in acc.into_iter().enumerate() {
-                out[(b * COLS + t / l, t % l)] = v as f32;
+                out[(b * cols + t / l, t % l)] = v as f32;
             }
         }
         out
@@ -833,6 +887,32 @@ mod tests {
                 for j in 0..p {
                     let want: f32 = (0..n).map(|i| v[j * n + i] * y[(i, c)]).sum();
                     assert!((aty[(j, c)] - want).abs() < 1e-3 * want.abs().max(1.0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_products_match_plain_sums_past_every_block_edge() {
+        // More positions than a stretch, more columns than a block, and columns that skip some of
+        // the data (as masked pixels do).
+        let (n, p, l) = (ROWS + 37, GEMM_COLS + 9, 5);
+        let stored = p * 7 / 6 + 7;
+        let v: Vec<f32> = (0..n * stored).map(|i| ((i * 7919) % 23) as f32).collect();
+        let keep: Vec<usize> = (0..stored).filter(|j| j % 7 != 3).take(p).collect();
+        let x = Mat::<f32>::from_fn(p, l, |j, c| ((j * 31 + c * 17) % 13) as f32 * 0.1 - 0.6);
+        let y = Mat::<f32>::from_fn(n, l, |i, c| ((i * 29 + c * 11) % 17) as f32 * 0.01 - 0.08);
+        for data in [TableData::F32(v.clone()), TableData::U16(v.iter().map(|a| *a as u16).collect())] {
+            let t = Table { data, card: None, card_name: None, starts: keep.iter().map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
+            let (ax, aty) = (t.mul(&x), t.mul_t(&y));
+            for c in 0..l {
+                for i in 0..n {
+                    let want: f64 = (0..p).map(|j| v[keep[j] * n + i] as f64 * x[(j, c)] as f64).sum();
+                    assert!((ax[(i, c)] as f64 - want).abs() < 1e-3 * want.abs().max(1.0), "A x at ({i}, {c}): {} against {want}", ax[(i, c)]);
+                }
+                for j in 0..p {
+                    let want: f64 = (0..n).map(|i| v[keep[j] * n + i] as f64 * y[(i, c)] as f64).sum();
+                    assert!((aty[(j, c)] as f64 - want).abs() < 1e-3 * want.abs().max(1.0), "A^T y at ({j}, {c}): {} against {want}", aty[(j, c)]);
                 }
             }
         }
