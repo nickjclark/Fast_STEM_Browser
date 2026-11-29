@@ -167,7 +167,12 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
             (y * extra..(y + 1) * extra).flat_map(|yy| (x * extra..(x + 1) * extra).map(move |xx| yy * hw + xx)).collect()
         })
         .collect();
-    let batch = ((512usize << 20) / (4 * n.max(1))).max(1);
+    // Batches of 512 MB of runs; over full-size frames each batch is a pass over every frame
+    // (about a second for the 17 GB scan), so up to 1.6 GB in one pass there while free memory
+    // holds four times the runs (a disc of 2,000 to 6,000 pixels took 2 or 3 passes).
+    let all = groups.len() * 4 * n;
+    let one_pass = matches!(held.data, super::HeldData::Full(_)) && all <= 1600 << 20 && crate::memory_free(0).is_none_or(|f| f > 4 * all as u64);
+    let batch = if one_pass { groups.len().max(1) } else { ((512usize << 20) / (4 * n.max(1))).max(1) };
     let mut g: Vec<Vec<Complex<f32>>> = Vec::with_capacity(disc.len());
     for part in groups.chunks(batch) {
         let runs = held.runs_of(part, stop)?;
