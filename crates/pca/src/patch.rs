@@ -379,6 +379,12 @@ impl RowSource for PatchRows<'_> {
         out.par_chunks_mut(f).enumerate().for_each_init(|| vec![0.0f32; p * p], |tmp, (i, row)| self.fill(start + i, row, tmp));
         Ok(())
     }
+    fn read_rows(&self, rows: &[usize], out: &mut [f32]) -> Result<(), String> {
+        let f = self.n_cols();
+        let p = 2 * self.half + 1;
+        out.par_chunks_mut(f).zip(rows.par_iter()).for_each_init(|| vec![0.0f32; p * p], |tmp, (row, &i)| self.fill(i, row, tmp));
+        Ok(())
+    }
 }
 
 /// A fitted patch model: rebuild the image at any number of components without refitting.
@@ -577,6 +583,18 @@ impl PatchModel {
 
         let total = self.centres.len().max(1) as f64;
         let done = std::sync::atomic::AtomicUsize::new(0);
+        // Patches rebuilt per product (it built each patch component by component): 32 at a time,
+        // about 6 MB a core at 223 px patches; 5 at a time kept it near 1 MB but was 30 % slower.
+        let chunk_n: usize = 32;
+        let kc = comps.len().max(1);
+        // The kept components, one after another (f values each): an f x kc matrix by columns.
+        let gathered: Vec<f32>;
+        let vsel: &[f32] = if comps.iter().enumerate().all(|(q, &c)| q == c) {
+            &d.components[..comps.len() * f]
+        } else {
+            gathered = comps.iter().flat_map(|&c| d.components[c * f..(c + 1) * f].iter().copied()).collect();
+            &gathered
+        };
         for colour in 0..2 {
             ctl.check()?;
             let skip = colour * band;
@@ -588,14 +606,26 @@ impl PatchModel {
                 .zip(groups[colour].par_iter())
                 .enumerate()
                 .try_for_each_init(
-                    || vec![0.0f32; f],
-                    |buf, (g, ((a, ws), list))| {
-                        for (n, &i) in list.iter().enumerate() {
-                            if n & 63 == 0 {
+                    || (vec![0.0f32; f * chunk_n], vec![0.0f32; kc * chunk_n]),
+                    |(pbuf, sbuf), (g, ((a, ws), list))| {
+                        for (n, chunk) in list.chunks(chunk_n).enumerate() {
+                            if n & 1 == 0 {
                                 ctl.check()?;
                             }
+                            let cn = chunk.len();
+                            // Scores of the chunk's patches on the kept components (kc x cn), then
+                            // the patches (f x cn) = V (f x kc) x S in one product.
+                            for (j, &i) in chunk.iter().enumerate() {
+                                let sc = &self.scores.data[i as usize * self.scores.k..(i as usize + 1) * self.scores.k];
+                                for (q, &c) in comps.iter().enumerate() {
+                                    sbuf[j * kc + q] = sc[c];
+                                }
+                            }
+                            crate::decomp::gemm_f32(f, cn, comps.len(), vsel, f, &sbuf[..kc * cn], kc, &mut pbuf[..f * cn], f);
+                            for (j, &i) in chunk.iter().enumerate() {
                             let i = i as usize;
-                            d.reconstruct_row(&self.scores, i, &comps, buf);
+                            let buf = &mut pbuf[j * f..(j + 1) * f];
+                            d.finish_row(i, buf);
                             let (y, x) = (self.centres[i][0] as isize, self.centres[i][1] as isize);
                             let y0 = (skip + g * 2 * band) as isize;
                             match &self.offsets {
@@ -615,6 +645,7 @@ impl PatchModel {
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                         let so_far = done.fetch_add(list.len(), std::sync::atomic::Ordering::Relaxed) + list.len();
@@ -699,9 +730,11 @@ fn locate(peak_img: &[f32], w: usize, h: usize, r: &Resolved, ctl: &Control) -> 
     Ok(Layout { n_peaks: peaks.len(), centres, offsets })
 }
 
-/// Fit the model on the patches of a layout, using every `fit_every`-th patch.
+/// Fit the model on the patches of a layout, using every `fit_every`-th patch. `cache`: the first
+/// pass's measurements from a fit on the same patches (the quick preview's), used again rather
+/// than measured again.
 #[allow(clippy::too_many_arguments)]
-fn fit_model(channels: &[&[f32]], noise: &[f32], layout: &Layout, w: usize, h: usize, r: &Resolved, s: &PatchSettings, fit_every: usize, ctl: &Control) -> Result<PatchModel, Error> {
+fn fit_model(channels: &[&[f32]], noise: &[f32], layout: &Layout, w: usize, h: usize, r: &Resolved, s: &PatchSettings, fit_every: usize, ctl: &Control, cache: &mut Option<decomp::ScanCache>) -> Result<PatchModel, Error> {
     let keep = s.round.then(|| disk(2 * r.half + 1, r.half));
     let src = PatchRows { channels, divide: noise, w, h, half: r.half, centres: &layout.centres, offsets: layout.offsets.as_deref(), keep: keep.as_deref() };
     let scaling = if r.poisson { Scaling::PoissonClipped } else { Scaling::None };
@@ -718,7 +751,7 @@ fn fit_model(channels: &[&[f32]], noise: &[f32], layout: &Layout, w: usize, h: u
         fit_every,
         ..Options::default()
     };
-    let mut d = decomp::decompose(&src, &opts, &ctl.part(0.0, 0.8))?;
+    let mut d = decomp::decompose_reusing(&src, &opts, &ctl.part(0.0, 0.8), cache)?;
     let k = d.n_components;
     let scores = d.project(&src, k, s.memory_limit, &ctl.part(0.8, 1.0))?;
     let p = 2 * r.half + 1;
@@ -809,17 +842,18 @@ pub fn run_marked_on(
         let pc = ctl.part(a, b);
         let layout = locate(&peak_img, w, h, &r, &pc.part(0.0, 0.1))?;
         let n = layout.centres.len();
+        let mut cache = None;
         // Quick result from a subset of the patches.
         let mut prog = pc.part(0.1, 1.0);
         if s.preview && n > PREVIEW_ABOVE {
-            let quick = fit_model(channels, &noise, &layout, w, h, &r, s, n.div_ceil(PREVIEW_FIT), &pc.part(0.1, 0.3))?;
+            let quick = fit_model(channels, &noise, &layout, w, h, &r, s, n.div_ceil(PREVIEW_FIT), &pc.part(0.1, 0.3), &mut cache)?;
             let k = s.components.or_auto(|| non_zero(quick.suggested, quick.decomposition.n_components));
             let mut img = quick.rebuild(k, &s.exclude, s.mask_centre, &pc.part(0.3, 0.4))?;
             img.restore_uncovered(channels);
             emit(img.images, false);
             prog = pc.part(0.4, 1.0);
         }
-        let model = fit_model(channels, &noise, &layout, w, h, &r, s, 1, &prog.part(0.0, 0.8))?;
+        let model = fit_model(channels, &noise, &layout, w, h, &r, s, 1, &prog.part(0.0, 0.8), &mut cache)?;
         let k = s.components.or_auto(|| non_zero(model.suggested, model.decomposition.n_components));
         let mut built = model.rebuild(k, &s.exclude, s.mask_centre, &prog.part(0.8, 1.0))?;
         built.restore_uncovered(channels);
@@ -883,16 +917,17 @@ pub fn run_with_peaks(
     });
     let layout = Layout { centres, n_peaks: peaks.len(), offsets };
     let n = layout.centres.len();
+    let mut cache = None;
     let mut prog = ctl.part(0.0, 1.0);
     if s.preview && n > PREVIEW_ABOVE {
-        let quick = fit_model(channels, &noise, &layout, w, h, &r, s, n.div_ceil(PREVIEW_FIT), &ctl.part(0.0, 0.2))?;
+        let quick = fit_model(channels, &noise, &layout, w, h, &r, s, n.div_ceil(PREVIEW_FIT), &ctl.part(0.0, 0.2), &mut cache)?;
         let k = s.components.or_auto(|| non_zero(quick.suggested, quick.decomposition.n_components));
         let mut img = quick.rebuild(k, &s.exclude, s.mask_centre, &ctl.part(0.2, 0.3))?;
         img.restore_uncovered(channels);
         emit(img.images, false);
         prog = ctl.part(0.3, 1.0);
     }
-    let model = fit_model(channels, &noise, &layout, w, h, &r, s, 1, &prog.part(0.0, 0.8))?;
+    let model = fit_model(channels, &noise, &layout, w, h, &r, s, 1, &prog.part(0.0, 0.8), &mut cache)?;
     let k = s.components.or_auto(|| non_zero(model.suggested, model.decomposition.n_components));
     let mut built = model.rebuild(k, &s.exclude, s.mask_centre, &prog.part(0.8, 1.0))?;
     built.restore_uncovered(channels);

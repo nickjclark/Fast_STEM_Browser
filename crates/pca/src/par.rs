@@ -56,6 +56,49 @@ pub fn thin_q<T: ComplexField + From<f32>>(z: &Mat<T>) -> Mat<T> {
     q
 }
 
+/// The same basis as [`thin_q`] (up to the sign of each column) for a tall, narrow `z`: the
+/// rows in pieces, one core each, then the pieces' R factors together (TSQR).
+pub fn tsqr(z: &Mat<f64>) -> Mat<f64> {
+    use faer::linalg::matmul::matmul;
+    use faer::Accum;
+    use rayon::prelude::*;
+    let (m, n) = z.shape();
+    let threads = rayon::current_num_threads();
+    let chunk = (m / threads.max(1)).max(4 * n).max(512);
+    if threads < 2 || m < 2 * chunk || n == 0 {
+        return thin_q(z);
+    }
+    let mut bounds: Vec<(usize, usize)> = (0..m).step_by(chunk).map(|a| (a, (a + chunk).min(m))).collect();
+    if bounds.last().unwrap().1 - bounds.last().unwrap().0 < n {
+        let l = bounds.pop().unwrap();
+        bounds.last_mut().unwrap().1 = l.1;
+    }
+    let parts: Vec<(Mat<f64>, Mat<f64>)> = bounds
+        .par_iter()
+        .map(|&(a, b)| {
+            let qr = z.subrows(a, b - a).to_owned().qr();
+            (qr.compute_thin_Q(), qr.thin_R().to_owned())
+        })
+        .collect();
+    let mut rs = Mat::<f64>::zeros(parts.len() * n, n);
+    for (i, (_, r)) in parts.iter().enumerate() {
+        rs.subrows_mut(i * n, n).copy_from(r);
+    }
+    let q2 = rs.qr().compute_thin_Q();
+    let mut q = Mat::<f64>::zeros(m, n);
+    let mut rest = q.as_mut();
+    let mut outs = Vec::with_capacity(bounds.len());
+    for &(a, b) in &bounds {
+        let (top, bot) = rest.split_at_row_mut(b - a);
+        outs.push(top);
+        rest = bot;
+    }
+    outs.into_par_iter().zip(parts.par_iter()).enumerate().for_each(|(i, (o, (qi, _)))| {
+        matmul(o, Accum::Replace, qi.as_ref(), q2.subrows(i * n, n), 1.0, Par::Seq);
+    });
+    q
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
