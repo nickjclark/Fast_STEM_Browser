@@ -507,7 +507,7 @@ impl Registry {
         r.add(filters::NonLocalMeans);
         r.add(pca_layer::PatchPca::default());
         r.add(crate::n2v::filter::Noise2Void::default());
-        r.add(filters::FftFilter);
+        r.add(filters::FftFilter::default());
         r.add(filters::FourierNoise::default());
         r.add(bragg::Bragg);
         r.add(gpa::Gpa);

@@ -226,7 +226,66 @@ fn require_finite_for(p: &Plane, what: &str) -> Result<(), FilterError> {
     }
 }
 
-pub struct FftFilter;
+/// Work a filter keeps between moves of its sliders, for the last two images it ran on, newest
+/// first: two, because a large image's reduced preview runs before it at every move. Only for
+/// the window's work (a video or a save goes through every frame once, and keeping each would
+/// push out the window's), only up to [`KEEP_BYTES`], and only while free memory is four times
+/// what it takes. Parts of images that are gone are let go.
+pub(crate) struct Kept<T> {
+    v: Mutex<Vec<(Weak<Vec<f32>>, (usize, usize), Arc<T>)>>,
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Kept { v: Mutex::new(Vec::new()) }
+    }
+}
+
+/// The most one piece of kept work may take.
+const KEEP_BYTES: u64 = 256 << 20;
+
+impl<T> Kept<T> {
+    /// The work kept for `p`, or `make` run and its result kept; `None` when it may not be kept
+    /// (`bytes`, about what it takes, says whether it may), and nothing is made.
+    fn get(&self, p: &Plane, bytes: u64, make: impl FnOnce() -> Result<T, FilterError>) -> Result<Option<Arc<T>>, FilterError> {
+        {
+            let mut kept = self.v.lock().unwrap();
+            kept.retain(|(w, _, _)| w.strong_count() > 0);
+            if let Some(i) = kept.iter().position(|(w, size, _)| *size == (p.w, p.h) && w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data))) {
+                let e = kept.remove(i);
+                let t = e.2.clone();
+                kept.insert(0, e);
+                return Ok(Some(t));
+            }
+            if crate::priority_level() >= 2 || bytes > KEEP_BYTES {
+                return Ok(None);
+            }
+            if crate::memory_free(0).is_some_and(|free| free < 4 * bytes) {
+                kept.clear();
+                return Ok(None);
+            }
+            // The oldest let go before this one is made, so no more than two are held.
+            kept.truncate(1);
+        }
+        let t = Arc::new(make()?);
+        let mut kept = self.v.lock().unwrap();
+        kept.insert(0, (Arc::downgrade(&p.data), (p.w, p.h), t.clone()));
+        kept.truncate(2);
+        Ok(Some(t))
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.v.lock().unwrap().len()
+    }
+}
+
+/// Low-, high- or band-pass through the image's cosine transform, which is kept between moves
+/// of the sliders (only the band changes): at 4096 px about half the filter's time.
+#[derive(Default)]
+pub struct FftFilter {
+    coefficients: Kept<Vec<f32>>,
+}
 
 const FFT_MODES: &[&str] = &["Low-pass", "High-pass", "Band-pass"];
 /// The FFT filter's settings.
@@ -312,7 +371,11 @@ impl Filter for FftFilter {
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         require_finite(p)?;
         let (fine, coarse, shape) = Self::cut(v, cx.info);
-        Ok(dsp::bandpass(&p.data, p.w, p.h, fine.map(|d| d / cx.step), coarse.map(|d| d / cx.step), shape, cx.stop)?)
+        let (fine, coarse) = (fine.map(|d| d / cx.step), coarse.map(|d| d / cx.step));
+        Ok(match self.coefficients.get(p, 4 * p.data.len() as u64, || Ok(dsp::dct2(&p.data, p.w, p.h, cx.stop)?))? {
+            Some(c) => dsp::bandpass_from(&c, p.w, p.h, fine, coarse, shape, cx.stop)?,
+            None => dsp::bandpass(&p.data, p.w, p.h, fine, coarse, shape, cx.stop)?,
+        })
     }
 }
 
@@ -341,14 +404,10 @@ fn noise_data(p: &Plane, info: &ImageInfo, factor: f64, stop: &Stop) -> Result<T
 /// amplitude (`strength x sqrt(pi / 4 x N)` off each amplitude, keeping the phase).
 #[derive(Default)]
 pub struct FourierNoise {
-    /// The part that doesn't depend on Strength (see `spectral::FourierPrep`) for the last two
-    /// images filtered, newest first, so a move of the slider doesn't make it again. Two, because
-    /// a large image's reduced preview runs before it at every move.
-    kept: Mutex<Vec<(Weak<Vec<f32>>, Arc<spectral::FourierPrep>)>>,
+    /// The part that doesn't depend on Strength (see `spectral::FourierPrep`), so a move of the
+    /// slider doesn't make it again.
+    kept: Kept<spectral::FourierPrep>,
 }
-
-/// How many images' prepared parts are kept.
-const FOURIER_KEPT: usize = 2;
 
 /// Images larger than this many pixels (a little over 4096 x 4096) aren't kept: at 4096 px the
 /// kept part is about 150 MB.
@@ -356,35 +415,13 @@ const FOURIER_KEEP_PIXELS: usize = 4608 * 4608;
 
 impl FourierNoise {
     /// The part of the filter that doesn't depend on Strength, for `p`: kept from an earlier call
-    /// on the same image, or made and kept. `None` for an image too large to keep, or when free
-    /// memory is under four times what it would take. Parts of images that are gone are let go.
+    /// on the same image, or made and kept. `None` for an image too large to keep.
     fn prepared(&self, p: &Plane, stop: &Stop) -> Result<Option<Arc<spectral::FourierPrep>>, FilterError> {
         if p.w * p.h > FOURIER_KEEP_PIXELS {
             return Ok(None);
         }
         let bytes = spectral::FourierPrep::bytes_for(p.w, p.h) as u64;
-        {
-            let mut kept = self.kept.lock().unwrap();
-            kept.retain(|(w, _)| w.strong_count() > 0);
-            if crate::memory_free(0).is_some_and(|free| free < 4 * bytes) {
-                kept.clear();
-                return Ok(None);
-            }
-            let same = |(w, prep): &(Weak<Vec<f32>>, Arc<spectral::FourierPrep>)| w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data)) && prep.size() == (p.w, p.h);
-            if let Some(i) = kept.iter().position(same) {
-                let e = kept.remove(i);
-                let prep = e.1.clone();
-                kept.insert(0, e);
-                return Ok(Some(prep));
-            }
-            // The oldest let go before this one is made, so no more than the limit are held.
-            kept.truncate(FOURIER_KEPT - 1);
-        }
-        let prep = Arc::new(spectral::fourier_prepare(&p.data, p.w, p.h, stop)?);
-        let mut kept = self.kept.lock().unwrap();
-        kept.insert(0, (Arc::downgrade(&p.data), prep.clone()));
-        kept.truncate(FOURIER_KEPT);
-        Ok(Some(prep))
+        self.kept.get(p, bytes, || Ok(spectral::fourier_prepare(&p.data, p.w, p.h, stop)?))
     }
 }
 
@@ -537,6 +574,10 @@ impl ScanLines {
     }
 
     fn keep(&self, p: &Plane, columns: bool, o: &scanline::Options, c: &scanline::Corrected) {
+        // Not for a video or a save's frames, which would push out the window's.
+        if crate::priority_level() >= 2 {
+            return;
+        }
         let key = Self::key(columns, o);
         let mut g = self.last.lock().unwrap();
         g.retain(|f| f.input.strong_count() > 0 && !(f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))));
@@ -1034,8 +1075,10 @@ impl Filter for Despike {
         let s = 2 * v[1].num() as usize + 1;
         format!("threshold {:.1}, {}{s} px", v[0].num(), if v[2].choice() == 1 { "circle " } else { "" })
     }
-    fn reach(&self, v: &Params, _: &ImageInfo) -> Option<usize> {
-        Some(v[1].num() as usize)
+    fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
+        // The threshold comes from the whole image (its median deviation and count levels), so a
+        // part of it alone would be despiked with another threshold.
+        None
     }
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         Ok(dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), v[1].num() as usize, Shape::from_choice(v[2].choice()), cx.stop)?)
@@ -1275,9 +1318,10 @@ mod tests {
         // A third image pushes out the oldest; an image that is gone is let go.
         drop(preview);
         f.prepared(&noise(23), &stop).unwrap().unwrap();
-        assert_eq!(f.kept.lock().unwrap().len(), 2);
+        assert_eq!(f.kept.len(), 2);
         assert!(Arc::ptr_eq(&first, &f.prepared(&full, &stop).unwrap().unwrap()));
     }
+
     #[test]
     fn a_new_image_stops_only_what_nobody_is_waiting_for() {
         let m = Mains::default();
@@ -1457,7 +1501,7 @@ mod tests {
 
     #[test]
     fn the_fft_mask_is_what_the_filter_does() {
-        let f = FftFilter;
+        let f = FftFilter::default();
         let (w, h) = (256usize, 256usize);
         let info = ImageInfo { w, h, ..Default::default() };
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
@@ -1482,6 +1526,23 @@ mod tests {
                 assert!((measured - (mask.gain)(freq)).abs() < 0.01, "mode {mode} shape {shape} at {freq}: filter {measured}, mask {}", (mask.gain)(freq));
             }
         }
+    }
+
+    #[test]
+    fn the_fft_filter_keeps_its_transform_with_the_same_result() {
+        let f = FftFilter::default();
+        let p = noise(5);
+        let info = ImageInfo { w: p.w, h: p.h, ..Default::default() };
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        for (mode, fine) in [(0, 6.0), (2, 9.0), (1, 6.0)] {
+            let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+            v[0] = Value::Choice(mode);
+            v[2] = Value::Num(fine);
+            let (a, b, shape) = FftFilter::cut(&v, &info);
+            assert_eq!(f.apply(&p, &v, &cx).unwrap(), dsp::bandpass(&p.data, p.w, p.h, a, b, shape, &stop).unwrap());
+        }
+        assert_eq!(f.coefficients.len(), 1);
     }
 
     fn mains_params(info: &ImageInfo) -> Params {

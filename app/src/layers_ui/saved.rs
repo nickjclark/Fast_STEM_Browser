@@ -167,6 +167,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert!(model_from(&j).is_none());
     }
+
     #[test]
     fn layers_come_back_as_saved_or_not_at_all() {
         let reg = Registry::builtin();

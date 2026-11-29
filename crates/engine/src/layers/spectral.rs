@@ -491,7 +491,9 @@ impl Bordered {
     /// [`Bordered::run`] from `prep`: the bordered image's first FFT and smooth part already made.
     fn finish(&self, prep: &FourierPrep, src: &[f32], keep_smooth: bool, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
         let (w, h) = (prep.w, prep.h);
-        let mut x = filtered(prep.first.clone(), &prep.smooth, true, self.w, self.h, stop, &gain)?;
+        // Copied on every core: 75 MB at 4096 px.
+        let first = Spectrum { nx: prep.first.nx, h: prep.first.h, data: prep.first.data.par_iter().copied().collect() };
+        let mut x = filtered(first, &prep.smooth, true, self.w, self.h, stop, &gain)?;
         self.put_back(&mut x, src, w);
         let f = rfft2(&x, self.w, self.h, stop)?;
         let out = filtered(f, &smooth_spectrum(&x, self.w, self.h), keep_smooth, self.w, self.h, stop, &gain)?;

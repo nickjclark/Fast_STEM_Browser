@@ -1198,14 +1198,19 @@ multiversion! {
 /// image mean is always kept. The gain is never negative: if a Gaussian band's cut-offs are
 /// crossed, only the mean is left.
 pub fn bandpass(src: &[f32], w: usize, h: usize, fine: Option<f64>, coarse: Option<f64>, shape: BandShape, stop: &Stop) -> Res<Vec<f32>> {
-    let mut c = dct2(src, w, h, stop)?;
-    let dc = c[0];
+    bandpass_from(&dct2(src, w, h, stop)?, w, h, fine, coarse, shape, stop)
+}
+
+/// [`bandpass`] from the image's cosine transform (`dct2`), which is left as it is.
+pub fn bandpass_from(coef: &[f32], w: usize, h: usize, fine: Option<f64>, coarse: Option<f64>, shape: BandShape, stop: &Stop) -> Res<Vec<f32>> {
+    let mut c = vec![0f32; coef.len()];
     let (fx, fy) = (freq2(w), freq2(h));
     let lp = fine.map_or(0.0, |d| d * d);
     let hp = coarse.map_or(0.0, |d| d * d);
     let fyr = &fy;
-    c.par_chunks_mut(h).zip(fx.par_iter()).try_for_each(|(row, f)| {
+    c.par_chunks_mut(h).zip(coef.par_chunks(h)).zip(fx.par_iter()).try_for_each(|((row, from), f)| {
         stop.check()?;
+        row.copy_from_slice(from);
         match shape {
             BandShape::Butterworth(n) => butter_row(row, fyr, *f, lp, hp, n as i32),
             BandShape::Gaussian => {
@@ -1220,7 +1225,7 @@ pub fn bandpass(src: &[f32], w: usize, h: usize, fine: Option<f64>, coarse: Opti
         }
         Ok::<(), Cancelled>(())
     })?;
-    c[0] = dc;
+    c[0] = coef[0];
     idct2(c, w, h, stop)
 }
 
