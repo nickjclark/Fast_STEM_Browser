@@ -350,7 +350,7 @@ panes to share the width differently.
 - **Reading:** the summed image opens at once, made from about 4000 patterns spread over the
   scan (also the browser's thumbnail). Every pattern is then read into memory in the
   background, and the summed image sharpens to the exact one as they arrive. If they don't fit
-  in half the free memory, they are binned 2 x 2, 4 x 4 and so on until they do. A 17 GB file
+  in half the free memory, they are binned 2 x 2, 4 x 4 and so on until they do (further, if that leaves room for the full-size copy below). A 17 GB file
   takes about 2.5 s on a Ryzen 9 9950X once it is in Windows' file cache.
   - On a network share or a removable drive (and on Mac and Linux), the file is read piece by
     piece, so a share that drops or a drive pulled out gives a message instead of ending the
@@ -1120,7 +1120,7 @@ using, with their settings and on/off state.
 | | Non-local means | Strength, patch, search; even or Gaussian patch; square or circular search | Averages similar patches; noise level measured from the image |
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
-| | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
+| | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size. On images up to a little over 4096 x 4096, what doesn't depend on Strength is kept, so moving Strength again takes about half as long |
 | | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
 | | FFT peak mask (Bragg) | Aperture, Softness, Output; spots, lattices, boxes and polygons placed on the FFT | Keeps or removes soft-edged apertures round the spots placed and their mirror spots, or gives one lattice alone or the rest (Output). With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
