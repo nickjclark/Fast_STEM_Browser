@@ -330,6 +330,10 @@ pub(crate) struct FourDUi {
     /// The full-size copy after the 4D filters being made, after the binned one: for which
     /// filters, and its Stop.
     twin_job: Option<((bool, usize), mpsc::Receiver<Option<Held>>, Arc<AtomicBool>)>,
+    /// The full-size copy for filters whose binned copy is still being made: it takes the place
+    /// of `twin_job` once that binned copy is accepted, so that one that fails or is stopped
+    /// leaves the last filters' full-size copy being made.
+    next_twin: Option<((bool, usize), mpsc::Receiver<Option<Held>>, Arc<AtomicBool>)>,
     /// The SSB phase shown is from the full-size patterns.
     ssb_full: bool,
     /// The 4D filters: hot pixels left out, patterns centred, patterns binned 2 x 2.
@@ -571,13 +575,6 @@ impl FourDUi {
     fn twin(&self) -> Option<Arc<Held>> {
         let h = self.held.as_ref()?;
         self.full.clone().filter(|f| self.rebuilt_for.is_none() && !h.is_rebuilt() && f.det != h.det)
-    }
-
-    /// The pattern pixels to leave out of the full-size data `twin`: the file's mask and the
-    /// cross at its binning, and the hot pixels (found on its own mean pattern) if they are left
-    /// out.
-    fn twin_mask(&self, twin: &Held) -> Option<Vec<bool>> {
-        twin_mask_of(self.cube.as_deref()?, twin, self.cross.then_some(self.cross_width), self.hot)
     }
 
     /// Stop making PCA and NMF's matrix in the background: its data has changed or gone. It stays
@@ -884,10 +881,17 @@ impl App {
         }
         if let Some((_, rx, _)) = &f.prep_job {
             match rx.try_recv() {
-                Ok(_) if stopping => f.prep_job = None,
+                Ok(_) if stopping => {
+                    f.prep_job = None;
+                    f.next_twin = None;
+                }
                 Ok(Ok((held, _, applied))) => {
                     let held = Arc::new(held);
                     // The full-size copy to go with it follows (`twin_job`).
+                    if let Some((_, _, s)) = f.twin_job.take() {
+                        s.store(true, Ordering::Relaxed);
+                    }
+                    f.twin_job = f.next_twin.take();
                     f.full = None;
                     f.data_held = Some(held.clone());
                     f.held = Some(held);
@@ -902,11 +906,13 @@ impl App {
                     f.prep_note = Some(e);
                     (f.centre, f.bin) = f.applied;
                     f.prep_job = None;
+                    f.next_twin = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     (f.centre, f.bin) = f.applied;
                     f.prep_job = None;
+                    f.next_twin = None;
                 }
             }
         } else if let Some(raw) = f.raw_held.clone().filter(|_| (f.centre, f.bin.max(1)) != f.applied) {
@@ -976,23 +982,27 @@ impl App {
                     let _ = ftx.send(hf);
                     c2.request_repaint();
                 }));
-                if let Some((_, _, s)) = f.twin_job.take() {
-                    s.store(true, Ordering::Relaxed);
-                }
-                f.twin_job = Some((want, frx, stop.clone()));
+                f.next_twin = Some((want, frx, stop.clone()));
                 f.prep_job = Some((stop, rx, progress));
             }
         }
         // The full-size copy after the 4D filters, once made: the full-size results start again
         // from it.
+        // PCA, NMF or SSB that finished binned before it came are then made again at full size.
+        let (mut late_comps, mut late_ssb) = (None, false);
         if let Some((want, rx, _)) = &f.twin_job {
             match rx.try_recv() {
                 Ok(hf) => {
-                    if *want == f.applied && f.prep_job.is_none() {
+                    if *want == f.applied {
                         f.full = hf.map(Arc::new);
                         f.stop_full_job();
                         f.full_done = Default::default();
                         f.full_shown = None;
+                        if f.twin().is_some() {
+                            let data = f.data_held.as_ref();
+                            late_comps = f.comps.as_ref().filter(|c| f.comp_job.is_none() && data.is_some_and(|d| c.det == d.det && c.bin == d.bin)).map(|c| c.method);
+                            late_ssb = f.ssb.is_some() && !f.ssb_full && f.ssb_job.is_none() && f.ssb_key == Some(f.ssb_settings());
+                        }
                     }
                     f.twin_job = None;
                 }
@@ -1002,7 +1012,7 @@ impl App {
         }
         // Components arriving: binned, then made again from the full-size patterns, which replace
         // the binned ones while those are still the ones shown.
-        let mut comps_full = None;
+        let mut comps_full = late_comps;
         if let Some(job) = &f.comp_job {
             match job.rx.try_recv() {
                 Ok(Ok((_prep, r))) if job.full.is_some() => {
@@ -1103,7 +1113,7 @@ impl App {
         }
         let f = &mut self.fourd;
         // SSB arriving: binned, then made again from the full-size patterns.
-        let mut ssb_full = false;
+        let mut ssb_full = late_ssb;
         if let Some(job) = &f.ssb_job {
             match job.rx.try_recv() {
                 Ok(Ok((phase, _, prep))) if job.full => {
@@ -1445,7 +1455,9 @@ impl App {
         if let Some(j) = f.ssb_job.take() {
             j.stop.store(true, Ordering::Relaxed);
         }
-        let mask = if full { f.twin_mask(&held) } else { f.mask(held.bin) };
+        // The full-size data's hot pixels are found on its own mean pattern: in the background.
+        let mask = if full { None } else { f.mask(held.bin) };
+        let twin_mask = full.then(|| (f.cube.clone(), f.cross.then_some(f.cross_width), f.hot));
         let (turn, kv, mrad, step_pm, df) = (f.turn, f.kv, f.mrad, f.step_pm, f.defocus_nm);
         let (astig, trefoil, cs_um) = (f.astig, f.trefoil, f.cs_um);
         let prepared = if full { f.ssb_prep_full.clone() } else { f.ssb_prep.clone() };
@@ -1458,6 +1470,10 @@ impl App {
         std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
             let r = (|| {
                 let st = Stop::flag(s2);
+                let mask = match twin_mask {
+                    Some((cube, cross, hot)) => cube.as_deref().and_then(|c| twin_mask_of(c, &held, cross, hot)),
+                    None => mask,
+                };
                 let b = held.bin as f64;
                 let (c, r) = fourd::bright_disc(&held.mean, held.det).ok_or("no bright disc in the mean pattern")?;
                 let turn = match turn {
@@ -1636,6 +1652,7 @@ impl App {
         if let Some((_, _, s)) = f.twin_job.take() {
             s.store(true, Ordering::Relaxed);
         }
+        f.next_twin = None;
         if let Some((s, _, _)) = f.guess_job.take() {
             s.store(true, Ordering::Relaxed);
         }

@@ -244,6 +244,8 @@ impl Full {
     }
 
     /// The work of [`Full::pass`]: `f` given each frame's index and a reader to read it with.
+    /// `f` and `end` must not run parallel work themselves: a core waiting on it could take up
+    /// another stretch of this pass and wait on its own slot's lock.
     pub(crate) fn pass_with<S: Send>(&self, count: usize, stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &mut Reader) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
         let threads = rayon::current_num_threads().max(1);
         let slots: Vec<std::sync::Mutex<Option<(S, Reader)>>> = (0..threads).map(|_| std::sync::Mutex::new(None)).collect();
