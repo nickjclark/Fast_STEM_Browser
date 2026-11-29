@@ -107,15 +107,7 @@ impl RgbaImage {
 
 /// Pixels per metre from a length unit, for the PNG's physical size.
 fn pixels_per_metre(scale: f64, unit: &str) -> Option<u32> {
-    let metres = match unit {
-        "m" => 1.0,
-        "mm" => 1e-3,
-        "µm" | "μm" | "um" => 1e-6,
-        "nm" => 1e-9,
-        "Å" | "A" => 1e-10,
-        "pm" => 1e-12,
-        _ => return None,
-    };
+    let metres = crate::units::metres_per(unit)?;
     let v = 1.0 / (scale * metres);
     (v.is_finite() && v >= 1.0 && v < u32::MAX as f64).then(|| v.round() as u32)
 }
@@ -222,11 +214,8 @@ fn nice_length(field: f64) -> f64 {
 /// A readable label for a length, moving to a smaller or larger unit where that helps.
 pub fn length_label(v: f64, unit: &str) -> String {
     let ladder: [(&str, f64); 5] = [("pm", 1e-12), ("nm", 1e-9), ("µm", 1e-6), ("mm", 1e-3), ("m", 1.0)];
-    let (canon, metres) = match unit {
-        "um" | "μm" => ("µm", 1e-6),
-        "Å" | "A" => ("Å", 1e-10),
-        u => (u, ladder.iter().find(|(n, _)| *n == u).map_or(0.0, |x| x.1)),
-    };
+    let canon = crate::units::canonical(unit);
+    let metres = if canon == "Å" || ladder.iter().any(|(n, _)| *n == canon) { crate::units::metres_per(canon).unwrap_or(0.0) } else { 0.0 };
     let tidy = |x: f64| {
         let r = (x * 1000.0).round() / 1000.0;
         if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }

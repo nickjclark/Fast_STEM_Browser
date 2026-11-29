@@ -40,18 +40,15 @@ pub fn nice_scalebar(field: f64, unit: &str) -> (f64, String) {
     (step, label)
 }
 
+/// Nanometres in one of a length unit, in any of its usual spellings (`save_core::units`).
+pub fn nm_per_unit(unit: &str) -> Option<f64> {
+    save_core::units::metres_per(unit).map(|m| m * 1e9)
+}
+
 /// Convert a length in the file's unit to a readable string, in pm, nm, µm or mm, whichever
 /// suits its size. A unit that isn't a length is kept as it is.
 pub fn fmt_len(v: f64, unit: &str) -> String {
-    let in_nm = match unit {
-        "m" => 1e9,
-        "mm" => 1e6,
-        "µm" | "μm" | "um" => 1e3,
-        "nm" => 1.0,
-        "Å" | "A" => 0.1,
-        "pm" => 1e-3,
-        _ => return format!("{v:.3} {unit}"),
-    };
+    let Some(in_nm) = nm_per_unit(unit) else { return format!("{v:.3} {unit}") };
     let nm = v * in_nm;
     let (v, u) = match nm.abs() {
         a if a < 0.1 => (nm * 1e3, "pm"),
@@ -72,6 +69,12 @@ mod fmt_len_tests {
         assert_eq!(fmt_len(0.05, "nm"), "50.000 pm");
         assert_eq!(fmt_len(2.5e-9, "m"), "2.500 nm");
         assert_eq!(fmt_len(1.5, "Å"), "0.150 nm");
+        assert_eq!(fmt_len(1.5, "\u{212B}"), "0.150 nm");
+        // The filters take such an image as calibrated, as measuring does.
+        let info = crate::layers::ImageInfo { scale: Some(2.0), unit: "\u{212B}".into(), ..Default::default() };
+        assert!((info.nm_per_px().unwrap() - 0.2).abs() < 1e-12);
+        let info = crate::layers::ImageInfo { scale: Some(2.0), unit: "angstrom".into(), ..Default::default() };
+        assert!((info.nm_per_px().unwrap() - 0.2).abs() < 1e-12);
         assert_eq!(fmt_len(4.0, "µm"), "4.000 µm");
         assert_eq!(fmt_len(3.0, "px"), "3.000 px");
     }
@@ -130,8 +133,7 @@ pub fn memory_room(held: u64) -> Option<u64> {
 }
 
 /// Main memory free now without anything moving to disk, or `None` if the system doesn't say.
-/// A Mac has no simple figure, so it uses the physical memory less `held` (bytes the caller
-/// knows are taken).
+/// `held`: bytes the caller knows are taken, for a system that can't say.
 pub fn memory_free(held: u64) -> Option<u64> {
     #[cfg(windows)]
     {
@@ -141,9 +143,47 @@ pub fn memory_free(held: u64) -> Option<u64> {
         m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
         return (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPhys);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        // What vm_stat counts as free or can be given back at once. The physical memory was
+        // used, so a 4D file was held as if nothing else were running. Asked at most once a
+        // second: each ask starts a process.
+        static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<u64>)>> = std::sync::Mutex::new(None);
+        let mut g = LAST.lock().unwrap();
+        if let Some((t, v)) = *g {
+            if t.elapsed() < std::time::Duration::from_secs(1) {
+                return v.or_else(|| memory_room(held));
+            }
+        }
+        let v = std::process::Command::new("/usr/bin/vm_stat").output().ok().and_then(|o| vm_stat_free(&String::from_utf8_lossy(&o.stdout)));
+        *g = Some((std::time::Instant::now(), v));
+        return v.or_else(|| memory_room(held));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         memory_room(held)
+    }
+}
+
+/// Bytes free or freeable at once from `vm_stat`'s report: its free, inactive, speculative and
+/// purgeable pages, at the page size in its first line.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn vm_stat_free(text: &str) -> Option<u64> {
+    let page: u64 = text.lines().next()?.split("page size of").nth(1)?.split_whitespace().next()?.parse().ok()?;
+    let count = |name: &str| -> u64 {
+        text.lines().find(|l| l.starts_with(name)).and_then(|l| l.rsplit(':').next()).and_then(|v| v.trim().trim_end_matches('.').parse().ok()).unwrap_or(0)
+    };
+    let pages = count("Pages free") + count("Pages inactive") + count("Pages speculative") + count("Pages purgeable");
+    (pages > 0).then_some(pages * page)
+}
+
+#[cfg(test)]
+mod memory_tests {
+    #[test]
+    fn a_mac_s_free_memory_is_read_from_vm_stat() {
+        let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10000.\nPages active:                             500000.\nPages inactive:                           20000.\nPages speculative:                         3000.\nPages throttled:                              0.\nPages wired down:                          90000.\nPages purgeable:                           1000.\n";
+        assert_eq!(super::vm_stat_free(text), Some((10000 + 20000 + 3000 + 1000) * 16384));
+        assert_eq!(super::vm_stat_free("nothing here"), None);
     }
 }
 

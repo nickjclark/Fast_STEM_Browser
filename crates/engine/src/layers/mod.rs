@@ -99,15 +99,7 @@ impl ImageInfo {
     }
     /// Nanometres per pixel, if the image is calibrated in a length unit.
     pub fn nm_per_px(&self) -> Option<f64> {
-        let f = match self.unit.as_str() {
-            "m" => 1e9,
-            "mm" => 1e6,
-            "µm" | "um" | "μm" => 1e3,
-            "nm" => 1.0,
-            "pm" => 1e-3,
-            "Å" | "A" => 0.1,
-            _ => return None,
-        };
+        let f = crate::nm_per_unit(&self.unit)?;
         self.scale.filter(|s| *s > 0.0 && s.is_finite()).map(|s| s * f)
     }
 }

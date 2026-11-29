@@ -21,6 +21,7 @@ pub mod recipe;
 pub mod render;
 pub mod safe;
 pub mod tiff;
+pub mod units;
 
 pub use error::SaveError;
 pub use hdf5::{Compression, Hdf5Options, SaveReport, SavedRecipe, read_recipes, save_hdf5};

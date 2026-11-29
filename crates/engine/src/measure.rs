@@ -29,15 +29,7 @@ pub struct Scale {
 
 /// Nanometres in one of a length unit.
 fn nm_per(unit: &str) -> Option<f64> {
-    match unit.trim() {
-        "m" => Some(1e9),
-        "mm" => Some(1e6),
-        "µm" | "μm" | "um" => Some(1e3),
-        "nm" => Some(1.0),
-        "\u{C5}" | "\u{212B}" | "A" | "angstrom" => Some(0.1),
-        "pm" => Some(1e-3),
-        _ => None,
-    }
+    crate::nm_per_unit(unit)
 }
 
 impl Scale {

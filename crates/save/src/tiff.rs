@@ -48,10 +48,10 @@ const CLASSIC_LIMIT: u64 = 0xF000_0000;
 
 /// A unit and factor ImageJ understands (ASCII; it shows "um" as µm).
 fn imagej_unit(u: &str) -> (String, f64) {
-    match u {
-        "µm" | "μm" | "um" => ("um".into(), 1.0),
-        "Å" | "A" => ("nm".into(), 0.1),
-        _ => (u.chars().filter(|c| c.is_ascii_graphic()).collect(), 1.0),
+    match crate::units::canonical(u) {
+        "µm" => ("um".into(), 1.0),
+        "Å" => ("nm".into(), 0.1),
+        u => (u.chars().filter(|c| c.is_ascii_graphic()).collect(), 1.0),
     }
 }
 
