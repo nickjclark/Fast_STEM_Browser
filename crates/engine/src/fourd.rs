@@ -144,15 +144,19 @@ fn mapped_safely(path: &Path) -> bool {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED && internal_disk(d as char) }
 }
 
-/// Whether drive `letter` is on an internal bus (SATA, NVMe, SAS and the like), asked of the
-/// drive itself; not USB, FireWire or a memory card, and not media marked removable. False when
-/// it can't be told.
+/// Whether drive `letter` is a disk that can't go away while a file on it is mapped, asked of the
+/// drive itself: on an internal bus (SATA, ATA, NVMe, SAS, SCSI, RAID, Storage Spaces), with
+/// neither removable media nor a device that can be hot-plugged. Everything else is read through
+/// file handles: USB, FireWire, memory cards, iSCSI, Fibre Channel, a virtual disk (its file may be
+/// on a share or a stick), and a Thunderbolt or USB4 enclosure, which reports NVMe but is
+/// hot-plugged. Only USB and the like were ruled out before, and the viewer ended when such a disk
+/// went away. False when it can't be told.
 #[cfg(windows)]
 fn internal_disk(letter: char) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::Storage::FileSystem::{BusTypeAta, BusTypeNvme, BusTypeRAID, BusTypeSas, BusTypeSata, BusTypeScsi, BusTypeSpaces, CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceProperty};
+    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_GET_HOTPLUG_INFO, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_HOTPLUG_INFO, STORAGE_PROPERTY_QUERY, StorageDeviceProperty};
     let name: Vec<u16> = format!("\\\\.\\{letter}:").encode_utf16().chain(Some(0)).collect();
     // SAFETY: plain calls on a handle opened and closed here, into buffers sized here.
     unsafe {
@@ -164,13 +168,19 @@ fn internal_disk(letter: char) -> bool {
         let mut buf = [0u8; 512];
         let mut got = 0u32;
         let ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, (&query as *const STORAGE_PROPERTY_QUERY).cast(), std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got, std::ptr::null_mut());
+        let mut hot: STORAGE_HOTPLUG_INFO = std::mem::zeroed();
+        let mut got_hot = 0u32;
+        let ok_hot = DeviceIoControl(h, IOCTL_STORAGE_GET_HOTPLUG_INFO, std::ptr::null(), 0, (&mut hot as *mut STORAGE_HOTPLUG_INFO).cast(), std::mem::size_of::<STORAGE_HOTPLUG_INFO>() as u32, &mut got_hot, std::ptr::null_mut());
         CloseHandle(h);
         // STORAGE_DEVICE_DESCRIPTOR: RemovableMedia at byte 10, BusType at bytes 28 to 31.
         if ok == 0 || got < 32 {
             return false;
         }
         let bus = i32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]);
-        buf[10] == 0 && ![BusTypeUsb, BusType1394, BusTypeSd, BusTypeMmc].contains(&bus)
+        let internal_bus = [BusTypeSata, BusTypeAta, BusTypeNvme, BusTypeSas, BusTypeScsi, BusTypeRAID, BusTypeSpaces].contains(&bus);
+        // A device that can't say whether it can be unplugged counts as one that can.
+        let stays = ok_hot != 0 && !hot.MediaRemovable && !hot.MediaHotplug && !hot.DeviceHotplug;
+        buf[10] == 0 && internal_bus && stays
     }
 }
 
