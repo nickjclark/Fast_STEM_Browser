@@ -676,6 +676,22 @@ pub fn robust_range(src: &[f32]) -> (f32, f32) {
     (s[(m as f64 * 0.001) as usize], s[(m as f64 * 0.999) as usize])
 }
 
+/// log2 of a positive, finite, normal `x`, to about 1e-9, in a form the compiler can run several
+/// at once: the exponent from the bits, the rest from a short odd series in
+/// t = (m - 1) / (m + 1) with the mantissa m moved into [sqrt(1/2), sqrt(2)).
+#[inline(always)]
+fn log2_fast(x: f64) -> f64 {
+    let bits = x.to_bits();
+    // The bits of sqrt(1/2): above it the exponent stays, below it m doubles.
+    let adj = bits.wrapping_sub(0x3FE6_A09E_667F_3BCD);
+    let e = (adj as i64 >> 52) as f64;
+    let m = f64::from_bits(bits.wrapping_sub(adj & 0xFFF0_0000_0000_0000));
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let s = t * (2.0 + t2 * (2.0 / 3.0 + t2 * (2.0 / 5.0 + t2 * (2.0 / 7.0 + t2 * (2.0 / 9.0 + t2 * (2.0 / 11.0))))));
+    e + s * std::f64::consts::LOG2_E
+}
+
 /// Shannon entropy (bits) of the grey levels in a (2r+1)² window around each pixel, after
 /// quantising the image's robust range into 256 levels.
 pub fn entropy(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<Vec<f32>> {
@@ -710,29 +726,38 @@ pub fn entropy_shaped(src: &[f32], w: usize, h: usize, r: usize, shape: Shape, l
             })
             .collect();
         let total: f64 = g.iter().sum();
+        // With W the weight of each level and T their total, the entropy is
+        // log2 T - (sum of W log2 W) / T.
+        let (log_t, inv_t) = (total.log2(), 1.0 / total);
         let g = &g;
         out.par_chunks_mut(w).enumerate().try_for_each_init(
-            || (vec![0f64; levels], Vec::with_capacity(side * side)),
-            |(wt, used): &mut (Vec<f64>, Vec<u8>), (y, o)| {
+            || (vec![0f64; 256], Vec::with_capacity(256)),
+            |(wt, ws): &mut (Vec<f64>, Vec<f64>), (y, o)| {
                 stop.check()?;
                 for (x, v) in o.iter_mut().enumerate() {
+                    // The levels seen, as bits: a test for a level's first time in the window
+                    // was a guess the processor lost about half the time.
+                    let mut seen = [0u64; 4];
                     for j in 0..side {
                         let row = &q[(y + j) * pw + x..(y + j) * pw + x + side];
-                        for (i, &b) in row.iter().enumerate() {
-                            if wt[b as usize] == 0.0 {
-                                used.push(b);
-                            }
-                            wt[b as usize] += g[j * side + i];
+                        for (&b, &gw) in row.iter().zip(&g[j * side..(j + 1) * side]) {
+                            wt[b as usize] += gw;
+                            seen[(b >> 6) as usize] |= 1 << (b & 63);
                         }
                     }
-                    let mut e = 0f64;
-                    for &b in used.iter() {
-                        let p = wt[b as usize] / total;
-                        e -= p * p.log2();
-                        wt[b as usize] = 0.0;
+                    ws.clear();
+                    for (k, &bits) in seen.iter().enumerate() {
+                        let mut m = bits;
+                        while m != 0 {
+                            let b = k * 64 + m.trailing_zeros() as usize;
+                            ws.push(wt[b]);
+                            wt[b] = 0.0;
+                            m &= m - 1;
+                        }
                     }
-                    used.clear();
-                    *v = e.max(0.0) as f32;
+                    // The logarithms took half the time: these run several at once.
+                    let s: f64 = ws.iter().map(|&p| p * log2_fast(p)).sum();
+                    *v = (log_t - s * inv_t).max(0.0) as f32;
                 }
                 Ok::<(), Cancelled>(())
             },
@@ -1270,6 +1295,52 @@ pub fn crop(src: &[f32], w: usize, x0: usize, y0: usize, cw: usize, ch: usize) -
         o.copy_from_slice(&src[a..a + cw]);
     });
     out
+}
+
+#[cfg(test)]
+mod entropy_tests {
+    use super::*;
+
+    #[test]
+    fn the_fast_log2_is_within_1e_9_everywhere() {
+        let mut x = 1e-300f64;
+        while x < 1e300 {
+            for k in 0..64 {
+                let v = x * (1.0 + k as f64 / 64.0);
+                let d = (log2_fast(v) - v.log2()).abs();
+                assert!(d < 1e-9, "{v}: {} against {}", log2_fast(v), v.log2());
+            }
+            x *= 1.7;
+        }
+        assert_eq!(log2_fast(1.0), 0.0);
+        assert!((log2_fast(0.5) + 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn gaussian_entropy_matches_the_formula_worked_out_directly() {
+        let (w, h, r) = (23, 17, 3);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 7919 + i * i * 31) % 997) as f32).collect();
+        let got = entropy_shaped(&src, w, h, r, Shape::Gaussian, 64, &Stop::never()).unwrap();
+        let (l, u) = robust_range(&src);
+        let f = 64.0 / (u - l);
+        let side = 2 * r + 1;
+        let sigma = side as f64 / 4.0;
+        for y in 0..h {
+            for x in 0..w {
+                let mut wt = [0f64; 64];
+                for dy in -(r as isize)..=r as isize {
+                    for dx in -(r as isize)..=r as isize {
+                        let (sx, sy) = (reflect(x as isize + dx, w), reflect(y as isize + dy, h));
+                        let b = (((src[sy * w + sx] - l) * f) as i32).clamp(0, 63) as usize;
+                        wt[b] += (-((dx * dx + dy * dy) as f64) / (2.0 * sigma * sigma)).exp();
+                    }
+                }
+                let t: f64 = wt.iter().sum();
+                let e: f64 = wt.iter().filter(|&&v| v > 0.0).map(|&v| -(v / t) * (v / t).log2()).sum();
+                assert!((got[y * w + x] as f64 - e).abs() < 2e-6, "({x}, {y}): {} against {e}", got[y * w + x]);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
