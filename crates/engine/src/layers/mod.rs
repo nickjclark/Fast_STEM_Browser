@@ -509,7 +509,7 @@ impl Registry {
         r.add(crate::n2v::filter::Noise2Void::default());
         r.add(filters::FftFilter::default());
         r.add(filters::FourierNoise::default());
-        r.add(bragg::Bragg);
+        r.add(bragg::Bragg::default());
         r.add(gpa::Gpa);
         r.add(filters::Flatten);
         r.add(filters::ScanLines::default());

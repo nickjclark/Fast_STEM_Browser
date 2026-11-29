@@ -247,7 +247,7 @@ const KEEP_BYTES: u64 = 256 << 20;
 impl<T> Kept<T> {
     /// The work kept for `p`, or `make` run and its result kept; `None` when it may not be kept
     /// (`bytes`, about what it takes, says whether it may), and nothing is made.
-    fn get(&self, p: &Plane, bytes: u64, make: impl FnOnce() -> Result<T, FilterError>) -> Result<Option<Arc<T>>, FilterError> {
+    pub(crate) fn get(&self, p: &Plane, bytes: u64, make: impl FnOnce() -> Result<T, FilterError>) -> Result<Option<Arc<T>>, FilterError> {
         {
             let mut kept = self.v.lock().unwrap();
             kept.retain(|(w, _, _)| w.strong_count() > 0);
@@ -411,7 +411,7 @@ pub struct FourierNoise {
 
 /// Images larger than this many pixels (a little over 4096 x 4096) aren't kept: at 4096 px the
 /// kept part is about 150 MB.
-const FOURIER_KEEP_PIXELS: usize = 4608 * 4608;
+pub(crate) const FOURIER_KEEP_PIXELS: usize = 4608 * 4608;
 
 impl FourierNoise {
     /// The part of the filter that doesn't depend on Strength, for `p`: kept from an earlier call

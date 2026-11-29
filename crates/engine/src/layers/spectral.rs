@@ -488,7 +488,12 @@ impl Bordered {
         });
     }
 
-    /// [`Bordered::run`] from `prep`: the bordered image's first FFT and smooth part already made.
+    /// Filter the bordered image with `gain`, refining the border once, and crop it off, from
+    /// `prep`: the bordered image's first FFT and smooth part already made. A real lattice drifts
+    /// away from the fitted one, so the border is refined once from the filter's own output; more
+    /// passes cost time and barely change the result. `keep_smooth` restores the smooth part in
+    /// the result. A mask that keeps only chosen spots must not: that part holds the background
+    /// near the edges, which would show as a smear there.
     fn finish(&self, prep: &FourierPrep, src: &[f32], keep_smooth: bool, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
         let (w, h) = (prep.w, prep.h);
         // Copied on every core: 75 MB at 4096 px.
@@ -500,24 +505,6 @@ impl Bordered {
         Ok(crop(&out, self.w, self.x0, self.y0, w, h))
     }
 
-    /// Filter the bordered image with `gain`, refining the border once, and crop it off.
-    /// `keep_smooth` restores the smooth part in the result. A mask that keeps only chosen spots
-    /// must not: that part holds the background near the edges, which would show as a smear there.
-    #[allow(clippy::too_many_arguments)]
-    fn run(&self, src: &[f32], w: usize, h: usize, waves: &[Wave], keep_smooth: bool, stop: &Stop, gain: impl Fn(usize, usize, C) -> f32 + Sync) -> Res<Vec<f32>> {
-        let pass = |x: &[f32], keep: bool| -> Res<Vec<f32>> {
-            let f = rfft2(x, self.w, self.h, stop)?;
-            filtered(f, &smooth_spectrum(x, self.w, self.h), keep, self.w, self.h, stop, &gain)
-        };
-        let mut x = self.filled(src, w, h, waves);
-        stop.check()?;
-        // A real lattice drifts away from the fitted one, so the border is refined once from the
-        // filter's own output. More passes cost time and barely change the result.
-        x = pass(&x, true)?;
-        self.put_back(&mut x, src, w);
-        let out = pass(&x, keep_smooth)?;
-        Ok(crop(&out, self.w, self.x0, self.y0, w, h))
-    }
 }
 
 /// One lattice spot: `Re(c exp(2 pi i (fx x + fy y)))`, with x and y in image pixels.
@@ -953,30 +940,37 @@ fn polygon_edge_distance(p: [f64; 2], poly: &[[f64; 2]]) -> f64 {
 /// no say in which spots are kept.
 #[allow(clippy::too_many_arguments)]
 pub fn bragg_mask(src: &[f32], w: usize, h: usize, keep: &[Aperture], remove: &[Aperture], soft: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
-    if keep.is_empty() && !remove.is_empty() {
+    if keep.is_empty() && remove.is_empty() {
+        return Ok(src.to_vec());
+    }
+    bragg_mask_with(&fourier_prepare(src, w, h, stop)?, src, keep, remove, soft, bins, stop)
+}
+
+/// [`bragg_mask`] from the part that doesn't depend on the spots (see [`FourierPrep`]), for the
+/// same `src`: kept between changes of Aperture or Softness, and between the Outputs' pictures.
+#[allow(clippy::too_many_arguments)]
+pub fn bragg_mask_with(prep: &FourierPrep, src: &[f32], keep: &[Aperture], remove: &[Aperture], soft: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
+    let (w, h) = (prep.w, prep.h);
+    if keep.is_empty() && remove.is_empty() {
+        return Ok(src.to_vec());
+    }
+    if keep.is_empty() {
         // Only removing: take away exactly what keeping those spots gives, apart from the mean.
         // Filtering with the mask (1 - discs) instead would leave a few percent of each spot in
         // the smooth part that is put back unfiltered.
-        let taken = bragg_mask(src, w, h, remove, &[], soft, bins, stop)?;
-        let mean = (src.iter().map(|v| *v as f64).sum::<f64>() / src.len().max(1) as f64) as f32;
-        return Ok(src.iter().zip(&taken).map(|(a, t)| a - (t - mean)).collect());
+        let taken = bragg_mask_with(prep, src, remove, &[], soft, bins, stop)?;
+        let mean = (src.par_iter().map(|v| *v as f64).sum::<f64>() / src.len().max(1) as f64) as f32;
+        return Ok(src.par_iter().zip(&taken).map(|(a, t)| a - (t - mean)).collect());
     }
-    let (sp, _) = tapered(src, w, h, stop)?;
-    let waves = lattice_waves(&sp, w, h, &background_power(&sp, w, Rings::new(w, h)));
-    drop(sp);
-    stop.check()?;
-    let b = Bordered::new(w, h);
+    let b = &prep.b;
     let (nx, bh) = (b.w / 2 + 1, b.h);
     // The border makes the FFT finer, so a spot and its disc cover more bins.
     let (ax, ay) = (b.w as f64 / w as f64 * bins[0], b.h as f64 / h as f64 * bins[1]);
     let discs = |spots: &[Aperture]| stamp_apertures(spots, soft.clamp(0.0, 2.0), [ax, ay], b.w, nx, bh, stop);
-    if keep.is_empty() {
-        return Ok(src.to_vec());
-    }
     let mask: Vec<f32> = if remove.is_empty() { discs(keep)? } else { discs(keep)?.into_iter().zip(discs(remove)?).map(|(k, r)| k * (1.0 - r)).collect() };
     let mask = &mask;
     // Only spots kept: the smooth part holds the background near the edges and is left out.
-    b.run(src, w, h, &waves, false, stop, |kx, ky, _| mask[kx * bh + ky])
+    b.finish(prep, src, false, stop, |kx, ky, _| mask[kx * bh + ky])
 }
 
 /// Stamp a box or polygon, `value` at each bin (in bins of the full image) inside the rectangle

@@ -234,7 +234,11 @@ fn reach(o: &Object, shared: f64, across: f64) -> f64 {
     far + r
 }
 
-pub struct Bragg;
+#[derive(Default)]
+pub struct Bragg {
+    /// The part that doesn't depend on the spots, kept between changes of Aperture or Softness.
+    kept: super::filters::Kept<spectral::FourierPrep>,
+}
 
 impl Filter for Bragg {
     fn main_settings(&self) -> &'static [usize] {
@@ -372,7 +376,15 @@ impl Filter for Bragg {
         // A bin of a reduced copy is the same spatial frequency, apart from any part-pixel at its edge.
         let bins = |here: usize, full: usize| if full > 0 { cx.step * here as f64 / full as f64 } else { 1.0 };
         let soft = v.get(SOFT).map_or(0.5, |s| s.num());
-        Ok(spectral::bragg_mask(&p.data, p.w, p.h, &keep, &remove, soft, [bins(p.w, cx.info.w), bins(p.h, cx.info.h)], cx.stop)?)
+        let bins = [bins(p.w, cx.info.w), bins(p.h, cx.info.h)];
+        if keep.is_empty() && remove.is_empty() {
+            return Ok(p.data.to_vec());
+        }
+        let prep = if p.w * p.h > super::filters::FOURIER_KEEP_PIXELS { None } else { self.kept.get(p, spectral::FourierPrep::bytes_for(p.w, p.h) as u64, || Ok(spectral::fourier_prepare(&p.data, p.w, p.h, cx.stop)?))? };
+        Ok(match prep {
+            Some(prep) => spectral::bragg_mask_with(&prep, &p.data, &keep, &remove, soft, bins, cx.stop)?,
+            None => spectral::bragg_mask(&p.data, p.w, p.h, &keep, &remove, soft, bins, cx.stop)?,
+        })
     }
 }
 
@@ -389,9 +401,9 @@ mod tests {
         let data: Vec<f32> = (0..n * n).map(|i| (2.0 + (t * 0.3 * (i % n) as f64).cos() + (t * 0.3 * (i / n) as f64).cos()) as f32).collect();
         let p = Plane::new(n, n, data);
         let info = ImageInfo { w: n, h: n, ..Default::default() };
-        let mut v: Params = Bragg.params(&info).into_iter().map(|d| d.default).collect();
+        let mut v: Params = Bragg::default().params(&info).into_iter().map(|d| d.default).collect();
         v[OBJECTS] = to_value(&[Object::lattice(LatticeKind::Rectangular, [[0.3, 0.0], [0.0, 0.3]], 1, true)]);
-        let d = Bragg.tool_data(&p, &v, &info, &Stop::never()).unwrap();
+        let d = Bragg::default().tool_data(&p, &v, &info, &Stop::never()).unwrap();
         assert_eq!(d.tiles[0].title, "Outputs, centre");
         let one = &d.tiles[0].tiles[1].data;
         let mean = one.iter().map(|x| *x as f64).sum::<f64>() / one.len() as f64;
@@ -471,22 +483,22 @@ mod tests {
             Object::lattice(LatticeKind::Rectangular, [[8.0 / 64.0, 0.0], [0.0, 40.0 / 64.0]], 1, true),
             Object::lattice(LatticeKind::Rectangular, [[0.0, 12.0 / 64.0], [40.0 / 64.0, 0.0]], 1, false),
         ];
-        let mut v: Params = Bragg.params(&info).into_iter().map(|d| d.default).collect();
+        let mut v: Params = Bragg::default().params(&info).into_iter().map(|d| d.default).collect();
         v[OBJECTS] = to_value(&list);
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
         let corr = |o: &[f32], w: &[f64]| o.iter().zip(w).map(|(p, q)| (*p as f64 - 10.0) * q).sum::<f64>() / w.iter().map(|q| q * q).sum::<f64>();
         // Lattice 2 alone: its wave, not lattice 1's, though lattice 2 is set to Remove.
         v[OUTPUT] = Value::Choice(2);
-        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        let o = Bragg::default().apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &b) > 0.9 && corr(&o, &a).abs() < 0.1);
         // The rest: both waves gone.
         v[OUTPUT] = Value::Choice(OUTPUT_REST);
-        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        let o = Bragg::default().apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a).abs() < 0.1 && corr(&o, &b).abs() < 0.1);
         // A lattice that isn't there says so.
         v[OUTPUT] = Value::Choice(3);
-        assert!(Bragg.apply(&img, &v, &cx).is_err());
+        assert!(Bragg::default().apply(&img, &v, &cx).is_err());
     }
 
     #[test]
@@ -500,27 +512,27 @@ mod tests {
         let (a, b) = (wave(8.0 / 64.0, 0.0), wave(0.0, 20.0 / 64.0));
         let img = Plane::new(n, n, a.iter().zip(&b).map(|(x, y)| (10.0 + x + y) as f32).collect());
         let info = ImageInfo { w: n, h: n, ..Default::default() };
-        let mut v: Params = Bragg.params(&info).into_iter().map(|d| d.default).collect();
+        let mut v: Params = Bragg::default().params(&info).into_iter().map(|d| d.default).collect();
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
         let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
         let corr = |o: &[f32], w: &[f64]| o.iter().zip(w).map(|(p, q)| (*p as f64 - 10.0) * q).sum::<f64>() / w.iter().map(|q| q * q).sum::<f64>();
         // From 4 to 12 cycles across and -4 to 4 down.
         let boxed = Object::boxed([4.0 / 64.0, -4.0 / 64.0], [12.0 / 64.0, 4.0 / 64.0], true);
         v[OBJECTS] = to_value(&[boxed.clone()]);
-        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        let o = Bragg::default().apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a) > 0.95 && corr(&o, &b).abs() < 0.05, "kept: {} {}", corr(&o, &a), corr(&o, &b));
         v[OBJECTS] = to_value(&[Object { keep: false, ..boxed }]);
-        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        let o = Bragg::default().apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a).abs() < 0.05 && corr(&o, &b) > 0.95, "removed: {} {}", corr(&o, &a), corr(&o, &b));
-        assert_eq!(Bragg.summary(&v, &info), "1 box");
+        assert_eq!(Bragg::default().summary(&v, &info), "1 box");
         // A triangle round the first wave's spot does the same as the box.
         let tri = Object::polygon(vec![[4.0 / 64.0, -5.0 / 64.0], [14.0 / 64.0, 0.0], [4.0 / 64.0, 5.0 / 64.0]], true).unwrap();
         v[OBJECTS] = to_value(&[tri.clone()]);
-        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        let o = Bragg::default().apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a) > 0.95 && corr(&o, &b).abs() < 0.05, "triangle kept: {} {}", corr(&o, &a), corr(&o, &b));
         v[OBJECTS] = to_value(&[Object { keep: false, ..tri }]);
-        let o = Bragg.apply(&img, &v, &cx).unwrap();
+        let o = Bragg::default().apply(&img, &v, &cx).unwrap();
         assert!(corr(&o, &a).abs() < 0.05 && corr(&o, &b) > 0.95, "triangle removed: {} {}", corr(&o, &a), corr(&o, &b));
-        assert_eq!(Bragg.summary(&v, &info), "1 polygon");
+        assert_eq!(Bragg::default().summary(&v, &info), "1 polygon");
     }
 }
