@@ -1176,7 +1176,8 @@ image.
   the result's own pixels. While a new result is on its way, its preview or "Working…" shows,
   never an image of the old size.
 - **Selected,** each opens on Split image: its input on the left, with the rectangle it keeps
-  drawn on it (Crop, Rotate), and the result on the right. The right half follows the left: the
+  drawn on it (Crop, Rotate), and the result on the right. With Crop selected, drag on its input
+  to draw the rectangle; the right or middle button still pans. The right half follows the left: the
   same place of the image, zoomed so a binned pixel is shown larger. The crosshair marks the same
   place in both. Panning is done in the left half.
 - **Residual** needs Before and After of one size, so it is empty across a crop, bin or rotate.

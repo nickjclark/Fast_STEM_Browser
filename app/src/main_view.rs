@@ -266,7 +266,10 @@ impl App {
             let mut view = follower.unwrap_or(if in_main { self.im } else { self.im_small });
             view.apply_fit(rect, w, h);
             let nm = crate::layers_ui::nm_of(&s);
-            let held = tools_here && self.image_tools_input(ui, &resp, &ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px: at.nm_per_px(), main: in_main });
+            let pane = ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px: at.nm_per_px(), main: in_main };
+            let held = tools_here && self.image_tools_input(ui, &resp, &pane);
+            // On the selected layer's input: what it draws there (Crop's rectangle).
+            let held = held || (which == Which::Before && self.filter_input(ui, &resp, &pane));
             // The 4D view's scan image: a left click or drag picks patterns instead of panning.
             let scan = in_main && self.fourd.scan_pane;
             let held = held || (scan && self.fourd_scan_input(ui, &resp, rect, &view));

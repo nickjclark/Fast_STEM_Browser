@@ -21,6 +21,7 @@ use crate::{App, Args, view};
 pub(crate) mod follow;
 mod bragg_ui;
 pub(crate) mod filter_ui;
+mod crop_ui;
 mod gpa_ui;
 mod nodes;
 mod rows;
