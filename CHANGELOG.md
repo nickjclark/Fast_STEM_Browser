@@ -11,3 +11,19 @@ What changes for the user in each version. The newest is at the top.
 - Help › Copy diagnostics: details of the computer and the program, to paste into a bug report.
 - If the program stops because of an error, a message says what failed, with the details on the
   clipboard.
+- `--help` and `--version`. The test options are only in a build for developers.
+- Saved files record the program, version and build that made them.
+- The browser sorts by time (oldest first) by default, or by name, or newest first.
+- Tick files with T or Ctrl+click; a ✓ switch shows only the ticked files.
+- File › Batch: the filters on every ticked file, each result saved in a folder.
+- File › Export figure: the image at a chosen width, with a scale bar of a chosen length, a colour
+  bar and a panel letter, as PNG or TIFF, or copied.
+- Copy image (right-click the image): the image alone with its scale bar, for a slide.
+- Display: an Auto button (0.1 % saturated at each end) that switches between linear and log.
+- With Remember on, each folder keeps its colour map, contrast, gamma and log scale.
+- Strain (GPA): strains and hydrostatic in iceburn, rotation in watermelon, centred on zero; the
+  image's own colour map is left alone.
+- Open file offers MIB and HDF5 files too.
+- Linux: a `.deb` package that installs for everyone, with a menu entry.
+- Fixed: Patch-PCA's component map could keep its old colours when zoomed out after the colour map
+  changed.
