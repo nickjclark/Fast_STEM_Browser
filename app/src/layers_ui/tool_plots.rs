@@ -4,6 +4,7 @@ use fsb_engine::layers::tool_data::{Chart, FftMask, Table, Tile, TileGroup};
 use fsb_engine::layers::{Params, Value, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
+use crate::axis::{Spacing, tick_text, ticks};
 use crate::style::Pal;
 
 /// Line colours, always in this order, so that a series keeps its colour between charts.
@@ -57,28 +58,6 @@ pub(super) fn mask_rgba(mask: &FftMask) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Round axis positions covering `lo..=hi`, at most about `max` of them, and their spacing.
-fn nice_ticks(lo: f64, hi: f64, max: usize) -> (Vec<f64>, f64) {
-    let span = hi - lo;
-    if !(span > 0.0) || !span.is_finite() {
-        return (vec![lo], 1.0);
-    }
-    let rough = span / max.max(2) as f64;
-    let mag = 10f64.powf(rough.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= rough).unwrap_or(10.0 * mag);
-    let first = (lo / step).ceil() as i64;
-    let last = (hi / step).floor() as i64;
-    ((first..=last).map(|k| k as f64 * step).collect(), step)
-}
-
-fn tick_text(v: f64, step: f64) -> String {
-    if step >= 1e6 || step < 1e-4 {
-        return format!("{v:.1e}");
-    }
-    let places = (-step.log10().floor()).max(0.0) as usize;
-    format!("{v:.places$}")
 }
 
 /// Keep the lowest and highest point of each screen column, so that a narrow spike survives
@@ -157,13 +136,13 @@ pub(crate) fn chart(ui: &mut egui::Ui, p: &Pal, c: &Chart) {
     (ya, yb) = (ya - pad, yb + pad);
     let to_x = |x: f32| area.left() + (x - xa) / (xb - xa) * area.width();
     let to_y = |y: f32| area.bottom() - (y - ya) / (yb - ya) * area.height();
-    let (xt, xs) = nice_ticks(xa as f64, xb as f64, ((area.width() / 90.0) as usize).max(3));
+    let (xt, xs) = ticks(xa as f64, xb as f64, ((area.width() / 90.0) as usize).max(3), Spacing::AtMost);
     for v in xt {
         let x = to_x(v as f32);
         painter.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(1.0, p.line));
         painter.text(Pos2::new(x, area.bottom() + 4.0), egui::Align2::CENTER_TOP, tick_text(v, xs), small.clone(), p.text2);
     }
-    let (yt, ys) = nice_ticks(ya as f64, yb as f64, ((area.height() / 34.0) as usize).max(3));
+    let (yt, ys) = ticks(ya as f64, yb as f64, ((area.height() / 34.0) as usize).max(3), Spacing::AtMost);
     for v in yt {
         let y = to_y(v as f32);
         painter.line_segment([Pos2::new(area.left(), y), Pos2::new(area.right(), y)], Stroke::new(1.0, p.line));
@@ -456,18 +435,6 @@ mod tests {
         assert_eq!(strip_offset(24, 24, 100.0, 600.0), 24.0 * 106.0 - 6.0 - 600.0);
     }
 
-    #[test]
-    fn ticks_are_round_and_inside_the_range() {
-        let (t, step) = nice_ticks(-0.37, 1.22, 5);
-        assert_eq!(step, 0.5);
-        assert_eq!(t, vec![0.0, 0.5, 1.0]);
-        let (t, step) = nice_ticks(0.0, 2048.0, 8);
-        assert_eq!(step, 500.0);
-        assert_eq!(*t.last().unwrap(), 2000.0);
-        assert_eq!(nice_ticks(3.0, 3.0, 5).0, vec![3.0]);
-        assert_eq!(tick_text(0.5, 0.5), "0.5");
-        assert_eq!(tick_text(1500.0, 500.0), "1500");
-    }
 
     #[test]
     fn thinning_a_long_series_keeps_a_one_point_spike() {
