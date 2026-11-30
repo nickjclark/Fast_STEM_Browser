@@ -17,13 +17,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub use crate::task::Bar;
+use crate::task::Waker;
 use super::com;
 use super::reduce::{self, Method, Prepared, Reduced};
 use super::{Cube, Detector, Held, Microscope, prep, ssb};
 use crate::ResultId;
 use crate::layers::Stop;
-use crate::task::{Poll, Task, Waker};
-pub use crate::task::Bar;
+use crate::task::{Poll, Task};
 
 /// What makes the image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
