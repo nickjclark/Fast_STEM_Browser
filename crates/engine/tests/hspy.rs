@@ -54,8 +54,8 @@ fn check_two(compression: Compression, name: &str) {
 
     let a = reader::open(&p, 0).unwrap();
     assert_eq!((a.w, a.h, a.frames), (W, H, 1));
-    // A compressed (or chunked) file is read whole when opened, so its thumbnail is made from
-    // that one read.
+    // A compressed (or chunked) image is read whole when opened, so its thumbnail is made from
+    // that one read; a compressed series only its first frame (below).
     if compression != Compression::None {
         assert!(a.read_at_open());
     }
@@ -69,6 +69,10 @@ fn check_two(compression: Compression, name: &str) {
     let want: Vec<f32> = series.iter().map(|v| *v as f32).collect();
     assert_eq!(b.frames_up_to(FRAMES).unwrap(), want);
     assert_eq!(b.frames_range(2, 1).unwrap(), want[2 * H * W..3 * H * W]);
+    assert_eq!(b.frames_range(1, 2).unwrap(), want[H * W..3 * H * W]);
+    if compression != Compression::None {
+        assert!(!b.read_at_open(), "a compressed series' other frames are read when asked for");
+    }
     assert_eq!(b.raw_frames(0).unwrap().len(), FRAMES * H * W * 2);
 
     let m = metadata::read(&p).unwrap();
@@ -162,6 +166,9 @@ fn a_compressed_file_of_many_tiles_reads_back_exactly() {
         let s = reader::open(&p, 0).unwrap();
         assert_eq!((s.w, s.h, s.frames), (w, h, n), "{name}");
         assert_eq!(s.frames_up_to(n).unwrap(), series.iter().map(|v| *v as f32).collect::<Vec<_>>(), "{name}");
+        let all: Vec<f32> = series.iter().map(|v| *v as f32).collect();
+        assert_eq!(s.frames_range(1, 3).unwrap(), all[h * w..4 * h * w], "{name}");
+        assert_eq!(s.frame().unwrap(), all[..h * w], "{name}");
         let i = reader::open(&p, 1).unwrap();
         assert_eq!(i.frame().unwrap(), img, "{name}");
     }

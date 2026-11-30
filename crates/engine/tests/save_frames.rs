@@ -361,3 +361,31 @@ fn a_pixel_size_set_by_hand_is_the_one_saved() {
     assert_eq!((im.scale, im.unit.as_str()), (Some(0.0313), "nm"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_compressed_velox_series_is_read_a_part_at_a_time() {
+    // Rows, columns, frames, compressed in tiles of two frames each: frames 1 to 3 cross a tile
+    // edge on both sides.
+    let frames = 6;
+    let dir = std::env::temp_dir().join(format!("stem_lazy_emd_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("series.emd");
+    {
+        let f = H5File::create(&path).unwrap();
+        let g = f.create_group("Data").unwrap().create_group("Image").unwrap().create_group("image0").unwrap();
+        let d: Vec<f32> = (0..H).flat_map(|y| (0..W).flat_map(move |x| (0..frames).map(move |k| pixel(k, y, x)))).collect();
+        g.new_dataset::<f32>().shape([H, W, frames]).chunk(&[H, W / 2 + 1, 2]).deflate(4).create("Data").unwrap().write_raw(&d).unwrap();
+        f.close().unwrap();
+    }
+    let im = browse_core::reader::open(&path, 0).unwrap();
+    assert_eq!((im.w, im.h, im.frames), (W, H, frames));
+    assert!(!im.read_at_open(), "only the first frame is unpacked when opened");
+    let want = |k: usize| -> Vec<f32> { (0..H).flat_map(|y| (0..W).map(move |x| pixel(k, y, x))).collect() };
+    assert_eq!(im.frame().unwrap(), want(0));
+    assert_eq!(im.frames_range(1, 3).unwrap(), [want(1), want(2), want(3)].concat());
+    assert_eq!(im.frames_up_to(frames).unwrap(), (0..frames).flat_map(want).collect::<Vec<_>>());
+    let raw = im.raw_frames(0).unwrap();
+    let back: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    assert_eq!(back, (0..frames).flat_map(want).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(&dir);
+}

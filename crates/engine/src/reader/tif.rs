@@ -733,6 +733,7 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         file: open_pixels(path).map_err(err)?,
         path: path.to_path_buf(),
         mem,
+        lazy: None,
     })
 }
 

@@ -111,8 +111,44 @@ pub struct Image {
     /// The file, to open more handles to: on Windows reads through one handle take turns.
     #[cfg_attr(not(windows), allow(dead_code))]
     path: std::path::PathBuf,
-    /// Compressed files: the whole dataset, decompressed, read once at open.
+    /// Compressed files: the whole dataset, decompressed, read once at open; or for a compressed
+    /// series, its first frame only, the rest read from the file when asked for (`lazy`).
     mem: Option<Vec<u8>>,
+    lazy: Option<Lazy>,
+}
+
+/// A compressed series whose frames are unpacked when asked for, not all when it is opened.
+#[derive(Clone, Debug)]
+struct Lazy {
+    /// The dataset in the file.
+    dataset: String,
+    /// The axis its frames are along: 0 (HyperSpy: frames, rows, columns) or 2 (Velox: rows,
+    /// columns, frames).
+    axis: usize,
+}
+
+impl Lazy {
+    /// Frames `first..first + n` of `path`'s dataset, `w` x `h` of `b` bytes, frame after frame.
+    fn read(&self, path: &Path, first: usize, n: usize, w: usize, h: usize, b: usize) -> Result<Vec<u8>, String> {
+        let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
+        let ds = f.dataset(&self.dataset).map_err(err)?;
+        let raw = read_raw_part(&ds, Some((self.axis, first as u64..(first + n) as u64))).map_err(err)?;
+        if raw.len() < w * h * n * b {
+            return Err("the file holds fewer pixels than it declares".into());
+        }
+        if self.axis == 0 || n == 1 {
+            return Ok(raw);
+        }
+        // Rows, columns, frames: each pixel's frames together, pulled apart.
+        let plane = w * h;
+        let mut out = vec![0u8; plane * n * b];
+        for (i, px) in raw.chunks_exact(n * b).take(plane).enumerate() {
+            for f in 0..n {
+                out[(f * plane + i) * b..(f * plane + i + 1) * b].copy_from_slice(&px[f * b..(f + 1) * b]);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Test switch: read pixel data with the operating system's file cache bypassed (Windows
@@ -296,6 +332,7 @@ pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image
         file: open_pixels(path).map_err(err)?,
         path: path.to_path_buf(),
         mem: Some(mem),
+        lazy: None,
     })
 }
 
@@ -457,17 +494,33 @@ fn emd_spectra(f: &hdf5_pure::File) -> Vec<String> {
 /// one after another (a 16k image saved by the viewer took 0.53 s that way, 0.1 s this way). A
 /// dataset that isn't chunked, or is one chunk, goes through `read_raw`.
 pub(crate) fn read_raw_parallel(ds: &hdf5_pure::Dataset) -> Result<Vec<u8>, hdf5_pure::Error> {
+    read_raw_part(ds, None)
+}
+
+/// As [`read_raw_parallel`], of the part `range` along `axis` only (`part`), as if that part
+/// were the dataset: only the tiles it touches are read and unpacked. A compressed series' first
+/// frame for its thumbnail was every frame unpacked (a 100-frame 2048 px float series, 1.6 GB).
+pub(crate) fn read_raw_part(ds: &hdf5_pure::Dataset, part: Option<(usize, std::ops::Range<u64>)>) -> Result<Vec<u8>, hdf5_pure::Error> {
     use rayon::prelude::*;
-    let shape = ds.shape()?;
-    let rank = shape.len();
-    let Some(chunk) = ds.chunk_shape()?.filter(|c| c.len() == rank && rank > 0 && c.iter().all(|v| *v > 0)) else { return ds.read_raw() };
-    let grid: Vec<u64> = shape.iter().zip(&chunk).map(|(s, c)| s.div_ceil(*c)).collect();
+    let full = ds.shape()?;
+    let rank = full.len();
+    let bad = |m: &str| hdf5_pure::Error::Format(hdf5_pure::FormatError::ChunkedReadError(m.into()));
+    let part = part.filter(|(a, r)| *a < rank && r.start < r.end && r.end <= full[*a] && !(r.start == 0 && r.end == full[*a]));
+    // The part's start and size along each axis.
+    let (lo, shape): (Vec<u64>, Vec<u64>) = (0..rank).map(|d| match &part { Some((a, r)) if *a == d => (r.start, r.end - r.start), _ => (0, full[d]) }).unzip();
+    let chunk = ds.chunk_shape()?.filter(|c| c.len() == rank && rank > 0 && c.iter().all(|v| *v > 0));
+    let Some(chunk) = chunk else {
+        return if part.is_some() { ds.read_raw_region(&lo, &shape) } else { ds.read_raw() };
+    };
+    // The tiles the part touches, along each axis.
+    let first: Vec<u64> = (0..rank).map(|d| lo[d] / chunk[d]).collect();
+    let grid: Vec<u64> = (0..rank).map(|d| (lo[d] + shape[d]).div_ceil(chunk[d]) - first[d]).collect();
     let tiles: u64 = grid.iter().product();
     if tiles < 2 {
-        return ds.read_raw();
+        return if part.is_some() { ds.read_raw_region(&lo, &shape) } else { ds.read_raw() };
     }
     let elem = ds.element_size()? as usize;
-    let total = usize::try_from(shape.iter().product::<u64>()).map_err(|_| hdf5_pure::Error::Format(hdf5_pure::FormatError::ChunkedReadError("too large".into())))?;
+    let total = usize::try_from(shape.iter().product::<u64>()).map_err(|_| bad("too large"))?;
     let mut out = vec![0u8; total * elem];
     // Bytes from one place in the output to the next along each axis.
     let mut stride = vec![elem; rank];
@@ -485,13 +538,16 @@ pub(crate) fn read_raw_parallel(ds: &hdf5_pure::Dataset) -> Result<Vec<u8>, hdf5
             idx[d] = r % grid[d];
             r /= grid[d];
         }
-        let start: Vec<u64> = idx.iter().zip(&chunk).map(|(i, c)| i * c).collect();
-        let count: Vec<u64> = start.iter().zip(&chunk).zip(&shape).map(|((s, c), n)| (*c).min(n - s)).collect();
+        // The tile, cut to the part: where it starts in the dataset, and its size.
+        let start: Vec<u64> = (0..rank).map(|d| ((first[d] + idx[d]) * chunk[d]).max(lo[d])).collect();
+        let count: Vec<u64> = (0..rank).map(|d| (((first[d] + idx[d]) + 1) * chunk[d]).min(lo[d] + shape[d]) - start[d]).collect();
         let b = ds.read_raw_region(&start, &count)?;
+        // Where it lands in the output: the part's own start taken off.
+        let start: Vec<u64> = (0..rank).map(|d| start[d] - lo[d]).collect();
         let run = count[rank - 1] as usize * elem;
         let rows = count[..rank - 1].iter().product::<u64>() as usize;
         if b.len() != rows * run {
-            return Err(hdf5_pure::Error::Format(hdf5_pure::FormatError::ChunkedReadError(format!("a tile of {} bytes, not {}", b.len(), rows * run))));
+            return Err(bad(&format!("a tile of {} bytes, not {}", b.len(), rows * run)));
         }
         // Each row of the tile along the last axis, to its place.
         let mut at = vec![0u64; rank - 1];
@@ -543,7 +599,8 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
         found.push((labels.get(u.as_str()).cloned(), det));
     }
     let channels = channel_names(found);
-    let ds = f.dataset(&format!("Data/Image/{}/Data", uuids[channel])).map_err(err)?;
+    let data_path = format!("Data/Image/{}/Data", uuids[channel]);
+    let ds = f.dataset(&data_path).map_err(err)?;
     let shape = ds.shape().map_err(err)?;
     let side = |v: u64| usize::try_from(v).map_err(|_| format!("the file is damaged: it declares a shape of {shape:?}"));
     let (h, w, frames) = match shape.len() {
@@ -569,8 +626,13 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     }
     // Compressed (e.g. written by HyperSpy or cropped elsewhere): decompress the whole dataset
     // once and read from memory. Slower to open, but the rest works the same.
-    let mem = if ds.filters().map_err(err)?.is_empty() {
+    let compressed = !ds.filters().map_err(err)?.is_empty();
+    // A compressed series: its first frame now, the rest from the file when asked for.
+    let lazy = (compressed && frames > 1 && shape.len() == 3).then(|| Lazy { dataset: data_path.clone(), axis: 2 });
+    let mem = if !compressed {
         None
+    } else if let Some(l) = &lazy {
+        Some(l.read(path, 0, 1, w, h, px.bytes())?)
     } else {
         if let Some(room) = crate::memory_room(0).filter(|r| bytes > *r) {
             return Err(format!("it needs {} of memory and {} is available", gb(bytes), gb(room)));
@@ -583,7 +645,8 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     };
     let mut stack = None;
     let mut missing_tiles = 0;
-    let layout = if mem.is_some() { Layout::Contiguous { offset: 0, frame_stride: frames } } else { match ds.layout().map_err(err)? {
+    let in_memory = Layout::Contiguous { offset: 0, frame_stride: if lazy.is_some() { 1 } else { frames } };
+    let layout = if mem.is_some() { in_memory } else { match ds.layout().map_err(err)? {
         hdf5_pure::Layout::Contiguous { address, .. } => {
             let offset = address.ok_or("no data written")?;
             if offset.checked_add(bytes).is_none_or(|end| end > file_len) {
@@ -624,7 +687,7 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     } };
     let file = open_pixels(path).map_err(err)?;
     let spectra = emd_spectra(&f);
-    Ok(Image { w, h, frames, px, scale, unit, channels, channel, timing, missing_tiles, spectra, layout, stack, file, path: path.to_path_buf(), mem })
+    Ok(Image { w, h, frames, px, scale, unit, channels, channel, timing, missing_tiles, spectra, layout, stack, file, path: path.to_path_buf(), mem, lazy })
 }
 
 // ---------------------------------------------------------------- DM3 / DM4
@@ -691,6 +754,7 @@ fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
         file,
         path: path.to_path_buf(),
         mem: None,
+        lazy: None,
     })
 }
 
@@ -835,7 +899,7 @@ impl Image {
     /// file's first image): reading them again costs nothing more, and opening it again costs it
     /// all again.
     pub fn read_at_open(&self) -> bool {
-        self.mem.is_some()
+        self.mem.is_some() && self.lazy.is_none()
     }
 
     /// Read bytes of the pixel data: from the file, or from memory for compressed files.
@@ -1040,6 +1104,14 @@ impl Image {
         let (w, h, n, b) = (self.w, self.h, self.frames.max(1), self.px.bytes());
         let plane = w * h;
         let size = w.checked_mul(h).and_then(|p| p.checked_mul(n)).and_then(|p| p.checked_mul(b));
+        if let Some(l) = &self.lazy {
+            if let (Some(sz), Some(room)) = (size, crate::memory_room(held)) {
+                if sz as u64 > room {
+                    return Err(format!("it needs {} of memory and {} is available", gb(sz as u64), gb(room)));
+                }
+            }
+            return l.read(&self.path, 0, n, w, h, b);
+        }
         let mut out = buffer(size, crate::memory_room(held))?;
         match (&self.layout, &self.stack) {
             (Layout::Contiguous { offset, frame_stride: 1 }, _) => self.read(*offset, &mut out).map_err(err)?,
@@ -1114,6 +1186,11 @@ impl Image {
         let (w, h, b) = (self.w, self.h, self.px.bytes());
         let plane = w * h;
         let mut out = floats(plane * n)?;
+        if let Some(l) = &self.lazy {
+            let raw = l.read(&self.path, first, n, w, h, b)?;
+            decode_into(self.px, &raw, 1, &mut out);
+            return Ok(out);
+        }
         match (&self.layout, &self.stack) {
             (Layout::Contiguous { offset, frame_stride: 1 }, _) => {
                 // Planar (DM): one big read per frame.

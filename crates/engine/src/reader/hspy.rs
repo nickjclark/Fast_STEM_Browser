@@ -166,9 +166,13 @@ pub(super) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         }
         _ => None,
     };
-    let (offset, mem) = match contiguous {
-        Some(o) => (o, None),
-        None => {
+    let dataset = format!("Experiments/{}/data", sig.group);
+    // A compressed series: its first frame now, the rest from the file when asked for.
+    let lazy = (contiguous.is_none() && frames > 1).then(|| super::Lazy { dataset: dataset.clone(), axis: 0 });
+    let (offset, mem) = match (contiguous, &lazy) {
+        (Some(o), _) => (o, None),
+        (None, Some(l)) => (0, Some(l.read(path, 0, 1, w, h, px.bytes())?)),
+        (None, None) => {
             if let Some(room) = crate::memory_room(0).filter(|r| bytes > *r) {
                 return Err(format!("it needs {} of memory and {} is available", gb(bytes), gb(room)));
             }
@@ -199,6 +203,7 @@ pub(super) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         stack: None,
         file,
         path: path.to_path_buf(),
+        lazy,
         mem,
     })
 }
