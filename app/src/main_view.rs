@@ -38,7 +38,9 @@ impl App {
             self.tiles_view(ui, rect);
             return;
         }
-        if let (true, [Part::Image(w)]) = (self.fourd_on(), parts.as_slice()) {
+        if let (true, [Part::Image(w)]) = (self.spectrum_on(), parts.as_slice()) {
+            self.spectrum_area(ui, rect, *w);
+        } else if let (true, [Part::Image(w)]) = (self.fourd_on(), parts.as_slice()) {
             // A 4D-STEM file: its pattern on the left, the scan image on the right, each with its
             // own Fit and 1:1; the components in a strip under both when there are some.
             let w = *w;
@@ -152,7 +154,7 @@ impl App {
 
     /// The line between the FFT and the image (Bragg), at `mid`: drag it to share the width
     /// differently, double-click it for equal halves.
-    fn beside_divider(&mut self, ui: &egui::Ui, rect: Rect, mid: f32) {
+    pub(crate) fn beside_divider(&mut self, ui: &egui::Ui, rect: Rect, mid: f32) {
         let grip = Rect::from_x_y_ranges(mid - 4.0..=mid + 4.0, rect.y_range());
         let r = ui.interact(grip, ui.scope_id().with("beside divider"), Sense::click_and_drag());
         if let (true, Some(q)) = (r.dragged(), r.interact_pointer_pos()) {
@@ -170,7 +172,7 @@ impl App {
 
     /// A small label saying which version a picture is, and if it isn't the finished result, what
     /// it is instead. It sits below the caption row.
-    fn part_label(&self, ui: &egui::Ui, rect: Rect, which: Which, name: &str) {
+    pub(crate) fn part_label(&self, ui: &egui::Ui, rect: Rect, which: Which, name: &str) {
         let text = match self.layers.compare_note(which) {
             Some(note) => format!("{name}  ·  {note}"),
             None => name.to_string(),
@@ -237,6 +239,10 @@ impl App {
             // The 4D view's scan image: a left click or drag picks patterns instead of panning.
             let scan = in_main && self.fourd.scan_pane;
             let held = held || (scan && self.fourd_scan_input(ui, &resp, rect, &view));
+            // The spectrum view's image: the pointer gives its spectrum, a left drag sums.
+            let spec = in_main && self.spec.image_pane;
+            let held = held || (spec && self.spectrum_scan_input(ui, &resp, rect, &view));
+            let scan = scan || spec;
             view.input(ui, &resp, rect, !held && !scan);
             view.apply_fit(rect, w, h);
             if in_main {
@@ -487,7 +493,7 @@ impl App {
 const BESIDE_MIN: f32 = 0.2;
 
 /// Where the divider sits in `rect` for a share `s` of the width.
-fn beside_mid(rect: Rect, s: f32) -> f32 {
+pub(crate) fn beside_mid(rect: Rect, s: f32) -> f32 {
     rect.left() + rect.width() * s.clamp(BESIDE_MIN, 1.0 - BESIDE_MIN)
 }
 

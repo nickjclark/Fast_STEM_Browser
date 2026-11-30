@@ -1,6 +1,8 @@
-//! Spectrum images (scan x, scan y, energy) from Velox EMD files, with no user interface.
+//! Spectrum images (scan x, scan y, energy) from Velox EMD files (EELS and EDS) and DM files,
+//! with no user interface.
 //!
-//! - [`open`] reads what a file holds without reading its data.
+//! - [`open`] reads what a file holds: a Velox file without reading its cubes (EDS streams are
+//!   decoded by [`SpectrumFile::read_eds`]), a DM spectrum image into memory.
 //! - [`EelsSignal`] gives the spectrum at a pixel, summed spectra and energy-window images,
 //!   reading only what each call needs.
 //! - [`EnergyIndex`] is a precomputed table that makes energy-window images fast enough to drag.
@@ -11,15 +13,20 @@
 
 mod access;
 mod decompose;
+mod dm;
+mod eds;
+mod store;
 mod velox;
 
 use std::fmt;
 use std::ops::Range;
 
 pub use access::{EnergyIndex, WindowInfo};
-pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, decompose};
-pub use fsb_pca::Control;
+pub use eds::EdsStreams;
+pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned};
+pub use fsb_pca::{Control, Setting};
 pub use fsb_pca::spectrum::SpectrumSettings;
+pub(crate) use dm::{is_spectrum as dm_is_spectrum, kinds as dm_kinds, sum_image as dm_sum_image};
 pub(crate) use velox::info_lines;
 pub use velox::{Acquisition, EdsContent, EelsSignal, ImageInfo, LossKind, Spatial, SpatialSource, SpectrumFile, open};
 

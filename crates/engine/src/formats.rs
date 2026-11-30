@@ -121,6 +121,9 @@ impl Format for Dm {
     fn metadata(&self) -> Option<MetadataReader> {
         Some(metadata::dm)
     }
+    fn spectra(&self) -> bool {
+        true
+    }
     fn source_info(&self, path: &Path, channel: usize) -> Option<Result<SourceInfo, String>> {
         Some(export::dm_info(path, channel))
     }

@@ -4,6 +4,10 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Spectrum images on screen: Velox EELS and EDS, and DM EELS spectrum images (dual EELS as its
+  two files). The spectrum beside the image: point or drag on the image for a position's or a
+  rectangle's spectrum, drag an energy window on the spectrum for its image, live. PCA with the
+  scree plot, each component's map and spectrum, and the data rebuilt from a chosen number.
 - The program is called Fast STEM Browser (`fast_stem_browser`). Its settings and thumbnails move
   to a folder of that name the first time it runs; nothing is lost.
 - An icon, in the taskbar, the window and on the Mac.

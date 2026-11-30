@@ -41,6 +41,7 @@ pub(crate) fn save_png(path: &Path, img: &egui::ColorImage) {
 impl App {
     /// Take the screenshot once the visible thumbnails are final and the image is drawn.
     pub(crate) fn shot_step(&mut self, ctx: &egui::Context) {
+        let spec_ready = self.spectrum_settled();
         let Some(s) = &mut self.shot else { return };
         if s.done.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -50,7 +51,7 @@ impl App {
             && self.visible.clone().all(|q| {
                 self.order.get(q).map(|&i| &self.files[i]).is_some_and(|e| e.online || self.tiles.get(&e.key).is_some_and(|t| t.err.is_some() || (t.tex.is_some() && t.tex_stage == Stage::Final)))
             });
-        let img_ready = self.pending.is_none() && !self.order.is_empty() && self.layers.settled() && !self.layers.tool_busy() && self.fft.settled();
+        let img_ready = self.pending.is_none() && !self.order.is_empty() && self.layers.settled() && !self.layers.tool_busy() && self.fft.settled() && spec_ready;
         // Nothing to wait for: no folder open, or one with no images.
         let nothing = self.sel.is_none() && !self.loading && self.order.is_empty();
         if (vis_ready && img_ready) || nothing {

@@ -27,6 +27,7 @@ mod display;
 mod fft_pane;
 mod figure;
 mod fourd_ui;
+mod spectrum_ui;
 mod history;
 mod identity;
 mod info;
@@ -240,6 +241,7 @@ struct App {
     csv_jobs: Vec<csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
+    spec: spectrum_ui::SpecUi,
     #[cfg(feature = "dev")]
     fourd_bench: Option<fourd_ui::FourDBench>,
     n2v: n2v_ui::N2vUi,
@@ -472,6 +474,7 @@ impl App {
             history: Default::default(),
             csv_jobs: Vec::new(),
             fourd: Default::default(),
+            spec: Default::default(),
             #[cfg(feature = "dev")]
             fourd_bench: args.dev.bench_4d.clone().map(fourd_ui::FourDBench::new),
             n2v: Default::default(),
@@ -1395,6 +1398,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.nav_step(&ctx);
         self.fourd_step(&ctx);
+        self.spectrum_step(&ctx);
         self.layers_step(&ctx);
         self.fft_step(&ctx);
         self.marks_step();

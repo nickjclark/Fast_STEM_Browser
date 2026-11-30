@@ -620,8 +620,29 @@ pub(crate) fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
         return Err(if ds.images().iter().any(|i| !i.thumbnail && i.dimensions.len() == 1) { "spectrum only".into() } else { "no image in file".into() });
     }
     let channel = channel.min(ims.len() - 1);
-    let channels = ims.iter().enumerate().map(|(k, i)| i.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Image {}", k + 1))).collect();
+    let channels: Vec<String> = ims.iter().enumerate().map(|(k, i)| i.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Image {}", k + 1))).collect();
     let im = ims[channel];
+    // A spectrum image opens as each spectrum's total (`crate::spectrum` reads the spectra).
+    let spectra = crate::spectrum::dm_kinds(path);
+    if crate::spectrum::dm_is_spectrum(im) {
+        let (w, h, sums, nm) = crate::spectrum::dm_sum_image(path, im)?;
+        return Ok(Image {
+            w, h, frames: 1, px: Px::F32,
+            scale: nm,
+            unit: if nm.is_some() { "nm".into() } else { String::new() },
+            channels, channel,
+            timing: ScanTiming::default(),
+            missing_tiles: 0,
+            spectra,
+            layout: Layout::Contiguous { offset: 0, frame_stride: 1 },
+            stack: None,
+            file,
+            path: path.to_path_buf(),
+            mem: Some(sums.iter().flat_map(|v| v.to_le_bytes()).collect()),
+            lazy: None,
+            facts: None,
+        });
+    }
     let px = match im.data_type {
         T::Uint8 => Px::U8, T::Int8 => Px::I8, T::Uint16 => Px::U16, T::Int16 => Px::I16,
         T::Uint32 => Px::U32, T::Int32 => Px::I32, T::Float32 => Px::F32, T::Float64 => Px::F64,
@@ -659,8 +680,7 @@ pub(crate) fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
         unit,
         channels, channel, timing,
         missing_tiles: 0,
-        // DM spectrum images aren't read yet.
-        spectra: Vec::new(),
+        spectra,
         // DM stores frames one after another (planar), so frame_stride is 1.
         layout: Layout::Contiguous { offset, frame_stride: 1 },
         stack: None,
