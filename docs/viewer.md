@@ -2,7 +2,6 @@
 
 A fast viewer and workbench for STEM images and 4D-STEM scans: a file browser on the left, the
 image in the middle, and the FFT, display settings and live filters on the right.
-Where each part is in the code: [code_map.md](code_map.md).
 
 ## Running it
 
@@ -34,7 +33,7 @@ Options:
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Test switch: put one of each measurement on the first image shown, for screenshots |
-| `--bench-layers out.json` | Drag a slider on every filter, then test with scripted pointer input: the Filters controls; the measuring tools (a distance dragged, Delete, an angle, a slow line-profile drag that must leave the measurements panel's height alone, a right-click Delete); Patch-PCA's Peaks view (opened from the bar, then Peak distance dragged from After, which must open Peaks by itself); the Original row. Save the results, quit |
+| `--bench-layers out.json` | Drag a slider on every filter, then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit |
 | `--select-name FILE` | Start on the file with this name |
 | `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
@@ -82,7 +81,7 @@ zoom and move two fingers to pan, as in Preview; the same on the FFT, the log-po
 
 ## What it does
 
-The main screen is described in `interface_design.md`:
+The main screen has:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
   quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
   **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
@@ -111,8 +110,8 @@ the FFT drags it taller or shorter. All of this lasts for the session; with "Rem
 settings" on, whether the browser and the right column are open is kept.
 
 **Info** shows pixel size, image size, field of view, voltage, dwell time, detector, and the date
-and time the image was taken. The last four are read from the file in the background after the
-image is on screen (about 7 ms). A fact the file doesn't record is left out.
+and time the image was taken. The last four are read from the file just after the image is on
+screen. A fact the file doesn't record is left out.
 
 **More** on Info's header lists everything the file records for the image (a few hundred values
 for a Velox or DM file), with a search box. Each row has a pin: click it to add that value to the
@@ -156,28 +155,24 @@ as Standard (Grey, Inferno, Viridis, Neutral), Warm, Pink and purple, Blue, Gree
   histogram's handles dragged past each other. Unticking it puts the handles back.
 
 The screen, PNG files and the clipboard use the same colours, converted to 8 bits as matplotlib
-does it, which is also what the Python app shows.
+does it.
 
-Changing the map changes one number sent to the GPU, so no filter is run again. Arrowing through 30
-maps with a filter on took a median of 0.5 ms per frame on a Ryzen 9 7950X, 5.3 ms at the slowest. Making the GPU's table
-at start-up takes 0.4 ms.
+Changing the map runs no filter again, so arrowing through maps keeps up even with filters on.
 
 ### The FFT
 
-- **It follows what the image shows.** It is worked out on its own thread with up to 8 cores, and
-  only while a pane shows it: with the right column or its FFT section folded (always, for a 4D
-  file), none is made. It starts 70 ms after the file or frame stops changing, so a held key
-  queues nothing. The last FFT
-  stays up until the next is ready. While a video plays it follows the frames as fast as it is
-  worked out, skipping frames as needed; on Windows its threads are at low priority, so playback
-  keeps its speed. While it is of an earlier image or frame, its caption says so and clicks on it are
-  ignored.
+- **It follows what the image shows.** It is worked out in the background, and only while a
+  pane shows it: with the right column or its FFT section folded (always, for a 4D file), none
+  is made. It starts once the file or frame stops changing, so a held key queues nothing. The
+  last FFT stays up until the next is ready. While a video plays it follows the frames as fast
+  as it is worked out, skipping frames as needed, without slowing playback. While it is of an
+  earlier image or frame, its caption says so and clicks on it are ignored.
 - **The recipe is the Python app's:** Hann window, 2x zero padding, the magnitude with no mean
   removed. Black is the floor, white the brightest pixel outside a disc around the centre, gamma
   0.3 on the data. The disc is the central peak and its first side lobes, and grows with the
   padding. **Log** uses log10 of the magnitude, from the median to the same white.
 - **Large images are binned**, so the FFT covers the whole field: down to about 30 pm and so that
-  the padded size is at most 4096. The picture on the GPU is at most 2048 across, each pixel the
+  the padded size is at most 4096. The picture shown is at most 2048 across, each pixel the
   RMS of those it covers.
 - **Pan and zoom** are in reciprocal space, so the scale holds between magnifications. A
   calibrated FFT opens showing up to 10 per nm from the centre to the pane's nearer edge (0.1 nm
@@ -264,8 +259,8 @@ run on this frame.
 
 - **Velox EMD**: every image in the file is a channel; series as frames.
 - **DM3 and DM4**: images and stacks. Some DM stacks say "scale 1, no unit" in the usual place and
-  keep the real calibration in `ImageTags.plane info`; the viewer then uses that one.
-  **This deliberately differs from HyperSpy**, which reports 1 and no unit for these files.
+  keep the real calibration in `ImageTags.plane info`; the viewer then uses that one, so it gives
+  these files a pixel size where HyperSpy gives 1 and no unit.
 - **HyperSpy (`.hspy`)**, including the viewer's own saved files. Each image in the file is a
   channel, named by its title. A series with one navigation axis is shown as frames. The pixel
   size, unit, date, magnification and beam energy come from HyperSpy's metadata, and Info's full
@@ -293,7 +288,7 @@ run on this frame.
   flyback frames and those before the first row are left out), and
   HyperSpy or pyxem files (`.hspy`, `.hdf5`, `.h5`) with two scan and two pattern axes. See
   4D-STEM below.
-- Not read: `.zspy`, HyperSpy's Zarr format (see `PLANNING.md`).
+- Not read: `.zspy`, HyperSpy's Zarr format.
 
 ### Channels and spectrum images
 
@@ -307,8 +302,7 @@ run on this frame.
   them "EELS" (and "EDS") after its channel count; the DF and element images stored with them open
   as channels. Info's full view lists each EELS cube in plain words, for example "EELS core-loss:
   100 × 100 px, 900 to 2149 eV, 2048 channels of 0.61 eV", and says when a file is incomplete. EDS
-  cubes are named but not read; DM spectrum images aren't read. The calculations behind a future
-  spectrum-image view are in `docs/spectrum_engine.md`.
+  cubes are named but not read; DM spectrum images aren't read.
 
 ### 4D-STEM
 
@@ -350,45 +344,36 @@ panes to share the width differently.
 - **Reading:** the summed image opens at once, made from about 4000 patterns spread over the
   scan (also the browser's thumbnail). Every pattern is then read into memory in the
   background, and the summed image sharpens to the exact one as they arrive. If they don't fit
-  in half the free memory, they are binned 2 x 2, 4 x 4 and so on until they do (further, if that leaves room for the full-size copy below). A 17 GB file
-  takes about 2.5 s on a Ryzen 9 9950X once it is in Windows' file cache.
+  in half the free memory, together with the full-size copy below, they are binned 2 x 2, 4 x 4
+  and so on until they do. A 17 GB file takes a few seconds once it is in the computer's file
+  cache.
   - On a network share or a removable drive (and on Mac and Linux), the file is read piece by
     piece, so a share that drops or a drive pulled out gives a message instead of ending the
-    program. On a local disk on Windows, when the full-size results read the file on every pass
-    (the full-size copy didn't fit in memory), it is also mapped into memory, quicker from the
-    second pass on.
+    program.
   - A frame that can't be read (cut short, or badly compressed) is left at 0, and a note at the
     bottom left says how many. More than one in a hundred stops the reading with the reason.
   - A file whose scan has no frames yet (an acquisition stopped early, or still being written)
     is refused with a message.
 - **Full size, when the patterns had to be binned:** the same read also keeps every pattern at
-  full size, packed in memory. A counting detector's patterns pack to about an eighth: the
-  17 GB MoS2 scan takes 2.3 GB. The binned patterns are for following a detector while you
-  drag it; about a quarter of a second after you stop, the image is made again from the
-  full-size patterns and replaces it. Until then its label ends "binned 4 × 4" (or whatever the
-  binning is).
+  full size, packed in memory. A counting detector's patterns pack to about an eighth: a
+  17 GB scan takes about 2.3 GB. The binned patterns are for following a detector while you
+  drag it; a moment after you stop, the image is made again from the full-size patterns and
+  replaces it. Until then its label ends "binned 4 × 4" (or whatever the binning is).
   - The same goes for the centre of mass and DPC, and for a rectangle's sum of patterns. A single
     pattern and the mean pattern show at full size at once.
   - PCA, NMF and SSB run on the binned patterns first, then again at full size with a progress
     bar of their own ("PCA, full size"); the full-size result replaces the binned one.
-  - On a 24 GB Mac (M4 Pro), a 254 × 255 scan of 515 × 515 patterns, from letting go to the
-    full-size result on screen: bright field 1.2 s, centre of mass 1.3 s, a rectangle's sum
-    0.4 s, PCA 10.6 s, NMF 13.5 s, SSB 1.0 s (binned 4 × 4: 25 ms, 25 ms, 16 ms, 0.6 s, 1.0 s,
-    0.2 s).
   - Centring and binning show the binned patterns first; the full-size copy follows ("Making the
     full-size copy after the 4D filters").
   - PCA and NMF at full size keep their working sums within a quarter of the free memory,
     binning further if a very large detector needs it.
-  - The binning is chosen to leave room for the packed patterns: a sample of them is packed when
-    the file opens, and the patterns are binned further if both copies don't fit in half the free
-    memory.
   - Patterns that don't pack small enough (a detector that gives decimals or high counts) are
     read from the file again for each full-size result: the same, but slower.
   - **Stop** on a full-size bar keeps the binned result until something changes.
 - **Work in the background** (reading, PCA, NMF, SSB, the 4D filters) shows at the bottom left
-  of the panes, each with a progress bar and **Stop**. It runs on worker threads of its own, so
-  the window carries on. Detector images and the centre of mass are made on threads of their
-  own too: the image on screen stays until the new one is ready.
+  of the panes, each with a progress bar and **Stop**. The window carries on meanwhile.
+  Detector images and the centre of mass are made in the background too: the image on screen
+  stays until the new one is ready.
 
 The 4D menus are on the tools bar, where the image filters' menus are for an ordinary image.
 
@@ -402,10 +387,8 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
     reshape it, and the inside of the one making the image to move it. Elsewhere, a press on the
     pattern picks pixels (above), so a ring's hole and the inside of a detector not in use pick
     pixels too. Right-click a rim, or the inside of the one in use, to delete it.
-  - The image follows while you drag: each move only adds and takes away the pattern pixels the
-    detector gains and loses, about 10 ms on a 17 GB scan. A detector covering most of the
-    pattern (a wide ring) is made as each pattern's total less what it leaves out: 0.1 s for the
-    first ring on that scan, against 0.45 s summed directly.
+  - The image follows while you drag, even on a large scan: each move only adds and takes away
+    the pattern pixels the detector gains and loses.
   - **Centre of mass:** **x**, **y**, **Size** or **Integrated** show the centre of mass of each
     pattern over the chosen detector's area (the whole pattern while the sum is shown), in
     pattern pixels from its mean. It follows the detector while it is dragged. The turn between the pattern's axes and the scan's (and
@@ -428,22 +411,17 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
   black at their lowest to white.
   - The large sums run on the graphics card when there is one (its name is shown with the
     result), else on the processor. The data is put on the card in the background as soon as
-    it has been read ("Putting the data on the graphics card", with its progress; 4 s for a
-    17 GB scan), so PCA and NMF start at once. On a 17 GB scan, 8 components on the full
-    515 x 515 patterns take about 3 s (PCA) and 5.5 s (NMF) on an RTX 4080 SUPER (16 GB), which
-    holds 11 GB of the data and has the rest sent across each pass; a card that holds it all is
-    faster. Binned 4 x 4: 0.3 s and 1.1 s. On the processor alone (a Ryzen 9 9950X, 32 threads):
-    6.7 s and 9.1 s at full size, 2.1 s and 2.9 s binned 2 x 2, 0.5 s and 0.9 s binned 4 x 4.
-  - With a scan held binned and its full-size patterns packed beside it, the first full-size PCA
-    or NMF puts the full-size patterns on the card ("Putting the full-size data on the graphics
-    card"; 2.4 s for the 17 GB scan on an RTX 5090) and keeps them there for later runs on the
-    same file. 17 GB scan, 8 components, from asking to the result: PCA 3.5 s (the first) and NMF
-    2.6 s, against 10.8 s and 14.0 s on the processor. A card without room for every pixel holds
-    what it can and the processor does the rest; with no card, or on a Mac, the processor does it
-    all.
-  - On a Mac the graphics share the computer's memory. They are used only when their copy of the
-    data fits in what is free; otherwise the result says "processor", which is as fast there. A
-    24 GB Mac (M4 Pro) holding a 17 GB scan binned 4 x 4: PCA about 0.5 to 1 s, NMF 1 to 2.4 s.
+    it has been read ("Putting the data on the graphics card", with its progress), so PCA and
+    NMF start at once. The binned result comes first, then the full-size one. The first
+    full-size PCA or NMF puts the full-size patterns on the card too ("Putting the full-size
+    data on the graphics card") and keeps them there for later runs on the same file. A card
+    without room for everything holds what it can and the processor does the rest.
+  - As a guide, a 17 GB scan with 8 components at full size: on a PC with an RTX 5090, PCA about
+    3.5 s the first time (including putting the data on the card) and NMF about 2.6 s; on the
+    processor alone about 11 s and 14 s.
+  - On a Mac the graphics share the computer's memory. They are used for the binned patterns only
+    when their copy fits in what is free; otherwise the result says "processor", which is as fast
+    there. Full-size results on a Mac run on the processor.
   - **Rebuild from** with a number puts the data rebuilt from that many components (PCA: the
     mean pattern plus them; NMF: their sum) in place of the data: detectors, centre of mass,
     SSB and the pattern under the pointer all come from it. Switch it off to go back.
@@ -459,7 +437,7 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
   corrected: defocus, two-fold astigmatism (**A1**, size and angle), three-fold astigmatism
   (**A2**, size and angle) and spherical aberration (**Cs**); angles are on the pattern's axes.
   Signs depend on the microscope's conventions, so try them both ways. Changing any setting, or
-  the centre of mass's turn, redraws the phase in a fifth of a second or less. The bright disc
+  the centre of mass's turn, redraws the phase almost at once. The bright disc
   is found in the mean pattern.
 - **4D filters** change the patterns before everything else:
   - **Hot pixels:** pixels of the mean pattern over five times brighter than their neighbours
@@ -482,8 +460,6 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
   marks as bad (pyxem's mask: the Merlin's cross and hot pixels) are always left out of every
   detector and of PCA, NMF and SSB.
 
-Design, timings and what is still to come: `docs/4dstem_design.md`.
-
 ### Opening and moving between folders
 
 - **Open:** the Open folder button at the top left, File > Open folder (Ctrl+O), File > Open file,
@@ -503,8 +479,7 @@ Design, timings and what is still to come: `docs/4dstem_design.md`.
   folder so far and how many files have each. Picking one lists only those files. Pixel sizes
   within 0.5 % of each other count as one, whatever unit the file uses. A file whose thumbnail
   hasn't been made yet stays listed until it has; Voltage and Detector come with the finished
-  thumbnail, so thumbnails saved to disk by an earlier version don't have them until made
-  again. The choice lasts for the session.
+  thumbnail. The choice lasts for the session.
 - **Lengths** (pixel size, field of view, the pointer's position) are shown in pm, nm, µm or mm,
   whichever suits their size, whatever unit the file uses: 0.003 µm reads as 3.000 nm.
 
@@ -556,15 +531,13 @@ files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
 
 ### How it stays fast
 
-**Nothing slow runs on the window's thread.**
-- Listing folders, reading files and making thumbnails happen on background threads (at lower
-  priority on Windows), so the window always gets the CPU first.
-- All GPU work runs on the window's thread, inside its frames. Copies made from other
-  threads were measured to stall drawing by up to 140 ms. The loading threads only hand
-  images over; each frame copies at most 16 MB (or 2 ms) of read-ahead images. An image
-  someone is waiting for is copied at once if it is one frame or up to 64 MB. A longer series
-  gets its first frame at once and the rest in about 6 ms per frame. Until a frame arrives, the
-  nearest one is shown with a note, and playback waits for it.
+**Nothing slow holds up the window.**
+- Listing folders, reading files and making thumbnails happen in the background, at lower
+  priority, so the window always comes first.
+- Images read ahead are handed to the graphics card a little at a time, so drawing never
+  stalls. An image you are waiting for goes over at once; a long series gets its first frame at
+  once and the rest soon after. Until a frame arrives, the nearest one is shown with a note, and
+  playback waits for it.
 
 **Thumbnails.**
 - Order of work:
@@ -572,60 +545,48 @@ files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
   2. files just off screen, in the direction of scrolling, looking further ahead the faster
      the list moves;
   3. a rough picture of everything within 1,500 files.
-- While on-screen pictures are being made, at most 4 threads work on anything else.
-- Rough picture first: 2 rows of every block of rows, averaged along the row. A file read whole
-  when it opens (compressed, or a TIFF decoded into memory) gets its full picture at once. Then full
-  quality: every pixel, block-averaged, read in large pieces without a full-size copy in
-  memory.
-- Full-quality thumbnails are saved to a cache keyed by path, size and modified time.
+- A rough picture comes first, then full quality. A file read whole when it opens (compressed,
+  or a TIFF decoded into memory) gets its full picture at once.
+- Full-quality thumbnails are kept until the viewer closes, or saved to disk if Settings says so.
 - Files that scroll away are dropped from the queue, so no stale work piles up.
 - **4D-STEM files** show a 4D sign until their thumbnail is made: MIB files at once, HDF5 files
   once their header has been read. Their thumbnail is the summed image from about 4000 patterns,
-  made in one go (0.5 to 0.8 s for a 3 to 17 GB file on a Ryzen 9 9950X).
+  made in under a second.
 
-**Flinging the list.**
-- Every file that has had any thumbnail also has a 64 px copy, packed into one shared
-  4096² texture (4,096 files).
-- While the list moves faster than 2,500 points/s:
-  - tiles are drawn from those small copies;
-  - no full-size thumbnail textures are made;
-  - background work is limited to small pictures that are still missing.
-- Full-quality ones follow within a few frames of stopping.
-- The small copies cover a folder of 516 files in 0.2–1.2 s after it opens.
+**Flinging the list.** Every file that has had any thumbnail also has a small copy. While the
+list moves fast, tiles are drawn from those, and full-quality ones follow within a few frames of
+stopping. The small copies for a folder of a few hundred files are ready within a second or so of
+opening it.
 
 **Read-ahead.** While one image is shown, the next two and the previous one are read and
-copied to the GPU in the background. A key press then only swaps which GPU image is drawn.
+sent to the graphics card in the background, so the next key press shows its image at once.
 
-**Contrast, gamma and colour map are applied on the GPU, in a shader.**
-- The image's float32 pixels go to the GPU once; a contrast drag changes 64 bytes.
-- When zoomed out, each screen pixel averages up to 6 × 6 image pixels under it, so
-  lattices don't show false patterns.
-- Percentile limits come from a sorted sample of up to 262,144 pixels, made when the image
-  is read, so moving a slider is a table lookup.
+**Contrast, gamma and colour map are applied on the graphics card**, so dragging them never runs
+a filter again.
+- When zoomed out, each screen pixel averages the image pixels under it, so lattices don't show
+  false patterns.
+- Percentile limits come from a sample of the image made when it is read, so moving a slider is
+  instant.
 
-**Images over the GPU's 8,192 px limit** are split into 4096 px tiles (layers of one texture
-array).
-- Images 6,000 px or more across also keep a 4× shrunk copy. The view uses it when zoomed
-  out more than 4×, averaging up to 12 × 12 of its pixels per screen pixel.
-- Without it, the 9,000 and 16,384 px test lattices showed stripes at fit-to-window.
+**Very large images** (over 8,192 px across) are split into tiles on the graphics card. Images
+6,000 px or more across also keep a smaller copy for viewing zoomed out, so fine lattices don't
+show stripes at fit-to-window.
 
 **Series** (multi-frame files):
 - the tile shows a frame count ("100 fr");
 - the image shown has all its frames read, de-interleaving Velox's per-pixel frame order;
-- every frame goes into one texture array, so playing only changes which frame is drawn. The
-  array can hold as many frames as the graphics card allows (2,048 on the cards tried). A frame past that
-  is drawn on its own;
+- every frame goes to the graphics card together, so playing only changes which frame is drawn.
+  A frame past what the card can hold together (2,048 on the cards tried) is drawn on its own;
 - Play/Pause, a frame slider and a speed menu (5–60 fps, or one frame per screen refresh)
   sit above the image;
 - read-ahead reads only the first frame of neighbouring series;
-- a series is capped at 2 GB as float32; longer ones show their first frames.
+- a series is held up to 2 GB (as 32-bit floats); longer ones show their first frames.
 
 Also:
 - **Until the image arrives**, its thumbnail is shown enlarged.
 - **Dropbox online-only files** get a cloud mark and are never opened, because opening one
   would download it.
-- **Folder watching.** The open folder is listed again every second; a listing takes about
-  1 ms.
+- **Folder watching.** The open folder is listed again every second.
   - A new file appears once its size and time stop changing between two listings. On a network
     drive it must also stay the same for 12 s, as such drives report sizes a few seconds late.
   - A subfolder that can't be read just then (a share gone, an online-only folder while Dropbox
@@ -651,7 +612,7 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
   bar. Drag the line between them to give either more room (each keeps at least a fifth);
   double-click it for equal halves. With Split image, Before and After share the right side, with
   the cursor echo between them. Split FFT stays as it is. The filter starts with nothing placed and
-  leaves the image unchanged. Design and what is still to come: `docs/bragg_design.md`.
+  leaves the image unchanged.
   - **Placing**, on the FFT on the left. The settings bar chooses what a click places:
     **+ Spot** (the usual), **+ Hexagon**, **+ Rectangle**, **+ Box** or **+ Polygon**. A click snaps to the spot under
     it, to a fraction of a pixel. A hexagon is fitted to the FFT from that one spot, taking in
@@ -689,7 +650,7 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     alone, whatever its Keep or Remove), or **The rest** (everything outside every aperture: the
     background and defects). **Outputs** on the view bar shows them all side by side, at up to
     512 px. On a large image with a fine lattice it shows the middle of the image at full detail
-    ("Outputs, centre"), as shrinking the whole image would lose the lattice. So one filter gives each lattice's image; Duplicate still makes a second filter.
+    ("Outputs, centre"), as shrinking the whole image would lose the lattice.
     Save, Export TIFF and Export PNG can write every output at once (Each output, below).
   - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
     filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
@@ -796,8 +757,7 @@ image or the FFT for **Copy all panels**.
 - **Copy all panels** puts the image on the left and the FFT on the right, or the two halves of a
   split, at one height: the image pixels on show, between 1000 and 2048. Panels in a comparison
   are labelled Before, After or Residual.
-- The picture is drawn off the window's thread. An FFT PNG goes through the same safe route as
-  Save, and the system's save dialog asks before replacing a file.
+- The picture is drawn in the background. An FFT PNG is written as safely as a Save, and the system's save dialog asks before replacing a file.
 - While the picture is still being worked out, it says so and copies nothing.
 
 ### Measuring
@@ -906,13 +866,12 @@ image's measurements without picking any out.
   plain second orders skipped). The threshold runs from 0 (every candidate) to 1 (about the
   brightest tenth), measured from the background to the bright peaks; Auto is 0.25. On crystal it
   changes little, as every column is bright; it removes peaks in vacuum and amorphous areas.
-  Details and the trials on real images: `docs/archive/overnight_2026-11-24.md`.
 - **Before** is the image the patches are cut from (Patches from), so Before, Residual and the
   splits compare the result with what it was made from. Peaks shows the filter's own input.
 - **Components** fills the main area with the variance plot, the first 24 components and six
   example patches, large; the small pane shows the result. Before a run it shows twelve patches
   cut at the current Patch size around peaks spread through the image (from the filter's input),
-  to judge the size first, as the Python app's template-size step did. Click a component or the plot to keep
+  to judge the size first. Click a component or the plot to keep
   that many. **Component maps** shows the image the patches are cut from, dimmed, with a dot on
   every patch coloured by how much of one component it has (the ends of the residual colour
   map: more and less than the average patch), as in the Python app. The arrows at its top left
@@ -939,30 +898,26 @@ image's measurements without picking any out.
   The sample patches show the disc, and pointing at a peak in Peaks draws a circle instead of
   the square. Needs a new run.
 - **A second pass** is a second Patch-PCA on top, with its own settings. It finds its peaks on the
-  first one's result and, from the original, cuts its patches, as the Python app's Refine step
-  did. **Add a second pass** in the settings bar puts one just above and opens its Peaks view.
+  first one's result and cuts its patches from the original, like the Python app's Refine step.
+  **Add a second pass** in the settings bar puts one just above and opens its Peaks view.
 - **Channels.** A file with several channels also offers All together, which denoises them with
   shared patch positions.
 - **Running.** It works in the background with a progress bar and Stop, which keeps the latest
   result. On large images a quick result appears first.
 - **Choosing components.** After a run, the top of the settings bar holds the component bar:
-  - **The plot**, 1.3 times as wide as it is tall, shows each component's share of the variance
-    as a bar on a log scale. A thin line marks the automatic choice, and a white handle with the
+  - **The plot** shows each component's share of the variance as a bar on a log scale. A thin line marks the automatic choice, and a white handle with the
     count at the top right marks the number kept.
-  - **Drag on the plot** to move the handle. The image is rebuilt as it moves, from the same fit
-    (about 0.2 s at 4k).
+  - **Drag on the plot** to move the handle. The image is rebuilt as it moves, from the same fit.
   - **Click a bar** to open Component maps on that component, with its picture.
   - **The components** sit beside the plot in one row, each with its share. The row scrolls with
     the handle, so the line between the kept components (bright, outlined) and the rest (dimmed)
     stays in the middle as you drag. Click a component to keep up to it; right-click it to leave
     it out.
 
-  In the settings bar the bar is 128 points tall, so it fits at the bar's starting height. The
-  Components view still has the full-width plot.
+  The Components view has a larger plot.
 - **Videos.** It runs on the current frame only. Moving to another frame shows a label saying it
   has not run there. **Run on frame N** does that frame, and **Run on all N frames** does the whole
   video in the background, with Stop and Resume. Finished frames are kept when stopped.
-- **Spectrum-image PCA** is worked out by the program but has no on-screen tool yet.
 
 ### Noise2Void
 
@@ -1051,9 +1006,8 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 ### Robustness
 
 - Compressed EMDs (written by HyperSpy, or cropped elsewhere) are decompressed into memory when
-  opened. Their pixels match h5py's.
-- A crash inside a reader becomes an "unreadable" tile instead of killing a background
-  thread.
+  opened.
+- A file that makes its reader fail shows as an "unreadable" tile; the viewer carries on.
 - If the graphics card refuses something, the viewer carries on. The status line says so, and if
   the card runs out of memory for a long series, it keeps fewer frames.
 - Every size a file declares is checked before memory is asked for, so a damaged file shows as
@@ -1136,7 +1090,7 @@ using, with their settings and on/off state.
 | | Non-local means | Strength, patch, search; even or Gaussian patch; square or circular search | Averages similar patches; noise level measured from the image |
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
-| | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size. On images up to a little over 4096 x 4096, what doesn't depend on Strength is kept, so moving Strength again takes about half as long |
+| | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
 | | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
 | | FFT peak mask (Bragg) | Aperture, Softness, Output; spots, lattices, boxes and polygons placed on the FFT | Keeps or removes soft-edged apertures round the spots placed and their mirror spots, or gives one lattice alone or the rest (Output). With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
@@ -1157,9 +1111,9 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
 - Needs a lattice fitted in an FFT peak mask (Bragg) in the same stack; its first two spots are
   used.
 - **Mask** is the Gaussian round each spot, as a fraction of the spot's distance from the centre:
-  smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a twisted WS2
-  bilayer (8 Mx bright field, 2048 px) 0.2 was swamped by noise where the fringes fade; 0.08 to
-  0.1 showed the network of domain walls.
+  smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a twisted
+  bilayer, 0.08 to 0.1 shows the network of domain walls; 0.2 is swamped by noise where the
+  fringes fade.
 - **Axes** turns x and y (degrees, towards y) for εxx, εyy and εxy; the other maps don't depend
   on it.
 - **Reference**, in the settings bar: strain is against the typical lattice of the **Whole image**,
@@ -1180,7 +1134,7 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
 - Everything is in its row in the filters list, and it has no settings bar: the plot, Keep
   (Low-pass, High-pass, Band-pass), the band, Sharpness and Show on FFT.
 - The plot shows the image's radial FFT in grey and the filter's response in blue, against
-  spatial frequency in 1/nm. The part being removed is darkened. It is 84 points tall in the row.
+  spatial frequency in 1/nm. The part being removed is darkened.
 - **The band** is one slider with two handles: the smallest and the largest feature kept, shown
   above it in nm. Drag a handle, or click the track to move the nearer one; the two never cross.
   Low-pass and High-pass have one cut-off, so they show one ordinary slider. The blue lines on the
@@ -1212,8 +1166,8 @@ the scan-line filter can't fix it.
   about 30 px along the line is too fast to measure this way and is left alone, with the reason.
 - A vertical wobble is measured too, and corrected only if you choose Sideways + vertical and
   one is clearly present.
-- Its first result takes about 0.2 s at 4k with all threads. After that, moving Strength reuses
-  the measurement.
+- Its first result takes a fraction of a second on a 4k image. After that, moving Strength
+  reuses the measurement.
 
 **Scan-line correction** works along the fast-scan direction and has two independent parts:
 - **Brightness.** Compares each line's level (the mean of the middle half of its values) with a
@@ -1226,49 +1180,27 @@ the scan-line filter can't fix it.
   between atom rows, are left alone. The second line from each end uses the one line on either
   side. The first and last lines have neighbours on one side only: their offset from the next
   line is measured and the usual step between lines at that end is taken off.
-- **Shift is off by default.** On 14 real HAADF images with known line errors added, Shift
-  removed them on 6, did nothing on 3, and left more error than was put in on 5, including both
-  15 Mx images.
+- **Shift is off by default.** On real HAADF images with known line errors added, it removed
+  them on fewer than half and made some worse, especially at high magnification (15 Mx).
 
 **How it stays live:**
-- All filter work runs on background threads (at lower priority on Windows). The window only
-  sends the new settings and collects results.
-- A new setting cancels whatever was running, between rows of pixels.
+- All filter work runs in the background, at lower priority, so the window stays smooth.
+- A new setting cancels whatever was running.
 - While a slider moves you see a preview:
   - zoomed in, the visible region at full resolution, for filters that only look at nearby
     pixels;
   - otherwise the whole image at reduced size (about 1,000 px across).
-- The full-resolution result starts when the slider is released, or after it has rested for
-  150 ms. It replaces the preview once it has been copied to the GPU, a few MB per frame.
+- The full-resolution result starts when the slider is released, or after it has rested for a
+  moment, and replaces the preview when ready.
 - Each filter's result is stored. Changing a filter recomputes only from that filter upward, and
   switching a filter off or on usually needs no computing at all.
 - The FFT filter, Wiener / ABSF, Bragg, Despike, Wiener (local), Strain (GPA) and scan-line
   correction also keep the part of their work their sliders don't change (for Despike and Wiener
   (local), all but Radius and the window shape; for Strain, Output, Axes and Reference; for
-  scan-line correction, each line's shift, so Strength), for the last two images (the preview's
-  and the full one), on images up to a little over 4096 × 4096: moving a slider again takes a half
-  to a quarter as long.
+  scan-line correction, each line's shift, so Strength), on images up to a little over
+  4096 × 4096: moving one of those sliders again takes a half to a quarter as long.
 - Stored results are limited to 4 GB, dropping the least recently used.
 
 **Slow filters** (Patch-PCA, Noise2Void) run in the background with Run, Stop and progress in
 their row; each step updates the view through the filters above, and Stop keeps the latest
 result.
-
-## Screenshots
-
-`docs/screenshots/`, kept on Nick's machines only (it isn't in the repository), has fourteen
-window captures. They show an older layout:
-
-- dark grid;
-- online-only files;
-- light list;
-- an 11-channel file in inferno;
-- DM files in viridis with big tiles;
-- the 16k image (tiled);
-- a series with its controls;
-- `layers_after`, `layers_before`: a 4096² image with three filters, and its original;
-- `layers_scanlines_entropy`: scan-line correction and local entropy;
-- `layers_fft_filter`: the FFT filter with its plot;
-- `layers_mains`: the mains filter on `HAADF_15MX_0042.dm4`;
-- `video_layers`: a processed video, with the finished frames marked under the frame slider;
-- `layers_patch_pca`: Patch-PCA on Auto, with its plot.

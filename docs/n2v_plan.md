@@ -1,10 +1,11 @@
 # Noise2Void in the viewer: plan
 
-Built 27 Nov: the view, the filter and the trainer (`crates/n2v_train`). Background,
-measurements and the choice of libtorch are in `PLANNING.md` ("Experiment 1 results", "Noise2Void and GPU"); the test program it grows from is
-`experiments/n2v_tch`. Points marked **Guess** are best guesses for Nick to confirm or change.
+Built: the view, the filter and the trainer (`crates/n2v_train`). Background, measurements and
+the choice of libtorch are in `PLANNING.md` ("Experiment 1 results", "Noise2Void and GPU"); the
+test program it grows from is `experiments/n2v_tch`. Points marked **Guess** were built as
+guessed, for Nick to confirm or change.
 
-## Nick's answers (27 Nov)
+## Nick's answers
 
 - Quick (lr 1e-3, 500 steps) is a preset. Every preset setting can be changed.
 - Steps is the most a run takes; Stop ends it early.
@@ -69,14 +70,15 @@ All start from the n2v_stem settings (`../n2v_options/src/n2v_stem/presets/`): U
 
 ## Live view
 
-- A training step takes 43 ms; denoising 1024² takes 0.06-0.1 s, 4096² about 1 s (RTX 4080
-  SUPER). On an RTX 5090 (28 Nov): a step 27.5 ms; denoising in bfloat16 1024² 18 ms and 4096²
-  277 ms, in float32 (older cards, or `N2V_FLOAT32=1`) 512² 12 ms, 1024² 38 ms, 2048² 125 ms,
-  4096² 487 ms, 1024² with Average flips 118 ms. On a Ryzen 9 9950X's processor (32 threads,
-  bfloat16): a step 0.55 s, denoising 1024² 0.24 s (`crates/n2v_train/README.md`). The image
-  updates about once a second. Up to 2048² the whole image is denoised each time; larger images
-  update only the part on screen (plus 64 px of context), and the whole image when training
-  ends or stops.
+- The image updates about once a second. Up to 2048² the whole image is denoised each time;
+  larger images update only the part on screen (plus 64 px of context), and the whole image when
+  training ends or stops.
+- Speeds (more in `crates/n2v_train/README.md`):
+  - RTX 4080 SUPER: a training step 43 ms; denoising 1024² 0.06-0.1 s, 4096² about 1 s.
+  - RTX 5090: a step 27.5 ms; denoising in bfloat16 1024² 18 ms and 4096² 277 ms; in float32
+    (older cards, or `N2V_FLOAT32=1`) 512² 12 ms, 1024² 38 ms, 2048² 125 ms, 4096² 487 ms, 1024²
+    with Average flips 118 ms.
+  - Ryzen 9 9950X's processor (32 threads, bfloat16): a step 0.55 s, denoising 1024² 0.24 s.
 - **Guess:** Continue runs a further Steps from the current weights with a fresh schedule.
 
 ## Models
@@ -198,7 +200,7 @@ All with tiny images and few steps (a minute at most per test):
   messages), so the viewer's tests need neither libtorch nor a card.
 - Same image and settings as n2v_stem for 200 steps: losses in the same range.
 
-Results (27 Nov, RTX 4080 SUPER):
+Results (RTX 4080 SUPER):
 
 - Masking (struct length 1 and 5) against n2v_stem's `masking.mask` with the same blind pixels:
   largest difference 2.8e-9. Blur against n2v_stem's at radius 6 and 30: no difference.
@@ -214,11 +216,12 @@ Results (27 Nov, RTX 4080 SUPER):
   same image exactly.
 - Not done yet: the 200-step comparison with n2v_stem on the same real image.
 
+Other platforms: the Mac's GPU (MPS) is built and run on an M4 Pro (`crates/n2v_train/README.md`,
+"Mac"). On the Ubuntu PC the trainer is checked on the processor, and training on the NVIDIA card
+works.
+
 ## Later
 
-- Mac (MPS): built and run on an M4 Pro, 29 Nov 2026 (`crates/n2v_train/README.md`, "Mac"). The
-  Ubuntu PC is done (27 Nov 2026, in `TODO.md`): the trainer checked on the processor, and
-  training on the NVIDIA card works.
 - BatchNorm folded into the convolutions for denoising on CUDA and the processor too (10 % in
   float32 on the Mac, the output the same to 5e-5): not timed there yet.
 - Struct length Auto: measure the noise correlation along the scan line from the power

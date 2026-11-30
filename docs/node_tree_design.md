@@ -1,11 +1,12 @@
 # Filters as a node tree: an optional advanced mode
 
-Status: design for Nick (28 Nov 2026). Built on 29 Nov: any filter can read a second level of
-its stack (step 1's engine part), the joins Mask and Blend (step 2), and Nodes in the Filters
-panel, the stack shown as boxes with a wire for each second level (a first part of step 3:
-it shows and selects; branches, joins drawn by hand and outputs are still to come). Nick: "branching filters, like a
-node tree, as an advanced option could be interesting: processing different channels and
-applying them as masks for others with mix sliders. A big rework, so OK for now."
+Status: design for Nick, partly built (see "Built so far"): any filter can read a second level
+of its stack, the joins Mask and Blend, and a Nodes view of the stack that shows and selects.
+Branches, joins drawn by hand and outputs are still to come.
+
+Nick asked for it: "branching filters, like a node tree, as an advanced option could be
+interesting: processing different channels and applying them as masks for others with mix
+sliders. A big rework, so OK for now."
 
 ## What it adds
 
@@ -48,10 +49,10 @@ special.
 
 ## On screen
 
-- **Filters panel:** a "Tree" switch beside the list, off by default.
-- **The tree:** drawn in the main area in place of the image while it is being edited, or in
-  the bottom panel. Nodes are boxes with their main setting; a wire is dragged from one box's
-  output to another's input.
+- **Filters panel:** a switch between List and Nodes, List by default. Built.
+- **The tree:** nodes are boxes with their main setting; a wire is dragged from one box's output
+  to another's input (not built). Where it is drawn while editing is open (below); for now it is
+  in the Filters panel, in place of the list.
 - **Selecting a node:** shows its settings in the bar under the image, and its result on
   screen, with Before, After and Residual as for a filter now.
 - **Outputs:** each output node is a pane; two outputs make two panes side by side.
@@ -69,7 +70,9 @@ special.
 Steps 1 and 2 are useful on their own and carry little risk. Step 3 is the large one: a node
 editor (egui has some, such as egui-snarl, to try first rather than writing one).
 
-## Built, 29 Nov
+## Built so far
+
+Step 1's engine part, step 2's joins, and a first part of step 3:
 
 - **Second levels for every filter.** The engine works out the level a filter names
   (`Filter::second_input`) for any filter, not only slow ones; video and saving already did.

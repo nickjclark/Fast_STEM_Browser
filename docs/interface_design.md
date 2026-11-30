@@ -1,8 +1,8 @@
 # Interface design
 
 **Status:** the main screen is built, as described below; how to use it is in `docs/viewer.md`. How
-it looks is for Nick to judge. Patch-PCA's and Bragg's specialised views are built; the others are
-designed one at a time with Nick (`docs/tool_views.md`).
+it looks is for Nick to judge. The specialised views of Patch-PCA, Bragg, Strain (GPA) and
+Noise2Void are built; the others are designed one at a time with Nick (`docs/tool_views.md`).
 
 **Set aside:** the floating tool windows (`docs/archive/tool_windows.md`), because they cover the image and
 browser and repeat the settings. Their maths and plots move into the specialised views below.
@@ -107,9 +107,9 @@ Channel mix stay in the layer row.
 8. **Left and Right change file**, Up and Down change frame. New controls are visible buttons, not new keys. Esc backs out.
 9. **Empty states say what to do**, in one line, where you would act.
 
-## Build plan for the main screen
+## How the main screen works
 
-Built in stages. Each is one commit, made only when it builds and all tests pass.
+All of this is built.
 
 ### (a) Panes and layout
 
@@ -277,12 +277,5 @@ are averaged is in `docs/viewer.md`, The FFT.
 ## To decide
 
 Open questions are in `TODO.md`, Decisions for Nick. The panel redesign's notes, other programs
-and Nick's answers are in `docs/archive/panel_redesign.md`; Nick chose to build straight into the
-app rather than a mock-up first.
-
-## Build order
-
-1. Main screen: panes, tools bar, compact layers, hidden info panels.
-2. Comparing: After, Before, Residual, both splits, shared pan and zoom, shared contrast.
-3. FFT: always visible and calibrated, follows you as you flick, with spot marks and a region tool.
-4. The specialised views, one at a time, each designed with Nick first.
+and Nick's answers are in `docs/archive/panel_redesign.md`. The build order that was here is in
+`docs/archive/design_history_2026-11.md`.

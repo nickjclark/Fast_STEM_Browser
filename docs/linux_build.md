@@ -1,6 +1,6 @@
 # Building and testing on Linux (Ubuntu)
 
-Builds on Ubuntu 26.04 with Rust 1.100. Running it is the test.
+Tested on Ubuntu 26.04 with Rust 1.100.
 
 ## Before starting
 
@@ -41,11 +41,12 @@ the desktop's portal (`xdg-desktop-portal`, part of a normal Ubuntu desktop).
 
 ## Build
 
-From the project folder:
+Make the folder first (the script stops if it isn't there), then, from the project folder:
 
 ```
+mkdir -p "$HOME/STEM Viewer"
 bash scripts/build_linux.sh
-bash scripts/build_linux.sh "/local/disk/STEM Viewer"    # a folder of your choice
+bash scripts/build_linux.sh "/local/disk/STEM Viewer"    # or a folder of your choice
 ```
 
 The first build takes a few minutes. It makes
@@ -115,8 +116,8 @@ add-on goes in a `Noise2Void add-on` folder beside the viewer when that folder c
 otherwise in one they choose.
 
 The viewer runs as each user, so it can never write to `/opt/stem-viewer`, even for an admin.
-For now the install script can install the add-on once for everyone. This needs the build
-folder, so it is no use to people given the viewer (see `TODO.md`):
+The install script can install the add-on once for everyone. It copies it from the folder the
+script is given, so it works on the computer the viewer was built on:
 
 1. In the viewer, install the add-on and, when it asks for a folder, choose the build folder
    (the one given to the build script). It makes `Noise2Void add-on` inside it.

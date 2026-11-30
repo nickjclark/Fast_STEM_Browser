@@ -1,7 +1,6 @@
 # Compare and several channels: one design
 
-Status: proposal for Nick (28 Nov 2026). Nothing here is built. Compare is built after Nick has
-seen this.
+Status: proposal for Nick. Not built yet; Compare is built after Nick has seen this.
 
 Two requests share one need, more than one image on screen at once:
 - **Compare:** two files side by side.
@@ -68,7 +67,7 @@ in it.
 
 ## Later: the node tree
 
-In the node tree (set aside, `TODO.md`):
+In the node tree (`docs/node_tree_design.md`; a first part is built, panes as outputs are not):
 - a pane is a node's output;
 - an overlay is a mix node;
 - a mask from one channel applied to another is a node between them.

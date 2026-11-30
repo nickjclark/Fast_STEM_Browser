@@ -1,8 +1,8 @@
 # What to see while tweaking each tool
 
-Status: proposal for Nick, written overnight 24 to 25 November 2026. Nothing here is decided
-unless it says built. Each tool gets a view made for its own job; there is no shared frame.
-Options set aside are kept with the reason.
+Status: proposals for Nick, tool by tool. Nothing here is decided unless it says built. Each tool
+gets a view made for its own job; there is no shared frame. Options set aside are kept with the
+reason.
 
 ## What every layer already has (built)
 
@@ -26,11 +26,11 @@ What you need to see depends on what the setting controls.
 - A measurement across the image (a line profile over a few columns) shows sharpness and
   contrast as numbers rather than by eye.
 
-Each tool opens on the view that suits its main setting, as Bragg opens on the FFT (built 28 Nov;
-the list is in `docs/viewer.md`, Comparing).
+Each tool opens on the view that suits its main setting, as Bragg opens on the FFT (built; the
+list is in `docs/viewer.md`, Comparing).
 
 In Split image, a line profile is plotted for both halves on one plot, Before and After in two
-colours, so the effect of a setting on column contrast and width reads directly. Built overnight.
+colours, so the effect of a setting on column contrast and width reads directly. Built.
 
 ## Each tool
 
@@ -54,13 +54,14 @@ Settings: Threshold, Radius. Want: the spikes it replaced marked on the image (a
 Patch-PCA's Peaks), and their count, so the threshold can be set to catch the spikes and nothing
 else. Missing: both. The Marks view is built and would take little to reuse.
 
-### Patch-PCA (built overnight)
+### Patch-PCA (built)
 Peaks (on its input, following the peak settings live), Components (variance plot, components and
 example patches, large) and Component maps (each patch coloured by one component's weight), and
-Before showing where the patches come from. Still to do, from the Python app's steps: flicking
-through components one at a time with the eigen-template large. Built overnight: leaving out
-single components (right-click), the centre spike fix. Built overnight: the square one patch covers, drawn round the peak under
+Before showing where the patches come from. Also built: leaving out single components
+(right-click), the centre spike fix, and the square one patch covers, drawn round the peak under
 the pointer in the Peaks view. Starting to drag Peak distance or Peak threshold opens Peaks.
+Still to do, from the Python app's steps: flicking through components one at a time with the
+eigen-template large.
 
 ### FFT filter (radial)
 Settings: Keep, Smallest and Largest feature kept, Sharpness. Nick's spec: the FFT with its radial
@@ -72,21 +73,21 @@ Gaussian shape and the choice of shape (`docs/viewer.md`, FFT filter); its code 
 main area while the layer is selected.
 
 ### Wiener / ABSF
-One filter since 28 Nov (Nick: the same idea on the power or the amplitude). Settings: Strength;
+One filter (Nick: the same idea on the power or the amplitude). Settings: Strength;
 Method, Power (Wiener) or Amplitude (ABSF), in the bottom bar. Want: the radial profile with the
 noise level it measured (built, in the settings bar); Split FFT (opens on it); Residual.
 
 ### FFT peak mask (Bragg)
-Rebuilt 25 Nov (`docs/bragg_design.md`): the FFT of its input beside the image, apertures placed
+Built (`docs/bragg_design.md`): the FFT of its input beside the image, apertures placed
 by hand as spots, hexagons or rectangles with their orders, fitted with the engine's lattice fit,
 Keep and Remove, twist and moiré, boxes and polygons drawn on the FFT. Residual shows what lies between the
 lattice spots. Outputs shows each output side by side. Automatic picking stays set aside: on a
 real WS2 image it picked 106 spots.
 
 ### Strain (GPA)
-Settings: Output, Mask, Axes; its two spots come from a Bragg lattice. Maps (built 28 Nov): every
-map at once, strain and rotation in a diverging map, shear in OKLCH with its key. Reference:
-Whole image, or an Area drawn on the image (built 28 Nov). Missing: the main view in a diverging
+Settings: Output, Mask, Axes; its two spots come from a Bragg lattice. Maps (built): every map at
+once, strain and rotation in a diverging map, shear in OKLCH with its key. Reference: Whole
+image, or an Area drawn on the image (built). Missing: the main view in a diverging
 map for strain.
 
 ### Background flatten
@@ -148,4 +149,5 @@ Split FFT) now do what a tool window's Removed and FFT views did.
 
 1. Patch-PCA: Nick tries it; then component flicking (leaving components out is done).
 2. Despike's marks, and Gaussian's ring on the FFT (both small).
-3. Bragg's rewrite, with lattice-assisted picking: done, as of 28 Nov 2026 (`docs/bragg_design.md`).
+
+Bragg's rewrite, with lattice-assisted picking, was third: done (`docs/bragg_design.md`).

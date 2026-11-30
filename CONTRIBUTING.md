@@ -35,15 +35,22 @@ that is in no menu. A filter that changes the image's size implements `output_in
 cargo test --workspace
 ```
 
-Tests generate their own data. Tests marked `#[ignore]` need the Noise2Void trainer or network
-access: `cargo test -- --ignored`.
+Tests generate their own data. Two tests are marked `#[ignore]`: the real Noise2Void trainer
+(`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program) and the add-on's
+download (`crates/engine/tests/n2v_addon.rs`, about 200 MB). Run them with
+`cargo test -p browse_core -- --ignored`.
+
+The trainer is outside the workspace and has its own tests: see
+[crates/n2v_train/README.md](crates/n2v_train/README.md). The Python checks against the Python
+app and HyperSpy are described in [crates/pca/README.md](crates/pca/README.md) and
+[crates/save/README.md](crates/save/README.md); they read sample files kept outside the project.
 
 ## Timing
 
 The timing programs are in `crates/engine/examples/` (each says how to run it at the top). On
 Windows the viewer gets its memory from mimalloc: a timing program measures what the viewer does
-only if it does too, with the four lines at the top of `examples/layers_bench.rs` (the allocator,
-and `browse_core::tune_memory()` first in `main`).
+only if it does too, with the lines marked "Memory from mimalloc" in `examples/layers_bench.rs`
+(the allocator, and `browse_core::tune_memory()` first in `main`).
 Switches for comparing paths on one computer:
 
 | Variable | Effect |
@@ -53,7 +60,7 @@ Switches for comparing paths on one computer:
 | `STEM_4D_BIN=N` | Hold a 4D file binned at least N x N, with the full-size copy packed beside it (to test that on a small file; `--bench-4d` in `docs/viewer.md`) |
 | `STEM_FFT_THREADS=N` | FFTs on at most N threads (8 by default; `examples/fft_speed.rs`) |
 | `N2V_FLOAT32=1` | Noise2Void in float32, not bfloat16 |
-| `FOURD_HANDLES=1` | 4D files read through file handles, as from a share |
+| `FOURD_HANDLES=1` | 4D files read through file handles, as from a share (`examples/fourd_check.rs`) |
 
 ## Style
 
@@ -65,5 +72,8 @@ Switches for comparing paths on one computer:
 ## Pull requests
 
 Branch from `main` and open a pull request. One change per pull request.
+
+Anything given to other people is built with the scripts in `scripts/` (see the build notes),
+which remove the builder's folder paths from the programs.
 
 Releases: [docs/releasing.md](docs/releasing.md).

@@ -24,7 +24,8 @@ the C++ workload first.
 cargo build --release
 ```
 
-The program is `target/release/stem_browser`. Platform notes, release builds and installation:
+The program is `target/release/stem_browser` (or in the `release` folder of `CARGO_TARGET_DIR`,
+if that is set). Platform notes, release builds and installation:
 [Windows](docs/windows_build.md), [macOS](docs/mac_build.md), [Linux](docs/linux_build.md).
 
 Noise2Void training uses a separate program, [`crates/n2v_train`](crates/n2v_train/README.md),

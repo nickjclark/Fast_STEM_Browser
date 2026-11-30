@@ -104,7 +104,8 @@ lattice type for square lattices (use rectangular). The moiré of two lattices i
 What it offers:
 
 - Magnification, detector, dwell time, voltage, date and time, image size, pixel size and frame
-  count, for DM3, DM4 and Velox EMD (old and new layouts), without reading pixel data.
+  count, for DM3, DM4 and Velox EMD (old and new layouts), without reading pixel data. HyperSpy
+  and TIFF files are read too; the checks below were on DM and EMD files.
 - A field the file doesn't record is empty. Nothing is guessed.
 - An online-only Dropbox or OneDrive file is refused before it is opened. A damaged file gives an
   error.
@@ -133,5 +134,5 @@ an ambiguous date, the date is left empty and the text is kept separately.
 
 EMD times are given in UTC, because the file doesn't say which time zone the microscope was in.
 
-Not done yet: the reader's channel-naming code is private, so this module has its own copy of the
-Velox display-name lookup. The two could be merged later.
+Names of the images in a Velox file come from the reader's own lookup (`reader::emd_labels`), so
+Info and the channel list agree.

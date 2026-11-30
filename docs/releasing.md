@@ -3,7 +3,9 @@
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) on Windows, macOS
 (Apple silicon) and Linux.
 
-1. Set the version in every `Cargo.toml` (`app/` and `crates/*/`) and commit.
+1. Set the version in every `Cargo.toml` (`app/` and `crates/*/`). Bring both `Cargo.lock`
+   files up to date (`cargo update --workspace` in the project folder and in `crates/n2v_train`),
+   as the builds use `--locked`. Commit.
 2. Tag and push:
 
    ```
@@ -11,15 +13,16 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) on Window
    git push origin v0.1.0
    ```
 
-3. When the workflow finishes (about 20 minutes), a draft release has three downloads. Check
-   them, write the notes, and publish it under **Releases**.
+3. The workflow builds and runs the tests on each platform; a failing test stops the release.
+   When it finishes (about 20 minutes), a draft release has three downloads. Check them, write
+   the notes, and publish it under **Releases**.
 
 To build without releasing, run the workflow from the **Actions** tab.
 
 | Download | Contents |
 |---|---|
 | `...-windows-x64.zip` | `stem_browser.exe`, `n2v_train.exe`, Microsoft's C++ runtime DLLs |
-| `...-macos-arm64.zip` | `STEM Viewer.app`, with the trainer inside. Unsigned |
+| `...-macos-arm64.zip` | `STEM Viewer.app`, with the trainer inside. Not signed by a registered developer |
 | `...-linux-x64.tar.gz` | `stem_browser`, `n2v_train`, `install_linux.sh`. Ubuntu 22.04 or newer |
 
 Each also holds `LICENSE` and `THIRD_PARTY_NOTICES.md`. Noise2Void's libraries aren't

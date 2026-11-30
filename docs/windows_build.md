@@ -13,7 +13,7 @@ How to use the viewer, and its command-line options, are in [viewer.md](viewer.m
 
 Keep the build folder outside the project when the project is in a synced folder (Dropbox,
 OneDrive): set the user environment variable `CARGO_TARGET_DIR`, for example to
-`C:\STEM Viewer\build`. From the project folder:
+`C:\STEM Viewer\build`. In a Command Prompt, from the project folder:
 
 ```
 set RUSTFLAGS=-C target-feature=+crt-static
@@ -33,14 +33,27 @@ messages there. PowerShell doesn't wait for a windowed program, so scripts that 
 ## Sharing a build
 
 Rust stores source file paths in the program for its error messages, so a normal build contains
-the Windows user name. Anything shared must be built with `scripts/build_share.ps1`, which removes
-those paths and stops with an error if one of those folders, or the user name as a folder name,
-is still there. It also builds the
-Noise2Void trainer (`n2v_train.exe`) when `LIBTORCH` names an unzipped libtorch 2.9.0 (see
-`crates/n2v_train/README.md`), and puts Microsoft's C++ runtime beside it.
+the Windows user name. Anything shared must be built with `scripts/build_share.ps1`. In
+PowerShell, from the project folder:
+
+```
+.\scripts\build_share.ps1
+```
+
+It removes those paths and stops with an error if one of those folders, or the user name as a
+folder name, is still there. The programs go in `build-share\release`, beside the folder named by
+`CARGO_TARGET_DIR` (`C:\STEM Viewer\build-share\release` when that isn't set), apart from
+everyday builds.
+
+It also builds the Noise2Void trainer (`n2v_train.exe`) when `LIBTORCH` names an unzipped
+libtorch 2.9.0 (see `crates/n2v_train/README.md`), and puts Microsoft's C++ runtime beside it.
+With `LIBTORCH` unset it looks in `C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch`; with no
+libtorch there, the trainer is left out with a warning.
 
 CMasher is under the BSD 3-Clause licence, which is compatible with this project's GPL-3. Its notice
 and matplotlib's are in `THIRD_PARTY_NOTICES.md`. **Put that file next to the program in any copy
-that is passed on.** `scripts/build_share.ps1` doesn't copy it yet.
+that is passed on.** `scripts/build_share.ps1` doesn't copy it.
+`python scripts/third_party.py <folder>\THIRD_PARTY_NOTICES.md` writes it with every Rust
+library's licence added, as in the release downloads.
 
 Managed university PCs may block the unsigned program (`PLANNING.md`, Experiment 4).

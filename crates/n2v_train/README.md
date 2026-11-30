@@ -14,9 +14,11 @@ Mac's GPU when there is one.
 
 ## Build (Windows)
 
-Built against the CPU-only libtorch 2.9.0 in `C:\STEM Viewer\libtorch\2.9.0-cpu\libtorch`
-(`libtorch-win-shared-with-deps-2.9.0+cpu.zip` from pytorch.org). The CUDA package in
-`C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch` builds the same program; both have been tried.
+Built against the CPU-only libtorch 2.9.0 (`libtorch-win-shared-with-deps-2.9.0+cpu.zip` from
+pytorch.org), here unzipped in `C:\STEM Viewer\libtorch\2.9.0-cpu\libtorch`. The CUDA package
+(here `C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch`) builds the same program; both have been
+tried. Use your own folders, outside any synced folder. For a build to give to other people,
+use `scripts/build_share.ps1` instead (`docs/windows_build.md`).
 
 ```
 cd crates/n2v_train
@@ -42,13 +44,14 @@ denoises in float16 with BatchNorm folded into the convolutions (`net.rs`). `N2V
 forces float32. The log says why
 the CUDA library wasn't loaded when it wasn't.
 
-On a Ryzen 9 9950X (32 threads; 4 threads in brackets), against float32 channels-first:
-- a training step (batch 16, crop 256): 0.55 s (0.93 s), was 1.24 s (1.89 s);
-- denoising 1024 x 1024: 0.24 s (0.34 s), was 0.54 s (0.81 s);
-- the output changes by 0.33 at most and 0.015 typically on an image of mean 109.
+On a Ryzen 9 9950X (32 threads; 4 threads in brackets), bfloat16 channels-last against float32
+channels-first:
+- a training step (batch 16, crop 256): 0.55 s (0.93 s) against 1.24 s (1.89 s);
+- denoising 1024 x 1024: 0.24 s (0.34 s) against 0.54 s (0.81 s);
+- the output differs by 0.33 at most and 0.015 typically on an image of mean 109.
 
-On an RTX 5090, denoising in bfloat16 is twice as fast as float32: 1024 x 1024 in 18 ms (was 38),
-4096 x 4096 in 277 ms (was 487).
+On an RTX 5090, denoising in bfloat16 is twice as fast as float32: 1024 x 1024 in 18 ms against
+38, 4096 x 4096 in 277 ms against 487.
 
 The files it needs from the Windows `lib` folder (tried with only these present):
 
@@ -88,7 +91,7 @@ BatchNorm itself (checked against batch_norm: the same output, the statistics wi
 Denoising runs in float16 with BatchNorm folded in, and a pass that overflows float16 is done
 again in float32. The weights are cast in one go: each small cast on MPS waits about 0.3 ms.
 
-On the M4 Pro (`../../STEM_Viewer_testing/n2v_speed.py`):
+On the M4 Pro (`n2v_speed.py`, in a testing folder kept outside the project):
 
 | | float32 | bfloat16 training, float16 denoising |
 |---|---|---|
@@ -107,10 +110,9 @@ the Mac's GPU (an `error` naming the op). drive.py needs numpy.
 
 ## Linux
 
-Checked on the Ubuntu PC with the CPU-only package, on the processor: everything below, and the
+Checked on Ubuntu with the CPU-only package, on the processor: everything below, and the
 viewer's test of the real trainer (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming
-the program and `--ignored`). With the NVIDIA add-on, training on the card works too (Nick, 27 Nov
-2026).
+the program and `--ignored`). With the NVIDIA add-on, training on the card works too.
 
 Build it with `scripts/build_linux.sh` and `LIBTORCH` set (`docs/linux_build.md`), which also
 removes this computer's folder paths from the C++ part; a plain `cargo build` leaves libtorch's
@@ -124,9 +126,9 @@ LD_LIBRARY_PATH="$LIBTORCH/lib" "<folder>/n2v_train" < /dev/null
 
 `readelf` should list `libc10.so` and `libtorch_cpu.so` and no `libtorch_cuda.so`. With the CUDA
 package's `lib` on LD_LIBRARY_PATH and NVIDIA's driver installed, `ready` should say
-`"gpu": "cuda"` and the card's name. On the Ubuntu PC, `cargo test` also needs `CARGO_HOME`,
-`RUSTUP_HOME` and `CARGO_TARGET_DIR` (see `docs/linux_build.md`), and the Python with numpy for
-drive.py is the conda environment `~/.conda/envs/default`.
+`"gpu": "cuda"` and the card's name. Where Rust is installed in a folder of its own
+(`docs/linux_build.md`), `cargo test` also needs `CARGO_HOME`, `RUSTUP_HOME` and
+`CARGO_TARGET_DIR` set. drive.py needs a Python with numpy.
 
 ## Checks
 

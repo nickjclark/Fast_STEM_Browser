@@ -4,7 +4,7 @@
 
 - [viewer.md](viewer.md): user manual
 - [windows_build.md](windows_build.md), [mac_build.md](mac_build.md),
-  [linux_build.md](linux_build.md): building and installing
+  [linux_build.md](linux_build.md): building, installing and what to check
 
 ## Developer
 
@@ -13,6 +13,7 @@
 - [spectrum_engine.md](spectrum_engine.md): spectrum images
 - [n2v_plan.md](n2v_plan.md): Noise2Void and the trainer protocol
 - [releasing.md](releasing.md): making a release
+- [CONTRIBUTING.md](../CONTRIBUTING.md): setting up, tests, adding a filter
 - [crates/pca](../crates/pca/README.md), [crates/save](../crates/save/README.md),
   [crates/n2v_train](../crates/n2v_train/README.md)
 
@@ -26,4 +27,4 @@
   screen
 - [node_tree_design.md](node_tree_design.md): filters as a node tree, an optional advanced mode
 - [PLANNING.md](../PLANNING.md): early decisions and experiments
-- [archive/](archive/): dated notes and reviews
+- [archive/](archive/): dated notes, reviews, finished to-do items and design history

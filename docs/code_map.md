@@ -57,7 +57,7 @@
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
-| Filters that change the size (Crop, Bin, Rotate; not offered in the window yet) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info` in `layers/mod.rs`; tests in `engine/tests/sizes.rs` |
+| Filters that change the size (Crop, Bin, Rotate; not in the window's menus) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info` in `layers/mod.rs`; tests in `engine/tests/sizes.rs` |
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
 | Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |
 | Reading files | `engine/src/reader.rs` (EMD via hdf5-pure in streaming mode, DM3/DM4 via openreadout-em, series, compressed files, the cache-bypass test switch); HyperSpy in `reader/hspy.rs`; TIFF in `reader/tif.rs` (the `tiff` crate decodes, except pixels of 1 to 15 bits, which are unpacked there; Velox's XML is read with roxmltree) |
@@ -68,7 +68,7 @@
 | Measuring, lattice fitting, metadata | `engine/src/measure.rs`, `lattice.rs`, `metadata.rs` |
 | 4D-STEM: reading MIB and HDF5 (file handles, a memory map for repeated passes), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` (see `docs/4dstem_design.md`) |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs` |
-| 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `Cube::hold_keeping`, `bin_with_full`); PCA and NMF over them in `reduce.rs` (`mod frames`) |
+| 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
 | 4D-STEM in the window: the pattern, detectors and their dragging, picks on either pane; results made again at full size once still (`full_result`, `twin`) | `app/src/fourd_ui.rs` |
 | Noise2Void: the view (training, live image, presets, models, the buttons at its foot) | `app/src/n2v_ui.rs` |
@@ -79,4 +79,18 @@
 | Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`, used by `engine/src/fourd/reduce.rs` too) |
 | Saving files | `save/`, and `engine/src/export.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
-| Programs that check or time the engine on real files, with no window (each file's first lines say how to run it) | `engine/examples/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`, `fourd_full_check`, `packed_check`; saving `export_check`; spectra `spectrum_check`. Also `pca/examples/pca_tool.rs`, `save/examples/roundtrip.rs`, `gpu/examples/speed.rs` |
+| Programs that check or time the engine on real files, with no window (each file's first lines say how to run it) | `engine/examples/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`, `fourd_full_check`, `packed_check`; saving `export_check`; spectra `spectrum_check` (and `spectrum_check.py`, which compares its output with HyperSpy). Also `pca/examples/pca_tool.rs`, `save/examples/roundtrip.rs`, `gpu/examples/speed.rs` |
+| Timing the window's drawing on the graphics card, and a filter on the card against the processor | `app/examples/`: `draw_speed`, `gpu_compare` |
+| Tests | Each crate's `tests/`; Python checks against the Python app, HyperSpy and other readers in `pca/verify/`, `save/verify/` and `n2v_train/check/` |
+
+## Scripts (`scripts/`)
+
+| Script | What it does |
+|---|---|
+| `build_share.ps1`, `build_mac.sh`, `build_linux.sh` | Builds to give to other people, with this computer's folder paths removed (see the build notes) |
+| `install_linux.sh` | Installs a Linux build for everyone on the computer |
+| `third_party.py` | Writes `THIRD_PARTY_NOTICES.md` with every Rust library's licence added |
+| `make_colormaps.py` | Writes the colour map tables in `crates/colormaps/` |
+| `make_test_files.py` | Writes synthetic Velox EMD files: very large images, multi-frame series |
+| `tiff_reference.py` | Writes the reference for the TIFF test from tifffile |
+| `check_filters.py`, `check_mains.py`, `check_save.py` | Compare filters (from `layers_dump`), the mains correction (from `mains_eval`) and File > Save with Python libraries |

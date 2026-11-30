@@ -104,15 +104,17 @@ Images are the best of 5 runs and the series a single run, on a PC doing other w
   readers only the first.
 - Float32 TIFF rounds integers above 16.7 million. Complex images can't be exported to TIFF.
 - PNG pixels and the scale bar's length are checked by numbers. How the bar and its label look
-  needs Nick's eye.
+  has to be judged by eye.
 
 ## Running the checks
 
-Build with `CARGO_TARGET_DIR` set outside Dropbox. `--offline` uses crates already on the PC.
+Build with `CARGO_TARGET_DIR` set outside any synced folder. `--offline` uses crates already on
+the PC. The program is `roundtrip` in the `release/examples` folder of `CARGO_TARGET_DIR`.
+`real` reads sample DM4 and EMD files from folders beside this project (paths in `examples/roundtrip.rs` and `verify/check.py`) and skips files kept online only.
 
 ```
 cargo build --offline -j 4 --release --example roundtrip
-roundtrip <out_dir> synth | real | safety | export | compress | speed
+roundtrip <out_dir> synth | real | safety | export | compress | speed | all
 python -B verify/check.py <out_dir> synth | real | export | speed
 ```
 
