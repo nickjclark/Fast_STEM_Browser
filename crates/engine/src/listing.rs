@@ -101,6 +101,12 @@ fn walk(root: &Path, dir: &Path, recursive: bool, keep_going: &dyn Fn() -> bool,
         if hidden_name(&e.file_name()) {
             continue;
         }
+        // A plain file that isn't an image is passed over by its name, without asking the disk
+        // about it: the entry's type comes with the listing, but on Mac and Linux its size and
+        // times are one more call each (slow on a network share, at every look for new files).
+        if e.file_type().is_ok_and(|t| t.is_file()) && !is_image_file(Path::new(&e.file_name())) {
+            continue;
+        }
         // On Windows the directory listing already carries size, times and attributes.
         let m = match e.metadata() {
             Ok(m) => m,
