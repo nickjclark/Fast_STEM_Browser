@@ -1,13 +1,13 @@
 //! Installing and removing the Noise2Void add-on (libtorch's libraries, from pytorch.org), in
-//! the Noise2Void view when it is missing and in Settings. See `browse_core::n2v::addon`.
+//! the Noise2Void view when it is missing and in Settings. See `fsb_engine::n2v::addon`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
 
-use browse_core::n2v::{self, addon};
-use browse_core::n2v::addon::{Addon, Kind, Package, Progress};
+use fsb_engine::n2v::{self, addon};
+use fsb_engine::n2v::addon::{Addon, Kind, Package, Progress};
 use eframe::egui::{self, RichText};
 
 use crate::App;

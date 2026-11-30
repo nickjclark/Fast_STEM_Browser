@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use browse_core::layers::{Filter, ImageInfo, Kind, ParamDef, Params};
+use fsb_engine::layers::{Filter, ImageInfo, Kind, ParamDef, Params};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
 use super::{ORIGINAL, Show, draw_eye};

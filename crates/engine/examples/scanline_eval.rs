@@ -1,11 +1,11 @@
 //! Scan-line correction on synthetic lattices with known errors:
-//!   cargo run --release -p browse_core --example scanline_eval
+//!   cargo run --release -p fsb_engine --example scanline_eval
 //!
 //! Reports how much of the known error is recovered, and how much of a clean lattice (with no
 //! scan errors at all) the correction would wrongly remove.
 
-use browse_core::layers::Stop;
-use browse_core::layers::scanline::{Options, correct};
+use fsb_engine::layers::Stop;
+use fsb_engine::layers::scanline::{Options, correct};
 
 /// Small repeatable random numbers.
 struct Rng(u64);

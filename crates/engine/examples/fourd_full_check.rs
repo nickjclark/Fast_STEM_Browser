@@ -1,6 +1,6 @@
 //! Times the full-size copy of a 4D-STEM file held binned (`Cube::hold_keeping`, `Held::full`):
 //! how long holding takes with packing, how small the packed frames are, and each full-size
-//! tool. `cargo run --release -p browse_core --example fourd_full_check -- <file> [hold bin]`
+//! tool. `cargo run --release -p fsb_engine --example fourd_full_check -- <file> [hold bin]`
 //!
 //! Times are also given scaled to a 254 x 255 scan (the 17 GB MoS2 scan) when the file is
 //! smaller, since a pass costs the same for every frame.
@@ -9,16 +9,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
-use browse_core::fourd::{self, Detector, Held, com, reduce, ssb};
-use browse_core::layers::Stop;
+use fsb_engine::fourd::{self, Detector, Held, com, reduce, ssb};
+use fsb_engine::layers::Stop;
 
-/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+/// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("a 4D-STEM file"));
     let bin: usize = args.get(2).map_or(4, |a| a.parse().unwrap());

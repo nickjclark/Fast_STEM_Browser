@@ -1,4 +1,4 @@
-# save_core: saving and exporting
+# fsb_save: saving and exporting
 
 A Rust library with no GUI. It saves images, series, channels and spectrum images, and exports
 them for other programs.
@@ -22,7 +22,7 @@ Files are saved as `.hspy`, HyperSpy's standard extension, and open with plain `
 ## API in brief
 
 ```rust
-use save_core::*;
+use fsb_save::*;
 
 let image = Signal::image("HAADF", h, w, &pixels).calibrated(0.0134, "nm");
 let report = save_hdf5(path, &[image], &Hdf5Options::default(), &Job::new())?;

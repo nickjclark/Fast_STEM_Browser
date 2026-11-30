@@ -1,6 +1,6 @@
 //! Read the key facts of every image file in a folder, without pixel data, and time it.
 //!
-//! cargo run --release -p browse_core --example meta_scan -- <folder> [max files] [max seconds] [output.tsv]
+//! cargo run --release -p fsb_engine --example meta_scan -- <folder> [max files] [max seconds] [output.tsv]
 //!
 //! Files that are online-only are counted and never opened.
 
@@ -8,8 +8,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use browse_core::listing;
-use browse_core::metadata::{self, MetaError};
+use fsb_engine::listing;
+use fsb_engine::metadata::{self, MetaError};
 
 fn opt<T: std::fmt::Display>(v: &Option<T>) -> String {
     v.as_ref().map_or("-".to_string(), |x| x.to_string())

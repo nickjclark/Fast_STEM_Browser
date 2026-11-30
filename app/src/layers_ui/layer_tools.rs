@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Weak};
 
-use browse_core::layers::fft_view::FftImage;
-use browse_core::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, pca_layer};
+use fsb_engine::layers::fft_view::FftImage;
+use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::rows::OpenLayer;
@@ -223,7 +223,7 @@ impl App {
         std::thread::Builder::new()
             .name("tool data".into())
             .spawn(move || {
-                browse_core::background_priority(1);
+                fsb_engine::background_priority(1);
                 let made = ask(f.as_ref(), &plane, &v, &inf, &Stop::flag(flag)).map(prepare);
                 let _ = tx.send(made);
                 c.request_repaint();
@@ -407,14 +407,14 @@ mod tests {
 
     #[test]
     fn a_view_of_small_pictures_has_them_worked_out() {
-        let reg = browse_core::layers::Registry::builtin();
+        let reg = fsb_engine::layers::Registry::builtin();
         // Bragg's Outputs and Strain's Maps were never asked for once.
         for id in ["bragg", "gpa", "patch_pca", "fft"] {
             assert!(wants_data(reg.get(id).unwrap().as_ref()), "{id}");
         }
         assert!(!wants_data(reg.get("gaussian").unwrap().as_ref()));
     }
-    use browse_core::layers::Value;
+    use fsb_engine::layers::Value;
 
     #[test]
     fn data_is_asked_for_again_only_when_something_changed() {

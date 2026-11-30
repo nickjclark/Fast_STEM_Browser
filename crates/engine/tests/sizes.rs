@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browse_core::layers::engine::{Engine, Published, Source};
-use browse_core::layers::video::process_plane;
-use browse_core::layers::*;
+use fsb_engine::layers::engine::{Engine, Published, Source};
+use fsb_engine::layers::video::process_plane;
+use fsb_engine::layers::*;
 
 /// Bins 2 x 2: half the size, twice the pixel size.
 struct Bin2;

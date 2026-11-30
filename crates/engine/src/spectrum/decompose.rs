@@ -1,9 +1,9 @@
-//! PCA of a spectrum image or a region of one, through the existing `pca_core` code.
+//! PCA of a spectrum image or a region of one, through the existing `fsb_pca` code.
 
 use std::ops::Range;
 
-use pca_core::decomp::RowSource;
-use pca_core::spectrum::{self, SpectrumPca, SpectrumSettings};
+use fsb_pca::decomp::RowSource;
+use fsb_pca::spectrum::{self, SpectrumPca, SpectrumSettings};
 use rayon::prelude::*;
 
 use super::access::to_f32;

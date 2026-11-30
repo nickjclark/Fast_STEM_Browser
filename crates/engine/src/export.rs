@@ -8,9 +8,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use openreadout_em::dm::DmDataset;
 use rayon::prelude::*;
-use save_core::render::{self, BarColour, Colormap, Contrast, Corner, RenderOptions, RgbaImage, ScaleBar};
-use save_core::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
-use save_core::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, RecipeValue, SaveError, Signal, Source, save_hdf5};
+use fsb_save::render::{self, BarColour, Colormap, Contrast, Corner, RenderOptions, RgbaImage, ScaleBar};
+use fsb_save::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
+use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, RecipeValue, SaveError, Signal, Source, save_hdf5};
 use serde_json::{Value, json};
 
 use crate::layers::bragg;

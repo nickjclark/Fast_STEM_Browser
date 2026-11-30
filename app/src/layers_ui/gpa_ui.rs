@@ -1,12 +1,12 @@
 //! Strain (GPA)'s reference area: the rectangle of the image whose typical lattice strain is
 //! measured against, drawn on the image. Stored in the filter's hidden Reference setting as
-//! fractions of the image (`browse_core::layers::gpa`); empty is the whole image.
+//! fractions of the image (`fsb_engine::layers::gpa`); empty is the whole image.
 //!
 //! Area in the settings bar arms a drag on the image, which draws the rectangle; the drag after
 //! that pans again. Whole image clears it.
 
-use browse_core::layers::Value;
-use browse_core::layers::gpa::REFERENCE;
+use fsb_engine::layers::Value;
+use fsb_engine::layers::gpa::REFERENCE;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 
 use super::rows::OpenLayer;

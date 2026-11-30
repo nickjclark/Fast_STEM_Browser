@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browse_core::loader::Loader;
-use browse_core::{reader, thumb};
+use fsb_engine::loader::Loader;
+use fsb_engine::{reader, thumb};
 use rust_hdf5::H5File;
 
 const H: usize = 37;

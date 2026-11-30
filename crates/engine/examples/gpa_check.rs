@@ -2,16 +2,16 @@
 //! first two spots, prints how far each map spreads, and writes the Maps view's pictures as PNG
 //! files for checking by eye. The image is only read; an online-only file is refused.
 //!
-//! cargo run --release -p browse_core --example gpa_check -- <image> <folder for the PNGs> [lattices] [mask]
+//! cargo run --release -p fsb_engine --example gpa_check -- <image> <folder for the PNGs> [lattices] [mask]
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use browse_core::lattice::{FftMap, FftOptions, find_lattices, spacing_and_angle};
-use browse_core::layers::{Filter, ImageInfo, Plane, Stop, Value, gpa};
-use browse_core::measure::Scale;
-use browse_core::metadata::{self, MetaError};
-use browse_core::reader;
+use fsb_engine::lattice::{FftMap, FftOptions, find_lattices, spacing_and_angle};
+use fsb_engine::layers::{Filter, ImageInfo, Plane, Stop, Value, gpa};
+use fsb_engine::measure::Scale;
+use fsb_engine::metadata::{self, MetaError};
+use fsb_engine::reader;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,13 +45,13 @@ fn main() {
     let plane = Plane::new(w, h, data);
     // The image itself, grey, at most 1024 px across.
     let k = w.max(h).div_ceil(1024).max(1);
-    let (small, sw, sh) = browse_core::layers::dsp::box_down(&plane.data, w, h, k);
-    let (lo, hi) = browse_core::layers::dsp::robust_range(&small);
+    let (small, sw, sh) = fsb_engine::layers::dsp::box_down(&plane.data, w, h, k);
+    let (lo, hi) = fsb_engine::layers::dsp::robust_range(&small);
     let rgba: Vec<u8> = small.iter().flat_map(|v| {
         let c = (((v - lo) / (hi - lo).max(1e-12)).clamp(0.0, 1.0) * 255.0) as u8;
         [c, c, c, 255]
     }).collect();
-    std::fs::write(out.join("image.png"), save_core::render::RgbaImage { width: sw, height: sh, rgba }.to_png().expect("png")).expect("written");
+    std::fs::write(out.join("image.png"), fsb_save::render::RgbaImage { width: sw, height: sh, rgba }.to_png().expect("png")).expect("written");
     for (n, f) in lattices.iter().enumerate() {
         let (d1, a1) = spacing_and_angle(f.g1);
         let (d2, a2) = spacing_and_angle(f.g2);
@@ -86,7 +86,7 @@ fn main() {
             let Some(rgba) = &tile.rgba else { continue };
             let name: String = tile.label.split("  ").next().unwrap_or("map").chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             let file = out.join(format!("lattice{}_{name}.png", n + 1));
-            let png = save_core::render::RgbaImage { width: tile.w, height: tile.h, rgba: rgba.clone() }.to_png().expect("png");
+            let png = fsb_save::render::RgbaImage { width: tile.w, height: tile.h, rgba: rgba.clone() }.to_png().expect("png");
             std::fs::write(&file, png).expect("written");
             println!("  {}  ->  {}", tile.label, file.display());
         }

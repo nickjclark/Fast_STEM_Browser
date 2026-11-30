@@ -26,7 +26,7 @@ From the project folder:
 bash scripts/build_mac.sh
 ```
 
-The first build takes a few minutes. It makes `STEM Viewer.app` in
+The first build takes a few minutes. It makes `Fast STEM Browser.app` in
 `~/Library/Caches/stem-viewer/apps` and shows it in Finder. It removes this Mac's folder paths from
 the program (and from the Noise2Void trainer, below), and stops with an error if one of those
 folders, or the user name as a folder name, is still in either.
@@ -53,7 +53,7 @@ Start with a folder that is fully stored on the Mac.
     (under `~/Library/CloudStorage`) sets on files kept online only and clears once they are
     downloaded.
 11. **Nothing saved:** with both options in File > Settings off, the viewer should leave nothing in
-    `~/Library/Application Support/stem_browser_proto` or `~/Library/Caches/stem_browser_proto`.
+    `~/Library/Application Support/Fast STEM Browser` or `~/Library/Caches/Fast STEM Browser`.
 
 ## The Noise2Void trainer
 

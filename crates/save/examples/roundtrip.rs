@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use save_core::csv::{LineProfile, export_profile};
-use save_core::render::{BarColour, Colormap, Contrast, Corner, RenderOptions, ScaleBar, clipboard_image, export_png};
-use save_core::tiff::{TiffDepth, TiffOptions, U16Scaling, export_tiff};
-use save_core::*;
+use fsb_save::csv::{LineProfile, export_profile};
+use fsb_save::render::{BarColour, Colormap, Contrast, Corner, RenderOptions, ScaleBar, clipboard_image, export_png};
+use fsb_save::tiff::{TiffDepth, TiffOptions, U16Scaling, export_tiff};
+use fsb_save::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 

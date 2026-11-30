@@ -24,7 +24,7 @@ the C++ workload first.
 cargo build --release
 ```
 
-The program is `target/release/stem_browser` (or in the `release` folder of `CARGO_TARGET_DIR`,
+The program is `target/release/fast_stem_browser` (or in the `release` folder of `CARGO_TARGET_DIR`,
 if that is set). Platform notes, release builds and installation:
 [Windows](docs/windows_build.md), [macOS](docs/mac_build.md), [Linux](docs/linux_build.md).
 
@@ -34,7 +34,7 @@ built against libtorch. It is optional.
 ## Usage
 
 ```
-stem_browser [folder]
+fast_stem_browser [folder]
 ```
 
 See the [user manual](docs/viewer.md).

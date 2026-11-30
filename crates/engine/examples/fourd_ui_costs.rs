@@ -1,13 +1,13 @@
 //! Times the work the 4D view does on the window's own thread, on its own and while PCA and
 //! NMF's matrix is made in the background, then after components arrive. No window.
 //!
-//! cargo run --release -p browse_core --example fourd_ui_costs -- <file>
+//! cargo run --release -p fsb_engine --example fourd_ui_costs -- <file>
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use browse_core::fourd::{self, Detector, com, prep, reduce};
-use browse_core::layers::Stop;
+use fsb_engine::fourd::{self, Detector, com, prep, reduce};
+use fsb_engine::layers::Stop;
 
 fn ms(t: Instant) -> String {
     format!("{:.1} ms", t.elapsed().as_secs_f64() * 1e3)
@@ -102,7 +102,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("a 4D-STEM file"));
     let c = fourd::open(&path).unwrap();
-    let room = browse_core::memory_free(0).map_or(u64::MAX, |r| r / 2);
+    let room = fsb_engine::memory_free(0).map_or(u64::MAX, |r| r / 2);
     let bin = c.bin_for(room).unwrap();
     let t = Instant::now();
     let held = Arc::new(c.hold(bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap());

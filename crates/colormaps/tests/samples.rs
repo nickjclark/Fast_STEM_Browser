@@ -1,7 +1,7 @@
 //! The tables against colours worked out separately from the CMasher and matplotlib packages.
 //! `samples.txt` is written by `scripts/make_colormaps.py`.
 
-use colormaps::Colormap;
+use fsb_colormaps::Colormap;
 
 #[test]
 fn the_tables_match_the_packages_at_sample_points() {

@@ -6,10 +6,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use browse_core::layers::{Plane, ViewKind};
-use browse_core::layers::engine::{CompareSide, Compared, Probe};
-use browse_core::layers::fft_view::Pixels;
-use browse_core::loader::Loaded;
+use fsb_engine::layers::{Plane, ViewKind};
+use fsb_engine::layers::engine::{CompareSide, Compared, Probe};
+use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::loader::Loaded;
 
 use crate::layers_ui::Stats;
 use crate::view;
@@ -450,7 +450,7 @@ mod tests {
 
     /// A two-frame image of 2 x 2 pixels.
     pub(crate) fn loaded(key: u64, channel: usize) -> Arc<Loaded> {
-        let meta = browse_core::thumb::ThumbMeta { w: 2, h: 2, frames: 2, ..Default::default() };
+        let meta = fsb_engine::thumb::ThumbMeta { w: 2, h: 2, frames: 2, ..Default::default() };
         Arc::new(Loaded { key, channel, path: Default::default(), meta, data: Arc::new(vec![0.0; 8]), nframes: 2, small: Vec::new(), small_wh: (0, 0), complete: true, shown_now: false, sorted: Vec::new(), hist: Vec::new(), hist_range: (0.0, 1.0), read_ms: 0.0, stats_ms: 0.0, version: 0 })
     }
 

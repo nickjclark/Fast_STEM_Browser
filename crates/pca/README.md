@@ -1,4 +1,4 @@
-# pca_core
+# fsb_pca
 
 A PCA library for STEM data, with no GUI. The viewer uses patch-PCA as a layer
 (`crates/engine/src/layers/pca_layer.rs`). Spectrum-image PCA runs in the engine
@@ -18,7 +18,7 @@ filled-in values come back in the result. Typing those values in gives the ident
 (there is a test for this).
 
 ```rust
-use pca_core::{Control, Setting, patch::{self, PatchSettings}};
+use fsb_pca::{Control, Setting, patch::{self, PatchSettings}};
 
 // Fully automatic
 let r = patch::run(&[&image], w, h, nm_per_px, &PatchSettings::default(), &Control::none(), &mut |_| {})?;
@@ -32,7 +32,7 @@ let again = r.model.rebuild(20, &[], 0, &Control::none())?;
 ```
 
 ```rust
-use pca_core::spectrum::{self, CubeSlice, SpectrumSettings};
+use fsb_pca::spectrum::{self, CubeSlice, SpectrumSettings};
 
 let cube = CubeSlice { data: &counts, nx, ny, ne };      // or your own block reader
 let pca = spectrum::fit(&cube, nx, ny, &SpectrumSettings::default(), &Control::none())?;

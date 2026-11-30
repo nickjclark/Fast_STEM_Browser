@@ -18,12 +18,12 @@ OneDrive): set the user environment variable `CARGO_TARGET_DIR`, for example to
 ```
 set RUSTFLAGS=-C target-feature=+crt-static
 cargo build --release
-"%CARGO_TARGET_DIR%\release\stem_browser.exe" "D:\some folder of images"
+"%CARGO_TARGET_DIR%\release\fast_stem_browser.exe" "D:\some folder of images"
 ```
 
 The folder at the end is optional: it is where the viewer starts.
 
-`RUSTFLAGS` builds Microsoft's C runtime into the program. The result, `stem_browser.exe`
+`RUSTFLAGS` builds Microsoft's C runtime into the program. The result, `fast_stem_browser.exe`
 (about 27 MB), needs only DLLs that come with Windows.
 
 On Windows the release build opens no command window. Started from a terminal, it prints its

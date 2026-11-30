@@ -1,7 +1,7 @@
 //! The Noise2Void view: training a network on the image shown, with the result live beside the
 //! original, and its settings, presets, loss plot and models in a panel on the right. It takes
 //! over the image area while open. Applying a model is the Noise2Void filter
-//! (`browse_core::n2v::filter`), added here with Use as filter.
+//! (`fsb_engine::n2v::filter`), added here with Use as filter.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use browse_core::layers::ImageInfo;
-use browse_core::layers::tool_data::{Chart, Series};
-use browse_core::loader::Loaded;
-use browse_core::n2v::client::{Frame, From, Session, State};
-use browse_core::n2v::filter::{Model, Noise2Void};
-use browse_core::n2v::{self, Preset, Settings};
+use fsb_engine::layers::ImageInfo;
+use fsb_engine::layers::tool_data::{Chart, Series};
+use fsb_engine::loader::Loaded;
+use fsb_engine::n2v::client::{Frame, From, Session, State};
+use fsb_engine::n2v::filter::{Model, Noise2Void};
+use fsb_engine::n2v::{self, Preset, Settings};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
 use rayon::prelude::*;
 use serde_json::Value as Json;
@@ -201,7 +201,7 @@ fn shrink(ctx: &egui::Context, w: usize, h: usize) -> usize {
 /// it goes in the texture. Where `v` has no value yet (NaN), `under` is shown dimmed: the original,
 /// before the live result reaches that part.
 #[allow(clippy::too_many_arguments)]
-fn picture_part(v: &[f32], under: Option<&[f32]>, w: usize, r: [usize; 4], f: usize, lo: f32, hi: f32, map: browse_core::Colormap) -> ([usize; 2], egui::ColorImage) {
+fn picture_part(v: &[f32], under: Option<&[f32]>, w: usize, r: [usize; 4], f: usize, lo: f32, hi: f32, map: fsb_engine::Colormap) -> ([usize; 2], egui::ColorImage) {
     let n = map.len();
     let lut: Vec<Color32> = (0..n).map(|i| map.rgb(i)).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect();
     let g = (n - 1) as f32 / (hi - lo).max(1e-30);
@@ -919,7 +919,7 @@ impl App {
                 // never leaves part of a model where a good one was. The dialog asked about
                 // replacing.
                 let saved = session.save(None).and_then(|b| b.ok_or_else(|| "The trainer sent no model".to_string())).and_then(|b| {
-                    save_core::safe::write_atomic(&path, save_core::IfExists::Replace, |w| {
+                    fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
                         w.write_all(&b)?;
                         Ok(())
                     })
@@ -1015,8 +1015,8 @@ impl App {
                 let model = Model::new(name, bytes, meta);
                 // As the view showed it: its Average flips and Output.
                 let set = [
-                    (n2v::filter::FLIPS, browse_core::layers::Value::Choice(usize::from(u.settings.average_flips))),
-                    (n2v::filter::OUTPUT, browse_core::layers::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
+                    (n2v::filter::FLIPS, fsb_engine::layers::Value::Choice(usize::from(u.settings.average_flips))),
+                    (n2v::filter::OUTPUT, fsb_engine::layers::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
                 ];
                 if self.use_model_filter(Arc::new(Noise2Void::with(model)), &set) {
                     self.n2v.open = false;
@@ -1041,7 +1041,7 @@ fn secs(t: f64) -> String {
 }
 
 /// The losses as a chart: the training loss smoothed over 10 steps, and the held-out loss.
-fn loss_chart(st: &browse_core::n2v::client::State) -> Chart {
+fn loss_chart(st: &fsb_engine::n2v::client::State) -> Chart {
     let mut train = Vec::with_capacity(st.losses.len() / 10 + 1);
     for c in st.losses.chunks(10) {
         let x = c.last().unwrap().0 as f32;

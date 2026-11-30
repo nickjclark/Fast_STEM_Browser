@@ -40,7 +40,7 @@ impl App {
         std::thread::spawn(move || {
             if let Some(path) = pollster::block_on(future).map(|h| h.path().to_path_buf()) {
                 // The dialog asked about replacing.
-                let r = save_core::safe::write_atomic(&path, save_core::IfExists::Replace, |w| {
+                let r = fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
                     w.write_all(text.as_bytes())?;
                     Ok(())
                 })

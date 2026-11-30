@@ -1,11 +1,11 @@
 //! How fast the 2-D FFT of a square image is on a given number of threads: forward and back.
 //!
-//! cargo run --release -p browse_core --example fft_speed -- [size] [threads]
+//! cargo run --release -p fsb_engine --example fft_speed -- [size] [threads]
 
 use std::time::Instant;
 
-use browse_core::layers::Stop;
-use browse_core::layers::spectral::{irfft2, rfft2};
+use fsb_engine::layers::Stop;
+use fsb_engine::layers::spectral::{irfft2, rfft2};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

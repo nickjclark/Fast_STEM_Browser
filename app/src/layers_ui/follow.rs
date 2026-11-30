@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use browse_core::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value, bragg};
+use fsb_engine::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value, bragg};
 
 /// How long an image has to stay on screen before its layers start. A held key changes image
 /// faster than this, so it never starts work that would only be thrown away.
@@ -266,9 +266,9 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browse_core::layers::Registry;
-    use browse_core::layers::bragg::OBJECTS as BRAGG_SPOTS;
-    use browse_core::reader::ScanTiming;
+    use fsb_engine::layers::Registry;
+    use fsb_engine::layers::bragg::OBJECTS as BRAGG_SPOTS;
+    use fsb_engine::reader::ScanTiming;
 
     fn image(w: usize, nm: Option<f64>) -> ImageInfo {
         ImageInfo { w, h: w, scale: nm, unit: if nm.is_some() { "nm".into() } else { String::new() }, channels: vec!["HAADF".into()], ..Default::default() }
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_bragg_lattice_comes_along_switched_off_until_fit() {
-        use browse_core::lattice::LatticeKind;
+        use fsb_engine::lattice::LatticeKind;
         let (mut f, mut stacks) = following();
         let a = image(256, Some(0.02));
         let mut b = layer("bragg", &a);

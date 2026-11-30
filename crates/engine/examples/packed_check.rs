@@ -1,9 +1,9 @@
 //! How small and how fast 4D frames pack in memory (`fourd::packed`), on a real scan.
-//! `cargo run --release -p browse_core --example packed_check -- <4D file>`
+//! `cargo run --release -p fsb_engine --example packed_check -- <4D file>`
 
 use std::time::Instant;
 
-use browse_core::fourd::{self, packed::Packer};
+use fsb_engine::fourd::{self, packed::Packer};
 use rayon::prelude::*;
 
 fn main() {

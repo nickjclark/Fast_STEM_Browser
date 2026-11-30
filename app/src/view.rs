@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use browse_core::loader::Loaded;
+use fsb_engine::loader::Loaded;
 use eframe::egui_wgpu::{self, wgpu};
 
 pub const SHADER: &str = r#"
@@ -309,7 +309,7 @@ pub struct Gpu {
 }
 
 /// Width of the colour-map texture: room for the 511-entry diverging map.
-const LUT_WIDTH: u32 = browse_core::GPU_WIDTH;
+const LUT_WIDTH: u32 = fsb_engine::GPU_WIDTH;
 /// Bytes of read-ahead copied per frame.
 const FRAME_BUDGET: usize = 16 << 20;
 /// Most bytes per frame for a series on screen, and the time they may take.
@@ -585,8 +585,8 @@ pub fn init(rs: &egui_wgpu::RenderState, uploaded: Uploaded) -> Gpu {
         mapped_at_creation: false,
     });
     // Colour maps: each map forwards and reversed, one row each.
-    let lut = browse_core::Colormap::gpu_table();
-    let size = wgpu::Extent3d { width: LUT_WIDTH, height: browse_core::Colormap::gpu_rows(), depth_or_array_layers: 1 };
+    let lut = fsb_engine::Colormap::gpu_table();
+    let size = wgpu::Extent3d { width: LUT_WIDTH, height: fsb_engine::Colormap::gpu_rows(), depth_or_array_layers: 1 };
     let lut_tex = dev.create_texture(&wgpu::TextureDescriptor {
         label: Some("colour maps"),
         size,
@@ -853,7 +853,7 @@ mod tests {
 
     #[test]
     fn zero_is_the_exact_middle_of_the_diverging_map() {
-        assert_eq!(browse_core::Colormap::ICEBURN.len(), 511);
+        assert_eq!(fsb_engine::Colormap::ICEBURN.len(), 511);
         for gamma in [0.3, 0.5, 1.0, 2.0] {
             assert_eq!(diverging_index(0.0, 3.0, gamma), 255);
             // Equal and opposite values land equally far either side.

@@ -1,7 +1,7 @@
 //! Measuring on the image: distances, angles, line profiles and the statistics of a region. In
 //! Split image, profiles and statistics are worked out on both halves, and the panel plots Before
 //! and After together. The
-//! numbers come from `browse_core::measure`. Measurements are for looking only: they belong to
+//! numbers come from `fsb_engine::measure`. Measurements are for looking only: they belong to
 //! one image (file and channel), last for the session in memory, and are never saved.
 //!
 //! Pick a tool from Measure on the tools bar, then drag on the image: a line for Distance and
@@ -21,9 +21,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use browse_core::layers::fft_view::Pixels;
-use browse_core::loader::Loaded;
-use browse_core::measure::{self, ProfileRequest, Scale};
+use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::loader::Loaded;
+use fsb_engine::measure::{self, ProfileRequest, Scale};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::App;
@@ -625,8 +625,8 @@ impl App {
     }
 
     /// The lattices of the FFT peak masks (Bragg) on this image, switched on, in stack order.
-    pub(crate) fn bragg_lattices(&self, key: u64) -> Vec<browse_core::layers::bragg::Object> {
-        use browse_core::layers::bragg::{self, Shape};
+    pub(crate) fn bragg_lattices(&self, key: u64) -> Vec<fsb_engine::layers::bragg::Object> {
+        use fsb_engine::layers::bragg::{self, Shape};
         self.layers.current_layers(key, self.channel).iter().filter(|l| l.on && l.filter.id() == "bragg").flat_map(|l| bragg::objects(&l.params[bragg::OBJECTS])).filter(|o| matches!(o.shape, Shape::Lattice(_))).collect()
     }
 
@@ -714,7 +714,7 @@ impl App {
                 (len, len.map_or("Draw a Distance".to_string(), |l| format!("Line: {} px", number(l))), "Length")
             }
             3 => {
-                let d = self.bragg_lattices(sel).first().and_then(|l| browse_core::layers::bragg::finest_spacing(std::slice::from_ref(l)));
+                let d = self.bragg_lattices(sel).first().and_then(|l| fsb_engine::layers::bragg::finest_spacing(std::slice::from_ref(l)));
                 (d.map(|d| 1.0 / d), d.map_or("Fit a lattice in the FFT peak mask".to_string(), |d| format!("Lattice: {} px", number(d))), "Spacing")
             }
             _ => (None, String::new(), "Pixel size"),

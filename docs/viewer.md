@@ -1,4 +1,4 @@
-# STEM Viewer: user manual
+# Fast STEM Browser: user manual
 
 A fast viewer and workbench for STEM images and 4D-STEM scans: a file browser on the left, the
 image in the middle, and the FFT, display settings and live filters on the right.
@@ -514,14 +514,14 @@ not in the window:
 
 | | Windows | Mac | Linux |
 |---|---|---|---|
-| Settings | `%LOCALAPPDATA%\stem_browser_proto\settings.json` | `~/Library/Application Support/stem_browser_proto/settings.json` | `~/.config/stem_browser_proto/settings.json` (or under `$XDG_CONFIG_HOME`) |
-| Thumbnails | `%LOCALAPPDATA%\stem_browser_proto\thumbs\` | `~/Library/Caches/stem_browser_proto/thumbs/` | `~/.cache/stem_browser_proto/thumbs/` (or under `$XDG_CACHE_HOME`) |
+| Settings | `%LOCALAPPDATA%\Fast STEM Browser\settings.json` | `~/Library/Application Support/Fast STEM Browser/settings.json` | `~/.config/fast-stem-browser/settings.json` (or under `$XDG_CONFIG_HOME`) |
+| Thumbnails | `%LOCALAPPDATA%\Fast STEM Browser\thumbs\` | `~/Library/Caches/Fast STEM Browser/thumbs/` | `~/.cache/fast-stem-browser/thumbs/` (or under `$XDG_CACHE_HOME`) |
 
 **Folder** in Settings (with either option on) shows where they are. **Change** picks another
 folder: the settings file goes in it as `settings.json` and the thumbnails in a `thumbs` folder
 inside it. The files already saved are moved there and deleted from the old place.
 **Default** moves them back. The chosen folder is recorded in a one-line file, `location.txt`,
-in the usual settings folder (`%LOCALAPPDATA%\stem_browser_proto\` on Windows), the only thing
+in the usual settings folder (`%LOCALAPPDATA%\Fast STEM Browser\` on Windows), the only thing
 left there. If the chosen folder has gone, the viewer goes back to the usual places. Turning both
 options off deletes everything, wherever it is, and `location.txt` too, except Noise2Void's
 files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.

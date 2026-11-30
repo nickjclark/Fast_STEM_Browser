@@ -8,8 +8,8 @@
 //! - Components: the components and example patches, large, with the variance plot. A click keeps
 //!   the components up to the one clicked.
 
-use browse_core::Colormap;
-use browse_core::layers::{ViewKind, pca_layer};
+use fsb_engine::Colormap;
+use fsb_engine::layers::{ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use super::tool_plots;

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use browse_core::export::{self, Format, Look, Request, What};
-use browse_core::layers::*;
+use fsb_engine::export::{self, Format, Look, Request, What};
+use fsb_engine::layers::*;
 use rust_hdf5::H5File;
-use save_core::IfExists;
+use fsb_save::IfExists;
 
 const H: usize = 6;
 const W: usize = 8;
@@ -87,7 +87,7 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
         data: Arc::new(data),
         layers,
         finished: vec![None; held],
-        look: Look { colormap: browse_core::Colormap::GREY, lo: 0.0, hi: 1.0, gamma: 1.0, scale_bar: false, percentiles: None },
+        look: Look { colormap: fsb_engine::Colormap::GREY, lo: 0.0, hi: 1.0, gamma: 1.0, scale_bar: false, percentiles: None },
         threads: 2,
         made: None,
         pixel_size: None,
@@ -212,7 +212,7 @@ fn viewer_and_saved_file_read_the_same_calibration_from_a_velox_file() {
         g.new_dataset::<u8>().shape([200, 1]).create("Metadata").unwrap().write_raw(&column).unwrap();
         f.close().unwrap();
     }
-    let viewer = browse_core::reader::open(&file, 0).unwrap();
+    let viewer = fsb_engine::reader::open(&file, 0).unwrap();
     let saved = export::source_info(&file, 0).unwrap();
     assert_eq!(viewer.unit, "m");
     let pixel = viewer.scale.unwrap();
@@ -226,7 +226,7 @@ fn a_tiff_of_a_processed_stack_has_every_frame() {
     let d = folder("tiff");
     let (file, out) = (d.join("in.emd"), d.join("out.tif"));
     write_emd(&file, 5, false);
-    run(&request(&file, &out, 2, Format::Tiff { ty: browse_core::export::TiffType::Own }, None)).unwrap();
+    run(&request(&file, &out, 2, Format::Tiff { ty: fsb_engine::export::TiffType::Own }, None)).unwrap();
     // 5 frames of float32, after the header and directories.
     let size = std::fs::metadata(&out).unwrap().len() as usize;
     assert!(size >= 5 * H * W * 4, "only {size} bytes");
@@ -235,7 +235,7 @@ fn a_tiff_of_a_processed_stack_has_every_frame() {
 
 #[test]
 fn each_bragg_output_is_saved_to_a_file_of_its_own() {
-    use browse_core::lattice::LatticeKind;
+    use fsb_engine::lattice::LatticeKind;
     let d = folder("bragg_each");
     let n = 64;
     // Two waves, one per lattice, on a flat background.
@@ -263,7 +263,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         finished: vec![None],
         total_frames: 1,
         shows_processed: true,
-        colormap: browse_core::Colormap::GREY,
+        colormap: fsb_engine::Colormap::GREY,
         lo: 0.0,
         hi: 1.0,
         gamma: 1.0,
@@ -295,7 +295,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
 
 #[test]
 fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
-    use browse_core::{Colormap, GPU_WIDTH};
+    use fsb_engine::{Colormap, GPU_WIDTH};
     let d = folder("colours");
     let file = d.join("in.emd");
     write_emd(&file, 1, false);
@@ -357,7 +357,7 @@ fn a_pixel_size_set_by_hand_is_the_one_saved() {
     let mut r = request(&file, &out, 2, Format::Hspy, None);
     r.pixel_size = Some(0.0313);
     run(&r).unwrap();
-    let im = browse_core::reader::open(&out, 0).unwrap();
+    let im = fsb_engine::reader::open(&out, 0).unwrap();
     assert_eq!((im.scale, im.unit.as_str()), (Some(0.0313), "nm"));
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -377,7 +377,7 @@ fn a_compressed_velox_series_is_read_a_part_at_a_time() {
         g.new_dataset::<f32>().shape([H, W, frames]).chunk(&[H, W / 2 + 1, 2]).deflate(4).create("Data").unwrap().write_raw(&d).unwrap();
         f.close().unwrap();
     }
-    let im = browse_core::reader::open(&path, 0).unwrap();
+    let im = fsb_engine::reader::open(&path, 0).unwrap();
     assert_eq!((im.w, im.h, im.frames), (W, H, frames));
     assert!(!im.read_at_open(), "only the first frame is unpacked when opened");
     let want = |k: usize| -> Vec<f32> { (0..H).flat_map(|y| (0..W).map(move |x| pixel(k, y, x))).collect() };

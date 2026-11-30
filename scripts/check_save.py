@@ -4,7 +4,7 @@ Saves a real DM4, a DM stack and a multichannel EMD, loads the results with plai
 compares data, type, axes and units with the source. Give it the viewer itself, which opens each
 file off-screen, saves it through its normal save code and quits, or the `export_check` example.
 
-    python scripts/check_save.py <stem_browser.exe or export_check.exe> <empty output folder>
+    python scripts/check_save.py <fast_stem_browser.exe or export_check.exe> <empty output folder>
 
 Run from an activated conda environment with HyperSpy. Only locally stored files are opened.
 """
@@ -42,7 +42,7 @@ def check(name, ok, detail=""):
 
 def save(src, name, *mode):
     p = out / name
-    if "stem_browser" in tool:
+    if "fast_stem_browser" in tool:
         src = Path(local(src))
         cmd = [tool, str(src.parent), "--select-name", src.name, "--cache", str(out / "thumbs"), "--offscreen", "--size", "1000x700", "--cmap", "inferno", "--save-to", str(p)]
         cmd += ["--layers", "gaussian"] if "processed" in mode else ["--save-original"]

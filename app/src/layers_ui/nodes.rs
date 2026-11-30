@@ -4,7 +4,7 @@
 //! eye switches it on or off and × removes it. A first step towards the node tree:
 //! a stack is a tree with no branches, shown another way.
 
-use browse_core::layers::{ImageInfo, Layer};
+use fsb_engine::layers::{ImageInfo, Layer};
 use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
 
 use super::{ORIGINAL, draw_eye};
@@ -158,7 +158,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::wires;
-    use browse_core::layers::{ImageInfo, Layer, Registry, Value};
+    use fsb_engine::layers::{ImageInfo, Layer, Registry, Value};
 
     #[test]
     fn a_wire_runs_from_each_level_a_filter_also_reads() {

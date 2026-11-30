@@ -1,7 +1,7 @@
 """Write reference.json for the TIFF test: tifffile's reading of each .tif/.tiff in a folder.
 
     python scripts/tiff_reference.py FOLDER
-    TIFF_TEST_DIR=FOLDER cargo test -p browse_core --test tiff
+    TIFF_TEST_DIR=FOLDER cargo test -p fsb_engine --test tiff
 
 Needs tifffile and numpy.
 """

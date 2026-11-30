@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use browse_core::layers::ImageInfo;
-use browse_core::thumb::ThumbMeta;
+use fsb_engine::layers::ImageInfo;
+use fsb_engine::thumb::ThumbMeta;
 
 /// Pixel sizes within this share of each other count as the same.
 const SAME_PIXEL: f64 = 0.005;

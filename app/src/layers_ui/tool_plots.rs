@@ -1,7 +1,7 @@
 //! Drawing what a tool hands its window: charts, tables and small images.
 
-use browse_core::layers::tool_data::{Chart, FftMask, Table, Tile, TileGroup};
-use browse_core::layers::{Params, Value, pca_layer};
+use fsb_engine::layers::tool_data::{Chart, FftMask, Table, Tile, TileGroup};
+use fsb_engine::layers::{Params, Value, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::style::Pal;
@@ -24,7 +24,7 @@ pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
         return c.clone();
     }
     let (lo, hi) = match t.range {
-        Some([a, b]) => (a, if b > a { b } else { browse_core::layers::engine::flat_top(a) }),
+        Some([a, b]) => (a, if b > a { b } else { fsb_engine::layers::engine::flat_top(a) }),
         None => {
             let m = t.data.iter().filter(|v| v.is_finite()).fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
             (-m, m)
@@ -554,9 +554,9 @@ mod tests {
 
     #[test]
     fn leaving_out_toggles_and_keeping_sets_the_count() {
-        let info = browse_core::layers::ImageInfo { w: 64, h: 64, ..Default::default() };
+        let info = fsb_engine::layers::ImageInfo { w: 64, h: 64, ..Default::default() };
         let f = pca_layer::PatchPca::default();
-        let mut v: Params = browse_core::layers::Filter::params(&f, &info).into_iter().map(|d| d.default).collect();
+        let mut v: Params = fsb_engine::layers::Filter::params(&f, &info).into_iter().map(|d| d.default).collect();
         TilePick::LeaveOut(4).apply(&mut v);
         TilePick::LeaveOut(2).apply(&mut v);
         assert_eq!(pca_layer::left_out(&v), vec![2, 4]);

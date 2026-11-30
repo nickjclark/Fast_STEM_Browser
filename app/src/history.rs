@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use browse_core::layers::{Layer, Value};
+use fsb_engine::layers::{Layer, Value};
 use eframe::egui;
 
 use crate::App;
@@ -187,7 +187,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browse_core::layers::{ImageInfo, Registry};
+    use fsb_engine::layers::{ImageInfo, Registry};
 
     #[test]
     fn a_change_to_any_setting_changes_the_fingerprint() {

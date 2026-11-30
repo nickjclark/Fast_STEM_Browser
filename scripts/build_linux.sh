@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the viewer on Linux (Ubuntu, x86-64) as <folder>/stem_browser, and the Noise2Void
+# Builds the viewer on Linux (Ubuntu, x86-64) as <folder>/fast_stem_browser, and the Noise2Void
 # trainer as <folder>/n2v_train when LIBTORCH names an unzipped libtorch 2.9.0.
 # Folder paths from this computer are removed from both programs, and the build stops with an
 # error if the user name is still in either. The build folder is outside Dropbox.
@@ -37,7 +37,7 @@ for m in "${maps[@]}"; do flags+="${flags:+$sep}--remap-path-prefix=$m"; done
 unset RUSTFLAGS
 export CARGO_TARGET_DIR="$target"
 export CARGO_ENCODED_RUSTFLAGS="$flags"
-(cd "$project" && cargo build --release --locked -p browse_app)
+(cd "$project" && cargo build --release --locked -p fsb_app)
 
 # The Noise2Void trainer, beside the program, when LIBTORCH names an unzipped libtorch 2.9.0
 # (users get libtorch's libraries from the viewer itself, as its add-on).
@@ -56,7 +56,7 @@ else
     echo "LIBTORCH not set: the Noise2Void trainer is left out."
 fi
 
-bin="$target/release/stem_browser"
+bin="$target/release/fast_stem_browser"
 # What must not be left: each folder whose path was removed, and the user name as a folder name
 # (not the name on its own, which can be part of an ordinary word).
 needles=(-e "/${USER:-$(id -un)}/")
@@ -69,8 +69,8 @@ for f in "$bin" ${trainer:+"$trainer"}; do
     fi
 done
 
-cp "$bin" "$base/stem_browser"
-echo "Built: $base/stem_browser"
+cp "$bin" "$base/fast_stem_browser"
+echo "Built: $base/fast_stem_browser"
 if [ -n "$trainer" ]; then
     cp "$trainer" "$base/n2v_train"
     echo "Built: $base/n2v_train"

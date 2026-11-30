@@ -5,7 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 
-use browse_core::reader;
+use fsb_engine::reader;
 
 /// The most one memory request may ask for here.
 const CAP: usize = 4 << 30;
@@ -64,6 +64,6 @@ fn a_tiff_tag_claiming_billions_of_values_is_skipped_not_believed() {
     let im = reader::open(&p, 0).unwrap();
     assert_eq!((im.w, im.h), (4, 4));
     assert_eq!(im.frame().unwrap(), (0..16).map(|v| v as f32).collect::<Vec<f32>>());
-    assert!(browse_core::metadata::read(&p).is_ok());
+    assert!(fsb_engine::metadata::read(&p).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }

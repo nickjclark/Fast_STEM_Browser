@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use browse_core::{metadata, reader};
-use save_core::{Axis, Compression, Hdf5Options, IfExists, Job, Signal, save_hdf5};
+use fsb_engine::{metadata, reader};
+use fsb_save::{Axis, Compression, Hdf5Options, IfExists, Job, Signal, save_hdf5};
 
 fn folder(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("stem_hspy_{}_{name}", std::process::id()));
@@ -42,7 +42,7 @@ fn a_hyperspy_file_named_h5_or_hdf5_has_its_facts_and_can_be_saved_from() {
         let m = metadata::read(&q).unwrap();
         assert_eq!(m.images.len(), 2, "{ext}");
         assert_eq!(metadata::all_tags(&q).unwrap().len(), 2, "{ext}");
-        let s = browse_core::export::source_info(&q, 1).unwrap();
+        let s = fsb_engine::export::source_info(&q, 1).unwrap();
         assert_eq!((s.x.scale, s.x.unit.as_str()), (0.5, "Å"), "{ext}");
     }
 }

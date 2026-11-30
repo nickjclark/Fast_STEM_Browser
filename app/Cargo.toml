@@ -1,18 +1,22 @@
 [package]
-name = "browse_app"
+name = "fsb_app"
 version = "0.0.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
 
-# Thin UI over browse_core. egui/eframe with the wgpu backend (DirectX 12 / Vulkan / Metal).
+# Thin UI over fsb_engine. egui/eframe with the wgpu backend (DirectX 12 / Vulkan / Metal).
 [[bin]]
-name = "stem_browser"
+name = "fast_stem_browser"
 path = "src/main.rs"
 
+# The icon and version details built into the Windows program; the commit for About.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [dependencies]
-browse_core = { path = "../crates/engine" }
-save_core = { path = "../crates/save" }
+fsb_engine = { path = "../crates/engine" }
+fsb_save = { path = "../crates/save" }
 rfd = "0.17"
 arboard = "3"
 pollster = "1"
@@ -25,6 +29,6 @@ skrifa = "0.44"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
-# The program's memory (see `browse_core::tune_memory`).
+# The program's memory (see `fsb_engine::tune_memory`).
 mimalloc = { version = "=0.1.52", default-features = false }
 

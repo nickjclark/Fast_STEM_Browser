@@ -11,17 +11,17 @@
 //!   a box's edge its size; a box or polygon is moved by its centre;
 //! - right-click on an aperture deletes what it belongs to.
 //!
-//! Frequencies are in cycles per pixel, as the filter stores them (`browse_core::layers::bragg`).
+//! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::layers::bragg`).
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Weak};
 
-use browse_core::fmt_len;
-use browse_core::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Seed, fit_lattice, kind_of_pair, moire, spacing_and_angle};
-use browse_core::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
-use browse_core::layers::fft_view::FftImage;
-use browse_core::layers::{ImageInfo, Plane, Stop, Value};
-use browse_core::measure::Scale;
+use fsb_engine::fmt_len;
+use fsb_engine::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Seed, fit_lattice, kind_of_pair, moire, spacing_and_angle};
+use fsb_engine::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
+use fsb_engine::layers::fft_view::FftImage;
+use fsb_engine::layers::{ImageInfo, Plane, Stop, Value};
+use fsb_engine::measure::Scale;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
 use super::layer_views::contrast_colours;
@@ -367,7 +367,7 @@ impl App {
         std::thread::Builder::new()
             .name("bragg fft".into())
             .spawn(move || {
-                browse_core::background_priority(1);
+                fsb_engine::background_priority(1);
                 let map = FftMap::from_image(&plane.data, plane.w, plane.h, &Scale::pixels(), FftOptions::default(), &Stop::never()).ok();
                 let _ = tx.send(map);
                 c.request_repaint();
@@ -882,7 +882,7 @@ impl App {
     fn bragg_duplicate(&mut self, o: &OpenLayer) {
         let Some(st) = self.layers.stacks.get_mut(&o.k) else { return };
         let Some(i) = st.index(o.id) else { return };
-        let mut copy = browse_core::layers::Layer::new(o.filter.clone(), &o.info);
+        let mut copy = fsb_engine::layers::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
         copy.params[OBJECTS] = bragg::swapped(&o.vals[OBJECTS]);
         let id = st.add(copy);

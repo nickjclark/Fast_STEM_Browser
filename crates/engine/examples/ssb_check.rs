@@ -1,12 +1,12 @@
 //! SSB on a 4D-STEM file: holds it, finds the bright disc and the scan's turn, reconstructs, and
 //! writes the phase as raw f32 (rows x columns) for a look.
 //!
-//! cargo run --release -p browse_core --example ssb_check -- <file> <out.f32> [bin]
+//! cargo run --release -p fsb_engine --example ssb_check -- <file> <out.f32> [bin]
 
 use std::time::Instant;
 
-use browse_core::fourd::{self, Detector, com, ssb};
-use browse_core::layers::Stop;
+use fsb_engine::fourd::{self, Detector, com, ssb};
+use fsb_engine::layers::Stop;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -28,7 +28,7 @@ fn main() {
         // The 4D filters' times: centring and binning.
         let disc = Detector::ring(held.det, cx / b, cy / b, 0.0, r / b);
         let t = Instant::now();
-        let shift = browse_core::fourd::prep::descan(&held, &disc);
+        let shift = fsb_engine::fourd::prep::descan(&held, &disc);
         let (s0, s1) = (shift[0], shift[shift.len() - 1]);
         let t1 = t.elapsed().as_secs_f64();
         let centred = held.shifted(&shift);

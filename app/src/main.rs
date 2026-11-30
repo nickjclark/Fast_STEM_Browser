@@ -1,9 +1,9 @@
 // Release builds on Windows open no command window; see attach_console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! STEM viewer: a fast image viewer with a file browser panel, live thumbnails, a GPU image view
+//! Fast STEM Browser: a fast image viewer with a file browser panel, live thumbnails, a GPU image view
 //! and a stack of live filters.
 //!
-//!   stem_browser [folder ...] [options]
+//!   fast_stem_browser [folder ...] [options]
 //!
 //! Options: see `docs/viewer.md`, Running it.
 //!
@@ -23,6 +23,7 @@ mod display;
 mod fft_pane;
 mod fourd_ui;
 mod history;
+mod identity;
 mod info;
 mod layers_ui;
 mod layout;
@@ -52,11 +53,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use browse_core::listing::{Entry, Listing};
-use browse_core::loader::{self, Loaded, Loader};
-use browse_core::sched::{Scheduler, Stage};
-use browse_core::thumb::{Cache, ThumbMeta};
-use browse_core::{Colormap, Family, fmt_len};
+use fsb_engine::listing::{Entry, Listing};
+use fsb_engine::loader::{self, Loaded, Loader};
+use fsb_engine::sched::{Scheduler, Stage};
+use fsb_engine::thumb::{Cache, ThumbMeta};
+use fsb_engine::{Colormap, Family, fmt_len};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions};
 use eframe::egui_wgpu::{self, wgpu};
 use nav::{ListReq, ListRes, Place};
@@ -75,7 +76,7 @@ struct Tile {
     tex: Option<TextureHandle>,
     tex_stage: Stage,
     /// Best thumbnail so far, as grey pixels, and its stage.
-    grey: Option<Arc<browse_core::thumb::Thumb>>,
+    grey: Option<Arc<fsb_engine::thumb::Thumb>>,
     stage: Stage,
     meta: Option<ThumbMeta>,
     err: Option<String>,
@@ -85,7 +86,7 @@ impl Tile {
     /// Take a thumbnail result. Results arrive out of order (newest first): a rough one after the
     /// final one replaces neither the picture nor the file's facts, which a rough read lacks
     /// (voltage, detectors; such files passed every detector filter). True when `meta` was taken.
-    fn take(&mut self, stage: Stage, grey: Arc<browse_core::thumb::Thumb>, meta: ThumbMeta) -> bool {
+    fn take(&mut self, stage: Stage, grey: Arc<fsb_engine::thumb::Thumb>, meta: ThumbMeta) -> bool {
         let newer = self.grey.is_none() || stage >= self.stage;
         if newer {
             self.grey = Some(grey);
@@ -258,7 +259,7 @@ struct App {
     shot: Option<Shot>,
     /// The window's title as last set: the selected file's name, then the program's.
     title: String,
-    inbox: Vec<browse_core::sched::ThumbResult>,
+    inbox: Vec<fsb_engine::sched::ThumbResult>,
     atlas: atlas::Atlas,
     /// Scroll speed of the browser (points per second, smoothed) and the last offset seen.
     scroll_v: f32,
@@ -575,8 +576,8 @@ impl App {
     fn title_step(&mut self, ctx: &egui::Context) {
         let name = self.sel_entry().and_then(|e| e.path.file_name()).map(|n| n.to_string_lossy().into_owned());
         let title = match name {
-            Some(n) => format!("{n} \u{2014} STEM Viewer"),
-            None => "STEM Viewer".to_string(),
+            Some(n) => format!("{n} \u{2014} {}", identity::NAME),
+            None => identity::NAME.to_string(),
         };
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1389,13 +1390,13 @@ fn attach_console() {
     }
 }
 
-/// Memory from mimalloc on Windows (see `browse_core::tune_memory`).
+/// Memory from mimalloc on Windows (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> eframe::Result {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     #[cfg(windows)]
     attach_console();
     let t_main = Instant::now();
@@ -1426,7 +1427,7 @@ fn main() -> eframe::Result {
     };
     let (w, h) = args.size.unwrap_or((1600.0, 1000.0));
     let mut opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([w, h]).with_title("STEM Viewer").with_app_id("stem-viewer"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([w, h]).with_title(identity::NAME).with_app_id(identity::APP_ID).with_icon(identity::window_icon()),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -1460,7 +1461,7 @@ fn main() -> eframe::Result {
         opts.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
     eframe::run_native(
-        "stem_browser_proto",
+        identity::NAME,
         opts,
         Box::new(move |cc| {
             let t_wg = t_main.elapsed().as_secs_f64() * 1e3;
@@ -1494,7 +1495,7 @@ mod tests {
 
     #[test]
     fn a_rough_thumbnail_arriving_after_the_final_one_keeps_the_final_one_s_facts() {
-        let grey = |v: u8| Arc::new(browse_core::thumb::Thumb { w: 1, h: 1, grey: vec![v] });
+        let grey = |v: u8| Arc::new(fsb_engine::thumb::Thumb { w: 1, h: 1, grey: vec![v] });
         let meta = |kv: f64| ThumbMeta { frames: kv as usize, ..Default::default() };
         let mut tile = Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: Stage::Final, meta: None, err: None };
         assert!(tile.take(Stage::Final, grey(2), meta(300.0)));

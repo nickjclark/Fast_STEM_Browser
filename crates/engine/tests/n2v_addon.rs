@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use browse_core::n2v::client::Session;
+use fsb_engine::n2v::client::Session;
 
-fn wait_until(s: &Session, what: impl Fn(&browse_core::n2v::client::State) -> bool) {
+fn wait_until(s: &Session, what: impl Fn(&fsb_engine::n2v::client::State) -> bool) {
     let t0 = std::time::Instant::now();
     while !s.with_state(&what) {
         assert!(t0.elapsed() < Duration::from_secs(30), "timed out: {:?}", s.state());
@@ -20,7 +20,7 @@ fn wait_until(s: &Session, what: impl Fn(&browse_core::n2v::client::State) -> bo
 #[test]
 #[ignore = "downloads about 200 MB from pytorch.org; run with --ignored"]
 fn the_processor_only_add_on_downloads_and_unpacks() {
-    use browse_core::n2v::addon;
+    use fsb_engine::n2v::addon;
     let pkg = addon::packages().into_iter().find(|p| p.kind == addon::Kind::Cpu || p.kind == addon::Kind::Mac).expect("a package");
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("n2v_addon");
     let _ = std::fs::remove_dir_all(&folder);
@@ -37,7 +37,7 @@ fn the_processor_only_add_on_downloads_and_unpacks() {
     addon::set_chosen(Some(folder.clone()));
     assert_eq!(addon::installed().map(|i| i.folder), Some(folder.clone()));
     if std::env::var_os("STEM_N2V_TRAINER").is_some() {
-        let t = browse_core::n2v::find_trainer().unwrap();
+        let t = fsb_engine::n2v::find_trainer().unwrap();
         assert_eq!(t.libs.as_deref(), Some(a.lib().as_path()));
         let s = Session::start(&t, || {}).unwrap();
         wait_until(&s, |st| st.device.is_some() || st.ended);

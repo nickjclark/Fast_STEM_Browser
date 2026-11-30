@@ -300,7 +300,7 @@ impl App {
             }
             25 if sc.events.is_empty() && el > 0.3 => {
                 let list = self.measure_list();
-                let angle = list.first().filter(|(t, p)| *t == crate::measure_ui::Tool::Angle && p.len() == 3).and_then(|(_, p)| browse_core::measure::angle_at(p[0], p[1], p[2], &browse_core::measure::Scale::pixels()));
+                let angle = list.first().filter(|(t, p)| *t == crate::measure_ui::Tool::Angle && p.len() == 3).and_then(|(_, p)| fsb_engine::measure::angle_at(p[0], p[1], p[2], &fsb_engine::measure::Scale::pixels()));
                 sc.res.insert("measure_angle".into(), json!({"measurements": list.len(), "angle_deg": angle, "ok": list.len() == 1 && angle.is_some_and(|a| (a - 90.0).abs() < 5.0)}));
                 // A line profile dragged slowly: the panel under the image keeps its height.
                 self.measure.tool = Some(crate::measure_ui::Tool::Profile);
@@ -529,7 +529,7 @@ impl App {
             28 if sc.events.is_empty() && el > 1.0 => {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| m.points.len()));
-                let view = self.layers.cmp.mode == ViewMode::Layer(browse_core::layers::ViewKind::Marks);
+                let view = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
                 sc.res.insert("pca_peaks_view".into(), json!({"peaks": n, "ok": view && n.is_some_and(|n| n > 0)}));
                 sc.value0 = n.unwrap_or(0) as f64;
                 let Some(r) = self.layers.rects.get("slider1").copied() else {
@@ -548,7 +548,7 @@ impl App {
                 let st = &self.layers.stacks[&k];
                 let distance = st.layers[st.index(id).unwrap()].params[1].num();
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| (m.points.len(), m.text.clone())));
-                let opened = self.layers.cmp.mode == ViewMode::Layer(browse_core::layers::ViewKind::Marks);
+                let opened = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
                 let ok = opened && !distance.is_nan() && n.as_ref().is_some_and(|(c, _)| (*c as f64) < sc.value0);
                 sc.res.insert("pca_peaks_follow_distance".into(), json!({"peaks_before": sc.value0, "distance_after": distance, "peaks_after": n.as_ref().map(|x| x.0), "label": n.map(|x| x.1), "peaks_view_opened": opened, "ok": ok}));
                 // Split image: the pointer over the left half, echoed in the right.
@@ -601,7 +601,7 @@ impl App {
             48 if sc.events.is_empty() && el > 0.5 => {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let st = &self.layers.stacks[&k];
-                let kept = st.layers[st.index(id).unwrap()].params[browse_core::layers::pca_layer::COMPONENTS_PARAM].num();
+                let kept = st.layers[st.index(id).unwrap()].params[fsb_engine::layers::pca_layer::COMPONENTS_PARAM].num();
                 let plot = self.layers.rects.get("component_plot").map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
                 sc.res.insert("component_handle".into(), json!({"kept_after_drag": kept, "plot": plot, "ok": kept == 3.0}));
                 // A click on the second bar: that component's map.
@@ -612,7 +612,7 @@ impl App {
                 sc.next(49);
             }
             49 if sc.events.is_empty() && el > 0.3 => {
-                let maps = self.layers.cmp.mode == ViewMode::Layer(browse_core::layers::ViewKind::Maps);
+                let maps = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Maps);
                 let c = self.layers.extras.map_component;
                 sc.res.insert("component_bar_click".into(), json!({"maps_view": maps, "component": c, "ok": maps && c == 1}));
                 self.layers.cmp.mode = ViewMode::After;

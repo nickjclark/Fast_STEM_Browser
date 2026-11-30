@@ -43,7 +43,7 @@ try {
     # The encoded form allows spaces in paths (the Dropbox folder has them).
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-    cargo build --release --locked -p browse_app
+    cargo build --release --locked -p fsb_app
     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
     # The trainer: its own workspace, the same build folder and flags.
     if (-not $env:LIBTORCH) { $env:LIBTORCH = 'C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch' }

@@ -16,8 +16,8 @@
 use std::path::Path;
 use std::time::Instant;
 
-use browse_core::spectrum::*;
-use pca_core::Setting;
+use fsb_engine::spectrum::*;
+use fsb_pca::Setting;
 use serde_json::json;
 
 const KEEP: usize = 32;
@@ -185,13 +185,13 @@ fn one_operation(op: &str, limit_mb: usize, path: &str) {
     println!("{op}: {s_nx}x{s_ny}x{s_ne}, {what}, {:.2} s", t.elapsed().as_secs_f64(), s_nx = s.nx, s_ny = s.ny, s_ne = s.ne);
 }
 
-/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+/// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--memory") {
         // spectrum_check --memory <sum|window|index|pca> <limit in MB> <file.emd>

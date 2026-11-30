@@ -38,7 +38,7 @@ cargo test --workspace
 Tests generate their own data. Two tests are marked `#[ignore]`: the real Noise2Void trainer
 (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program) and the add-on's
 download (`crates/engine/tests/n2v_addon.rs`, about 200 MB). Run them with
-`cargo test -p browse_core -- --ignored`.
+`cargo test -p fsb_engine -- --ignored`.
 
 The trainer is outside the workspace and has its own tests: see
 [crates/n2v_train/README.md](crates/n2v_train/README.md). The Python checks against the Python
@@ -50,7 +50,7 @@ app and HyperSpy are described in [crates/pca/README.md](crates/pca/README.md) a
 The timing programs are in `crates/engine/examples/` (each says how to run it at the top). On
 Windows the viewer gets its memory from mimalloc: a timing program measures what the viewer does
 only if it does too, with the lines marked "Memory from mimalloc" in `examples/layers_bench.rs`
-(the allocator, and `browse_core::tune_memory()` first in `main`).
+(the allocator, and `fsb_engine::tune_memory()` first in `main`).
 Switches for comparing paths on one computer:
 
 | Variable | Effect |

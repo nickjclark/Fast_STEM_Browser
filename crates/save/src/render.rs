@@ -8,7 +8,7 @@ use crate::model::{Signal, to_f32};
 use crate::safe::{IfExists, write_atomic};
 use crate::{Job, SaveError, Stage};
 
-pub use colormaps::Colormap;
+pub use fsb_colormaps::Colormap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Contrast {

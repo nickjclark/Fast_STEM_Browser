@@ -1,7 +1,7 @@
 //! Dimensionality reduction of held 4D-STEM data: PCA and NMF, with every scan position a sample
 //! and every pattern pixel a feature.
 //!
-//! The large products run on the graphics card when there is one (`gpu_core`): the matrix is
+//! The large products run on the graphics card when there is one (`fsb_gpu`): the matrix is
 //! put on it once, when it is prepared, and kept there (what doesn't fit is sent across for each
 //! product). Without a card, or for more columns than the card's shaders take, they run on the
 //! processor. Full-size frames packed beside a binned copy go on the card the first time
@@ -23,7 +23,7 @@
 
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatRef, Side};
-use pca_core::par::par_for;
+use fsb_pca::par::par_for;
 use rayon::prelude::*;
 
 use std::sync::Arc;
@@ -64,9 +64,9 @@ pub(crate) static TEST_BUDGETS: std::sync::Mutex<Option<(u64, u64)>> = std::sync
 
 /// The graphics card for the products, found once; `None` without one (or with `STEM_NO_GPU`
 /// set). Anything that goes wrong on the card falls back to the processor.
-pub fn card() -> Option<Arc<gpu_core::Gpu>> {
-    static CARD: std::sync::OnceLock<Option<Arc<gpu_core::Gpu>>> = std::sync::OnceLock::new();
-    CARD.get_or_init(|| if std::env::var_os("STEM_NO_GPU").is_some() { None } else { gpu_core::Gpu::new().ok() }).clone()
+pub fn card() -> Option<Arc<fsb_gpu::Gpu>> {
+    static CARD: std::sync::OnceLock<Option<Arc<fsb_gpu::Gpu>>> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| if std::env::var_os("STEM_NO_GPU").is_some() { None } else { fsb_gpu::Gpu::new().ok() }).clone()
 }
 
 /// Pattern pixels the matrix is binned down to, at most.
@@ -120,7 +120,7 @@ struct Table {
     /// (all of them, except for full-size frames on a card without room for every pixel, whose
     /// other columns the processor does from the frames alongside). Shared by the runs of
     /// [`Table::for_run`].
-    card: Option<Arc<gpu_core::Matrix>>,
+    card: Option<Arc<fsb_gpu::Matrix>>,
     card_cols: usize,
     /// Full-size frames on the card: each position's total and the sum of every value squared,
     /// over the card's columns, added up while the frames were sent.
@@ -248,15 +248,15 @@ fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l:
 /// Apple's Accelerate on a Mac (the PCA crate's bindings): on an M4 Pro the 4D products' blocks
 /// took 47 and 44 ms through it, 73 and 72 ms through faer.
 #[cfg(target_os = "macos")]
-use pca_core::decomp::accelerate;
+use fsb_pca::decomp::accelerate;
 
 /// A product on the graphics card, `most` columns at a time (the most its shaders take): from 23
 /// components PCA needed more, and every product ran on the processor though the result named
 /// the card. `part(c0, c1)` gives columns c0..c1, each `len` values; `None` if one failed.
 fn on_card(l: usize, len: usize, part: impl Fn(usize, usize) -> Result<Vec<f32>, String>) -> Option<Vec<f32>> {
     let mut out = Vec::with_capacity(l * len);
-    for c0 in (0..l).step_by(gpu_core::MOST_L) {
-        let c1 = (c0 + gpu_core::MOST_L).min(l);
+    for c0 in (0..l).step_by(fsb_gpu::MOST_L) {
+        let c1 = (c0 + fsb_gpu::MOST_L).min(l);
         out.extend_from_slice(part(c0, c1).ok()?.get(..(c1 - c0) * len)?);
     }
     Some(out)
@@ -414,16 +414,16 @@ impl Table {
     /// frames): the frames read once, each core unpacking a block of them at a time and sending
     /// it across. Not on a card that shares main memory (a Mac's, built-in graphics), where the
     /// copy would take the main memory the packed frames save, and the processor is as fast.
-    fn frames_to_card(&mut self, gpu: &Arc<gpu_core::Gpu>) {
+    fn frames_to_card(&mut self, gpu: &Arc<fsb_gpu::Gpu>) {
         let Some((f, stop)) = self.frames() else { return };
         if gpu.shared_memory {
             return;
         }
         let (n, p) = (self.n, self.p());
         let elem = match f.whole_bytes() {
-            Some(1) => gpu_core::Elem::U8,
-            Some(_) => gpu_core::Elem::U16,
-            None => gpu_core::Elem::F32,
+            Some(1) => fsb_gpu::Elem::U8,
+            Some(_) => fsb_gpu::Elem::U16,
+            None => fsb_gpu::Elem::F32,
         };
         let es = elem.bytes();
         let host = host_budget(0);
@@ -462,9 +462,9 @@ impl Table {
                     t += v as f64;
                     q += v as f64 * v as f64;
                     match elem {
-                        gpu_core::Elem::U8 => row[k] = v as u8,
-                        gpu_core::Elem::U16 => row[2 * k..2 * k + 2].copy_from_slice(&(v as u16).to_le_bytes()),
-                        gpu_core::Elem::F32 => row[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes()),
+                        fsb_gpu::Elem::U8 => row[k] = v as u8,
+                        fsb_gpu::Elem::U16 => row[2 * k..2 * k + 2].copy_from_slice(&(v as u16).to_le_bytes()),
+                        fsb_gpu::Elem::F32 => row[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes()),
                     }
                 }
                 tot.push(t as f32);
@@ -476,7 +476,7 @@ impl Table {
             Ok(())
         };
         let done = |fr: f64| super::report(fr as f32, "Putting the full-size data on the graphics card");
-        if let Ok(m) = gpu_core::Matrix::from_rows(gpu, n, p, elem, card_budget(), host, &rows, &done) {
+        if let Ok(m) = fsb_gpu::Matrix::from_rows(gpu, n, p, elem, card_budget(), host, &rows, &done) {
             self.card_cols = m.cols();
             self.card_sums = Some(Arc::new(sums.into_inner().unwrap()));
             self.card = Some(Arc::new(m));
@@ -489,18 +489,18 @@ impl Table {
         let Some(gpu) = card() else { return };
         let elem = match &self.data {
             TableData::Full(..) => return self.frames_to_card(&gpu),
-            TableData::U16(_) => gpu_core::Elem::U16,
-            TableData::F32(_) => gpu_core::Elem::F32,
+            TableData::U16(_) => fsb_gpu::Elem::U16,
+            TableData::F32(_) => fsb_gpu::Elem::F32,
             TableData::Held(h) => match &h.data {
-                HeldData::U8(_) => gpu_core::Elem::U8,
-                HeldData::U16(_) => gpu_core::Elem::U16,
-                _ => gpu_core::Elem::F32,
+                HeldData::U8(_) => fsb_gpu::Elem::U8,
+                HeldData::U16(_) => fsb_gpu::Elem::U16,
+                _ => fsb_gpu::Elem::F32,
             },
         };
         let size = (self.n * self.p()) as u64 * match elem {
-            gpu_core::Elem::U8 => 1,
-            gpu_core::Elem::U16 => 2,
-            gpu_core::Elem::F32 => 4,
+            fsb_gpu::Elem::U8 => 1,
+            fsb_gpu::Elem::U16 => 2,
+            fsb_gpu::Elem::F32 => 4,
         };
         let host = host_budget(size);
         // A card sharing main memory (a Mac's) that can't keep the whole matrix makes it again
@@ -510,7 +510,7 @@ impl Table {
             return;
         }
         let done = |f: f64| super::report(f as f32, "Putting the data on the graphics card");
-        if let Ok(m) = gpu_core::Matrix::new(&gpu, self.n, self.p(), elem, card_budget(), host, &|j, out| self.fill(j, out), &done) {
+        if let Ok(m) = fsb_gpu::Matrix::new(&gpu, self.n, self.p(), elem, card_budget(), host, &|j, out| self.fill(j, out), &done) {
             self.card = Some(Arc::new(m));
             self.card_cols = self.p();
             self.card_name = Some(gpu.name.clone());
@@ -1054,7 +1054,7 @@ fn gaussian(seed: u64, len: usize) -> Vec<f32> {
 }
 
 fn thin_q(z: &Mat<f32>) -> Mat<f32> {
-    pca_core::par::thin_q(z)
+    fsb_pca::par::thin_q(z)
 }
 
 /// PCA of the table less its column means: `k` components (pixels), their scores (positions),

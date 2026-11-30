@@ -5,12 +5,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use browse_core::layers::fft_view::{Area, FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
-use browse_core::{Colormap, fmt_len, nice_scalebar};
+use fsb_engine::layers::fft_view::{Area, FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
+use fsb_engine::{Colormap, fmt_len, nice_scalebar};
 use eframe::egui::{Pos2, Rect, vec2};
-use save_core::IfExists;
-use save_core::font::{GLYPH_H, GLYPH_W, glyph};
-use save_core::render::RgbaImage;
+use fsb_save::IfExists;
+use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
+use fsb_save::render::RgbaImage;
 
 use crate::App;
 use crate::compare::{self, Part, Which};
@@ -442,7 +442,7 @@ pub fn draw_all(panels: &[Panel]) -> RgbaImage {
 /// Write a PNG through the safe route: a temporary file moved into place when complete.
 pub fn write_png(path: &Path, if_exists: IfExists, im: &RgbaImage) -> Result<(PathBuf, u64), String> {
     let bytes = im.to_png().map_err(|e| e.to_string())?;
-    let done = save_core::safe::write_atomic(path, if_exists, |f| f.write_all(&bytes).map_err(Into::into)).map_err(|e| e.to_string())?;
+    let done = fsb_save::safe::write_atomic(path, if_exists, |f| f.write_all(&bytes).map_err(Into::into)).map_err(|e| e.to_string())?;
     let size = std::fs::metadata(&done).map_or(0, |m| m.len());
     Ok((done, size))
 }
@@ -786,7 +786,7 @@ pub(crate) struct Limits {
 
 impl App {
     /// The FFT's limits, for the FFT pane, the log-polar view and export.
-    pub(crate) fn fft_limits(&self, levels: browse_core::layers::fft_view::Levels, signed: bool) -> Limits {
+    pub(crate) fn fft_limits(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Limits {
         let look = self.disp.fft;
         let l = look.limits();
         if signed {
@@ -818,7 +818,7 @@ impl App {
     }
 
     /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
-    fn fft_colours(&self, levels: browse_core::layers::fft_view::Levels, signed: bool) -> Colours {
+    fn fft_colours(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Colours {
         self.colours(self.fft_limits(levels, signed))
     }
 
@@ -950,8 +950,8 @@ pub fn order_panels(main: &[Part], small: Part) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browse_core::layers::Stop;
-    use browse_core::layers::fft_view::{Padding, Pixels, Request, Window, compute};
+    use fsb_engine::layers::Stop;
+    use fsb_engine::layers::fft_view::{Padding, Pixels, Request, Window, compute};
 
     fn wave_fft(nm: Option<f64>, f: [f64; 2]) -> Arc<FftImage> {
         let n = 256;
@@ -1061,7 +1061,7 @@ mod tests {
     #[test]
     fn the_log_polar_picture_is_placed_by_angle_and_log_g() {
         let m = wave_fft(Some(0.05), [0.1, -0.05]);
-        let worker = browse_core::layers::fft_view::FftWorker::new(Some(1), Box::new(|| {}));
+        let worker = fsb_engine::layers::fft_view::FftWorker::new(Some(1), Box::new(|| {}));
         worker.want_polar(vec![m.clone()]);
         let t = std::time::Instant::now();
         while m.polar().is_none() && t.elapsed().as_secs() < 20 {

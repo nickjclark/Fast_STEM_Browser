@@ -11,10 +11,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use pca_core::decomp::RowSource;
-use pca_core::patch::{self, PatchSettings};
-use pca_core::spectrum::{self, SpectrumPca, SpectrumSettings};
-use pca_core::{Control, Setting, filter, peaks};
+use fsb_pca::decomp::RowSource;
+use fsb_pca::patch::{self, PatchSettings};
+use fsb_pca::spectrum::{self, SpectrumPca, SpectrumSettings};
+use fsb_pca::{Control, Setting, filter, peaks};
 
 #[cfg(windows)]
 fn peak_memory() -> usize {

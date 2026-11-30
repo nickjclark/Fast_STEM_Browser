@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use browse_core::layers::{ImageInfo, Kind, Layer, Registry, Value};
+use fsb_engine::layers::{ImageInfo, Kind, Layer, Registry, Value};
 use serde_json::json;
 
 use super::LayerPanel;
@@ -70,9 +70,9 @@ fn models_dir() -> Option<PathBuf> {
 
 /// A Noise2Void model kept with the layers (`layers_json`): its file and what it is. A filter
 /// stack came back with its Noise2Void filter but not the model, and said "no model".
-fn model_json(m: &browse_core::n2v::filter::Model, dir: Option<&Path>) -> Option<Json> {
+fn model_json(m: &fsb_engine::n2v::filter::Model, dir: Option<&Path>) -> Option<Json> {
     let dir = dir?;
-    let file = dir.join(format!("{:016x}.n2v", browse_core::thumb::fnv(&[m.bytes.as_slice()])));
+    let file = dir.join(format!("{:016x}.n2v", fsb_engine::thumb::fnv(&[m.bytes.as_slice()])));
     if !file.is_file() {
         std::fs::create_dir_all(dir).ok()?;
         std::fs::write(&file, m.bytes.as_slice()).ok()?;
@@ -81,10 +81,10 @@ fn model_json(m: &browse_core::n2v::filter::Model, dir: Option<&Path>) -> Option
 }
 
 /// The model `model_json` kept, as the filter that uses it.
-fn model_from(j: &Json) -> Option<std::sync::Arc<dyn browse_core::layers::Filter>> {
+fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>> {
     let bytes = std::fs::read(j["file"].as_str()?).ok()?;
-    let model = browse_core::n2v::filter::Model::new(j["name"].as_str()?.to_string(), bytes, j["meta"].clone());
-    Some(std::sync::Arc::new(browse_core::n2v::filter::Noise2Void::with(model)))
+    let model = fsb_engine::n2v::filter::Model::new(j["name"].as_str()?.to_string(), bytes, j["meta"].clone());
+    Some(std::sync::Arc::new(fsb_engine::n2v::filter::Noise2Void::with(model)))
 }
 
 /// The saved layers, made for `info`, or `None` if any of them doesn't fit.
@@ -159,7 +159,7 @@ mod tests {
     fn a_noise2void_model_comes_back_with_its_filter() {
         let d = std::env::temp_dir().join(format!("stem_saved_model_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let m = browse_core::n2v::filter::Model::new("run 3".into(), vec![1, 2, 3, 4], json!({"steps_done": 400}));
+        let m = fsb_engine::n2v::filter::Model::new("run 3".into(), vec![1, 2, 3, 4], json!({"steps_done": 400}));
         let j = model_json(&m, Some(&d)).unwrap();
         let back = model_from(&j).unwrap().model().unwrap();
         assert_eq!((back.name.as_str(), back.bytes.as_slice(), back.steps_done()), ("run 3", &[1u8, 2, 3, 4][..], 400));

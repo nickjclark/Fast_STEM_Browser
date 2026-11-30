@@ -1,11 +1,11 @@
 //! Writes every filter's output for a crop of a real image, for `check_filters.py` to compare
 //! with scipy, numpy and scikit-image:
-//!   cargo run --release -p browse_core --example layers_dump -- <image file> <output folder>
+//!   cargo run --release -p fsb_engine --example layers_dump -- <image file> <output folder>
 
 use std::path::Path;
 
-use browse_core::layers::dsp::{self, BandShape, Shape};
-use browse_core::layers::{Stop, restore, scanline, spectral};
+use fsb_engine::layers::dsp::{self, BandShape, Shape};
+use fsb_engine::layers::{Stop, restore, scanline, spectral};
 
 fn save(dir: &Path, name: &str, v: &[f32]) {
     let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -18,10 +18,10 @@ fn main() {
     std::fs::create_dir_all(dir).unwrap();
     // Never open a file that is only in the cloud.
     let parent = file.parent().unwrap();
-    let listed = browse_core::listing::list(parent, false);
+    let listed = fsb_engine::listing::list(parent, false);
     let entry = listed.files.iter().find(|e| e.path == file).expect("file not listed");
     assert!(!entry.online, "online-only file: not opening it");
-    let im = browse_core::reader::open(file, 0).unwrap();
+    let im = fsb_engine::reader::open(file, 0).unwrap();
     let full = im.frame().unwrap();
     // A non-square crop, so that rows and columns can't be confused.
     let (w, h) = (512usize, 384usize);

@@ -1,13 +1,13 @@
 //! The main area of the window, and the status line under it.
 
-use browse_core::loader::Loaded;
-use browse_core::{fmt_len, nice_scalebar};
+use fsb_engine::loader::Loaded;
+use fsb_engine::{fmt_len, nice_scalebar};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense};
 
 use std::sync::Arc;
 
 use crate::compare::{self, Part, ViewMode, Which};
-use browse_core::layers::ViewKind;
+use fsb_engine::layers::ViewKind;
 use crate::display::Active;
 use crate::overlays::{ImagePane, Shown};
 use crate::view;
@@ -521,14 +521,14 @@ pub(crate) fn reciprocal_text(g: [f64; 2], calibrated: bool) -> String {
     if size <= 0.0 {
         return format!("|g| 0 {per}");
     }
-    let angle = browse_core::layers::fft_view::angle_deg(g);
+    let angle = fsb_engine::layers::fft_view::angle_deg(g);
     format!("|g| {size:.3} {per}   d {:.4} {len}   {angle:.1}°", 1.0 / size)
 }
 
 /// A scale bar at the bottom left of `rect`.
 /// Whether the image is light under `area` (screen points), as it is coloured on screen: the mean
 /// luminance of a grid of samples, through the contrast, gamma and colour map in `look`.
-fn light_under(pixels: &browse_core::layers::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: (f32, f32, f32, browse_core::Colormap)) -> bool {
+fn light_under(pixels: &fsb_engine::layers::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: (f32, f32, f32, fsb_engine::Colormap)) -> bool {
     let (lo, hi, gamma, map) = look;
     let n = map.len().max(1);
     let (mut sum, mut count) = (0.0f32, 0usize);

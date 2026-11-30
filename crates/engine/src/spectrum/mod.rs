@@ -4,7 +4,7 @@
 //! - [`EelsSignal`] gives the spectrum at a pixel, summed spectra and energy-window images,
 //!   reading only what each call needs.
 //! - [`EnergyIndex`] is a precomputed table that makes energy-window images fast enough to drag.
-//! - [`decompose`] runs the PCA in `pca_core` on a whole cube or a region.
+//! - [`decompose`] runs the PCA in `fsb_pca` on a whole cube or a region.
 //!
 //! Long calls take a [`Control`] for cancel and progress, and a memory limit in bytes. They run on
 //! the current rayon pool.
@@ -18,8 +18,8 @@ use std::ops::Range;
 
 pub use access::{EnergyIndex, WindowInfo};
 pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, decompose};
-pub use pca_core::Control;
-pub use pca_core::spectrum::SpectrumSettings;
+pub use fsb_pca::Control;
+pub use fsb_pca::spectrum::SpectrumSettings;
 pub use velox::{Acquisition, EdsContent, EelsSignal, ImageInfo, LossKind, Spatial, SpatialSource, SpectrumFile, open};
 
 /// Why a spectrum-image call did not work. The text is written for the user.
@@ -86,12 +86,12 @@ impl fmt::Display for SpectrumError {
 
 impl std::error::Error for SpectrumError {}
 
-impl From<pca_core::Error> for SpectrumError {
-    fn from(e: pca_core::Error) -> Self {
+impl From<fsb_pca::Error> for SpectrumError {
+    fn from(e: fsb_pca::Error) -> Self {
         match e {
-            pca_core::Error::Cancelled => SpectrumError::Cancelled,
-            pca_core::Error::Invalid(s) => SpectrumError::Invalid(s),
-            pca_core::Error::Source(s) => SpectrumError::Unreadable(s),
+            fsb_pca::Error::Cancelled => SpectrumError::Cancelled,
+            fsb_pca::Error::Invalid(s) => SpectrumError::Invalid(s),
+            fsb_pca::Error::Source(s) => SpectrumError::Unreadable(s),
         }
     }
 }

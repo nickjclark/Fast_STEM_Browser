@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use browse_core::spectrum::*;
-use pca_core::Setting;
-use pca_core::spectrum::CubeSlice;
+use fsb_engine::spectrum::*;
+use fsb_pca::Setting;
+use fsb_pca::spectrum::CubeSlice;
 use rust_hdf5::{H5File, H5Group};
 
 const NX: usize = 12;
@@ -289,7 +289,7 @@ fn pca_of_a_region_matches_the_same_data_in_memory() {
         }
     }
     let mem = CubeSlice { data: &crop, nx: 9, ny: 5, ne: 52 };
-    let want = pca_core::spectrum::fit(&mem, 9, 5, &settings, &pca_core::Control::none()).unwrap();
+    let want = fsb_pca::spectrum::fit(&mem, 9, 5, &settings, &fsb_pca::Control::none()).unwrap();
     assert_eq!(d.scree(), want.singular_values());
     assert_eq!(d.kept(), 10);
     assert_eq!(d.component(0).unwrap(), want.spectrum(0));

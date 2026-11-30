@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browse_core::layers::fft_view::{Area, FftImage, FftWorker, Job, Levels, Padding, Pixels, Request, Window, Work, open_span};
+use fsb_engine::layers::fft_view::{Area, FftImage, FftWorker, Job, Levels, Padding, Pixels, Request, Window, Work, open_span};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::compare::{Part, Which};
@@ -259,7 +259,7 @@ impl FftPane {
     }
 
     /// The log-polar picture on screen for this version, and the FFT it was made from.
-    pub fn polar_shown(&self, w: Which) -> Option<(Arc<FftImage>, Arc<browse_core::layers::fft_view::Polar>)> {
+    pub fn polar_shown(&self, w: Which) -> Option<(Arc<FftImage>, Arc<fsb_engine::layers::fft_view::Polar>)> {
         Some((self.polar.from[w.index()].clone()?, self.polar.shown[w.index()].clone()?))
     }
 }
@@ -765,7 +765,7 @@ impl App {
             });
         }
         if let Some(m) = m {
-            use browse_core::layers::fft_view::HIST_POWER;
+            use fsb_engine::layers::fft_view::HIST_POWER;
             let log = self.disp.fft.log;
             let l = self.disp.fft.limits();
             let to_mark = |f: f32| if log { f } else { f.clamp(0.0, 1.0).powf(HIST_POWER) };
@@ -813,8 +813,8 @@ mod tests {
         let drawn = [(Part::Fft(Which::Before), r, true), (Part::Fft(Which::After), r, true)];
         assert_eq!(on_screen(vec![Which::Before, Which::After], &drawn), vec![Which::Before, Which::After]);
     }
-    use browse_core::layers::Stop;
-    use browse_core::layers::fft_view::{compute, difference};
+    use fsb_engine::layers::Stop;
+    use fsb_engine::layers::fft_view::{compute, difference};
 
     fn small_fft(nm: f64) -> Arc<FftImage> {
         let data: Vec<f32> = (0..64 * 64).map(|i| ((i % 64) as f32 * 0.8).cos()).collect();

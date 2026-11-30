@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 
-use browse_core::layers::*;
+use fsb_engine::layers::*;
 
 const N: usize = 256;
 

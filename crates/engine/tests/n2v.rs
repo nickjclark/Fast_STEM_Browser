@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use browse_core::n2v::client::{Frame, From, Session};
-use browse_core::n2v::{Preset, Settings, read_presets, write_presets};
+use fsb_engine::n2v::client::{Frame, From, Session};
+use fsb_engine::n2v::{Preset, Settings, read_presets, write_presets};
 use serde_json::{Value as Json, json};
 
 fn send(out: &mut impl Write, m: Json, data: &[f32]) {
@@ -141,7 +141,7 @@ fn session(step_ms: u64) -> Session {
     Session::connect(Box::new(from_trainer_r), Box::new(to_trainer_w), || {})
 }
 
-fn wait_until(s: &Session, what: impl Fn(&browse_core::n2v::client::State) -> bool) {
+fn wait_until(s: &Session, what: impl Fn(&fsb_engine::n2v::client::State) -> bool) {
     let t0 = std::time::Instant::now();
     while !s.with_state(&what) {
         assert!(t0.elapsed() < Duration::from_secs(10), "timed out: {:?}", s.state());
@@ -299,7 +299,7 @@ fn user_presets_save_and_load() {
 #[test]
 #[ignore = "needs the n2v_train program and libtorch; run with STEM_N2V_TRAINER set and --ignored"]
 fn the_real_trainer_trains_saves_and_applies() {
-    let t = browse_core::n2v::find_trainer().expect("set STEM_N2V_TRAINER");
+    let t = fsb_engine::n2v::find_trainer().expect("set STEM_N2V_TRAINER");
     let s = Session::start(&t, || {}).unwrap();
     wait_until(&s, |st| st.device.is_some() || st.ended);
     eprintln!("trainer on {:?} {:?}", s.state().device, s.state().precision);
@@ -331,7 +331,7 @@ fn the_real_trainer_trains_saves_and_applies() {
     assert!(rms(&out.data) < rms(&noisy));
     // Hand the model over as bytes, as Use as filter does, and apply it in a second trainer.
     let bytes = s.save(None).unwrap().unwrap();
-    let meta = browse_core::n2v::model_meta(&bytes).unwrap();
+    let meta = fsb_engine::n2v::model_meta(&bytes).unwrap();
     assert_eq!(meta["steps_done"], 80);
     assert_eq!(meta["source"], "synthetic");
     let other = Session::start(&t, || {}).unwrap();
@@ -348,7 +348,7 @@ fn the_real_trainer_trains_saves_and_applies() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(s.state().error.is_some());
-    let kept = browse_core::n2v::model_meta(&s.save(None).unwrap().unwrap()).unwrap();
+    let kept = fsb_engine::n2v::model_meta(&s.save(None).unwrap().unwrap()).unwrap();
     assert_eq!(kept["steps_done"], 80);
     // Something for it to have written since the last command.
     s.train(&set, &[Frame { w, h, nm: None, data: &noisy }], 0, None, From::Current, "synthetic").unwrap();

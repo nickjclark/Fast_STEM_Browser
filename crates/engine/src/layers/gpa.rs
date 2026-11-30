@@ -368,7 +368,7 @@ impl Filter for Gpa {
         }
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
         let m = maps(&small, sw, sh, g, v[MASK].num(), axes, reference(v), stop)?;
-        let lut = colormaps::Colormap::ICEBURN.lut();
+        let lut = fsb_colormaps::Colormap::ICEBURN.lut();
         let mut tiles = Vec::new();
         for o in 0..7 {
             let data: Vec<f32> = m.iter().map(|q| shown_value(o, q[o])).collect();

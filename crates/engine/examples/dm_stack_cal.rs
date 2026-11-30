@@ -1,6 +1,6 @@
 //! Which DM files get their calibration from `plane info` because their normal calibration is
 //! 1 with no unit:
-//!   cargo run --release -p browse_core --example dm_stack_cal -- <folder>
+//!   cargo run --release -p fsb_engine --example dm_stack_cal -- <folder>
 //! Online-only files are never opened.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +19,7 @@ struct Row {
 
 fn main() {
     let root = std::env::args().nth(1).expect("folder");
-    let l = browse_core::listing::list(std::path::Path::new(&root), true);
+    let l = fsb_engine::listing::list(std::path::Path::new(&root), true);
     let (mut local, mut online) = (0, 0);
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     for e in &l.files {
@@ -60,7 +60,7 @@ fn main() {
             r.disagree += (xs.len() > 1) as usize;
         }
         // What the viewer's reader now reports.
-        if let Ok(o) = browse_core::reader::open(&e.path, 0) {
+        if let Ok(o) = fsb_engine::reader::open(&e.path, 0) {
             if !o.unit.trim().is_empty() {
                 r.gained += 1;
                 r.scales.insert(format!("{:.5} {}", o.scale.unwrap_or(0.0), o.unit));

@@ -933,7 +933,7 @@ mod tests {
         // and one in main memory, the processor doing the rest.
         for part in [false, true] {
             if part {
-                gpu_core::set_piece_bytes(10 * 128);
+                fsb_gpu::set_piece_bytes(10 * 128);
                 *reduce::TEST_BUDGETS.lock().unwrap() = Some((10 * 128, 10 * 128));
             }
             // As read (bytes as they are, every pixel kept or a few left out), centred (moved),
@@ -965,7 +965,7 @@ mod tests {
                 }
             }
         }
-        gpu_core::set_piece_bytes(u64::MAX);
+        fsb_gpu::set_piece_bytes(u64::MAX);
         *reduce::TEST_BUDGETS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&dir);
     }

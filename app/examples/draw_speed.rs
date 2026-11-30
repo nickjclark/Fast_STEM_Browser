@@ -1,6 +1,6 @@
 //! How long the image shader takes to draw a 1600 x 1000 view of a 4096² image on each graphics
 //! adapter, including Windows' software one. No window is opened.
-//!   cargo run --release -p browse_app --example draw_speed
+//!   cargo run --release -p fsb_app --example draw_speed
 
 use std::time::Instant;
 

@@ -1,6 +1,6 @@
 //! File > Save, Export and Copy: a small options window, the system's save dialog, then the work
 //! on a background thread with progress and Cancel. The saving itself is in
-//! `browse_core::export`.
+//! `fsb_engine::export`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -8,10 +8,10 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use browse_core::export::{self, Capture, Format, Outcome, Request, Status, TiffType, What};
-use browse_core::layers::ImageInfo;
+use fsb_engine::export::{self, Capture, Format, Outcome, Request, Status, TiffType, What};
+use fsb_engine::layers::ImageInfo;
 use eframe::egui::{self, RichText};
-use save_core::IfExists;
+use fsb_save::IfExists;
 
 use crate::pane_export::{self, Panel, Wanted};
 use crate::{App, Args};
@@ -262,7 +262,7 @@ impl App {
         self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
     }
 
-    pub(crate) fn shown_for_save(&self) -> Option<Arc<browse_core::loader::Loaded>> {
+    pub(crate) fn shown_for_save(&self) -> Option<Arc<fsb_engine::loader::Loaded>> {
         self.shown.clone().filter(|s| s.complete && s.channel == self.channel && self.sel_entry().is_some_and(|e| e.key == s.key))
     }
 
@@ -319,7 +319,7 @@ impl App {
         let saved = Arc::new(AtomicUsize::new(0));
         let s2 = saved.clone();
         let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
-            browse_core::background_priority(1);
+            fsb_engine::background_priority(1);
             let result = export::guarded(|| {
                 let mut all = Outcome::default();
                 for r in &rs {
@@ -351,7 +351,7 @@ impl App {
         let (tx, rx) = channel();
         let (st, c2, ctx) = (status.clone(), cancel.clone(), self.ctx.clone());
         let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
-            browse_core::background_priority(1);
+            fsb_engine::background_priority(1);
             let result = export::guarded(|| {
                 let im = if let [one] = panels.as_slice() { pane_export::draw_one(one) } else { pane_export::draw_all(&panels) };
                 if c2.load(Ordering::Relaxed) {

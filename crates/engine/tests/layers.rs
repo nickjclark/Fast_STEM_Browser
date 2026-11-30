@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use browse_core::layers::engine::{Engine, Published, Source, ViewHint};
-use browse_core::layers::*;
+use fsb_engine::layers::engine::{Engine, Published, Source, ViewHint};
+use fsb_engine::layers::*;
 
 /// Adds its setting to every pixel and counts how often it ran.
 struct Add(Arc<AtomicUsize>, &'static str);
@@ -436,7 +436,7 @@ fn stop_abandons_the_full_result_and_a_new_setting_starts_again() {
 
 #[test]
 fn the_plotted_response_is_what_the_filter_does() {
-    use browse_core::layers::dsp::{self, BandShape};
+    use fsb_engine::layers::dsp::{self, BandShape};
     // A cosine that is one exact frequency of the transform: the output is the gain times it.
     let (w, h) = (256usize, 192usize);
     let st = Stop::never();
@@ -496,10 +496,10 @@ fn the_mains_layer_asks_for_a_dwell_time_when_the_file_has_none() {
     assert_eq!(value(&p), 10.0, "the image passes through unchanged");
 }
 
-fn video(n: usize, w: usize) -> Arc<browse_core::layers::video::VideoSource> {
+fn video(n: usize, w: usize) -> Arc<fsb_engine::layers::video::VideoSource> {
     let info = ImageInfo { w, h: w, channels: vec!["A".into()], ..Default::default() };
     let data: Vec<f32> = (0..n).flat_map(|f| std::iter::repeat_n(f as f32, w * w)).collect();
-    Arc::new(browse_core::layers::video::VideoSource { file: (500 + n as u64, 0), info, nframes: n, data: Arc::new(data), path: PathBuf::new() })
+    Arc::new(fsb_engine::layers::video::VideoSource { file: (500 + n as u64, 0), info, nframes: n, data: Arc::new(data), path: PathBuf::new() })
 }
 
 /// Records the order frames are processed in (their value is the frame number).
@@ -532,7 +532,7 @@ impl Filter for Order {
     }
 }
 
-fn wait_video(v: &browse_core::layers::video::Video) -> browse_core::layers::video::VideoStatus {
+fn wait_video(v: &fsb_engine::layers::video::Video) -> fsb_engine::layers::video::VideoStatus {
     let t = Instant::now();
     loop {
         let s = v.status().unwrap();
@@ -546,7 +546,7 @@ fn wait_video(v: &browse_core::layers::video::Video) -> browse_core::layers::vid
 
 #[test]
 fn a_video_is_processed_from_the_current_frame_outward() {
-    use browse_core::layers::video::{Video, stack_key};
+    use fsb_engine::layers::video::{Video, stack_key};
     let src = video(21, 8);
     let log = Arc::new(Mutex::new(Vec::new()));
     let l = Layer::new(Arc::new(Order(log.clone(), Duration::ZERO)), &src.info);
@@ -563,7 +563,7 @@ fn a_video_is_processed_from_the_current_frame_outward() {
 
 #[test]
 fn jumping_to_an_unfinished_frame_puts_it_first() {
-    use browse_core::layers::video::{Video, stack_key};
+    use fsb_engine::layers::video::{Video, stack_key};
     let src = video(200, 8);
     let log = Arc::new(Mutex::new(Vec::new()));
     let l = Layer::new(Arc::new(Order(log.clone(), Duration::from_millis(4))), &src.info);
@@ -585,7 +585,7 @@ fn jumping_to_an_unfinished_frame_puts_it_first() {
 
 #[test]
 fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
-    use browse_core::layers::video::{Video, stack_key};
+    use fsb_engine::layers::video::{Video, stack_key};
     let src = video(100, 16);
     let frame = 16 * 16 * 4;
     let l = Layer::new(Arc::new(Order(Arc::new(Mutex::new(Vec::new())), Duration::ZERO)), &src.info);
@@ -643,7 +643,7 @@ impl Filter for FailsOn {
 
 #[test]
 fn a_frame_a_layer_failed_on_is_never_offered_for_saving() {
-    use browse_core::layers::video::{Video, VideoSource};
+    use fsb_engine::layers::video::{Video, VideoSource};
     let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
     let layers = vec![Layer::new(Arc::new(FailsOn(1.0)), &info)];
     let src = VideoSource { file: (7, 0), info, nframes: 3, data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]), path: PathBuf::new() };
@@ -797,7 +797,7 @@ fn a_quick_result_is_shown_as_a_preview_and_never_as_final() {
 
 #[test]
 fn a_quick_result_is_not_kept_as_a_frame_of_a_saved_video() {
-    use browse_core::layers::video::{ChannelStore, VideoSource, process_frame};
+    use fsb_engine::layers::video::{ChannelStore, VideoSource, process_frame};
     struct QuickThenStop;
     impl Filter for QuickThenStop {
         fn id(&self) -> &'static str { "quick_then_stop" }

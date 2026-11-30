@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use browse_core::layers::fft_view::{FftImage, Fringes, Pixels, angle_between, angle_deg, fringes_at, line_offsets};
+use fsb_engine::layers::fft_view::{FftImage, Fringes, Pixels, angle_between, angle_deg, fringes_at, line_offsets};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::App;

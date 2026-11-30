@@ -1,13 +1,13 @@
 //! Crop test for the FFT filters' edges, on real images. Each image is filtered whole and as a
 //! central crop. Well inside the whole image there are no edge effects, so the difference shows
 //! what the crop's edges lost. Also times each filter on a 4096 px image.
-//!   cargo run --release -p browse_core --example fft_edges -- <image file> [<image file> ...]
+//!   cargo run --release -p fsb_engine --example fft_edges -- <image file> [<image file> ...]
 
 use std::path::Path;
 use std::time::Instant;
 
-use browse_core::layers::dsp;
-use browse_core::layers::{Stop, spectral};
+use fsb_engine::layers::dsp;
+use fsb_engine::layers::{Stop, spectral};
 
 fn filtered(kind: &str, a: &[f32], w: usize, h: usize) -> Vec<f32> {
     let st = Stop::never();
@@ -43,10 +43,10 @@ fn main() {
     for file in std::env::args().skip(1) {
         let path = Path::new(&file);
         // Never open a file that is only in the cloud.
-        let listed = browse_core::listing::list(path.parent().unwrap(), false);
+        let listed = fsb_engine::listing::list(path.parent().unwrap(), false);
         let entry = listed.files.iter().find(|e| e.path == path).expect("file not listed");
         assert!(!entry.online, "online-only file: not opening it");
-        let im = browse_core::reader::open(path, 0).unwrap();
+        let im = fsb_engine::reader::open(path, 0).unwrap();
         let full = im.frame().unwrap();
         let n = im.w.min(im.h).min(1024);
         let a = dsp::crop(&full, im.w, (im.w - n) / 2, (im.h - n) / 2, n, n);

@@ -1,6 +1,6 @@
 //! Try the Patch-PCA peak search on real images, and draw the peaks for checking by eye.
 //!
-//! cargo run --release -p browse_core --example columns_check -- <out folder> [sigma=1] [thr=0.25,..] [dist=N] [ch=N] <image>...
+//! cargo run --release -p fsb_engine --example columns_check -- <out folder> [sigma=1] [thr=0.25,..] [dist=N] [ch=N] <image>...
 //!
 //! For each image it prints the spacing from the FFT (spots, and which were taken as lowest
 //! orders), the spacing the Python app's ring method gives, and the number of peaks at each
@@ -13,10 +13,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use browse_core::columns;
-use browse_core::layers::{ImageInfo, Stop};
-use browse_core::metadata::{self, MetaError};
-use browse_core::reader;
+use fsb_engine::columns;
+use fsb_engine::layers::{ImageInfo, Stop};
+use fsb_engine::metadata::{self, MetaError};
+use fsb_engine::reader;
 
 fn grey(v: f32, lo: f32, hi: f32) -> u8 {
     (((v - lo) / (hi - lo).max(1e-12)).clamp(0.0, 1.0) * 255.0) as u8
@@ -24,7 +24,7 @@ fn grey(v: f32, lo: f32, hi: f32) -> u8 {
 
 /// A picture of `data` in grey with rings at `peaks`, for the region `x0, y0, side` drawn at
 /// `out` pixels across.
-fn picture(data: &[f32], w: usize, h: usize, region: [usize; 3], out: usize, peaks: &[[u32; 2]], ring_px: f64) -> save_core::render::RgbaImage {
+fn picture(data: &[f32], w: usize, h: usize, region: [usize; 3], out: usize, peaks: &[[u32; 2]], ring_px: f64) -> fsb_save::render::RgbaImage {
     let [x0, y0, side] = region;
     let side = side.min(w - x0).min(h - y0);
     let k = side as f64 / out as f64;
@@ -75,14 +75,14 @@ fn picture(data: &[f32], w: usize, h: usize, region: [usize; 3], out: usize, pea
             }
         }
     }
-    save_core::render::RgbaImage { width: out, height: out, rgba }
+    fsb_save::render::RgbaImage { width: out, height: out, rgba }
 }
 
 fn blur(data: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
     if sigma <= 0.0 {
         return data.to_vec();
     }
-    pca_core::filter::gaussian(data, w, h, sigma, &pca_core::Control::none()).unwrap()
+    fsb_pca::filter::gaussian(data, w, h, sigma, &fsb_pca::Control::none()).unwrap()
 }
 
 fn main() {
@@ -160,7 +160,7 @@ fn run(path: &Path, out: &Path, sigma: f64, thresholds: &[f64], dist: Option<usi
             None
         }
     };
-    let rings = pca_core::lattice::estimate_spacings(&raw, w, h, nm.unwrap_or(0.0), 2, 0.15, 0.70);
+    let rings = fsb_pca::lattice::estimate_spacings(&raw, w, h, nm.unwrap_or(0.0), 2, 0.15, 0.70);
     println!("  Python ring method: {}", rings.iter().map(|r| format!("{:.2} px ({:.1})", r.spacing_px, r.strength)).collect::<Vec<_>>().join(", "));
     let distance = dist.unwrap_or_else(|| spacing.map_or(columns::FALLBACK_DISTANCE, columns::auto_distance));
     println!("  distance used {distance}");

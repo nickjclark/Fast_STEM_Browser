@@ -2,7 +2,7 @@
 //! and a drop-down list of maps with gradients. Hovering or arrowing through the list shows each map
 //! on the image without choosing it. Click or Enter chooses it. Esc or a click elsewhere goes back.
 
-use browse_core::Colormap;
+use fsb_engine::Colormap;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::display::{Display, Slot};
@@ -301,7 +301,7 @@ fn gradient(painter: &egui::Painter, r: Rect, m: Colormap) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browse_core::Family;
+    use fsb_engine::Family;
 
     fn key_event(key: Key, pressed: bool) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }

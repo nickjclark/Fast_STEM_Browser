@@ -1,6 +1,6 @@
 //! Fit the lattices of a real image and print everything, for checking by eye.
 //!
-//! cargo run --release -p browse_core --example lattice_check -- <image> [lattices] [ring low nm] [ring high nm]
+//! cargo run --release -p fsb_engine --example lattice_check -- <image> [lattices] [ring low nm] [ring high nm]
 //!
 //! The first lattice starts from the strongest spot in a ring of spacings (default 0.25 to
 //! 0.30 nm). A second one starts from the second-order spots beside the first lattice's own. The
@@ -9,12 +9,12 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use browse_core::lattice::*;
-use browse_core::layers::Stop;
-use browse_core::layers::fft_view::{Padding, Window};
-use browse_core::measure::Scale;
-use browse_core::metadata::{self, MetaError};
-use browse_core::reader;
+use fsb_engine::lattice::*;
+use fsb_engine::layers::Stop;
+use fsb_engine::layers::fft_view::{Padding, Window};
+use fsb_engine::measure::Scale;
+use fsb_engine::metadata::{self, MetaError};
+use fsb_engine::reader;
 
 /// Bulk WS2, for comparison only. The calibration is not changed.
 const BULK_WS2_A: f64 = 0.3153;

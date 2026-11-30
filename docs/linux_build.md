@@ -50,11 +50,11 @@ bash scripts/build_linux.sh "/local/disk/STEM Viewer"    # or a folder of your c
 ```
 
 The first build takes a few minutes. It makes
-`~/STEM Viewer/stem_browser`, or `stem_browser` in the folder given, and the Noise2Void trainer
+`~/STEM Viewer/fast_stem_browser`, or `fast_stem_browser` in the folder given, and the Noise2Void trainer
 beside it when `LIBTORCH` is set (below). It removes this computer's folder paths from both
 programs, and stops with an error if one of those folders, or the user name as a folder name,
 is still in either. Start the viewer with
-`"$HOME/STEM Viewer/stem_browser"`, or double-click it in Files.
+`"$HOME/STEM Viewer/fast_stem_browser"`, or double-click it in Files.
 
 ## Install for everyone on the computer
 
@@ -62,22 +62,22 @@ is still in either. Start the viewer with
 bash scripts/install_linux.sh [folder] [admin account]
 ```
 
-This puts the program in `/opt/stem-viewer` (with the Noise2Void trainer and add-on, when they
-are in the folder: see below), adds "STEM Viewer" to the app menu
-(`/usr/local/share/applications/stem-viewer.desktop`) and a `stem_browser` command for any
+This puts the program in `/opt/fast-stem-browser` (with the Noise2Void trainer and add-on, when they
+are in the folder: see below), adds "Fast STEM Browser" to the app menu
+(`/usr/local/share/applications/fast-stem-browser.desktop`) and a `fast_stem_browser` command for any
 terminal (`/usr/local/bin`). All three are on the computer's own disk. Without an admin
 account it uses `sudo` as yourself; with one, it asks for that account's password twice (once to
 switch to it, once for `sudo`). Run it again after each build to update; anyone using the
 viewer at the time keeps the old one until they close it.
 
 The viewer saves nothing by default. If someone turns on either option in File > Settings, the
-files go in their own home folder (`~/.config/stem_browser_proto`,
-`~/.cache/stem_browser_proto`) unless they choose another folder there.
+files go in their own home folder (`~/.config/fast-stem-browser`,
+`~/.cache/fast-stem-browser`) unless they choose another folder there.
 
 To remove it:
 
 ```
-sudo rm -r /opt/stem-viewer /usr/local/bin/stem_browser /usr/local/share/applications/stem-viewer.desktop
+sudo rm -r /opt/fast-stem-browser /usr/local/bin/fast_stem_browser /usr/local/share/applications/fast-stem-browser.desktop
 ```
 
 ## What to check
@@ -92,7 +92,7 @@ sudo rm -r /opt/stem-viewer /usr/local/bin/stem_browser /usr/local/share/applica
 8. **4D-STEM:** open a MIB or HDF5 scan, PCA and NMF (the card's name should show with the
    result, not "processor"), SSB and Guess.
 9. **Nothing saved:** with both options in File > Settings off, the viewer should leave nothing
-   in `~/.config/stem_browser_proto` or `~/.cache/stem_browser_proto`.
+   in `~/.config/fast-stem-browser` or `~/.cache/fast-stem-browser`.
 10. **Noise2Void:** the add-on download offers the NVIDIA package, and training shows the card's
     name and bfloat16, not "CPU · float32".
 
@@ -109,22 +109,22 @@ libraries are there when it starts. Then, from the project folder:
 LIBTORCH="$HOME/STEM Viewer/libtorch" bash scripts/build_linux.sh
 ```
 
-This makes `n2v_train` beside `stem_browser`, and the install script puts it beside the viewer.
+This makes `n2v_train` beside `fast_stem_browser`, and the install script puts it beside the viewer.
 Users get libtorch's libraries from the viewer itself, as Noise2Void's add-on: it offers the
 NVIDIA package (3.9 GB) when it finds an NVIDIA card, otherwise the processor-only one. The
 add-on goes in a `Noise2Void add-on` folder beside the viewer when that folder can be written to,
 otherwise in one they choose.
 
-The viewer runs as each user, so it can never write to `/opt/stem-viewer`, even for an admin.
+The viewer runs as each user, so it can never write to `/opt/fast-stem-browser`, even for an admin.
 The install script can install the add-on once for everyone. It copies it from the folder the
 script is given, so it works on the computer the viewer was built on:
 
 1. In the viewer, install the add-on and, when it asks for a folder, choose the build folder
    (the one given to the build script). It makes `Noise2Void add-on` inside it.
-2. Run the install script again. It copies the add-on to `/opt/stem-viewer/Noise2Void add-on`,
+2. Run the install script again. It copies the add-on to `/opt/fast-stem-browser/Noise2Void add-on`,
    where every user's viewer finds it. Later runs copy only what changed.
 3. Optionally, remove your own copy in **Settings › Noise2Void add-on** (5.5 GB). Your viewer then
-   uses the one in `/opt/stem-viewer`. The install script leaves that one in place when your copy
+   uses the one in `/opt/fast-stem-browser`. The install script leaves that one in place when your copy
    is gone.
 
 Checks: `crates/n2v_train/README.md` ("Linux").

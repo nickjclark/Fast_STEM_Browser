@@ -1,4 +1,4 @@
-//! n2v_train: the STEM viewer's Noise2Void trainer. Started by the viewer; speaks the messages in
+//! n2v_train: the Fast STEM Browser's Noise2Void trainer. Started by the viewer; speaks the messages in
 //! README.md ("Messages") over standard input and output.
 
 fn main() {

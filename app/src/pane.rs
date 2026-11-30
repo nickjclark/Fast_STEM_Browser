@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use browse_core::loader::Loaded;
+use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use eframe::egui_wgpu;
 
@@ -143,7 +143,7 @@ pub fn uniforms(gpu: &Gpu, image: &Loaded, frame: usize, origin: Pos2, zoom: [f3
         ntx,
         frame: (frame as u32).min(nf - 1),
         ntiles: ntx * nty,
-        sf: if gpu.small_ok(image) { browse_core::loader::small_factor(image.meta.w, image.meta.h) as u32 } else { 0 },
+        sf: if gpu.small_ok(image) { fsb_engine::loader::small_factor(image.meta.w, image.meta.h) as u32 } else { 0 },
         sw: image.small_wh.0 as u32,
         sh: image.small_wh.1 as u32,
         smooth: 0,

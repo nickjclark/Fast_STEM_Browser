@@ -1,8 +1,8 @@
 //! Mains-noise correction on synthetic lattices with a known wobble, and on a real image:
-//!   cargo run --release -p browse_core --example mains_eval -- [<image> <output.f32>]
+//!   cargo run --release -p fsb_engine --example mains_eval -- [<image> <output.f32>]
 
-use browse_core::layers::Stop;
-use browse_core::layers::mains::{Measured, Timing, displacement_field, line_gain, measure, resample, residual};
+use fsb_engine::layers::Stop;
+use fsb_engine::layers::mains::{Measured, Timing, displacement_field, line_gain, measure, resample, residual};
 
 struct Rng(u64);
 impl Rng {
@@ -118,10 +118,10 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() >= 2 {
         let path = std::path::Path::new(&a[0]);
-        let l = browse_core::listing::list(path.parent().unwrap(), false);
+        let l = fsb_engine::listing::list(path.parent().unwrap(), false);
         let e = l.files.iter().find(|e| e.path == path).expect("listed");
         assert!(!e.online, "online-only file");
-        let im = browse_core::reader::open(path, 0).unwrap();
+        let im = fsb_engine::reader::open(path, 0).unwrap();
         let d = im.frame().unwrap();
         let (dwell, fly) = (3e-6, 600e-6);
         let t = Timing { dwell_s: dwell, line_s: im.w as f64 * dwell + fly, sync: false, mains_hz: 50.0 };

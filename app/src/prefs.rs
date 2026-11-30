@@ -12,8 +12,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use browse_core::{Colormap, Family};
-use browse_core::thumb::Cache;
+use fsb_engine::{Colormap, Family};
+use fsb_engine::thumb::Cache;
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
@@ -29,7 +29,8 @@ const POINTER: &str = "location.txt";
 /// The usual folder for the settings file on this system.
 fn usual_dir() -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
-    Some(settings_base(std::env::consts::OS, var)?.join("stem_browser_proto"))
+    let os = std::env::consts::OS;
+    Some(crate::identity::folder_in(&settings_base(os, var)?, os))
 }
 
 /// The folder chosen in Settings for the settings file and thumbnails, if one is and it exists.
@@ -80,7 +81,7 @@ fn move_store(cache: &Cache, thumbs: &mut PathBuf, to: Option<PathBuf>, usual: &
         fs::write(new_thumbs.join(MARKER), "").map_err(err)?;
         cache.set_dir(Some(new_thumbs.clone()));
         if let Ok(rd) = fs::read_dir(&*thumbs) {
-            for e in rd.flatten().filter(|e| browse_core::thumb::is_thumb_file(&e.path())) {
+            for e in rd.flatten().filter(|e| fsb_engine::thumb::is_thumb_file(&e.path())) {
                 let _ = move_file(&e.path(), &new_thumbs.join(e.file_name()));
             }
         }
@@ -126,18 +127,18 @@ fn read_saved() -> Option<Value> {
 
 fn count_thumbs(dir: &Path) -> (usize, u64) {
     let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
-    rd.flatten().filter(|e| browse_core::thumb::is_thumb_file(&e.path())).fold((0, 0), |(n, b), e| (n + 1, b + e.metadata().map_or(0, |m| m.len())))
+    rd.flatten().filter(|e| fsb_engine::thumb::is_thumb_file(&e.path())).fold((0, 0), |(n, b), e| (n + 1, b + e.metadata().map_or(0, |m| m.len())))
 }
 
 /// Deletes the thumbnails in `dir`, and nothing else. Returns how many could not be deleted.
 pub(crate) fn remove_thumb_files(dir: &Path) -> usize {
-    browse_core::thumb::Cache::clear(dir)
+    fsb_engine::thumb::Cache::clear(dir)
 }
 
 /// Removes the folder and its parent if they are now empty.
 fn remove_if_empty(dir: &Path) {
     if fs::remove_dir(dir).is_ok() {
-        if let Some(parent) = dir.parent().filter(|q| q.file_name().is_some_and(|n| n == "stem_browser_proto")) {
+        if let Some(parent) = dir.parent().filter(|q| q.file_name().is_some_and(|n| n == crate::identity::folder_name(std::env::consts::OS))) {
             let _ = fs::remove_dir(parent);
         }
     }
@@ -681,7 +682,7 @@ mod tests {
     fn moving_takes_the_files_along_and_moving_back_forgets_the_choice() {
         let root = std::env::temp_dir().join(format!("stem_prefs_move_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let usual = root.join("usual").join("stem_browser_proto");
+        let usual = root.join("usual").join(crate::identity::folder_name(std::env::consts::OS));
         let usual_thumbs = usual.join("thumbs");
         let chosen = root.join("chosen");
         fs::create_dir_all(&usual_thumbs).unwrap();

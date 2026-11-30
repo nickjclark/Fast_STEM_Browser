@@ -1,7 +1,7 @@
 //! Try the automatic lattice search (`lattice::find_lattices`) on real images, and draw what it
 //! found on the FFT for checking by eye.
 //!
-//! cargo run --release -p browse_core --example lattice_search_check -- <out folder> [n=3] [ch=N] <image>...
+//! cargo run --release -p fsb_engine --example lattice_search_check -- <out folder> [n=3] [ch=N] <image>...
 //!
 //! For each image it prints each lattice found (cell, verdict, spots used of those predicted) and
 //! the twist between the first two, and writes a PNG of the middle of the FFT (log power) with
@@ -11,11 +11,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use browse_core::lattice::{FftMap, FftOptions, SpotStatus, find_lattices, twist};
-use browse_core::layers::{Stop, spectral};
-use browse_core::measure::Scale;
-use browse_core::metadata::{self, MetaError};
-use browse_core::reader;
+use fsb_engine::lattice::{FftMap, FftOptions, SpotStatus, find_lattices, twist};
+use fsb_engine::layers::{Stop, spectral};
+use fsb_engine::measure::Scale;
+use fsb_engine::metadata::{self, MetaError};
+use fsb_engine::reader;
 
 const COLOURS: [[u8; 3]; 4] = [[0, 255, 255], [255, 0, 255], [255, 255, 0], [80, 255, 80]];
 
@@ -57,7 +57,7 @@ fn run(path: &Path, out: &Path, count: usize, channel: usize) {
     };
     let raw = im.frame().expect("pixels");
     let (w, h) = (im.w, im.h);
-    let nm = browse_core::layers::ImageInfo { w, h, scale: im.scale, unit: im.unit.clone(), ..Default::default() }.nm_per_px();
+    let nm = fsb_engine::layers::ImageInfo { w, h, scale: im.scale, unit: im.unit.clone(), ..Default::default() }.nm_per_px();
     let scale = match nm {
         Some(s) => Scale::square(s, "nm"),
         None => Scale::pixels(),
@@ -144,6 +144,6 @@ fn run(path: &Path, out: &Path, count: usize, channel: usize) {
             }
         }
     }
-    let img = save_core::render::RgbaImage { width: o, height: o, rgba };
+    let img = fsb_save::render::RgbaImage { width: o, height: o, rgba };
     std::fs::write(out.join(format!("{name}_lattices.png")), img.to_png().unwrap()).unwrap();
 }

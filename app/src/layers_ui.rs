@@ -1,16 +1,16 @@
 //! The Layers section of the inspector, and what connects it to the image view. The stack and
-//! all image work live in `browse_core::layers`; this file only draws controls and shows results.
+//! all image work live in `fsb_engine::layers`; this file only draws controls and shows results.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use browse_core::layers::engine::{DEFAULT_BUDGET, Engine, Published, SlowStatus, Source, ViewHint};
-use browse_core::layers::fft_view::Pixels;
-use browse_core::layers::filters::{show_len, show_period};
-use browse_core::layers::video::{self, Video, VideoSource};
-use browse_core::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, bragg, pca_layer};
-use browse_core::loader::Loaded;
+use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Published, SlowStatus, Source, ViewHint};
+use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::layers::filters::{show_len, show_period};
+use fsb_engine::layers::video::{self, Video, VideoSource};
+use fsb_engine::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, bragg, pca_layer};
+use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use serde_json::json;
 
@@ -85,7 +85,7 @@ fn reduced_for_gpu(data: &[f32], w: usize, h: usize, max_side: usize) -> Option<
     if step <= 1 {
         return None;
     }
-    let (d, rw, rh) = browse_core::layers::dsp::box_down(data, w, h, step);
+    let (d, rw, rh) = fsb_engine::layers::dsp::box_down(data, w, h, step);
     Some(ReducedFrame { data: Arc::new(d), w: rw, h: rh, step })
 }
 
@@ -337,7 +337,7 @@ impl LayerPanel {
     }
 
     /// Which two points of this image's stack the selection and view ask to compare.
-    fn wanted_probe(&self, file: (u64, usize)) -> Option<browse_core::layers::engine::Probe> {
+    fn wanted_probe(&self, file: (u64, usize)) -> Option<fsb_engine::layers::engine::Probe> {
         let st = self.stacks.get(&file)?;
         let sel = self.selection();
         let on: Vec<bool> = st.layers.iter().map(|l| l.on).collect();
@@ -1036,9 +1036,9 @@ impl App {
             let spots = st.layers.iter().filter(|l| l.filter.id() == "bragg").flat_map(|l| bragg::objects(&l.params[bragg::OBJECTS])).find(|o| matches!(o.shape, bragg::Shape::Lattice(_)));
             let want = Value::Weights(spots.map_or(vec![], |o| vec![o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1]]));
             for l in st.layers.iter_mut().filter(|l| l.filter.id() == "gpa") {
-                if l.params[browse_core::layers::gpa::SPOTS] != want {
-                    l.params[browse_core::layers::gpa::SPOTS] = want.clone();
-                    self.history.window_set((id.0, id.1), l.id, browse_core::layers::gpa::SPOTS, &want);
+                if l.params[fsb_engine::layers::gpa::SPOTS] != want {
+                    l.params[fsb_engine::layers::gpa::SPOTS] = want.clone();
+                    self.history.window_set((id.0, id.1), l.id, fsb_engine::layers::gpa::SPOTS, &want);
                     p.dirty = true;
                 }
             }
@@ -1931,7 +1931,7 @@ mod tests {
 
     #[test]
     fn every_filter_opens_on_a_view_and_its_choice_is_deliberate() {
-        let reg = browse_core::layers::Registry::builtin();
+        let reg = fsb_engine::layers::Registry::builtin();
         for (_, fs) in reg.grouped() {
             for f in fs {
                 let m = opens_on(f.id());

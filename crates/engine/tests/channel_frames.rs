@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browse_core::layers::engine::{Engine, Published, Source};
-use browse_core::layers::video::{ChannelStore, VideoSource, process_frame};
-use browse_core::layers::*;
+use fsb_engine::layers::engine::{Engine, Published, Source};
+use fsb_engine::layers::video::{ChannelStore, VideoSource, process_frame};
+use fsb_engine::layers::*;
 use rust_hdf5::H5File;
 
 const H: usize = 4;
@@ -108,7 +108,7 @@ fn video_processing_mixes_the_same_frame_or_says_it_cannot() {
 #[test]
 fn one_late_frame_is_read_on_its_own() {
     let p = file("late");
-    let im = browse_core::reader::open(&p, 0).unwrap();
+    let im = fsb_engine::reader::open(&p, 0).unwrap();
     assert_eq!(im.frames_range(3, 1).unwrap(), vec![pixel(0, 3); W * H]);
     std::fs::remove_dir_all(p.parent().unwrap()).ok();
 }

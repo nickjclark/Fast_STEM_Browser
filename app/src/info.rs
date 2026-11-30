@@ -11,9 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use browse_core::fmt_len;
-use browse_core::metadata::{self, Clock, Meta, Recorded};
-use browse_core::thumb::ThumbMeta;
+use fsb_engine::fmt_len;
+use fsb_engine::metadata::{self, Clock, Meta, Recorded};
+use fsb_engine::thumb::ThumbMeta;
 use eframe::egui::{self, Align2, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, vec2};
 
 use crate::App;
@@ -36,7 +36,7 @@ pub(crate) struct Facts {
 /// The file's spectrum images in plain words, or why they can't be read. Nothing for a file
 /// without any.
 fn spectrum_lines(path: &Path) -> Vec<String> {
-    use browse_core::spectrum::{self, SpectrumError as E};
+    use fsb_engine::spectrum::{self, SpectrumError as E};
     match spectrum::open(path) {
         Ok(f) => f.summary(),
         Err(E::NotEmd | E::NoSpectrumImage | E::OnlineOnly) => Vec::new(),
@@ -322,7 +322,7 @@ fn short_row(ui: &mut egui::Ui, p: &Pal, name: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use browse_core::metadata::{Acquired, Format, ImageMeta};
+    use fsb_engine::metadata::{Acquired, Format, ImageMeta};
 
     fn thumb(scale: Option<f64>) -> ThumbMeta {
         ThumbMeta { w: 2048, h: 1024, frames: 1, scale, unit: "nm".into(), ..Default::default() }

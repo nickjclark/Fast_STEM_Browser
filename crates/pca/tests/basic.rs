@@ -1,10 +1,10 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use pca_core::decomp::{self, Method, Options, RowSource, Scaling, SliceRows};
-use pca_core::patch::{self, PatchSettings};
-use pca_core::spectrum::{self, CubeSlice, SpectrumSettings};
-use pca_core::{Control, Error, Setting, filter, peaks};
+use fsb_pca::decomp::{self, Method, Options, RowSource, Scaling, SliceRows};
+use fsb_pca::patch::{self, PatchSettings};
+use fsb_pca::spectrum::{self, CubeSlice, SpectrumSettings};
+use fsb_pca::{Control, Error, Setting, filter, peaks};
 
 struct Rng(u64);
 

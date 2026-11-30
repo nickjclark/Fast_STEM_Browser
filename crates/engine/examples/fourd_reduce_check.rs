@@ -1,4 +1,4 @@
-//! Times PCA and NMF on a 4D-STEM file held at full size: cargo run --release -p browse_core
+//! Times PCA and NMF on a 4D-STEM file held at full size: cargo run --release -p fsb_engine
 //! --example fourd_reduce_check -- <file> [components]
 //!
 //! HOLD_BIN (default 1) holds the data binned, for computers without room for it whole (17 GB for
@@ -7,16 +7,16 @@
 
 use std::time::Instant;
 
-use browse_core::fourd::{self, reduce};
-use browse_core::layers::Stop;
+use fsb_engine::fourd::{self, reduce};
+use fsb_engine::layers::Stop;
 
-/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+/// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|a| a.as_str()) == Some("--matmul") {
         return matmul_speed();
@@ -31,9 +31,9 @@ fn main() {
     let mask = c.mask_binned(hold_bin, None);
     // Centre of mass over a bright-field disc, the turn with least curl, and its integral.
     {
-        use browse_core::fourd::{Detector, com};
+        use fsb_engine::fourd::{Detector, com};
         // The bright disc, found in the mean pattern as the viewer finds it.
-        let (c, r) = browse_core::fourd::bright_disc(&held.mean, held.det).unwrap_or(([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], held.det[0] as f64 / 8.0));
+        let (c, r) = fsb_engine::fourd::bright_disc(&held.mean, held.det).unwrap_or(([held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0], held.det[0] as f64 / 8.0));
         let d = Detector::ring(held.det, c[0], c[1], 0.0, r);
         let t = Instant::now();
         let cm = com::com(&held, &d);

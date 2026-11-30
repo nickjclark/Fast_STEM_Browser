@@ -34,7 +34,7 @@ pub mod sched;
 pub mod spectrum;
 pub mod thumb;
 
-pub use colormaps::{Colormap, Family, GPU_WIDTH};
+pub use fsb_colormaps::{Colormap, Family, GPU_WIDTH};
 
 /// A round scale-bar length about a fifth of `field` (in `unit`), and its label, switching
 /// to a smaller unit when the number would be below 1.
@@ -59,9 +59,9 @@ pub fn nice_scalebar(field: f64, unit: &str) -> (f64, String) {
     (step, label)
 }
 
-/// Nanometres in one of a length unit, in any of its usual spellings (`save_core::units`).
+/// Nanometres in one of a length unit, in any of its usual spellings (`fsb_save::units`).
 pub fn nm_per_unit(unit: &str) -> Option<f64> {
-    save_core::units::metres_per(unit).map(|m| m * 1e9)
+    fsb_save::units::metres_per(unit).map(|m| m * 1e9)
 }
 
 /// Convert a length in the file's unit to a readable string, in pm, nm, µm or mm, whichever

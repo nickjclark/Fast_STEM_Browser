@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use browse_core::sched::Stage;
-use browse_core::thumb::Thumb;
+use fsb_engine::sched::Stage;
+use fsb_engine::thumb::Thumb;
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions};
 
 const CELL: usize = 64;

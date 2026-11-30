@@ -83,7 +83,7 @@ pub(crate) fn parse_args() -> Args {
             }
             "--cache" => { a.cache = Some(next.into()); i += 1 }
             "--clear-cache" => a.clear_cache = true,
-            "--uncached" => browse_core::reader::set_uncached(true),
+            "--uncached" => fsb_engine::reader::set_uncached(true),
             "--bench" => { a.bench = Some(next.into()); i += 1 }
             "--screenshot" => { a.shot = Some(next.into()); i += 1 }
             "--layers" => { a.layers = next.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(); i += 1 }
@@ -125,7 +125,8 @@ pub(crate) fn strip_unc(p: PathBuf) -> PathBuf {
 
 pub(crate) fn default_cache_dir() -> PathBuf {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
-    cache_base(std::env::consts::OS, var).unwrap_or_else(std::env::temp_dir).join("stem_browser_proto").join("thumbs")
+    let os = std::env::consts::OS;
+    crate::identity::folder_in(&cache_base(os, var).unwrap_or_else(std::env::temp_dir), os).join("thumbs")
 }
 
 /// The usual folder for caches on this operating system. On Linux, `XDG_CACHE_HOME` counts only

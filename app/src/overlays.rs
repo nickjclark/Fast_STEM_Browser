@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use browse_core::layers::fft_view::{FftImage, Pixels};
+use fsb_engine::layers::fft_view::{FftImage, Pixels};
 use eframe::egui::{self, Pos2, Rect};
 
 use crate::App;

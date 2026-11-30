@@ -18,8 +18,8 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
-use pca_core::patch::{self, PatchModel, PatchSettings, Resolved};
-use pca_core::{Control, Error, Setting};
+use fsb_pca::patch::{self, PatchModel, PatchSettings, Resolved};
+use fsb_pca::{Control, Error, Setting};
 
 use super::tool_data::{ComponentMaps, Marks, Tile, TileGroup, ToolData};
 use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, ParamDef, Params, Plane, Quality, SlowReport, Stop, Unit, Value, ViewKind};
@@ -297,7 +297,7 @@ fn tiles(model: &PatchModel, channels: &[&[f32]], k: usize, out: &[usize]) -> Ve
             [lo - margin, if hi > lo { hi + margin } else { super::engine::flat_top(lo) }]
         })
         .collect();
-    let row = |name: &str, pick: fn(&pca_core::patch::ExamplePatch) -> &Vec<f32>| -> Vec<Tile> {
+    let row = |name: &str, pick: fn(&fsb_pca::patch::ExamplePatch) -> &Vec<f32>| -> Vec<Tile> {
         examples.iter().zip(&pair).map(|(e, r)| Tile { label: name.to_string(), w: p, h: p, data: pick(e).clone(), range: Some(*r), keep: None, left_out: false, rgba: None }).collect()
     };
     let mut patches = row("Measured", |e| &e.measured);

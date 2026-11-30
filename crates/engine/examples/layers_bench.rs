@@ -1,5 +1,5 @@
 //! Timings of every filter through the real engine, on real images of about 1k, 2k and 4k:
-//!   cargo run --release -p browse_core --example layers_bench -- out.json <folder> [<folder> ...]
+//!   cargo run --release -p fsb_engine --example layers_bench -- out.json <folder> [<folder> ...]
 //!   [--threads N] [--size 2048] [--filters fourier_noise,local_wiener]
 //!
 //! Folders are searched (with subfolders) for square images. Online-only files are never opened.
@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browse_core::layers::engine::{DEFAULT_BUDGET, Engine, Published, Source, ViewHint};
-use browse_core::layers::{ImageInfo, Kind, Layer, Plane, Registry, Value};
+use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Published, Source, ViewHint};
+use fsb_engine::layers::{ImageInfo, Kind, Layer, Plane, Registry, Value};
 use serde_json::json;
 
 fn wait(e: &Engine, want_full: bool) -> Published {
@@ -51,13 +51,13 @@ fn set(l: &mut Layer, s: (usize, f64, f64, bool, bool), t: f64) -> bool {
     changed
 }
 
-/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+/// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let mut threads = None;
     if let Some(i) = a.iter().position(|x| x == "--threads") {
@@ -80,9 +80,9 @@ fn main() {
     let mut found: Vec<(usize, PathBuf)> = vec![];
     let mut multi: Vec<(usize, PathBuf)> = vec![];
     'search: for d in &a[1..] {
-        let l = browse_core::listing::list(std::path::Path::new(d), true);
+        let l = fsb_engine::listing::list(std::path::Path::new(d), true);
         for e in l.files.iter().filter(|e| !e.online).take(400) {
-            let Ok(im) = browse_core::reader::open(&e.path, 0) else { continue };
+            let Ok(im) = fsb_engine::reader::open(&e.path, 0) else { continue };
             if im.w != im.h || im.frames != 1 || ![1024, 2048, 4096].contains(&im.w) {
                 continue;
             }
@@ -90,7 +90,7 @@ fn main() {
                 found.push((im.w, e.path.clone()));
             }
             if im.channels.len() > 1 && !multi.iter().any(|f| f.0 == im.w) {
-                let same = (0..im.channels.len()).all(|c| browse_core::reader::open(&e.path, c).is_ok_and(|o| (o.w, o.h, o.frames) == (im.w, im.h, 1)));
+                let same = (0..im.channels.len()).all(|c| fsb_engine::reader::open(&e.path, c).is_ok_and(|o| (o.w, o.h, o.frames) == (im.w, im.h, 1)));
                 if same {
                     multi.push((im.w, e.path.clone()));
                 }
@@ -105,7 +105,7 @@ fn main() {
     let reg = Registry::builtin();
     let mut res = serde_json::Map::new();
     let load = |p: &PathBuf, key: u64| -> Arc<Source> {
-        let im = browse_core::reader::open(p, 0).unwrap();
+        let im = fsb_engine::reader::open(p, 0).unwrap();
         let d = im.frame().unwrap();
         let info = ImageInfo { w: im.w, h: im.h, scale: im.scale, unit: im.unit.clone(), channels: im.channels.clone(), channel: 0, timing: im.timing.clone() };
         Arc::new(Source { id: (key, 0, 0), version: 0, info, plane: Plane::new(im.w, im.h, d), path: p.clone() })

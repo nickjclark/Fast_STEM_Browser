@@ -5,9 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use browse_core::{export, metadata, reader};
-use save_core::tiff::{TiffDepth, TiffOptions, U16Scaling, export_tiff};
-use save_core::{Axis, IfExists, Job, Signal};
+use fsb_engine::{export, metadata, reader};
+use fsb_save::tiff::{TiffDepth, TiffOptions, U16Scaling, export_tiff};
+use fsb_save::{Axis, IfExists, Job, Signal};
 
 fn folder(name: &str) -> PathBuf {
     let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tiff_{name}"));
@@ -245,7 +245,7 @@ fn the_viewers_own_tiffs_read_back_with_their_calibration() {
 fn exact_tiffs_keep_the_data_s_own_type_and_values() {
     // Each type written as it is (no wider than the data), read back as the same type and values.
     let d = folder("exact_types");
-    fn check<T: save_core::Element + Copy + Into<f64>>(d: &Path, name: &str, px: reader::Px, data: &[T]) {
+    fn check<T: fsb_save::Element + Copy + Into<f64>>(d: &Path, name: &str, px: reader::Px, data: &[T]) {
         let p = d.join(format!("{name}.tif"));
         export_tiff(&p, &Signal::image(name, H, W, data), &TiffOptions { depth: TiffDepth::Native, if_exists: IfExists::Replace }, &Job::new()).unwrap();
         assert!(std::fs::metadata(&p).unwrap().len() < (H * W * size_of::<T>()) as u64 + 1024, "{name}: larger than its pixels");

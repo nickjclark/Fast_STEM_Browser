@@ -21,9 +21,9 @@ To build without releasing, run the workflow from the **Actions** tab.
 
 | Download | Contents |
 |---|---|
-| `...-windows-x64.zip` | `stem_browser.exe`, `n2v_train.exe`, Microsoft's C++ runtime DLLs |
-| `...-macos-arm64.zip` | `STEM Viewer.app`, with the trainer inside. Not signed by a registered developer |
-| `...-linux-x64.tar.gz` | `stem_browser`, `n2v_train`, `install_linux.sh`. Ubuntu 22.04 or newer |
+| `...-windows-x64.zip` | `fast_stem_browser.exe`, `n2v_train.exe`, Microsoft's C++ runtime DLLs |
+| `...-macos-arm64.zip` | `Fast STEM Browser.app`, with the trainer inside. Not signed by a registered developer |
+| `...-linux-x64.tar.gz` | `fast_stem_browser`, `n2v_train`, `install_linux.sh`. Ubuntu 22.04 or newer |
 
 Each also holds `LICENSE` and `THIRD_PARTY_NOTICES.md`. Noise2Void's libraries aren't
 included: the viewer downloads them (Settings › Noise2Void add-on). On Linux,

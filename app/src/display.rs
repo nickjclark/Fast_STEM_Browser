@@ -2,7 +2,7 @@
 //! patterns, and every view of a kind uses the set of that kind. The right column's Display
 //! section edits the set of the active view.
 
-use browse_core::{Colormap, Family};
+use fsb_engine::{Colormap, Family};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
 use crate::App;

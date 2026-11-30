@@ -21,6 +21,7 @@ build-share/
 *.tif
 *.tiff
 *.png
+!assets/icon/*.png
 out/
 
 # Notes kept in Dropbox only, never on GitHub: the to-do list, plans, designs, reviews,

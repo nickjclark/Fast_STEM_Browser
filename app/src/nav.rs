@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use browse_core::listing::{self, Listing, Watch};
+use fsb_engine::listing::{self, Listing, Watch};
 use eframe::egui::{self, Color32, Key, Modifiers, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind};
 
 use crate::style::Pal;
@@ -56,7 +56,7 @@ fn locate(path: &Path) -> io::Result<(PathBuf, Option<PathBuf>)> {
         Ok(m) => m,
         // An image file that has gone (the one selected last time): its folder.
         Err(e) => {
-            let parent = path.parent().filter(|q| !q.as_os_str().is_empty() && browse_core::reader::is_image_file(path));
+            let parent = path.parent().filter(|q| !q.as_os_str().is_empty() && fsb_engine::reader::is_image_file(path));
             let Some(parent) = parent else { return Err(e) };
             std::fs::read_dir(parent)?;
             return Ok((parent.to_path_buf(), None));
@@ -672,7 +672,7 @@ impl App {
             // Nothing open yet: what to do first, and the folders opened lately.
             let area = Rect::from_center_size(rect.center(), egui::vec2(rect.width().min(440.0), rect.height().min(360.0)));
             ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-                ui.label(RichText::new("STEM Viewer").size(22.0).color(p.text));
+                ui.label(RichText::new(crate::identity::NAME).size(22.0).color(p.text));
                 ui.add_space(6.0);
                 ui.label(RichText::new("Open a folder of images: EMD, DM3 and DM4, TIFF, HyperSpy, 4D-STEM").size(12.5).color(p.text2));
                 ui.add_space(14.0);

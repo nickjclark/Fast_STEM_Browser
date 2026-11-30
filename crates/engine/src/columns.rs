@@ -135,8 +135,8 @@ pub struct Candidates {
 impl Candidates {
     pub fn find(flat: &[f32], w: usize, h: usize, distance: usize, stop: &Stop) -> Result<Self, String> {
         let halt = || stop.stale();
-        let ctl = pca_core::Control::new(&halt, &|_, _| {});
-        let peaks = pca_core::peaks::find_peaks(flat, w, h, distance.max(1), f32::NEG_INFINITY, &ctl).map_err(|e| e.to_string())?;
+        let ctl = fsb_pca::Control::new(&halt, &|_, _| {});
+        let peaks = fsb_pca::peaks::find_peaks(flat, w, h, distance.max(1), f32::NEG_INFINITY, &ctl).map_err(|e| e.to_string())?;
         let heights = peaks.iter().map(|p| flat[p[0] as usize * w + p[1] as usize]).collect();
         let step = flat.len().div_ceil(SAMPLE).max(1);
         let mut v: Vec<f32> = flat.iter().step_by(step).copied().filter(|x| x.is_finite()).collect();

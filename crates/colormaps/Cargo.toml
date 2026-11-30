@@ -1,5 +1,5 @@
 [package]
-name = "colormaps"
+name = "fsb_colormaps"
 version = "0.0.0"
 edition = "2024"
 publish = false

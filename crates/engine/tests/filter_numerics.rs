@@ -5,8 +5,8 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 
-use browse_core::layers::dsp::{self, BandShape};
-use browse_core::layers::*;
+use fsb_engine::layers::dsp::{self, BandShape};
+use fsb_engine::layers::*;
 
 struct Rng(u64);
 
@@ -332,7 +332,7 @@ fn bragg_removes_a_spot_and_keeps_a_whole_lattice() {
     assert!(kept(&o, 15, 26) < 0.02);
     assert!(kept(&o, 30, 0) > 0.95 && kept(&o, -15, 26) > 0.95);
     // The three spots are one hexagonal lattice: keeping it keeps all of them.
-    let lat = bragg::to_value(&[bragg::Object::lattice(browse_core::lattice::LatticeKind::Hexagonal, [[f(30.0), 0.0], [f(15.0), f(26.0)]], 1, true)]);
+    let lat = bragg::to_value(&[bragg::Object::lattice(fsb_engine::lattice::LatticeKind::Hexagonal, [[f(30.0), 0.0], [f(15.0), f(26.0)]], 1, true)]);
     let (o, _) = run("bragg", &Plane::new(n, n, a.clone()), (n, n), 1.0, |v| v[bragg::OBJECTS] = lat);
     let o = o.unwrap();
     for (kx, ky) in [(30, 0), (15, 26), (-15, 26)] {
@@ -477,11 +477,11 @@ fn rolling_ball_preview_matches_the_final_result() {
 /// Rolling ball rests on single dark pixels, so it must not be previewed from an averaged image.
 #[test]
 fn only_rolling_ball_flatten_needs_the_full_image() {
-    let info = browse_core::layers::ImageInfo { w: 64, h: 64, channels: vec!["A".into()], ..Default::default() };
-    let f = browse_core::layers::Registry::builtin().get("flatten").unwrap();
-    let mut v = browse_core::layers::Layer::new(f.clone(), &info).params;
+    let info = fsb_engine::layers::ImageInfo { w: 64, h: 64, channels: vec!["A".into()], ..Default::default() };
+    let f = fsb_engine::layers::Registry::builtin().get("flatten").unwrap();
+    let mut v = fsb_engine::layers::Layer::new(f.clone(), &info).params;
     for (method, full) in [(0, false), (1, false), (2, false), (3, true)] {
-        v[0] = browse_core::layers::Value::Choice(method);
+        v[0] = fsb_engine::layers::Value::Choice(method);
         assert_eq!(f.full_only(&v), full, "method {method}");
     }
 }

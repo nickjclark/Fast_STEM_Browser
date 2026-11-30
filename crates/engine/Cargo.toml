@@ -1,5 +1,5 @@
 [package]
-name = "browse_core"
+name = "fsb_engine"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 # Toolkit-independent part of the browser prototype: file reading, thumbnails and their
 # cache, background scheduling, folder listing and watching. No GUI code.
 [dependencies]
-colormaps = { path = "../colormaps" }
+fsb_colormaps = { path = "../colormaps" }
 hdf5-pure = "=0.48.0"
 openreadout-em = "=0.4.0"
 serde_json = "1"
@@ -19,9 +19,9 @@ memmap2 = "=0.9.12"
 flate2 = { version = "=1.1.11", features = ["zlib-rs"] }
 realfft = "3"
 rustfft = "6"
-pca_core = { path = "../pca" }
-save_core = { path = "../save" }
-gpu_core = { path = "../gpu" }
+fsb_pca = { path = "../pca" }
+fsb_save = { path = "../save" }
+fsb_gpu = { path = "../gpu" }
 bytemuck = "1"
 # 4D data held at full size in memory, packed: bit planes then zstd.
 zstd = { version = "0.13", default-features = false }

@@ -33,11 +33,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, mpsc};
 
-use browse_core::fourd::com::{self, Com};
-use browse_core::fourd::reduce::{self, Method, Prepared, Reduced};
-use browse_core::fourd::{self, Cube, Detector, Held, Microscope, prep, ssb};
-use browse_core::layers::Stop;
-use browse_core::loader::{Loaded, loaded_from};
+use fsb_engine::fourd::com::{self, Com};
+use fsb_engine::fourd::reduce::{self, Method, Prepared, Reduced};
+use fsb_engine::fourd::{self, Cube, Detector, Held, Microscope, prep, ssb};
+use fsb_engine::layers::Stop;
+use fsb_engine::loader::{Loaded, loaded_from};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::{App, drop_later};
@@ -2116,7 +2116,7 @@ impl App {
             ui.label(RichText::new("Colour map").size(11.0).color(p.text3));
             let now = self.disp.pattern.cmap;
             egui::ComboBox::from_id_salt("pattern colour map").selected_text(now.name()).show_ui(ui, |ui| {
-                for (group, maps) in browse_core::Colormap::grouped(Slot::Pattern.family()) {
+                for (group, maps) in fsb_engine::Colormap::grouped(Slot::Pattern.family()) {
                     ui.label(RichText::new(group).size(11.0).color(p.text3));
                     for m in maps {
                         let m = m.with_reversed(now.is_reversed());
@@ -2216,10 +2216,10 @@ impl App {
 
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the
     /// convergence angle give it, else pixels.
-    pub(crate) fn fourd_pattern_scale(&self) -> browse_core::measure::Scale {
+    pub(crate) fn fourd_pattern_scale(&self) -> fsb_engine::measure::Scale {
         match self.fourd.disc_r.filter(|r| *r > 0.0 && self.fourd.mrad > 0.0) {
-            Some(r) => browse_core::measure::Scale::square(self.fourd.mrad / r, "mrad"),
-            None => browse_core::measure::Scale::pixels(),
+            Some(r) => fsb_engine::measure::Scale::square(self.fourd.mrad / r, "mrad"),
+            None => fsb_engine::measure::Scale::pixels(),
         }
     }
 
@@ -2622,7 +2622,7 @@ fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &
     // a slow share froze the window. A damaged one is no record.
     let mic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fourd::microscope(path))).unwrap_or_default();
     *slot.lock().unwrap() = Some((cube.clone(), mic));
-    let room = browse_core::memory_free(0).map_or(u64::MAX, |r| r / 2);
+    let room = fsb_engine::memory_free(0).map_or(u64::MAX, |r| r / 2);
     // Too large to hold as it is, it is held binned for following detectors as they move, with
     // every frame packed at full size beside it for the full-size results: binned more, if need
     // be, to leave the packed frames room (from a sample packed now).
@@ -2753,7 +2753,7 @@ const PATTERN_BARS: usize = 128;
 /// A pattern as a picture: its values on their automatic range (`spread`), black and white at
 /// `lim`'s fractions of it, bent by its gamma, through `map`. Also the histogram of the values
 /// over the automatic range, for the contrast control.
-fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim: FftLimits, map: browse_core::Colormap) -> (egui::ColorImage, Vec<u32>) {
+fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim: FftLimits, map: fsb_engine::Colormap) -> (egui::ColorImage, Vec<u32>) {
     let t: Vec<f32> = match spread {
         Spread::Counts { log } => {
             let v: Vec<f32> = pat.iter().map(|x| if log { x.max(0.0).ln_1p() } else { *x }).collect();
@@ -2865,7 +2865,7 @@ mod tests {
     fn a_pattern_is_coloured_between_its_black_and_white() {
         // 1000 pixels 0 to 999: the automatic white is the 99.9th percentile, 998.
         let pat: Vec<f32> = (0..1000).map(|v| v as f32).collect();
-        let grey = browse_core::Colormap::GREY;
+        let grey = fsb_engine::Colormap::GREY;
         let full = FftLimits { lo: 0.0, hi: 1.0, gamma: 1.0 };
         let (img, hist) = pattern_picture(&pat, [10, 100], Spread::Counts { log: false }, full, grey);
         assert_eq!(hist.iter().sum::<u32>(), 1000);

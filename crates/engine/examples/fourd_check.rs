@@ -2,7 +2,7 @@
 //! time for one pass over every frame with a bright-field disc and an annular dark-field ring
 //! round the centre of the mean pattern. For checking against HyperSpy or h5py by hand.
 //!
-//! cargo run --release -p browse_core --example fourd_check -- <file> [row col]
+//! cargo run --release -p fsb_engine --example fourd_check -- <file> [row col]
 //!
 //! HOLD_BINS (default 1,2) chooses the binnings held in memory: a full 515 x 515 scan of 64770
 //! patterns takes 17 GB, 2 x 2 8.6 GB, 4 x 4 2.1 GB. FOURD_HANDLES=1 reads through file handles,
@@ -10,16 +10,16 @@
 
 use std::time::Instant;
 
-use browse_core::fourd::{self, Detector};
-use browse_core::layers::Stop;
+use fsb_engine::fourd::{self, Detector};
+use fsb_engine::layers::Stop;
 
-/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+/// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("a 4D-STEM file"));
     let (y, x): (usize, usize) = (args.get(2).map_or(100, |a| a.parse().unwrap()), args.get(3).map_or(120, |a| a.parse().unwrap()));
@@ -94,7 +94,7 @@ fn main() {
         let t = Instant::now();
         for k in 1..=10 {
             let to = Detector::ring(held.det, cx / b + k as f64 * 0.5, cy / b, 60.0 / b, 200.0 / b + k as f64 * 0.3);
-            held.add_pixels(&mut img, &browse_core::fourd::change(&from, &to));
+            held.add_pixels(&mut img, &fsb_engine::fourd::change(&from, &to));
             from = to;
         }
         println!("  ten small moves of the ADF ring: {:.1} ms each", t.elapsed().as_secs_f64() * 100.0);

@@ -506,56 +506,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "browse_app"
-version = "0.0.0"
-dependencies = [
- "arboard",
- "browse_core",
- "bytemuck",
- "eframe",
- "mimalloc",
- "png 0.17.16",
- "pollster 1.0.3",
- "rayon",
- "rfd",
- "save_core",
- "serde_json",
- "skrifa",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "browse_core"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "colormaps",
- "faer",
- "flate2",
- "gpu_core",
- "hdf5-pure 0.48.0",
- "libmimalloc-sys",
- "memmap2",
- "mimalloc",
- "openreadout-em",
- "pca_core",
- "rayon",
- "realfft",
- "roxmltree",
- "rust-hdf5",
- "rustfft",
- "save_core",
- "serde",
- "serde_json",
- "tiff",
- "ureq",
- "weezl",
- "windows-sys 0.61.2",
- "zip",
- "zstd",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -710,10 +660,6 @@ checksum = "2ec7c5eb7a16992b1904d76c517d170ab353b0e0b3d5a0c81a8a0cd1037893cf"
 dependencies = [
  "bytemuck",
 ]
-
-[[package]]
-name = "colormaps"
-version = "0.0.0"
 
 [[package]]
 name = "combine"
@@ -1493,6 +1439,96 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsb_app"
+version = "0.0.0"
+dependencies = [
+ "arboard",
+ "bytemuck",
+ "eframe",
+ "fsb_engine",
+ "fsb_save",
+ "mimalloc",
+ "png 0.17.16",
+ "pollster 1.0.3",
+ "rayon",
+ "rfd",
+ "serde_json",
+ "skrifa",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
+name = "fsb_colormaps"
+version = "0.0.0"
+
+[[package]]
+name = "fsb_engine"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "faer",
+ "flate2",
+ "fsb_colormaps",
+ "fsb_gpu",
+ "fsb_pca",
+ "fsb_save",
+ "hdf5-pure 0.48.0",
+ "libmimalloc-sys",
+ "memmap2",
+ "mimalloc",
+ "openreadout-em",
+ "rayon",
+ "realfft",
+ "roxmltree",
+ "rust-hdf5",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "tiff",
+ "ureq",
+ "weezl",
+ "windows-sys 0.61.2",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "fsb_gpu"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "pollster 1.0.3",
+ "wgpu",
+]
+
+[[package]]
+name = "fsb_pca"
+version = "0.0.0"
+dependencies = [
+ "faer",
+ "rayon",
+ "rustfft",
+]
+
+[[package]]
+name = "fsb_save"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "flate2",
+ "fsb_colormaps",
+ "hdf5-pure 0.48.0",
+ "openreadout-em",
+ "png 0.18.1",
+ "rayon",
+ "rust-hdf5",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1864,15 +1900,6 @@ dependencies = [
  "presser",
  "thiserror 2.0.21",
  "windows",
-]
-
-[[package]]
-name = "gpu_core"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "pollster 1.0.3",
- "wgpu",
 ]
 
 [[package]]
@@ -3143,15 +3170,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
-name = "pca_core"
-version = "0.0.0"
-dependencies = [
- "faer",
- "rayon",
- "rustfft",
-]
-
-[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3823,23 +3841,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "save_core"
-version = "0.0.0"
-dependencies = [
- "bytemuck",
- "colormaps",
- "flate2",
- "hdf5-pure 0.48.0",
- "openreadout-em",
- "png 0.18.1",
- "rayon",
- "rust-hdf5",
- "serde_json",
- "sha2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "schemars"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3978,6 +3979,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -4396,6 +4406,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "1.2.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4418,12 +4443,18 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.6+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6769c452d71ba30696c6b37770c439a9cc9110f47f7d5cdbeda79840ef5ea31"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
@@ -5530,6 +5561,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

@@ -1,12 +1,12 @@
 //! Print what the readers see in each file (for checking against HyperSpy / browser_speed):
-//!   cargo run --release -p browse_core --example info -- <file>...
-/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+//!   cargo run --release -p fsb_engine --example info -- <file>...
+/// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    browse_core::tune_memory();
+    fsb_engine::tune_memory();
     let mut frame: Option<usize> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut it = args.into_iter();
@@ -16,13 +16,13 @@ fn main() {
             continue;
         }
         if a == "--uncached" {
-            browse_core::reader::set_uncached(true);
+            fsb_engine::reader::set_uncached(true);
             continue;
         }
         let p = std::path::Path::new(&a);
         let name = p.file_name().unwrap().to_string_lossy();
         let t_open = std::time::Instant::now();
-        match browse_core::reader::open(p, 0) {
+        match fsb_engine::reader::open(p, 0) {
             Ok(im) => {
                 println!("{name}: opened in {:.1} ms{}", t_open.elapsed().as_secs_f64() * 1e3, if im.read_at_open() { ", every pixel read then" } else { "" });
                 let t = std::time::Instant::now();

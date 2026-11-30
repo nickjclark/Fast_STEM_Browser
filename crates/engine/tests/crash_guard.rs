@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browse_core::layers::engine::{Engine, Published, Source};
-use browse_core::layers::video::{Video, VideoSource};
-use browse_core::layers::*;
+use fsb_engine::layers::engine::{Engine, Published, Source};
+use fsb_engine::layers::video::{Video, VideoSource};
+use fsb_engine::layers::*;
 
 const W: usize = 8;
 const H: usize = 6;

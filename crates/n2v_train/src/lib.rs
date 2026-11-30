@@ -1,4 +1,4 @@
-//! n2v_train: Noise2Void training, denoising, saving and loading models for the STEM viewer, driven over
+//! n2v_train: Noise2Void training, denoising, saving and loading models for the Fast STEM Browser, driven over
 //! standard input and output. The messages are in README.md ("Messages"); standard error is the log.
 
 pub mod deco;
@@ -54,7 +54,7 @@ impl State {
 
 /// The version of the messages (README.md, "Messages"), sent in `ready`; the viewer refuses a trainer
 /// with another. 2: each denoise reply carries its request's number. Kept in step with the viewer's own
-/// (`browse_core::n2v::client`).
+/// (`fsb_engine::n2v::client`).
 pub const PROTOCOL: u64 = 2;
 
 /// Time with no command after which denoising's GPU memory is given back.

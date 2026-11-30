@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the viewer on an Apple silicon Mac as "STEM Viewer.app", with the Noise2Void trainer
+# Builds the viewer on an Apple silicon Mac as "Fast STEM Browser.app", with the Noise2Void trainer
 # inside it when LIBTORCH names an unzipped libtorch 2.9.0.
 # Folder paths from this Mac are removed from both programs, and the build stops with an error
 # if the user name is still in either. The build folder is outside Dropbox.
@@ -30,7 +30,7 @@ for m in "${maps[@]}"; do flags+="${flags:+$sep}--remap-path-prefix=$m"; done
 unset RUSTFLAGS
 export CARGO_TARGET_DIR="$target"
 export CARGO_ENCODED_RUSTFLAGS="$flags"
-(cd "$project" && cargo build --release --locked -p browse_app)
+(cd "$project" && cargo build --release --locked -p fsb_app)
 
 # The Noise2Void trainer, beside the program, when LIBTORCH names an unzipped libtorch 2.9.0
 # (users get libtorch's libraries from the viewer itself, as its add-on).
@@ -49,7 +49,7 @@ else
     echo "LIBTORCH not set: the Noise2Void trainer is left out."
 fi
 
-bin="$target/release/stem_browser"
+bin="$target/release/fast_stem_browser"
 # What must not be left: each folder whose path was removed, and the user name as a folder name
 # (not the name on its own, which can be part of an ordinary word).
 needles=(-e "/${USER:-$(id -un)}/")
@@ -63,21 +63,23 @@ for f in "$bin" ${trainer:+"$trainer"}; do
 done
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$project/app/Cargo.toml" | head -1)"
-app="$base/apps/STEM Viewer.app"
+app="$base/apps/Fast STEM Browser.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
-cp "$bin" "$app/Contents/MacOS/stem_browser"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$project/assets/icon/icon.icns" "$app/Contents/Resources/icon.icns"
+cp "$bin" "$app/Contents/MacOS/fast_stem_browser"
 [ -n "$trainer" ] && cp "$trainer" "$app/Contents/MacOS/n2v_train"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>STEM Viewer</string>
-    <key>CFBundleDisplayName</key><string>STEM Viewer</string>
-    <key>CFBundleIdentifier</key><string>org.stemviewer.prototype</string>
-    <key>CFBundleExecutable</key><string>stem_browser</string>
+    <key>CFBundleName</key><string>Fast STEM Browser</string>
+    <key>CFBundleDisplayName</key><string>Fast STEM Browser</string>
+    <key>CFBundleIdentifier</key><string>io.github.nickjclark.faststembrowser</string>
+    <key>CFBundleExecutable</key><string>fast_stem_browser</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
