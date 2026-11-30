@@ -316,7 +316,7 @@ const FOURD_PREVIEW: usize = 4096;
 /// `FOURD_PREVIEW` patterns across the scan, so it opens in a fraction of a second. The window
 /// holds the file and makes it exact; the patterns themselves are read with `crate::fourd`.
 pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image, String> {
-    let sums = cube.coarse_sums(FOURD_PREVIEW, &crate::layers::Stop::never())?;
+    let sums = cube.coarse_sums(FOURD_PREVIEW, &crate::task::Stop::never())?;
     let mem: Vec<u8> = sums.iter().flat_map(|v| v.to_le_bytes()).collect();
     let (scale, unit) = match &cube.scan_step {
         Some(s) => (Some(s.size), s.unit.clone()),

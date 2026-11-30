@@ -14,7 +14,7 @@ use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use super::{Detector, Held};
-use crate::layers::Stop;
+use crate::task::Stop;
 
 /// The CoM of each pattern, in full pattern pixels from the mean CoM over the scan, and the counts.
 pub struct Com {

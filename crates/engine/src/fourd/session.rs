@@ -21,7 +21,7 @@ use super::com;
 use super::reduce::{self, Method, Prepared, Reduced};
 use super::{Cube, Detector, Held, Microscope, prep, ssb};
 use crate::ResultId;
-use crate::layers::Stop;
+use crate::task::Stop;
 use crate::task::{Poll, Task};
 
 /// What makes the image.
