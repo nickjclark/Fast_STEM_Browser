@@ -151,11 +151,16 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
 
 /// A session with a new stand-in, and its log.
 pub fn session(step_ms: u64) -> (Session, Log) {
+    let log: Log = Default::default();
+    (logging(step_ms, log.clone()), log)
+}
+
+/// A session with a new stand-in that adds the commands it is sent to `log`.
+pub fn logging(step_ms: u64, log: Log) -> Session {
     let (to_trainer_r, to_trainer_w) = std::io::pipe().expect("a pipe");
     let (from_trainer_r, from_trainer_w) = std::io::pipe().expect("a pipe");
-    let log: Log = Default::default();
-    run(to_trainer_r, from_trainer_w, step_ms, log.clone());
-    (Session::connect(Box::new(from_trainer_r), Box::new(to_trainer_w), || {}), log)
+    run(to_trainer_r, from_trainer_w, step_ms, log);
+    Session::connect(Box::new(from_trainer_r), Box::new(to_trainer_w), || {})
 }
 
 /// The commands in a log, by name.

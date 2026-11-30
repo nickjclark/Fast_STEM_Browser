@@ -37,6 +37,7 @@ mod marks;
 mod measure_ui;
 mod meta_filter;
 mod n2v_addon_ui;
+mod n2v_each;
 mod n2v_ui;
 mod nav;
 mod overlays;
@@ -1400,6 +1401,7 @@ impl eframe::App for App {
         self.keys_window(&ctx);
         self.about_window(&ctx);
         self.batch_window(&ctx);
+        self.n2v_each_window(&ctx);
         self.figure_window(&ctx);
         self.settings_window(&ctx);
         self.layer_tools_step(&ctx);

@@ -25,6 +25,7 @@ pub const SET_BYTES: usize = crate::loader::MAX_SERIES_BYTES;
 
 /// Frames read for training: of one file, all the same size.
 pub struct Frames {
+    pub file: PathBuf,
     pub w: usize,
     pub h: usize,
     pub nm: Option<f64>,
@@ -54,7 +55,7 @@ pub fn read_frames(path: &Path, channel: usize, most: usize) -> Result<Frames, S
         im.frames_into(f, 1, &mut data[k * px..(k + 1) * px])?;
     }
     let nm = crate::nm_per_unit(&im.unit).and_then(|u| im.scale.filter(|s| *s > 0.0 && s.is_finite()).map(|s| s * u));
-    Ok(Frames { w: im.w, h: im.h, nm, data, n, total })
+    Ok(Frames { file: path.to_path_buf(), w: im.w, h: im.h, nm, data, n, total })
 }
 
 /// The file's name, for lists and messages.
