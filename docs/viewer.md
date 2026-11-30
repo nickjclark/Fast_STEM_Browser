@@ -1127,6 +1127,9 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   fringes fade.
 - **Axes** turns x and y (degrees, towards y) for εxx, εyy and εxy; the other maps don't depend
   on it.
+- **Colours:** εxx, εyy, εxy and hydrostatic show in iceburn and rotation in watermelon, centred on
+  zero, with the residual's limit and gamma in the Display section. The image's own colour map is
+  left as it is, and comes back when the image is shown.
 - **Reference**, in the settings bar: strain is against the typical lattice of the **Whole image**,
   or of an **Area**: choose Area, then drag a rectangle on the image (the drag after that pans
   again). The area is drawn on the image, labelled Reference, while the filter is selected;

@@ -782,6 +782,9 @@ pub(crate) struct Limits {
     pub gamma: f32,
     pub mode: u32,
     pub slot: Slot,
+    /// A map of its own that takes the place of the slot's (Strain's outputs), leaving the
+    /// slot's map as the user chose it.
+    pub map: Option<fsb_engine::Colormap>,
 }
 
 impl App {
@@ -791,13 +794,13 @@ impl App {
         let l = look.limits();
         if signed {
             let limit = levels.limit * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::FftResidual }
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::FftResidual, map: None }
         } else if look.log {
             let s = levels.log_max - levels.log_min;
-            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: MODE_LOG, slot: Slot::Fft }
+            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: MODE_LOG, slot: Slot::Fft, map: None }
         } else {
             let s = levels.max - levels.min;
-            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: MODE_PLAIN, slot: Slot::Fft }
+            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: MODE_PLAIN, slot: Slot::Fft, map: None }
         }
     }
 
@@ -806,15 +809,20 @@ impl App {
         let look = self.disp.image;
         if which == Which::Residual {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual }
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual, map: None }
+        } else if let fsb_engine::layers::Shading::Signed(map) = self.layers.shading_for(which) {
+            // A signed result (Strain's strains and rotation): centred on zero in its own map, with
+            // the residual's limit and gamma.
+            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual, map: Some(map) }
         } else {
-            Limits { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, mode: MODE_PLAIN, slot: Slot::Image }
+            Limits { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, mode: MODE_PLAIN, slot: Slot::Image, map: None }
         }
     }
 
     /// The colouring export draws with.
     fn colours(&self, l: Limits) -> Colours {
-        Colours { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.map(l.slot), mode: l.mode }
+        Colours { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.disp.map(l.slot)), mode: l.mode }
     }
 
     /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.

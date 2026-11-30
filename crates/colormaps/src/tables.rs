@@ -67,3 +67,4 @@ pub(crate) const INFERNO: u16 = 1;
 pub(crate) const VIRIDIS: u16 = 2;
 pub(crate) const TORCH: u16 = 35;
 pub(crate) const ICEBURN: u16 = 43;
+pub(crate) const WATERMELON: u16 = 50;

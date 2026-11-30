@@ -57,6 +57,15 @@ use std::sync::{Arc, Mutex};
 
 pub use tool_data::ToolData;
 
+/// How a filter's result is best coloured (`Filter::shading`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shading {
+    /// With the image's own colour map and contrast.
+    Image,
+    /// Centred on zero, the same distance either side, in this diverging map.
+    Signed(fsb_colormaps::Colormap),
+}
+
 /// A single-channel float image, shared without copying.
 #[derive(Clone)]
 pub struct Plane {
@@ -355,6 +364,11 @@ pub struct Plot {
 pub trait Filter: Send + Sync {
     /// Stable identifier.
     fn id(&self) -> &'static str;
+    /// How its result is best coloured: as an image, or as a signed quantity around zero in a
+    /// diverging map of its own (strain, rotation), which leaves the image's own map alone.
+    fn shading(&self, _v: &Params) -> Shading {
+        Shading::Image
+    }
     /// Name in the Add menu.
     fn name(&self) -> &'static str;
     /// The settings, with defaults suited to this image.

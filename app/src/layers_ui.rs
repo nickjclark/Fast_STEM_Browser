@@ -412,6 +412,22 @@ impl LayerPanel {
         !self.before && self.source.is_some() && self.active_stack().is_some_and(|s| s.active() > 0)
     }
 
+    /// How the image `w` shows is best coloured: as its filter says (`Filter::shading`). The end
+    /// of the stack is the top filter that is on; After is the highest selected one.
+    pub fn shading_for(&self, w: Which) -> fsb_engine::layers::Shading {
+        let none = fsb_engine::layers::Shading::Image;
+        let Some(stack) = self.active_stack() else { return none };
+        let layer = match w {
+            Which::Final if self.showing_result() => stack.layers.iter().rev().find(|l| l.on),
+            Which::After => {
+                let sel = self.selection();
+                stack.layers.iter().rev().find(|l| l.on && sel.contains(&l.id))
+            }
+            _ => None,
+        };
+        layer.map_or(none, |l| l.filter.shading(&l.params))
+    }
+
     fn active_stack(&self) -> Option<&Stack> {
         let s = self.source.as_ref()?;
         self.stacks.get(&(s.id.0, s.id.1))

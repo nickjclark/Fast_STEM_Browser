@@ -283,7 +283,7 @@ impl App {
             {
                 let d = self.layers.stats_for(which, &s);
                 let l = self.image_limits(&d, which);
-                let shown_map = self.disp.shown(l.slot);
+                let shown_map = l.map.unwrap_or_else(|| self.disp.shown(l.slot));
                 let colouring = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: shown_map.gpu_row(), mode: l.mode };
                 looks_like = (colouring.lo, colouring.hi, colouring.gamma, shown_map);
                 let u = pane::uniforms(&self.gpu, &s, draw_frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });

@@ -127,7 +127,7 @@ def rust_source(maps):
     lines.append(f"pub(crate) static GROUPS: [&str; {len(groups)}] = [{', '.join(chr(34) + g + chr(34) for g in groups)}];")
     lines.append("")
     names = [m[0] for m in maps]
-    for const, name in [("GREY", "Grey"), ("INFERNO", "Inferno"), ("VIRIDIS", "Viridis"), ("TORCH", "Torch"), ("ICEBURN", "Iceburn")]:
+    for const, name in [("GREY", "Grey"), ("INFERNO", "Inferno"), ("VIRIDIS", "Viridis"), ("TORCH", "Torch"), ("ICEBURN", "Iceburn"), ("WATERMELON", "Watermelon")]:
         lines.append(f"pub(crate) const {const}: u16 = {names.index(name)};")
     return "\n".join(lines) + "\n"
 

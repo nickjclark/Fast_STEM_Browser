@@ -42,6 +42,8 @@ impl Colormap {
     pub const TORCH: Colormap = Colormap { index: tables::TORCH, reversed: false };
     /// The default for residuals.
     pub const ICEBURN: Colormap = Colormap { index: tables::ICEBURN, reversed: false };
+    /// Strain (GPA) rotation.
+    pub const WATERMELON: Colormap = Colormap { index: tables::WATERMELON, reversed: false };
 
     /// Every map, forwards, in the order of their saved numbers.
     pub fn all() -> impl Iterator<Item = Colormap> {
@@ -196,6 +198,8 @@ mod tests {
         assert_eq!(shown, 40);
         assert_eq!(Colormap::TORCH.name(), "Torch");
         assert_eq!(Colormap::ICEBURN.family(), Family::Diverging);
+        assert_eq!(Colormap::WATERMELON.name(), "Watermelon");
+        assert_eq!(Colormap::WATERMELON.family(), Family::Diverging);
     }
 
     #[test]

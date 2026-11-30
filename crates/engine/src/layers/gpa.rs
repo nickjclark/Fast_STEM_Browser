@@ -19,7 +19,7 @@ use rayon::prelude::*;
 use realfft::num_complex::Complex;
 
 use super::tool_data::{Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, ParamDef, Params, Plane, Stop, Unit, Value, ViewKind, dsp, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
 
 type C = Complex<f32>;
 
@@ -423,6 +423,15 @@ impl Filter for Gpa {
     fn name(&self) -> &'static str {
         "Strain (GPA)"
     }
+    fn shading(&self, v: &Params) -> Shading {
+        // εxx, εyy, εxy and hydrostatic in iceburn, rotation in watermelon (Nick, 30 Nov). The
+        // phases along a spot and the max shear stay as images.
+        match v[OUTPUT].choice() {
+            2 | 3 | 4 | 6 => Shading::Signed(fsb_colormaps::Colormap::ICEBURN),
+            5 => Shading::Signed(fsb_colormaps::Colormap::WATERMELON),
+            _ => Shading::Image,
+        }
+    }
     fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
         vec![
             ParamDef { label: "Output", kind: Kind::Choice(OUTPUTS), default: Value::Choice(2), show_if: None },
@@ -486,6 +495,18 @@ fn spots(v: &Params) -> Option<[[f64; 2]; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strains_and_rotation_get_their_own_diverging_maps() {
+        let f = Gpa::default();
+        let info = ImageInfo::default();
+        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        let shading = |v: &Params| f.shading(v);
+        for (o, want) in [(0, Shading::Image), (2, Shading::Signed(fsb_colormaps::Colormap::ICEBURN)), (5, Shading::Signed(fsb_colormaps::Colormap::WATERMELON)), (6, Shading::Signed(fsb_colormaps::Colormap::ICEBURN)), (7, Shading::Image)] {
+            v[OUTPUT] = Value::Choice(o);
+            assert_eq!(shading(&v), want, "{}", OUTPUTS[o]);
+        }
+    }
 
     #[test]
     fn the_kept_phases_give_every_output_as_the_whole_filter() {
