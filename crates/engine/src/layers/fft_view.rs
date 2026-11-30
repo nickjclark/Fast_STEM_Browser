@@ -173,6 +173,14 @@ pub struct Pixels {
     pub nm_per_px: Option<f64>,
 }
 
+impl Pixels {
+    /// The frame's pixels, `w` x `h`; `None` if `data` doesn't hold that many from `offset`,
+    /// which would be pixels labelled with another image's size.
+    pub fn frame(&self) -> Option<&[f32]> {
+        self.data.get(self.offset..self.offset + self.w * self.h)
+    }
+}
+
 #[derive(Clone)]
 pub struct Request {
     pub pixels: Pixels,

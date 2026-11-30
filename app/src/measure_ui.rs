@@ -419,7 +419,7 @@ impl Item {
 
     fn work(&self, pixels: &Pixels, s: &Scale) -> Result<Worked, String> {
         let k = pixels.step.max(1) as f64;
-        let frame = &pixels.data[pixels.offset..pixels.offset + pixels.w * pixels.h];
+        let Some(frame) = pixels.frame() else { return Err("no pixels".into()) };
         match self.tool {
             Tool::Profile => {
                 let mut req = ProfileRequest::new([self.pts[0][0] / k, self.pts[0][1] / k], [self.pts[1][0] / k, self.pts[1][1] / k]);

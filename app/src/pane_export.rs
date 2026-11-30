@@ -495,7 +495,7 @@ fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> Rgb
     let per_out = (p.crop[2] - p.crop[0]) / w as f64;
     let per_out_y = (p.crop[3] - p.crop[1]) / h as f64;
     let at = Placing { x0: p.crop[0] / step, y0: p.crop[1] / step, dx: per_out / step, dy: per_out_y / step };
-    let frame = &p.data[p.offset..p.offset + p.w * p.h];
+    let Some(frame) = p.data.get(p.offset..p.offset + p.w * p.h) else { return RgbaImage { width: w, height: h, rgba: vec![0; w * h * 4] } };
     // A reduced copy is drawn smoothly when magnified, as on screen.
     let mut im = paint(frame, p.w, p.h, &at, p.step > 1, &p.colours, w, h);
     let out_per_px = 1.0 / per_out;
@@ -1033,17 +1033,30 @@ impl App {
         };
         let d = self.layers.stats_for(which, &image);
         let colours = self.colours(self.image_limits(&d, which));
-        let (iw, ih) = (raw.meta.w, raw.meta.h);
-        let view = if in_main { self.im } else { self.im_small };
+        // This version's own size and pixel size, which a crop, bin or rotate changes.
+        let at = self.layers.frame_info(which, &raw);
+        let (iw, ih) = (at.w, at.h);
+        // The second half of a split across a size change follows the first, as on screen.
+        let second = in_main && which == Which::After && self.parts().0.contains(&Part::Image(Which::Before));
+        let view = match self.layers.split_view(self.im, &raw).filter(|_| second) {
+            Some(mut v) => {
+                v.apply_fit(rect, iw as f32, ih as f32);
+                v
+            }
+            None if in_main => self.im,
+            None => self.im_small,
+        };
         let (a, b) = (view.to_image(rect, rect.min), view.to_image(rect, rect.max));
         let crop = [(a.x as f64).max(0.0), (a.y as f64).max(0.0), (b.x as f64).min(iw as f64), (b.y as f64).min(ih as f64)];
         if crop[2] <= crop[0] || crop[3] <= crop[1] {
             return Err("Image out of view".to_string());
         }
-        let marks = if self.marks.rulers { self.marks_image().map_or_else(Vec::new, |i| self.marks.shots(i)) } else { Vec::new() };
+        // Measuring and rulers are in the result's pixels: not on a version of another size.
+        let tools = crate::main_view::same_frame(&at, &self.layers.frame_info(Which::Final, &raw));
+        let marks = if self.marks.rulers && tools { self.marks_image().map_or_else(Vec::new, |i| self.marks.shots(i)) } else { Vec::new() };
         let region = self.region.on.then(|| (self.region.area(iw, ih, nm), self.region.round));
-        let scale = raw.meta.scale.map(|s| (s, raw.meta.unit.clone()));
-        let measures = self.measure_shots(&pixels, pixels.nm_per_px);
+        let scale = at.scale.map(|s| (s, at.unit.clone()));
+        let measures = if tools { self.measure_shots(&pixels, pixels.nm_per_px) } else { Default::default() };
         let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, zoom: view.zoom as f64, colours, scale, nm_per_px: pixels.nm_per_px, marks, across: self.marks.across, region, measures };
         Ok(Panel { picture: Picture::Image(picture), label: panel_label(which) })
     }

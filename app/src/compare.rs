@@ -6,7 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use fsb_engine::layers::{Plane, ViewKind};
+use fsb_engine::layers::{ImageInfo, Plane, ViewKind};
 use fsb_engine::layers::engine::{CompareSide, Compared, Probe};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
@@ -165,6 +165,18 @@ pub fn raw_id(image: &Loaded, frame: usize) -> u64 {
     h.finish()
 }
 
+/// The image description of a result: `template`'s (the file's), with the result's own size and
+/// pixel size, one frame.
+pub fn result_meta(template: &Loaded, info: &ImageInfo) -> fsb_engine::thumb::ThumbMeta {
+    let mut meta = template.meta.clone();
+    meta.frames = 1;
+    (meta.w, meta.h, meta.scale) = (info.w, info.h, info.scale);
+    if info.scale.is_some() {
+        meta.unit = info.unit.clone();
+    }
+    meta
+}
+
 /// The pixels of one frame of the file's own image, and their identity.
 pub fn raw_pixels(raw: &Arc<Loaded>, frame: usize, nm_per_px: Option<f64>) -> (u64, Pixels) {
     let (w, h) = (raw.meta.w, raw.meta.h);
@@ -222,18 +234,26 @@ pub struct Side {
     pub stats: Option<Stats>,
     /// The statistics of `pending`, used from when it is on screen.
     pending_stats: Option<Stats>,
+    /// The whole image of this version at full size, from its latest result: its size and pixel
+    /// size, which a crop, bin or rotate below it changes.
+    pub info: Option<ImageInfo>,
 }
 
 impl Side {
     /// The pixels of this version, and an identity for them, if it has any yet. A quick result
     /// counts if it covers the whole image.
     pub fn pixels(&self, raw: &Arc<Loaded>, nm_per_px: Option<f64>) -> Option<(u64, Pixels)> {
-        let (w, h) = (raw.meta.w, raw.meta.h);
+        // Its own size and pixel size, which a crop, bin or rotate below it changes.
+        let (w, h, nm_per_px) = match &self.info {
+            Some(i) => (i.w, i.h, i.nm_per_px()),
+            None => (raw.meta.w, raw.meta.h, nm_per_px),
+        };
         if let Some(q) = self.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
             return Some((q.version | 1 << 60, Pixels { data: q.plane.data.buffer().0.clone(), offset: q.plane.data.buffer().1, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px }));
         }
         if let Some(f) = &self.full {
             let own = Arc::ptr_eq(f, raw);
+            let (w, h) = (f.meta.w, f.meta.h);
             // Never past the image's own frames, whatever frame was asked for.
             let offset = if own { self.frame.min((f.data.len() / (w * h).max(1)).saturating_sub(1)) * w * h } else { 0 };
             let id = if own { raw_id(f, self.frame) } else { f.key };
@@ -263,7 +283,7 @@ impl Side {
                 return q.plane.data.get(py * q.plane.w + px).copied();
             }
         }
-        let f = self.full.as_ref()?;
+        let f = self.full.as_ref().filter(|f| x < f.meta.w && y < f.meta.h)?;
         f.data.get((self.frame * f.meta.h + y) * f.meta.w + x).copied()
     }
 
@@ -298,6 +318,9 @@ pub struct Compare {
     pub sides: [Side; 3],
     /// Before and After share one contrast.
     pub shared: bool,
+    /// Before and After are of different sizes or pixel sizes (a crop, bin or rotate between
+    /// them): there is no residual.
+    pub no_residual: bool,
     version: u64,
     /// The frame and selection the latest result was for.
     answered: Option<((u64, usize, usize), Probe)>,
@@ -318,6 +341,7 @@ impl Compare {
         if probe.is_none() {
             self.sides = Default::default();
             self.answered = None;
+            self.no_residual = false;
         }
     }
 
@@ -325,6 +349,7 @@ impl Compare {
         self.probe = None;
         self.sides = Default::default();
         self.answered = None;
+        self.no_residual = false;
     }
 
     /// This version is the file's own image, which is always there for any frame.
@@ -360,25 +385,34 @@ impl Compare {
 
     /// Everything asked for is on screen at full resolution.
     pub fn settled(&self) -> bool {
-        self.probe.is_none() || self.sides.iter().all(|s| s.full.is_some() && s.pending.is_none() && s.preview.is_none())
+        self.probe.is_none() || self.sides.iter().enumerate().all(|(i, s)| (i == 2 && self.no_residual) || (s.full.is_some() && s.pending.is_none() && s.preview.is_none()))
     }
 
     pub fn gpu_ids(&self) -> Vec<(u64, usize)> {
         self.sides.iter().flat_map(|s| s.full.iter().chain(s.pending.iter())).map(|l| (l.key, l.channel)).collect()
     }
 
-    /// Take in a comparison from the engine.
-    pub fn take(&mut self, c: Compared, full: bool, rect: [usize; 4], step: usize, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
+    /// Take in a comparison from the engine. `rect` is the region a preview covers, `None` for
+    /// the whole image (each version's own, whatever its size).
+    #[allow(clippy::too_many_arguments)]
+    pub fn take(&mut self, c: Compared, full: bool, rect: Option<[usize; 4]>, step: usize, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
         if Some(c.probe) != self.probe {
             return;
         }
         self.answered = Some(((template.key, template.channel, frame), c.probe));
         let from_source = c.probe.before == 0;
-        for (i, side) in [c.before, c.after, c.residual].into_iter().enumerate() {
+        self.no_residual = c.residual.is_none();
+        for (i, side) in [Some(c.before), Some(c.after), c.residual].into_iter().enumerate() {
             self.version += 1;
-            let CompareSide { key, plane, sorted, hist, hist_range, small } = side;
+            let Some(CompareSide { key, plane, info, sorted, hist, hist_range, small }) = side else {
+                // Across a size change: no residual.
+                self.sides[i] = Side::default();
+                continue;
+            };
             let stats = Stats { sorted: Arc::new(sorted), hist: Arc::new(hist), hist_range };
+            let rect = rect.unwrap_or([0, 0, info.w, info.h]);
             let s = &mut self.sides[i];
+            s.info = Some(info.clone());
             if !full {
                 s.preview = Some(SidePreview { plane, rect, step, version: self.version, stats });
                 s.preview_replaced = false;
@@ -403,8 +437,7 @@ impl Compare {
                 continue;
             }
             let (small, small_wh) = small;
-            let mut meta = template.meta.clone();
-            meta.frames = 1;
+            let meta = result_meta(template, &info);
             s.pending = Some(Arc::new(Loaded {
                 key,
                 channel: 0,
@@ -469,15 +502,41 @@ mod tests {
     }
 
     fn side(key: u64) -> CompareSide {
-        CompareSide { key, plane: Plane::new(2, 2, vec![key as f32; 4]), sorted: vec![key as f32], hist: vec![1], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) }
+        CompareSide { key, plane: Plane::new(2, 2, vec![key as f32; 4]), info: ImageInfo { w: 2, h: 2, ..Default::default() }, sorted: vec![key as f32], hist: vec![1], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) }
     }
 
     fn compared(probe: Probe) -> Compared {
-        Compared { probe, before: side(1), after: side(2), residual: side(3) }
+        Compared { probe, before: side(1), after: side(2), residual: Some(side(3)) }
     }
 
     const P: Probe = Probe { before: 1, after: 2 };
     const HERE: (u64, usize, usize) = (5, 0, 0);
+
+    #[test]
+    fn each_version_is_labelled_with_its_own_size_and_a_size_change_has_no_residual() {
+        let raw = loaded(5, 0);
+        let mut c = Compare::default();
+        c.set_probe(Some(P));
+        // Before a bin, 2 x 2 at 0.1 nm; after it, 1 x 1 at 0.2 nm.
+        let small = |key: u64| CompareSide { key, plane: Plane::new(1, 1, vec![7.0]), info: ImageInfo { w: 1, h: 1, scale: Some(0.2), unit: "nm".into(), ..Default::default() }, sorted: vec![7.0], hist: vec![1], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
+        let both = || Compared { probe: P, before: side(1), after: small(2), residual: None };
+        c.take(both(), false, None, 1, &raw, 0, 1 << 63);
+        assert_eq!(c.sides[1].preview.as_ref().unwrap().rect, [0, 0, 1, 1], "a whole preview in its own pixels");
+        c.take(both(), true, None, 1, &raw, 0, 1 << 63);
+        assert!(c.no_residual);
+        for s in &mut c.sides[..2] {
+            let l = s.pending.clone().unwrap();
+            s.land(l);
+        }
+        assert!(c.settled(), "no residual is coming");
+        let after = c.sides[1].full.clone().unwrap();
+        assert_eq!((after.meta.w, after.meta.h, after.meta.scale, after.meta.unit.as_str()), (1, 1, Some(0.2), "nm"));
+        let (_, px) = c.pixels_of(Which::After, &raw, 0, Some(0.1)).unwrap();
+        assert_eq!((px.w, px.h, px.nm_per_px, px.frame().map(|f| f.len())), (1, 1, Some(0.2), Some(1)));
+        assert_eq!(c.sides[1].value_at(0, 0), Some(7.0));
+        assert_eq!(c.sides[1].value_at(1, 1), None);
+        assert!(c.pixels_of(Which::Residual, &raw, 0, None).is_none());
+    }
 
     #[test]
     fn the_original_never_stands_in_for_a_result() {
@@ -500,9 +559,9 @@ mod tests {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
         c.set_probe(Some(P));
-        c.take(compared(P), false, [0, 0, 2, 2], 1, &raw, 0, 1 << 63);
+        c.take(compared(P), false, None, 1, &raw, 0, 1 << 63);
         assert_eq!(c.state_of(Which::After, HERE), SideState::Preview);
-        c.take(compared(P), true, [0, 0, 2, 2], 1, &raw, 0, 1 << 63);
+        c.take(compared(P), true, None, 1, &raw, 0, 1 << 63);
         let s = &mut c.sides[1];
         assert!(s.preview.is_some(), "dropped before the result reached the GPU");
         assert!(s.full.is_none());
@@ -518,8 +577,8 @@ mod tests {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
         c.set_probe(Some(P));
-        c.take(compared(P), true, [0, 0, 2, 2], 1, &raw, 0, 1 << 63);
-        c.take(compared(P), false, [0, 0, 2, 2], 1, &raw, 0, 1 << 63);
+        c.take(compared(P), true, None, 1, &raw, 0, 1 << 63);
+        c.take(compared(P), false, None, 1, &raw, 0, 1 << 63);
         let s = &mut c.sides[1];
         let l = s.pending.clone().unwrap();
         s.land(l);
@@ -531,7 +590,7 @@ mod tests {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
         c.set_probe(Some(P));
-        c.take(compared(P), false, [0, 0, 2, 2], 1, &raw, 0, 1 << 63);
+        c.take(compared(P), false, None, 1, &raw, 0, 1 << 63);
         assert_eq!(c.state_of(Which::After, (5, 0, 1)), SideState::Previous);
         c.set_probe(Some(Probe { before: 2, after: 3 }));
         assert_eq!(c.state_of(Which::After, HERE), SideState::Previous);

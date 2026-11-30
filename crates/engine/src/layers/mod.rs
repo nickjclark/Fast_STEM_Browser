@@ -31,6 +31,31 @@ pub fn infos(layers: &[Layer], src: &ImageInfo) -> Vec<ImageInfo> {
     out
 }
 
+/// A point at stack level `from` (the image after that many switched-on layers, as in [`infos`])
+/// at level `to`, through the layers between: forward or back.
+pub fn map_between(layers: &[Layer], src: &ImageInfo, from: usize, to: usize, p: [f64; 2]) -> [f64; 2] {
+    let on: Vec<&Layer> = layers.iter().filter(|l| l.on).collect();
+    let all = infos(layers, src);
+    let (from, to) = (from.min(on.len()), to.min(on.len()));
+    let mut q = p;
+    if from <= to {
+        for j in from..to {
+            q = on[j].filter.map_point(&on[j].params, &all[j], q, false);
+        }
+    } else {
+        for j in (to..from).rev() {
+            q = on[j].filter.map_point(&on[j].params, &all[j], q, true);
+        }
+    }
+    q
+}
+
+/// How many times larger a pixel is at the end of the stack than in its source (bin).
+pub fn pixel_growth(layers: &[Layer], src: &ImageInfo) -> f64 {
+    let one = ImageInfo { scale: Some(1.0), ..src.clone() };
+    infos(layers, &one).last().and_then(|i| i.scale).unwrap_or(1.0)
+}
+
 /// A size-changing layer's result, if it is the size it said. `check` only for those layers, and
 /// at full size: a reduced preview's size depends on rounding.
 pub(crate) fn sized(p: Plane, want: &ImageInfo, check: bool) -> Result<Plane, FilterError> {
@@ -618,6 +643,13 @@ pub trait Filter: Send + Sync {
     fn apply_plane(&self, input: &Plane, v: &Params, cx: &Cx) -> Result<Plane, FilterError> {
         let d = whole(self.apply(input, v, cx)?, input.w, input.h)?;
         Ok(Plane::new(input.w, input.h, d))
+    }
+    /// Where a point of its input lands in its output, or with `back` a point of its output in
+    /// its input: for a filter that changes the size. Points are in full-size pixels, pixel `i`
+    /// spanning `i` to `i + 1`. The window uses it to echo the pointer between Before and After
+    /// and to draw on the input what the output keeps.
+    fn map_point(&self, _v: &Params, _input: &ImageInfo, p: [f64; 2], _back: bool) -> [f64; 2] {
+        p
     }
     /// Heading it is listed under in the menus.
     /// How many pixels setting `i` at `value` comes to, shown under its slider, where that isn't
