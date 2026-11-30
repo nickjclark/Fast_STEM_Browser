@@ -13,8 +13,8 @@ use fsb_save::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
 use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, RecipeValue, SaveError, Signal, Source, save_hdf5};
 use serde_json::{Value, json};
 
-use crate::layers::bragg;
 use crate::layers::video::{self, LayerFailure};
+pub use crate::layers::outputs_of;
 use crate::layers::{Channels, ImageInfo, Layer, Plane, Stop, Value as LayerValue};
 pub use crate::reader::Cal;
 use crate::reader::{self, Px};
@@ -251,28 +251,25 @@ impl Capture {
         }
     }
 
-    /// One save for each output of the Bragg filter [`bragg_outputs_of`] finds: Keep/Remove in
-    /// the file chosen, then each lattice alone and the rest beside it (`name_lattice1.ext`, ...,
-    /// `name_rest.ext`). Frames the viewer already made, and the contrast on screen, are used only
-    /// for the output they were made with. Without such a filter, the one save.
-    pub fn each_bragg_output(&self, format: Format, path: PathBuf, if_exists: IfExists, scale_bar: bool) -> Vec<Request> {
+    /// One save for each output of the layer [`outputs_of`] finds (a Bragg filter with lattices):
+    /// its first output in the file chosen, then the others beside it, each with its own ending
+    /// (`name_lattice1.ext`, ..., `name_rest.ext`). Frames the viewer already made, and the
+    /// contrast on screen, are used only for the output they were made with. Without such a
+    /// layer, the one save.
+    pub fn each_output(&self, format: Format, path: PathBuf, if_exists: IfExists, scale_bar: bool) -> Vec<Request> {
         let r = self.request(format, What::Processed, false, path, if_exists, scale_bar);
-        let Some((i, n)) = bragg_outputs_of(&r.layers) else { return vec![r] };
-        if r.layers[i].params.len() <= bragg::OUTPUT {
-            return vec![r];
-        }
-        let now = r.layers[i].params[bragg::OUTPUT].choice();
+        let Some((i, outs)) = outputs_of(&r.layers) else { return vec![r] };
+        let now = r.layers[i].params[outs.setting].choice();
         let stem = r.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = r.path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         // The file chosen was confirmed in the system's dialog; the others beside it are replaced
         // likewise, or kept beside under a new name, so the set never stops part way.
         let others = if if_exists == IfExists::Refuse { IfExists::KeepBoth } else { if_exists };
-        std::iter::once((0, String::new()))
-            .chain((1..=n).map(|k| (k, format!("_lattice{k}"))))
-            .chain([(bragg::OUTPUT_REST, "_rest".to_string())])
+        outs.each
+            .into_iter()
             .map(|(out, tail)| {
                 let mut q = r.clone();
-                q.layers[i].params[bragg::OUTPUT] = LayerValue::Choice(out);
+                q.layers[i].params[outs.setting] = LayerValue::Choice(out);
                 if !tail.is_empty() {
                     q.path = r.path.with_file_name(format!("{stem}{tail}{ext}"));
                     q.if_exists = others;
@@ -287,14 +284,6 @@ impl Capture {
     }
 }
 
-/// The Bragg filter whose outputs can be saved one file each: the last one switched on that has
-/// a lattice. Its place among `layers`, and how many of its lattices have an output (up to 4).
-pub fn bragg_outputs_of(layers: &[Layer]) -> Option<(usize, usize)> {
-    layers.iter().enumerate().rev().filter(|(_, l)| l.on && l.filter.id() == "bragg").find_map(|(i, l)| {
-        let n = l.params.get(bragg::OBJECTS).map_or(0, |v| bragg::objects(v).iter().filter(|o| matches!(o.shape, bragg::Shape::Lattice(_))).count());
-        (n > 0).then_some((i, n.min(4)))
-    })
-}
 
 /// What a finished save produced.
 #[derive(Debug, Default)]
@@ -1295,13 +1284,14 @@ mod tests {
     #[test]
     fn each_bragg_output_is_a_file_of_its_own() {
         use crate::lattice::LatticeKind;
+        use crate::layers::bragg;
         let mut c = capture("a.dm4", 1, 0, 0);
         let mut b = Layer::new(Registry::builtin().get("bragg").unwrap(), &c.info);
         let lattice = |g| bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true);
         b.params[bragg::OBJECTS] = bragg::to_value(&[lattice([[0.1, 0.0], [0.0, 0.1]]), bragg::Object::spot([0.2, 0.2], false), lattice([[0.15, 0.0], [0.0, 0.15]])]);
         c.layers.push(b);
         c.finished = vec![Some(Arc::new(vec![0.0; 2])); 4];
-        let rs = c.each_bragg_output(Format::Tiff { ty: TiffType::Own }, PathBuf::from("dir/out.tif"), IfExists::Refuse, false);
+        let rs = c.each_output(Format::Tiff { ty: TiffType::Own }, PathBuf::from("dir/out.tif"), IfExists::Refuse, false);
         let names: Vec<String> = rs.iter().map(|r| r.path.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(names, ["dir/out.tif", "dir/out_lattice1.tif", "dir/out_lattice2.tif", "dir/out_rest.tif"]);
         let outputs: Vec<usize> = rs.iter().map(|r| r.layers[1].params[bragg::OUTPUT].choice()).collect();
@@ -1315,8 +1305,8 @@ mod tests {
         assert!(rs[1..].iter().all(|r| r.if_exists == IfExists::KeepBoth));
         // Switched off, or with only spots: the one save.
         c.layers[1].on = false;
-        assert_eq!(c.each_bragg_output(Format::Hspy, PathBuf::from("o.hspy"), IfExists::Replace, false).len(), 1);
-        assert_eq!(bragg_outputs_of(&c.layers), None);
+        assert_eq!(c.each_output(Format::Hspy, PathBuf::from("o.hspy"), IfExists::Replace, false).len(), 1);
+        assert_eq!(outputs_of(&c.layers), None);
     }
 
     #[test]

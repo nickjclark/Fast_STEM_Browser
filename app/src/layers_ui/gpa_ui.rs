@@ -9,6 +9,7 @@ use fsb_engine::layers::Value;
 use fsb_engine::layers::gpa::REFERENCE;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 
+use super::filter_ui::FilterUi;
 use super::rows::OpenLayer;
 use crate::App;
 use crate::display::Slot;
@@ -36,6 +37,9 @@ fn fractions(a: [f64; 2], b: [f64; 2], w: usize, h: usize) -> [f64; 4] {
     let f = |v: f64, n: f64| (v / n).clamp(0.0, 1.0);
     [f(a[0].min(b[0]), fw), f(a[1].min(b[1]), fh), f(a[0].max(b[0]), fw), f(a[1].max(b[1]), fh)]
 }
+
+/// The window's extras for Strain (GPA).
+pub(super) const FILTER_UI: FilterUi = FilterUi { id: "gpa", rows: Some(App::gpa_rows), ..FilterUi::NONE };
 
 impl App {
     fn gpa_open(&self) -> Option<OpenLayer> {

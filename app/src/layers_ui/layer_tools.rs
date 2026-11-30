@@ -12,6 +12,7 @@ use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
+use super::filter_ui;
 use super::rows::OpenLayer;
 use super::tool_plots;
 use crate::App;
@@ -129,13 +130,14 @@ impl LayerTools {
 impl App {
     /// The selected layer has extras that need its input or output pixels.
     pub(crate) fn layer_tools_active(&self) -> bool {
-        self.open_layer().is_some_and(|o| o.filter.id() == "bragg" || wants_data(o.filter.as_ref()))
+        self.open_layer().is_some_and(|o| filter_ui::of(o.filter.as_ref()).is_some_and(|x| x.step.is_some()) || wants_data(o.filter.as_ref()))
     }
 
     /// Each frame: keep what the selected layer's extras need up to date.
     pub(crate) fn layer_tools_step(&mut self, ctx: &egui::Context) {
-        let bragg = self.open_layer().filter(|o| o.filter.id() == "bragg").map(|o| (o.id, o.k));
-        self.layers.extras.bragg.follow(bragg);
+        for every_frame in filter_ui::all().iter().filter_map(|x| x.every_frame) {
+            every_frame(self);
+        }
         let Some(o) = self.open_layer() else {
             if let Some(j) = &self.layers.extras.data_job {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -150,8 +152,8 @@ impl App {
             let layers = self.layers.stacks.get(&o.k).map(|s| s.layers.clone()).unwrap_or_default();
             self.layers.engine.layer_planes(&src, &layers, o.id)
         };
-        if o.filter.id() == "bragg" {
-            self.bragg_step(ctx, planes.as_ref().map(|x| &x.0));
+        if let Some(step) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.step) {
+            step(self, ctx, planes.as_ref().map(|x| &x.0));
         }
         self.update_data(ctx, &o, src.id, planes.as_ref());
     }
@@ -240,11 +242,8 @@ impl App {
         let p = self.pal;
         let mut edited = false;
         let mut dragging = false;
-        if o.filter.id() == "bragg" {
-            edited |= self.bragg_rows(ui, o);
-        }
-        if o.filter.id() == "gpa" {
-            edited |= self.gpa_rows(ui, o);
+        if let Some(rows) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.rows) {
+            edited |= rows(self, ui, o);
         }
         if o.filter.fft_overlay() {
             ui.add_space(6.0);

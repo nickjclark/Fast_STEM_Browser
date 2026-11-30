@@ -272,11 +272,12 @@ pub(crate) struct OpenLayer {
 
 impl OpenLayer {
     /// Anything for the settings bar: settings beyond the main ones, a plot, the controls of a
-    /// slow filter, what the tool measured, a mask, or Bragg's spot list.
+    /// slow filter, what the tool measured, a mask, or rows of the window's own for this filter
+    /// (Bragg's spot list).
     pub fn has_more(&self) -> bool {
         // A filter with its plot in its row keeps everything there.
         let in_row = self.filter.plot_in_row();
-        if self.filter.details_tab().is_some() || (self.filter.fft_overlay() && !in_row) || self.filter.id() == "bragg" {
+        if self.filter.details_tab().is_some() || (self.filter.fft_overlay() && !in_row) || super::filter_ui::of(self.filter.as_ref()).is_some_and(|x| x.rows.is_some()) {
             return true;
         }
         let main = self.filter.main_settings();

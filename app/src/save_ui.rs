@@ -25,7 +25,7 @@ struct Dialog {
     all_channels: bool,
     tiff: TiffType,
     scale_bar: bool,
-    /// A Bragg filter's outputs, one file each (`export::Capture::each_bragg_output`).
+    /// A Bragg filter's outputs, one file each (`export::Capture::each_output`).
     each_output: bool,
 }
 
@@ -434,7 +434,7 @@ impl App {
             Kind::Png => Format::Png,
         };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let rs = if each { c.each_bragg_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
+        let rs = if each { c.each_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
         // None of them is the file being viewed.
         if rs.iter().any(|r| same_file(&r.path, &c.file)) {
             self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
@@ -617,12 +617,12 @@ impl App {
                 if d.what == What::Processed {
                     d.all_channels = false;
                     // A Bragg filter with lattices: its outputs, one file each.
-                    if let Some((_, n)) = export::bragg_outputs_of(&d.capture.layers) {
+                    if let Some((_, outs)) = export::outputs_of(&d.capture.layers) {
                         ui.horizontal(|ui| {
                             if ui.selectable_label(!d.each_output, "This output").clicked() {
                                 d.each_output = false;
                             }
-                            if ui.selectable_label(d.each_output, format!("Each output ({} files)", n + 2)).clicked() {
+                            if ui.selectable_label(d.each_output, format!("Each output ({} files)", outs.each.len())).clicked() {
                                 d.each_output = true;
                             }
                         });

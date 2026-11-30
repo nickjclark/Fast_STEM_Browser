@@ -22,7 +22,7 @@ use fsb_pca::patch::{self, PatchModel, PatchSettings, Resolved};
 use fsb_pca::{Control, Error, Setting};
 
 use super::tool_data::{ComponentMaps, Marks, Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, ParamDef, Params, Plane, Quality, SlowReport, Stop, Unit, Value, ViewKind};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, Link, Offer, OpensOn, ParamDef, Params, Plane, Quality, SlowReport, Stop, Unit, Value, ViewKind};
 use crate::columns::{self, Candidates, Spacing};
 
 /// Which setting is which.
@@ -49,10 +49,7 @@ pub const LEAVE_OUT_PARAM: usize = LEAVE_OUT;
 
 /// The components left out, counted from 1.
 pub fn left_out(v: &Params) -> Vec<usize> {
-    match v.get(LEAVE_OUT) {
-        Some(Value::Weights(w)) => w.iter().map(|x| x.round() as usize).filter(|x| *x > 0).collect(),
-        _ => Vec::new(),
-    }
+    v.get(LEAVE_OUT).map_or(Vec::new(), Value::numbers)
 }
 
 /// Component images and example patches shown in the window.
@@ -471,6 +468,17 @@ impl Filter for PatchPca {
     }
     fn id(&self) -> &'static str {
         "patch_pca"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
+    /// A lattice in the stack (Bragg, switched on) sets the automatic peak distance.
+    fn links(&self) -> &'static [Link] {
+        &[Link { setting: LATTICE_HINT, takes: Offer::Spacing }]
+    }
+    /// A new fit renumbers its components, and with them the list left out.
+    fn renumbers(&self) -> Option<usize> {
+        Some(LEAVE_OUT)
     }
     fn name(&self) -> &'static str {
         "Patch-PCA"

@@ -24,6 +24,7 @@ use fsb_engine::layers::{ImageInfo, Plane, Stop, Value};
 use fsb_engine::measure::Scale;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
+use super::filter_ui::FilterUi;
 use super::layer_views::contrast_colours;
 use super::rows::OpenLayer;
 use crate::App;
@@ -313,10 +314,20 @@ fn fitted(map: &FftMap, seed: &Seed, order: i32) -> Result<[[f64; 2]; 2], String
     fit_lattice(map, seed, &opts).map(|f| [f.g1, f.g2]).map_err(|e| e.reason)
 }
 
+/// The window's extras for Bragg filtering.
+pub(super) const FILTER_UI: FilterUi = FilterUi { id: "bragg", every_frame: Some(App::bragg_follow), step: Some(App::bragg_step), rows: Some(App::bragg_rows), ..FilterUi::NONE };
+
 impl App {
     /// The selected layer, if it is Bragg filtering.
     fn bragg_open(&self) -> Option<OpenLayer> {
         self.open_layer().filter(|o| o.filter.id() == "bragg")
+    }
+
+    /// Each frame: when the Bragg layer selected or its image changes, a shape half placed or
+    /// dragged is given up.
+    fn bragg_follow(&mut self) {
+        let owner = self.bragg_open().map(|o| (o.id, o.k));
+        self.layers.extras.bragg.follow(owner);
     }
 
     /// Each frame: keep the FFT used for snapping up to date, and place clicks that were waiting

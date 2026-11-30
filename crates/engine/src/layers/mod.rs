@@ -66,6 +66,97 @@ pub enum Shading {
     Signed(fsb_colormaps::Colormap),
 }
 
+/// The view a filter's layer opens on when it is selected: where its main setting is judged
+/// (`Filter::opens_on`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpensOn {
+    /// The result alone: a layout of its own, or an output that is another quantity.
+    After,
+    /// Before and after side by side at full size: smoothing and cleaning.
+    Beside,
+    /// The FFTs before and after side by side: a change to frequencies.
+    BesideFft,
+    /// What was taken off: a background.
+    Removed,
+}
+
+/// What one layer offers the others in its stack, from the lattices in its settings
+/// (`Filter::lattices`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// The first lattice in any layer, switched on or off, as its reciprocal basis
+    /// (`[g1x, g1y, g2x, g2y]`, cycles per pixel), or an empty list when there is none.
+    Lattice,
+    /// The finest spacing, in pixels, of the first lattice in a layer that is switched on, or NaN
+    /// when there is none.
+    Spacing,
+}
+
+/// A setting a filter takes from the other layers in its stack, which the window keeps up to
+/// date (`Filter::links`): Strain (GPA) takes its spots from a Bragg lattice, Patch-PCA its peak
+/// distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub setting: usize,
+    pub takes: Offer,
+}
+
+/// A filter's results saved one file each (`Filter::outputs`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outputs {
+    /// The choice setting that picks which output the layer gives.
+    pub setting: usize,
+    /// Each output: its choice, and what is added to the file name for it (nothing for the first,
+    /// which keeps the name chosen).
+    pub each: Vec<(usize, String)>,
+}
+
+/// The finest spacing of a lattice given by its reciprocal basis, in pixels, if it has one.
+pub fn spacing_of(g: &[[f64; 2]; 2]) -> Option<f64> {
+    let g = g.iter().map(|q| q[0].hypot(q[1])).fold(0.0f64, f64::max);
+    (g > 0.0 && g.is_finite()).then(|| 1.0 / g)
+}
+
+/// The value of `offer` in a stack of layers (see [`Offer`]).
+pub fn offered(layers: &[Layer], offer: Offer) -> Value {
+    match offer {
+        Offer::Lattice => {
+            let g = layers.iter().find_map(|l| l.filter.lattices(&l.params).into_iter().next());
+            Value::Weights(g.map_or(vec![], |g| vec![g[0][0], g[0][1], g[1][0], g[1][1]]))
+        }
+        Offer::Spacing => {
+            let d = layers.iter().filter(|l| l.on).find_map(|l| l.filter.lattices(&l.params).first().and_then(spacing_of));
+            Value::Num(d.unwrap_or(f64::NAN))
+        }
+    }
+}
+
+/// The settings the layers of a stack take from each other ([`Filter::links`]) that differ from
+/// what they hold now, as (layer's place, setting, value). A NaN counts as the same as a NaN.
+pub fn links_due(layers: &[Layer]) -> Vec<(usize, usize, Value)> {
+    let mut out = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        for link in l.filter.links() {
+            let Some(now) = l.params.get(link.setting) else { continue };
+            let want = offered(layers, link.takes);
+            let same = match (now, &want) {
+                (Value::Num(a), Value::Num(b)) => a.to_bits() == b.to_bits(),
+                (a, b) => a == b,
+            };
+            if !same {
+                out.push((i, link.setting, want));
+            }
+        }
+    }
+    out
+}
+
+/// The last layer switched on whose results can be saved one file each ([`Filter::outputs`]):
+/// its place in `layers`, and its outputs.
+pub fn outputs_of(layers: &[Layer]) -> Option<(usize, Outputs)> {
+    layers.iter().enumerate().rev().filter(|(_, l)| l.on).find_map(|(i, l)| l.filter.outputs(&l.params).map(|o| (i, o)))
+}
+
 /// A single-channel float image, shared without copying.
 #[derive(Clone)]
 pub struct Plane {
@@ -178,6 +269,14 @@ impl Value {
     }
     pub fn choice(&self) -> usize {
         if let Value::Choice(v) = self { *v } else { 0 }
+    }
+    /// A list of whole numbers from 1 kept as weights (Patch-PCA's components left out), rounded;
+    /// anything below 1 is dropped.
+    pub fn numbers(&self) -> Vec<usize> {
+        match self {
+            Value::Weights(w) => w.iter().map(|x| x.round() as usize).filter(|x| *x > 0).collect(),
+            _ => Vec::new(),
+        }
     }
     fn hash_into<H: Hasher>(&self, s: &mut H) {
         match self {
@@ -368,6 +467,41 @@ pub trait Filter: Send + Sync {
     /// diverging map of its own (strain, rotation), which leaves the image's own map alone.
     fn shading(&self, _v: &Params) -> Shading {
         Shading::Image
+    }
+    /// The view its layer opens on when selected.
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::After
+    }
+    /// The lattices in its settings, each as its reciprocal basis in cycles per pixel, offered to
+    /// the other layers of its stack ([`Offer`]) and to measuring.
+    fn lattices(&self, _v: &Params) -> Vec<[[f64; 2]; 2]> {
+        Vec::new()
+    }
+    /// Settings it takes from the other layers of its stack, kept up to date by the window
+    /// ([`links_due`]).
+    fn links(&self) -> &'static [Link] {
+        &[]
+    }
+    /// The setting a new run of this slow layer may renumber, given as [`SlowReport::left_out`]:
+    /// the window writes each new report in once, and a change made after that stands
+    /// (Patch-PCA's components left out).
+    fn renumbers(&self) -> Option<usize> {
+        None
+    }
+    /// Its settings when its layer is copied to another image (Filters › Keep filters when
+    /// changing image): `from` are the settings it had, `to` what was carried over, which this
+    /// may change. Returns true when the copy must wait switched off until the user acts.
+    fn carry(&self, _from: &Params, _to: &mut Params, _info: &ImageInfo) -> bool {
+        false
+    }
+    /// With these settings, results it can save one file each ("Each output" when saving).
+    fn outputs(&self, _v: &Params) -> Option<Outputs> {
+        None
+    }
+    /// It is added from a view of its own rather than straight from the Add menu (Noise2Void is
+    /// trained there first). Its menu item opens that view.
+    fn added_from_view(&self) -> bool {
+        false
     }
     /// Name in the Add menu.
     fn name(&self) -> &'static str;
@@ -626,5 +760,80 @@ impl Stack {
     }
     pub fn active(&self) -> usize {
         self.layers.iter().filter(|l| l.on).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lattice::LatticeKind;
+
+    fn info() -> ImageInfo {
+        ImageInfo { w: 64, h: 64, ..Default::default() }
+    }
+
+    fn layer(id: &str) -> Layer {
+        Layer::new(Registry::builtin().get(id).unwrap(), &info())
+    }
+
+    fn bragg_with(objects: &[bragg::Object]) -> Layer {
+        let mut b = layer("bragg");
+        b.params[bragg::OBJECTS] = bragg::to_value(objects);
+        b
+    }
+
+    #[test]
+    fn a_lattice_is_offered_to_the_layers_that_take_it() {
+        let g = [[0.1, 0.0], [0.0, 0.05]];
+        let mut st = vec![bragg_with(&[bragg::Object::spot([0.2, 0.2], true), bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]), layer("gpa"), layer("patch_pca")];
+        // Switched off, a Bragg layer still gives Strain its spots, but not Patch-PCA its spacing.
+        st[0].on = false;
+        let due = links_due(&st);
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].0, due[0].1), (1, gpa::SPOTS));
+        assert_eq!(due[0].2, Value::Weights(vec![0.1, 0.0, 0.0, 0.05]));
+        for (i, s, v) in due {
+            st[i].params[s] = v;
+        }
+        // Patch-PCA's hint is NaN and stays so: a NaN is the same as a NaN.
+        assert!(st[2].params[pca_layer::LATTICE_HINT].num().is_nan());
+        assert!(links_due(&st).is_empty());
+        st[0].on = true;
+        let due = links_due(&st);
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].0, due[0].1, due[0].2.clone()), (2, pca_layer::LATTICE_HINT, Value::Num(10.0)));
+        // No lattice: Strain's spots are emptied.
+        st[0] = bragg_with(&[bragg::Object::spot([0.2, 0.2], true)]);
+        assert!(links_due(&st).iter().any(|d| d.0 == 1 && d.2 == Value::Weights(vec![])));
+        // Only the filters that ask take anything.
+        assert!(Registry::builtin().filters.iter().filter(|f| !f.links().is_empty()).all(|f| ["gpa", "patch_pca"].contains(&f.id())));
+    }
+
+    #[test]
+    fn a_bragg_layer_carried_to_another_image_keeps_its_lattices_and_waits() {
+        let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
+        let b = bragg_with(&[bragg::Object::spot([0.1, 0.0], true), lattice.clone()]);
+        let mut to = layer("bragg").params;
+        assert!(b.filter.carry(&b.params, &mut to, &info()));
+        assert_eq!(bragg::objects(&to[bragg::OBJECTS]), vec![lattice]);
+        let spots = bragg_with(&[bragg::Object::spot([0.1, 0.0], true)]);
+        let mut to = layer("bragg").params;
+        assert!(!spots.filter.carry(&spots.params, &mut to, &info()));
+        assert!(bragg::objects(&to[bragg::OBJECTS]).is_empty());
+        // A filter with nothing of its own to say leaves what was carried.
+        let g = layer("gaussian");
+        let mut to = vec![Value::Num(3.0)];
+        assert!(!g.filter.carry(&g.params, &mut to, &info()));
+        assert_eq!(to, vec![Value::Num(3.0)]);
+    }
+
+    #[test]
+    fn only_patch_pca_renumbers_and_only_noise2void_is_added_from_a_view() {
+        for f in &Registry::builtin().filters {
+            assert_eq!(f.renumbers(), (f.id() == "patch_pca").then_some(pca_layer::LEAVE_OUT_PARAM), "{}", f.id());
+            assert_eq!(f.added_from_view(), f.id() == "noise2void", "{}", f.id());
+            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()), None, "{}: no outputs of its own by default", f.id());
+        }
+        assert_eq!(Value::Weights(vec![2.0, 0.0, 3.6, -1.0]).numbers(), vec![2, 4]);
     }
 }

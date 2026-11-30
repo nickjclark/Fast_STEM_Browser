@@ -12,7 +12,7 @@
 //! or on a reduced preview. A spot's mirror image always gets an aperture too.
 
 use super::tool_data::{Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, NoChannels, ParamDef, Params, Plane, Stop, Unit, Value, ViewKind, dsp, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, NoChannels, Outputs, ParamDef, Params, Plane, Stop, Unit, Value, ViewKind, dsp, spectral};
 use spectral::Aperture;
 use crate::lattice::{LatticeKind, lattice_spots};
 
@@ -128,8 +128,12 @@ fn shape_code(s: Shape) -> f64 {
 /// 10, for 0.1 and 0.05 cycles a pixel).
 pub fn finest_spacing(list: &[Object]) -> Option<f64> {
     let o = list.iter().find(|o| matches!(o.shape, Shape::Lattice(_)))?;
-    let g = o.g.iter().map(|q| q[0].hypot(q[1])).fold(0.0f64, f64::max);
-    (g > 0.0 && g.is_finite()).then(|| 1.0 / g)
+    super::spacing_of(&o.g)
+}
+
+/// The lattices among the objects in a Bragg layer's settings.
+fn lattices_of(v: &Params) -> Vec<Object> {
+    v.get(OBJECTS).map_or(Vec::new(), |o| objects(o).into_iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).collect())
 }
 
 /// The objects stored in the setting. Anything that doesn't read as an object is skipped.
@@ -293,6 +297,28 @@ impl Filter for Bragg {
     }
     fn id(&self) -> &'static str {
         "bragg"
+    }
+    fn lattices(&self, v: &Params) -> Vec<[[f64; 2]; 2]> {
+        lattices_of(v).iter().map(|o| o.g).collect()
+    }
+    /// Spots picked one by one stay with their image; its lattices come along, switched off until
+    /// Fit snaps them onto the new image's spots (Nick, 28 Nov).
+    fn carry(&self, from: &Params, to: &mut Params, _info: &ImageInfo) -> bool {
+        if from.len() <= OBJECTS || to.len() <= OBJECTS {
+            return false;
+        }
+        let lattices = lattices_of(from);
+        to[OBJECTS] = to_value(&lattices);
+        !lattices.is_empty()
+    }
+    /// With a lattice: what it keeps or removes, each lattice alone (up to four), and the rest.
+    fn outputs(&self, v: &Params) -> Option<Outputs> {
+        let n = lattices_of(v).len().min(4);
+        if n == 0 || v.len() <= OUTPUT {
+            return None;
+        }
+        let each = std::iter::once((0, String::new())).chain((1..=n).map(|k| (k, format!("_lattice{k}")))).chain([(OUTPUT_REST, "_rest".to_string())]).collect();
+        Some(Outputs { setting: OUTPUT, each })
     }
     fn name(&self) -> &'static str {
         "FFT peak mask (Bragg)"

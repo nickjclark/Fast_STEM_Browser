@@ -19,6 +19,7 @@
 | The filters panel | `layers_ui.rs` and `layers_ui/` |
 | Filters › Keep filters when changing image | `layers_ui/follow.rs` |
 | A selected filter's own views (Patch-PCA's Peaks, Components and Component maps; Bragg's Outputs; Strain's Maps) | `layers_ui/layer_views.rs` |
+| The window's own code for particular filters (Bragg's apertures and list, Strain's reference area, the view Noise2Void is added from): one entry each, written in the filter's own file | `layers_ui/filter_ui.rs` |
 | Bragg apertures on the FFT, and their list in the settings bar | `layers_ui/bragg_ui.rs` |
 | Strain (GPA)'s reference area, drawn on the image | `layers_ui/gpa_ui.rs` |
 | What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
@@ -47,7 +48,9 @@
 - Don't update program state only while something is being drawn, because panels can be hidden
   or moved. Per-frame resets are in `start_drawing_images` in `main.rs`.
 - Tools have no shared frame. Each tool's own view is designed for that tool.
-- Never check a filter's id in shared code.
+- Never check a filter's id in shared code. What differs between filters is a `Filter` method in
+  the engine (the view a layer opens on, links between layers, carrying to another image), or
+  window code in the filter's own file with an entry in `layers_ui/filter_ui.rs`.
 - Keep a picture or result made from something under that thing's number (`fsb_engine::ResultId`,
   given when it is made) or, for a colour map, under which map it is: never under a memory
   address, which a new result can take over from a freed one. Comparing two things that are both
@@ -57,6 +60,7 @@
 
 | To change... | Look in |
 |---|---|
+| How filters work together and with the window: the view a layer opens on (`OpensOn`), lattices offered and settings taken from other layers (`Offer`, `Link`, `links_due`), outputs saved one file each (`Outputs`, `outputs_of`) | `engine/src/layers/mod.rs`, as `Filter` methods with defaults |
 | A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |

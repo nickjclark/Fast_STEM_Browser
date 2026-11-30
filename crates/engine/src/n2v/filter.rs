@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value as Json;
 
 use super::client::{Frame, Session};
-use crate::layers::{Cx, Filter, FilterError, ImageInfo, Kind, ParamDef, Params, Plane, Value};
+use crate::layers::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Value};
 
 /// A trained model, in memory: the bytes of its `.safetensors` file and its header.
 pub struct Model {
@@ -71,6 +71,13 @@ pub fn end_apply() {
 impl Filter for Noise2Void {
     fn id(&self) -> &'static str {
         "noise2void"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
+    /// Trained in the Noise2Void view, which adds the filter: added from the menu it had no model.
+    fn added_from_view(&self) -> bool {
+        true
     }
     fn name(&self) -> &'static str {
         "Noise2Void"

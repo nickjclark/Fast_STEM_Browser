@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use super::dsp::{BandShape, Shape};
 use super::tool_data::{Chart, FftMask, Series, Table, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, ParamDef, Params, Plane, Plot, Stop, Unit, Value, dsp, mains, restore, scanline, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Plot, Stop, Unit, Value, dsp, mains, restore, scanline, spectral};
 use crate::fmt_len;
 
 type Out = Result<Vec<f32>, FilterError>;
@@ -71,6 +71,9 @@ impl Filter for Gaussian {
     fn id(&self) -> &'static str {
         "gaussian"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Gaussian blur"
     }
@@ -105,6 +108,9 @@ impl Filter for Median {
     }
     fn id(&self) -> &'static str {
         "median"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
     }
     fn name(&self) -> &'static str {
         "Median"
@@ -148,6 +154,9 @@ impl Filter for LocalWiener {
     fn id(&self) -> &'static str {
         "local_wiener"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Wiener (local)"
     }
@@ -186,6 +195,9 @@ impl Filter for NonLocalMeans {
     }
     fn id(&self) -> &'static str {
         "nlm"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
     }
     fn name(&self) -> &'static str {
         "Non-local means"
@@ -347,6 +359,9 @@ impl Filter for FftFilter {
     fn id(&self) -> &'static str {
         "fft"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::BesideFft
+    }
     fn name(&self) -> &'static str {
         "FFT filter"
     }
@@ -462,6 +477,9 @@ impl Filter for FourierNoise {
     fn id(&self) -> &'static str {
         "fourier_noise"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::BesideFft
+    }
     fn name(&self) -> &'static str {
         "Wiener / ABSF"
     }
@@ -503,6 +521,9 @@ impl Filter for Flatten {
     }
     fn id(&self) -> &'static str {
         "flatten"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Removed
     }
     fn name(&self) -> &'static str {
         "Background flatten"
@@ -707,6 +728,9 @@ impl Filter for ScanLines {
     fn id(&self) -> &'static str {
         "scanlines"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Scan-line correction"
     }
@@ -888,6 +912,9 @@ impl Mains {
 }
 
 const MAINS_HZ: &[&str] = &["50 Hz", "60 Hz"];
+/// Mains' dwell time and flyback, and its line sync.
+const MAINS_TIMES: [usize; 2] = [5, 6];
+const MAINS_SYNC: usize = 7;
 const MAINS_DIR: &[&str] = &["Sideways", "Sideways + vertical"];
 
 /// The timing and harmonics these settings ask for.
@@ -985,6 +1012,25 @@ impl Filter for Mains {
     }
     fn id(&self) -> &'static str {
         "mains"
+    }
+    /// What the new image's file recorded of its scan timing wins over anything typed for another
+    /// file.
+    fn carry(&self, _from: &Params, to: &mut Params, info: &ImageInfo) -> bool {
+        let defs = self.params(info);
+        if to.len() == defs.len() {
+            for i in MAINS_TIMES {
+                if defs[i].default.num() > 0.0 {
+                    to[i] = defs[i].default.clone();
+                }
+            }
+            if info.timing.line_sync.is_some() {
+                to[MAINS_SYNC] = defs[MAINS_SYNC].default.clone();
+            }
+        }
+        false
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
     }
     fn name(&self) -> &'static str {
         "Mains noise"
@@ -1092,6 +1138,9 @@ impl Filter for Despike {
     fn id(&self) -> &'static str {
         "despike"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Despike"
     }
@@ -1134,6 +1183,9 @@ impl Filter for Clahe {
     }
     fn id(&self) -> &'static str {
         "clahe"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
     }
     fn name(&self) -> &'static str {
         "CLAHE (local contrast)"
@@ -1375,6 +1427,9 @@ impl Filter for Mask {
     fn id(&self) -> &'static str {
         "mask"
     }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Mask"
     }
@@ -1445,6 +1500,9 @@ impl Filter for Blend {
     }
     fn id(&self) -> &'static str {
         "blend"
+    }
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
     }
     fn name(&self) -> &'static str {
         "Blend"

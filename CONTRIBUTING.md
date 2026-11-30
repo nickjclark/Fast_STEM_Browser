@@ -31,6 +31,15 @@ with `slow()` and `iterate()`; `crates/engine/tests/layers.rs` checks this with 
 that is in no menu. A filter that changes the image's size implements `output_info` and
 `apply_plane` (`layers/geometry.rs`).
 
+How the window treats it is said by the filter too, through trait methods with defaults: the view
+its layer opens on (`opens_on`; After unless it says otherwise), how its result is coloured
+(`shading`), lattices it offers the other layers (`lattices`) and settings it takes from them
+(`links`), what happens to it when carried to another image (`carry`), outputs saved one file
+each (`outputs`), and a setting a new fit renumbers (`renumbers`). Window code of its own beyond
+its settings (Bragg's apertures, Strain's reference area, the view Noise2Void is added from) goes
+in a file of its own in `app/src/layers_ui/`, with one entry in `layers_ui/filter_ui.rs`. Shared
+window code never checks a filter's id.
+
 ## Tests
 
 ```
