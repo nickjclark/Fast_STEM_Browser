@@ -488,6 +488,25 @@ mod frames {
             }
             &self.a[..w * self.at.len()]
         }
+
+        /// Pixels `j0..j1` of the block's frames as numbers, all of them (see [`dense`]).
+        fn slice_all(&mut self, len: usize, j0: usize, j1: usize) -> &[f32] {
+            let w = j1 - j0;
+            for r in 0..self.at.len() {
+                for (o, v) in self.a[r * w..(r + 1) * w].iter_mut().zip(&self.b[r * len + j0..r * len + j1]) {
+                    *o = *v as f32;
+                }
+            }
+            &self.a[..w * self.at.len()]
+        }
+    }
+
+    /// Whether to take every pixel of 8-bit frames, the ones left out times 0 (in `mul`) or
+    /// dropped from the result (in `mul_t`), rather than picking out the kept ones: when nearly
+    /// all are kept (none left out, or hot pixels), the bytes are turned into numbers a run at a
+    /// time instead of one by one through the list of kept pixels.
+    fn dense(cols: &[u32], len: usize) -> bool {
+        cols.len() * 10 >= len * 9
     }
 
     /// A frame's sum of squares about `mean`, its kept pixel `j` being `at(j)`, in 8 lanes (one
@@ -531,7 +550,16 @@ mod frames {
     fn mul_bytes(f: &full::Full, cols: &[u32], n: usize, x: &Mat<f32>, mean: Option<&[f32]>, stop: &Stop) -> (Mat<f32>, f64) {
         let (p, l) = (cols.len(), x.ncols());
         let len = f.det()[0] * f.det()[1];
-        let xr: Vec<f32> = (0..p * l).map(|t| x[(t / l, t % l)]).collect();
+        // x by rows; over every pixel when dense, the left-out ones 0.
+        let all = dense(cols, len);
+        let width = if all { len } else { p };
+        let mut xr = vec![0f32; width * l];
+        for j in 0..p {
+            let at = if all { cols[j] as usize } else { j };
+            for c in 0..l {
+                xr[at * l + c] = x[(j, c)];
+            }
+        }
         let mut y = vec![0f32; n * l];
         let yo = super::super::SharedOut(y.as_mut_ptr());
         let flush = |b: &mut Bytes| {
@@ -540,9 +568,9 @@ mod frames {
                 return;
             }
             let mut out = vec![0f32; l * rows];
-            for j0 in (0..p).step_by(PS) {
-                let j1 = (j0 + PS).min(p);
-                let a = b.slice(len, cols, j0, j1);
+            for j0 in (0..width).step_by(PS) {
+                let j1 = (j0 + PS).min(width);
+                let a = if all { b.slice_all(len, j0, j1) } else { b.slice(len, cols, j0, j1) };
                 // y^T (l x rows) += x^T's slice (l x w) A_slice^T (w x rows).
                 gemm_add(l, rows, j1 - j0, &xr[j0 * l..], l, a, j1 - j0, &mut out, l);
             }
@@ -574,6 +602,9 @@ mod frames {
     fn mul_t_bytes(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, sums: bool, stop: &Stop) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
         let (p, l) = (cols.len(), y.ncols());
         let len = f.det()[0] * f.det()[1];
+        // Over every pixel when dense, the kept ones picked out at the end.
+        let all = dense(cols, len);
+        let width = if all { len } else { p };
         let mut rows_out = vec![0f32; if sums { n } else { 0 }];
         let ro = super::super::SharedOut(rows_out.as_mut_ptr());
         let flush = |b: &mut Bytes, acc: &mut Vec<f32>| {
@@ -582,16 +613,16 @@ mod frames {
                 return;
             }
             let yb: Vec<f32> = (0..k * l).map(|t| y[(b.at[t % k], t / k)]).collect();
-            for j0 in (0..p).step_by(PS) {
-                let j1 = (j0 + PS).min(p);
-                let a = b.slice(len, cols, j0, j1);
-                // The sum's slice (w x l, stride p) += A_slice^T (w x rows) y_block (rows x l).
-                gemm_add(j1 - j0, l, k, a, j1 - j0, &yb, k, &mut acc[j0..], p);
+            for j0 in (0..width).step_by(PS) {
+                let j1 = (j0 + PS).min(width);
+                let a = if all { b.slice_all(len, j0, j1) } else { b.slice(len, cols, j0, j1) };
+                // The sum's slice (w x l, stride width) += A_slice^T (w x rows) y_block (rows x l).
+                gemm_add(j1 - j0, l, k, a, j1 - j0, &yb, k, &mut acc[j0..], width);
             }
             b.at.clear();
         };
         let parts = f
-            .pass_with(n, stop, &|| (Bytes::new(len), vec![0f32; p * l], 0f64), &|(b, acc, sq), i, r| {
+            .pass_with(n, stop, &|| (Bytes::new(len), vec![0f32; width * l], 0f64), &|(b, acc, sq), i, r| {
                 let Some(fr) = f.bytes(i, r) else { return };
                 let k = b.at.len();
                 b.b[k * len..(k + 1) * len].copy_from_slice(fr);
@@ -609,13 +640,13 @@ mod frames {
             .unwrap_or_default();
         let sq: f64 = parts.iter().map(|(_, _, s)| s).sum();
         let accs: Vec<&Vec<f32>> = parts.iter().map(|(_, a, _)| a).collect();
-        let mut z = vec![0f32; p * l];
+        let mut z = vec![0f32; width * l];
         z.par_chunks_mut(4096).enumerate().for_each(|(c, out)| {
             for (k, o) in out.iter_mut().enumerate() {
                 *o = accs.iter().map(|a| a[c * 4096 + k] as f64).sum::<f64>() as f32;
             }
         });
-        (Mat::from_fn(p, l, |j, c| z[c * p + j]), sums.then_some((rows_out, sq)))
+        (Mat::from_fn(p, l, |j, c| z[c * width + if all { cols[j] as usize } else { j }]), sums.then_some((rows_out, sq)))
     }
 
     /// A times `x` (pixels x l): positions x l; and, when `mean` is given, the sum of squares

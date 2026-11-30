@@ -43,8 +43,7 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       Windows read through handles (the notes' "Overnight, 30 Nov"). Still to do: the window's
       smaller per-frame costs; one tick-mark helper (Nick's call: some axes would look different)
 - [x] The 4D window at full size on the 9950X (`--bench-4d`, the 17 GB MIB binned 4 x 4), 30 Nov:
-      ready to use 2.7-2.8 s from opening, SSB at full size 0.84-0.99 s, PCA and NMF 11.3-12.4 and
-      15.0-16.4 s; the table is in `docs/archive/sweep_2026-11-29.md`
+      ready to use 2.7-2.8 s from opening, SSB at full size 0.84-0.99 s, PCA and NMF 10.3 and 13.9 s; the table is in `docs/archive/sweep_2026-11-29.md`
 - [ ] Interface pass, 29 Nov (`docs/archive/interface_pass_2026-11-29.md`): wording changed; left
       for Nick: one name for the filters' window-shape settings (needs the saved names mapped),
       a dozen naming choices, the Mac's delete key, and nine things to judge by looking
