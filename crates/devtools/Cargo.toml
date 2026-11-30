@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 # Timing runs and checks against real files, with no window: one program per file in src/bin/,
 # whose first lines say what it does and how to run it. Left out of `cargo build` and `cargo test`
 # at the top of the project (it isn't in `default-members`); build one when needed with
@@ -29,8 +32,3 @@ zstd.workspace = true
 # Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 [target.'cfg(windows)'.dependencies]
 mimalloc.workspace = true
-
-# Draws with the window's own shader code (app/src/view.rs), whose tests belong to the app.
-[[bin]]
-name = "draw_speed"
-test = false

@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 # Large matrix products on the graphics card, through wgpu compute shaders (DirectX 12, Vulkan
 # or Metal: the same code on Windows, Linux and macOS). No window code.
 [dependencies]

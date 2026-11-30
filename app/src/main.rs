@@ -329,12 +329,6 @@ fn play_retry(on_gpu: bool) -> Duration {
     Duration::from_millis(if on_gpu { 250 } else { 8 })
 }
 
-/// Whether copies waiting for the GPU are a reason to draw again: they move a little each frame,
-/// from the main image's drawing or, with none drawn, from `pane::pump`.
-fn copies_need_drawing(busy: bool) -> bool {
-    busy
-}
-
 /// The channel to show on selecting a file: the one on screen if this is the same file, as after
 /// a refresh or a new sort, and otherwise the first.
 fn channel_on_select(shown: Option<(u64, usize)>, key: Option<u64>) -> usize {
@@ -1458,7 +1452,7 @@ impl eframe::App for App {
         let benching = self.bench.is_some();
         #[cfg(not(feature = "dev"))]
         let benching = false;
-        if benching || shown_pending || copies_need_drawing(busy) || self.layers.needs_repaint() {
+        if benching || shown_pending || busy || self.layers.needs_repaint() {
             ctx.request_repaint();
         }
     }

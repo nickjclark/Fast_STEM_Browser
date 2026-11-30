@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 # Thin UI over fsb_engine. egui/eframe with the wgpu backend (DirectX 12 / Vulkan / Metal).
 [[bin]]
 name = "fast_stem_browser"

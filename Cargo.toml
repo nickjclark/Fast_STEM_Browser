@@ -15,6 +15,11 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+# Lints for every crate here (each has `[lints] workspace = true`).
+[workspace.lints.clippy]
+# `chunks_exact(4)` and the like (a pixel's bytes, pairs of numbers) read clearly as they are.
+chunks_exact_to_as_chunks = "allow"
+
 # Libraries used by more than one crate. A crate adds the features it needs where it lists one.
 [workspace.dependencies]
 fsb_colormaps = { path = "crates/colormaps" }
