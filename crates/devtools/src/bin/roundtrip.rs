@@ -1,5 +1,5 @@
 //! Test program: saves synthetic and real data, recording what it wrote in `expect.json`
-//! for `verify/check.py` to compare against HyperSpy, tifffile and Pillow.
+//! for `verify/save/check.py` to compare against HyperSpy, tifffile and Pillow.
 //!
 //!     roundtrip <out_dir> synth | real | compress | speed | safety | export | all
 //!

@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 import numpy as np  # noqa: E402
 
 # The folder holding this project and the sample-data projects beside it.
-PROJECTS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
+PROJECTS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
 def is_local(path):

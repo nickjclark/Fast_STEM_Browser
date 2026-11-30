@@ -2,9 +2,9 @@
 
 Saves a real DM4, a DM stack and a multichannel EMD, loads the results with plain hs.load, and
 compares data, type, axes and units with the source. Give it the viewer itself, which opens each
-file off-screen, saves it through its normal save code and quits, or the `export_check` example.
+file off-screen, saves it through its normal save code and quits, or `export_check` from crates/devtools.
 
-    python scripts/check_save.py <fast_stem_browser.exe or export_check.exe> <empty output folder>
+    python verify/save/check_save.py <fast_stem_browser.exe or export_check.exe> <empty output folder>
 
 Run from an activated conda environment with HyperSpy. Only locally stored files are opened.
 """
@@ -22,7 +22,7 @@ from scipy.ndimage import gaussian_filter
 import tifffile
 
 tool, out = sys.argv[1], Path(sys.argv[2])
-projects = Path(__file__).resolve().parents[2]
+projects = Path(__file__).resolve().parents[3]
 DM4 = projects / "TMDfinder/inputs/wendong_choose/HAADF_15MX_0042.dm4"
 STACK = projects / "2025 Au on G LC OrgSolv/Au on G Tracking/data/ace_h/BF STACK(100)-12.dm3"
 EMD = projects / "Patch_PCA_denoise/test_data/1531 DPC HAADF-DF 12.0 Mx.emd"

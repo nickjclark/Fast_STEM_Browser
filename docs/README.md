@@ -13,3 +13,4 @@
 - [CONTRIBUTING.md](../CONTRIBUTING.md): setting up, tests, adding a filter
 - [crates/pca](../crates/pca/README.md), [crates/save](../crates/save/README.md),
   [crates/n2v_train](../crates/n2v_train/README.md) (with the viewer's messages to the trainer)
+- [verify](../verify/README.md): checks against the Python app, HyperSpy and other libraries

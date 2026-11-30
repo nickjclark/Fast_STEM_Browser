@@ -17,6 +17,7 @@ folder (Dropbox, OneDrive, iCloud), set `CARGO_TARGET_DIR` to a directory outsid
 | `crates/gpu/` | GPU compute (wgpu) |
 | `crates/n2v_train/` | Noise2Void trainer (separate program, requires libtorch) |
 | `crates/devtools/` | Timing runs and checks on real files (built only on request) |
+| `verify/` | Checks against the Python app, HyperSpy and other Python libraries |
 
 See [docs/code_map.md](docs/code_map.md) for details.
 
@@ -45,9 +46,10 @@ download (`crates/engine/tests/n2v_addon.rs`, about 200 MB). Run them with
 `cargo test -p fsb_engine -- --ignored`.
 
 The trainer is outside the workspace and has its own tests: see
-[crates/n2v_train/README.md](crates/n2v_train/README.md). The Python checks against the Python
-app and HyperSpy are described in [crates/pca/README.md](crates/pca/README.md) and
-[crates/save/README.md](crates/save/README.md); they read sample files kept outside the project.
+[crates/n2v_train/README.md](crates/n2v_train/README.md). The checks against the Python
+app, HyperSpy and other Python libraries are in `verify/`, one line each in
+[verify/README.md](verify/README.md). They are run only when the maths they cover changes, and
+read sample files kept outside the project.
 
 ## Timing
 

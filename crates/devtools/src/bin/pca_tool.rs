@@ -1,4 +1,4 @@
-//! Command-line runner used by the checks in `verify/`. Reads and writes raw little-endian files.
+//! Command-line runner used by the checks in `verify/pca/`. Reads and writes raw little-endian files.
 //!
 //! pca_tool peaks  in.f32 W H SIGMA MIN_DIST THRESH OUT_PREFIX [threads=4]
 //! pca_tool patch  a.f32[,b.f32..] W H SCALE_NM OUT_PREFIX [key=value..]

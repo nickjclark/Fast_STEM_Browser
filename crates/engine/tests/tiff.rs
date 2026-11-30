@@ -1,6 +1,6 @@
 //! TIFF files: Velox exports (made here with the same tags), the viewer's own TIFF export,
 //! compressed, colour, big-endian and damaged files. When `TIFF_TEST_DIR` names a folder of
-//! TIFFs with a `reference.json` from `scripts/tiff_reference.py` (tifffile's reading of them),
+//! TIFFs with a `reference.json` from `verify/engine/tiff_reference.py` (tifffile's reading of them),
 //! they are checked against it.
 
 use std::path::{Path, PathBuf};

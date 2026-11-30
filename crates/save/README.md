@@ -108,17 +108,19 @@ Images are the best of 5 runs and the series a single run, on a PC doing other w
 
 ## Running the checks
 
-Build with `CARGO_TARGET_DIR` set outside any synced folder. `--offline` uses crates already on
-the PC. The program is `roundtrip` (`crates/devtools/src/bin/roundtrip.rs`), in the `release` folder
-of `CARGO_TARGET_DIR`.
-`real` reads sample DM4 and EMD files from folders beside this project (paths in `roundtrip.rs` and `verify/check.py`) and skips files kept online only.
+Build with `CARGO_TARGET_DIR` set outside any synced folder, and run these from the project
+folder. `--offline` uses crates already on the PC. The program is `roundtrip`
+(`crates/devtools/src/bin/roundtrip.rs`), in the `release` folder of `CARGO_TARGET_DIR`; the
+checks are in `verify/save/`, listed with the others in [verify/README.md](../../verify/README.md).
+`real` reads sample DM4 and EMD files from folders beside this project (paths in `roundtrip.rs`
+and `verify/save/check.py`) and skips files kept online only.
 
 ```
 cargo build --offline -j 4 --release -p fsb_devtools --bin roundtrip
 roundtrip <out_dir> synth | real | safety | export | compress | speed | all
-python -B verify/check.py <out_dir> synth | real | export | speed
+python -B verify/save/check.py <out_dir> synth | real | export | speed
 ```
 
 `speed` writes about 11 GB and `compress` repeats many saves, so they are slow to run.
-`verify/imagej_check.groovy` runs with Fiji's `ij`, `groovy` and `groovy-json` jars and
+`verify/save/imagej_check.groovy` runs with Fiji's `ij`, `groovy` and `groovy-json` jars and
 `-Djava.awt.headless=true`.

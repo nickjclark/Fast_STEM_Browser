@@ -1,4 +1,4 @@
-//! Saves real files through the same code as the viewer's File menu, for `scripts/check_save.py`:
+//! Saves real files through the same code as the viewer's File menu, for `verify/save/check_save.py`:
 //!   export_check <image file> <out.hspy> original|processed [all] [tiff|tiff32|tiff16|png] [cancel]
 //! `processed` applies a Gaussian blur of sigma 2 px. Online-only files are refused.
 

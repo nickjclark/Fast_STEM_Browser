@@ -12,7 +12,7 @@ for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 
 OUT = Path(tempfile.gettempdir()) / "pca_core_out"
 OUT.mkdir(parents=True, exist_ok=True)
-PROJECTS = Path(__file__).resolve().parents[4]
+PROJECTS = Path(__file__).resolve().parents[3]
 PATCH_SRC = PROJECTS / "Patch_PCA_denoise" / "src"
 TOOL = Path(os.environ.get("CARGO_TARGET_DIR", r"C:\STEM Viewer\build")) / "release" / "pca_tool.exe"
 

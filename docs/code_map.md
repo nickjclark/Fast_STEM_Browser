@@ -79,9 +79,9 @@
 | Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`, used by `engine/src/fourd/reduce.rs` too) |
 | Saving files | `save/`, and `engine/src/export.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
-| Programs that check or time the engine on real files, with no window (each file's first lines say how to run it; `cargo run --release -p fsb_devtools --bin <name>`) | `devtools/src/bin/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`, `fourd_full_check`, `packed_check`; saving `export_check`; spectra `spectrum_check` (and `spectrum_check.py`, which compares its output with HyperSpy); PCA `pca_tool`; saving `roundtrip`; the graphics card's products `gpu_speed` |
+| Programs that check or time the engine on real files, with no window (each file's first lines say how to run it; `cargo run --release -p fsb_devtools --bin <name>`) | `devtools/src/bin/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`, `fourd_full_check`, `packed_check`; saving `export_check`; spectra `spectrum_check` (and `verify/engine/spectrum_check.py`, which compares its output with HyperSpy); PCA `pca_tool`; saving `roundtrip`; the graphics card's products `gpu_speed` |
 | Timing the window's drawing on the graphics card, and a filter on the card against the processor | `devtools/src/bin/`: `draw_speed`, `gpu_compare` |
-| Tests | Each crate's `tests/`; Python checks against the Python app, HyperSpy and other readers in `pca/verify/`, `save/verify/` and `n2v_train/check/` |
+| Tests | Each crate's `tests/`; checks against the Python app, HyperSpy and other readers in `verify/` at the top of the project (one line each in its README) and `n2v_train/check/` |
 
 ## Scripts (`scripts/`)
 
@@ -92,5 +92,6 @@
 | `third_party.py` | Writes `THIRD_PARTY_NOTICES.md` with every Rust library's licence added |
 | `make_colormaps.py` | Writes the colour map tables in `crates/colormaps/` |
 | `make_test_files.py` | Writes synthetic Velox EMD files: very large images, multi-frame series |
-| `tiff_reference.py` | Writes the reference for the TIFF test from tifffile |
-| `check_filters.py`, `check_mains.py`, `check_save.py` | Compare filters (from `layers_dump`), the mains correction (from `mains_eval`) and File > Save with Python libraries |
+
+The checks against the Python app, HyperSpy and other Python libraries are in `verify/`, with a
+README saying what each compares and how to run it.

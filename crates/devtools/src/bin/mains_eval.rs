@@ -145,7 +145,7 @@ fn main() {
                 std::fs::write(&a[1], bytes).unwrap();
             }
         }
-        // Which harmonics help? Each set is written for `check_mains.py`.
+        // Which harmonics help? Each set is written for `verify/engine/check_mains.py`.
         for (name, set) in [("h1", vec![1u32]), ("h2", vec![2]), ("h3", vec![3]), ("h13", vec![1, 3]), ("h123", vec![1, 2, 3])] {
             let m = measure(&d, im.w, im.h, t, &set, &st, &|_| {}).unwrap();
             let fixed = resample(&d, &m, 1.0, false, &st).unwrap();
