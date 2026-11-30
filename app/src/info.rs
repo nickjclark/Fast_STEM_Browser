@@ -9,10 +9,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use fsb_engine::fmt_len;
 use fsb_engine::metadata::{self, Clock, Meta, Recorded};
+use fsb_engine::task::{Poll, Task};
 use fsb_engine::thumb::ThumbMeta;
 use eframe::egui::{self, Align2, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, vec2};
 
@@ -38,7 +38,7 @@ pub(crate) struct Facts {
 pub(crate) struct InfoState {
     read: HashMap<u64, Arc<Facts>>,
     order: VecDeque<u64>,
-    job: Option<(u64, Receiver<Facts>)>,
+    job: Option<(u64, Task<Facts>)>,
     /// Key facts taken off the short view.
     hidden: Vec<&'static str>,
     /// Places in the file's tree pinned to the short view, in the order pinned.
@@ -56,26 +56,23 @@ impl InfoState {
             return Some(f.clone());
         }
         if self.job.is_none() {
-            let (tx, rx) = channel();
-            let (path, ctx) = (path.to_path_buf(), ctx.clone());
-            std::thread::spawn(move || {
+            let path = path.to_path_buf();
+            let t = Task::spawn(crate::repaint(ctx), move |_| {
                 // One opening of the file for all three.
                 let a = metadata::about(&path);
-                let facts = Facts { meta: a.meta, tags: a.tags, spectra: a.spectra };
-                let _ = tx.send(facts);
-                ctx.request_repaint();
+                Facts { meta: a.meta, tags: a.tags, spectra: a.spectra }
             });
-            self.job = Some((key, rx));
+            self.job = Some((key, t));
         }
         None
     }
 
     fn collect(&mut self) {
-        let Some((key, rx)) = &self.job else { return };
-        let got = match rx.try_recv() {
-            Ok(f) => f,
-            Err(TryRecvError::Disconnected) => Facts { meta: None, tags: vec![], spectra: vec![] },
-            Err(TryRecvError::Empty) => return,
+        let Some((key, t)) = &mut self.job else { return };
+        let got = match t.poll() {
+            Poll::Done(f) => f,
+            Poll::Lost => Facts { meta: None, tags: vec![], spectra: vec![] },
+            Poll::Running => return,
         };
         let key = *key;
         self.job = None;

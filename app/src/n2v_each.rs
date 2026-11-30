@@ -5,8 +5,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
 
 use eframe::egui::{self, RichText};
 use fsb_engine::layers::{Filter, ImageInfo, Layer, Value};
@@ -15,7 +13,8 @@ use fsb_engine::n2v::{self, Settings};
 use fsb_engine::task::{Cx, Poll, Task};
 
 use crate::App;
-use crate::batch::{self, Kind, SaveTo};
+use crate::batch::{self, SaveTo};
+use crate::save_ui::Kind;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
@@ -29,7 +28,7 @@ pub(crate) struct Each {
     kind: Kind,
     folder: Option<PathBuf>,
     suffix: String,
-    picking: Option<Receiver<Option<PathBuf>>>,
+    picking: Option<Task<Option<PathBuf>>>,
     task: Option<Task<Summary>>,
     /// Runs in the queue, and the steps each takes.
     plan: (usize, u32),
@@ -155,11 +154,7 @@ impl App {
                     }
                 }
                 let within = state.as_ref().filter(|st| st.training && st.steps > 0).map_or(0.0, |st| st.step as f32 / st.steps as f32);
-                ui.add(egui::ProgressBar::new((i as f32 + within) / total.max(1) as f32).text(RichText::new(text).size(11.0)));
-                if ui.add_enabled(!t.stopping(), egui::Button::new("Cancel")).clicked() {
-                    t.stop();
-                }
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
+                crate::jobs::progress_row(ui, t, (i as f32 + within) / total.max(1) as f32, RichText::new(text).size(11.0));
             } else {
                 // Before Start: how long it should take here, from earlier runs.
                 let est = state.as_ref().and_then(|st| crate::n2v_ui::estimate(&self.n2v.times, st.device.as_deref()?, st.precision.as_deref(), &settings));
@@ -233,8 +228,7 @@ impl App {
         self.n2v.each.problem = None;
         // The view's live image is of its own run, not of these.
         self.n2v.forget_live();
-        let c = ctx.clone();
-        let task = Task::spawn_named("n2v queue", move || c.request_repaint(), move |cx| queue::run_each(work, &settings, &session, cx, &|out, cx| save_out(out, &settings, &to, cx)));
+        let task = Task::spawn_named("n2v queue", crate::repaint(ctx), move |cx| queue::run_each(work, &settings, &session, cx, &|out, cx| save_out(out, &settings, &to, cx)));
         match task {
             Ok(t) => self.n2v.each.task = Some(t),
             Err(e) => self.n2v.each.problem = Some(e.to_string()),
@@ -246,6 +240,7 @@ impl App {
 mod tests {
     use super::*;
     use fsb_engine::n2v::stand_in;
+    use std::time::Duration;
 
     /// Each on its own over two files, through Batch's saving: each file's result is its own
     /// image denoised by the model just trained on it, in the one trainer.

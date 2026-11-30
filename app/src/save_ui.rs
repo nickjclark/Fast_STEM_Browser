@@ -30,6 +30,7 @@ struct Dialog {
     each_output: bool,
 }
 
+/// The formats an image is saved in, here and by Batch.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Hspy,
@@ -38,6 +39,16 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(crate) const ALL: [Kind; 3] = [Kind::Hspy, Kind::Tiff, Kind::Png];
+
+    /// As Batch's list shows it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Kind::Hspy => "HyperSpy (.hspy)",
+            Kind::Tiff => "TIFF",
+            Kind::Png => "PNG",
+        }
+    }
     fn title(self) -> &'static str {
         match self {
             Kind::Hspy => "Save",
@@ -45,7 +56,7 @@ impl Kind {
             Kind::Png => "Export PNG",
         }
     }
-    fn ext(self) -> &'static str {
+    pub(crate) fn ext(self) -> &'static str {
         match self {
             Kind::Hspy => "hspy",
             Kind::Tiff => "tif",
@@ -57,6 +68,14 @@ impl Kind {
             Kind::Hspy => "HyperSpy",
             Kind::Tiff => "TIFF image",
             Kind::Png => "PNG image",
+        }
+    }
+    /// The save's format, a TIFF in type `tiff`.
+    pub(crate) fn format(self, tiff: TiffType) -> Format {
+        match self {
+            Kind::Hspy => Format::Hspy,
+            Kind::Tiff => Format::Tiff { ty: tiff },
+            Kind::Png => Format::Png,
         }
     }
 }
@@ -284,7 +303,7 @@ impl App {
     pub(crate) fn capture(&mut self) -> Option<Capture> {
         let s = self.shown_for_save()?;
         let frame = self.frame.min(s.nframes.saturating_sub(1));
-        let info = ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() };
+        let info = ImageInfo::of(&s);
         let base = self.layers.base_image(&s);
         let d = self.layers.display_stats(&base);
         let (lo, hi) = (d.percentile(self.disp.image.lo_pct as f64), d.percentile(self.disp.image.hi_pct as f64));
@@ -383,9 +402,7 @@ impl App {
         if let Some(dir) = source.parent() {
             dialog = dialog.set_directory(dir);
         }
-        // On a Mac the dialog has to be created on this thread; it can be waited for on another.
-        let future = dialog.save_file();
-        Task::spawn(crate::repaint(&self.ctx), move |_| pollster::block_on(future).map(|h| h.path().to_path_buf()))
+        crate::jobs::ask(&self.ctx, dialog.save_file())
     }
 
     fn pick_path(&mut self, d: Dialog) {
@@ -416,11 +433,7 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, tiff: TiffType, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
-        let format = match kind {
-            Kind::Hspy => Format::Hspy,
-            Kind::Tiff => Format::Tiff { ty: tiff },
-            Kind::Png => Format::Png,
-        };
+        let format = kind.format(tiff);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let rs = if each { c.each_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
         // None of them is the file being viewed.
