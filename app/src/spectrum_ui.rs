@@ -15,11 +15,10 @@
 //!   plot); Rebuild from n puts the cube rebuilt from n components in place of the data.
 //!
 //! The data side (the file's list, the cube read and the one rebuilt, sums, windows, PCA and NMF,
-//! and what goes stale) is `fsb_engine::spectrum::session`; this file draws it and takes the input.
+//! and what goes stale) is `fsb_engine::spectrum::session`; this file draws it and takes the input,
+//! in the frame `side_view.rs` lays out.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use fsb_engine::fourd::reduce::Method;
@@ -54,13 +53,18 @@ pub(crate) struct SpecUi {
     view: Option<(f64, f64)>,
     pub log: bool,
     plot_drag: Option<PlotDrag>,
-    /// The image being drawn is the spectrum view's.
-    pub image_pane: bool,
     version: u64,
     /// The components' maps as pictures for the strip, and the components they are of.
     comp_tex: Option<(std::sync::Weak<Comps>, Vec<egui::TextureHandle>)>,
     /// Whether the right column was open before, to put back after.
     col_was: Option<bool>,
+}
+
+impl SpecUi {
+    /// The file this is for is `s`'s, and a spectrum image is read.
+    pub(crate) fn shows(&self, s: &Loaded) -> bool {
+        self.key == Some(s.key) && self.s.sig.is_some()
+    }
 }
 
 /// Round numbers for an axis from `a` to `b`: about `n` of them.
@@ -119,11 +123,6 @@ impl App {
     #[cfg(feature = "dev")]
     pub(crate) fn spectrum_settled(&self) -> bool {
         self.spec.s.settled()
-    }
-
-    /// The spectrum view is on: a file with a spectrum image is shown.
-    pub(crate) fn spectrum_on(&self) -> bool {
-        self.spec.key.is_some() && self.spec.s.sig.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.spec.key)
     }
 
     /// Once a frame: open a newly shown file's spectrum images, and take in what the session made
@@ -256,7 +255,7 @@ impl App {
     }
 
     /// The positions picked, outlined on the image in `rect` (pan and zoom `pz`).
-    fn spectrum_scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
+    pub(crate) fn spectrum_scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
         let Some(r) = self.spec.s.pick else { return };
         let a = pz.to_screen(rect, Vec2::new(r.x as f32, r.y as f32));
         let b = pz.to_screen(rect, Vec2::new((r.x + r.w) as f32, (r.y + r.h) as f32));
@@ -268,7 +267,7 @@ impl App {
     }
 
     /// The spectrum pane in `rect`: the curve, its axes, the energy window to drag.
-    fn spectrum_plot(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    pub(crate) fn spectrum_plot(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.pal;
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bgv);
@@ -424,137 +423,40 @@ impl App {
         }
     }
 
-    /// The main area in the spectrum view: the spectrum on the left, the image on the right, and
-    /// the components under both when there are some.
-    pub(crate) fn spectrum_area(&mut self, ui: &mut egui::Ui, rect: Rect, w: crate::compare::Which) {
-        let strip = if self.spec.s.comps.is_some() { 110.0 } else { 0.0 };
-        let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
-        let mid = crate::main_view::beside_mid(panes, self.beside_split);
-        let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
-        let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
-        self.spectrum_plot(ui, a);
-        let slot = self.slots.slot("main right");
-        self.spec.image_pane = true;
-        self.spec.s.hover = None;
-        self.draw_part(ui, b, crate::compare::Part::Image(w), true, slot, 0);
-        self.spec.image_pane = false;
-        let pz = self.im;
-        self.spectrum_scan_draw(ui, b, &pz);
-        if let Some(name) = self.spectrum_image_name() {
-            self.part_label(ui, b, crate::compare::Which::Final, &name);
-        }
-        self.spectrum_corner(ui, a, true);
-        self.spectrum_corner(ui, b, false);
-        self.beside_divider(ui, panes, mid);
-        self.spectrum_jobs(ui, panes);
-        if strip > 0.0 {
-            self.spectrum_strip(ui, Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max));
-        }
-        self.layers.note_rect("cursor_echo", Rect::NOTHING);
-    }
-
-    /// Each pane's buttons at its top right: the spectrum's Sum, Log and Fit; the image's Sum,
-    /// Fit and 1:1.
-    fn spectrum_corner(&mut self, ui: &mut egui::Ui, rect: Rect, plot: bool) {
-        // The image's sit left of Swap, which is drawn in the main area's top right corner.
-        let right = if plot { rect.right() } else { rect.right() - 52.0 };
-        let area = Rect::from_min_size(Pos2::new(right - 200.0, rect.top() + 6.0), egui::vec2(194.0, 22.0));
-        let ppp = ui.ctx().pixels_per_point();
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            let f = &mut self.spec;
-            if plot {
-                if ui.small_button("Fit").on_hover_text("Show every energy").clicked() {
-                    f.view = None;
-                }
-                ui.toggle_value(&mut f.log, "Log");
-                if f.s.pick.is_some() && ui.small_button("Sum").on_hover_text("The whole image's spectrum").clicked() {
-                    f.s.pick = None;
-                }
-            } else {
-                if ui.small_button("1:1").clicked() {
-                    self.im.actual_pixels(ppp);
-                }
-                if ui.small_button("Fit").clicked() {
-                    self.im.fit = true;
-                }
-                let f = &mut self.spec;
-                if (f.s.window().is_some() || f.s.shown_comp.is_some()) && ui.small_button("Sum").on_hover_text("Each spectrum's total").clicked() {
-                    f.s.set_window(None);
-                }
+    /// A pane's own buttons, right to left: the spectrum's Fit, Log and Sum (`plot`); the image's
+    /// Sum, after its 1:1 and Fit.
+    pub(crate) fn spectrum_corner(&mut self, ui: &mut egui::Ui, plot: bool) {
+        let f = &mut self.spec;
+        if plot {
+            if ui.small_button("Fit").on_hover_text("Show every energy").clicked() {
+                f.view = None;
             }
-        });
+            ui.toggle_value(&mut f.log, "Log");
+            if f.s.pick.is_some() && ui.small_button("Sum").on_hover_text("The whole image's spectrum").clicked() {
+                f.s.pick = None;
+            }
+        } else if (f.s.window().is_some() || f.s.shown_comp.is_some()) && ui.small_button("Sum").on_hover_text("Each spectrum's total").clicked() {
+            f.s.set_window(None);
+        }
     }
 
-    /// The work going on, at the bottom left of the panes, each with its progress and Stop; and
-    /// the last error.
-    fn spectrum_jobs(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    /// The components under the panes: PCA's scree plot, then each component's map with its
+    /// number and share. Clicking one shows its map as the image and its spectrum on the left.
+    pub(crate) fn spectrum_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.pal;
-        let jobs = self.spec.s.bars();
-        let note = self.spec.s.error.clone();
-        if jobs.is_empty() && note.is_none() {
-            return;
-        }
-        let h = 26.0 * jobs.len() as f32 + 8.0 + if note.is_some() { 34.0 } else { 0.0 };
-        let area = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.bottom() - h - 8.0), egui::vec2(380.0_f32.min(rect.width() - 16.0), h));
-        ui.painter().rect_filled(area, 4.0, Color32::from_black_alpha(170));
-        let mut clear = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink(4.0)), |ui| {
-            if let Some(n) = &note {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(n).size(11.0).color(p.warn)).wrap());
-                    if ui.small_button("×").clicked() {
-                        clear = true;
-                    }
-                });
-            }
-            for b in &jobs {
-                let fr = b.frac;
-                ui.horizontal(|ui| {
-                    let bar = egui::ProgressBar::new(fr).text(RichText::new(format!("{}  {:.0} %", b.what, fr * 100.0)).size(11.5));
-                    ui.add(bar.desired_width(ui.available_width() - 50.0));
-                    if let Some(stop) = b.stop.as_ref().filter(|s| !s.load(Ordering::Relaxed)) {
-                        if ui.small_button("Stop").clicked() {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    }
-                });
-            }
-        });
-        if clear {
-            self.spec.s.error = None;
-        }
-        if !jobs.is_empty() {
-            ui.ctx().request_repaint_after(Duration::from_millis(150));
-        }
-    }
-
-    /// The PCA under the panes: the scree plot, then each component's map with its number and
-    /// share. Clicking one shows its map as the image and its spectrum on the left.
-    fn spectrum_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let p = self.pal;
-        ui.painter().rect_filled(rect, 0.0, p.bg2);
         let ctx = ui.ctx().clone();
         let f = &mut self.spec;
         let Some(c) = f.s.comps.clone() else { return };
         // PCA: the scree plot, each component's share of the variance, log scale.
-        let wide = if c.scree.is_empty() { 0.0 } else { 200.0 };
-        let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(wide, rect.height() - 16.0));
-        let painter = ui.painter_at(scree);
-        if wide > 0.0 {
-            painter.rect_filled(scree, 2.0, p.bgv);
-        }
-        let n = c.scree.len().min(40);
-        let logs: Vec<f64> = c.scree[..n].iter().map(|r| r.max(1e-12).log10()).collect();
-        let (lo, hi) = logs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
-        let inner = scree.shrink(6.0);
-        for (k, &v) in logs.iter().enumerate() {
-            let x = inner.left() + inner.width() * k as f32 / (n.max(2) - 1) as f32;
-            let y = inner.bottom() - ((v - lo) / (hi - lo).max(1e-12)) as f32 * inner.height();
-            let col = if k < f.s.count { p.accent } else { p.text2 };
-            painter.circle_filled(Pos2::new(x, y), 2.2, col);
-        }
-        if wide > 0.0 {
-            painter.text(scree.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "Scree (log)", egui::FontId::proportional(10.0), p.text3);
+        let mut rest = rect;
+        if !c.scree.is_empty() {
+            let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(200.0, rect.height() - 16.0));
+            let n = c.scree.len().min(40);
+            let suggested = c.suggested.as_ref().map_or(0, |(n, _)| *n);
+            let used = f.s.count;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(scree), |ui| crate::components::scree_plot(ui, &p, &c.scree[..n], used, suggested, scree.size()));
+            ui.painter().text(scree.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "Scree (log)", egui::FontId::proportional(10.0), p.text3);
+            rest.min.x = scree.right();
         }
         // The maps, as pictures once for each set of components.
         if !f.comp_tex.as_ref().is_some_and(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&c))) {
@@ -572,32 +474,7 @@ impl App {
             f.comp_tex = Some((Arc::downgrade(&c), tex));
         }
         let tex = f.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
-        let strip = Rect::from_min_max(Pos2::new(if wide > 0.0 { scree.right() + 8.0 } else { rect.left() + 8.0 }, rect.top()), rect.max);
-        let (shown, count) = (f.s.shown_comp, f.s.count);
-        let mut clicked = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
-            egui::ScrollArea::horizontal().id_salt("spectrum comps").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (k, t) in tex.iter().enumerate() {
-                        let size = egui::vec2(76.0, 76.0);
-                        ui.vertical(|ui| {
-                            let r = ui.add(egui::Image::new((t.id(), size)).sense(Sense::click()));
-                            let sel = shown == Some(k);
-                            if sel || k < count {
-                                ui.painter().rect_stroke(r.rect, 0.0, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { p.text } else { p.accent }), egui::StrokeKind::Outside);
-                            }
-                            if r.clicked() {
-                                clicked = Some(k);
-                            }
-                            let share = c.share.get(k).copied().unwrap_or(0.0) * 100.0;
-                            ui.label(RichText::new(format!("{}  {share:.1} %", k + 1)).size(10.5).color(p.text2));
-                        });
-                    }
-                });
-            });
-        });
-        if let Some(k) = clicked {
-            let f = &mut self.spec;
+        if let Some(k) = crate::components::strip(ui, rest, &p, "spectrum comps", tex, &c.share, f.s.shown_comp, f.s.count) {
             f.s.shown_comp = if f.s.shown_comp == Some(k) { None } else { Some(k) };
         }
     }
