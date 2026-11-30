@@ -1,7 +1,7 @@
-//! File › Export video: the series on screen as a GIF or as numbered PNG frames, as it looks on
-//! screen, with the filters or without. The window asks for a name with the system's dialog, then
-//! the work runs on a background thread with progress and Cancel. The saving itself is
-//! `fsb_engine::export::series`; another format (MP4) is another entry in `FORMATS`.
+//! File › Export video: the series on screen as a GIF, an MP4 (in builds with the `mp4` feature)
+//! or numbered PNG frames, as it looks on screen, with the filters or without. The window asks for
+//! a name with the system's dialog, then the work runs on a background thread with progress and
+//! Cancel. The saving itself is `fsb_engine::export::series`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,19 +15,23 @@ use fsb_save::IfExists;
 use crate::App;
 
 /// The formats offered, in order.
+#[cfg(feature = "mp4")]
+const FORMATS: [VideoFormat; 3] = [VideoFormat::Gif, VideoFormat::Mp4, VideoFormat::PngFrames];
+#[cfg(not(feature = "mp4"))]
 const FORMATS: [VideoFormat; 2] = [VideoFormat::Gif, VideoFormat::PngFrames];
 
 /// The name offered and the system dialog's file type for a format.
 fn dialog_filter(f: VideoFormat) -> &'static str {
     match f {
         VideoFormat::Gif => "GIF",
+        VideoFormat::Mp4 => "MP4",
         VideoFormat::PngFrames => "PNG frames",
     }
 }
 
 /// Whether the format plays at a speed (a PNG frame doesn't).
 fn plays(f: VideoFormat) -> bool {
-    f == VideoFormat::Gif
+    matches!(f, VideoFormat::Gif | VideoFormat::Mp4)
 }
 
 pub(crate) struct VideoOut {
@@ -39,6 +43,8 @@ pub(crate) struct VideoOut {
     /// Every n-th frame.
     step: usize,
     fps: f64,
+    /// An MP4's constant quality.
+    crf: f32,
     filtered: bool,
     scale_bar: bool,
     frame_time: bool,
@@ -59,6 +65,7 @@ impl Default for VideoOut {
             to: 1,
             step: 1,
             fps: 10.0,
+            crf: series::DEFAULT_CRF,
             filtered: true,
             scale_bar: true,
             frame_time: false,
@@ -76,7 +83,7 @@ impl VideoOut {
     }
 
     fn options(&self) -> VideoOptions {
-        VideoOptions { format: self.format, from: self.from.max(1) - 1, to: self.to.max(1) - 1, step: self.step.max(1), fps: self.fps, frame_time: self.frame_time }
+        VideoOptions { format: self.format, from: self.from.max(1) - 1, to: self.to.max(1) - 1, step: self.step.max(1), fps: self.fps, frame_time: self.frame_time, crf: self.crf }
     }
 }
 
@@ -151,6 +158,13 @@ impl App {
                 ui.label("Speed");
                 ui.add_enabled(plays(v.format), egui::DragValue::new(&mut v.fps).range(1.0..=50.0).speed(0.2).max_decimals(1).suffix(" fps"));
                 ui.end_row();
+                #[cfg(feature = "mp4")]
+                {
+                    ui.label("CRF");
+                    let crf = egui::Slider::new(&mut v.crf, 12.0..=35.0).step_by(1.0).max_decimals(0);
+                    ui.add_enabled(v.format == VideoFormat::Mp4, crf).on_hover_text("Lower keeps more detail; higher makes a smaller file");
+                    ui.end_row();
+                }
                 ui.label("Frames as");
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut v.filtered, true, format!("With filters ({on})"));
@@ -289,6 +303,7 @@ mod tests {
     fn the_extension_is_added_and_only_a_name_the_dialog_asked_about_is_replaced() {
         assert_eq!(confirmed_path(PathBuf::from("a/clip.GIF"), VideoFormat::Gif), (PathBuf::from("a/clip.GIF"), IfExists::Replace));
         assert_eq!(confirmed_path(PathBuf::from("a/clip"), VideoFormat::PngFrames), (PathBuf::from("a/clip.png"), IfExists::Refuse));
+        assert_eq!(confirmed_path(PathBuf::from("a/clip.gif"), VideoFormat::Mp4), (PathBuf::from("a/clip.gif.mp4"), IfExists::Refuse));
     }
 
     #[test]

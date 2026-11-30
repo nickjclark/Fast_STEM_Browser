@@ -1,17 +1,19 @@
 //! A series saved as a video, as it looks on screen: each frame in the image's colour map, with
 //! one contrast for the whole video (the black and white percentiles of the first frame saved),
-//! the scale bar, the frame's time if asked for, and the filters if chosen. As a GIF or as
-//! numbered PNG files. Frames are made one after another (the filters use every core on each),
-//! then drawn and compressed several at once.
+//! the scale bar, the frame's time if asked for, and the filters if chosen. As a GIF, an MP4
+//! (with the `mp4` feature) or numbered PNG files. Frames are made one after another (the filters
+//! use every core on each), then drawn and compressed several at once.
 //!
 //! Each format is a [`Sink`]: made before the first frame, given each picture in order, finished
-//! at the end. Another format (MP4) is another sink.
+//! at the end.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fsb_save::render::{self, BarColour, Contrast, Corner, RenderOptions, RgbaImage, ScaleBar};
+#[cfg(feature = "mp4")]
+use fsb_save::mp4::{Mp4File, Mp4Frame, mp4_size};
 use fsb_save::video::{GifFile, GifFrame, Palette, gif_delay};
 use fsb_save::{IfExists, Signal};
 use rayon::prelude::*;
@@ -23,6 +25,8 @@ use crate::reader;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoFormat {
     Gif,
+    /// H.264 made by x264. Only in builds with the `mp4` feature.
+    Mp4,
     /// One PNG file a frame: `name_0001.png`, `name_0002.png`, ...
     PngFrames,
 }
@@ -31,12 +35,14 @@ impl VideoFormat {
     pub fn label(self) -> &'static str {
         match self {
             VideoFormat::Gif => "GIF",
+            VideoFormat::Mp4 => "MP4",
             VideoFormat::PngFrames => "PNG frames",
         }
     }
     pub fn ext(self) -> &'static str {
         match self {
             VideoFormat::Gif => "gif",
+            VideoFormat::Mp4 => "mp4",
             VideoFormat::PngFrames => "png",
         }
     }
@@ -55,7 +61,12 @@ pub struct VideoOptions {
     pub fps: f64,
     /// Each frame's time in its top left corner, when the file says it.
     pub frame_time: bool,
+    /// An MP4's constant quality (x264's CRF): lower keeps more detail in a larger file.
+    pub crf: f32,
 }
+
+/// The MP4 quality offered first: noise still looks like noise.
+pub const DEFAULT_CRF: f32 = 18.0;
 
 impl VideoOptions {
     /// The frames saved, of a series of `total`.
@@ -109,6 +120,8 @@ pub fn time_label(t: f64, step: f64) -> String {
 /// Where the pictures go.
 enum Sink {
     Gif { file: GifFile, palette: Palette },
+    #[cfg(feature = "mp4")]
+    Mp4 { file: Mp4File },
     Png { paths: Vec<PathBuf>, scale: f64, unit: String, written: Written },
 }
 
@@ -126,6 +139,8 @@ impl Drop for Written {
 /// A frame drawn and ready for its sink.
 enum Drawn {
     Gif(GifFrame),
+    #[cfg(feature = "mp4")]
+    Mp4(Mp4Frame),
     /// Written already: PNG files are written as they are drawn.
     Done(u64),
 }
@@ -135,6 +150,8 @@ impl Sink {
     fn prepare(&self, k: usize, im: &RgbaImage) -> Result<Drawn, String> {
         match self {
             Sink::Gif { palette, .. } => Ok(Drawn::Gif(GifFile::encode(palette, im))),
+            #[cfg(feature = "mp4")]
+            Sink::Mp4 { .. } => Ok(Drawn::Mp4(Mp4File::convert(im))),
             Sink::Png { paths, scale, unit, written } => {
                 let p = render::write_png(&paths[k], im, *scale, unit, IfExists::Refuse).map_err(err)?;
                 let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
@@ -148,6 +165,8 @@ impl Sink {
     fn add(&mut self, d: Drawn) -> Result<u64, String> {
         match (self, d) {
             (Sink::Gif { file, .. }, Drawn::Gif(f)) => file.add(f).map(|_| 0).map_err(err),
+            #[cfg(feature = "mp4")]
+            (Sink::Mp4 { file }, Drawn::Mp4(f)) => file.add(f).map(|_| 0).map_err(err),
             (_, Drawn::Done(b)) => Ok(b),
             _ => Err("a frame of the wrong kind".into()),
         }
@@ -157,6 +176,12 @@ impl Sink {
     fn finish(self, bytes: u64) -> Result<(PathBuf, u64), String> {
         match self {
             Sink::Gif { file, .. } => {
+                let p = file.finish().map_err(err)?;
+                let b = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                Ok((p, b))
+            }
+            #[cfg(feature = "mp4")]
+            Sink::Mp4 { file } => {
                 let p = file.finish().map_err(err)?;
                 let b = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 Ok((p, b))
@@ -221,6 +246,16 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
             }
             Sink::Gif { file, palette }
         }
+        #[cfg(feature = "mp4")]
+        VideoFormat::Mp4 => {
+            let file = Mp4File::create(&r.path, r.if_exists, w, h, list.len(), o.fps, o.crf, r.threads).map_err(err)?;
+            if mp4_size(w, h) != (w, h) {
+                notes.push("Last row or column repeated: an MP4's width and height must be even".to_string());
+            }
+            Sink::Mp4 { file }
+        }
+        #[cfg(not(feature = "mp4"))]
+        VideoFormat::Mp4 => return Err("This copy of the program can't save MP4".into()),
         VideoFormat::PngFrames => {
             let paths = frame_paths(&r.path, list.len());
             // Nothing is written over: a set of frames already there is left as it is.

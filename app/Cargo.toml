@@ -18,6 +18,8 @@ winresource = "0.1"
 # developers (CONTRIBUTING.md, "The dev build"). The program people download is built without it.
 [features]
 dev = []
+# MP4 in File › Export video. Needs x264 to build: fsb_save's build.rs says how to get it.
+mp4 = ["fsb_engine/mp4"]
 
 [dependencies]
 fsb_engine.workspace = true

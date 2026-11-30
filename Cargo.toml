@@ -31,6 +31,8 @@ gif = { version = "=0.14.2", default-features = false, features = ["std"] }
 hdf5-pure = "=0.48.0"
 memmap2 = "=0.9.12"
 mimalloc = { version = "=0.1.52", default-features = false }
+# Reading MP4s back in the tests (MIT licence).
+mp4 = "=0.14.0"
 openreadout-em = "=0.4.0"
 png = "0.18"
 pollster = "1"
