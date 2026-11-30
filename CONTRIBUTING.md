@@ -31,6 +31,18 @@ with `slow()` and `iterate()`; `crates/engine/tests/layers.rs` checks this with 
 that is in no menu. A filter that changes the image's size implements `output_info` and
 `apply_plane` (`layers/geometry.rs`).
 
+## Adding a file format
+
+Implement the `Format` trait in `crates/engine/src/formats.rs` and add the format to `FORMATS`
+there. Its entry gives its extensions and how to open one channel as an image; the rest is
+optional: a metadata reader (key facts and everything recorded, from one opening of the file, in
+`metadata.rs`), whether it holds 4D-STEM data (`fourd` and `open_4d`) or spectrum images, and what
+a save from it carries (`source_info`). The folder listing, the Open dialog, opening, thumbnails,
+Info, the metadata filter and saving then find it by its extensions. Put the reader itself in
+`crates/engine/src/reader/`. `formats::tests` checks that every format is found by each of its
+extensions; add a test that writes a small file of the new kind (`crates/engine/tests/tiff.rs`
+and `hspy.rs` are examples).
+
 ## Tests
 
 ```

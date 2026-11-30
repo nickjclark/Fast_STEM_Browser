@@ -14,7 +14,7 @@
 | The browser's metadata filter | `meta_filter.rs` |
 | The 64 px tiles drawn while the browser is flung | `atlas.rs` |
 | The right column's sections, their headers, the FFT's drag handle, and the strips along the window's edges | `column.rs` |
-| The Info section, and reading facts from files in the background | `info.rs` |
+| The Info section, and reading facts from files in the background (one opening of each file, `fsb_engine::metadata::about`) | `info.rs` |
 | The FFT pane, and the log-polar view | `fft_pane.rs`, `polar_view.rs` |
 | The filters panel | `layers_ui.rs` and `layers_ui/` |
 | Filters › Keep filters when changing image | `layers_ui/follow.rs` |
@@ -64,7 +64,9 @@
 | Filters that change the size (Crop, Bin, Rotate; not in the window's menus) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info` in `layers/mod.rs`; tests in `engine/tests/sizes.rs` |
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
 | Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |
+| **A new file format** | `engine/src/formats.rs`: one entry in `FORMATS` (its extensions, how to open it, its metadata reader, 4D or spectrum images, what a save carries); see CONTRIBUTING.md, "Adding a file format" |
 | Reading files | `engine/src/reader.rs` (EMD via hdf5-pure in streaming mode, DM3/DM4 via openreadout-em, series, compressed files, the cache-bypass test switch); HyperSpy in `reader/hspy.rs`; TIFF in `reader/tif.rs` (the `tiff` crate decodes, except pixels of 1 to 15 bits, which are unpacked there; Velox's XML is read with roxmltree) |
+| Velox metadata (EMD and TIFF): reading its JSON, the display labels, the "number or text" helper, and the fields every reader takes from it (`Velox`) | `engine/src/reader/velox.rs` |
 | Thumbnails and their cache; the thumbnail queue | `engine/src/thumb.rs`; `sched.rs` |
 | Full images, read-ahead, shrunk copies | `engine/src/loader.rs` |
 | Listing folders, online-only files, folder watching | `engine/src/listing.rs` |

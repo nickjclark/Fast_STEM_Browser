@@ -1,6 +1,8 @@
 //! Minimal readers for EMD (Velox), DM3/DM4, HyperSpy (`.hspy`, in `hspy.rs`) and TIFF (in
 //! `tif.rs`) images: shape, type, calibration, channel names and frame 0 of a chosen channel,
 //! read straight from the file offsets. Compressed data is decompressed into memory once, at open.
+//! Which reader a file gets is chosen by its extension in `crate::formats`; Velox's metadata is
+//! read in `velox.rs`.
 
 use std::fs::File;
 use std::path::Path;
