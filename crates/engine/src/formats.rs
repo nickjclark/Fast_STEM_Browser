@@ -70,9 +70,11 @@ pub struct Hdf5;
 /// Quantum Detectors Merlin 4D-STEM data.
 pub struct Mib;
 pub struct Tiff;
+/// NumPy arrays: images, videos and 4D-STEM scans (`reader/npy.rs`).
+pub struct Npy;
 
 /// Every format, in the order the Open dialog lists their extensions.
-pub static FORMATS: &[&dyn Format] = &[&Emd, &Dm, &Hdf5, &Mib, &Tiff];
+pub static FORMATS: &[&dyn Format] = &[&Emd, &Dm, &Hdf5, &Mib, &Tiff, &Npy];
 
 /// The format of a file, by its extension.
 pub fn of(path: &Path) -> Option<&'static dyn Format> {
@@ -194,6 +196,25 @@ impl Format for Tiff {
     }
 }
 
+impl Format for Npy {
+    fn name(&self) -> &'static str {
+        "NumPy"
+    }
+    fn extensions(&self) -> &'static [&'static str] {
+        &["npy"]
+    }
+    /// One reading of the array: a 3-D array's likely readings are its channels.
+    fn open(&self, path: &Path, channel: usize) -> Result<Image, String> {
+        reader::npy::open(path, channel)
+    }
+    fn fourd(&self) -> FourD {
+        FourD::Maybe
+    }
+    fn open_4d(&self, path: &Path) -> Option<Result<Cube, String>> {
+        Some(reader::npy::open_4d(path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,7 +238,7 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), all.len());
-        assert_eq!(all, ["emd", "dm3", "dm4", "hspy", "hdf5", "h5", "mib", "tif", "tiff"]);
+        assert_eq!(all, ["emd", "dm3", "dm4", "hspy", "hdf5", "h5", "mib", "tif", "tiff", "npy"]);
         for name in ["a.txt", "a", "a.emd.bak", ".emd"] {
             assert!(of(Path::new(name)).is_none(), "{name}");
         }

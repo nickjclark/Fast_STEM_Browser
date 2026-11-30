@@ -103,6 +103,12 @@ struct ComJob {
     task: Task<(Com, (f64, bool))>,
 }
 
+/// The pattern a profile is of: the scan positions picked and what it was made from.
+type ProfileFrom = (Option<[usize; 4]>, PatternFrom);
+/// What a pattern's profile sums depend on: the pattern, the centre, and the mask (the cross, its
+/// width, hot pixels).
+type ProfileKey = (ProfileFrom, [u64; 2], (bool, usize, bool));
+
 /// What the pattern picture was made from, by number, never by where it sits in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PatternFrom {
@@ -115,8 +121,10 @@ enum PatternFrom {
 
 #[derive(Default)]
 pub(crate) struct FourDUi {
-    /// The 4D file this is for.
+    /// The 4D file this is for, and its channel (a NumPy file's 3-D array can be read several ways,
+    /// one channel each, 4D-STEM among them).
     key: Option<u64>,
+    channel: usize,
     /// The file's data, its versions, the 4D filters and the work on them.
     pub s: Session,
     /// Full-size results, one for the image (0) and one for the pattern (1): the one being
@@ -180,8 +188,19 @@ pub(crate) struct FourDUi {
     pub on_pattern: bool,
     /// Whether the right column was open before the 4D file, to put back after it.
     col_was: Option<bool>,
-    /// The bright disc's radius in full pattern pixels, for measuring in mrad.
+    /// The bright disc's radius in full pattern pixels, for measuring in mrad, and its centre.
     pub disc_r: Option<f64>,
+    pub disc_c: Option<[f64; 2]>,
+    /// The radial and angle profiles are shown under the pattern.
+    pub profiles: bool,
+    /// The pattern shown, for its profiles: its values, size, whether it is signed (a PCA
+    /// component), and the scan positions and data it was made from.
+    shown_pat: Option<(Arc<Vec<f32>>, [usize; 2], bool, ProfileFrom)>,
+    /// Its sums by ring and degree, for that pattern, centre and mask.
+    prof: Option<(ProfileKey, Arc<fourd::profile::PatternPolar>)>,
+    /// The bands each profile averages the other over: degrees, and full pattern pixels from the
+    /// centre.
+    prof_bands: [Option<(f64, f64)>; 2],
     /// The centre of mass, and the detector pixels it was made over.
     com: Option<(Arc<Detector>, bool, Com)>,
     /// What the CoM image shown was made with.
@@ -222,7 +241,9 @@ impl FourDUi {
                     self.dets = first_detectors(&held.mean, held.det, held.bin);
                     self.active = PICKED;
                 }
-                self.disc_r = fourd::bright_disc(&held.mean, held.det).map(|(_, r)| r * held.bin as f64);
+                let disc = fourd::bright_disc(&held.mean, held.det);
+                self.disc_r = disc.map(|(_, r)| r * held.bin as f64);
+                self.disc_c = disc.map(|(c, _)| [c[0] * held.bin as f64, c[1] * held.bin as f64]);
             }
             self.made = None;
         }
@@ -343,10 +364,12 @@ impl FourDUi {
     }
 }
 
-/// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts.
+/// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts, or (a NumPy
+/// file's 3-D array) the channel shown is its reading as 4D-STEM.
 pub(crate) fn is_4d(l: &Loaded) -> bool {
     use fsb_engine::formats::{self, FourD};
-    formats::of(&l.path).is_some_and(|f| f.fourd() != FourD::No) && l.meta.channels == ["Sum"]
+    use fsb_engine::reader::npy::FOURD_CHANNEL;
+    formats::of(&l.path).is_some_and(|f| f.fourd() != FourD::No) && (l.meta.channels == ["Sum"] || l.meta.channels.get(l.channel).is_some_and(|c| c == FOURD_CHANNEL))
 }
 
 impl App {
@@ -354,16 +377,17 @@ impl App {
     /// background (`Session::step`), and keep the scan image in step with the chosen detector.
     pub(crate) fn fourd_step(&mut self, ctx: &egui::Context) {
         let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key));
-        let Some(s) = shown.filter(|s| is_4d(s) || self.fourd.key == Some(s.key)) else {
+        let Some(s) = shown.filter(|s| is_4d(s) || (self.fourd.key == Some(s.key) && self.fourd.channel == s.channel)) else {
             self.fourd_forget();
             return;
         };
-        if self.fourd.key != Some(s.key) {
+        if self.fourd.key != Some(s.key) || self.fourd.channel != s.channel {
             self.fourd_forget();
             self.fourd.col_was = Some(self.col.open);
             self.col.open = false;
             let f = &mut self.fourd;
             f.key = Some(s.key);
+            f.channel = s.channel;
             f.base = Some(s.clone());
             f.pz = PanZoom::default();
             f.s = Session::open(&s.path, &s.data, s.meta.w * s.meta.h, f.s.want, crate::repaint(ctx));
@@ -689,7 +713,7 @@ impl App {
         let from = f.s.rebuilt_for.map_or(String::new(), |(_, n)| format!("  ·  rebuilt from {n}"));
         let name = match f.made.as_ref().map(|(i, _)| *i) {
             Some(PICKED) => Some(f.pick_label()),
-            Some(i) => f.dets.get(i).map(|d| d.shape.name().to_string()),
+            Some(i) => f.dets.get(i).map(|d| d.name().to_string()),
             None => None,
         };
         match (&f.s.held, name) {
@@ -715,16 +739,23 @@ impl App {
     }
 
     pub(crate) fn fourd_on(&self) -> bool {
-        self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key)
+        self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key && s.channel == self.fourd.channel)
     }
 
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the
     /// convergence angle give it, else pixels.
     pub(crate) fn fourd_pattern_scale(&self) -> fsb_engine::measure::Scale {
-        match self.fourd.disc_r.filter(|r| *r > 0.0 && self.fourd.s.mrad > 0.0) {
-            Some(r) => fsb_engine::measure::Scale::square(self.fourd.s.mrad / r, "mrad"),
+        match self.fourd_mrad_per_px() {
+            Some(k) => fsb_engine::measure::Scale::square(k, "mrad"),
             None => fsb_engine::measure::Scale::pixels(),
         }
+    }
+
+    /// mrad a full pattern pixel: the convergence semi-angle (from the file or typed in) over the
+    /// bright disc's radius, whatever the camera length. `None` until both are known.
+    pub(crate) fn fourd_mrad_per_px(&self) -> Option<f64> {
+        let f = &self.fourd;
+        f.disc_r.filter(|r| *r > 0.0 && f.s.mrad_set && f.s.mrad > 0.0).map(|r| f.s.mrad / r)
     }
 }
 

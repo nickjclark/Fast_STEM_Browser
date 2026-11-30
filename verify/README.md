@@ -19,6 +19,7 @@ each file. The Rust programs they call are in `crates/devtools` and are built wi
 | `check_mains.py` | The mains-noise correction on a real DM4 with the Python proof of concept's own measures | `mains_eval <image.dm4> <out.f32>`, then `python engine/check_mains.py <image.dm4> <out.f32>` |
 | `spectrum_check.py` | The spectrum-image engine (sums, windows, PCA) with `velox_emd.py` and HyperSpy | `spectrum_check <folder> <crop> <file.emd>...`, then `python -I engine/spectrum_check.py <HS_load folder> <folder>` |
 | `tiff_reference.py` | Writes tifffile's reading of a folder of TIFFs, which the TIFF test then compares with this program's | `python engine/tiff_reference.py <folder>`, then `TIFF_TEST_DIR=<folder> cargo test -p fsb_engine --test tiff` |
+| `npy_reference.py` | numpy's reading of a folder of `.npy` files (and arrays of every type and order it writes there), which the NumPy test then compares with this program's | `python -I engine/npy_reference.py <folder>`, then `NPY_TEST_DIR=<folder> cargo test -p fsb_engine --test npy` |
 
 ## Patch-PCA, spectrum-image PCA and peak search (`pca/`)
 

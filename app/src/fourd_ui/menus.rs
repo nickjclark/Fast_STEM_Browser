@@ -4,7 +4,7 @@ use eframe::egui::{self, RichText, Sense};
 use fsb_engine::fourd::reduce::Method;
 use fsb_engine::fourd::session::{ComKind, Source};
 
-use super::detectors::{COLOURS, DetShape, NewDet};
+use super::detectors::{COLOURS, Det, DetShape, NewDet, Preset, next_colour, ring_text};
 use crate::App;
 
 impl App {
@@ -19,6 +19,7 @@ impl App {
 
     fn fourd_detectors_menu(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
+        let k = self.fourd_mrad_per_px();
         let f = &mut self.fourd;
         ui.set_min_width(280.0);
         let ready = f.s.held.is_some();
@@ -31,6 +32,44 @@ impl App {
                 }
             }
         });
+        // Ready-made detectors on the bright disc, by the convergence angle.
+        let full = f.s.held.as_ref().map(|h| [h.det[0] * h.bin, h.det[1] * h.bin]);
+        let disc = f.disc_c.zip(f.disc_r);
+        let mut place = None;
+        ui.horizontal(|ui| {
+            for pr in Preset::ALL {
+                let shape = disc.zip(full).and_then(|((c, r), full)| pr.shape(c, r, full));
+                let tip = match &shape {
+                    Some(DetShape::Ring { r0, r1, .. }) => ring_text(*r0, *r1, k),
+                    _ if disc.is_some() => "Beyond the pattern".into(),
+                    _ => "No bright disc found".into(),
+                };
+                let on = f.s.source == Source::Detector && f.dets.get(f.active).is_some_and(|d| d.preset == Some(pr));
+                if ui.add_enabled(ready && shape.is_some(), egui::Button::selectable(on, pr.name())).on_hover_text(tip).clicked() {
+                    place = shape.map(|s| (pr, s));
+                }
+            }
+        });
+        if let Some((pr, shape)) = place {
+            let i = match f.dets.iter().position(|d| d.preset == Some(pr)) {
+                Some(i) => i,
+                None => {
+                    f.dets.push(Det { shape: shape.clone(), colour: next_colour(&f.dets), preset: Some(pr) });
+                    f.dets.len() - 1
+                }
+            };
+            f.dets[i].shape = shape;
+            f.active = i;
+            f.s.source = Source::Detector;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Convergence");
+            if ui.add(egui::DragValue::new(&mut f.s.mrad).range(1.0..=100.0).speed(0.1).fixed_decimals(2).suffix(" mrad")).changed() {
+                f.s.mrad_set = true;
+            }
+            let note = if f.s.mic.semi_angle.is_some() { "from the file" } else if f.s.mrad_set { "" } else { "not set: pixels" };
+            ui.label(RichText::new(note).color(p.text3));
+        });
         if !f.dets.is_empty() {
             ui.separator();
         }
@@ -40,13 +79,12 @@ impl App {
                 let c = COLOURS[d.colour % COLOURS.len()];
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 5.0, c);
-                if ui.selectable_label(f.active == i && f.s.source == Source::Detector, d.shape.name()).clicked() {
+                if ui.selectable_label(f.active == i && f.s.source == Source::Detector, d.name()).clicked() {
                     f.active = i;
                     f.s.source = Source::Detector;
                 }
                 if let DetShape::Ring { r0, r1, .. } = &d.shape {
-                    let text = if *r0 > 0.0 { format!("{r0:.1} – {r1:.1} px") } else { format!("{r1:.1} px") };
-                    ui.label(RichText::new(text).color(p.text2));
+                    ui.label(RichText::new(ring_text(*r0, *r1, k)).color(p.text2));
                 }
                 if ui.small_button("×").on_hover_text("Delete").clicked() {
                     remove = Some(i);
@@ -146,7 +184,9 @@ impl App {
             ui.add(egui::DragValue::new(&mut f.s.kv).range(10.0..=1000.0).speed(1.0).suffix(" kV"));
             ui.end_row();
             ui.label("Convergence");
-            ui.add(egui::DragValue::new(&mut f.s.mrad).range(1.0..=100.0).speed(0.1).fixed_decimals(2).suffix(" mrad"));
+            if ui.add(egui::DragValue::new(&mut f.s.mrad).range(1.0..=100.0).speed(0.1).fixed_decimals(2).suffix(" mrad")).changed() {
+                f.s.mrad_set = true;
+            }
             ui.end_row();
             ui.label("Scan step");
             ui.add(egui::DragValue::new(&mut f.s.step_pm).range(1.0..=10000.0).speed(0.5).fixed_decimals(2).suffix(" pm"));

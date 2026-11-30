@@ -32,6 +32,17 @@ What changes for the user in each version. The newest is at the top.
 - Strain (GPA): strains and hydrostatic in iceburn, rotation in watermelon, centred on zero; the
   image's own colour map is left alone.
 - Open file offers MIB and HDF5 files too.
+- NumPy `.npy` files: images, videos and 4D-STEM scans, of every integer and float type, either
+  byte order, C or Fortran order. A 3-D array is read as a video, a spectrum image (a series of
+  energy slices for now) or a 4D-STEM scan from its shape; when more than one is likely, the
+  channel list switches between them.
+- 4D-STEM: ready-made BF, ABF, ADF and HAADF detectors on the bright disc, set by the convergence
+  angle, with their ranges in mrad.
+- 4D-STEM: radial and angle profiles of the pattern shown (Profiles, at the pattern's top right),
+  in mrad once the convergence angle is known, with Save CSV.
+- 4D-STEM: the pattern is measured in pixels until the convergence angle is known (from the
+  microscope's file, or typed in the Detectors or Phase menu); before, a stand-in of 20 mrad gave
+  mrad that meant nothing.
 - Linux: a `.deb` package that installs for everyone, with a menu entry.
 - Fixed: Patch-PCA's component map could keep its old colours when zoomed out after the colour map
   changed.

@@ -22,6 +22,7 @@ pub mod session;
 mod full;
 pub mod packed;
 pub mod prep;
+pub mod profile;
 pub mod reduce;
 pub mod ssb;
 
@@ -203,6 +204,9 @@ enum Frames {
     /// on. Pixels big-endian when `big`. Scan row `y` starts at frame `skip + y * row` of the
     /// file.
     Strided { first: u64, stride: u64, big: bool, skip: usize, row: usize },
+    /// Every frame already in memory as 32-bit floats, little-endian, one after another (a
+    /// NumPy file in Fortran order or of 64-bit integers, put in order when opened).
+    Memory(Vec<u8>),
 }
 
 /// What one pass over every frame gives.
@@ -248,6 +252,27 @@ impl Detector {
 }
 
 impl Cube {
+    /// A file of frames one after another from byte `first`, scan row after scan row, each
+    /// pattern's pixels row after row, most significant byte first when `big` (a NumPy file).
+    pub(crate) fn of_frames(path: &Path, scan: [usize; 2], det: [usize; 2], px: Px, first: u64, big: bool) -> Result<Cube, String> {
+        let stride = (det[0] * det[1] * px.bytes()) as u64;
+        let data = Data::open(path)?;
+        if first + stride * (scan[0] * scan[1]) as u64 > data.len {
+            return Err("the file is shorter than its header says".into());
+        }
+        Ok(Cube { scan, det, px, scan_step: None, det_step: None, mask: None, quad: false, data, frames: Frames::Strided { first, stride, big, skip: 0, row: scan[1] } })
+    }
+
+    /// Frames already read into memory: `values` holds each pattern after the last, scan row after
+    /// scan row. The file stays open, as for every 4D file.
+    pub(crate) fn of_values(path: &Path, scan: [usize; 2], det: [usize; 2], values: Vec<f32>) -> Result<Cube, String> {
+        if values.len() != scan[0] * scan[1] * det[0] * det[1] {
+            return Err("the frames don't fill the scan".into());
+        }
+        let bytes = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Ok(Cube { scan, det, px: Px::F32, scan_step: None, det_step: None, mask: None, quad: false, data: Data::open(path)?, frames: Frames::Memory(bytes) })
+    }
+
     /// Read through a memory map (an internal disk on Windows, once [`Cube::map_now`]), not file
     /// handles.
     pub fn mapped(&self) -> bool {
@@ -342,6 +367,7 @@ impl Cube {
                 }
                 raw
             }
+            Frames::Memory(all) => all.get(i * n..(i + 1) * n).ok_or("no such frame")?,
             Frames::Strided { first, stride, big, skip, row } => {
                 if i >= self.frames() {
                     return Err("no such frame".into());
