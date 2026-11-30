@@ -41,6 +41,8 @@ pub enum Wanted {
     CopyFft(Which),
     ExportFft(Which),
     CopyAll,
+    /// The image in the main area as on screen, with its scale bar, alone: for a slide.
+    CopyImage,
 }
 
 /// How values become colours: the same sums as the image shader in `view.rs`.
@@ -929,12 +931,20 @@ impl App {
                 vec![p]
             }),
             Wanted::CopyAll => self.panels_on_screen(),
+            Wanted::CopyImage => match self.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0) {
+                None => Err("Nothing on screen to copy".to_string()),
+                Some(part) => self.panel_of(part).map(|mut p| {
+                    p.label = None;
+                    vec![p]
+                }),
+            },
         };
         match result {
             Err(text) => self.save.say(text),
             Ok(panels) => match wanted {
                 Wanted::CopyFft(_) => self.start_panels(panels, None, "Copying the FFT".into(), "FFT copied"),
                 Wanted::CopyAll => self.start_panels(panels, None, "Copying the panels".into(), "Panels copied"),
+                Wanted::CopyImage => self.start_panels(panels, None, "Copying the image".into(), "Image copied"),
                 Wanted::ExportFft(_) => self.pick_panel_path(panels, source),
             },
         }

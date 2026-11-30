@@ -367,6 +367,10 @@ impl App {
                         self.swap_views();
                         ui.close();
                     }
+                    if ui.button("Copy image").clicked() {
+                        self.save.ask(crate::pane_export::Wanted::CopyImage);
+                        ui.close();
+                    }
                     if ui.button("Copy all panels").clicked() {
                         self.save.ask(crate::pane_export::Wanted::CopyAll);
                         ui.close();

@@ -709,13 +709,15 @@ its outer end: white with a black edge over a dark part of the picture, black wi
 over a light one. An image without a pixel size shows **Unknown scale** there instead, in the
 same colours; clicking it opens Set scale.
 
-**Pictures of the panes.** Right-click the FFT for **Copy FFT** and **Export FFT PNG…**, and the
-image or the FFT for **Copy all panels**.
+**Pictures of the panes.** Right-click the FFT for **Copy FFT** and **Export FFT PNG…**, the image
+for **Copy image**, and the image or the FFT for **Copy all panels**.
 
 - They show what the pane shows: its view, colour map, min, max, gamma, Normal or Log, Cartesian
   or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
 - **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
   the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
+- **Copy image** copies the image in the main area alone, as on screen, with its scale bar: for a
+  slide.
 - **Copy all panels** puts the image on the left and the FFT on the right, or the two halves of a
   split, at one height: the image pixels on show, between 1000 and 2048. Panels in a comparison
   are labelled Before, After or Residual.
