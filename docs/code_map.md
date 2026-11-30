@@ -10,6 +10,8 @@
 | **A menu command or keyboard shortcut** | `commands.rs`: add it to `Command`, and the compiler asks for its label, when it can run and what it does. Shortcuts are in `SHORTCUTS` |
 | The tools bar | `tools.rs`, `tools_bar` |
 | The status line and the main image area | `main_view.rs`, `status_bar` and `main_area` |
+| The 4D and spectrum views' frame in the main area: which one is on (`side_view`), the view's pane beside the image, each pane's buttons, the work going on, the components' strip (`side_by_side`) | `side_view.rs`; each view's own panes and buttons in `fourd_ui/` and `spectrum_ui.rs` |
+| Components drawn the same way everywhere: the scree plot (Patch-PCA, spectra) and the strip of components to pick from (4D, spectra) | `components.rs` |
 | The file browser: folder bar, grid, list | `browser.rs`; going to folders, Back and Forward in `nav.rs` |
 | The browser's metadata filter | `meta_filter.rs` |
 | The 64 px tiles drawn while the browser is flung | `atlas.rs` |
@@ -31,6 +33,7 @@
 | **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
 | Rectangles, circles and polygons for every region tool (measuring, the FFT region), Bragg's apertures, boxes and polygons, and Strain's reference area | `overlays/shapes.rs` |
 | Measuring and its panel under the image, Set scale | `measure_ui.rs` |
+| Round numbers and their labels on a plot's axes (a tool's charts, the line profile, the 4D pattern's profiles) | `axis.rs` |
 | Undo and Redo, each image its own history | `history.rs` |
 | Tables saved as CSV | `csv_out.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
@@ -68,7 +71,7 @@
 |---|---|
 | How filters work together and with the window: the view a layer opens on (`OpensOn`), lattices offered and settings taken from other layers (`Offer`, `Link`, `links_due`), outputs saved one file each (`Outputs`, `outputs_of`) | `engine/src/layers/mod.rs`, as `Filter` methods with defaults |
 | A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
-| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used for the window's background work and file dialogs | `engine/src/task.rs` |
+| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used for the window's background work and file dialogs. What long work checks to know it is no longer wanted (`Stop`, also named in `layers`) | `engine/src/task.rs` |
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
@@ -88,11 +91,12 @@
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
-| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd_ui/mod.rs`); detector shapes, the ready-made BF, ABF, ADF and HAADF (`Preset`) and what a press grabs (`detectors.rs`); the pattern pane, its menu and its profiles (`pattern.rs`, `fourd_profiles`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' strip, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd_ui/` |
+| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd_ui/mod.rs`); detector shapes, the ready-made BF, ABF, ADF and HAADF (`Preset`) and what a press grabs (`detectors.rs`); the pattern pane, its menu and its profiles (`pattern.rs`, `fourd_profiles`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' pictures, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd_ui/` |
 | 4D-STEM's data apart from the window: reading the file, the held data in its versions (as read, after the 4D filters, rebuilt, full size), hot pixels, centring and binning, PCA, NMF, SSB and the probe guess, and which results go stale when the data changes. The window calls `Session::step` each frame; tested without a window | `engine/src/fourd/session.rs` |
 | Noise2Void: the view (training, live image, presets, models, the buttons at its foot; Train on the ticked files, Apply to ticked) | `app/src/n2v_ui.rs` |
 | Noise2Void: Each on its own, the window that trains on each ticked file (or each frame of a series) in turn and saves each result | `app/src/n2v_each.rs`; the work itself in `engine/src/n2v/queue.rs` |
-| Spectrum images in the window: opening, the image shown and what it follows (`spectrum_step`), the spectrum pane and its energy window (`spectrum_plot`), picks on the image, the PCA strip and the menus | `app/src/spectrum_ui.rs` |
+| Spectrum images in the window: the image shown (`spectrum_step`), the spectrum pane and its energy window (`spectrum_plot`), picks on the image, the components' pictures, the panes' buttons and the menus | `app/src/spectrum_ui.rs` |
+| Spectrum images' data apart from the window: the file's list, the cube read and the one rebuilt from components, summed spectra, the energy table, the energy window's image, PCA and NMF, and which results go stale. The window calls `Session::step` each frame; tested without a window | `engine/src/spectrum/session.rs` |
 | Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v_addon_ui.rs` |
 | Noise2Void: settings and presets, the client that runs the trainer (and checks its protocol), the filter, the queue over many files and the frames read from a ticked set (`queue.rs`), the add-on's download | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`, `queue.rs`, `addon.rs`); a stand-in trainer for tests in `stand_in.rs`, used by `engine/tests/n2v.rs` and the app's tests; the add-on in `engine/tests/n2v_addon.rs` |
 | File › Batch: the filters on every ticked file; its per-file save, which Noise2Void's Each on its own uses too (`save_file`) | `app/src/batch.rs` |
@@ -100,6 +104,7 @@
 | PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, `tsqr`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`, used by `engine/src/fourd/reduce.rs` too) |
 | Saving files | `save/`, and `engine/src/export.rs` |
+| A scale bar's round length and its label, for the screen and every picture | `save/src/render.rs` (`round_length`, `length_label`); `nice_scalebar` in `engine/src/lib.rs` gives both |
 | A series as a video: the frames drawn as on screen and handed to a `Sink` per format (GIF, MP4, PNG frames), the GIF writer and its palette | `engine/src/export/series.rs`, `save/src/video.rs`; tests in `engine/tests/video_export.rs` |
 | MP4 (the `mp4` feature): RGB to YUV, x264 through a small C file, and the MP4 itself with its index first; finding and linking x264 | `save/src/mp4.rs`, `save/src/x264_shim.c`, `save/build.rs`; tests in `save/tests/mp4.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |

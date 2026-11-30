@@ -10,6 +10,7 @@ use crate::compare::{self, Part, ViewMode, Which};
 use fsb_engine::layers::ViewKind;
 use crate::display::Active;
 use crate::overlays::{ImagePane, Shown};
+use crate::side_view::SideView;
 use crate::view;
 use crate::{App, pane};
 
@@ -38,43 +39,10 @@ impl App {
             self.tiles_view(ui, rect);
             return;
         }
-        if let (true, [Part::Image(w)]) = (self.spectrum_on(), parts.as_slice()) {
-            self.spectrum_area(ui, rect, *w);
-        } else if let (true, [Part::Image(w)]) = (self.fourd_on(), parts.as_slice()) {
-            // A 4D-STEM file: its pattern on the left, the scan image on the right, each with its
-            // own Fit and 1:1; the components in a strip under both when there are some.
-            let w = *w;
-            let strip = if self.fourd_has_components() { 96.0 } else { 0.0 };
-            let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
-            let mid = beside_mid(panes, self.beside_split);
-            let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
-            let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
-            // Measuring goes to the pane last pressed.
-            if let Some(q) = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None }) {
-                if a.contains(q) {
-                    self.fourd.on_pattern = true;
-                } else if b.contains(q) {
-                    self.fourd.on_pattern = false;
-                }
-            }
-            self.fourd_pattern(ui, a);
-            let sb = self.slots.slot("main right");
-            self.fourd.scan_pane = true;
-            self.draw_part(ui, b, Part::Image(w), true, sb, 0);
-            self.fourd.scan_pane = false;
-            let pz = self.im;
-            self.fourd_scan_draw(ui, b, &pz);
-            if let Some(name) = self.fourd_image_name() {
-                self.part_label(ui, b, Which::Final, &name);
-            }
-            self.fourd_corner(ui, a, true);
-            self.fourd_corner(ui, b, false);
-            self.beside_divider(ui, panes, mid);
-            self.fourd_jobs(ui, panes);
-            if strip > 0.0 {
-                self.fourd_strip(ui, Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max));
-            }
-            self.layers.note_rect("cursor_echo", Rect::NOTHING);
+        if let (Some(view), [Part::Image(w)]) = (self.side_view(), parts.as_slice()) {
+            // A 4D-STEM file or a spectrum image: the view's own pane on the left, the image on
+            // the right, each with its own buttons; the components in a strip under both.
+            self.side_by_side(ui, rect, view, *w);
         } else if let [fft, left, right] = parts.as_slice() {
             // The FFT beside a split (Bragg): the FFT on the left, the two halves sharing the right.
             let mid = beside_mid(rect, self.beside_split);
@@ -221,14 +189,15 @@ impl App {
             }
         }
         match part {
-            Part::Image(w) => self.image_in(ui, rect, in_main, w, slot, side),
+            Part::Image(w) => self.image_in(ui, rect, in_main, w, slot, side, None),
             Part::Fft(w) if self.fft.polar.on => self.polar_in(ui, rect, slot, w, in_main, side),
             Part::Fft(w) => self.fft_in(ui, rect, slot, w, in_main, side),
         }
     }
 
     /// The image in `rect`, with its own pan and zoom: the main area's, or the small pane's.
-    pub(crate) fn image_in(&mut self, ui: &mut egui::Ui, rect: Rect, in_main: bool, which: Which, slot: usize, side: usize) {
+    /// `beside`: the image is the one in the 4D or spectrum view, beside the view's own pane.
+    pub(crate) fn image_in(&mut self, ui: &mut egui::Ui, rect: Rect, in_main: bool, which: Which, slot: usize, side: usize, beside: Option<SideView>) {
         let sel = self.sel_entry().cloned();
         {
             let resp = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -272,13 +241,15 @@ impl App {
             let held = tools_here && self.image_tools_input(ui, &resp, &pane);
             // On the selected layer's input: what it draws there (Crop's rectangle).
             let held = held || (which == Which::Before && self.filter_input(ui, &resp, &pane));
-            // The 4D view's scan image: a left click or drag picks patterns instead of panning.
-            let scan = in_main && self.fourd.scan_pane;
-            let held = held || (scan && self.fourd_scan_input(ui, &resp, rect, &view));
-            // The spectrum view's image: the pointer gives its spectrum, a left drag sums.
-            let spec = in_main && self.spec.image_pane;
-            let held = held || (spec && self.spectrum_scan_input(ui, &resp, rect, &view));
-            let scan = scan || spec;
+            // The 4D view's scan image: a left click or drag picks patterns instead of panning. The
+            // spectrum view's image: the pointer gives its spectrum, a left drag sums.
+            let beside = beside.filter(|_| in_main);
+            let held = held
+                || beside.is_some_and(|v| match v {
+                    SideView::FourD => self.fourd_scan_input(ui, &resp, rect, &view),
+                    SideView::Spectrum => self.spectrum_scan_input(ui, &resp, rect, &view),
+                });
+            let scan = beside.is_some();
             if follower.is_none() {
                 view.input(ui, &resp, rect, !held && !scan);
                 view.apply_fit(rect, w, h);

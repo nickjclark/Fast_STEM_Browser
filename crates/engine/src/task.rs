@@ -20,10 +20,41 @@
 //! }
 //! ```
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use crate::layers::Stop;
+/// The work was overtaken by a newer request, or stopped by the user.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cancelled;
+
+/// Checked by long work between steps (a filter between rows, 4D work between scan lines): true
+/// once its result is no longer wanted, because a newer request overtook it or it was stopped.
+#[derive(Clone)]
+pub struct Stop {
+    gen_now: Option<Arc<AtomicU64>>,
+    mine: u64,
+    flag: Option<Arc<AtomicBool>>,
+}
+
+impl Stop {
+    pub fn never() -> Self {
+        Stop { gen_now: None, mine: 0, flag: None }
+    }
+    pub(crate) fn generation(g: Arc<AtomicU64>, mine: u64) -> Self {
+        Stop { gen_now: Some(g), mine, flag: None }
+    }
+    pub fn flag(f: Arc<AtomicBool>) -> Self {
+        Stop { gen_now: None, mine: 0, flag: Some(f) }
+    }
+    #[inline]
+    pub fn stale(&self) -> bool {
+        self.gen_now.as_ref().is_some_and(|g| g.load(Ordering::Relaxed) != self.mine) || self.flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+    #[inline]
+    pub fn check(&self) -> Result<(), Cancelled> {
+        if self.stale() { Err(Cancelled) } else { Ok(()) }
+    }
+}
 
 /// How far a background job has got: a fraction and what it is doing.
 #[derive(Default)]
@@ -205,6 +236,36 @@ impl<T> Drop for Task<T> {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// How a session's tasks tell the window they have ended (nothing, by default).
+#[derive(Clone)]
+pub struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl Default for Waker {
+    fn default() -> Self {
+        Waker(Arc::new(|| {}))
+    }
+}
+
+impl Waker {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Waker {
+        Waker(Arc::new(wake))
+    }
+
+    /// The wake, for a task to call.
+    pub fn get(&self) -> impl Fn() + Send + Sync + 'static {
+        let w = self.0.clone();
+        move || w()
+    }
+}
+
+/// One line in a list of work going on: how far (below 0: no fraction to show), what, and its
+/// Stop (none for work that stops by itself).
+pub struct Bar {
+    pub frac: f32,
+    pub what: String,
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(test)]

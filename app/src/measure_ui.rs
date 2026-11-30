@@ -27,6 +27,7 @@ use fsb_engine::measure::{self, ProfileRequest, Scale};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::App;
+use crate::axis::{Spacing, tick_text, ticks};
 use crate::compare::Part;
 use crate::fft_pane::FftView;
 use crate::overlays::shapes::{self, ShapeKind};
@@ -1332,31 +1333,6 @@ fn hit(list: &[Item], q: Pos2, to_scr: &dyn Fn([f64; 2]) -> Pos2) -> Option<usiz
     best.map(|b| b.1)
 }
 
-/// Round numbers from `lo` to `hi`, about `n` of them.
-fn ticks(lo: f64, hi: f64, n: usize) -> (Vec<f64>, f64) {
-    let span = hi - lo;
-    if !(span > 0.0) || !span.is_finite() {
-        return (vec![lo], 1.0);
-    }
-    let raw = span / n.max(1) as f64;
-    let mag = 10f64.powf(raw.log10().floor());
-    let step = mag * match raw / mag {
-        f if f < 1.5 => 1.0,
-        f if f < 3.5 => 2.0,
-        f if f < 7.5 => 5.0,
-        _ => 10.0,
-    };
-    let first = (lo / step).ceil() as i64;
-    let last = (hi / step + 1e-9).floor() as i64;
-    ((first..=last).map(|k| k as f64 * step).collect(), step)
-}
-
-/// A tick's label, with as many decimals as its step needs.
-fn tick_text(v: f64, step: f64) -> String {
-    let d = if step >= 1.0 { 0 } else { (-step.log10().floor()) as usize };
-    if v.abs() >= 1e5 || (v != 0.0 && v.abs() < 1e-3 && d > 4) { format!("{v:.2e}") } else { format!("{v:.d$}") }
-}
-
 /// Which part of a span on the plot is held: an end (0 or 1), or the middle, with where along the
 /// line the pointer was past its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1455,7 +1431,7 @@ fn profile_plot(ui: &mut egui::Ui, p: &crate::style::Pal, prof: &measure::Profil
     let second: Vec<(f64, f64)> = after.map_or_else(Vec::new, |a| a.position.iter().zip(&a.value).filter(|(_, v)| v.is_finite()).map(|(x, v)| (*x, *v)).collect());
     let (lo, hi) = good.iter().chain(&second).fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.1), a.1.max(b.1)));
     let (lo, hi) = if hi > lo { (lo, hi) } else { (lo - 0.5, lo + 0.5) };
-    let (yt, ys) = ticks(lo, hi, ((rect.height() / 28.0) as usize).clamp(2, 6));
+    let (yt, ys) = ticks(lo, hi, ((rect.height() / 28.0) as usize).clamp(2, 6), Spacing::Nearest);
     let ylab: Vec<String> = yt.iter().map(|v| tick_text(*v, ys)).collect();
     let left = ylab.iter().map(|t| painter.layout_no_wrap(t.clone(), small.clone(), p.text3).size().x).fold(0.0f32, f32::max) + 10.0;
     let area = Rect::from_min_max(rect.min + Vec2::new(left, 8.0), rect.max - Vec2::new(10.0, 18.0));
@@ -1468,7 +1444,7 @@ fn profile_plot(ui: &mut egui::Ui, p: &crate::style::Pal, prof: &measure::Profil
         painter.line_segment([Pos2::new(area.left() - 3.0, y), Pos2::new(area.left(), y)], axis);
         painter.text(Pos2::new(area.left() - 5.0, y), egui::Align2::RIGHT_CENTER, t, small.clone(), p.text3);
     }
-    let (xt, xs) = ticks(0.0, prof.length, ((area.width() / 70.0) as usize).clamp(2, 10));
+    let (xt, xs) = ticks(0.0, prof.length, ((area.width() / 70.0) as usize).clamp(2, 10), Spacing::Nearest);
     for v in &xt {
         let x = at(*v, lo).x;
         painter.line_segment([Pos2::new(x, area.bottom()), Pos2::new(x, area.bottom() + 3.0)], axis);
@@ -1592,17 +1568,6 @@ mod tests {
         assert!(!same_recorded(&recorded, Some(0.0149), "µm"));
         assert!(same_recorded(&None, None, ""));
         assert!(!same_recorded(&None, Some(0.0149), "nm"));
-    }
-
-    #[test]
-    fn ticks_are_round_numbers_inside_the_range() {
-        let (t, step) = ticks(0.0, 4.3, 4);
-        assert_eq!(step, 1.0);
-        assert_eq!(t, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-        let (t, step) = ticks(812.0, 1377.0, 5);
-        assert_eq!(step, 100.0);
-        assert_eq!(t.first(), Some(&900.0));
-        assert_eq!(tick_text(0.25, 0.05), "0.25");
     }
 
     #[test]

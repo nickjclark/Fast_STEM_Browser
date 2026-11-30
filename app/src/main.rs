@@ -14,12 +14,14 @@
 mod about;
 mod args;
 mod atlas;
+mod axis;
 mod batch;
 mod browser;
 mod cmap_picker;
 mod column;
 mod commands;
 mod compare;
+mod components;
 mod csv_out;
 // The test and timing runs (the `dev` feature); in the program people download, the same hooks
 // doing nothing.
@@ -55,6 +57,7 @@ mod prefs;
 mod region;
 mod routing;
 mod save_ui;
+mod side_view;
 mod style;
 mod tools;
 mod video_out;

@@ -6,6 +6,19 @@ use super::*;
 /// The most thumbnail columns the browser offers.
 pub(crate) const MAX_COLUMNS: usize = 4;
 
+/// What a click in the grid or the list asked for, done once the rows are drawn.
+#[derive(Default)]
+struct Clicks {
+    /// A file to show.
+    file: Option<usize>,
+    /// A file to tick or untick.
+    tick: Option<PathBuf>,
+    /// A folder picked.
+    dir: Option<PathBuf>,
+    /// A folder to go into.
+    open: Option<PathBuf>,
+}
+
 /// A ticked file's mark: a filled circle with a check.
 fn tick_badge(pt: &egui::Painter, c: Pos2, r: f32, p: &crate::style::Pal) {
     pt.circle_filled(c, r, p.accent);
@@ -176,23 +189,11 @@ impl App {
         (meta.and_then(|m| badge(m.channels.len(), m.frames, &m.spectra)), err)
     }
 
-    pub(crate) fn grid_view(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        let gap = 6.0;
-        let w = ui.available_width();
-        let cols = self.grid_cols.clamp(1, MAX_COLUMNS);
-        let tile = ((w + gap) / cols as f32 - gap).floor().max(16.0);
-        self.cols = cols;
-        // The row height the scrolling works from follows the width the tiles get.
-        self.tile_px = tile;
-        let dirs = std::mem::take(&mut self.dirs);
-        let extra = dirs.len().div_ceil(cols);
-        let rows = extra + self.order.len().div_ceil(cols);
-        let rh = tile + 20.0;
-        // Row pitch = row height + item spacing; set the spacing before the scroll area so its
-        // arithmetic (visible rows, offsets) matches what is drawn.
-        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
-        let mut sa = egui::ScrollArea::vertical().id_salt("grid").auto_shrink([false, false]);
+    /// The scroll area of the grid or the list, whose rows are `rh` apart, moved where it was
+    /// asked to go: a jump, the next step of a glide, the selected file's row `sel_row`, or a place
+    /// kept from before. Also the offset a glide asked for, to tell when it can go no further.
+    fn rows_scroll(&mut self, ui: &egui::Ui, id: &str, rh: f32, sel_row: Option<usize>) -> (egui::ScrollArea, Option<f32>) {
+        let mut sa = egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
         let mut asked = None;
         if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.smooth_scroll_delta.y != 0.0) {
             self.glide_to = None;
@@ -211,8 +212,8 @@ impl App {
             }
         }
         if std::mem::take(&mut self.scroll_sel_later) {
-            if let Some(s) = self.sel {
-                sa = sa.vertical_scroll_offset((extra + s / cols).saturating_sub(1) as f32 * rh);
+            if let Some(r) = sel_row {
+                sa = sa.vertical_scroll_offset(r.saturating_sub(1) as f32 * rh);
             }
         }
         if let Some(y) = self.restore_scroll.take() {
@@ -221,9 +222,55 @@ impl App {
         if let Some(y) = self.dev.scroll_to() {
             sa = sa.vertical_scroll_offset(y);
         }
-        let mut clicked = None;
-        let mut tick: Option<PathBuf> = None;
-        let (mut pick_dir, mut open_dir) = (None, None);
+        (sa, asked)
+    }
+
+    /// After the grid or the list is drawn: where it is scrolled to, which files are on show
+    /// (`out` holds their positions and the rows), and what was clicked.
+    fn rows_shown(&mut self, out: egui::scroll_area::ScrollAreaOutput<(std::ops::Range<usize>, std::ops::Range<usize>)>, asked: Option<f32>, dirs: Vec<PathBuf>, clicks: Clicks) {
+        self.dirs = dirs;
+        self.visible = out.inner.0;
+        self.view_rows = out.inner.1;
+        self.scroll_y = out.state.clamped_offset().y;
+        self.note_scroll(self.scroll_y);
+        if asked.is_some_and(|a| (a - self.scroll_y).abs() > 0.5) {
+            // The list can't scroll that far: stop rather than keep trying.
+            self.glide_to = None;
+        }
+        self.dev.scrolled((out.content_size.y - out.inner_rect.height()).max(0.0), out.state.clamped_offset().y);
+        if let Some(t) = clicks.tick {
+            self.toggle_tick(t);
+        }
+        if let Some(c) = clicks.file {
+            self.layers.deselect();
+            self.select(c);
+        }
+        if clicks.dir.is_some() {
+            self.sel_dir = clicks.dir;
+        }
+        if let Some(d) = clicks.open {
+            self.go(d);
+        }
+    }
+
+    pub(crate) fn grid_view(&mut self, ui: &mut egui::Ui) {
+        let p = self.pal;
+        let gap = 6.0;
+        let w = ui.available_width();
+        let cols = self.grid_cols.clamp(1, MAX_COLUMNS);
+        let tile = ((w + gap) / cols as f32 - gap).floor().max(16.0);
+        self.cols = cols;
+        // The row height the scrolling works from follows the width the tiles get.
+        self.tile_px = tile;
+        let dirs = std::mem::take(&mut self.dirs);
+        let extra = dirs.len().div_ceil(cols);
+        let rows = extra + self.order.len().div_ceil(cols);
+        let rh = tile + 20.0;
+        // Row pitch = row height + item spacing; set the spacing before the scroll area so its
+        // arithmetic (visible rows, offsets) matches what is drawn.
+        ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+        let (sa, asked) = self.rows_scroll(ui, "grid", rh, self.sel.map(|s| extra + s / cols));
+        let mut clicks = Clicks::default();
         let out = sa.show_rows(ui, rh - gap, rows, |ui, range| {
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
             let start = range.start.saturating_sub(extra) * cols;
@@ -238,9 +285,9 @@ impl App {
                                 nav::folder_tile(ui, rect, &resp, &nav::dir_name(d), self.sel_dir.as_ref() == Some(d), &p, tile - gap);
                             }
                             if resp.double_clicked() {
-                                open_dir = Some(d.clone());
+                                clicks.open = Some(d.clone());
                             } else if resp.clicked() {
-                                pick_dir = Some(d.clone());
+                                clicks.dir = Some(d.clone());
                             }
                             resp.on_hover_text(nav::dir_name(d));
                         }
@@ -307,9 +354,9 @@ impl App {
                         };
                         pt.galley(Pos2::new(name_r.center().x - g.size().x / 2.0, name_r.top()), g, Color32::WHITE);
                         if resp.clicked() && ui.input(|i| i.modifiers.command) {
-                            tick = Some(e.path.clone());
+                            clicks.tick = Some(e.path.clone());
                         } else if resp.clicked() {
-                            clicked = Some(pos);
+                            clicks.file = Some(pos);
                         }
                         resp.on_hover_text(format!("{}\n{}{}", e.name, human_size(e.size), if e.sub.is_empty() { String::new() } else { format!("\n{}", e.sub) }));
                     }
@@ -317,29 +364,7 @@ impl App {
             }
             (start..end, range)
         });
-        self.dirs = dirs;
-        self.visible = out.inner.0;
-        self.view_rows = out.inner.1;
-        self.scroll_y = out.state.clamped_offset().y;
-        self.note_scroll(self.scroll_y);
-        if asked.is_some_and(|a| (a - self.scroll_y).abs() > 0.5) {
-            // The list can't scroll that far: stop rather than keep trying.
-            self.glide_to = None;
-        }
-        self.dev.scrolled((out.content_size.y - out.inner_rect.height()).max(0.0), out.state.clamped_offset().y);
-        if let Some(t) = tick {
-            self.toggle_tick(t);
-        }
-        if let Some(c) = clicked {
-            self.layers.deselect();
-            self.select(c);
-        }
-        if pick_dir.is_some() {
-            self.sel_dir = pick_dir;
-        }
-        if let Some(d) = open_dir {
-            self.go(d);
-        }
+        self.rows_shown(out, asked, dirs, clicks);
     }
 
     pub(crate) fn list_view(&mut self, ui: &mut egui::Ui) {
@@ -347,39 +372,9 @@ impl App {
         let rh = 34.0;
         let dirs = std::mem::take(&mut self.dirs);
         let extra = dirs.len();
-        let mut sa = egui::ScrollArea::vertical().id_salt("list").auto_shrink([false, false]);
-        let mut asked = None;
-        if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.smooth_scroll_delta.y != 0.0) {
-            self.glide_to = None;
-        }
-        if let Some(y) = self.scroll_to.take() {
-            sa = sa.vertical_scroll_offset(y * rh / self.row_h());
-            self.glide_to = None;
-        } else if let Some(y) = self.glide_to {
-            let (next, arrived) = crate::glide_step(self.scroll_y, y * rh / self.row_h(), ui.input(|i| i.stable_dt));
-            sa = sa.vertical_scroll_offset(next);
-            asked = Some(next);
-            if arrived {
-                self.glide_to = None;
-            } else {
-                ui.ctx().request_repaint();
-            }
-        }
-        if std::mem::take(&mut self.scroll_sel_later) {
-            if let Some(s) = self.sel {
-                sa = sa.vertical_scroll_offset((extra + s).saturating_sub(1) as f32 * rh);
-            }
-        }
-        if let Some(y) = self.restore_scroll.take() {
-            sa = sa.vertical_scroll_offset(y);
-        }
-        if let Some(y) = self.dev.scroll_to() {
-            sa = sa.vertical_scroll_offset(y);
-        }
+        let (sa, asked) = self.rows_scroll(ui, "list", rh, self.sel.map(|s| extra + s));
         self.cols = 1;
-        let mut clicked = None;
-        let mut tick: Option<PathBuf> = None;
-        let (mut pick_dir, mut open_dir) = (None, None);
+        let mut clicks = Clicks::default();
         ui.spacing_mut().item_spacing.y = 0.0;
         let out = sa.show_rows(ui, rh, extra + self.order.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -388,9 +383,9 @@ impl App {
                 if let Some(d) = dirs.get(row) {
                     nav::folder_row(ui, rect, &resp, &nav::dir_name(d), self.sel_dir.as_ref() == Some(d), &p);
                     if resp.double_clicked() {
-                        open_dir = Some(d.clone());
+                        clicks.open = Some(d.clone());
                     } else if resp.clicked() {
-                        pick_dir = Some(d.clone());
+                        clicks.dir = Some(d.clone());
                     }
                     continue;
                 }
@@ -439,36 +434,14 @@ impl App {
                     tick_badge(pt, ic.left_top() + egui::vec2(5.0, 5.0), 5.5, &p);
                 }
                 if resp.clicked() && ui.input(|i| i.modifiers.command) {
-                    tick = Some(e.path.clone());
+                    clicks.tick = Some(e.path.clone());
                 } else if resp.clicked() {
-                    clicked = Some(pos);
+                    clicks.file = Some(pos);
                 }
             }
             let files = range.start.saturating_sub(extra)..range.end.saturating_sub(extra).min(self.order.len());
             (files, range)
         });
-        self.dirs = dirs;
-        self.visible = out.inner.0;
-        self.view_rows = out.inner.1;
-        self.scroll_y = out.state.clamped_offset().y;
-        self.note_scroll(self.scroll_y);
-        if asked.is_some_and(|a| (a - self.scroll_y).abs() > 0.5) {
-            // The list can't scroll that far: stop rather than keep trying.
-            self.glide_to = None;
-        }
-        self.dev.scrolled((out.content_size.y - out.inner_rect.height()).max(0.0), out.state.clamped_offset().y);
-        if let Some(t) = tick {
-            self.toggle_tick(t);
-        }
-        if let Some(c) = clicked {
-            self.layers.deselect();
-            self.select(c);
-        }
-        if pick_dir.is_some() {
-            self.sel_dir = pick_dir;
-        }
-        if let Some(d) = open_dir {
-            self.go(d);
-        }
+        self.rows_shown(out, asked, dirs, clicks);
     }
 }

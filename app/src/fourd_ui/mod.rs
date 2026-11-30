@@ -33,7 +33,7 @@
 //!
 //! Files: `detectors.rs` (shapes, what a press grabs), `pattern.rs` (the pattern pane and its
 //! menu), `scan.rs` (picking on the scan image), `menus.rs` (the 4D menus), `bar.rs` (the work
-//! going on, the components' strip, the panes' buttons), `full.rs` (results made again at full
+//! going on, the components' strip, the panes' buttons, laid out by `side_view.rs`), `full.rs` (results made again at full
 //! size), `bench.rs` (`--bench-4d`, dev build).
 
 use std::sync::Arc;
@@ -171,8 +171,6 @@ pub(crate) struct FourDUi {
     /// (row, column), and one being read.
     early: Option<([usize; 2], Vec<f32>)>,
     early_job: Option<([usize; 2], Task<Result<Vec<f32>, String>>)>,
-    /// The scan image being drawn is the 4D view's scan pane.
-    pub scan_pane: bool,
     grab: Option<(usize, Part)>,
     /// The histogram of the pattern shown, over its automatic range, for its contrast control.
     pub pat_hist: Vec<u32>,
@@ -209,6 +207,11 @@ pub(crate) struct FourDUi {
 }
 
 impl FourDUi {
+    /// The 4D file and channel this is for is `s`'s.
+    pub(crate) fn shows(&self, s: &Loaded) -> bool {
+        self.key == Some(s.key) && self.channel == s.channel
+    }
+
     /// The pixels left out changed (hot pixels, the cross): see `Session::mask_changed`. The image
     /// is made again with the new mask.
     fn mask_changed(&mut self) {
@@ -725,19 +728,9 @@ impl App {
         self.fourd_on() && !self.fourd.filters
     }
 
-    /// There are components to show in the strip.
-    pub(crate) fn fourd_has_components(&self) -> bool {
-        self.fourd.s.comps.is_some()
-    }
-
-    /// The 4D view is on: a 4D file is shown, as a plain image (not split or swapped).
     /// The right-hand column as the user left it (`column_as_left`).
     pub(crate) fn column_setting(&self) -> bool {
         column_as_left(self.col.open, self.fourd.col_was)
-    }
-
-    pub(crate) fn fourd_on(&self) -> bool {
-        self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key && s.channel == self.fourd.channel)
     }
 
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the

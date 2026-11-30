@@ -598,19 +598,7 @@ pub(crate) fn strip_draw(ui: &egui::Ui, p: &crate::style::Pal, parts: &StripPart
 
 /// Round numbers from `lo` to `hi` for a linear axis, about six of them.
 pub(crate) fn linear_ticks(lo: f64, hi: f64) -> Vec<f64> {
-    if !(hi > lo) {
-        return Vec::new();
-    }
-    let raw = (hi - lo) / 6.0;
-    let p = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(10.0 * p);
-    let mut t = (lo / step).ceil() * step;
-    let mut out = Vec::new();
-    while t <= hi + step * 1e-9 {
-        out.push(if t.abs() < step * 1e-9 { 0.0 } else { t });
-        t += step;
-    }
-    out
+    crate::axis::ticks(lo, hi, 6, crate::axis::Spacing::AtMost).0
 }
 
 #[cfg(test)]
@@ -642,13 +630,6 @@ mod tests {
         assert!((angle_deg(g) - 30.0).abs() < 1e-9);
         assert!((g[0].hypot(g[1]) - 2.0).abs() < 1e-9);
         assert!(g[1] < 0.0, "up the screen is negative y");
-    }
-
-    #[test]
-    fn linear_axis_ticks_are_round_numbers() {
-        assert_eq!(linear_ticks(0.0, 120.0), vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0]);
-        assert_eq!(linear_ticks(0.0, 7.0), vec![0.0, 2.0, 4.0, 6.0]);
-        assert!(linear_ticks(3.0, 3.0).is_empty());
     }
 
     #[test]

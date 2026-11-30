@@ -26,7 +26,8 @@
 //! distance every candidate is far above most pixels.
 
 use crate::lattice::{FftMap, FftOptions, Peak};
-use crate::layers::{ImageInfo, Stop};
+use crate::layers::ImageInfo;
+use crate::task::Stop;
 use crate::measure::Scale;
 
 /// Spacings looked for, in nm, when the image is calibrated.

@@ -88,27 +88,11 @@ mod result_id_tests {
     }
 }
 
-/// A round scale-bar length about a fifth of `field` (in `unit`), and its label, switching
-/// to a smaller unit when the number would be below 1.
+/// A round scale-bar length, at most a fifth of `field` (in `unit`), and its label in a unit that
+/// suits it: the same as saved pictures have (`fsb_save::render`). 0 and no label for an empty field.
 pub fn nice_scalebar(field: f64, unit: &str) -> (f64, String) {
-    let target = field / 5.0;
-    if !(target > 0.0) || !target.is_finite() {
-        return (0.0, String::new());
-    }
-    let mag = 10f64.powf(target.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).filter(|&s| s <= target).last().unwrap_or(mag);
-    let (v, u) = match unit {
-        "nm" if step < 1.0 => (step * 1000.0, "pm"),
-        "nm" if step >= 1000.0 => (step / 1000.0, "µm"),
-        "µm" | "um" if step < 1.0 => (step * 1000.0, "nm"),
-        "m" => {
-            // Velox stores metres: show nm or µm.
-            if step < 1e-6 { (step * 1e9, "nm") } else { (step * 1e6, "µm") }
-        }
-        _ => (step, unit),
-    };
-    let label = if v >= 1.0 { format!("{} {u}", (v * 1000.0).round() / 1000.0) } else { format!("{v:.3} {u}") };
-    (step, label)
+    let len = fsb_save::render::round_length(field);
+    (len, if len > 0.0 { fsb_save::render::length_label(len, unit) } else { String::new() })
 }
 
 /// Nanometres in one of a length unit, in any of its usual spellings (`fsb_save::units`).

@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Cell, Held, HeldData, full};
-use crate::layers::Stop;
+use crate::task::Stop;
 
 /// The most of a matrix kept on the graphics card: as much as the card has room for. Test
 /// switch: `STEM_CARD_GB` sets it, to try what a smaller card would do.
