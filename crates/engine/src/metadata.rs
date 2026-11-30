@@ -106,9 +106,9 @@ fn online_only(_: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Read the key facts about a file. Safe to call on any file: an online-only one is refused
-/// unopened, and a damaged one gives an error.
-pub fn read(path: &Path) -> Result<Meta, MetaError> {
+/// A file's format from its name, and its extension in lower case. An online-only file is refused
+/// before it is opened (opening would download it).
+fn format_of(path: &Path) -> Result<(Format, Option<String>), MetaError> {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
     let format = match ext.as_deref() {
         Some("emd") => Format::Emd,
@@ -123,6 +123,13 @@ pub fn read(path: &Path) -> Result<Meta, MetaError> {
     if online_only(&info) {
         return Err(MetaError::OnlineOnly);
     }
+    Ok((format, ext))
+}
+
+/// Read the key facts about a file. Safe to call on any file: an online-only one is refused
+/// unopened, and a damaged one gives an error.
+pub fn read(path: &Path) -> Result<Meta, MetaError> {
+    let (format, ext) = format_of(path)?;
     // The file parsers meet damaged files here first: a crash in one is that file's error.
     let run = std::panic::AssertUnwindSafe(|| match format {
         Format::Emd => read_emd(path),
@@ -578,18 +585,7 @@ const SHORT_ARRAY: usize = 8;
 /// per image, in the same order as `Meta::images`. Empty values are left out. Large blocks of
 /// numbers (the pixels, look-up tables) are given by their length.
 pub fn all_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, MetaError> {
-    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
-    let format = match ext.as_deref() {
-        Some("emd") => Format::Emd,
-        Some("dm3" | "dm4") => Format::Dm4,
-        Some("hspy" | "hdf5" | "h5") => Format::Hspy,
-        Some("tif" | "tiff") => Format::Tiff,
-        _ => return Err(MetaError::NotAnImageFile),
-    };
-    let info = std::fs::metadata(path).map_err(|e| MetaError::Unreadable(e.to_string()))?;
-    if online_only(&info) {
-        return Err(MetaError::OnlineOnly);
-    }
+    let (format, ext) = format_of(path)?;
     let run = std::panic::AssertUnwindSafe(|| match format {
         Format::Emd => emd_tags(path),
         Format::Hspy => hspy_tags(path),

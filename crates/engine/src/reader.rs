@@ -284,11 +284,12 @@ pub fn hdf5_named(p: &Path) -> bool {
     matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("hspy" | "hdf5" | "h5"))
 }
 
+/// Every kind of file the program reads, by extension: the folder listing and the Open dialog
+/// both use this list.
+pub const EXTENSIONS: &[&str] = &["emd", "dm3", "dm4", "hspy", "hdf5", "h5", "mib", "tif", "tiff"];
+
 pub fn is_image_file(p: &Path) -> bool {
-    matches!(
-        p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
-        Some("emd" | "dm3" | "dm4" | "hspy" | "hdf5" | "h5" | "mib" | "tif" | "tiff")
-    )
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// Open one channel of an image file (channel 0 = first image in the file).

@@ -491,7 +491,7 @@ impl App {
 
     pub(crate) fn pick_file(&mut self) {
         if self.picking.is_none() {
-            let future = self.dialog().add_filter("Microscope images", &["emd", "dm3", "dm4", "hspy", "tif", "tiff"]).add_filter("All files", &["*"]).pick_file();
+            let future = self.dialog().add_filter("Microscope images", fsb_engine::reader::EXTENSIONS).add_filter("All files", &["*"]).pick_file();
             self.wait_for_pick(future);
         }
     }
