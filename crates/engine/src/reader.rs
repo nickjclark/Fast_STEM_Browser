@@ -115,6 +115,16 @@ pub struct Image {
     /// series, its first frame only, the rest read from the file when asked for (`lazy`).
     mem: Option<Vec<u8>>,
     lazy: Option<Lazy>,
+    /// The beam energy and detectors, when opening read them anyway (Velox): a thumbnail needn't
+    /// read the file's metadata again for them.
+    pub(crate) facts: Option<Facts>,
+}
+
+/// The beam energy (volts) and the detectors (sorted, once each) a file records.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Facts {
+    pub voltage_v: Option<f64>,
+    pub detectors: Vec<String>,
 }
 
 /// A compressed series whose frames are unpacked when asked for, not all when it is opened.
@@ -333,21 +343,25 @@ pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image
         path: path.to_path_buf(),
         mem: Some(mem),
         lazy: None,
+        facts: None,
     })
 }
 
 // ---------------------------------------------------------------- EMD (Velox)
 
-fn emd_detector(f: &hdf5_pure::File, uuid: &str) -> (Option<f64>, String, Option<String>, ScanTiming) {
-    let Ok(md) = f.dataset(&format!("Data/Image/{uuid}/Metadata")) else { return (None, String::new(), None, ScanTiming::default()) };
-    let Ok(ms) = md.shape() else { return (None, String::new(), None, ScanTiming::default()) };
+/// An image's pixel size and unit, detector, scan timing and beam energy (volts) from its first
+/// frame's metadata.
+fn emd_detector(f: &hdf5_pure::File, uuid: &str) -> (Option<f64>, String, Option<String>, ScanTiming, Option<f64>) {
+    let none = || (None, String::new(), None, ScanTiming::default(), None);
+    let Ok(md) = f.dataset(&format!("Data/Image/{uuid}/Metadata")) else { return none() };
+    let Ok(ms) = md.shape() else { return none() };
     if ms.len() != 2 || !text_fits(&md, &ms[..1]) {
-        return (None, String::new(), None, ScanTiming::default());
+        return none();
     }
     // One JSON string per frame, stored as a column of bytes: read column 0 only.
-    let Ok(raw) = md.read_raw_region(&[0, 0], &[ms[0], 1]) else { return (None, String::new(), None, ScanTiming::default()) };
+    let Ok(raw) = md.read_raw_region(&[0, 0], &[ms[0], 1]) else { return none() };
     let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw[..end]) else { return (None, String::new(), None, ScanTiming::default()) };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw[..end]) else { return none() };
     let cal = emd_calibration(&v);
     let ps = &v["BinaryResult"]["PixelSize"]["width"];
     let scale = ps.as_str().and_then(|s| s.parse::<f64>().ok()).or(ps.as_f64()).map(|_| cal.x.scale);
@@ -362,7 +376,8 @@ fn emd_detector(f: &hdf5_pure::File, uuid: &str) -> (Option<f64>, String, Option
         _ => None,
     };
     let line_sync = sc["MainsLockOn"].as_str().map(|s| s.eq_ignore_ascii_case("true")).or(sc["MainsLockOn"].as_bool());
-    (scale, unit, det, ScanTiming { dwell_s, flyback_s, line_s, line_sync })
+    let voltage = num(&v["Optics"]["AccelerationVoltage"]).filter(|x| x.is_finite() && *x > 0.0);
+    (scale, unit, det, ScanTiming { dwell_s, flyback_s, line_s, line_sync }, voltage)
 }
 
 fn emd_json_text(f: &hdf5_pure::File, path: &str) -> Option<serde_json::Value> {
@@ -589,15 +604,21 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     let labels = if uuids.len() > 1 { emd_labels(&f) } else { Default::default() };
     let mut found = Vec::with_capacity(uuids.len());
     let (mut scale, mut unit, mut timing) = (None, String::new(), ScanTiming::default());
+    let mut facts = Facts::default();
     for (k, u) in uuids.iter().enumerate() {
-        let (s, un, det, tm) = emd_detector(&f, u);
+        let (s, un, det, tm, kv) = emd_detector(&f, u);
         if k == channel {
             scale = s;
             unit = un;
             timing = tm;
         }
+        // As the metadata reader gives them: the first image's beam energy that records one.
+        facts.voltage_v = facts.voltage_v.or(kv);
+        facts.detectors.extend(det.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(str::to_string));
         found.push((labels.get(u.as_str()).cloned(), det));
     }
+    facts.detectors.sort();
+    facts.detectors.dedup();
     let channels = channel_names(found);
     let data_path = format!("Data/Image/{}/Data", uuids[channel]);
     let ds = f.dataset(&data_path).map_err(err)?;
@@ -687,7 +708,7 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     } };
     let file = open_pixels(path).map_err(err)?;
     let spectra = emd_spectra(&f);
-    Ok(Image { w, h, frames, px, scale, unit, channels, channel, timing, missing_tiles, spectra, layout, stack, file, path: path.to_path_buf(), mem, lazy })
+    Ok(Image { w, h, frames, px, scale, unit, channels, channel, timing, missing_tiles, spectra, layout, stack, file, path: path.to_path_buf(), mem, lazy, facts: Some(facts) })
 }
 
 // ---------------------------------------------------------------- DM3 / DM4
@@ -755,6 +776,7 @@ fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
         path: path.to_path_buf(),
         mem: None,
         lazy: None,
+        facts: None,
     })
 }
 

@@ -734,6 +734,7 @@ pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         path: path.to_path_buf(),
         mem,
         lazy: None,
+        facts: None,
     })
 }
 

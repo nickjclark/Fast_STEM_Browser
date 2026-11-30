@@ -204,6 +204,7 @@ pub(super) fn open(path: &Path, channel: usize) -> Result<Image, String> {
         file,
         path: path.to_path_buf(),
         lazy,
+        facts: None,
         mem,
     })
 }

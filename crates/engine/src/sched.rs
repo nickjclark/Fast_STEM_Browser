@@ -233,7 +233,7 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
         let size = sh.cache.size;
         // A bug or a malformed file must not kill the worker: a panic becomes an error.
         let finish = |im: &reader::Image| {
-            let r = thumb::full(im, size).map(|t| (t, ThumbMeta::of(im).with_facts(&e.path)));
+            let r = thumb::full(im, size).map(|t| (t, ThumbMeta::of(im).with_facts_of(im, &e.path)));
             if let Ok((t, m)) = &r {
                 sh.cache.write(e.key, 0, t, m);
             }

@@ -66,6 +66,21 @@ impl ThumbMeta {
         }
     }
 
+    /// With the beam energy and detectors: from `im` if opening it read them, otherwise from the
+    /// file's metadata (a second read of it: as long as the thumbnail itself for a Velox file of
+    /// several channels).
+    pub fn with_facts_of(mut self, im: &Image, path: &Path) -> Self {
+        match &im.facts {
+            Some(f) => {
+                self.voltage_v = f.voltage_v;
+                self.detectors = f.detectors.clone();
+                self.facts = true;
+                self
+            }
+            None => self.with_facts(path),
+        }
+    }
+
     /// With the beam energy and detectors read from the file's metadata.
     pub fn with_facts(mut self, path: &Path) -> Self {
         if let Ok(m) = crate::metadata::read(path) {
