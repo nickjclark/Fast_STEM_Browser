@@ -25,4 +25,6 @@ skrifa = "0.44"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
+# The program's memory (see `browse_core::tune_memory`).
+mimalloc = { version = "=0.1.52", default-features = false }
 

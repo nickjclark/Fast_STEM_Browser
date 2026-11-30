@@ -1,5 +1,24 @@
 //! Toolkit-independent core of the browser prototype.
 
+/// The viewer and the timing programs get their memory from mimalloc on Windows (each names it
+/// its allocator: the tests keep the system's, one has its own). Windows' own allocator gives
+/// each block over about 512 KB straight from the system, and threads asking at once take turns:
+/// most filters were 10 to 45 % slower with it, 4D patterns at full size half again.
+///
+/// Memory handed back to the system is only marked as not needed, not given up: given up 10 ms
+/// after it was freed (mimalloc's way), it was asked for again at once in a long run of work,
+/// and non-local means at its largest settings at 4096 px took 1.8 s instead of 1.2 (1.5 like
+/// this). Called first thing by the viewer and the timing programs.
+pub fn tune_memory() {
+    #[cfg(windows)]
+    {
+        /// mimalloc's `mi_option_purge_decommits` (its `mimalloc.h`, version 2.3).
+        const PURGE_DECOMMITS: libmimalloc_sys::mi_option_t = 5;
+        // SAFETY: setting an option is allowed at any time.
+        unsafe { libmimalloc_sys::mi_option_set(PURGE_DECOMMITS, 0) };
+    }
+}
+
 pub mod columns;
 pub mod export;
 pub mod fourd;

@@ -1,6 +1,12 @@
 //! Print what the readers see in each file (for checking against HyperSpy / browser_speed):
 //!   cargo run --release -p browse_core --example info -- <file>...
+/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    browse_core::tune_memory();
     let mut frame: Option<usize> = None;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut it = args.into_iter();

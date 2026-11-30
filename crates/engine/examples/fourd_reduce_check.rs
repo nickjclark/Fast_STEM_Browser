@@ -10,7 +10,13 @@ use std::time::Instant;
 use browse_core::fourd::{self, reduce};
 use browse_core::layers::Stop;
 
+/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    browse_core::tune_memory();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|a| a.as_str()) == Some("--matmul") {
         return matmul_speed();

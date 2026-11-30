@@ -1389,7 +1389,13 @@ fn attach_console() {
     }
 }
 
+/// Memory from mimalloc on Windows (see `browse_core::tune_memory`).
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> eframe::Result {
+    browse_core::tune_memory();
     #[cfg(windows)]
     attach_console();
     let t_main = Instant::now();

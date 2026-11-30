@@ -466,9 +466,10 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
     let out_at = OutPtr(out.as_mut_ptr());
     let out_at = &out_at;
     // Tiles handed out one at a time, not bands of rows: a 4096 px image's 32 bands left some of
-    // 14 cores idle. Each core keeps its buffers from tile to tile.
-    (0..total).into_par_iter().with_max_len(1).try_for_each_init(NlmBuffers::default, |bf, t| {
-        let NlmBuffers { reg, sum, wt, sq, box_x, boxed, g, col, pa, pb } = bf;
+    // 14 cores idle. Each thread keeps its buffers from tile to tile (`NLM_BUFFERS`).
+    (0..total).into_par_iter().with_max_len(1).try_for_each(|t| NLM_BUFFERS.with(|cell| {
+        let mut bf = cell.borrow_mut();
+        let NlmBuffers { reg, sum, wt, sq, box_x, boxed, g, col, pa, pb } = &mut *bf;
         {
             stop.check()?;
             let (y0, x0) = ((t / nbx) * TILE, (t % nbx) * TILE);
@@ -577,8 +578,16 @@ pub fn nlm_shaped(src: &[f32], w: usize, h: usize, p: usize, d: usize, strength:
             progress(n as f64 / total as f64);
         }
         Ok::<(), Cancelled>(())
-    })?;
+    }))?;
     Ok(out)
+}
+
+thread_local! {
+    /// Each thread's non-local means buffers, kept from tile to tile and from run to run. Made
+    /// for each tile (one at a time to a thread, so rayon's per-task set-up ran for each), they
+    /// came fresh from the system each time: with mimalloc, which hands freed memory back after
+    /// 10 ms, patch 11 and search 31 at 4096 px took 1.8-2.0 s instead of 1.2.
+    static NLM_BUFFERS: std::cell::RefCell<NlmBuffers> = std::cell::RefCell::new(NlmBuffers::default());
 }
 
 /// A non-local means worker's buffers, kept from tile to tile.

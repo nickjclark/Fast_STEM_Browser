@@ -13,7 +13,13 @@ use std::time::Instant;
 use browse_core::fourd::{self, Detector};
 use browse_core::layers::Stop;
 
+/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    browse_core::tune_memory();
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("a 4D-STEM file"));
     let (y, x): (usize, usize) = (args.get(2).map_or(100, |a| a.parse().unwrap()), args.get(3).map_or(120, |a| a.parse().unwrap()));

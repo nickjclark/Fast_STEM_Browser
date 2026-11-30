@@ -51,7 +51,13 @@ fn set(l: &mut Layer, s: (usize, f64, f64, bool, bool), t: f64) -> bool {
     changed
 }
 
+/// Memory from mimalloc on Windows, as the viewer (see `browse_core::tune_memory`).
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    browse_core::tune_memory();
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let mut threads = None;
     if let Some(i) = a.iter().position(|x| x == "--threads") {

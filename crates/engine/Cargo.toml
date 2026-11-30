@@ -37,4 +37,10 @@ zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
 rust-hdf5 = "=0.7.13"
 
 [target.'cfg(windows)'.dependencies]
+# Setting how mimalloc, the viewer's memory on Windows, hands memory back (`tune_memory`).
+libmimalloc-sys = { version = "=0.1.49", default-features = false, features = ["extended"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+# The timing programs' memory on Windows, as the viewer's (see `tune_memory` in `lib.rs`).
+[target.'cfg(windows)'.dev-dependencies]
+mimalloc = { version = "=0.1.52", default-features = false }
