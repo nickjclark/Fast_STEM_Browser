@@ -39,6 +39,8 @@ fast_stem_browser [folder]
 
 See the [user manual](docs/viewer.md).
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
