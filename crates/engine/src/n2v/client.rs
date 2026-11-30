@@ -235,13 +235,10 @@ impl Session {
             .spawn(move || {
                 let mut r = BufReader::new(input);
                 loop {
-                    let msg = read_message(&mut r);
-                    // An image's pixels are turned into numbers before the state is locked: done
-                    // inside, a 16k picture held the window up.
-                    let pixels = match &msg {
-                        Ok(Some((m, bytes))) if m["msg"].as_str() == Some("image") => Some(floats(bytes)),
-                        _ => None,
-                    };
+                    let mut pixels = None;
+                    // An image's pixels are read straight into numbers, before the state is
+                    // locked: turned into numbers inside, a 16k picture held the window up.
+                    let msg = read_message(&mut r, &mut pixels);
                     let mut st = sh.state.lock().unwrap();
                     match msg {
                         Ok(Some((m, bytes))) => take(&mut st, &m, bytes, pixels),
@@ -447,8 +444,10 @@ impl Drop for Session {
     }
 }
 
-/// One message: its JSON line and the bytes after it. None at the end of the stream.
-fn read_message(r: &mut impl BufRead) -> Result<Option<(Json, Vec<u8>)>, String> {
+/// One message: its JSON line and the bytes after it. None at the end of the stream. An image's
+/// pixels go into `pixels` as numbers instead, read straight into them (they were read as bytes
+/// and then copied, 64 MB at 4096 px).
+fn read_message(r: &mut impl BufRead, pixels: &mut Option<Vec<f32>>) -> Result<Option<(Json, Vec<u8>)>, String> {
     let mut line = String::new();
     loop {
         line.clear();
@@ -461,6 +460,13 @@ fn read_message(r: &mut impl BufRead) -> Result<Option<(Json, Vec<u8>)>, String>
     }
     let m: Json = serde_json::from_str(line.trim()).map_err(|e| format!("The trainer said something unreadable: {e}"))?;
     let n = m["bytes"].as_u64().unwrap_or(0) as usize;
+    if cfg!(target_endian = "little") && m["msg"].as_str() == Some("image") && n % 4 == 0 {
+        // The trainer writes little-endian floats, as these are held.
+        let mut v = vec![0f32; n / 4];
+        r.read_exact(bytemuck::cast_slice_mut(&mut v)).map_err(|e| format!("Reading the trainer: {e}"))?;
+        *pixels = Some(v);
+        return Ok(Some((m, Vec::new())));
+    }
     let mut bytes = vec![0u8; n];
     r.read_exact(&mut bytes).map_err(|e| format!("Reading the trainer: {e}"))?;
     Ok(Some((m, bytes)))
