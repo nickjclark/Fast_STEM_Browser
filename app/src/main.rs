@@ -21,7 +21,12 @@ mod column;
 mod commands;
 mod compare;
 mod csv_out;
+// The test and timing runs (the `dev` feature); in the program people download, the same hooks
+// doing nothing.
 #[cfg(feature = "dev")]
+mod dev;
+#[cfg(not(feature = "dev"))]
+#[path = "dev/off.rs"]
 mod dev;
 mod display;
 mod fft_pane;
@@ -71,8 +76,6 @@ use eframe::egui_wgpu::{self, wgpu};
 use nav::{ListReq, ListRes, Place};
 use routing::{Action, Arrow, ArrowsOn, clicked_area, route, step_selection};
 use args::{Args, parse_args, strip_unc};
-#[cfg(feature = "dev")]
-use dev::{Bench, Shot, stats_json};
 use style::Pal;
 
 const THUMB: usize = 256;
@@ -216,8 +219,6 @@ struct App {
     /// Frames drawn with the image of `pending` shown: its timing is dropped after a few.
     pending_frames: u32,
     last_switch: Option<Switch>,
-    #[cfg(feature = "dev")]
-    switches: Vec<Switch>,
     /// Pan and zoom of the main image, and of the image when it is in the small pane.
     im: pane::PanZoom,
     im_small: pane::PanZoom,
@@ -242,8 +243,6 @@ struct App {
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd_ui::FourDUi,
     spec: spectrum_ui::SpecUi,
-    #[cfg(feature = "dev")]
-    fourd_bench: Option<fourd_ui::FourDBench>,
     n2v: n2v_ui::N2vUi,
     /// The square the FFT can be taken from.
     region: region::Region,
@@ -281,10 +280,8 @@ struct App {
     frame_ms: VecDeque<f64>,
     ui_ms: VecDeque<f64>,
 
-    #[cfg(feature = "dev")]
-    bench: Option<Bench>,
-    #[cfg(feature = "dev")]
-    shot: Option<Shot>,
+    /// The dev build's test and timing runs (`dev/`); nothing in the program people download.
+    dev: dev::Dev,
     /// The window's title as last set: the selected file's name, then the program's.
     title: String,
     inbox: Vec<fsb_engine::sched::ThumbResult>,
@@ -453,8 +450,6 @@ impl App {
             pending: None,
             pending_frames: 0,
             last_switch: None,
-            #[cfg(feature = "dev")]
-            switches: vec![],
             im: pane::PanZoom::default(),
             im_small: pane::PanZoom::default(),
             swapped: false,
@@ -469,8 +464,6 @@ impl App {
             csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
-            #[cfg(feature = "dev")]
-            fourd_bench: args.dev.bench_4d.clone().map(fourd_ui::FourDBench::new),
             n2v: Default::default(),
             region: region::Region::default(),
             disp: display::Display::new(args.cmap.unwrap_or(Colormap::TORCH)),
@@ -495,10 +488,7 @@ impl App {
             last_frame: None,
             frame_ms: VecDeque::new(),
             ui_ms: VecDeque::new(),
-            #[cfg(feature = "dev")]
-            bench: args.dev.bench.as_ref().map(|p| Bench::new(p.clone())),
-            #[cfg(feature = "dev")]
-            shot: args.dev.shot.clone().map(Shot::new),
+            dev: dev::Dev::new(&args.dev),
             title: String::new(),
             inbox: Vec::new(),
             atlas: atlas_tex,
@@ -519,10 +509,6 @@ impl App {
             drawn: Vec::new(),
             args,
         };
-        #[cfg(feature = "dev")]
-        {
-            app.save = save_ui::SavePanel::scripted(&app.args.dev);
-        }
         app.apply_saved();
         if let Some(p) = app.args.open.clone().or_else(|| app.args.paths.first().cloned()) {
             app.load(p, None);
@@ -975,8 +961,7 @@ impl App {
                     let s = self.shown.as_ref().unwrap();
                     let sw = Switch { ms: (tu - t0).as_secs_f64() * 1e3, preloaded: pre, read_ms: s.read_ms, upload_ms: ums, w: s.meta.w, h: s.meta.h };
                     self.last_switch = Some(sw);
-                    #[cfg(feature = "dev")]
-                    self.switches.push(sw);
+                    self.dev.switched(sw);
                     self.pending = None;
                 }
             }
@@ -1350,8 +1335,7 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        #[cfg(feature = "dev")]
-        self.script_events(raw);
+        self.dev_input(raw);
         self.picker.take_keys(raw);
     }
 
@@ -1378,8 +1362,7 @@ impl eframe::App for App {
         self.last_frame = Some(t_ui);
         self.frames += 1;
 
-        #[cfg(feature = "dev")]
-        self.bench_step(&ctx);
+        self.dev_frame_start(&ctx);
         self.advance_play(&ctx);
         let mut parts = [0f64; 5];
         let mut lap = Instant::now();
@@ -1412,30 +1395,16 @@ impl eframe::App for App {
         tick(3);
         self.update_wanted();
         tick(4);
-        #[cfg(feature = "dev")]
-        self.shot_step(&ctx);
         self.title_step(&ctx);
-        #[cfg(feature = "dev")]
-        self.measure_demo_step();
         self.measure.took_right = false;
         self.save_step(&ctx);
         self.csv_step();
-        #[cfg(feature = "dev")]
-        {
-            self.bench_layers_step(&ctx);
-            self.bench_video_step(&ctx);
-            self.bench_pca_step(&ctx);
-            self.bench_4d_step(&ctx);
-        }
+        self.dev_frame_end(&ctx);
         self.parts = parts;
 
         self.ui_ms.push_back(t_ui.elapsed().as_secs_f64() * 1e3);
         if self.ui_ms.len() > 120 {
             self.ui_ms.pop_front();
-        }
-        #[cfg(feature = "dev")]
-        if let Some(b) = &mut self.bench {
-            b.frame(t_ui.elapsed().as_secs_f64() * 1e3);
         }
         // Keep drawing while read-ahead images are still being copied to the GPU; with no main
         // image drawn, the copies are moved along here.
@@ -1448,11 +1417,7 @@ impl eframe::App for App {
         if self.layers.slow_running() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        #[cfg(feature = "dev")]
-        let benching = self.bench.is_some();
-        #[cfg(not(feature = "dev"))]
-        let benching = false;
-        if benching || shown_pending || busy || self.layers.needs_repaint() {
+        if shown_pending || busy || self.layers.needs_repaint() {
             ctx.request_repaint();
         }
     }
@@ -1508,11 +1473,6 @@ fn main() -> eframe::Result {
     let args = parse_args();
     about::crash_message(!args.scripted());
     fsb_save::set_software(about::version_line());
-    #[cfg(feature = "dev")]
-    if args.dev.needs_file() && args.open.is_none() && args.paths.is_empty() {
-        eprintln!("This option needs a folder or file to open.");
-        std::process::exit(2);
-    }
     // Thumbnails go to disk only with --cache or when turned on in Settings.
     let thumbs_dir = prefs::thumbs_dir();
     if args.clear_cache {
@@ -1571,11 +1531,7 @@ fn main() -> eframe::Result {
     if args.offscreen {
         opts.viewport = opts.viewport.with_position([-4000.0, -3000.0]).with_active(false);
     }
-    #[cfg(feature = "dev")]
-    if args.dev.timed() {
-        // Measure real frame times, not the monitor's refresh interval.
-        opts.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
-    }
+    dev::window_options(&args.dev, &mut opts);
     eframe::run_native(
         identity::NAME,
         opts,

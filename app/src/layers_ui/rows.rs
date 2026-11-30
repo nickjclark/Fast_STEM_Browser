@@ -42,7 +42,7 @@ impl App {
             let l = st.layers[st.index(*id).unwrap()].clone();
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
             rows.push(rect);
-            self.layers.rects.insert(format!("row{d}"), rect);
+            self.layers.note_rect(format_args!("row{d}"), rect);
             let selected = selection.contains(id);
             let painter = ui.painter();
             if self.layers.drag_row == Some(*id) {
@@ -64,7 +64,7 @@ impl App {
             if eye_r.clicked() {
                 toggled = Some((*id, !l.on));
             }
-            self.layers.rects.insert(format!("eye{d}"), eye);
+            self.layers.note_rect(format_args!("eye{d}"), eye);
             // Delete.
             let del = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
             let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click()).on_hover_text("Delete");
@@ -75,7 +75,7 @@ impl App {
             if del_r.clicked() {
                 deleted = Some(*id);
             }
-            self.layers.rects.insert(format!("del{d}"), del);
+            self.layers.note_rect(format_args!("del{d}"), del);
             // A slow layer's Run or Stop, and its progress.
             let mut right = del.left() - 3.0;
             if l.filter.slow() {

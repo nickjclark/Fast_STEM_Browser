@@ -129,6 +129,18 @@ jobs:
             *.tar.gz
             *.deb
 
+  # The dev build (the test and timing options) and the programs in crates/devtools aren't part
+  # of a release, but are checked here so that they can't stop building unnoticed.
+  dev-builds:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check
+        run: |
+          cargo check -p fsb_app --features dev
+          cargo check -p fsb_devtools
+
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: [windows, macos, linux]

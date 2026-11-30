@@ -630,7 +630,6 @@ impl egui_wgpu::CallbackTrait for Paint {
         let stale = r.current[self.slot].as_ref().is_none_or(|c| c.0 != id || c.1.nframes != nframes || !(being_copied || c.1.complete.load(Ordering::Relaxed)));
         if stale {
             let g = self.on_gpu(r, id, nframes);
-            #[cfg(feature = "dev")]
             if g.complete.load(Ordering::Relaxed) {
                 crate::dev::trace::image_drawn(id.0);
             }
@@ -665,7 +664,6 @@ impl egui_wgpu::CallbackTrait for Paint {
                     wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
                 );
                 p.version = o.version;
-                #[cfg(feature = "dev")]
                 crate::dev::trace::preview_drawn(o.version);
             }
             queue.write_buffer(&r.gpu.ubuf, r.gpu.uniform_offset(self.slot, true) as u64, bytemuck::bytes_of(&o.u));

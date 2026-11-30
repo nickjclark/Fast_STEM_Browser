@@ -35,13 +35,13 @@
 | Tables saved as CSV | `csv_out.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
 | Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
-| The GPU image view and its shader | `view.rs` |
+| The GPU image view and its shader | `view.rs`; the shader and its numbers in `view/shader.rs`, which `draw_speed` builds too |
 | Colours, spacing and fonts | `style.rs` |
 | Saving and exporting | `save_ui.rs`, `pane_export.rs`; File › Export video in `video_out.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
 | The layers kept with the remembered settings | `layers_ui/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
-| Scripted checks, benchmark and screenshots | `dev/`, `layers_ui/scripts.rs`, and `FourDBench` in `fourd_ui/bench.rs`: built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given. The moments from a slider to the screen (T0 to T5) are noted by `dev/trace.rs`, from one line each in `layers_ui.rs`, `view.rs` and `fft_pane.rs` |
+| Scripted checks, benchmark and screenshots | `dev/`, with the checks that read a part's own state beside it: `layers_ui/scripts.rs`, `measure_ui/scripts.rs`, `save_ui/scripts.rs`, `fourd_ui/bench.rs`. Built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given. The window reaches them through the hooks in `dev/mod.rs` (the `dev` field of `App`, `dev_frame_start` and `dev_frame_end` in `ui`); `dev/off.rs` stands in without the feature. The moments from a slider to the screen (T0 to T5) are noted by `dev/trace.rs`, from one line each in `layers_ui.rs`, `view.rs` and `fft_pane.rs`; the places of controls by `dev/places.rs`, through `LayerPanel::note_rect` |
 
 **Rules:**
 - A panel's drawing function draws into the space it is given. It never creates a panel:

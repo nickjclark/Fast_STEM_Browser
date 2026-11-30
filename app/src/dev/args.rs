@@ -43,9 +43,12 @@ impl DevArgs {
     }
 }
 
+/// Said after `--help`.
+pub(crate) const HELP_NOTE: &str = "\n\nThis is a dev build: its test options are listed in CONTRIBUTING.md.";
+
 /// Reads one dev option, with `next` the word after it. Gives how many words after it were used,
 /// or None if `opt` is not one.
-pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Option<usize> {
+pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize>, String> {
     let d = &mut a.dev;
     let path = || Some(PathBuf::from(next));
     match opt {
@@ -80,11 +83,45 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Option<usize> {
         "--save-to" => d.save_to = path(),
         "--save-original" => d.save_original = true,
         "--save-all" => d.save_all = true,
-        _ => return None,
+        _ => return Ok(None),
     }
     let takes_value = !matches!(
         opt,
         "--recursive" | "--list" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--save-original" | "--save-all"
     );
-    Some(usize::from(takes_value))
+    Ok(Some(usize::from(takes_value)))
+}
+
+/// The whole command line read: a run that needs a folder or file must have one.
+pub(crate) fn check(a: &Args) -> Result<(), String> {
+    if a.dev.needs_file() && a.open.is_none() && a.paths.is_empty() {
+        return Err("This option needs a folder or file to open.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::args::{Cli, parse};
+    use std::path::PathBuf;
+
+    fn run(v: &[&str]) -> Result<Cli, String> {
+        parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_dev_build_reads_the_test_options() {
+        let Ok(Cli::Run(a)) = run(&["--bench", "out.json", "--select-name", "a.dm4", "--offscreen", "--size", "800x600", "folder"]) else { panic!() };
+        assert_eq!(a.dev.bench, Some(PathBuf::from("out.json")));
+        assert_eq!(a.select_name.as_deref(), Some("a.dm4"));
+        assert!(a.offscreen && a.scripted());
+        assert_eq!(a.size, Some((800.0, 600.0)));
+        assert!(a.paths.len() == 1 && a.paths[0].ends_with("folder"));
+    }
+
+    #[test]
+    fn a_run_that_needs_a_file_says_so() {
+        let e = run(&["--bench", "out.json"]).err().unwrap();
+        assert!(e.contains("needs a folder or file"), "{e}");
+    }
 }

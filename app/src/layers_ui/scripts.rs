@@ -1,16 +1,16 @@
-//! Scripted checks of the layers (`--bench-layers`, `--bench-video`, `--bench-pca`). Nothing
-//! here runs unless one of those options is given. Kept beside the layers because the
-//! checks read the panel's own state.
+//! Scripted checks of the layers (`--bench-layers`, `--bench-video`, `--bench-pca`), built only
+//! with the `dev` feature. Nothing here runs unless one of those options is given. Kept beside the
+//! layers because the checks read the panel's own state; what they keep between frames is in
+//! `App::dev`.
 
 use super::*;
-use crate::dev::trace;
-use crate::stats_json;
+use crate::dev::{places, stats_json, trace};
 use serde_json::json;
 
 impl App {
     /// The scripted timing and control test (`--bench-layers`).
     pub(crate) fn bench_layers_step(&mut self, ctx: &egui::Context) {
-        let Some(mut sc) = self.layers.script.take() else { return };
+        let Some(mut sc) = self.dev.script.take() else { return };
         let done = self.run_script(&mut sc, ctx);
         if done {
             // Impossible or missing timings fail the check: the file says why, and the program
@@ -26,7 +26,7 @@ impl App {
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.layers.script = Some(sc);
+        self.dev.script = Some(sc);
     }
 
     pub(crate) fn run_script(&mut self, sc: &mut Script, ctx: &egui::Context) -> bool {
@@ -174,7 +174,7 @@ impl App {
             }
             4 if el > 0.4 => {
                 // Drag the top row (last applied) to the bottom.
-                let (Some(a), Some(b)) = (self.layers.rects.get("row0").copied(), self.layers.rects.get("row2").copied()) else { return false };
+                let (Some(a), Some(b)) = (places::get("row0"), places::get("row2")) else { return false };
                 let from = a.center();
                 let to = Pos2::new(b.center().x, b.bottom() + 8.0);
                 sc.events = drag_events(from, to, 12);
@@ -183,7 +183,7 @@ impl App {
             5 if sc.events.is_empty() && el > 0.5 => {
                 let names: Vec<&str> = self.layers.stacks[&k].layers.iter().map(|l| l.filter.id()).collect();
                 sc.res.insert("reorder_top_row_to_bottom".into(), json!({"order_first_applied_first": names, "ok": names == ["flatten", "gaussian", "median"]}));
-                let e = self.layers.rects["eye0"].center();
+                let e = places::at("eye0").center();
                 sc.events = click_events(e);
                 sc.next(6);
             }
@@ -191,7 +191,7 @@ impl App {
                 // The eye of the top row (last applied, now "median") switched it off.
                 let off: Vec<&str> = self.layers.stacks[&k].layers.iter().filter(|l| !l.on).map(|l| l.filter.id()).collect();
                 sc.res.insert("eye_click".into(), json!({"switched_off": off, "ok": off == ["median"]}));
-                let e = self.layers.rects["del0"].center();
+                let e = places::at("del0").center();
                 sc.events = click_events(e);
                 sc.next(7);
             }
@@ -205,7 +205,7 @@ impl App {
                 sc.next(8);
             }
             8 if el > 0.3 => {
-                let Some(r) = self.layers.rects.get("slider0").copied() else { return false };
+                let Some(r) = places::get("slider0") else { return false };
                 sc.events = drag_events(Pos2::new(r.left() + r.width() * 0.3, r.center().y), Pos2::new(r.left() + r.width() * 0.7, r.center().y), 20);
                 sc.next(9);
             }
@@ -213,14 +213,15 @@ impl App {
                 let v = self.layers.stacks[&k].layers[1].params[0].num();
                 let full = self.layers.settled();
                 sc.res.insert("slider_drag_with_pointer".into(), json!({"sigma_before": sc.value0, "sigma_after": v, "ok": v != sc.value0, "full_result_after_release": full}));
-                let a = self.layers.rects["add"].center();
+                let group = self.layers.reg.grouped().into_iter().find(|g| g.1.iter().any(|f| f.id() == "sobel")).map(|g| g.0);
+                let a = group.and_then(|g| places::get(&format!("menu_{g}"))).unwrap_or_else(|| places::at("add")).center();
                 sc.value0 = self.layers.stacks[&k].layers.len() as f64;
                 sc.events = click_events_stay(a);
                 sc.next(10);
             }
             10 if sc.events.is_empty() && el > 0.3 => {
                 // The menu is open: click one of its items.
-                let Some(r) = self.layers.rects.get("add_sobel").copied() else {
+                let Some(r) = places::get("add_sobel") else {
                     sc.res.insert("add_menu".into(), json!({"ok": false, "why": "menu did not open"}));
                     sc.next(12);
                     return false;
@@ -232,19 +233,19 @@ impl App {
                 let st = &self.layers.stacks[&k];
                 let top = st.layers.last().map(|l| l.filter.id());
                 sc.res.insert("add_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("sobel")}));
-                sc.events = click_events(self.layers.rects["view_Before"].center());
+                sc.events = click_events(places::at("view_Before").center());
                 sc.next(12);
             }
             12 if sc.events.is_empty() && el > 0.2 => {
                 sc.res.insert("before_button".into(), json!({"ok": self.layers.cmp.mode == ViewMode::Before}));
                 self.layers.cmp.mode = ViewMode::After;
-                self.layers.rects.retain(|n, _| !n.starts_with("add_"));
+                places::forget_if(|n| n.starts_with("add_"));
                 sc.value0 = self.layers.stacks[&k].layers.len() as f64;
-                sc.events = click_events_stay(self.layers.rects["filters_menu"].center());
+                sc.events = click_events_stay(places::at("filters_menu").center());
                 sc.next(14);
             }
             14 if sc.events.is_empty() && el > 0.25 => {
-                let Some(r) = self.layers.rects.get("add_fourier_noise").copied() else {
+                let Some(r) = places::get("add_fourier_noise") else {
                     sc.res.insert("filters_menu".into(), json!({"ok": false, "why": "Filters menu did not open"}));
                     sc.next(16);
                     return false;
@@ -265,12 +266,12 @@ impl App {
                 let l = Layer::new(self.layers.reg.get("fft").unwrap(), &src.info);
                 sc.value0 = l.params[2].num();
                 self.layers.selected = Some(st.add(l));
-                self.layers.rects.remove("cut2");
+                places::forget("cut2");
                 self.layers.dirty = true;
                 sc.next(17);
             }
             17 if el > 0.5 => {
-                let Some(r) = self.layers.rects.get("cut2").copied() else {
+                let Some(r) = places::get("cut2") else {
                     sc.res.insert("fft_plot_cutoff_drag".into(), json!({"ok": false, "why": "no cut-off line drawn"}));
                     sc.next(19);
                     return false;
@@ -285,11 +286,11 @@ impl App {
                 // The band's slider: its upper handle dragged right, past the end of the track. The
                 // sections above the filters are folded, as a user would, so that it is in view.
                 (self.col.info, self.col.small, self.col.display) = (false, false, false);
-                self.layers.rects.remove("range2");
+                places::forget("range2");
                 sc.next(51);
             }
             51 if el > 0.4 => {
-                let Some(r) = self.layers.rects.get("range2").copied() else {
+                let Some(r) = places::get("range2") else {
                     sc.res.insert("fft_band_slider".into(), json!({"ok": false, "why": "no band slider in the row"}));
                     (self.col.info, self.col.small, self.col.display) = (true, true, true);
                     sc.next(19);
@@ -383,12 +384,12 @@ impl App {
                 // A line profile dragged slowly: the panel under the image keeps its height.
                 self.measure.tool = Some(crate::measure_ui::Tool::Profile);
                 let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
-                sc.value0 = self.layers.rects.get("measure_panel").map_or(0.0, |r| r.height() as f64);
+                sc.value0 = places::get("measure_panel").map_or(0.0, |r| r.height() as f64);
                 sc.events = drag_events(r.center() + Vec2::new(-150.0, 60.0), r.center() + Vec2::new(150.0, 60.0), 60);
                 sc.next(36);
             }
             36 if sc.events.is_empty() && el > 0.3 => {
-                let h = self.layers.rects.get("measure_panel").map_or(0.0, |r| r.height() as f64);
+                let h = places::get("measure_panel").map_or(0.0, |r| r.height() as f64);
                 let profiles = self.measure_list().iter().filter(|m| m.0 == crate::measure_ui::Tool::Profile).count();
                 sc.res.insert("measure_panel_keeps_height".into(), json!({"before": sc.value0, "after": h, "profiles": profiles, "ok": profiles == 1 && sc.value0 > 0.0 && (h - sc.value0).abs() < 2.0}));
                 // Right-click on the profile's line: its menu, then Delete.
@@ -397,11 +398,11 @@ impl App {
                 let at = r.center() + Vec2::new(20.0, 60.0);
                 let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
                 sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
-                self.layers.rects.remove("measure_delete");
+                places::forget("measure_delete");
                 sc.next(37);
             }
             37 if sc.events.is_empty() && el > 0.3 => {
-                let Some(r) = self.layers.rects.get("measure_delete").copied() else {
+                let Some(r) = places::get("measure_delete") else {
                     sc.res.insert("measure_right_click_delete".into(), json!({"ok": false, "why": "no menu"}));
                     self.measure.tool = None;
                     sc.next(26);
@@ -455,7 +456,7 @@ impl App {
             }
             42 if el > 0.5 => {
                 // The small pane's zoom buttons: Fit, then 1:1.
-                let Some(r) = self.layers.rects.get("small_fft_Fit").copied() else {
+                let Some(r) = places::get("small_fft_Fit") else {
                     sc.res.insert("fft_zoom_buttons".into(), json!({"ok": false, "why": "no Fit button on the small pane"}));
                     sc.next(26);
                     return false;
@@ -475,7 +476,7 @@ impl App {
                 let fit = self.fft.view_of(&m).span / (m.nyquist() * unit);
                 sc.value0 = fit;
                 sc.value1 = rect.width().min(rect.height()) as f64;
-                let Some(r) = self.layers.rects.get("small_fft_1:1").copied() else { return false };
+                let Some(r) = places::get("small_fft_1:1") else { return false };
                 sc.events = click_events(r.center());
                 sc.next(44);
             }
@@ -562,12 +563,12 @@ impl App {
                 let at = r.center() + Vec2::new(110.0, -100.0);
                 let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
                 sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
-                self.layers.rects.remove("measure_delete");
+                places::forget("measure_delete");
                 sc.value0 = regions.len() as f64;
                 sc.next(68);
             }
             68 if sc.events.is_empty() && el > 0.3 => {
-                let Some(r) = self.layers.rects.get("measure_delete").copied() else {
+                let Some(r) = places::get("measure_delete") else {
                     sc.res.insert("shape_delete".into(), json!({"ok": false, "why": "no menu"}));
                     sc.next(26);
                     return false;
@@ -591,12 +592,12 @@ impl App {
                 let l = Layer::new(self.layers.reg.get("patch_pca").unwrap(), &src.info);
                 let id = st.add(l);
                 self.layers.set_selection(vec![id]);
-                self.layers.rects.retain(|n, _| !n.starts_with("view_") && !n.starts_with("slider"));
+                places::forget_if(|n| n.starts_with("view_") || n.starts_with("slider"));
                 self.layers.dirty = true;
                 sc.next(27);
             }
             27 if el > 0.5 => {
-                let Some(r) = self.layers.rects.get("view_Peaks").copied() else {
+                let Some(r) = places::get("view_Peaks") else {
                     sc.res.insert("pca_peaks_view".into(), json!({"ok": false, "why": "no Peaks button on the bar"}));
                     sc.next(31);
                     return false;
@@ -610,7 +611,7 @@ impl App {
                 let view = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
                 sc.res.insert("pca_peaks_view".into(), json!({"peaks": n, "ok": view && n.is_some_and(|n| n > 0)}));
                 sc.value0 = n.unwrap_or(0) as f64;
-                let Some(r) = self.layers.rects.get("slider1").copied() else {
+                let Some(r) = places::get("slider1") else {
                     sc.res.insert("pca_peaks_follow_distance".into(), json!({"ok": false, "why": "no Peak distance slider"}));
                     sc.next(31);
                     return false;
@@ -647,21 +648,21 @@ impl App {
                 sc.next(46);
             }
             46 if sc.events.is_empty() && el > 0.2 => {
-                let e = self.layers.rects.get("cursor_echo").copied().filter(|r| r.is_positive());
+                let e = places::get("cursor_echo").filter(|r| r.is_positive());
                 let ok = e.is_some_and(|r| (r.center().x as f64 - sc.value0).abs() < 1.5 && (r.center().y as f64 - sc.value1).abs() < 1.5);
                 sc.res.insert("cursor_echo".into(), json!({"echo": e.map(|r| [r.center().x, r.center().y]), "expected": [sc.value0, sc.value1], "ok": ok}));
                 self.layers.cmp.mode = ViewMode::After;
                 // Run Patch-PCA, for its component bar.
                 let id = self.layers.selected_one().unwrap_or(0);
                 self.layers.slow_want.insert(id);
-                self.layers.rects.remove("component_plot");
+                places::forget("component_plot");
                 sc.next(47);
             }
             47 => {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let done = self.layers.engine.slow_status(id).is_some_and(|x| x.complete && !x.running);
                 let scree = self.layers.engine.slow_detail(id).map_or(0, |d| d.0.scree.len());
-                let plot = self.layers.rects.get("component_plot").copied();
+                let plot = places::get("component_plot");
                 if let (true, Some(r)) = (done && scree > 4 && el > 0.5, plot) {
                     // The handle dragged to three components.
                     let area = r.shrink2(Vec2::new(4.0, 6.0));
@@ -680,10 +681,10 @@ impl App {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let st = &self.layers.stacks[&k];
                 let kept = st.layers[st.index(id).unwrap()].params[fsb_engine::layers::pca_layer::COMPONENTS_PARAM].num();
-                let plot = self.layers.rects.get("component_plot").map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
+                let plot = places::get("component_plot").map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
                 sc.res.insert("component_handle".into(), json!({"kept_after_drag": kept, "plot": plot, "ok": kept == 3.0}));
                 // A click on the second bar: that component's map.
-                let Some(r) = self.layers.rects.get("component_plot").copied() else { sc.next(31); return false };
+                let Some(r) = places::get("component_plot") else { sc.next(31); return false };
                 let area = r.shrink2(Vec2::new(4.0, 6.0));
                 let bw = area.width() / sc.value0 as f32;
                 sc.events = click_events(Pos2::new(area.left() + 1.5 * bw, area.center().y));
@@ -698,7 +699,7 @@ impl App {
             }
             31 => {
                 // The Original row: a click shows the file's own image, a second goes back.
-                let Some(r) = self.layers.rects.get("original").copied() else {
+                let Some(r) = places::get("original") else {
                     sc.res.insert("original_row".into(), json!({"ok": false, "why": "no Original row"}));
                     sc.next(35);
                     return false;
@@ -708,7 +709,7 @@ impl App {
             }
             32 if sc.events.is_empty() && el > 0.3 => {
                 let (on, raw) = (self.layers.original_selected(), !self.layers.showing_result());
-                let r = self.layers.rects["original"];
+                let r = places::at("original");
                 sc.events = click_events(r.center());
                 sc.value0 = f64::from(u8::from(on && raw));
                 sc.next(33);
@@ -726,17 +727,24 @@ impl App {
 
     /// Scripted pointer events, delivered one per frame.
     pub(crate) fn script_events(&mut self, raw: &mut egui::RawInput) {
-        if let Some(b) = &mut self.layers.video_bench {
+        if let Some(b) = &mut self.dev.video {
             if !b.events.is_empty() {
                 raw.events.extend(b.events.remove(0));
             }
         }
-        if let Some(sc) = &mut self.layers.script {
+        if let Some(sc) = &mut self.dev.script {
             if let Some(ev) = sc.events.first().cloned() {
                 sc.events.remove(0);
                 raw.events.extend(ev);
             }
         }
+    }
+}
+
+impl LayerPanel {
+    /// The selected layer's extras are still being worked out.
+    pub(crate) fn tool_busy(&self) -> bool {
+        self.extras.bragg.job.is_some() || self.extras.data_job.is_some()
     }
 }
 
@@ -789,6 +797,7 @@ pub(crate) struct Script {
 impl Script {
     pub(crate) fn new(out: std::path::PathBuf) -> Self {
         trace::start();
+        places::start();
         Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default(), release: Instant::now(), moved_at: Instant::now(), slow: false, problems: vec![] }
     }
     pub(crate) fn next(&mut self, s: u32) {
@@ -831,7 +840,7 @@ pub(crate) fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
 
 impl App {
     pub(crate) fn bench_video_step(&mut self, ctx: &egui::Context) {
-        let Some(mut b) = self.layers.video_bench.take() else { return };
+        let Some(mut b) = self.dev.video.take() else { return };
         ctx.request_repaint();
         let done = self.video_script(&mut b);
         if done {
@@ -840,7 +849,7 @@ impl App {
             println!("{text}");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.layers.video_bench = Some(b);
+        self.dev.video = Some(b);
     }
 
     pub(crate) fn video_script(&mut self, b: &mut VideoBench) -> bool {
@@ -981,9 +990,15 @@ pub(crate) struct PcaBench {
     pub(crate) done: usize,
 }
 
+impl PcaBench {
+    pub(crate) fn new(out: std::path::PathBuf) -> Self {
+        PcaBench { out, step: 0, t: Instant::now(), t0: Instant::now(), first: None, res: Default::default(), done: 0 }
+    }
+}
+
 impl App {
     pub(crate) fn bench_pca_step(&mut self, ctx: &egui::Context) {
-        let Some(mut b) = self.layers.pca_bench.take() else { return };
+        let Some(mut b) = self.dev.pca.take() else { return };
         ctx.request_repaint();
         if self.pca_script(&mut b) {
             let text = serde_json::to_string_pretty(&serde_json::Value::Object(b.res.clone())).unwrap();
@@ -991,7 +1006,7 @@ impl App {
             println!("{text}");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.layers.pca_bench = Some(b);
+        self.dev.pca = Some(b);
     }
 
     pub(crate) fn pca_script(&mut self, b: &mut PcaBench) -> bool {
