@@ -11,6 +11,7 @@ use std::sync::Arc;
 use hdf5_pure::DType;
 use serde_json::Value;
 
+use super::store::{Backing, Store};
 use super::{EnergyAxis, Result, SpectrumError as E};
 use crate::reader::Px;
 use crate::reader::velox::{Velox, display_labels, json_column, json_columns, num};
@@ -43,6 +44,8 @@ pub(super) fn read_exact_at(f: &File, mut off: u64, mut buf: &mut [u8]) -> std::
 pub enum LossKind {
     LowLoss,
     CoreLoss,
+    /// Not EELS: X-rays (EDS).
+    Eds,
 }
 
 impl LossKind {
@@ -50,6 +53,7 @@ impl LossKind {
         match self {
             LossKind::LowLoss => "LowLoss",
             LossKind::CoreLoss => "CoreLoss",
+            LossKind::Eds => "EDS",
         }
     }
 }
@@ -96,39 +100,6 @@ pub struct Acquisition {
     pub intensity_offset: Option<f64>,
     /// How many energy ranges were recorded together.
     pub energy_ranges: Option<u64>,
-}
-
-/// The cube's location in the file.
-pub(super) struct Store {
-    /// Handles to the file, each reading thread using one: on Windows reads through one handle
-    /// take turns, whatever the number of threads.
-    pub files: Vec<File>,
-    /// File offset of each scan row. `None`: the row was never written and reads as zero.
-    pub rows: Vec<Option<u64>>,
-    pub px: Px,
-    pub ne: usize,
-}
-
-impl Store {
-    pub fn spectrum_bytes(&self) -> usize {
-        self.ne * self.px.bytes()
-    }
-
-    /// Read `w` spectra of scan row `y` from column `x`.
-    pub fn read(&self, y: usize, x: usize, w: usize, out: &mut [u8]) -> Result<()> {
-        debug_assert_eq!(out.len(), w * self.spectrum_bytes());
-        match self.rows[y] {
-            None => out.fill(0),
-            Some(a) => read_exact_at(&self.files[rayon::current_thread_index().unwrap_or(0) % self.files.len()], a + (x * self.spectrum_bytes()) as u64, out).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                    E::Damaged("the file ended early while reading it".into())
-                } else {
-                    E::Unreadable(e.to_string())
-                }
-            })?,
-        }
-        Ok(())
-    }
 }
 
 /// One EELS spectrum image.
@@ -211,8 +182,11 @@ pub struct SpectrumFile {
     /// The EELS cubes, lowest energy first.
     pub signals: Vec<EelsSignal>,
     pub images: Vec<ImageInfo>,
-    /// EDS data in the file. It is not read.
+    /// EDS data in the file.
     pub eds: EdsContent,
+    /// The EDS spectrum image, when the file holds its detector streams: decoded by
+    /// [`SpectrumFile::read_eds`].
+    pub eds_si: Option<super::eds::EdsStreams>,
 }
 
 impl SpectrumFile {
@@ -226,6 +200,7 @@ impl SpectrumFile {
                 let kind = match s.kind {
                     LossKind::LowLoss => "EELS low-loss",
                     LossKind::CoreLoss => "EELS core-loss",
+                    LossKind::Eds => "EDS",
                 };
                 let e = &s.energy;
                 let range = if e.calibrated {
@@ -237,8 +212,10 @@ impl SpectrumFile {
                 format!("{kind}: {} × {} px, {range}{missing}", s.nx, s.ny)
             })
             .collect();
-        if self.eds.any() {
-            out.push(format!("EDS: {} (not supported)", self.eds.describe()));
+        match &self.eds_si {
+            Some(e) => out.push(e.summary()),
+            None if self.eds.any() => out.push(format!("EDS: {} (not supported)", self.eds.describe())),
+            None => {}
         }
         out
     }
@@ -254,9 +231,17 @@ fn round3(v: f64) -> String {
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
-/// Open a Velox file and describe its spectrum images, without reading the cubes.
-/// An online-only file is refused unopened.
+/// Open a file and describe its spectrum images. A Velox file's EELS cubes are read from the file
+/// as they are asked for, and its EDS streams decoded by [`SpectrumFile::read_eds`]; a DM file's
+/// cube is read into memory here. An online-only file is refused unopened.
 pub fn open(path: &Path) -> Result<SpectrumFile> {
+    if crate::formats::of(path).is_some_and(|f| f.extensions().contains(&"dm3")) {
+        let info = std::fs::metadata(path).map_err(|e| E::Unreadable(e.to_string()))?;
+        if crate::listing::online_only(&info) {
+            return Err(E::OnlineOnly);
+        }
+        return super::dm::open(path, info.len());
+    }
     let len = checked(path)?;
     // The HDF5 parser meets damaged files here first: a crash in it is that file's error.
     let run = std::panic::AssertUnwindSafe(|| {
@@ -273,7 +258,7 @@ fn checked(path: &Path) -> Result<u64> {
     if crate::listing::online_only(&info) {
         return Err(E::OnlineOnly);
     }
-    if !crate::formats::of(path).is_some_and(|f| f.spectra()) {
+    if !crate::formats::of(path).is_some_and(|f| f.spectra() && f.extensions().contains(&"emd")) {
         return Err(E::NotEmd);
     }
     let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
@@ -405,11 +390,12 @@ fn eds_content(h: &hdf5_pure::File) -> EdsContent {
 fn parse(h: &hdf5_pure::File, path: &Path, len: u64, handles: bool) -> Result<SpectrumFile> {
     let eds = eds_content(h);
     let cube_ids = h.group(EELS_GROUP).ok().and_then(|g| g.groups().ok()).unwrap_or_default();
-    if cube_ids.is_empty() {
-        return Err(if eds.any() { E::EdsOnly(eds.describe()) } else { E::NoSpectrumImage });
-    }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut images = read_images(h);
+    let eds_si = super::eds::describe(h, &stem, &images);
+    if cube_ids.is_empty() && eds_si.is_none() {
+        return Err(if eds.any() { E::EdsOnly(eds.describe()) } else { E::NoSpectrumImage });
+    }
     let mut parsed = Vec::with_capacity(cube_ids.len());
     for id in &cube_ids {
         parsed.push(parse_cube(h, path, id, &stem, len, handles)?);
@@ -436,7 +422,7 @@ fn parse(h: &hdf5_pure::File, path: &Path, len: u64, handles: bool) -> Result<Sp
         calibrate(s, &images);
     }
     parsed.sort_by(|a, b| a.energy.offset.total_cmp(&b.energy.offset));
-    Ok(SpectrumFile { path: path.to_path_buf(), file_size: len, signals: parsed, images, eds })
+    Ok(SpectrumFile { path: path.to_path_buf(), file_size: len, signals: parsed, images, eds, eds_si })
 }
 
 /// Choose the pixel size, from the best evidence the file holds.
@@ -573,7 +559,7 @@ fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64, 
     } else {
         Vec::new()
     };
-    let store = Store { files, rows, px, ne };
+    let store = Store { px, nx, ne, data: Backing::File { files, rows } };
     let spatial = Spatial { dx: 1.0, dy: 1.0, unit: "px".into(), source: SpatialSource::None, field_over_size: None };
     Ok(EelsSignal { id: id.to_string(), title, kind, nx, ny, ne, px, energy, spatial, acquisition, missing_rows, notes, metadata: meta, store })
 }

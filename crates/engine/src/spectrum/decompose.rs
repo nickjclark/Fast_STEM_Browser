@@ -23,11 +23,12 @@ impl PcaRegion {
     }
 }
 
-/// Spectra of a region, read from the file in scan order.
+/// Spectra of a region, read from the file in scan order, `bin` channels added into one.
 struct RegionRows<'a> {
     signal: &'a EelsSignal,
     rect: Rect,
     channels: Range<usize>,
+    bin: usize,
 }
 
 impl RowSource for RegionRows<'_> {
@@ -35,10 +36,10 @@ impl RowSource for RegionRows<'_> {
         self.rect.pixels()
     }
     fn n_cols(&self) -> usize {
-        self.channels.len()
+        self.channels.len() / self.bin
     }
     fn read(&self, start: usize, out: &mut [f32]) -> std::result::Result<(), String> {
-        let (w, nc) = (self.rect.w, self.channels.len());
+        let (w, nc) = (self.rect.w, self.n_cols());
         // Split the output at scan-row boundaries.
         let mut pieces: Vec<(usize, usize, &mut [f32])> = Vec::new();
         let (mut rest, mut i) = (out, start);
@@ -56,14 +57,23 @@ impl RowSource for RegionRows<'_> {
 
 impl RegionRows<'_> {
     fn read_piece(&self, row: usize, col: usize, out: &mut [f32]) -> Result<()> {
-        let nc = self.channels.len();
+        let nc = self.n_cols();
         let take = out.len() / nc;
         let store = &self.signal.store;
         let (b, sb) = (self.signal.px.bytes(), store.spectrum_bytes());
         let mut buf = vec![0u8; take * sb];
         store.read(self.rect.y + row, self.rect.x + col, take, &mut buf)?;
+        let mut one = vec![0.0f32; nc * self.bin];
+        let a = self.channels.start * b;
         for (o, sp) in out.chunks_exact_mut(nc).zip(buf.chunks_exact(sb)) {
-            to_f32(self.signal.px, &sp[self.channels.start * b..self.channels.end * b], o);
+            if self.bin == 1 {
+                to_f32(self.signal.px, &sp[a..a + nc * b], o);
+            } else {
+                to_f32(self.signal.px, &sp[a..a + nc * self.bin * b], &mut one);
+                for (v, g) in o.iter_mut().zip(one.chunks_exact(self.bin)) {
+                    *v = g.iter().sum();
+                }
+            }
         }
         Ok(())
     }
@@ -121,6 +131,8 @@ fn advice(p: &SpectrumPca) -> ComponentAdvice {
 /// A finished PCA of a region of a cube. Positions and channels are relative to the region.
 pub struct SpectrumDecomposition {
     pub region: PcaRegion,
+    /// Channels added into one before the PCA (1: none); `energy` is the binned axis.
+    pub bin: usize,
     /// The energy axis of the region's channels.
     pub energy: EnergyAxis,
     pub pca: SpectrumPca,
@@ -132,12 +144,23 @@ pub struct SpectrumDecomposition {
 /// Decompose a cube or a region of one, within `settings.memory_limit`. The cube is read a block
 /// at a time and is never held in memory.
 pub fn decompose(signal: &EelsSignal, region: &PcaRegion, settings: &SpectrumSettings, ctl: &Control) -> Result<SpectrumDecomposition> {
+    decompose_binned(signal, region, 1, settings, ctl)
+}
+
+/// As [`decompose`], with every `bin` channels added into one first (the region's channels are
+/// cut to a whole number of bins). For many channels, such as the 4096 of EDS, it makes the PCA
+/// much quicker.
+pub fn decompose_binned(signal: &EelsSignal, region: &PcaRegion, bin: usize, settings: &SpectrumSettings, ctl: &Control) -> Result<SpectrumDecomposition> {
     region.rect.check(signal.nx, signal.ny)?;
     signal.check_channels(&region.channels)?;
-    if region.rect.pixels() < 2 || region.channels.len() < 2 {
+    let bin = bin.max(1);
+    let mut region = region.clone();
+    region.channels.end = region.channels.start + region.channels.len() / bin * bin;
+    let region = &region;
+    if region.rect.pixels() < 2 || region.channels.len() / bin < 2 {
         return Err(E::Invalid("PCA needs at least 2 spectra of at least 2 channels".into()));
     }
-    let src = RegionRows { signal, rect: region.rect, channels: region.channels.clone() };
+    let src = RegionRows { signal, rect: region.rect, channels: region.channels.clone(), bin };
     let pca = spectrum::fit(&src, region.rect.w, region.rect.h, settings, ctl)?;
     let mut notes = Vec::new();
     if !pca.decomposition.exact {
@@ -150,7 +173,43 @@ pub fn decompose(signal: &EelsSignal, region: &PcaRegion, settings: &SpectrumSet
         notes.push(format!("{} scan rows of this cube were never recorded and count as empty spectra.", signal.missing_rows));
     }
     let advice = advice(&pca);
-    Ok(SpectrumDecomposition { region: region.clone(), energy: signal.energy.crop(&region.channels), pca, advice, notes })
+    Ok(SpectrumDecomposition { region: region.clone(), bin, energy: binned_axis(&signal.energy, &region.channels, bin), pca, advice, notes })
+}
+
+/// The energy axis of `channels` with every `bin` added into one, each bin at its middle.
+pub fn binned_axis(e: &EnergyAxis, channels: &Range<usize>, bin: usize) -> EnergyAxis {
+    let c = e.crop(channels);
+    let bin = bin.max(1);
+    EnergyAxis { offset: c.offset + (bin - 1) as f64 / 2.0 * c.dispersion, dispersion: c.dispersion * bin as f64, channels: c.channels / bin, ..c }
+}
+
+impl EelsSignal {
+    /// A spectrum image made of components: the sum of each of `spectra` (on `energy`) times its
+    /// map (one value per scan position of this cube), as rebuilt from PCA or NMF. It is read like
+    /// any spectrum image, worked out where it is read.
+    pub fn from_components(&self, energy: EnergyAxis, spectra: Vec<Vec<f32>>, maps: Vec<Vec<f32>>, what: &str) -> Result<EelsSignal> {
+        let n = self.nx * self.ny;
+        if spectra.len() != maps.len() || spectra.is_empty() || spectra.iter().any(|s| s.len() != energy.channels) || maps.iter().any(|m| m.len() != n) {
+            return Err(E::Invalid("the components don't match this spectrum image".into()));
+        }
+        let ne = energy.channels;
+        Ok(EelsSignal {
+            id: self.id.clone(),
+            title: format!("{} {what}", self.title),
+            kind: self.kind,
+            nx: self.nx,
+            ny: self.ny,
+            ne,
+            px: crate::reader::Px::F32,
+            energy,
+            spatial: self.spatial.clone(),
+            acquisition: self.acquisition.clone(),
+            missing_rows: 0,
+            notes: Vec::new(),
+            metadata: self.metadata.clone(),
+            store: super::store::Store { px: crate::reader::Px::F32, nx: self.nx, ne, data: super::store::Backing::Rank { spectra, maps } },
+        })
+    }
 }
 
 impl SpectrumDecomposition {
@@ -192,6 +251,23 @@ impl SpectrumDecomposition {
         Ok((0..count).collect())
     }
 
+    /// The cube rebuilt from the first `count` components, read like any spectrum image. The PCA
+    /// must cover the whole scan of `signal`, the cube it was made from.
+    pub fn rebuilt(&self, signal: &EelsSignal, count: usize) -> Result<EelsSignal> {
+        let comps = self.first(count)?;
+        if self.region.rect != Rect::full(signal.nx, signal.ny) {
+            return Err(E::Invalid("only a PCA of the whole scan can be rebuilt".into()));
+        }
+        // The spectrum PCA is not centred: the cube is the sum of each map times its spectrum,
+        // both already in data units (the Poisson weighting undone).
+        if self.pca.decomposition.mean.is_some() {
+            return Err(E::Invalid("a centred PCA can't be rebuilt as components".into()));
+        }
+        let spectra = comps.iter().map(|&k| self.pca.spectrum(k)).collect();
+        let maps = comps.iter().map(|&k| self.pca.map(k)).collect();
+        signal.from_components(self.energy.clone(), spectra, maps, &format!("rebuilt from {count}"))
+    }
+
     /// The spectrum at a region position, rebuilt from the first `count` components.
     pub fn rebuild_spectrum(&self, x: usize, y: usize, count: usize) -> Result<Vec<f32>> {
         Rect { x, y, w: 1, h: 1 }.check(self.region.rect.w, self.region.rect.h)?;
@@ -202,7 +278,7 @@ impl SpectrumDecomposition {
     /// first `count` components. Call it block by block to write a large cube without holding it.
     pub fn rebuild_block(&self, start: usize, count: usize, out: &mut [f32]) -> Result<()> {
         let comps = self.first(count)?;
-        let ne = self.region.channels.len();
+        let ne = self.energy.channels;
         if out.len() % ne != 0 || start + out.len() / ne > self.region.rect.pixels() {
             return Err(E::Invalid("the block doesn't fit the region".into()));
         }
@@ -214,7 +290,7 @@ impl SpectrumDecomposition {
     /// are relative to the region. Costs one multiply per pixel per component, whatever the width.
     pub fn rebuild_window(&self, channels: Range<usize>, count: usize) -> Result<Vec<f64>> {
         self.first(count)?;
-        if channels.start >= channels.end || channels.end > self.region.channels.len() {
+        if channels.start >= channels.end || channels.end > self.energy.channels {
             return Err(E::Invalid("those channels are outside this region".into()));
         }
         let d = &self.pca.decomposition;

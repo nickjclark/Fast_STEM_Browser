@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 
+use super::store::Backing;
 use super::velox::EelsSignal;
 use super::{Control, Rect, Result, SpectrumError as E};
 use crate::reader::Px;
@@ -91,6 +92,9 @@ impl EelsSignal {
     /// The summed spectrum of a rectangle. Use `Rect::full` for the whole image.
     pub fn sum_spectrum(&self, rect: Rect, memory_limit: usize, ctl: &Control) -> Result<Vec<f64>> {
         rect.check(self.nx, self.ny)?;
+        if let Some(s) = self.quick_sum(rect, ctl)? {
+            return Ok(s);
+        }
         let row_bytes = rect.w * self.store.spectrum_bytes();
         let per = rows_per_section(rect.h, row_bytes.saturating_add(self.ne.saturating_mul(8)), memory_limit, "Summing spectra")?;
         let done = AtomicUsize::new(0);
@@ -139,8 +143,80 @@ impl EelsSignal {
         }
     }
 
+    /// The summed spectrum of a rectangle of events or components, without reading whole
+    /// spectra; `None` for a cube stored as numbers.
+    fn quick_sum(&self, rect: Rect, ctl: &Control) -> Result<Option<Vec<f64>>> {
+        match &self.store.data {
+            Backing::Events { starts, ch } => {
+                let parts = (rect.y..rect.y + rect.h)
+                    .into_par_iter()
+                    .map(|y| -> Result<Vec<f64>> {
+                        stop(ctl)?;
+                        let mut acc = vec![0.0f64; self.ne];
+                        let (a, b) = (starts[y * self.nx + rect.x] as usize, starts[y * self.nx + rect.x + rect.w] as usize);
+                        for &c in &ch[a..b] {
+                            acc[c as usize] += 1.0;
+                        }
+                        Ok(acc)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mut out = vec![0.0f64; self.ne];
+                for p in parts {
+                    out.iter_mut().zip(&p).for_each(|(o, v)| *o += v);
+                }
+                Ok(Some(out))
+            }
+            Backing::Rank { spectra, maps } => {
+                stop(ctl)?;
+                let mut out = vec![0.0f64; self.ne];
+                for (sp, m) in spectra.iter().zip(maps) {
+                    let w: f64 = (rect.y..rect.y + rect.h).map(|y| m[y * self.nx + rect.x..y * self.nx + rect.x + rect.w].iter().map(|&v| v as f64).sum::<f64>()).sum();
+                    out.iter_mut().zip(sp).for_each(|(o, &p)| *o += w * p as f64);
+                }
+                Ok(Some(out))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether energy windows and sums are quick without an [`EnergyIndex`]: events and
+    /// components are added up where they are, without reading whole spectra.
+    pub fn quick_windows(&self) -> bool {
+        matches!(self.store.data, Backing::Events { .. } | Backing::Rank { .. })
+    }
+
+    /// Memory this cube's numbers take in the program: none when they are read from the file.
+    pub fn memory_bytes(&self) -> usize {
+        self.store.memory_bytes()
+    }
+
     /// Add the sum over each channel range to `out`, one value per pixel of `rect`.
     fn add_windows(&self, rect: Rect, ranges: &[Range<usize>], out: &mut [f64], memory_limit: usize, ctl: &Control) -> Result<()> {
+        match &self.store.data {
+            Backing::Events { starts, ch } => {
+                return out.par_chunks_mut(rect.w).enumerate().try_for_each(|(r, line)| -> Result<()> {
+                    stop(ctl)?;
+                    for (k, o) in line.iter_mut().enumerate() {
+                        let i = (rect.y + r) * self.nx + rect.x + k;
+                        let n = ch[starts[i] as usize..starts[i + 1] as usize].iter().filter(|&&c| ranges.iter().any(|g| g.contains(&(c as usize)))).count();
+                        *o += n as f64;
+                    }
+                    Ok(())
+                });
+            }
+            Backing::Rank { spectra, maps } => {
+                stop(ctl)?;
+                let w: Vec<f64> = spectra.iter().map(|sp| ranges.iter().map(|g| sp[g.clone()].iter().map(|&v| v as f64).sum::<f64>()).sum()).collect();
+                out.par_chunks_mut(rect.w).enumerate().for_each(|(r, line)| {
+                    for (k, o) in line.iter_mut().enumerate() {
+                        let i = (rect.y + r) * self.nx + rect.x + k;
+                        *o += maps.iter().zip(&w).map(|(m, &w)| m[i] as f64 * w).sum::<f64>();
+                    }
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
         let row_bytes = rect.w * self.store.spectrum_bytes();
         let per = rows_per_section(rect.h, row_bytes, memory_limit, "Reading this energy window")?;
         let b = self.px.bytes();

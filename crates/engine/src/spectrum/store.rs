@@ -1,0 +1,100 @@
+//! Where a cube's numbers are: in the file (Velox EELS, one chunk per scan row), in memory
+//! (DM spectrum images, turned round so each spectrum is in one piece), as X-ray events (Velox
+//! EDS, decoded from its stream) or as components (a cube rebuilt from PCA or NMF).
+//!
+//! Every kind reads the same way, a run of whole spectra of one scan row at a time; events and
+//! components also have quicker paths for sums and energy windows (`access.rs`).
+
+use std::fs::File;
+
+use super::{Result, SpectrumError as E};
+use crate::reader::Px;
+
+/// A cube's numbers. `nx` spectra make a scan row; each spectrum has `ne` values of `px`.
+pub(super) struct Store {
+    pub px: Px,
+    pub nx: usize,
+    pub ne: usize,
+    pub data: Backing,
+}
+
+pub(super) enum Backing {
+    /// In the file. `files`: handles to it, each reading thread using one (on Windows reads
+    /// through one handle take turns). `rows`: the file offset of each scan row; `None` for a
+    /// row that was never written, which reads as zero.
+    File { files: Vec<File>, rows: Vec<Option<u64>> },
+    /// In memory: scan row, scan column, energy, as `px` values.
+    Dense(Vec<u8>),
+    /// X-ray events: the channel of every count, pixel after pixel (pixel `i` has
+    /// `ch[starts[i]..starts[i + 1]]`). Read as 32-bit counts.
+    Events { starts: Vec<u64>, ch: Vec<u16> },
+    /// The sum of components: each spectrum (`ne` values) times its map (one value per scan
+    /// position). Read as 32-bit floats.
+    Rank { spectra: Vec<Vec<f32>>, maps: Vec<Vec<f32>> },
+}
+
+impl Store {
+    pub fn spectrum_bytes(&self) -> usize {
+        self.ne * self.px.bytes()
+    }
+
+    /// Read `w` spectra of scan row `y` from column `x`.
+    pub fn read(&self, y: usize, x: usize, w: usize, out: &mut [u8]) -> Result<()> {
+        debug_assert_eq!(out.len(), w * self.spectrum_bytes());
+        let sb = self.spectrum_bytes();
+        match &self.data {
+            Backing::File { files, rows } => match rows[y] {
+                None => out.fill(0),
+                Some(a) => super::velox::read_exact_at(&files[rayon::current_thread_index().unwrap_or(0) % files.len()], a + (x * sb) as u64, out).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                        E::Damaged("the file ended early while reading it".into())
+                    } else {
+                        E::Unreadable(e.to_string())
+                    }
+                })?,
+            },
+            Backing::Dense(d) => {
+                let a = (y * self.nx + x) * sb;
+                out.copy_from_slice(&d[a..a + w * sb]);
+            }
+            Backing::Events { starts, ch } => {
+                let mut counts = vec![0u32; self.ne];
+                for (k, o) in out.chunks_exact_mut(sb).enumerate() {
+                    counts.fill(0);
+                    let i = y * self.nx + x + k;
+                    for &c in &ch[starts[i] as usize..starts[i + 1] as usize] {
+                        counts[c as usize] += 1;
+                    }
+                    for (b, v) in o.chunks_exact_mut(4).zip(&counts) {
+                        b.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+            Backing::Rank { spectra, maps } => {
+                let mut s = vec![0.0f32; self.ne];
+                for (k, o) in out.chunks_exact_mut(sb).enumerate() {
+                    let i = y * self.nx + x + k;
+                    s.fill(0.0);
+                    for (sp, m) in spectra.iter().zip(maps) {
+                        let a = m[i];
+                        s.iter_mut().zip(sp).for_each(|(v, &p)| *v += a * p);
+                    }
+                    for (b, v) in o.chunks_exact_mut(4).zip(&s) {
+                        b.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Memory the numbers take in this program (none for a cube read from its file).
+    pub fn memory_bytes(&self) -> usize {
+        match &self.data {
+            Backing::File { .. } => 0,
+            Backing::Dense(d) => d.len(),
+            Backing::Events { starts, ch } => starts.len() * 8 + ch.len() * 2,
+            Backing::Rank { spectra, maps } => spectra.iter().chain(maps).map(|v| v.len() * 4).sum(),
+        }
+    }
+}
