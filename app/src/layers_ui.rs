@@ -1169,7 +1169,7 @@ impl App {
         // Settings layers take from others in the stack (a Bragg lattice gives Strain (GPA) its
         // two spots and Patch-PCA its automatic peak distance).
         if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
-            for (i, setting, want) in layers::links_due(&st.layers) {
+            for (i, setting, want) in layers::links_due(&st.layers, &src.info) {
                 let l = &mut st.layers[i];
                 self.history.window_set((id.0, id.1), l.id, setting, &want);
                 l.params[setting] = want;

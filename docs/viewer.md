@@ -1188,9 +1188,9 @@ image.
 - **Saving** with filters writes the result at its size and pixel size.
 - **Videos.** A series with one of them on is worked out frame by frame as it is shown, not in the
   background; saving still covers every frame.
-- **Not yet:** a lattice from an FFT peak mask (Bragg) is passed to Strain (GPA) and Patch-PCA as
-  it is, so a bin or rotate between them gives those the wrong spots. Noise2Void trains on the
-  file's own frames whatever is below it.
+- **Lattices** fitted in an FFT peak mask (Bragg) reach Strain (GPA) and Patch-PCA scaled and
+  turned by any bin or rotate between them.
+- **Not yet:** Noise2Void trains on the file's own frames whatever is below it.
 
 Window shapes are offered where they change the result in a useful way. Median and despike have
 no Gaussian-weighted window, because a weighted median would be many times slower. CLAHE's tiles
