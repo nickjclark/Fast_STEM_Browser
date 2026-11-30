@@ -36,7 +36,7 @@
 | Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
 | The GPU image view and its shader | `view.rs` |
 | Colours, spacing and fonts | `style.rs` |
-| Saving and exporting | `save_ui.rs`, `pane_export.rs` |
+| Saving and exporting | `save_ui.rs`, `pane_export.rs`; File › Export video in `video_out.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
 | The layers kept with the remembered settings | `layers_ui/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
@@ -92,6 +92,7 @@
 | PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, `tsqr`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`, used by `engine/src/fourd/reduce.rs` too) |
 | Saving files | `save/`, and `engine/src/export.rs` |
+| A series as a video: the frames drawn as on screen and handed to a `Sink` per format (GIF, PNG frames; MP4 would be another), the GIF writer and its palette | `engine/src/export/series.rs`, `save/src/video.rs`; tests in `engine/tests/video_export.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
 | Programs that check or time the engine on real files, with no window (each file's first lines say how to run it; `cargo run --release -p fsb_devtools --bin <name>`) | `devtools/src/bin/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`; filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`, `fourd_full_check`, `packed_check`; saving `export_check`; spectra `spectrum_check` (and `verify/engine/spectrum_check.py`, which compares its output with HyperSpy); PCA `pca_tool`; saving `roundtrip`; the graphics card's products `gpu_speed` |
 | Timing the window's drawing on the graphics card, and a filter on the card against the processor | `devtools/src/bin/`: `draw_speed`, `gpu_compare` |

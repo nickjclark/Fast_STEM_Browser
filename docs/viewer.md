@@ -703,6 +703,31 @@ alone, to the clipboard.
   appears once it is complete. The file being viewed is never written over: the name offered
   for it gets "_copy", and choosing it anyway says to pick another name.
 
+**Videos.** **File › Export video…** (for a series) saves it as it looks on screen: as a looping
+**GIF**, or as **PNG frames**, one file a frame.
+
+- **Frames:** from, to, and every n-th, numbered as on screen. How many that saves is shown
+  below them.
+- **Speed** in frames a second, for a GIF. A GIF times frames in hundredths of a second, so some
+  speeds are rounded (30 plays at 33.3), and it says so when saved. 50 is the most.
+- **With filters** saves the filtered frames; those not processed yet are processed as they are
+  saved. **Original** saves the frames as recorded.
+- **Colour and contrast:** the image's colour map and gamma. Black and white are the Display
+  section's percentiles, worked out on the first frame saved and kept for the whole video, so
+  the brightness doesn't flicker.
+- **Scale bar** as on screen, when the image has a pixel size.
+- **Frame time** at the top left, such as `1.2 s`, from the file's frame times. A file without
+  them uses the scan's line or pixel time, which leaves out any pause between frames, and says
+  so. With neither there is no label.
+- **A GIF** keeps the colour map's own colours exactly, with black and white for the scale bar
+  and labels. A map with more than 254 other colours merges the closest neighbours.
+- **PNG frames:** the name chosen, `name.png`, starts each file's name: `name_0001.png`,
+  `name_0002.png`, ... in that folder, numbered from 1 (`name_%04d.png` to ffmpeg). Each has its
+  pixel size, as an exported PNG does. If any of those files is already there, nothing is saved:
+  choose another name.
+- **Progress and Cancel** are in the window, which can be closed while it saves. A GIF appears
+  only once it is complete; PNG frames of a save that is cancelled or fails are removed.
+
 **Scale bars.** On screen, in saved PNGs and in pictures of the panes, the bar is black with a white
 edge, at the bottom left (bottom right on an FFT on its own). Its label sits above it, lined up with
 its outer end: white with a black edge over a dark part of the picture, black with a white edge
