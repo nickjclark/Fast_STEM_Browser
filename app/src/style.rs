@@ -1,4 +1,4 @@
-//! Colours, spacing and fonts taken from the layout mock-up (`experiments/layout/mockup.html`).
+//! Colours, spacing and fonts.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 

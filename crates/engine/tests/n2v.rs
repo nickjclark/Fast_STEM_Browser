@@ -1,5 +1,5 @@
 //! The Noise2Void client against a stand-in trainer that speaks the same messages
-//! (`docs/n2v_plan.md`), so these tests need neither libtorch nor a graphics card. The stand-in
+//! (`crates/n2v_train/README.md` ("Messages")), so these tests need neither libtorch nor a graphics card. The stand-in
 //! "denoises" by halving the image.
 
 use std::io::{BufRead, BufReader, Read, Write};

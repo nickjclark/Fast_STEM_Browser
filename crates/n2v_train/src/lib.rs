@@ -1,5 +1,5 @@
 //! n2v_train: Noise2Void training, denoising, saving and loading models for the STEM viewer, driven over
-//! standard input and output. The messages are in docs/n2v_plan.md ("Messages"); standard error is the log.
+//! standard input and output. The messages are in README.md ("Messages"); standard error is the log.
 
 pub mod deco;
 pub mod denoise;
@@ -52,7 +52,7 @@ impl State {
     }
 }
 
-/// The version of the messages (docs/n2v_plan.md, "Messages"), sent in `ready`; the viewer refuses a trainer
+/// The version of the messages (README.md, "Messages"), sent in `ready`; the viewer refuses a trainer
 /// with another. 2: each denoise reply carries its request's number. Kept in step with the viewer's own
 /// (`browse_core::n2v::client`).
 pub const PROTOCOL: u64 = 2;

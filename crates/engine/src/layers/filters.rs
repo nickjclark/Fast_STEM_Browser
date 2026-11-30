@@ -714,7 +714,7 @@ impl Filter for ScanLines {
         vec![
             choice("Fast scan", SCAN_DIR, 0),
             choice("Brightness", OFF_ON, 1),
-            // Off by default: on real atomic images it helps on some and harms others (TODO.md).
+            // Off by default: on real atomic images it helps on some and harms others.
             choice("Shift", OFF_ON, 0),
             num("Strength", 0.0, 1.0, false, false, Unit::None, 1.0),
             choice("Show", SCAN_VIEW, 0),

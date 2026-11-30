@@ -7,7 +7,7 @@
 //! - [`decompose`] runs the PCA in `pca_core` on a whole cube or a region.
 //!
 //! Long calls take a [`Control`] for cancel and progress, and a memory limit in bytes. They run on
-//! the current rayon pool. See `docs/spectrum_engine.md`.
+//! the current rayon pool.
 
 mod access;
 mod decompose;

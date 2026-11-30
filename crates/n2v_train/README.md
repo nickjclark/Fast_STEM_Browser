@@ -2,7 +2,7 @@
 
 The viewer's Noise2Void trainer: a separate program that trains, denoises, saves and loads models
 with libtorch. The viewer starts it and talks to it over standard input and output; the messages
-are in `docs/n2v_plan.md` ("Messages"). Standard error is its log.
+are below (Messages). Standard error is its log.
 
 It is outside the main workspace, so the viewer builds without libtorch.
 
@@ -129,6 +129,78 @@ package's `lib` on LD_LIBRARY_PATH and NVIDIA's driver installed, `ready` should
 `"gpu": "cuda"` and the card's name. Where Rust is installed in a folder of its own
 (`docs/linux_build.md`), `cargo test` also needs `CARGO_HOME`, `RUSTUP_HOME` and
 `CARGO_TARGET_DIR` set. drive.py needs a Python with numpy.
+
+## Messages
+
+One line of JSON per message over the program's standard input and output. A message that
+carries pixels has `"bytes": n`, and n bytes of little-endian float32 follow straight after its
+line. Standard error is for the program's own log.
+
+Viewer to trainer, `{"cmd": …}`:
+
+- `train`: `settings` (below), `frames`: `[{"h","w","nm"}]` (nm: pixel size, or null), `show`:
+  which frame the live image is of, `region`: `[x0, y0, w, h]` of it to update, or null for the
+  whole frame, `from`: `"none"` | `"current"` (the weights it has) | `"model"` (the last loaded
+  model). Then the pixels of all frames, one after another.
+- `region`: `{"region": [x0, y0, w, h] | null}`: the part of the live image to update from now.
+- `stop`: end training now; it still sends the final whole image.
+- `denoise`: `{"h","w","nm"}` plus pixels: denoise one image with the current weights, reply
+  `image` with `final: true`. Optional `output` and `average_flips` override the settings for
+  that call. Works straight after `load`. An `id` (a number) comes back on the reply `image`, or
+  on the `error`, so a late reply to a request the viewer gave up on (it moved to the next frame)
+  is never taken as the answer to the next one.
+- `save`: `{"path"}` → `saved`. With `"path": null` no file is written: the reply
+  `{"msg":"saved","path":null,"bytes":n}` carries the file's bytes instead.
+- `load`: `{"path"}` → `model`. With `"path": null, "bytes": n` the file's bytes follow the line.
+  The viewer hands a trained model to the filter this way, without writing a file.
+- `quit`.
+
+Trainer to viewer, `{"msg": …}`:
+
+- `ready`: `device` (e.g. "NVIDIA GeForce RTX 4080 SUPER", "Apple M2 Pro GPU" or "CPU"),
+  `gpu` (`"cuda"`, `"mps"` for a Mac's GPU, or `"none"`), `precision` (`"bfloat16"` or
+  `"float32"`, as above), `free_gb` (CUDA only, else null).
+- `started`: `steps`, `part` (crops per pass), `held_out` (true if there's a held-out loss).
+- `step`: `step`, `loss`, `lr`, `ms`.
+- `heldout`: `step`, `loss`, `widths` ([fast scan, across] in nm, or null).
+- `image`: `step`, `final`, `region` ([x0, y0, w, h] of the frame), plus that region's pixels.
+- `done`: `steps` (done), `stopped` (true if Stop ended it).
+- `saved`: `path`. `model`: `meta` (the header's JSON).
+- `note`: `text` (for example `GPU memory short: training in parts of 8`).
+- `error`: `text`. The program carries on where it can.
+
+Settings (all given every time):
+`{"depth":3, "first_channels":32, "first_kernel":5, "spacing":24, "jitter":8, "void":16,
+"struct_length":1, "steps":1000, "batch":16, "crop":256, "lr":1e-4, "lr_final":0, "flips":true,
+"holdout":0.1, "eval_every":100, "seed":0, "deco":false, "base_nm":0.08, "target_nm":0.025,
+"learn_widths":true, "widths_lr":0.01, "output":"denoised", "average_flips":false,
+"update_seconds":1.0}`
+
+Each frame is normalised by the mean and standard deviation of all training frames together
+(as an n2v_stem stack); images given to `denoise` by their own. Output comes back in the input's
+units.
+
+How the trainer (`crates/n2v_train`) fills in the details:
+
+- `ready` also has `version`, and `protocol`, the version of these messages (2: denoise replies
+  carry their request's `id`). The viewer refuses a trainer whose `protocol` isn't its own, with
+  a message, rather than waiting for replies it would never take. `train` may also carry `source` (the file's name) and `version`
+  (the viewer's); they go into the model file, and a run without them keeps the earlier ones.
+- `load` also makes the model the current weights, so `denoise`, `save` and `from: "current"`
+  use it straight away; `from: "model"` always starts from the file as loaded.
+- While training, `stop`, `region` and `quit` act at the next step (`quit` ends training as Stop
+  does, then the program). Other commands wait until training has ended.
+- The held-out loss is also sent at step 0 and at the last step. Live images start
+  `update_seconds` after the start; `average_flips` applies to the final image only.
+- `image` `step`: the step of this run (training), or the model's steps done (`denoise`).
+- A failure after `started` sends `error` and then `done` with `stopped: true`, so a run always
+  ends with `done`; before `started`, only `error`.
+- Each frame's training rows (its height less the held-out rows, at least 72 at the default
+  masking) must be at least the crop, else `error`. A 256-row image needs a smaller crop or
+  `holdout` 0.
+- The file's `n2v` JSON: `settings`, `steps_done`, `loss` (`[step, loss]` every 10th step),
+  `heldout` (`[step, loss]`), `widths`, `nm`, `mean`, `scale`, `source`, `version`,
+  `precision`, `device`, `parameters`, `trainer`.
 
 ## Checks
 

@@ -66,7 +66,7 @@
 | Listing folders, online-only files, folder watching | `engine/src/listing.rs` |
 | Spectrum images | `engine/src/spectrum/` |
 | Measuring, lattice fitting, metadata | `engine/src/measure.rs`, `lattice.rs`, `metadata.rs` |
-| 4D-STEM: reading MIB and HDF5 (file handles, a memory map for repeated passes), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` (see `docs/4dstem_design.md`) |
+| 4D-STEM: reading MIB and HDF5 (file handles, a memory map for repeated passes), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |

@@ -2,8 +2,7 @@
 //! the new image (`Filter::output_info`). Positions and sizes are in pixels of the image they are
 //! given at full size; on a reduced preview they are divided by `Cx::step`.
 //!
-//! Not offered in the window yet: it still assumes the result is the original's size
-//! (`TODO.md`, crop, bin and rotate).
+//! Not offered in the window yet: it still assumes the result is the original's size.
 
 use rayon::prelude::*;
 

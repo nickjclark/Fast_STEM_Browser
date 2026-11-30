@@ -1589,8 +1589,8 @@ fn search_score(f: &LatticeFit) -> f64 {
     q.used as f64 - 0.5 * q.predicted_to_highest.saturating_sub(q.used) as f64
 }
 
-/// Whether a fit found by the search is believable. Tried on real images
-/// (`docs/bragg_design.md`): the false lattices it found used few spots (often 4 of 40), and were
+/// Whether a fit found by the search is believable. Tried on real images:
+/// the false lattices it found used few spots (often 4 of 40), and were
 /// mostly oblique. A lattice must use at least 5 spots and 45 % of those it predicts up to the
 /// highest order found; an oblique one at least 10 and 60 %.
 fn believable(f: &LatticeFit) -> bool {
@@ -1606,7 +1606,7 @@ fn same_lattice(f: &LatticeFit, g: &LatticeFit, near: f64) -> bool {
     close(f.g1) && close(f.g2)
 }
 
-/// Lattices found in the FFT without a starting spot: a trial (see `docs/bragg_design.md`). The
+/// Lattices found in the FFT without a starting spot: a trial. The
 /// strongest spots, singly (as hexagons) and in pairs, are each tried as the start of a fit, and
 /// the fit that explains the FFT best is kept. Its spots are then set aside and the search runs
 /// again, for at most `count` lattices. Only fits that pass [`believable`] are kept.

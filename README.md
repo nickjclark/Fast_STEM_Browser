@@ -3,7 +3,7 @@
 A fast image viewer and analysis workbench for scanning transmission electron microscopy (STEM),
 written in Rust. Runs on Windows, macOS and Linux.
 
-> Under active development. See [TODO.md](TODO.md) for current status.
+> Under active development.
 
 ## Features
 

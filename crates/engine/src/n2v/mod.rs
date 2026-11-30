@@ -1,7 +1,7 @@
 //! Noise2Void: training a denoising network on the image itself. The training and denoising are
 //! done by a separate program, `n2v_train`, which uses libtorch; this module starts it and talks
 //! to it (`client`), holds the settings and presets, and the filter that applies a model
-//! (`filter`). The messages are described in `docs/n2v_plan.md`.
+//! (`filter`). The messages are described in `crates/n2v_train/README.md` ("Messages").
 
 pub mod addon;
 pub mod client;

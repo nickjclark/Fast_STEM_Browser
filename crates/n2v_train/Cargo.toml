@@ -6,7 +6,7 @@ publish = false
 license = "GPL-3.0-or-later"
 
 # The Noise2Void trainer: a separate program the viewer starts and talks to over standard input and
-# output (messages in docs/n2v_plan.md). Only it uses libtorch. Needs LIBTORCH set to a libtorch 2.9
+# output (messages in README.md). Only it uses libtorch. Needs LIBTORCH set to a libtorch 2.9
 # folder to build, and a libtorch lib folder (CUDA or CPU-only) on the library path to run.
 
 [dependencies]

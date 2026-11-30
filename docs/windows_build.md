@@ -56,4 +56,4 @@ that is passed on.** `scripts/build_share.ps1` doesn't copy it.
 `python scripts/third_party.py <folder>\THIRD_PARTY_NOTICES.md` writes it with every Rust
 library's licence added, as in the release downloads.
 
-Managed university PCs may block the unsigned program (`PLANNING.md`, Experiment 4).
+Managed university PCs may block the unsigned program.

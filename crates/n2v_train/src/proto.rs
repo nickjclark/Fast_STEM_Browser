@@ -1,4 +1,4 @@
-//! The messages (docs/n2v_plan.md, "Messages"): one line of JSON each over standard input and output; a
+//! The messages (README.md, "Messages"): one line of JSON each over standard input and output; a
 //! message with "bytes": n is followed straight after its line by n bytes (little-endian float32 for pixels).
 
 use std::io::{BufRead, BufReader, Read, Write};

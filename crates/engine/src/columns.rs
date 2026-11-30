@@ -8,7 +8,7 @@
 //! their own, finer spacing. Spots are looked for between 0.15 and 0.70 nm (never finer than 3
 //! pixels), or 3 and 60 pixels when the image has no calibration.
 //!
-//! Tried on real images (`docs/archive/overnight_2026-11-24.md`): on the Kasia 12 Mx HAADF image the
+//! Tried on real images: on the Kasia 12 Mx HAADF image the
 //! Python app's rule (the finest spacing that isn't a higher order of another, from rings of the
 //! FFT) gives about 23 pixels and rings only about half the columns; this rule gives 13 and rings
 //! nearly all of them.

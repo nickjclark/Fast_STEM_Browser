@@ -23,10 +23,10 @@ build-share/
 *.png
 out/
 
-# Kept on Nick's machines only: early experiments, speed measurements and checks
-experiments/
-docs/timings.md
-docs/bench_results/
+# Notes kept in Dropbox only, never on GitHub: the to-do list, plans, designs, reviews,
+# experiments and timings. CLAUDE.md is the guide for Claude and lives beside them.
+notes/
+CLAUDE.md
 
 # Noise2Void: libtorch, its add-on folder, trained models
 libtorch/

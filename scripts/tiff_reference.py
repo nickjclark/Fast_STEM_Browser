@@ -3,7 +3,7 @@
     python scripts/tiff_reference.py FOLDER
     TIFF_TEST_DIR=FOLDER cargo test -p browse_core --test tiff
 
-Needs tifffile and numpy (the conda environment named in CLAUDE.md has both).
+Needs tifffile and numpy.
 """
 
 import json

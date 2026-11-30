@@ -1,8 +1,8 @@
 //! The stack as nodes: the same filters as the list, from the image at the bottom to the result
 //! at the top, with a wire on the left from each level a filter also reads (Mask, Blend,
 //! Patch-PCA's patches) to that filter. Clicking a box selects its filter, as a row does; the
-//! eye switches it on or off and × removes it. A first step towards the node tree
-//! (`docs/node_tree_design.md`): a stack is a tree with no branches, shown another way.
+//! eye switches it on or off and × removes it. A first step towards the node tree:
+//! a stack is a tree with no branches, shown another way.
 
 use browse_core::layers::{ImageInfo, Layer};
 use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};

@@ -68,7 +68,7 @@ Work runs on the current rayon thread pool, so the viewer's pool sets the thread
 
 ## Results
 
-On an M4 Pro Mac (`../../docs/archive/mac_speed_2026-11-29.md`): Patch-PCA on Auto with the quick
+On an M4 Pro Mac: Patch-PCA on Auto with the quick
 preview, 4096 px 0.48 s, a 15 Mx 4096 px image 0.48 s, 2048 px with 61 px half patches 0.28 s. On a
 Mac the big products go through Apple's Accelerate, elsewhere through faer.
 

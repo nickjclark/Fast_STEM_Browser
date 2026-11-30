@@ -665,7 +665,7 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     The moiré of the first two lattices is marked with small crosses in one more colour.
   - Pointing at an aperture, or at a spot a click would snap to, shows its spacing and direction.
   - **Find lattices** (an automatic search) is set aside: on real images it missed clear lattices
-    whose FFTs have streaks from scan noise. The results are in `docs/bragg_design.md`.
+    whose FFTs have streaks from scan noise.
 - **Patch-PCA:** after a run, the component bar at the top (see Choosing components below), then
   the settings, six example patches as measured and as rebuilt, and how many peaks the settings
   find. The peaks themselves are in the Peaks view.

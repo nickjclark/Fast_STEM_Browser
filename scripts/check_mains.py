@@ -1,8 +1,8 @@
 """Judge the mains-noise correction on a real image with the Python proof of concept's own
 measures. Usage: python check_mains.py <image.dm4> <corrected.f32 written by mains_eval>
 
-Uses the same 50/100/150 Hz line wobble and FFT peak-power measures as
-experiments/mains_noise/mains_fix.py."""
+Uses the same 50/100/150 Hz line wobble and FFT peak-power measures as the Python proof of
+concept."""
 import sys
 from pathlib import Path
 
