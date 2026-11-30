@@ -18,6 +18,17 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
 ```
 
+For MP4 export, x264 from [Homebrew](https://brew.sh):
+
+```
+brew install x264
+```
+
+The build finds it with `brew --prefix x264` (or pkg-config, or `X264_DIR`) and builds its
+static library (`libx264.a`) into the program, so the app needs nothing else on other Macs. Without
+x264 the script stops with a message saying how to get it; `cargo build --release -p fsb_app`
+without `--features mp4` builds the program without MP4.
+
 ## Build
 
 From the project folder:

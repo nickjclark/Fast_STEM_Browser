@@ -5,6 +5,13 @@
 Install [Rust](https://rustup.rs) and clone the repository. If the clone is inside a synced
 folder (Dropbox, OneDrive, iCloud), set `CARGO_TARGET_DIR` to a directory outside it.
 
+MP4 export needs x264, a C library, and is in builds with `--features mp4` only (`-p fsb_app
+--features mp4`; for tests, `--features fsb_app/mp4,fsb_engine/mp4,fsb_save/mp4`). Without it
+everything else builds and runs. How to get x264 for each system is in
+[docs/windows_build.md](docs/windows_build.md), [mac_build.md](docs/mac_build.md) and
+[linux_build.md](docs/linux_build.md); `crates/save/build.rs` finds it and says what to do when
+it can't. The scripts in `scripts/` and the release builds always include it.
+
 ## Project layout
 
 | Path | Contents |
@@ -59,7 +66,7 @@ cargo test
 ```
 
 This builds and tests everything but `crates/devtools`. `cargo test --workspace` builds the
-timing and check programs there too.
+timing and check programs there too. The MP4 tests need the `mp4` feature (Setup, above).
 
 Tests generate their own data. Two tests are marked `#[ignore]`: the real Noise2Void trainer
 (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program) and the add-on's

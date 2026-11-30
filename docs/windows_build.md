@@ -31,6 +31,34 @@ messages there (`--help`, `--version`, `--verbose`). PowerShell doesn't wait for
 so scripts that use the dev build's test options (`--bench`, `--screenshot`...; see "The dev build"
 in `CONTRIBUTING.md`) need `Start-Process -Wait`.
 
+## MP4 export (x264)
+
+MP4s are made by x264, which is built into the program, so people who use it install nothing.
+It is in builds with `--features mp4` (the scripts in `scripts/` always use it); without it the
+program builds without x264 and offers only GIF and PNG frames.
+
+x264 comes ready-built from [vcpkg](https://vcpkg.io), as a static library. Once, in a Command
+Prompt, in a folder whose path has **no spaces** (x264's build stops on them) or through a drive
+letter for it (`subst S: "C:\STEM Viewer"`, then `S:` and `subst S: /D` afterwards):
+
+```
+git clone https://github.com/microsoft/vcpkg
+vcpkg\bootstrap-vcpkg.bat -disableMetrics
+vcpkg\vcpkg install x264:x64-windows-static x264:x64-windows-static-md --binarysource=clear
+```
+
+The first is for builds with the C runtime built in (`+crt-static`, as above and in
+`build_share.ps1`), the second for builds without it (`cargo test`, say). Then set `VCPKG_ROOT` to
+the vcpkg folder (or `X264_DIR` to a folder with `include\x264.h` and `lib\libx264.lib`), and:
+
+```
+cargo build --release -p fsb_app --features mp4
+```
+
+`--binarysource=clear` keeps vcpkg from saving copies of what it builds in the user's AppData.
+After installing, vcpkg's `downloads` and `buildtrees` folders (about 3 GB) can be deleted.
+`scripts/build_share.ps1` uses `C:\STEM Viewer\vcpkg` when neither variable is set.
+
 ## Sharing a build
 
 Rust stores source file paths in the program for its error messages, so a normal build contains
@@ -51,8 +79,8 @@ libtorch 2.9.0 (see `crates/n2v_train/README.md`), and puts Microsoft's C++ runt
 With `LIBTORCH` unset it looks in `C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch`; with no
 libtorch there, the trainer is left out with a warning.
 
-CMasher is under the BSD 3-Clause licence, which is compatible with this project's GPL-3. Its notice
-and matplotlib's are in `THIRD_PARTY_NOTICES.md`. **Put that file next to the program in any copy
+CMasher is under the BSD 3-Clause licence, which is compatible with this project's GPL-3, and x264
+under the GPL 2 or later. Their notices and matplotlib's are in `THIRD_PARTY_NOTICES.md`. **Put that file next to the program in any copy
 that is passed on.** `scripts/build_share.ps1` doesn't copy it.
 `python scripts/third_party.py <folder>\THIRD_PARTY_NOTICES.md` writes it with every Rust
 library's licence added, as in the release downloads.
