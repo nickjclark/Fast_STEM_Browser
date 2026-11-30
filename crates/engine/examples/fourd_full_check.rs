@@ -69,6 +69,7 @@ fn main() {
     for b in [1usize, 2] {
         let t = Instant::now();
         let prep = reduce::prepare(&full, b, None, &Stop::never()).unwrap();
+        show(&format!("PCA and NMF's matrix, patterns binned {b} x {b}"), t.elapsed().as_secs_f64());
         for m in [reduce::Method::Pca, reduce::Method::Nmf] {
             let t = Instant::now();
             let r = reduce::run(&prep, m, 8, &Stop::never()).unwrap();

@@ -612,13 +612,14 @@ impl Cube {
     pub fn hold_keeping(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>, keep: Option<u64>) -> Result<(Held, Option<FullParts>), String> {
         let k = keep.filter(|_| bin > 1).map(|room| full::Keep::new(self, room));
         let held = match held_bytes(self.px, bin.max(1)) {
-            1 => self.hold_as::<u8>(bin, stop, done, sums, k.as_ref()).map(|(d, h)| h.with(HeldData::U8(d))),
-            2 => self.hold_as::<u16>(bin, stop, done, sums, k.as_ref()).map(|(d, h)| h.with(HeldData::U16(d))),
-            _ => self.hold_as::<f32>(bin, stop, done, sums, k.as_ref()).map(|(d, h)| h.with(HeldData::F32(d))),
+            1 => self.hold_as::<u8>(bin, stop, done, sums, k.as_ref()).map(|(d, h, t)| (h.with(HeldData::U8(d)), t)),
+            2 => self.hold_as::<u16>(bin, stop, done, sums, k.as_ref()).map(|(d, h, t)| (h.with(HeldData::U16(d)), t)),
+            _ => self.hold_as::<f32>(bin, stop, done, sums, k.as_ref()).map(|(d, h, t)| (h.with(HeldData::F32(d)), t)),
         }?;
+        let (held, totals) = held;
         let parts = k.map(|k| {
             let (packed, mean) = k.finish(self.frames());
-            FullParts { packed, mean }
+            FullParts { packed, mean, totals }
         });
         Ok((held, parts))
     }
@@ -629,7 +630,9 @@ impl Cube {
     /// and writes each pixel's run for the group in one piece. Writing the pixel-by-pixel layout straight from single frames scatters
     /// 64-byte pieces over the whole of memory, which is slow on the processor's address
     /// translation (and took twice as long).
-    fn hold_as<T: Cell>(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>, keep: Option<&full::Keep>) -> Result<(Vec<T>, Held), String> {
+    /// Also each full-size frame's total, as [`Held::totals`] gives it for the full-size copy.
+    #[allow(clippy::type_complexity)]
+    fn hold_as<T: Cell>(&self, bin: usize, stop: &Stop, done: &std::sync::atomic::AtomicUsize, sums: Option<&[std::sync::atomic::AtomicU32]>, keep: Option<&full::Keep>) -> Result<(Vec<T>, Held, Vec<f32>), String> {
         use std::sync::atomic::Ordering;
         let bin = bin.max(1);
         let n = self.frames();
@@ -664,7 +667,7 @@ impl Cube {
                     k.add(i, r, Some(f), packer);
                 }
                 bin_into(f, self.det[1], bin, dh, dw, dst);
-                f.iter().sum::<f32>()
+                total(f) as f32
             })
         };
         // A frame that can't be read is left at 0 and counted, so that one bad frame doesn't lose
@@ -675,10 +678,14 @@ impl Cube {
         let most_unread = (n / 100).max(16);
         // Frame `i`'s total noted; counted as each frame is unpacked, and again as its group is
         // turned round: `done` goes to twice the frames, smoothly (it went in 1 GB steps).
+        let mut frame_totals = vec![0f32; n];
+        let ft_out = SharedOut(frame_totals.as_mut_ptr());
         let note = |i: usize, total: f32| {
             if let Some(s) = sums.and_then(|s| s.get(i)) {
                 s.store(total.to_bits(), Ordering::Relaxed);
             }
+            // SAFETY: frame i is noted once, by the task reading it.
+            unsafe { *ft_out.at(i) = total };
             done.fetch_add(1, Ordering::Relaxed);
         };
         // One frame read by itself.
@@ -780,7 +787,7 @@ impl Cube {
         }
         let mean: Vec<f32> = pixel_sums.iter().map(|s| (s / n.max(1) as f64) as f32).collect();
         let unread = (unread.into_inner(), first_unread.into_inner().unwrap_or(None));
-        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread, totals: Some(totals) }))
+        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread, totals: Some(totals) }, frame_totals))
     }
 }
 
@@ -1125,6 +1132,9 @@ impl Held {
 
     /// As [`Held::totals`], or an error once `stop` says so.
     pub fn totals_while(&self, stop: &Stop) -> Result<Vec<f32>, String> {
+        if let Some(t) = &self.totals {
+            return Ok(t.clone());
+        }
         if let HeldData::Full(f) = &self.data {
             return full::totals(f, self.n(), stop);
         }

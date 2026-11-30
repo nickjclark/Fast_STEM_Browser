@@ -468,6 +468,8 @@ impl Cube {
 pub struct FullParts {
     pub packed: Option<Packed>,
     pub mean: Vec<f32>,
+    /// Each frame's total, noted as it was read (as [`totals`] gives it).
+    pub(crate) totals: Vec<f32>,
 }
 
 impl Held {
@@ -480,7 +482,8 @@ impl Held {
             None => Store::File(cube),
         };
         let full = Full { store: Arc::new(store), full: det, shift: None, bin: 1 };
-        Held { scan, det, bin: 1, mean: parts.mean, data: HeldData::Full(full), unread: (0, None), totals: None }
+        let totals = (parts.totals.len() == scan[0] * scan[1]).then_some(parts.totals);
+        Held { scan, det, bin: 1, mean: parts.mean, data: HeldData::Full(full), unread: (0, None), totals }
     }
 
     /// Whether this is the full-size scan read frame by frame, and if so whether from the file.
@@ -726,6 +729,10 @@ mod tests {
             close(&a[1], &b[1], "disc");
             close(&fullh.image_of(&ring, None, None), &b[0], "image_of");
             close(&fullh.totals(), &held.totals(), "totals");
+            // Noted as the frames were read: as a pass over the full-size frames gives them.
+            let HeldData::Full(f) = &fullh.data else { panic!("full-size") };
+            assert!(fullh.totals.is_some(), "{name}: kept from the hold");
+            assert_eq!(fullh.totals(), totals(f, n, &Stop::never()).unwrap(), "{name}");
             for r in [[1, 2, 4, 5], [0, 0, 5, 6], [2, 3, 3, 4]] {
                 let (s1, s2) = (fullh.patterns_sum(r, None), held.patterns_sum(r, None));
                 close(&s1.iter().map(|v| *v as f32).collect::<Vec<_>>(), &s2.iter().map(|v| *v as f32).collect::<Vec<_>>(), "rectangle");

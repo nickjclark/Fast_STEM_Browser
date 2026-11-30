@@ -1385,9 +1385,22 @@ impl App {
             let out = f.full_result(0, key.clone(), ctx, move |st| {
                 let mask = twin_mask_of(&cube, &twin, cross, hot);
                 let det = shape.pixels(twin.det, twin.bin, mask.as_deref());
-                // The whole pattern: each pattern's total, quicker than adding its pixels one by one.
-                if det.pixels.len() == twin.det[0] * twin.det[1] && det.pixels.iter().all(|(_, w)| *w == 1.0) {
-                    return twin.totals_while(&st).map(FullOut::Image);
+                // The whole pattern: each pattern's total, quicker than adding its pixels one by one;
+                // most of it (the whole less hot pixels, the cross): the totals less what it leaves
+                // out (at full size 0.3 s against 0.9).
+                let all = twin.det[0] * twin.det[1];
+                if det.pixels.len() * 2 > all && det.pixels.iter().all(|(_, w)| *w == 1.0) {
+                    let totals = twin.totals_while(&st)?;
+                    if det.pixels.len() == all {
+                        return Ok(FullOut::Image(totals));
+                    }
+                    let mut inside = vec![false; all];
+                    for (p, _) in &det.pixels {
+                        inside[*p as usize] = true;
+                    }
+                    let out: Vec<(u32, f32)> = (0..all as u32).filter(|p| !inside[*p as usize]).map(|p| (p, 1.0)).collect();
+                    let left = twin.images_while(&[&out], &st)?.remove(0);
+                    return Ok(FullOut::Image(totals.iter().zip(&left).map(|(t, l)| t - l).collect()));
                 }
                 twin.images_while(&[&det.pixels], &st).map(|mut v| FullOut::Image(v.remove(0)))
             });
