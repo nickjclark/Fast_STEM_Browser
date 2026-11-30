@@ -1460,6 +1460,13 @@ pub(crate) fn drop_later<T: Send + 'static>(x: T) {
     std::thread::spawn(move || drop(x));
 }
 
+/// What a background task (`fsb_engine::task::Task`) calls when it ends: a new frame, in which
+/// the window takes its result.
+pub(crate) fn repaint(ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
+    let c = ctx.clone();
+    move || c.request_repaint()
+}
+
 // ---------------------------------------------------------------- main
 
 /// A release build on Windows has no console of its own. When started from a terminal, use that

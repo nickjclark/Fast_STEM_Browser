@@ -32,6 +32,7 @@ pub mod n2v;
 pub mod reader;
 pub mod sched;
 pub mod spectrum;
+pub mod task;
 pub mod thumb;
 
 pub use fsb_colormaps::{Colormap, Family, GPU_WIDTH};

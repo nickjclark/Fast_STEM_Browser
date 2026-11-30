@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, channel};
 
 use fsb_engine::n2v::{self, addon};
 use fsb_engine::n2v::addon::{Addon, Kind, Package, Progress};
+use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, RichText};
 
 use crate::App;
@@ -30,20 +30,20 @@ struct Install {
     kind: Arc<std::sync::Mutex<Option<Kind>>>,
     folder: PathBuf,
     pr: Arc<Progress>,
-    rx: Receiver<Result<Addon, String>>,
+    work: Task<Result<Addon, String>>,
 }
 
 #[derive(Default)]
 pub(crate) struct AddonUi {
     card: Option<Option<String>>,
-    card_rx: Option<Receiver<Option<String>>>,
+    card_rx: Option<Task<Option<String>>>,
     kind: Option<Kind>,
     folder: Option<PathBuf>,
-    folder_rx: Option<Receiver<Option<PathBuf>>>,
+    folder_rx: Option<Task<Option<PathBuf>>>,
     install: Option<Install>,
     confirm_remove: bool,
     /// The add-on being deleted, on a thread (4.4 GB took seconds, with the window frozen).
-    removing: Option<Receiver<Result<(), String>>>,
+    removing: Option<Task<Result<(), String>>>,
     note: Option<(String, bool)>,
     /// What was found last time it was looked for; None to look again.
     state: Option<(Option<Addon>, bool)>,
@@ -93,9 +93,9 @@ impl App {
         let a = &mut self.n2v.addon;
 
         // Things finished in the background.
-        if let Some(rx) = &a.removing {
-            match rx.try_recv() {
-                Ok(r) => {
+        if let Some(t) = &mut a.removing {
+            match t.poll() {
+                Poll::Done(r) => {
                     a.note = Some(match r {
                         Ok(()) => {
                             if let Some(f) = pointer_file() {
@@ -110,39 +110,33 @@ impl App {
                     a.state = None;
                     a.bytes = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                Poll::Running => {
                     ui.label(RichText::new("Removing the add-on…").size(11.5).color(p.text2));
                     ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     return;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => a.removing = None,
+                Poll::Lost => a.removing = None,
             }
         }
-        if let Some(rx) = &a.card_rx {
-            if let Ok(c) = rx.try_recv() {
+        if let Some(t) = &mut a.card_rx {
+            if let Poll::Done(c) = t.poll() {
                 a.card = Some(c);
                 a.card_rx = None;
             }
         }
         if a.card.is_none() && a.card_rx.is_none() {
-            let (tx, rx) = channel();
-            let c = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(addon::graphics_card());
-                c.request_repaint();
-            });
-            a.card_rx = Some(rx);
+            a.card_rx = Some(Task::spawn(crate::repaint(&ctx), |_| addon::graphics_card()));
         }
-        if let Some(rx) = &a.folder_rx {
-            if let Ok(f) = rx.try_recv() {
+        if let Some(t) = &mut a.folder_rx {
+            if let Poll::Done(f) = t.poll() {
                 if let Some(f) = f {
                     a.folder = Some(f);
                 }
                 a.folder_rx = None;
             }
         }
-        if let Some(job) = &a.install {
-            if let Ok(r) = job.rx.try_recv() {
+        if let Some(job) = &mut a.install {
+            if let Poll::Done(r) = job.work.poll() {
                 let job = a.install.take().unwrap();
                 match r {
                     Ok(done) => {
@@ -202,9 +196,8 @@ impl App {
                         if ui.button("Remove").clicked() {
                             // A trainer still running holds the libraries open.
                             self.n2v.stop_trainers();
-                            let (tx, rx) = channel();
-                            let (i2, c) = (i.clone(), ctx.clone());
-                            std::thread::spawn(move || {
+                            let i2 = i.clone();
+                            let rx = Task::spawn(crate::repaint(&ctx), move |_| {
                                 // A trainer just ended can hold its libraries for a moment.
                                 let mut r = addon::remove(&i2);
                                 for _ in 0..20 {
@@ -214,8 +207,7 @@ impl App {
                                     std::thread::sleep(std::time::Duration::from_millis(250));
                                     r = addon::remove(&i2);
                                 }
-                                let _ = tx.send(r);
-                                c.request_repaint();
+                                r
                             });
                             let a = &mut self.n2v.addon;
                             a.removing = Some(rx);
@@ -278,13 +270,7 @@ impl App {
             ui.label("Into");
             if ui.add_enabled(a.folder_rx.is_none(), egui::Button::new("Choose…").small()).clicked() {
                 let future = rfd::AsyncFileDialog::new().pick_folder();
-                let (tx, rx) = channel();
-                let c = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(pollster::block_on(future).map(|h| h.path().join("Noise2Void add-on")));
-                    c.request_repaint();
-                });
-                a.folder_rx = Some(rx);
+                a.folder_rx = Some(Task::spawn(crate::repaint(ui.ctx()), move |_| pollster::block_on(future).map(|h| h.path().join("Noise2Void add-on"))));
             }
         });
         match &folder {
@@ -296,15 +282,12 @@ impl App {
         if ui.add_enabled(can, egui::Button::new(format!("Download and install ({})", size(pkg.download)))).clicked() {
             let folder = folder.unwrap();
             let pr = Arc::new(Progress::default());
-            let (tx, rx) = channel();
-            let (pr2, f2, pkg2, c) = (pr.clone(), folder.clone(), pkg.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| addon::install(&pkg2, &f2, &pr2))).unwrap_or_else(|_| Err("The install stopped unexpectedly".into()));
-                let _ = tx.send(r);
-                c.request_repaint();
+            let (pr2, f2, pkg2) = (pr.clone(), folder.clone(), pkg.clone());
+            let work = Task::spawn(crate::repaint(ui.ctx()), move |_| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| addon::install(&pkg2, &f2, &pr2))).unwrap_or_else(|_| Err("The install stopped unexpectedly".into()))
             });
             a.note = None;
-            a.install = Some(Install { kind: Arc::new(std::sync::Mutex::new(Some(pkg.kind))), folder, pr, rx });
+            a.install = Some(Install { kind: Arc::new(std::sync::Mutex::new(Some(pkg.kind))), folder, pr, work });
             return;
         }
         // A computer without internet: the package fetched on another one.
@@ -312,23 +295,20 @@ impl App {
             let folder = folder.unwrap();
             let future = rfd::AsyncFileDialog::new().add_filter("libtorch package", &["zip"]).pick_file();
             let pr = Arc::new(Progress::default());
-            let (tx, rx) = channel();
             let kind = Arc::new(std::sync::Mutex::new(None));
-            let (pr2, f2, k2, c) = (pr.clone(), folder.clone(), kind.clone(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let r = match pollster::block_on(future).map(|h| h.path().to_path_buf()) {
+            let (pr2, f2, k2) = (pr.clone(), folder.clone(), kind.clone());
+            let work = Task::spawn(crate::repaint(ui.ctx()), move |_| {
+                match pollster::block_on(future).map(|h| h.path().to_path_buf()) {
                     Some(zip) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         *k2.lock().unwrap() = Some(addon::package_kind(&zip)?);
                         addon::install_from_file(&zip, &f2, &pr2)
                     }))
                     .unwrap_or_else(|_| Err("The install stopped unexpectedly".into())),
                     None => Err("No file chosen".into()),
-                };
-                let _ = tx.send(r);
-                c.request_repaint();
+                }
             });
             a.note = None;
-            a.install = Some(Install { kind, folder, pr, rx });
+            a.install = Some(Install { kind, folder, pr, work });
         }
     }
 }
