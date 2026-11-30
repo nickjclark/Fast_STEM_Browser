@@ -187,7 +187,9 @@ Releases: [docs/releasing.md](docs/releasing.md).
      the list moves;
   3. a rough picture of everything within 1,500 files.
 - A rough picture comes first, then full quality. A file read whole when it opens (compressed,
-  or a TIFF decoded into memory) gets its full picture at once.
+  or a TIFF decoded into memory) gets its full picture at once. Full quality averages every
+  pixel up to 64 MB of pixel data, and every few rows of a larger image (every 8th of a
+  16384 px 16-bit image).
 - Full-quality thumbnails are kept until the viewer closes, or saved to disk if Settings says so.
 - Files that scroll away are dropped from the queue, so no stale work piles up.
 - **4D-STEM files** show a 4D sign until their thumbnail is made: MIB files at once, HDF5 files
