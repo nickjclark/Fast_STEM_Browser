@@ -1,7 +1,8 @@
 //! Spectrum images (scan x, scan y, energy) from Velox EMD files (EELS and EDS) and DM files,
 //! with no user interface.
 //!
-//! - [`open`] reads what a file holds without reading its data.
+//! - [`open`] reads what a file holds: a Velox file without reading its cubes (EDS streams are
+//!   decoded by [`SpectrumFile::read_eds`]), a DM spectrum image into memory.
 //! - [`EelsSignal`] gives the spectrum at a pixel, summed spectra and energy-window images,
 //!   reading only what each call needs.
 //! - [`EnergyIndex`] is a precomputed table that makes energy-window images fast enough to drag.

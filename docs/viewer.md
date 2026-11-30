@@ -280,7 +280,7 @@ run on this frame.
 ### Files it reads
 
 - **Velox EMD**: every image in the file is a channel; series as frames.
-- **DM3 and DM4**: images and stacks. Some DM stacks say "scale 1, no unit" in the usual place and
+- **DM3 and DM4**: images, stacks and spectrum images (below). Some DM stacks say "scale 1, no unit" in the usual place and
   keep the real calibration in `ImageTags.plane info`; the viewer then uses that one, so it gives
   these files a pixel size where HyperSpy gives 1 and no unit.
 - **HyperSpy (`.hspy`)**, including the viewer's own saved files. Each image in the file is a
@@ -320,11 +320,57 @@ run on this frame.
   Patch-PCA can denoise all channels together (Channels: All together), and Channel mix makes one
   image from weighted channels. Filters belong to one file and channel; saving with filters saves
   one channel.
-- **Spectrum images** (Velox EELS) aren't shown on screen yet. The browser marks a file holding
-  them "EELS" (and "EDS") after its channel count; the DF and element images stored with them open
-  as channels. Info's full view lists each EELS cube in plain words, for example "EELS core-loss:
-  100 × 100 px, 900 to 2149 eV, 2048 channels of 0.61 eV", and says when a file is incomplete. EDS
-  cubes are named but not read; DM spectrum images aren't read.
+- **Spectrum images** (Velox EELS and EDS, DM EELS): the browser marks a file holding them "EELS"
+  or "EDS" after its channel count, and it opens in the spectrum view (below). Info's full view
+  lists each one in plain words, for example "EELS core-loss: 100 × 100 px, 900 to 2149 eV, 2048
+  channels of 0.61 eV", and says when a file is incomplete.
+
+### Spectrum images
+
+A file holding a spectrum image opens in the spectrum view, which takes the main area: the
+spectrum on the left, the image on the right. Drag the line between them to share the width
+differently. The right column starts collapsed, as for 4D-STEM.
+
+- **What it reads.** Velox EMD: each EELS energy range (dual EELS gives low-loss and core-loss),
+  and EDS. DM3 and DM4: a spectrum image (Gatan writes dual EELS as two files, low-loss and
+  high-loss; each opens on its own). The list at the right of the tools bar chooses which one;
+  **Images** in it shows the file's images instead, and files then open as images until
+  **Spectrum** on the tools bar is pressed.
+  - EELS values are the file's own: Velox's raw detector values (zero counts read about 100), DM's
+    as stored. The energy axis is in eV, as in HyperSpy.
+  - EDS: Velox stores each detector's X-rays as a stream. Every frame of every detector is added
+    together, as HyperSpy does by default, and the energy axis is in keV. A 771 × 732 scan of
+    4096 channels with 27 million X-rays takes about 60 MB and under a second to read.
+  - DM spectrum images are read into memory (the file's size); one that needs more than half the
+    free memory is refused with the sizes.
+- **The image** is each spectrum's total until an energy window is dragged, then that window's.
+  It is the file's image as far as the rest of the program goes: Save, Copy, measuring, the FFT
+  and the filters work on it. Its label at the top left says which (Sum, an energy range, PCA 2).
+- **The spectrum** is the whole image's sum until something is picked on the image.
+  - **Point at the image** to see that position's spectrum; **click** to keep it; **drag** a
+    rectangle to see its summed spectrum. **Sum**, at the spectrum's top right, goes back to the
+    whole image's.
+  - **Drag on the spectrum** to make an energy window; drag its inside to move it or an edge to
+    resize it. The image follows as you drag. On a large EELS file the window's edges may snap to
+    every few channels while you drag (the label starts with ≈); the exact image follows when you
+    let go. **Sum**, at the image's top right, goes back to each spectrum's total.
+  - **Wheel** on the spectrum zooms the energy axis about the pointer; **Fit** or a double-click
+    shows all of it. **Log** shows counts on a log scale (on at first for EDS, whose noise peak
+    near 0 keV dwarfs the X-ray lines).
+- **Decompose › PCA**: PCA of the whole scan, as HyperSpy's `decomposition(normalize_poissonian_noise=True)`
+  (without the weighting, and saying so, when the data has negative values). EDS channels are
+  added in pairs first, for speed. A strip under the panes shows the scree plot and each
+  component's map with its share of the variance; click one to see its map as the image and its
+  spectrum on the left, again to go back.
+  - **Components** sets how many to use; the suggested number is a guide only (it is known to be
+    unreliable on real EELS). **Rebuild from n** puts the data rebuilt from that many components
+    in place of the data: spectra, sums and windows all come from it.
+  - As a guide on this PC: 0.8 s for 78 × 81 × 2048, 10 s for a 771 × 732 EDS scan.
+- **Work in the background** (opening, decoding EDS, the energy table, PCA) shows at the bottom
+  left of the panes with its progress and **Stop**. Sums and windows are made in the background
+  too: the image on screen stays until the new one is ready.
+- Not yet: NMF and other blind source separation, zero-loss alignment, background subtraction,
+  peak finding and X-ray line labels.
 
 ### 4D-STEM
 

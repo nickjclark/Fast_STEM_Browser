@@ -5,7 +5,9 @@
 //!
 //!   spectrum_files_check <output folder> <file.emd or .dm3> [more files]
 //!
-//! Prints the time each step took and the memory the decoded cube takes.
+//! Prints the time each step took and the memory the decoded cube takes. With `SPECTRUM_PCA` set,
+//! also times the viewer's PCA of the whole scan (channels binned to at most 2048, Poisson
+//! weighting) and of the cube rebuilt from 5 components.
 
 use std::path::Path;
 use std::time::Instant;
@@ -62,6 +64,21 @@ fn check(out: &Path, path: &Path, k: usize, s: &EelsSignal, open_s: f64) -> serd
     );
     for n in &s.notes {
         println!("  {n}");
+    }
+    if std::env::var_os("SPECTRUM_PCA").is_some() {
+        let bin = s.ne.div_ceil(2048).max(1);
+        let settings = SpectrumSettings { memory_limit: 4 << 30, ..SpectrumSettings::default() };
+        let t = Instant::now();
+        match decompose_binned(s, &PcaRegion::full(s), bin, &settings, &Control::none()) {
+            Ok(d) => {
+                let pca_s = t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                let r = d.rebuilt(s, 5).unwrap();
+                let w = r.window_image(Rect::full(s.nx, s.ny), 0..r.ne, LIMIT, &Control::none()).unwrap();
+                println!("  PCA (bin {bin}): {pca_s:.2} s, {} kept, suggested {}; rebuilt from 5 and its whole window {:.3} s ({} values)", d.kept(), d.advice.count, t.elapsed().as_secs_f64(), w.len());
+            }
+            Err(e) => println!("  PCA: {e}"),
+        }
     }
     json!({"file": path.display().to_string(), "index": k, "title": s.title, "nx": s.nx, "ny": s.ny, "ne": s.ne,
         "offset": e.offset, "dispersion": e.dispersion, "unit": e.unit, "dx": s.spatial.dx, "space_unit": s.spatial.unit,
