@@ -366,7 +366,7 @@ impl Cube {
     pub fn frame(&self, i: usize) -> Result<Vec<f32>, String> {
         let mut s = Scratch::new();
         self.decode(i, &mut s)?;
-        Ok(s.f)
+        Ok(s.f.clone())
     }
 
     /// The pattern at scan row `y`, column `x`.
@@ -469,11 +469,45 @@ struct Scratch {
     inflater: flate2::Decompress,
     /// For packing frames as they are held, or unpacking them; made when first needed.
     packer: Option<packed::Packer>,
+    /// Kept by the thread when let go (see [`SPARE_SCRATCH`]).
+    recycle: bool,
+}
+
+thread_local! {
+    /// The last scratch this thread let go, taken up again by the next one it makes. A pass gives
+    /// each piece of its work a scratch of its own, so hundreds were made and dropped, each with
+    /// zstd set up again and buffers of up to 4 MB; on Windows each large buffer came fresh from
+    /// the system, the threads taking turns.
+    static SPARE_SCRATCH: std::cell::RefCell<Option<Scratch>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Scratch {
     fn new() -> Self {
-        Scratch { raw: Vec::new(), stored: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true), packer: None }
+        SPARE_SCRATCH.with(|s| s.borrow_mut().take()).unwrap_or_else(|| Scratch { raw: Vec::new(), stored: Vec::new(), f: Vec::new(), inflater: flate2::Decompress::new(true), packer: None, recycle: true })
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !self.recycle {
+            return;
+        }
+        // Kept if the thread has none spare; otherwise let go. The thread's own going away
+        // (`try_with` fails then) lets it go too.
+        let _ = SPARE_SCRATCH.try_with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                if s.is_none() {
+                    *s = Some(Scratch {
+                        raw: std::mem::take(&mut self.raw),
+                        stored: std::mem::take(&mut self.stored),
+                        f: std::mem::take(&mut self.f),
+                        inflater: std::mem::replace(&mut self.inflater, flate2::Decompress::new(true)),
+                        packer: self.packer.take(),
+                        recycle: true,
+                    });
+                }
+            }
+        });
     }
 }
 
@@ -599,7 +633,7 @@ impl Cube {
         // Frame `i` into `dst`, binned; its total counts.
         // Kept at full size too (packed) when `keep` is given.
         let frame = |i: usize, sc: &mut Scratch, dst: &mut [T]| -> Result<f32, String> {
-            let Scratch { raw, stored, f, inflater, packer } = sc;
+            let Scratch { raw, stored, f, inflater, packer, .. } = sc;
             let r = self.raw(i, raw, stored, inflater)?;
             Ok(if bytes {
                 // 8-bit counts are copied or binned as integers, never through floats.

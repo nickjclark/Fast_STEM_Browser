@@ -50,11 +50,42 @@ pub(crate) struct Reader {
     f: Vec<f32>,
     moved: Vec<f32>,
     out: Vec<f32>,
+    /// Kept by the thread when let go, as `Scratch` is.
+    recycle: bool,
+}
+
+thread_local! {
+    /// The last reader this thread let go: its frame buffers (1 MB a 512 x 512 frame as numbers)
+    /// and its scratch, taken up again by the next one.
+    static SPARE_READER: std::cell::RefCell<Option<Reader>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Reader {
     pub(crate) fn new() -> Reader {
-        Reader { sc: Scratch::new(), bytes: Vec::new(), moved_bytes: Vec::new(), f: Vec::new(), moved: Vec::new(), out: Vec::new() }
+        SPARE_READER.with(|s| s.borrow_mut().take()).unwrap_or_else(|| Reader { sc: Scratch::new(), bytes: Vec::new(), moved_bytes: Vec::new(), f: Vec::new(), moved: Vec::new(), out: Vec::new(), recycle: true })
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if !self.recycle {
+            return;
+        }
+        let _ = SPARE_READER.try_with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                if s.is_none() {
+                    *s = Some(Reader {
+                        sc: std::mem::replace(&mut self.sc, Scratch::new()),
+                        bytes: std::mem::take(&mut self.bytes),
+                        moved_bytes: std::mem::take(&mut self.moved_bytes),
+                        f: std::mem::take(&mut self.f),
+                        moved: std::mem::take(&mut self.moved),
+                        out: std::mem::take(&mut self.out),
+                        recycle: true,
+                    });
+                }
+            }
+        });
     }
 }
 
