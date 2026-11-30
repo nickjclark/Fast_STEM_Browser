@@ -4,6 +4,9 @@
 #
 # The trainer is built against libtorch's small CPU package; users download the libraries they
 # need (NVIDIA or CPU) from the viewer itself, as its Noise2Void add-on.
+#
+# x264, for MP4 export, is built into the viewer from each system's ready-built static library:
+# vcpkg's on Windows, Homebrew's on macOS, Ubuntu's (libx264-dev) on Linux.
 
 name: Release
 
@@ -27,6 +30,14 @@ jobs:
           curl.exe -sSfL -o "$env:RUNNER_TEMP\libtorch.zip" "https://download-r2.pytorch.org/libtorch/cpu/libtorch-win-shared-with-deps-2.9.0%2Bcpu.zip"
           tar -xf "$env:RUNNER_TEMP\libtorch.zip" -C "$env:RUNNER_TEMP"
           "LIBTORCH=$env:RUNNER_TEMP\libtorch" >> $env:GITHUB_ENV
+      # vcpkg comes with GitHub's Windows machines (VCPKG_INSTALLATION_ROOT). The copy with the C
+      # runtime built in is for the program (build_share.ps1 builds it that way), the other for
+      # the tests.
+      - name: x264
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install x264:x64-windows-static x264:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg failed' }
       - name: Build
         shell: pwsh
         run: .\scripts\build_share.ps1 -Target "$env:RUNNER_TEMP\build"
@@ -34,7 +45,7 @@ jobs:
       # crates/devtools are left out (not in default-members).
       - name: Test
         shell: pwsh
-        run: cargo test --release
+        run: cargo test --release --features fsb_app/mp4,fsb_engine/mp4,fsb_save/mp4
       - name: Package
         shell: pwsh
         run: |
@@ -63,10 +74,12 @@ jobs:
           curl -sSfL -o "$RUNNER_TEMP/libtorch.zip" "https://download-r2.pytorch.org/libtorch/cpu/libtorch-macos-arm64-2.9.0.zip"
           unzip -q "$RUNNER_TEMP/libtorch.zip" -d "$RUNNER_TEMP"
           echo "LIBTORCH=$RUNNER_TEMP/libtorch" >> "$GITHUB_ENV"
+      - name: x264
+        run: brew install x264
       - name: Build
         run: bash scripts/build_mac.sh
       - name: Test
-        run: cargo test --release
+        run: cargo test --release --features fsb_app/mp4,fsb_engine/mp4,fsb_save/mp4
       - name: Package
         run: |
           name="Fast_STEM_Browser-${{ github.ref_name }}-macos-arm64"
@@ -92,12 +105,14 @@ jobs:
           curl -sSfL -o "$RUNNER_TEMP/libtorch.zip" "https://download-r2.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-2.9.0%2Bcpu.zip"
           unzip -q "$RUNNER_TEMP/libtorch.zip" -d "$RUNNER_TEMP"
           echo "LIBTORCH=$RUNNER_TEMP/libtorch" >> "$GITHUB_ENV"
+      - name: x264
+        run: sudo apt-get update && sudo apt-get install -y libx264-dev pkg-config
       - name: Build
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           bash scripts/build_linux.sh "$RUNNER_TEMP/out"
       - name: Test
-        run: cargo test --release
+        run: cargo test --release --features fsb_app/mp4,fsb_engine/mp4,fsb_save/mp4
       - name: Package
         run: |
           name="Fast_STEM_Browser-${{ github.ref_name }}-linux-x64"
