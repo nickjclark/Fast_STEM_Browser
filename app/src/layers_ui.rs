@@ -385,15 +385,17 @@ impl LayerPanel {
     /// The statistics a picture of this version takes its contrast from.
     pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>) -> Stats {
         let own = |s: Option<&crate::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
-        match w {
-            Which::Final => self.display_stats(image),
-            Which::Residual => own(self.cmp.side(w)).unwrap_or_else(|| Stats::of(image)),
-            Which::Before => own(self.cmp.side(w)).unwrap_or_else(|| Stats::of(image)),
+        // Until a side's result comes, the image's own, from `raw_stats` (copying its 1 MB sample
+        // each time cost about 3 MB a frame in a comparison).
+        let found = match w {
+            Which::Final => return self.display_stats(image),
+            Which::Residual | Which::Before => own(self.cmp.side(w)),
             Which::After => {
                 let from = if self.cmp.shared { Which::Before } else { Which::After };
-                own(self.cmp.side(from)).or_else(|| own(self.cmp.side(Which::After))).unwrap_or_else(|| Stats::of(image))
+                own(self.cmp.side(from)).or_else(|| own(self.cmp.side(Which::After)))
             }
-        }
+        };
+        found.unwrap_or_else(|| self.image_stats(image))
     }
 
     /// The rows of the current image, top to bottom, ending with the Original row.
@@ -445,6 +447,11 @@ impl LayerPanel {
                 return s.clone();
             }
         }
+        self.image_stats(image)
+    }
+
+    /// The image's own statistics, made once for it.
+    fn image_stats(&mut self, image: &Arc<Loaded>) -> Stats {
         // The version too: a 4D-STEM file's image changes with its detector.
         let id = (image.key, image.channel, image.version);
         if self.raw_stats.as_ref().is_none_or(|r| r.0 != id) {
