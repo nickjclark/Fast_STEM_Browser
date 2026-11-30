@@ -180,7 +180,7 @@ impl App {
                             NewDet::Ring => Part::NewRing,
                             _ => Part::Handle(2),
                         };
-                        f.dets.push(Det { shape, colour: next_colour(&f.dets) });
+                        f.dets.push(Det { shape, colour: next_colour(&f.dets), preset: None });
                         f.active = f.dets.len() - 1;
                         f.s.source = Source::Detector;
                         f.tool = None;
@@ -236,7 +236,7 @@ impl App {
                 let at = to_pat(q);
                 match (f.tool, f.open_poly) {
                     (Some(NewDet::Polygon), None) => {
-                        f.dets.push(Det { shape: DetShape::Region(ShapeKind::Polygon, vec![at]), colour: next_colour(&f.dets) });
+                        f.dets.push(Det { shape: DetShape::Region(ShapeKind::Polygon, vec![at]), colour: next_colour(&f.dets), preset: None });
                         f.open_poly = Some(f.dets.len() - 1);
                     }
                     (_, Some(i)) => {

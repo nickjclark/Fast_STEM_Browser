@@ -247,6 +247,9 @@ pub struct Session {
     pub mic: Microscope,
     pub kv: f64,
     pub mrad: f64,
+    /// The convergence semi-angle is known: from the microscope's file, or typed in. Until then
+    /// `mrad` is a stand-in, and the patterns are measured in pixels.
+    pub mrad_set: bool,
     pub step_pm: f64,
     pub defocus_nm: f64,
     /// Two-fold astigmatism (nm, degrees), three-fold astigmatism (nm, degrees), spherical
@@ -424,6 +427,7 @@ impl Session {
                 self.mic = mic;
                 self.kv = self.mic.volts.map_or(self.kv, |v| v / 1e3);
                 self.mrad = self.mic.semi_angle.map_or(self.mrad, |a| a * 1e3);
+                self.mrad_set |= self.mic.semi_angle.is_some();
                 self.step_pm = self.mic.step_m.or(c.scan_step.as_ref().filter(|s| s.unit == "nm").map(|s| s.size * 1e-9)).map_or(self.step_pm, |m| m * 1e12);
                 self.defocus_nm = self.mic.defocus_m.map_or(0.0, |d| d * 1e9);
                 self.cube = Some(c);

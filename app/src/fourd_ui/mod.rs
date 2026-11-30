@@ -182,8 +182,9 @@ pub(crate) struct FourDUi {
     pub on_pattern: bool,
     /// Whether the right column was open before the 4D file, to put back after it.
     col_was: Option<bool>,
-    /// The bright disc's radius in full pattern pixels, for measuring in mrad.
+    /// The bright disc's radius in full pattern pixels, for measuring in mrad, and its centre.
     pub disc_r: Option<f64>,
+    pub disc_c: Option<[f64; 2]>,
     /// The centre of mass, and the detector pixels it was made over.
     com: Option<(Arc<Detector>, bool, Com)>,
     /// What the CoM image shown was made with.
@@ -224,7 +225,9 @@ impl FourDUi {
                     self.dets = first_detectors(&held.mean, held.det, held.bin);
                     self.active = PICKED;
                 }
-                self.disc_r = fourd::bright_disc(&held.mean, held.det).map(|(_, r)| r * held.bin as f64);
+                let disc = fourd::bright_disc(&held.mean, held.det);
+                self.disc_r = disc.map(|(_, r)| r * held.bin as f64);
+                self.disc_c = disc.map(|(c, _)| [c[0] * held.bin as f64, c[1] * held.bin as f64]);
             }
             self.made = None;
         }
@@ -694,7 +697,7 @@ impl App {
         let from = f.s.rebuilt_for.map_or(String::new(), |(_, n)| format!("  ·  rebuilt from {n}"));
         let name = match f.made.as_ref().map(|(i, _)| *i) {
             Some(PICKED) => Some(f.pick_label()),
-            Some(i) => f.dets.get(i).map(|d| d.shape.name().to_string()),
+            Some(i) => f.dets.get(i).map(|d| d.name().to_string()),
             None => None,
         };
         match (&f.s.held, name) {
@@ -726,10 +729,17 @@ impl App {
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the
     /// convergence angle give it, else pixels.
     pub(crate) fn fourd_pattern_scale(&self) -> fsb_engine::measure::Scale {
-        match self.fourd.disc_r.filter(|r| *r > 0.0 && self.fourd.s.mrad > 0.0) {
-            Some(r) => fsb_engine::measure::Scale::square(self.fourd.s.mrad / r, "mrad"),
+        match self.fourd_mrad_per_px() {
+            Some(k) => fsb_engine::measure::Scale::square(k, "mrad"),
             None => fsb_engine::measure::Scale::pixels(),
         }
+    }
+
+    /// mrad a full pattern pixel: the convergence semi-angle (from the file or typed in) over the
+    /// bright disc's radius, whatever the camera length. `None` until both are known.
+    pub(crate) fn fourd_mrad_per_px(&self) -> Option<f64> {
+        let f = &self.fourd;
+        f.disc_r.filter(|r| *r > 0.0 && f.s.mrad_set && f.s.mrad > 0.0).map(|r| f.s.mrad / r)
     }
 }
 
