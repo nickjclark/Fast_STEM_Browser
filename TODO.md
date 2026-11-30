@@ -44,6 +44,17 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       smaller per-frame costs; one tick-mark helper (Nick's call: some axes would look different)
 - [x] The 4D window at full size on the 9950X (`--bench-4d`, the 17 GB MIB binned 4 x 4), 30 Nov:
       ready to use 2.7-2.8 s from opening, SSB at full size 0.84-0.99 s, PCA and NMF 10.3 and 13.9 s; the table is in `docs/archive/sweep_2026-11-29.md`
+- [x] Full-size 4D PCA and NMF on the graphics card, 30 Nov: packing the full-size frames had put
+      them on the processor only (PCA 1.2 s became 10.3 s on this PC). Now PCA 3.5 s (the first,
+      putting the frames on the card) and NMF 2.6 s in the window; any card size, the processor
+      doing what doesn't fit; `docs/4dstem_design.md` ("Full-size PCA and NMF on the graphics card")
+- [ ] Left from that: SSB at full size 1.3 s against 1.0 s once the full-size copy is on the card;
+      turning blocks into columns on the card (0.5 s of 2.4); whether to put the frames on the card
+      in the background after reading; a card-friendly packing, so a card holds whole scans (scoped
+      there, first measure its size on the real scans)
+- [ ] Test-only instructions for the other machines (the smaller-card Windows PC, the Ubuntu PC,
+      the Mac), real files in the window; results into `../STEM_Viewer_testing/results/`; then the
+      fixes in batches from one machine (Nick, 30 Nov)
 - [ ] Interface pass, 29 Nov (`docs/archive/interface_pass_2026-11-29.md`): wording changed; left
       for Nick: one name for the filters' window-shape settings (needs the saved names mapped),
       a dozen naming choices, the Mac's delete key, and nine things to judge by looking

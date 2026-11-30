@@ -216,6 +216,10 @@ enum Again {
 /// whichever comes first: the making in the background after reading, or a PCA or NMF.
 type MatrixCell = Arc<std::sync::OnceLock<Result<Arc<Prepared>, String>>>;
 
+/// The full-size patterns as PCA and NMF's matrix, kept for the next run: putting them on the
+/// graphics card reads every frame. Shared with the run that makes it, which keeps it there.
+type FullMatrix = Arc<std::sync::Mutex<Option<Arc<Prepared>>>>;
+
 /// What an SSB image depends on beyond its first step: beam energy, semi-angle, step, defocus,
 /// the turn and the other aberrations (as bits).
 type SsbKey = [u64; 11];
@@ -327,6 +331,8 @@ pub(crate) struct FourDUi {
     full_shown: Option<FullKey>,
     /// SSB's first step on the full-size patterns.
     ssb_prep_full: Option<Arc<ssb::Prepared>>,
+    /// PCA and NMF's matrix of the full-size patterns.
+    prep_full: FullMatrix,
     /// The full-size copy after the 4D filters being made, after the binned one: for which
     /// filters, and its Stop.
     twin_job: Option<((bool, usize), mpsc::Receiver<Option<Held>>, Arc<AtomicBool>)>,
@@ -493,6 +499,7 @@ impl FourDUi {
         drop_later(self.prepared.take());
         drop_later(self.ssb_prep.take());
         drop_later(self.ssb_prep_full.take());
+        drop_later(self.prep_full.lock().unwrap().take());
         self.ssb_key = None;
         self.ssb_again = self.source == Source::Ssb && !self.again.contains(&Again::Ssb);
     }
@@ -591,6 +598,7 @@ impl FourDUi {
         self.full_done = Default::default();
         self.full_shown = None;
         drop_later(self.ssb_prep_full.take());
+        drop_later(self.prep_full.lock().unwrap().take());
         self.stop_data_jobs();
         self.stop_premaking();
         self.rebuild = false;
@@ -1628,13 +1636,34 @@ impl App {
         let s2 = stop.clone();
         let progress = fourd::Progress::new();
         let pg = progress.clone();
+        let slot = f.prep_full.clone();
         std::thread::spawn(move || fourd::in_background_with(Some(pg), move || {
             let st = Stop::flag(s2);
             let r = (|| {
                 let mask = cube.as_deref().and_then(|c| twin_mask_of(c, &full, cross, hot));
                 // Binned further only where its sums wouldn't fit in memory (a large detector on
                 // many cores).
-                let prep = Arc::new(reduce::prepare(&full, full.bin * reduce::full_size_bin(&full, k), mask.as_deref(), &st)?);
+                let bin = full.bin * reduce::full_size_bin(&full, k);
+                // The last one if it is for the same patterns; one for others is let go first,
+                // as its room on the graphics card is wanted.
+                let kept = {
+                    let mut g = slot.lock().unwrap();
+                    match g.as_ref() {
+                        Some(p) if p.made_from(&full, bin, mask.as_deref()) => Some(p.clone()),
+                        _ => {
+                            drop(g.take());
+                            None
+                        }
+                    }
+                };
+                let prep = match kept {
+                    Some(p) => p,
+                    None => {
+                        let p = Arc::new(reduce::prepare(&full, bin, mask.as_deref(), &st)?);
+                        *slot.lock().unwrap() = Some(p.clone());
+                        p
+                    }
+                };
                 let r = reduce::run(&prep, method, k, &st)?;
                 Ok((prep, r))
             })();
@@ -1675,7 +1704,7 @@ impl App {
         let f = &mut self.fourd;
         f.stop_full_job();
         drop_later((f.held.take(), f.raw_held.take(), f.data_held.take(), f.prepared.take(), f.comps.take(), f.ssb_prep.take(), f.cube.take()));
-        drop_later((f.raw_full.take(), f.full.take(), f.ssb_prep_full.take()));
+        drop_later((f.raw_full.take(), f.full.take(), f.ssb_prep_full.take(), f.prep_full.lock().unwrap().take()));
         *f = FourDUi { want: f.want, ..FourDUi::default() };
     }
 

@@ -24,6 +24,10 @@
 //! Each shader is compiled for 8, 16, 24 and 32 columns of x or y (the next up is used, padded
 //! with zeros), so its running sums stay in registers.
 //!
+//! Data that comes a row at a time (a 4D scan's frames) is sent a block of rows at a time
+//! instead (`Matrix::from_rows`), each column's values then kept in blocks of `BLOCK_WORDS`; only
+//! the columns that fit are kept, and the caller does the rest.
+//!
 //! Everything else (QR, eigen-solves, the NMF updates on compressed data) is small and stays
 //! on the processor.
 
@@ -35,6 +39,13 @@ use wgpu::util::DeviceExt;
 pub const MOST_L: usize = 32;
 /// The largest piece of the matrix in one buffer.
 const PIECE_BYTES: u64 = 1 << 30;
+/// Test switch: smaller pieces for [`Matrix::from_rows`], so a small matrix is split as a large
+/// one is on a small card.
+static ROW_PIECE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(PIECE_BYTES);
+
+pub fn set_piece_bytes(bytes: u64) {
+    ROW_PIECE_BYTES.store(bytes.clamp(4, PIECE_BYTES), std::sync::atomic::Ordering::Relaxed);
+}
 /// Columns summed by one thread in A x, before the groups are added.
 const GROUP_COLS: u32 = 1024;
 /// Rows each thread takes in A x, sharing each value of x it reads; and columns in A^T y.
@@ -45,6 +56,10 @@ const WIDTHS: [usize; 4] = [8, 16, 24, 32];
 /// Workgroups wanted at least for A^T y, to keep the card busy; its rows are split until there
 /// are this many.
 const BUSY: usize = 2048;
+/// A matrix sent a block of rows at a time ([`Matrix::from_rows`]) keeps this many words of each
+/// column together (128 bytes, what a group of the card's threads reads at once), a block of
+/// every column of a piece before the next.
+const BLOCK_WORDS: usize = 32;
 
 /// A value type of the matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +76,10 @@ impl Elem {
             Elem::U16 => 2,
             Elem::F32 => 1,
         }
+    }
+    /// Bytes a value.
+    pub fn bytes(self) -> usize {
+        4 / self.per_word()
     }
     fn code(self) -> u32 {
         match self {
@@ -108,7 +127,7 @@ struct Params {
     n: u32,         // rows (scan positions)
     wpc: u32,       // words per column
     ncols: u32,     // columns in this piece
-    l: u32,         // unused: the width is 4 Q
+    bw: u32,        // words of a column kept together: wpc (all of it), or BW (in blocks)
     elem: u32,      // 0 u8, 1 u16, 2 f32
     group: u32,     // columns per group (A x); rows per stretch (A^T y)
     groups: u32,    // groups in this piece (A x); stretches (A^T y)
@@ -123,18 +142,26 @@ struct Params {
 
 var<workgroup> tile: array<vec4<f32>, 1024>;
 
+// Word rw of column col: each column whole, one after another; or in blocks of rows, a block of
+// every column of the piece (BW words each) before the next block.
+const BW: u32 = __BW__u;
+fn word(col: u32, rw: u32) -> u32 {
+    if (P.bw == P.wpc) { return col * P.wpc + rw; }
+    return (rw / BW) * (P.ncols * BW) + col * BW + rw % BW;
+}
+
 fn at(col: u32, r: u32) -> f32 {
     switch P.elem {
         case 0u: {
-            let w = a[col * P.wpc + r / 4u];
+            let w = a[word(col, r / 4u)];
             return f32((w >> (8u * (r % 4u))) & 0xffu);
         }
         case 1u: {
-            let w = a[col * P.wpc + r / 2u];
+            let w = a[word(col, r / 2u)];
             return f32((w >> (16u * (r % 2u))) & 0xffffu);
         }
         default: {
-            return bitcast<f32>(a[col * P.wpc + r]);
+            return bitcast<f32>(a[word(col, r)]);
         }
     }
 }
@@ -229,6 +256,7 @@ fn shader(width: usize) -> String {
     let per = |run: usize, f: &dyn Fn(usize) -> String| lines((0..run).map(f).collect());
     let out = |k: usize| (0..q).map(|i| format!("o[b + {i}u] = acc{k}_{i};")).collect::<String>();
     SHADER
+        .replace("__BW__", &BLOCK_WORDS.to_string())
         .replace("__Q__", &q.to_string())
         .replace("__RT__", &RUN_T.to_string())
         .replace("__R__", &RUN.to_string())
@@ -250,7 +278,7 @@ struct Params {
     n: u32,
     wpc: u32,
     ncols: u32,
-    l: u32,
+    bw: u32,
     elem: u32,
     group: u32,
     groups: u32,
@@ -416,6 +444,8 @@ pub struct Matrix {
     p: usize,
     elem: Elem,
     wpc: usize,
+    /// Words of a column kept together: `wpc` (columns whole) or `BLOCK_WORDS` (in blocks).
+    bw: usize,
     pieces: Vec<Piece>,
     /// A buffer the size of the largest piece, for pieces sent across.
     spare: Option<wgpu::Buffer>,
@@ -452,39 +482,9 @@ impl Matrix {
         let x = want("x", (p * MOST_L * 4) as u64)?;
         let y = want("y", (n * MOST_L * 4) as u64)?;
         let spare = if whole > budget.min(PIECE_BYTES * 4) { Some(want("spare piece", (per_piece * wpc * 4) as u64)?) } else { None };
-        let shared = gpu.shared_memory;
         let spans: Vec<(usize, usize)> = (0..p).step_by(per_piece).map(|c0| (c0, per_piece.min(p - c0))).collect();
         let size_of = |ncols: usize| (ncols * wpc * 4) as u64;
-        // The card's pieces made empty first, while it has room (and the budgets last), so
-        // finding how much fits costs nothing. Main memory taken counts the card's pieces too
-        // when the card shares it.
-        let mut on_card: Vec<wgpu::Buffer> = Vec::new();
-        let (mut used, mut host_used) = (0u64, 0u64);
-        for &(_, ncols) in &spans {
-            let size = size_of(ncols);
-            if used + size > budget || shared && host_used + size > host {
-                break;
-            }
-            let Some(b) = gpu.try_storage("matrix piece", size) else {
-                // The card is full: pieces come off again until a quarter of it is free (at
-                // least one piece). Filled to the brim, Windows moves some of it out to main
-                // memory, and the products slow fourfold.
-                let keep = used / 4 * 3;
-                while used > keep {
-                    let Some(b) = on_card.pop() else { break };
-                    used -= b.size();
-                    if shared {
-                        host_used -= b.size();
-                    }
-                }
-                break;
-            };
-            used += size;
-            if shared {
-                host_used += size;
-            }
-            on_card.push(b);
-        }
+        let (on_card, _, mut host_used) = card_pieces(gpu, &spans, &size_of, budget, host);
         // Then every piece written: the card's straight into the memory it copies from, the next
         // ones into transfer buffers while main memory allows; the rest are made again for each
         // product. One piece is copied across while the next is written.
@@ -532,7 +532,206 @@ impl Matrix {
         };
         gpu.queue.submit([]);
         gpu.check()?;
-        Ok(Matrix { gpu: gpu.clone(), n, p, elem, wpc, pieces, spare, partial, total, out, x, y })
+        Ok(Matrix { gpu: gpu.clone(), n, p, elem, wpc, bw: wpc, pieces, spare, partial, total, out, x, y })
+    }
+
+    /// A matrix of `n` rows and up to `p` columns sent a block of rows at a time, for data that
+    /// comes a row at a time (a 4D scan's frames, unpacked as they are read): only as many
+    /// columns as fit on the card (`budget`) and in main memory to send across (`host`), from the
+    /// first; see [`Matrix::cols`]. `rows(i0, i1, c, bytes)` writes rows i0..i1 of the first `c`
+    /// columns into `bytes`, row after row, each value little-endian; an error ends it. Every core
+    /// takes blocks of rows, and each block is written into every piece as it is made, so the
+    /// data is read once. `done` hears the fraction written so far.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_rows(gpu: &Arc<Gpu>, n: usize, p: usize, elem: Elem, budget: u64, host: u64, rows: Rows, done: &dyn Fn(f64)) -> Result<Matrix, String> {
+        gpu.check()?;
+        let (es, bw) = (elem.bytes(), BLOCK_WORDS);
+        let brows = bw * elem.per_word();
+        let blocks = n.div_ceil(brows).max(1);
+        let wpc = blocks * bw;
+        let col_bytes = (wpc * 4) as u64;
+        let piece = ROW_PIECE_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        let per_piece = ((piece / col_bytes.max(1)) as usize).max(1).min(p.max(1));
+        let groups = per_piece.div_ceil(GROUP_COLS as usize);
+        let want = |label: &str, size: u64| gpu.try_storage(label, size).ok_or_else(|| "the graphics card hasn't room for the products".to_string());
+        let stretches = stretches(per_piece, n).0;
+        let partial = want("groups", (groups * n).max(stretches * per_piece) as u64 * (MOST_L * 4) as u64)?;
+        let total = want("total", (n * MOST_L * 4) as u64)?;
+        let out = want("out", (p * MOST_L * 4) as u64)?;
+        let x = want("x", (p * MOST_L * 4) as u64)?;
+        let y = want("y", (n * MOST_L * 4) as u64)?;
+        let spans: Vec<(usize, usize)> = (0..p).step_by(per_piece).map(|c0| (c0, per_piece.min(p - c0))).collect();
+        let size_of = |ncols: usize| (ncols * wpc * 4) as u64;
+        let (on_card, _, mut host_used) = card_pieces(gpu, &spans, &size_of, budget, host);
+        // Then pieces in main memory to send across, while it allows; the rest are left out.
+        let mut here = Vec::new();
+        for &(_, ncols) in &spans[on_card.len()..] {
+            let size = size_of(ncols);
+            if host_used + size > host {
+                break;
+            }
+            let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let b = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("piece to send"), size, usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
+            if pollster::block_on(scope.pop()).is_some() {
+                break;
+            }
+            host_used += size;
+            here.push(b);
+        }
+        let kept = on_card.len() + here.len();
+        if kept == 0 {
+            return Err("no room for the matrix on the graphics card".into());
+        }
+        let held = &spans[..kept];
+        let c: usize = held.iter().map(|s| s.1).sum();
+        // The pieces kept here, each split into its blocks, for the cores to write into.
+        struct Share<'a>(wgpu::WriteOnly<'a, [u8]>);
+        // SAFETY: as for `&mut [u8]`, which is `Send`: the view is the only way to its bytes.
+        unsafe impl Send for Share<'_> {}
+        let mut views = Vec::with_capacity(here.len());
+        for b in &here {
+            views.push(b.get_mapped_range_mut(..).map_err(|e| format!("graphics card: {e:?}"))?);
+        }
+        let mut per_block: Vec<std::sync::Mutex<Vec<Share>>> = (0..blocks).map(|_| std::sync::Mutex::new(Vec::new())).collect();
+        for (v, &(_, ncols)) in views.iter_mut().zip(&held[on_card.len()..]) {
+            let mut rest = v.slice(..);
+            for slot in per_block.iter_mut() {
+                let (a, r) = rest.split_at(ncols * bw * 4);
+                slot.get_mut().unwrap().push(Share(a));
+                rest = r;
+            }
+        }
+        let threads = std::thread::available_parallelism().map_or(8, |v| v.get()).min(blocks).max(1);
+        let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let wait = |i: wgpu::SubmissionIndex| gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None }).map(|_| ()).map_err(|e| format!("graphics card: {e}"));
+        // Blocks in waves. The card's part of a wave is written by the cores into one of two
+        // sending buffers in main memory, which the card copies from while the next wave goes
+        // into the other: the queue's own writes (a copy of each block's pieces made and handed
+        // over, one at a time) took most of the time.
+        let n_card = on_card.len();
+        let block_card: usize = held[..n_card].iter().map(|s| s.1 * bw * 4).sum();
+        // Two blocks a core in a wave, so no core waits long for the last ones; fewer when the
+        // two sending buffers would take more than a quarter of the main memory allowed (at least
+        // `STAGE_BYTES`). Smaller with the test switch's pieces, so a small matrix goes in several.
+        let room = (host / 4).max(STAGE_BYTES).min(piece * 2);
+        let wave = if block_card > 0 { ((room / 2 / block_card as u64) as usize).clamp(1, threads * 2) } else { threads * 2 };
+        let stages: Vec<wgpu::Buffer> = if block_card > 0 {
+            (0..blocks.div_ceil(wave).min(2)).map(|_| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("blocks to send"), size: (wave * block_card) as u64, usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true })).collect()
+        } else {
+            Vec::new()
+        };
+        let mut in_flight: Vec<Option<wgpu::SubmissionIndex>> = vec![None; stages.len()];
+        for (wi, w0) in (0..blocks).step_by(wave).enumerate() {
+            let w1 = (w0 + wave).min(blocks);
+            let si = wi % stages.len().max(1);
+            let stage = stages.get(si);
+            // A sending buffer used before is mapped again once the card has copied from it.
+            if let (Some(st), Some(i)) = (stage, in_flight.get_mut(si).and_then(|f| f.take())) {
+                wait(i)?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                st.map_async(wgpu::MapMode::Write, .., move |r| {
+                    let _ = tx.send(r);
+                });
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("graphics card: {e}"))?;
+                rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("graphics card: {e}"))?;
+            }
+            let mut sview = match stage {
+                Some(st) => Some(st.get_mapped_range_mut(..).map_err(|e| format!("graphics card: {e:?}"))?),
+                None => None,
+            };
+            let mut card_shares: Vec<std::sync::Mutex<Option<Share>>> = Vec::new();
+            if let Some(v) = sview.as_mut() {
+                let mut rest = v.slice(..);
+                for _ in w0..w1 {
+                    let (a, r) = rest.split_at(block_card);
+                    card_shares.push(std::sync::Mutex::new(Some(Share(a))));
+                    rest = r;
+                }
+            }
+            let next = std::sync::atomic::AtomicUsize::new(w0);
+            std::thread::scope(|s| {
+                for _ in 0..threads {
+                    s.spawn(|| {
+                        let mut buf = vec![0u8; brows * c * es];
+                        let mut tile = vec![0u8; per_piece * bw * 4];
+                        loop {
+                            let b = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if b >= w1 || failed.lock().unwrap().is_some() {
+                                return;
+                            }
+                            let (i0, i1) = (b * brows, ((b + 1) * brows).min(n));
+                            if let Err(e) = rows(i0, i1, c, &mut buf[..(i1 - i0) * c * es]) {
+                                failed.lock().unwrap().get_or_insert(e);
+                                return;
+                            }
+                            let mut to_send = card_shares.get(b - w0).and_then(|m| m.lock().unwrap().take());
+                            let mut shares = per_block[b].lock().unwrap();
+                            let mut shares = shares.iter_mut();
+                            let mut at = 0;
+                            for (k, &(c0, ncols)) in held.iter().enumerate() {
+                                let len = ncols * bw * 4;
+                                let t = &mut tile[..len];
+                                transpose(&buf, i1 - i0, c, c0, ncols, es, bw * 4, t);
+                                if k < n_card {
+                                    if let Some(sh) = to_send.as_mut() {
+                                        sh.0.slice(at..at + len).copy_from_slice(t);
+                                    }
+                                    at += len;
+                                } else if let Some(sh) = shares.next() {
+                                    sh.0.copy_from_slice(t);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            drop(card_shares);
+            drop(sview);
+            if let Some(e) = failed.lock().unwrap().take() {
+                return Err(e);
+            }
+            if let Some(st) = stage {
+                st.unmap();
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                for b in w0..w1 {
+                    let mut at = ((b - w0) * block_card) as u64;
+                    for (k, dst) in on_card.iter().enumerate() {
+                        let len = (held[k].1 * bw * 4) as u64;
+                        enc.copy_buffer_to_buffer(st, at, dst, b as u64 * len, len);
+                        at += len;
+                    }
+                }
+                in_flight[si] = Some(gpu.queue.submit([enc.finish()]));
+            }
+            done(w1 as f64 / blocks as f64);
+        }
+        for i in in_flight.into_iter().flatten() {
+            wait(i)?;
+        }
+        drop(per_block);
+        drop(views);
+        let mut card = on_card.into_iter();
+        let mut kept_here = here.into_iter();
+        let mut pieces = Vec::with_capacity(kept);
+        for &(col0, ncols) in held {
+            let mut piece = Piece { col0, ncols, on_card: card.next(), here: None };
+            if piece.on_card.is_none() {
+                let b = kept_here.next().ok_or("a piece of the matrix is missing")?;
+                b.unmap();
+                piece.here = Some(b);
+            }
+            pieces.push(piece);
+        }
+        let spare = if pieces.iter().any(|pc| pc.on_card.is_none()) { Some(want("spare piece", (per_piece * wpc * 4) as u64)?) } else { None };
+        gpu.queue.submit([]);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("graphics card: {e}"))?;
+        gpu.check()?;
+        Ok(Matrix { gpu: gpu.clone(), n, p: c, elem, wpc, bw, pieces, spare, partial, total, out, x, y })
+    }
+
+    /// The columns the matrix has: all of them, or for [`Matrix::from_rows`] those that fitted.
+    pub fn cols(&self) -> usize {
+        self.p
     }
 
     /// Bytes of the matrix on the card, kept here to send across, and made again for each
@@ -543,8 +742,8 @@ impl Matrix {
         (sum(&|pc| pc.on_card.is_some()), sum(&|pc| pc.here.is_some()), sum(&|pc| pc.on_card.is_none() && pc.here.is_none()))
     }
 
-    fn params(&self, pc: &Piece, l: usize, group: u32, groups: u32) -> wgpu::Buffer {
-        let prm = Params { n: self.n as u32, wpc: self.wpc as u32, ncols: pc.ncols as u32, l: l as u32, elem: self.elem.code(), group, groups, col0: pc.col0 as u32 };
+    fn params(&self, pc: &Piece, group: u32, groups: u32) -> wgpu::Buffer {
+        let prm = Params { n: self.n as u32, wpc: self.wpc as u32, ncols: pc.ncols as u32, bw: self.bw as u32, elem: self.elem.code(), group, groups, col0: pc.col0 as u32 };
         self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("params"), contents: bytemuck::bytes_of(&prm), usage: wgpu::BufferUsages::UNIFORM })
     }
 
@@ -592,7 +791,7 @@ impl Matrix {
         g.queue.submit([enc.finish()]);
         for pc in &self.pieces {
             let groups = pc.ncols.div_ceil(GROUP_COLS as usize) as u32;
-            let pb = self.params(pc, l, GROUP_COLS, groups);
+            let pb = self.params(pc, GROUP_COLS, groups);
             let mut enc = g.device.create_command_encoder(&Default::default());
             let a = self.piece_buffer(pc, &mut enc, fill)?;
             let bind = self.bind(&pb, a, &self.x, partial, total);
@@ -630,7 +829,7 @@ impl Matrix {
         let (partial, out) = (&self.partial, &self.out);
         for pc in &self.pieces {
             let (count, rows) = stretches(pc.ncols, n);
-            let pb = self.params(pc, l, rows as u32, count as u32);
+            let pb = self.params(pc, rows as u32, count as u32);
             let mut enc = g.device.create_command_encoder(&Default::default());
             let a = self.piece_buffer(pc, &mut enc, fill)?;
             let bind = self.bind(&pb, a, &self.y, partial, out);
@@ -664,6 +863,79 @@ impl Matrix {
     }
 }
 
+/// The card's pieces for `spans` (first column, columns), made empty first while it has room
+/// (and the budgets last), so finding how much fits costs nothing: the buffers, the bytes on the
+/// card, and the main memory they take (only on a card that shares it).
+fn card_pieces(gpu: &Gpu, spans: &[(usize, usize)], size_of: &dyn Fn(usize) -> u64, budget: u64, host: u64) -> (Vec<wgpu::Buffer>, u64, u64) {
+    let shared = gpu.shared_memory;
+    let mut on_card: Vec<wgpu::Buffer> = Vec::new();
+    let (mut used, mut host_used) = (0u64, 0u64);
+    for &(_, ncols) in spans {
+        let size = size_of(ncols);
+        if used + size > budget || shared && host_used + size > host {
+            break;
+        }
+        let Some(b) = gpu.try_storage("matrix piece", size) else {
+            // The card is full: pieces come off again until a quarter of it is free (at least
+            // one piece). Filled to the brim, Windows moves some of it out to main memory, and
+            // the products slow fourfold.
+            let keep = used / 4 * 3;
+            while used > keep {
+                let Some(b) = on_card.pop() else { break };
+                used -= b.size();
+                if shared {
+                    host_used -= b.size();
+                }
+            }
+            break;
+        };
+        used += size;
+        if shared {
+            host_used += size;
+        }
+        on_card.push(b);
+    }
+    (on_card, used, host_used)
+}
+
+/// Main memory the two sending buffers of [`Matrix::from_rows`] may take at least.
+const STAGE_BYTES: u64 = 1 << 30;
+
+/// The type of the function that writes rows of the matrix: `rows(i0, i1, columns, bytes)`.
+pub type Rows<'a> = &'a (dyn Fn(usize, usize, usize, &mut [u8]) -> Result<(), String> + Sync);
+
+/// One block of `nr` rows (`buf`, row after row of `c` values of `es` bytes) into a piece's tile:
+/// columns `c0..c0 + ncols`, each `stride` bytes, its rows one after another (the rest 0).
+#[allow(clippy::too_many_arguments)]
+fn transpose(buf: &[u8], nr: usize, c: usize, c0: usize, ncols: usize, es: usize, stride: usize, tile: &mut [u8]) {
+    if nr * es < stride {
+        tile.fill(0);
+    }
+    fn go<const ES: usize>(buf: &[u8], nr: usize, c: usize, c0: usize, ncols: usize, stride: usize, tile: &mut [u8]) {
+        // 64 columns at a time: every row's stretch of them read (one line each), and the 64
+        // columns written (128 bytes each) stay in the core's first cache.
+        const CB: usize = 64;
+        assert!(buf.len() >= nr * c * ES && c0 + ncols <= c && tile.len() >= ncols * stride && nr * ES <= stride);
+        for j0 in (0..ncols).step_by(CB) {
+            let j1 = (j0 + CB).min(ncols);
+            for r in 0..nr {
+                let src = (r * c + c0) * ES;
+                for j in j0..j1 {
+                    // SAFETY: inside both, by the assert above.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(buf.as_ptr().add(src + j * ES), tile.as_mut_ptr().add(j * stride + r * ES), ES);
+                    }
+                }
+            }
+        }
+    }
+    match es {
+        1 => go::<1>(buf, nr, c, c0, ncols, stride, tile),
+        2 => go::<2>(buf, nr, c, c0, ncols, stride, tile),
+        _ => go::<4>(buf, nr, c, c0, ncols, stride, tile),
+    }
+}
+
 /// The shaders' width for `l` columns (the next of `WIDTHS` up), and those shaders.
 fn width(g: &Gpu, l: usize) -> (usize, &Kernels) {
     let i = WIDTHS.iter().position(|w| *w >= l).unwrap_or(WIDTHS.len() - 1);
@@ -681,6 +953,90 @@ fn stretches(ncols: usize, n: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matrix_sent_by_rows_gives_the_same_products() {
+        let Ok(gpu) = Gpu::new() else {
+            eprintln!("no graphics card: skipped");
+            return;
+        };
+        // Rows not a whole number of blocks; pieces of a few columns (PIECE_BYTES is 1 GB, so a
+        // small budget is what makes several).
+        let (n, p, l) = (1003usize, 517usize, 5usize);
+        let val = |i: usize, j: usize| ((i * 7 + j * 13) % 61) as u8;
+        let x: Vec<f32> = (0..p * l).map(|t| ((t % 17) as f32 - 8.0) * 0.1).collect();
+        let y: Vec<f32> = (0..n * l).map(|t| ((t % 11) as f32 - 5.0) * 0.1).collect();
+        for (elem, budget, host) in [(Elem::U8, u64::MAX, u64::MAX), (Elem::U16, 0, u64::MAX), (Elem::F32, u64::MAX, 0)] {
+            let scale = match elem {
+                Elem::U8 => 1.0,
+                Elem::U16 => 300.0,
+                Elem::F32 => 0.5,
+            };
+            let rows = |i0: usize, i1: usize, c: usize, out: &mut [u8]| -> Result<(), String> {
+                let es = elem.bytes();
+                for i in i0..i1 {
+                    for j in 0..c {
+                        let at = ((i - i0) * c + j) * es;
+                        match elem {
+                            Elem::U8 => out[at] = val(i, j),
+                            Elem::U16 => out[at..at + 2].copy_from_slice(&(val(i, j) as u16 * 300).to_le_bytes()),
+                            Elem::F32 => out[at..at + 4].copy_from_slice(&(val(i, j) as f32 * 0.5).to_le_bytes()),
+                        }
+                    }
+                }
+                Ok(())
+            };
+            let m = Matrix::from_rows(&gpu, n, p, elem, budget, host, &rows, &|_| {}).unwrap();
+            let c = m.cols();
+            assert_eq!(c, p, "{elem:?}: every column fits");
+            let a = |i: usize, j: usize| val(i, j) as f32 * scale;
+            let ax = m.mul(&x[..c * l], l, None).unwrap();
+            let aty = m.mul_t(&y, l, None).unwrap();
+            for cc in 0..l {
+                for i in (0..n).step_by(97) {
+                    let want: f32 = (0..c).map(|j| a(i, j) * x[cc * p + j]).sum();
+                    assert!((ax[cc * n + i] - want).abs() < 1e-3 * want.abs().max(scale * 10.0), "{elem:?} A x ({i}, {cc}): {} vs {want}", ax[cc * n + i]);
+                }
+                for j in (0..c).step_by(31) {
+                    let want: f32 = (0..n).map(|i| a(i, j) * y[cc * n + i]).sum();
+                    assert!((aty[cc * c + j] - want).abs() < 1e-3 * want.abs().max(scale * 10.0), "{elem:?} A^T y ({j}, {cc}): {} vs {want}", aty[cc * c + j]);
+                }
+            }
+        }
+        // Pieces of 100 columns (1024 bytes each: 8 blocks of 128 rows): two on the card, one more
+        // in main memory, the rest left out.
+        set_piece_bytes(100 * 1024);
+        let rows = |i0: usize, i1: usize, c: usize, out: &mut [u8]| -> Result<(), String> {
+            for i in i0..i1 {
+                for j in 0..c {
+                    out[(i - i0) * c + j] = val(i, j);
+                }
+            }
+            Ok(())
+        };
+        let m = Matrix::from_rows(&gpu, n, p, Elem::U8, 2 * 100 * 1024, 100 * 1024, &rows, &|_| {}).unwrap();
+        set_piece_bytes(PIECE_BYTES);
+        let c = m.cols();
+        assert_eq!((c, m.sizes()), (300, (2 * 100 * 1024, 100 * 1024, 0)));
+        let ax = m.mul(&x[..c * l], l, None).unwrap();
+        let aty = m.mul_t(&y, l, None).unwrap();
+        for cc in 0..l {
+            for i in (0..n).step_by(97) {
+                let want: f32 = (0..c).map(|j| val(i, j) as f32 * x[cc * c + j]).sum();
+                assert!((ax[cc * n + i] - want).abs() < 1e-3 * want.abs().max(10.0), "part: A x ({i}, {cc}): {} vs {want}", ax[cc * n + i]);
+            }
+            for j in (0..c).step_by(31) {
+                let want: f32 = (0..n).map(|i| val(i, j) as f32 * y[cc * n + i]).sum();
+                assert!((aty[cc * c + j] - want).abs() < 1e-3 * want.abs().max(10.0), "part: A^T y ({j}, {cc}): {} vs {want}", aty[cc * c + j]);
+            }
+        }
+        // Room for none: an error, not an empty matrix.
+        let rows = |_: usize, _: usize, _: usize, _: &mut [u8]| Ok(());
+        assert!(Matrix::from_rows(&gpu, n, p, Elem::U8, 0, 0, &rows, &|_| {}).is_err());
+        // A failing row ends it with that error.
+        let rows = |i0: usize, _: usize, _: usize, _: &mut [u8]| if i0 > 0 { Err("stopped".to_string()) } else { Ok(()) };
+        assert_eq!(Matrix::from_rows(&gpu, n, p, Elem::U8, u64::MAX, u64::MAX, &rows, &|_| {}).err().as_deref(), Some("stopped"));
+    }
 
     #[test]
     fn products_on_the_card_match_the_processor() {

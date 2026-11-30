@@ -4,7 +4,8 @@
 //! The large products run on the graphics card when there is one (`gpu_core`): the matrix is
 //! put on it once, when it is prepared, and kept there (what doesn't fit is sent across for each
 //! product). Without a card, or for more columns than the card's shaders take, they run on the
-//! processor.
+//! processor. Full-size frames packed beside a binned copy go on the card the first time
+//! (`Table::frames_to_card`), as many pixels as fit; the processor does the rest from the frames.
 //!
 //! The held data is already the matrix they need: one pattern pixel's values over the scan sit
 //! together, so each pixel is one column (scan positions x pixels, column-major). At the held
@@ -31,16 +32,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::{Cell, Held, HeldData, full};
 use crate::layers::Stop;
 
-/// The most of a matrix kept on the graphics card: as much as the card has room for.
-const CARD_BUDGET: u64 = u64::MAX;
+/// The most of a matrix kept on the graphics card: as much as the card has room for. Test
+/// switch: `STEM_CARD_GB` sets it, to try what a smaller card would do.
+fn card_budget() -> u64 {
+    #[cfg(test)]
+    if let Some((c, _)) = *TEST_BUDGETS.lock().unwrap() {
+        return c;
+    }
+    std::env::var("STEM_CARD_GB").ok().and_then(|v| v.parse::<f64>().ok()).map_or(u64::MAX, |g| (g * (1u64 << 30) as f64) as u64)
+}
 
 /// Main memory the card's copy of the matrix may take (the parts waiting to be sent across, and
 /// everything on a card that shares main memory): what is free less a quarter of the computer's
 /// memory (at least 2 GB), so nothing is pushed out to disk. `held` is the data's own size.
 fn host_budget(held: u64) -> u64 {
+    #[cfg(test)]
+    if let Some((_, h)) = *TEST_BUDGETS.lock().unwrap() {
+        return h;
+    }
+    // Test switch: `STEM_CARD_HOST_GB` sets it.
+    if let Some(g) = std::env::var("STEM_CARD_HOST_GB").ok().and_then(|v| v.parse::<f64>().ok()) {
+        return (g * (1u64 << 30) as f64) as u64;
+    }
     let ram = crate::system_ram().unwrap_or(8 << 30);
     crate::memory_free(held).map_or(ram / 4, |free| free.saturating_sub((ram / 4).max(2 << 30)))
 }
+
+/// Test switch: the card's and main memory's budgets, in bytes.
+#[cfg(test)]
+pub(crate) static TEST_BUDGETS: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
 
 /// The graphics card for the products, found once; `None` without one (or with `STEM_NO_GPU`
 /// set). Anything that goes wrong on the card falls back to the processor.
@@ -96,8 +116,15 @@ impl Reduced {
 /// matrix reads from memory.
 struct Table {
     data: TableData,
-    /// The same matrix on the graphics card, when there is one.
-    card: Option<gpu_core::Matrix>,
+    /// The same matrix on the graphics card, when there is one: its first `card_cols` columns
+    /// (all of them, except for full-size frames on a card without room for every pixel, whose
+    /// other columns the processor does from the frames alongside). Shared by the runs of
+    /// [`Table::for_run`].
+    card: Option<Arc<gpu_core::Matrix>>,
+    card_cols: usize,
+    /// Full-size frames on the card: each position's total and the sum of every value squared,
+    /// over the card's columns, added up while the frames were sent.
+    card_sums: Option<Arc<(Vec<f32>, f64)>>,
     card_name: Option<String>,
     /// A product went to the processor after all (the card refused it): the result doesn't name
     /// the card then.
@@ -243,6 +270,9 @@ impl Table {
     /// A times `x` (pixels x l): positions x l. Blocks of positions each go to one core, which
     /// adds every column's stretch into its own small block of the result.
     fn mul(&self, x: &Mat<f32>) -> Mat<f32> {
+        if self.frames().is_some() {
+            return self.mul_frames(x, None).0;
+        }
         if let Some(m) = &self.card {
             let (p, l) = (x.nrows(), x.ncols());
             let xs: Vec<f32> = (0..p * l).map(|t| x[(t % p, t / p)]).collect();
@@ -250,9 +280,6 @@ impl Table {
                 return Mat::from_fn(self.n, l, |i, c| y[c * self.n + i]);
             }
             self.off_card.store(true, Ordering::Relaxed);
-        }
-        if let Some((f, st)) = self.frames() {
-            return frames::mul(f, &self.cols, self.n, x, None, st).0;
         }
         on_data!(self, d => self.mul_as(d, x))
     }
@@ -285,6 +312,9 @@ impl Table {
     /// A^T times `y` (positions x l): pixels x l. Blocks of columns each go to one core, which
     /// goes down them a stretch of positions at a time so that stretch of `y` stays in its cache.
     fn mul_t(&self, y: &Mat<f32>) -> Mat<f32> {
+        if self.frames().is_some() {
+            return self.mul_t_frames(y, false).0;
+        }
         if let Some(m) = &self.card {
             let (n, l) = (y.nrows(), y.ncols());
             let ys: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
@@ -294,18 +324,171 @@ impl Table {
             }
             self.off_card.store(true, Ordering::Relaxed);
         }
-        if let Some((f, st)) = self.frames() {
-            return frames::mul_t(f, &self.cols, self.n, y, false, st).0;
-        }
         on_data!(self, d => self.mul_t_as(d, y))
+    }
+
+    /// A x over full-size frames, and with `mean` the sum of squares of A less `mean` (see
+    /// [`frames::mul`]): the card's columns on the card while the processor reads the frames for
+    /// the rest, if any; all on the processor without a card, or if the card fails.
+    fn mul_frames(&self, x: &Mat<f32>, mean: Option<&[f32]>) -> (Mat<f32>, f64) {
+        let (f, st) = self.frames().expect("full-size frames");
+        let (n, p, l) = (self.n, self.p(), x.ncols());
+        if let (Some(m), Some(sums)) = (&self.card, &self.card_sums) {
+            let c = self.card_cols;
+            let xs: Vec<f32> = (0..c * l).map(|t| x[(t % c, t / c)]).collect();
+            let (on, rest) = rayon::join(
+                || on_card(l, n, |c0, c1| m.mul(&xs[c0 * c..c1 * c], c1 - c0, None)),
+                || (c < p).then(|| frames::mul(f, &self.cols[c..], n, &x.subrows(c, p - c).to_owned(), mean.map(|m| &m[c..]), st)),
+            );
+            if let Some(y) = on {
+                let mut out = Mat::from_fn(n, l, |i, cc| y[cc * n + i]);
+                // The sum of squares about the mean pattern from the plain one: |a - m|^2 summed
+                // over the positions is |a|^2 - n m^2 for each pixel, m being its mean.
+                let mut spread = mean.map_or(0.0, |m| sums.1 - n as f64 * m[..c].iter().map(|v| *v as f64 * *v as f64).sum::<f64>());
+                if let Some((y2, s2)) = rest {
+                    for cc in 0..l {
+                        for i in 0..n {
+                            out[(i, cc)] += y2[(i, cc)];
+                        }
+                    }
+                    spread += s2;
+                }
+                return (out, spread);
+            }
+            self.off_card.store(true, Ordering::Relaxed);
+        }
+        frames::mul(f, &self.cols, n, x, mean, st)
+    }
+
+    /// A^T y over full-size frames, and with `sums` each position's total and the sum of every
+    /// value squared (see [`frames::mul_t`]): as [`Table::mul_frames`].
+    fn mul_t_frames(&self, y: &Mat<f32>, sums: bool) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+        let (f, st) = self.frames().expect("full-size frames");
+        let (n, p, l) = (self.n, self.p(), y.ncols());
+        if let (Some(m), Some(card_sums)) = (&self.card, &self.card_sums) {
+            let c = self.card_cols;
+            let ys: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
+            let (on, rest) = rayon::join(
+                || on_card(l, c, |c0, c1| m.mul_t(&ys[c0 * n..c1 * n], c1 - c0, None)),
+                || (c < p).then(|| frames::mul_t(f, &self.cols[c..], n, y, sums, st)),
+            );
+            if let Some(z) = on {
+                let out = Mat::from_fn(p, l, |j, cc| if j < c { z[cc * c + j] } else { rest.as_ref().map_or(0.0, |r| r.0[(j - c, cc)]) });
+                let got = sums.then(|| {
+                    let (mut rows, mut sq) = (card_sums.0.clone(), card_sums.1);
+                    if let Some((_, Some((r2, s2)))) = &rest {
+                        rows.iter_mut().zip(r2).for_each(|(a, b)| *a += b);
+                        sq += s2;
+                    }
+                    (rows, sq)
+                });
+                return (out, got);
+            }
+            self.off_card.store(true, Ordering::Relaxed);
+        }
+        frames::mul_t(f, &self.cols, n, y, sums, st)
+    }
+
+    /// The table for one run of PCA or NMF, stopped by that run's `stop`: a table of full-size
+    /// frames passes over them, and the stop it was made with may be an earlier run's. Shares
+    /// the card's copy. `None` for any other table, which the run uses as it is.
+    fn for_run(&self, stop: &Stop) -> Option<Table> {
+        let TableData::Full(h, _) = &self.data else { return None };
+        Some(Table {
+            data: TableData::Full(h.clone(), stop.clone()),
+            card: self.card.clone(),
+            card_cols: self.card_cols,
+            card_sums: self.card_sums.clone(),
+            card_name: self.card_name.clone(),
+            off_card: AtomicBool::new(false),
+            starts: Vec::new(),
+            n: self.n,
+            cols: self.cols.clone(),
+            det: self.det,
+            bin: self.bin,
+        })
+    }
+
+    /// Full-size frames put on the graphics card, as many of their kept pixels as it has room
+    /// for and main memory can keep to send across (the processor does the rest from the
+    /// frames): the frames read once, each core unpacking a block of them at a time and sending
+    /// it across. Not on a card that shares main memory (a Mac's, built-in graphics), where the
+    /// copy would take the main memory the packed frames save, and the processor is as fast.
+    fn frames_to_card(&mut self, gpu: &Arc<gpu_core::Gpu>) {
+        let Some((f, stop)) = self.frames() else { return };
+        if gpu.shared_memory {
+            return;
+        }
+        let (n, p) = (self.n, self.p());
+        let elem = match f.whole_bytes() {
+            Some(1) => gpu_core::Elem::U8,
+            Some(_) => gpu_core::Elem::U16,
+            None => gpu_core::Elem::F32,
+        };
+        let es = elem.bytes();
+        let host = host_budget(0);
+        let byte_frames = f.byte_frames();
+        // Each position's total and the sum of squares, over the columns sent.
+        let sums = std::sync::Mutex::new((vec![0f32; n], 0f64));
+        let cols = &self.cols;
+        let rows = |i0: usize, i1: usize, c: usize, out: &mut [u8]| -> Result<(), String> {
+            stop.check().map_err(|_| "stopped".to_string())?;
+            let mut r = full::Reader::new();
+            let mut tot = Vec::with_capacity(i1 - i0);
+            let mut sq = 0f64;
+            for i in i0..i1 {
+                let row = &mut out[(i - i0) * c * es..(i - i0 + 1) * c * es];
+                if byte_frames {
+                    let fr = f.bytes(i, &mut r).ok_or("full-size frames unreadable")?;
+                    // The kept pixels are the first c of the frame (none left out before them):
+                    // copied whole, and summed along the bytes.
+                    let (t, q) = if c > 0 && cols[c - 1] as usize == c - 1 {
+                        row.copy_from_slice(&fr[..c]);
+                        frames::total_and_squares_of(row)
+                    } else {
+                        for (o, col) in row.iter_mut().zip(&cols[..c]) {
+                            *o = fr[*col as usize];
+                        }
+                        frames::total_and_squares(&cols[..c], fr)
+                    };
+                    tot.push(t as f32);
+                    sq += q as f64;
+                    continue;
+                }
+                let fr = f.frame(i, &mut r);
+                let (mut t, mut q) = (0f64, 0f64);
+                for (k, col) in cols[..c].iter().enumerate() {
+                    let v = fr[*col as usize];
+                    t += v as f64;
+                    q += v as f64 * v as f64;
+                    match elem {
+                        gpu_core::Elem::U8 => row[k] = v as u8,
+                        gpu_core::Elem::U16 => row[2 * k..2 * k + 2].copy_from_slice(&(v as u16).to_le_bytes()),
+                        gpu_core::Elem::F32 => row[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes()),
+                    }
+                }
+                tot.push(t as f32);
+                sq += q;
+            }
+            let mut g = sums.lock().unwrap();
+            g.0[i0..i1].copy_from_slice(&tot);
+            g.1 += sq;
+            Ok(())
+        };
+        let done = |fr: f64| super::report(fr as f32, "Putting the full-size data on the graphics card");
+        if let Ok(m) = gpu_core::Matrix::from_rows(gpu, n, p, elem, card_budget(), host, &rows, &done) {
+            self.card_cols = m.cols();
+            self.card_sums = Some(Arc::new(sums.into_inner().unwrap()));
+            self.card = Some(Arc::new(m));
+            self.card_name = Some(gpu.name.clone());
+        }
     }
 
     /// The matrix put on the graphics card, if there is one.
     fn to_card(&mut self) {
         let Some(gpu) = card() else { return };
         let elem = match &self.data {
-            // Read a frame at a time, they have no matrix to put on the card.
-            TableData::Full(..) => return,
+            TableData::Full(..) => return self.frames_to_card(&gpu),
             TableData::U16(_) => gpu_core::Elem::U16,
             TableData::F32(_) => gpu_core::Elem::F32,
             TableData::Held(h) => match &h.data {
@@ -327,8 +510,9 @@ impl Table {
             return;
         }
         let done = |f: f64| super::report(f as f32, "Putting the data on the graphics card");
-        if let Ok(m) = gpu_core::Matrix::new(&gpu, self.n, self.p(), elem, CARD_BUDGET, host, &|j, out| self.fill(j, out), &done) {
-            self.card = Some(m);
+        if let Ok(m) = gpu_core::Matrix::new(&gpu, self.n, self.p(), elem, card_budget(), host, &|j, out| self.fill(j, out), &done) {
+            self.card = Some(Arc::new(m));
+            self.card_cols = self.p();
             self.card_name = Some(gpu.name.clone());
         }
     }
@@ -526,7 +710,7 @@ mod frames {
     }
 
     /// A frame's kept pixels' total and sum of squares, in 8 lanes of whole numbers.
-    fn total_and_squares(cols: &[u32], fr: &[u8]) -> (u64, u64) {
+    pub(super) fn total_and_squares(cols: &[u32], fr: &[u8]) -> (u64, u64) {
         let (c, rest) = cols.as_chunks::<8>();
         let (mut t, mut q) = ([0u32; 8], [0u64; 8]);
         for cc in c {
@@ -541,6 +725,31 @@ mod frames {
             let v = fr[*col as usize] as u64;
             tt += v;
             qq += v * v;
+        }
+        (tt, qq)
+    }
+
+    /// Every value's total and sum of squares, in 32 lanes of whole numbers.
+    pub(super) fn total_and_squares_of(v: &[u8]) -> (u64, u64) {
+        let (c, rest) = v.as_chunks::<32>();
+        let (mut t, mut q) = ([0u32; 32], [0u32; 32]);
+        // At most 255 x 255 a value: a lane's squares stay within 32 bits for 66,000 chunks.
+        let (mut tt, mut qq) = (0u64, 0u64);
+        for part in c.chunks(60_000) {
+            for cc in part {
+                for ((a, b), v) in t.iter_mut().zip(q.iter_mut()).zip(cc) {
+                    let v = *v as u32;
+                    *a += v;
+                    *b += v * v;
+                }
+            }
+            tt += t.iter().map(|v| *v as u64).sum::<u64>();
+            qq += q.iter().map(|v| *v as u64).sum::<u64>();
+            (t, q) = ([0; 32], [0; 32]);
+        }
+        for v in rest {
+            tt += *v as u64;
+            qq += (*v as u64) * (*v as u64);
         }
         (tt, qq)
     }
@@ -793,11 +1002,11 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
     let cols: Vec<u32> = (0..dh * dw).filter(|&p| !masked(p / dw, p % dw)).map(|p| p as u32).collect();
     if let HeldData::Full(_) = held.data {
         let h = if extra > 1 { Arc::new(held.binned(extra)) } else { held.clone() };
-        return Ok(Table { data: TableData::Full(h, stop.clone()), card: None, card_name: None, off_card: AtomicBool::new(false), starts: Vec::new(), n, cols, det: [dh, dw], bin: held.bin * extra });
+        return Ok(Table { data: TableData::Full(h, stop.clone()), card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts: Vec::new(), n, cols, det: [dh, dw], bin: held.bin * extra });
     }
     if extra == 1 && !held.is_rebuilt() {
         let starts = cols.iter().map(|p| *p as usize * n).collect();
-        return Ok(Table { data: TableData::Held(held.clone()), card: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin });
+        return Ok(Table { data: TableData::Held(held.clone()), card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin });
     }
     // One column: the sum of the held runs of the pixels it bins.
     let fill = |p: u32, col: &mut [f32]| {
@@ -831,7 +1040,7 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
         TableData::F32(d)
     };
     let starts = (0..cols.len()).map(|j| j * n).collect();
-    Ok(Table { data, card: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin * extra })
+    Ok(Table { data, card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin * extra })
 }
 
 /// Gaussian numbers from a fixed seed (Box-Muller on a 64-bit LCG), for the random start.
@@ -891,8 +1100,8 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
         // 45 % with a third of the work still to go).
         // Over full-size frames the total variance comes from this first pass.
         let first = match t.frames() {
-            Some((f, st)) => {
-                let (y, s) = frames::mul(f, &t.cols, t.n, &omega, Some(&mean), st);
+            Some(_) => {
+                let (y, s) = t.mul_frames(&omega, Some(&mean));
                 *spread.lock().unwrap() = s;
                 centred(y, &omega)
             }
@@ -967,7 +1176,7 @@ fn compress(t: &Table, pca_q: &Mat<f32>) -> (Mat<f32>, Mat<f32>, Option<(Vec<f32
     let z = Mat::<f32>::from_fn(n, l + 1, |i, j| if j < l { pca_q[(i, j)] } else { 1.0 });
     let q = thin_q(&z);
     let (zt, sums) = match t.frames() {
-        Some((f, st)) => frames::mul_t(f, &t.cols, t.n, &q, true, st),
+        Some(_) => t.mul_t_frames(&q, true),
         None => (t.mul_t(&q), None),
     };
     (q, zt.transpose().to_owned(), sums)
@@ -1112,6 +1321,21 @@ pub struct Prepared {
     t: Table,
     scan: [usize; 2],
     pub secs: f64,
+    /// What it was made from: the held data, the binning asked for, the pixels left out.
+    from: (std::sync::Weak<Held>, usize, Option<Vec<bool>>),
+}
+
+impl Prepared {
+    /// Whether this is the matrix [`prepare`] would make from these.
+    pub fn made_from(&self, held: &Arc<Held>, bin: usize, mask: Option<&[bool]>) -> bool {
+        self.from.0.upgrade().is_some_and(|h| Arc::ptr_eq(&h, held)) && self.from.1 == bin && self.from.2.as_deref() == mask
+    }
+
+    /// Where the products run: the graphics card's name and the columns it has, of all of them;
+    /// `None` on the processor.
+    pub fn card(&self) -> Option<(String, usize, usize)> {
+        self.t.card_name.clone().map(|name| (name, self.t.card_cols, self.t.p()))
+    }
 }
 
 /// The matrix of the held data, its patterns binned `bin` x `bin` from the full patterns (no
@@ -1126,7 +1350,9 @@ pub fn prepare(held: &Arc<Held>, bin: usize, mask: Option<&[bool]>, stop: &Stop)
         return Err("nothing to decompose".into());
     }
     t.to_card();
-    Ok(Prepared { t, scan: held.scan, secs: t0.elapsed().as_secs_f64() })
+    // Stopped while going on the card, it is on the processor: not to be kept.
+    stop.check().map_err(|_| "stopped".to_string())?;
+    Ok(Prepared { t, scan: held.scan, secs: t0.elapsed().as_secs_f64(), from: (Arc::downgrade(held), bin, mask.map(|m| m.to_vec())) })
 }
 
 /// `k` components of the held data by `method`. See [`prepare`].
@@ -1141,7 +1367,8 @@ pub fn reduce(held: &Arc<Held>, method: Method, k: usize, mask: Option<&[bool]>,
 pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Reduced, String> {
     let t0 = std::time::Instant::now();
     let k = k.max(1);
-    let t = &prep.t;
+    let own = prep.t.for_run(stop);
+    let t = own.as_ref().unwrap_or(&prep.t);
     let (n, p) = (t.n, t.cols.len());
     // NMF's components beyond the first start from the PCA's, so it needs as many.
     let pc = pca(t, k, stop)?;
@@ -1183,7 +1410,11 @@ pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Red
             (patterns, maps, weight, Some(misfit))
         }
     };
-    Ok(Reduced { method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)).unwrap_or_else(|| "processor".into()), secs: t0.elapsed().as_secs_f64() })
+    Ok(Reduced { method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: match t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)) {
+        Some(name) if t.card_cols < p => format!("{name} and the processor"),
+        Some(name) => name,
+        None => "processor".into(),
+    }, secs: t0.elapsed().as_secs_f64() })
 }
 
 #[cfg(test)]
@@ -1262,7 +1493,7 @@ mod tests {
         let x = Mat::<f32>::from_fn(p, l, |j, c| (j as f32 - c as f32 * 2.0) * 0.1);
         let y = Mat::<f32>::from_fn(n, l, |i, c| (i as f32 + c as f32) * 0.01);
         for data in [TableData::F32(v.clone()), TableData::U16(v.iter().map(|a| *a as u16).collect())] {
-            let t = Table { data, card: None, card_name: None, off_card: AtomicBool::new(false), starts: (0..p).map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
+            let t = Table { data, card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts: (0..p).map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
             let (ax, aty) = (t.mul(&x), t.mul_t(&y));
             for c in 0..l {
                 for i in 0..n {
@@ -1288,7 +1519,7 @@ mod tests {
         let x = Mat::<f32>::from_fn(p, l, |j, c| ((j * 31 + c * 17) % 13) as f32 * 0.1 - 0.6);
         let y = Mat::<f32>::from_fn(n, l, |i, c| ((i * 29 + c * 11) % 17) as f32 * 0.01 - 0.08);
         for data in [TableData::F32(v.clone()), TableData::U16(v.iter().map(|a| *a as u16).collect())] {
-            let t = Table { data, card: None, card_name: None, off_card: AtomicBool::new(false), starts: keep.iter().map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
+            let t = Table { data, card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts: keep.iter().map(|j| j * n).collect(), n, cols: (0..p as u32).collect(), det: [1, p], bin: 1 };
             let (ax, aty) = (t.mul(&x), t.mul_t(&y));
             for c in 0..l {
                 for i in 0..n {

@@ -242,6 +242,22 @@ impl Full {
         matches!(px, Px::U8)
     }
 
+    /// Bytes of the smallest whole numbers the frames as read fit in (moving keeps the counts,
+    /// binning adds them up): 1 for 8-bit counts, 2 for 8-bit counts binned up to 16 x 16 or
+    /// 16-bit counts not binned; `None` for anything else, read as floats.
+    pub(crate) fn whole_bytes(&self) -> Option<usize> {
+        let px = match &*self.store {
+            Store::Packed(p) => p.px,
+            Store::File(c) => c.px,
+        };
+        match px {
+            Px::U8 if self.bin == 1 => Some(1),
+            Px::U8 if self.bin <= 16 => Some(2),
+            Px::U16 if self.bin == 1 => Some(2),
+            _ => None,
+        }
+    }
+
     /// Whether every frame's bytes can be used as they are ([`Full::bytes`]).
     pub(crate) fn byte_frames(&self) -> bool {
         let px = match &*self.store {
@@ -893,6 +909,63 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn full_size_pca_and_nmf_on_the_card_match_the_scan_held_as_it_is() {
+        let Some(_) = reduce::card() else {
+            eprintln!("no graphics card: skipped");
+            return;
+        };
+        let (dir, cube) = file("card", 1);
+        let n = cube.frames();
+        let (_, parts) = cube.hold_keeping(2, &Stop::never(), &AtomicUsize::new(0), None, Some(u64::MAX)).unwrap();
+        let fullh = Held::full(cube.clone(), parts.unwrap());
+        let held = cube.hold(1, &Stop::never(), &AtomicUsize::new(0)).unwrap();
+        let shift: Vec<(f64, f64)> = (0..n).map(|i| ((i % 6) as f64 / 2.0 - 1.2, (i / 6) as f64 / 2.0 - 1.0)).collect();
+        let (fs, hs) = (fullh.shifted(&shift), held.shifted(&shift));
+        let (fb, hb) = (fs.binned(2), hs.binned(2));
+        // A few pixels left out, as hot pixels are.
+        let mask = |len: usize| (0..len).map(|j| j % 17 == 3).collect::<Vec<bool>>();
+        // Every pixel on the card; then 10 to a piece (128 bytes each), one piece on the card
+        // and one in main memory, the processor doing the rest.
+        for part in [false, true] {
+            if part {
+                gpu_core::set_piece_bytes(10 * 128);
+                *reduce::TEST_BUDGETS.lock().unwrap() = Some((10 * 128, 10 * 128));
+            }
+            // As read (bytes as they are, every pixel kept or a few left out), centred (moved),
+            // centred and binned (16-bit).
+            for (what, f, h, left_out) in [("as read", fullh.clone_full(), held.clone_held(), false), ("as read", fullh.clone_full(), held.clone_held(), true), ("centred", fs.clone_full(), hs.clone_held(), true), ("binned", fb.clone_full(), hb.clone_held(), true)] {
+                let (f, h) = (Arc::new(f), Arc::new(h));
+                let m = left_out.then(|| mask(f.det[0] * f.det[1]));
+                let m = m.as_deref();
+                let prep = reduce::prepare(&f, f.bin, m, &Stop::never()).unwrap();
+                let (_, c, p) = prep.card().expect("on the card");
+                assert_eq!(c < p, part, "{what}: {c} of {p} on the card");
+                assert!(prep.made_from(&f, f.bin, m) && !prep.made_from(&f, f.bin * 2, m));
+                for method in [reduce::Method::Pca, reduce::Method::Nmf] {
+                    let rf = reduce::run(&prep, method, 3, &Stop::never()).unwrap();
+                    let rh = reduce::reduce(&h, method, 3, m, &Stop::never()).unwrap();
+                    assert!(rf.on != "processor", "{what}");
+                    if method == reduce::Method::Nmf {
+                        let (a, b) = (rf.misfit.unwrap(), rh.misfit.unwrap());
+                        assert!((a - b).abs() < 1e-3 * b.max(1e-6) + 1e-4, "{what} {part} NMF misfit {a} against {b}");
+                        continue;
+                    }
+                    for (a, b) in rf.weight.iter().zip(&rh.weight) {
+                        assert!((a - b).abs() < 1e-3, "{what} {part} PCA share {a} against {b}");
+                    }
+                    let s = rf.maps[0].iter().zip(&rh.maps[0]).map(|(a, b)| a * b).sum::<f32>().signum();
+                    close(&rf.maps[0].iter().map(|v| v * s).collect::<Vec<_>>(), &rh.maps[0], "first map");
+                    let s = rf.patterns[1].iter().zip(&rh.patterns[1]).map(|(a, b)| a * b).sum::<f32>().signum();
+                    close(&rf.patterns[1].iter().map(|v| v * s).collect::<Vec<_>>(), &rh.patterns[1], "second pattern");
+                }
+            }
+        }
+        gpu_core::set_piece_bytes(u64::MAX);
+        *reduce::TEST_BUDGETS.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

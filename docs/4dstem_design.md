@@ -214,8 +214,61 @@ Set aside, with the reason:
 
 Next:
 - PCA's passes at full size are about 1.3 s each against 0.55 s to unpack: the product itself.
+  (30 Nov: done on the graphics card, below.)
 - On x86 each core's full-size sum (pixels x (k + 10)) is larger than its cache and is read and
   written every 32 frames; to time on the 9950X.
+
+### Full-size PCA and NMF on the graphics card (30 Nov)
+Packing the full-size frames (29 Nov) put full-size PCA and NMF on the processor only: the card
+had nothing to hold. On the 9950X with an RTX 5090 that took PCA from 1.2 s (the scan held whole,
+on the card, 28 Nov) to 10.3-10.8 s, and NMF from 2.5 s to 13.9-14.0 s. Now:
+- The first full-size PCA or NMF puts the frames on the card as plain numbers (8-bit counts as
+  bytes, binned 8-bit or 16-bit counts as 16-bit, anything else as floats), read once from the
+  packed copy: each core unpacks a block of 128 frames, turns it into columns 64 at a time, and
+  writes it into one of two 1 GB sending buffers the card copies from while the next wave is
+  written (`gpu_core::Matrix::from_rows`). The card keeps a column's values in blocks of 32 words
+  (`BLOCK_WORDS`, 128 bytes), a block of every column of a piece before the next.
+- Kept for later runs on the same patterns, pixels left out and binning (`Prepared::made_from`;
+  the window's `prep_full`); let go when the file, the 4D filters or the left-out pixels change.
+- Each position's total and the sum of squares are added up while sending: PCA's total variance
+  is then the sum of squares less n times each pixel's mean squared, NMF's start and misfit as
+  before.
+- Any card size: the card takes as many pixels as it has room for (the usual rule: filled until
+  it refuses, then a quarter given back), main memory keeps as many more as it allows to send
+  across, and the processor does the rest from the packed frames alongside. No card, or a card
+  that shares main memory (a Mac's, built-in graphics: the copy would take the memory the packed
+  frames save, and the processor is as fast there): the processor, as before.
+- Test switches: `STEM_CARD_GB` and `STEM_CARD_HOST_GB` set what the card and main memory may
+  hold, to try a smaller card; `STEM_NO_GPU` turns the card off.
+
+The 17 GB MIB in the window (`--bench-4d`, binned 4 x 4 with the packed frames beside it), from
+asking to the result on screen, 8 components; the first PCA includes putting the frames on the
+card:
+
+| | Processor only | 8 GB on the card, the rest in main memory | 8 GB on the card, the processor the rest | All on the card |
+|---|---|---|---|---|
+| PCA | 10.8 s | 4.7 s | 8.7 s | 3.5 s |
+| NMF | 14.0 s | 2.7 s | 10.0 s | 2.6 s |
+
+On its own (`fourd_full_check`): putting the frames on the card 2.3-2.4 s (of which about 0.7 s
+the card starting, which the window does while reading the file), PCA 0.96 s, NMF 1.9 s; binned
+2 x 2, 1.1 s, 0.26 s and 0.69 s. Sending took 4.3 s through the card queue's own writes (a copy of
+every block handed over one at a time, most of the time) and with waves of fewer blocks than
+threads.
+
+Left open:
+- SSB at full size after PCA has been on the card: 1.3 s against 1.0 s (the same run without the
+  card's copy). Free main memory hardly changes (78.4 GB to 76.9 GB), so not its batch size.
+- Turning blocks into columns could be done by the card (0.5 s of the 2.3 s).
+- Putting the frames on the card in the background after reading, so the first PCA doesn't wait:
+  it would hold the card's memory and every core for 2 s whether or not PCA is used.
+- Unpacking on the card (scoped, not started): the packed frames' zstd can't sensibly be decoded
+  by the card's programs here (its decoding runs in order through each frame; NVIDIA's own
+  library does it, but only on NVIDIA cards, outside wgpu). The way to do it would be a second,
+  card-friendly packing: each run of 32 pixels stored at the bit width its largest count needs,
+  unpacked inside the product programs. A card would then hold several times more of a scan
+  (whole 17 GB scans on 12 or 16 GB cards) and less would be sent each pass. First step: measure
+  how small that packing makes the real scans.
 
 ## The window (`app/src/fourd_ui.rs`)
 26 Nov, Nick: the bottom bar was a mess, Fit, 1:1 and Measure were unclear (which pane?), NMF

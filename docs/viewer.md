@@ -434,6 +434,13 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
     holds 11 GB of the data and has the rest sent across each pass; a card that holds it all is
     faster. Binned 4 x 4: 0.3 s and 1.1 s. On the processor alone (a Ryzen 9 9950X, 32 threads):
     6.7 s and 9.1 s at full size, 2.1 s and 2.9 s binned 2 x 2, 0.5 s and 0.9 s binned 4 x 4.
+  - With a scan held binned and its full-size patterns packed beside it, the first full-size PCA
+    or NMF puts the full-size patterns on the card ("Putting the full-size data on the graphics
+    card"; 2.4 s for the 17 GB scan on an RTX 5090) and keeps them there for later runs on the
+    same file. 17 GB scan, 8 components, from asking to the result: PCA 3.5 s (the first) and NMF
+    2.6 s, against 10.8 s and 14.0 s on the processor. A card without room for every pixel holds
+    what it can and the processor does the rest; with no card, or on a Mac, the processor does it
+    all.
   - On a Mac the graphics share the computer's memory. They are used only when their copy of the
     data fits in what is free; otherwise the result says "processor", which is as fast there. A
     24 GB Mac (M4 Pro) holding a 17 GB scan binned 4 x 4: PCA about 0.5 to 1 s, NMF 1 to 2.4 s.

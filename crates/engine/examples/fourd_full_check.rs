@@ -70,10 +70,13 @@ fn main() {
         let t = Instant::now();
         let prep = reduce::prepare(&full, b, None, &Stop::never()).unwrap();
         show(&format!("PCA and NMF's matrix, patterns binned {b} x {b}"), t.elapsed().as_secs_f64());
+        if let Some((name, c, p)) = prep.card() {
+            println!("  on {name}: {c} of {p} pattern pixels");
+        }
         for m in [reduce::Method::Pca, reduce::Method::Nmf] {
             let t = Instant::now();
             let r = reduce::run(&prep, m, 8, &Stop::never()).unwrap();
-            show(&format!("{m:?}, 8 components, patterns {} x {}", r.det[0], r.det[1]), t.elapsed().as_secs_f64());
+            show(&format!("{m:?}, 8 components, patterns {} x {}, on {}", r.det[0], r.det[1], r.on), t.elapsed().as_secs_f64());
         }
         let _ = t;
     }
