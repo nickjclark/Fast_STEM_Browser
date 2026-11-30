@@ -1016,6 +1016,15 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 - Tiles say what they are when they can't be shown as an image: spectrum, complex, truncated
   or unreadable.
 
+### When something goes wrong
+
+- **Help › Copy diagnostics** puts the version, the build, the system, the graphics card and the
+  Noise2Void add-on's state on the clipboard, to paste into an email or a bug report.
+- **Help › About** shows the version and the build, and Licences lists the licences of the colour
+  maps, fonts and libraries the program uses.
+- If the program stops because of an error, a message says what failed and where, and the same
+  details go on the clipboard. Nothing is written to disk.
+
 ## Filters
 
 A stack of live filters on the image, like an editable history. The original data is never

@@ -10,6 +10,7 @@
 //! With no folder given, nothing is opened. A folder path opens that folder; a file path opens
 //! its folder with that file selected. --open takes priority over either.
 
+mod about;
 mod args;
 mod atlas;
 mod browser;
@@ -241,6 +242,11 @@ struct App {
     /// The Info section: what has been read from files, and the pins.
     info: info::InfoState,
     show_keys: bool,
+    /// Help › About, its licences, and the graphics adapter it reports.
+    show_about: bool,
+    show_notices: bool,
+    about_icon: Option<egui::TextureHandle>,
+    gpu_info: String,
     focus_path: bool,
     editing_path: bool,
 
@@ -451,6 +457,10 @@ impl App {
             slots: Default::default(),
             info: Default::default(),
             show_keys: false,
+            show_about: false,
+            show_notices: false,
+            about_icon: None,
+            gpu_info: String::new(),
             focus_path: false,
             editing_path: false,
             t_main,
@@ -1237,6 +1247,8 @@ impl App {
             }
             ui.menu_button("Help", |ui| {
                 self.item(ui, C::KeyboardShortcuts);
+                self.item(ui, C::CopyDiagnostics);
+                self.item(ui, C::About);
             });
         });
     }
@@ -1327,6 +1339,7 @@ impl eframe::App for App {
         self.layout(ui, &mut tick);
         self.arrow_click(&ctx);
         self.keys_window(&ctx);
+        self.about_window(&ctx);
         self.settings_window(&ctx);
         self.layer_tools_step(&ctx);
         self.prefs_step();
@@ -1401,6 +1414,7 @@ fn main() -> eframe::Result {
     attach_console();
     let t_main = Instant::now();
     let args = parse_args();
+    about::crash_message(!args.scripted());
     if (args.bench.is_some() || args.bench_layers.is_some() || args.bench_video.is_some() || args.bench_pca.is_some() || args.bench_4d.is_some() || args.save_to.is_some())
         && args.open.is_none()
         && args.paths.is_empty()
@@ -1471,6 +1485,8 @@ fn main() -> eframe::Result {
             style::fonts(&cc.egui_ctx);
             let mut app = App::new(cc.egui_ctx.clone(), args, cache, thumbs_dir, up, gpu, t_main);
             app.t_window_gpu_ms = t_wg;
+            let info = rs.adapter.get_info();
+            app.gpu_info = format!("{} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info);
             if app.args.verbose || app.args.scripted() {
                 eprintln!("GPU adapter: {:?}", rs.adapter.get_info());
             }
