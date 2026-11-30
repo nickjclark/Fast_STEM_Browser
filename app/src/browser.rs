@@ -38,6 +38,36 @@ pub(crate) fn badge(channels: usize, frames: usize, spectra: &[String]) -> Optio
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// The browser's order. Time (oldest first, the order they were taken) by default (Nick, 30 Nov).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Sort {
+    Name,
+    #[default]
+    Time,
+    Newest,
+}
+
+impl Sort {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Sort::Name => "Name",
+            Sort::Time => "Time",
+            Sort::Newest => "Newest",
+        }
+    }
+    /// As saved in the settings file.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Sort::Name => "name",
+            Sort::Time => "time",
+            Sort::Newest => "newest",
+        }
+    }
+    pub(crate) fn from_key(k: &str) -> Option<Sort> {
+        [Sort::Name, Sort::Time, Sort::Newest].into_iter().find(|s| s.key() == k)
+    }
+}
+
 impl App {
     pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
@@ -56,8 +86,13 @@ impl App {
         // Right to left, so the filter box takes exactly the width left over (a fixed
         // guess made the panel widen itself every frame).
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.selectable_label(self.newest_first, "Newest").clicked() {
-                self.newest_first = !self.newest_first;
+            let was = self.sort;
+            egui::ComboBox::from_id_salt("sort").selected_text(self.sort.label()).width(64.0).show_ui(ui, |ui| {
+                for s in [Sort::Name, Sort::Time, Sort::Newest] {
+                    ui.selectable_value(&mut self.sort, s, s.label());
+                }
+            });
+            if self.sort != was {
                 self.reorder_keeping_selection();
             }
             let mut rec = self.recursive;

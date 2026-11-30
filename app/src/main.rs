@@ -175,7 +175,7 @@ struct App {
     metas: HashMap<u64, ThumbMeta>,
     /// A file's metadata arrived while the metadata filter is on: list again.
     metas_new: bool,
-    newest_first: bool,
+    sort: browser::Sort,
     tiles: HashMap<u64, Tile>,
     grid: bool,
     /// Thumbnail size in points, worked out from the browser's width and `grid_cols`.
@@ -420,7 +420,7 @@ impl App {
             meta_want: None,
             metas: HashMap::new(),
             metas_new: false,
-            newest_first: false,
+            sort: browser::Sort::default(),
             tiles: HashMap::new(),
             grid: !args.list,
             tile_px: 124.0,
@@ -551,8 +551,11 @@ impl App {
             .filter(|&i| f.is_empty() || self.files[i].name.to_lowercase().contains(&f))
             .filter(|&i| want.is_none_or(|w| meta_filter::matches(w, self.metas.get(&self.files[i].key))))
             .collect();
-        if self.newest_first {
-            o.sort_by(|&a, &b| self.files[b].mtime.cmp(&self.files[a].mtime));
+        match self.sort {
+            browser::Sort::Name => {}
+            // Ties keep the folder's order.
+            browser::Sort::Time => o.sort_by_key(|&i| (self.files[i].mtime, i)),
+            browser::Sort::Newest => o.sort_by(|&a, &b| (self.files[b].mtime, a).cmp(&(self.files[a].mtime, b))),
         }
         self.order = o;
         self.dirs = self.all_dirs.iter().filter(|d| f.is_empty() || nav::dir_name(d).to_lowercase().contains(&f)).cloned().collect();
@@ -576,7 +579,7 @@ impl App {
     fn hold_hidden(&mut self, is: impl Fn(&Entry) -> bool) {
         let Some(fi) = self.files.iter().position(|e| is(e)) else { return };
         let mtimes: Vec<u64> = self.files.iter().map(|e| e.mtime).collect();
-        let at = place_in(&self.order, &mtimes, fi, self.newest_first);
+        let at = place_in(&self.order, &mtimes, fi, self.sort);
         self.held = Some((self.files[fi].clone(), at));
     }
 
@@ -820,11 +823,11 @@ impl App {
                 }
                 ListRes::Changed { generation, listing: l } => {
                     if generation == self.open_gen {
-                        let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.newest_first);
+                        let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.sort == browser::Sort::Newest);
                         let key = self.sel_entry().map(|e| e.key);
                         self.set_files(l, true);
                         let key_now = self.sel_entry().map(|e| e.key);
-                        match after_change(was_newest, self.order.len(), self.newest_first, key, key_now) {
+                        match after_change(was_newest, self.order.len(), self.sort == browser::Sort::Newest, key, key_now) {
                             AfterChange::Follow(pos) => self.select(pos),
                             AfterChange::ReadAgain => self.request_loads(true),
                             AfterChange::Nothing => {}
@@ -1185,10 +1188,14 @@ fn reads_wanted(listed: &[&Arc<Entry>], sel: Option<usize>, held: Option<(&Arc<E
 }
 
 /// Where file `fi` of the folder (file times `mtimes`) would be in the listed `order`: how many
-/// listed files come before it. `order` keeps the folder's order, or newest first with ties in the
-/// folder's order.
-fn place_in(order: &[usize], mtimes: &[u64], fi: usize, newest_first: bool) -> usize {
-    let before = |i: usize| if newest_first { (mtimes[i], fi) > (mtimes[fi], i) } else { i < fi };
+/// listed files come before it. `order` is the folder's order, or by time either way with ties in
+/// the folder's order.
+fn place_in(order: &[usize], mtimes: &[u64], fi: usize, sort: browser::Sort) -> usize {
+    let before = |i: usize| match sort {
+        browser::Sort::Name => i < fi,
+        browser::Sort::Time => (mtimes[i], i) < (mtimes[fi], fi),
+        browser::Sort::Newest => (mtimes[i], fi) > (mtimes[fi], i),
+    };
     order.iter().filter(|&&i| before(i)).count()
 }
 
@@ -1586,14 +1593,20 @@ mod tests {
         let mtimes = [10, 50, 30, 30, 20, 40];
         let order = [0, 2, 5];
         // Folder order: file 3 hidden comes after 0 and 2, so Right goes to 5 (place 2).
-        assert_eq!(place_in(&order, &mtimes, 3, false), 2);
-        assert_eq!(place_in(&order, &mtimes, 1, false), 1);
+        assert_eq!(place_in(&order, &mtimes, 3, browser::Sort::Name), 2);
+        assert_eq!(place_in(&order, &mtimes, 1, browser::Sort::Name), 1);
         // Newest first the list is 5 (40), 2 (30), 0 (10). File 3 (30) ties with 2 and comes after
         // it, file 1 (50) is first, file 4 (20) comes before 0.
         let newest = [5, 2, 0];
-        assert_eq!(place_in(&newest, &mtimes, 3, true), 2);
-        assert_eq!(place_in(&newest, &mtimes, 1, true), 0);
-        assert_eq!(place_in(&newest, &mtimes, 4, true), 2);
+        assert_eq!(place_in(&newest, &mtimes, 3, browser::Sort::Newest), 2);
+        assert_eq!(place_in(&newest, &mtimes, 1, browser::Sort::Newest), 0);
+        assert_eq!(place_in(&newest, &mtimes, 4, browser::Sort::Newest), 2);
+        // By time, oldest first, the list is 0 (10), 2 (30), 5 (40). File 3 (30) ties with 2 and
+        // comes after it, file 4 (20) between 0 and 2, file 1 (50) last.
+        let by_time = [0, 2, 5];
+        assert_eq!(place_in(&by_time, &mtimes, 3, browser::Sort::Time), 2);
+        assert_eq!(place_in(&by_time, &mtimes, 4, browser::Sort::Time), 1);
+        assert_eq!(place_in(&by_time, &mtimes, 1, browser::Sort::Time), 3);
     }
 
     #[test]

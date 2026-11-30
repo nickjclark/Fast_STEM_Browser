@@ -100,8 +100,8 @@ The main screen has:
   quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
   **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
   (keyboard shortcuts);
-- the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders and
-  Newest switches, a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images
+- the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders,
+  the order (Sort: Time, oldest first, by default; Name; Newest first), a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images
   it glides to keep the current one in view, keeping up with a held key; the mouse wheel stops it;
 - a tools bar: on the left Fit, 1:1 (and, with the FFT in the main area, Reset and Region), Measure
   and the channel when a file has several; in the

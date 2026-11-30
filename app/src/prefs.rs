@@ -361,7 +361,10 @@ impl App {
         if self.args.columns.is_none() {
             self.grid_cols = view["columns"].as_u64().map_or(self.grid_cols, |n| (n as usize).clamp(1, crate::browser::MAX_COLUMNS));
         }
-        self.newest_first = flag("newest_first").unwrap_or(self.newest_first);
+        // "newest_first" from before the Sort choice (30 Nov).
+        self.sort = view["sort"].as_str().and_then(crate::browser::Sort::from_key)
+            .or_else(|| flag("newest_first").filter(|n| *n).map(|_| crate::browser::Sort::Newest))
+            .unwrap_or(self.sort);
         if !self.args.recursive {
             self.recursive = flag("subfolders").unwrap_or(self.recursive);
         }
@@ -422,7 +425,7 @@ impl App {
             "view": {
                 "grid": self.grid,
                 "columns": self.grid_cols,
-                "newest_first": self.newest_first,
+                "sort": self.sort.key(),
                 "subfolders": self.recursive,
                 "side_bar": self.show_side,
                 "right_column": self.column_setting(),
