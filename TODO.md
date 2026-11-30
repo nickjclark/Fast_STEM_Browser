@@ -37,12 +37,14 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
 - [x] The Mac's speed changes checked on the 9950X, and a sweep for speed and repeated code, 29 Nov
       evening (`docs/archive/sweep_2026-11-29.md`): frames read on every core through several
       handles on Windows, kept work for the FFT filter, Wiener / ABSF and Bragg, 4D Centre and Bin
-      in one pass, 42 built-in tests fewer. Still to do from it, in its "Found, not changed":
-      compressed series unpacked whole for a thumbnail; two passes after holding a 4D scan; Strain,
-      scan lines, Despike and local Wiener keeping their first half; the window's smaller per-frame
-      costs; one tick-mark helper (Nick's call: some axes would look different)
-- [ ] The 4D window at full size on the 9950X (`../STEM_Viewer_testing/README.md`, "Still to do",
-      item 2): opens a window, so for Nick
+      in one pass, 42 built-in tests fewer. Overnight on 30 Nov, done from its "Found, not
+      changed": compressed series read a frame at a time; the passes after holding a 4D scan;
+      Strain, scan lines, Despike and local Wiener keeping their first half; and 4D files on
+      Windows read through handles (the notes' "Overnight, 30 Nov"). Still to do: the window's
+      smaller per-frame costs; one tick-mark helper (Nick's call: some axes would look different)
+- [x] The 4D window at full size on the 9950X (`--bench-4d`, the 17 GB MIB binned 4 x 4), 30 Nov:
+      ready to use 2.7-2.8 s from opening, SSB at full size 0.84-0.99 s, PCA and NMF 11.3-12.4 and
+      15.0-16.4 s; the table is in `docs/archive/sweep_2026-11-29.md`
 - [ ] Interface pass, 29 Nov (`docs/archive/interface_pass_2026-11-29.md`): wording changed; left
       for Nick: one name for the filters' window-shape settings (needs the saved names mapped),
       a dozen naming choices, the Mac's delete key, and nine things to judge by looking
