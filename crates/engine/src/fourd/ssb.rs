@@ -93,11 +93,46 @@ impl Phase {
     }
 }
 
+/// Each disc pixel's scan FFT, one after another in one block: as one block each (0.5 MB for a
+/// 254 x 255 scan) they came fresh from Windows one by one, the threads taking turns, and took
+/// most of SSB's first step at full size (5,000 pixels: 1.2 s of 2.0).
+struct Spectra {
+    n: usize,
+    data: Vec<Complex<f32>>,
+}
+
+impl std::ops::Index<usize> for Spectra {
+    type Output = [Complex<f32>];
+    fn index(&self, k: usize) -> &[Complex<f32>] {
+        &self.data[k * self.n..(k + 1) * self.n]
+    }
+}
+
+/// `len` zeros, from the system already zeroed (2.6 GB written with zeros first took a pass), or
+/// `None` if there isn't the memory.
+fn zeroed(len: usize) -> Option<Vec<Complex<f32>>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<Complex<f32>>(len).ok()?;
+    // SAFETY: the layout is not empty.
+    let p = unsafe { std::alloc::alloc_zeroed(layout) } as *mut Complex<f32>;
+    // SAFETY: allocated by the global allocator with the layout of `len` of them, all bits zero,
+    // which is the complex number 0.
+    (!p.is_null()).then(|| unsafe { Vec::from_raw_parts(p, len, len) })
+}
+
+impl Spectra {
+    fn iter(&self) -> std::slice::Chunks<'_, Complex<f32>> {
+        self.data.chunks(self.n.max(1))
+    }
+}
+
 /// Step one of SSB, kept for running step two again with other optics: the bright disc's pixels
 /// (as positions from its centre, in its own binned pixels) and each one's scan FFT.
 pub struct Prepared {
     disc: Vec<(usize, f64, f64)>,
-    g: Vec<Vec<Complex<f32>>>,
+    g: Spectra,
     scan: [usize; 2],
     /// The disc's radius in its binned pixels.
     r: f64,
@@ -173,23 +208,21 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
     let all = groups.len() * 4 * n;
     let one_pass = matches!(held.data, super::HeldData::Full(_)) && all <= 1600 << 20 && crate::memory_free(0).is_none_or(|f| f > 4 * all as u64);
     let batch = if one_pass { groups.len().max(1) } else { ((512usize << 20) / (4 * n.max(1))).max(1) };
-    let mut g: Vec<Vec<Complex<f32>>> = Vec::with_capacity(disc.len());
-    for part in groups.chunks(batch) {
+    let mut data = zeroed(disc.len() * n).ok_or("not enough memory for SSB's first step")?;
+    for (b, part) in groups.chunks(batch).enumerate() {
         let runs = held.runs_of(part, stop)?;
-        let ffts: Vec<Vec<Complex<f32>>> = runs
-            .par_chunks(n)
-            .map(|run| -> Result<Vec<Complex<f32>>, String> {
-                stop.check().map_err(|_| "stopped".to_string())?;
-                let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if k % 256 == 0 {
-                    report(0.8 * k as f32 / disc.len() as f32, "SSB");
-                }
-                Ok(fft2(run, sh, sw, &*row_fft, &*col_fft))
-            })
-            .collect::<Result<_, _>>()?;
-        g.extend(ffts);
+        let out = &mut data[b * batch * n..(b * batch + part.len()) * n];
+        runs.par_chunks(n).zip(out.par_chunks_mut(n)).try_for_each_init(Fft2Work::default, |work, (run, d)| -> Result<(), String> {
+            stop.check().map_err(|_| "stopped".to_string())?;
+            let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k % 256 == 0 {
+                report(0.8 * k as f32 / disc.len() as f32, "SSB");
+            }
+            fft2_into(run, sh, sw, &*row_fft, &*col_fft, work, d);
+            Ok(())
+        })?;
     }
-    Ok(Prepared { disc, g, scan: held.scan, r })
+    Ok(Prepared { disc, g: Spectra { n, data }, scan: held.scan, r })
 }
 
 /// Which way the aberration phase is taken off; fixed on simulated data (see the tests).
@@ -555,21 +588,43 @@ fn simplex(start: [f64; 3], step: f64, tol: f64, f: &dyn Fn([f64; 3]) -> Result<
 /// A real `h` x `w` grid's 2-D FFT: real FFTs along the rows (half the work), the half of the
 /// columns they give in one call, the other half from symmetry. 1.7 times as fast as complex FFTs
 /// throughout on a 254-row scan, whose 127 goes through rustfft's slowest method.
+#[cfg(test)]
 fn fft2(v: &[f32], h: usize, w: usize, row: &dyn realfft::RealToComplex<f32>, col: &dyn rustfft::Fft<f32>) -> Vec<Complex<f32>> {
+    let mut d = vec![Complex::new(0.0, 0.0); h * w];
+    fft2_into(v, h, w, row, col, &mut Fft2Work::default(), &mut d);
+    d
+}
+
+/// The work buffers of [`fft2_into`], kept by each core rather than made for each disc pixel.
+#[derive(Default)]
+struct Fft2Work {
+    inp: Vec<f32>,
+    spec: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    t: Vec<Complex<f32>>,
+    cs: Vec<Complex<f32>>,
+}
+
+/// A real `h` x `w` grid's 2-D FFT into `d` (`h * w`), with work buffers kept between calls.
+#[allow(clippy::too_many_arguments)]
+fn fft2_into(v: &[f32], h: usize, w: usize, row: &dyn realfft::RealToComplex<f32>, col: &dyn rustfft::Fft<f32>, b: &mut Fft2Work, d: &mut [Complex<f32>]) {
     let half = w / 2 + 1;
-    let (mut inp, mut spec, mut scratch) = (row.make_input_vec(), row.make_output_vec(), row.make_scratch_vec());
+    if b.inp.len() != w {
+        (b.inp, b.spec, b.scratch) = (row.make_input_vec(), row.make_output_vec(), row.make_scratch_vec());
+    }
+    let zero = Complex::new(0.0, 0.0);
+    b.t.resize(half * h, zero);
+    b.cs.resize(col.get_inplace_scratch_len(), zero);
+    let (inp, spec, scratch, t) = (&mut b.inp, &mut b.spec, &mut b.scratch, &mut b.t);
     // The rows' spectra, by columns.
-    let mut t = vec![Complex::new(0.0, 0.0); half * h];
     for r in 0..h {
         inp.copy_from_slice(&v[r * w..(r + 1) * w]);
-        row.process_with_scratch(&mut inp, &mut spec, &mut scratch).expect("sizes made for it");
+        row.process_with_scratch(inp, spec, scratch).expect("sizes made for it");
         for (c, x) in spec.iter().enumerate() {
             t[c * h + r] = *x;
         }
     }
-    let mut cs = vec![Complex::new(0.0, 0.0); col.get_inplace_scratch_len()];
-    col.process_with_scratch(&mut t, &mut cs);
-    let mut d = vec![Complex::new(0.0, 0.0); h * w];
+    col.process_with_scratch(t, &mut b.cs);
     for c in 0..half {
         for r in 0..h {
             d[r * w + c] = t[c * h + r];
@@ -581,7 +636,6 @@ fn fft2(v: &[f32], h: usize, w: usize, row: &dyn realfft::RealToComplex<f32>, co
             d[r * w + c] = d[((h - r) % h) * w + (w - c)].conj();
         }
     }
-    d
 }
 
 /// A complex `h` x `w` grid's 2-D FFT in place, rows then columns.
