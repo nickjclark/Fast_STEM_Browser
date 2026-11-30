@@ -230,7 +230,7 @@ fn confirmed_path(mut path: PathBuf, kind: Kind) -> (PathBuf, IfExists) {
 
 /// Whether `a` and `b` name the same file: as written, or once the folders are worked out (on
 /// Windows, letters of either case name the same file).
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     let full = |p: &std::path::Path| std::fs::canonicalize(p).ok().or_else(|| std::path::absolute(p).ok());
     let (fa, fb) = (full(a), full(b));
     let eq = |x: &std::path::Path, y: &std::path::Path| if cfg!(windows) { x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase() } else { x == y };
@@ -281,7 +281,7 @@ impl App {
     }
 
     /// Copy what is selected now: the image, frame, channel, layers and how it looks.
-    fn capture(&mut self) -> Option<Capture> {
+    pub(crate) fn capture(&mut self) -> Option<Capture> {
         let s = self.shown_for_save()?;
         let frame = self.frame.min(s.nframes.saturating_sub(1));
         let info = ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() };

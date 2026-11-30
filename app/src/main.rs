@@ -49,6 +49,7 @@ mod routing;
 mod save_ui;
 mod style;
 mod tools;
+mod video_out;
 mod view;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -184,6 +185,7 @@ struct App {
     only_ticked: bool,
     batch: batch::Batch,
     figure: figure::Figure,
+    video_out: video_out::VideoOut,
     tiles: HashMap<u64, Tile>,
     grid: bool,
     /// Thumbnail size in points, worked out from the browser's width and `grid_cols`.
@@ -433,6 +435,7 @@ impl App {
             only_ticked: false,
             batch: Default::default(),
             figure: Default::default(),
+            video_out: Default::default(),
             tiles: HashMap::new(),
             grid: !args.list,
             tile_px: 124.0,
@@ -1276,6 +1279,7 @@ impl App {
                 self.item(ui, C::ExportTiff);
                 self.item(ui, C::ExportPng);
                 self.item(ui, C::ExportFigure);
+                self.item(ui, C::ExportVideo);
                 self.item(ui, C::Batch);
                 ui.separator();
                 self.item(ui, C::Settings);
@@ -1401,6 +1405,7 @@ impl eframe::App for App {
         self.about_window(&ctx);
         self.batch_window(&ctx);
         self.figure_window(&ctx);
+        self.video_out_window(&ctx);
         self.settings_window(&ctx);
         self.layer_tools_step(&ctx);
         self.prefs_step();
