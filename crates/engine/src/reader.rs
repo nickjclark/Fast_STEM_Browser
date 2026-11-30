@@ -279,47 +279,36 @@ pub(crate) fn text_fits(ds: &hdf5_pure::Dataset, shape: &[u64]) -> bool {
     refs_fit && ds.vlen_string_payload_size().map_or(true, |text| text <= MOST_TEXT)
 }
 
-/// A HyperSpy file by its name: `.hspy`, or `.hdf5` and `.h5`, which HyperSpy and pyxem also
-/// write (and which can be other HDF5 files, such as a 4D-STEM scan's raw data).
-pub fn hdf5_named(p: &Path) -> bool {
-    matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("hspy" | "hdf5" | "h5"))
-}
-
-/// Every kind of file the program reads, by extension: the folder listing and the Open dialog
-/// both use this list.
-pub const EXTENSIONS: &[&str] = &["emd", "dm3", "dm4", "hspy", "hdf5", "h5", "mib", "tif", "tiff"];
-
+/// Whether the program reads this kind of file, by its name (`crate::formats` lists them).
 pub fn is_image_file(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    crate::formats::of(p).is_some()
 }
 
 /// Open one channel of an image file (channel 0 = first image in the file).
 pub fn open(path: &Path, channel: usize) -> Result<Image, String> {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-        Some("emd") => open_emd(path, channel),
-        Some("dm3" | "dm4") => open_dm(path, channel),
-        Some("mib") => open_4d(path),
-        Some("tif" | "tiff") => tif::open(path, channel),
-        // A HyperSpy or pyxem file of 4D-STEM data, or of images.
-        Some("hspy" | "hdf5" | "h5") => match crate::fourd::open(path) {
-            Ok(cube) => image_of_4d(path, cube),
-            Err(_) => hspy::open(path, channel),
-        },
-        _ => Err("not an image file".into()),
-    }
+    crate::formats::of(path).ok_or("not an image file")?.open(path, channel)
+}
+
+/// Open an HDF5 file (EMD, HyperSpy), reading only the parts asked for: `File::open` reads all
+/// of it.
+pub(crate) fn open_hdf5(path: &Path) -> Result<hdf5_pure::File, hdf5_pure::Error> {
+    #[cfg(test)]
+    HDF5_OPENS.with(|n| n.set(n.get() + 1));
+    hdf5_pure::File::open_streaming(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// HDF5 files opened on this thread, for tests that count them.
+    pub(crate) static HDF5_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Patterns read for a 4D-STEM file's first image, at most.
 const FOURD_PREVIEW: usize = 4096;
 
-/// A 4D-STEM file as an image: each pattern's total counts, from about `FOURD_PREVIEW` patterns
-/// across the scan, so it opens in a fraction of a second. The window holds the file and makes
-/// it exact; the patterns themselves are read with `crate::fourd`.
-fn open_4d(path: &Path) -> Result<Image, String> {
-    image_of_4d(path, crate::fourd::open(path)?)
-}
-
-/// As [`open_4d`], from the file already opened as 4D: opening it walks its whole frame index.
+/// A 4D-STEM file, already opened as one, as an image: each pattern's total counts, from about
+/// `FOURD_PREVIEW` patterns across the scan, so it opens in a fraction of a second. The window
+/// holds the file and makes it exact; the patterns themselves are read with `crate::fourd`.
 pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image, String> {
     let sums = cube.coarse_sums(FOURD_PREVIEW, &crate::layers::Stop::never())?;
     let mem: Vec<u8> = sums.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -485,9 +474,8 @@ pub(crate) fn read_raw_part(ds: &hdf5_pure::Dataset, part: Option<(usize, std::o
     Ok(out)
 }
 
-fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
-    // open_streaming reads only the parts asked for (File::open reads the whole file).
-    let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
+pub(crate) fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
+    let f = open_hdf5(path).map_err(err)?;
     let Ok(g) = f.group("Data/Image") else {
         return Err(if f.group("Data/SpectrumImage").is_ok() || f.group("Data/Spectrum").is_ok() {
             "spectrum only".into()
@@ -614,7 +602,7 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
 
 // ---------------------------------------------------------------- DM3 / DM4
 
-fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
+pub(crate) fn open_dm(path: &Path, channel: usize) -> Result<Image, String> {
     use openreadout_em::dm::{DmDataset, DmHeader, ImageDataType as T};
     let file = open_pixels(path).map_err(err)?;
     let mut head = [0u8; 64];

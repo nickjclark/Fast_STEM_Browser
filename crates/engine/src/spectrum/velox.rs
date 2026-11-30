@@ -19,23 +19,6 @@ const EELS_GROUP: &str = "Data/EelsSpectrumImage";
 /// Pixel sizes from two sources count as the same within this fraction.
 const SAME_SIZE: f64 = 0.01;
 
-#[cfg(windows)]
-fn online_only(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
-    m.file_attributes() & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0
-}
-#[cfg(target_os = "macos")]
-fn online_only(m: &std::fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt;
-    // SF_DATALESS: a cloud placeholder; reading it downloads it.
-    m.st_flags() & 0x4000_0000 != 0
-}
-#[cfg(not(any(windows, target_os = "macos")))]
-fn online_only(_: &std::fs::Metadata) -> bool {
-    false
-}
-
 pub(super) fn read_exact_at(f: &File, mut off: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     use std::os::unix::fs::FileExt;
@@ -274,20 +257,54 @@ fn round3(v: f64) -> String {
 /// Open a Velox file and describe its spectrum images, without reading the cubes.
 /// An online-only file is refused unopened.
 pub fn open(path: &Path) -> Result<SpectrumFile> {
+    let len = checked(path)?;
+    // The HDF5 parser meets damaged files here first: a crash in it is that file's error.
+    let run = std::panic::AssertUnwindSafe(|| {
+        let h = crate::reader::open_hdf5(path).map_err(|e| E::Damaged(format!("its structure could not be read ({e})")))?;
+        parse(&h, path, len, true)
+    });
+    std::panic::catch_unwind(run).unwrap_or_else(|_| Err(E::Damaged("its internal structure could not be read".into())))
+}
+
+/// The file's length, once it is known to be a whole HDF5 file of a kind that can hold
+/// spectrum images, and not online-only.
+fn checked(path: &Path) -> Result<u64> {
     let info = std::fs::metadata(path).map_err(|e| E::Unreadable(e.to_string()))?;
-    if online_only(&info) {
+    if crate::listing::online_only(&info) {
         return Err(E::OnlineOnly);
     }
-    let is_emd = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("emd"));
-    if !is_emd {
+    if !crate::formats::of(path).is_some_and(|f| f.spectra()) {
         return Err(E::NotEmd);
     }
     let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
     let len = info.len();
     check_complete(&file, len)?;
-    // The HDF5 parser meets damaged files here first: a crash in it is that file's error.
-    let run = std::panic::AssertUnwindSafe(|| parse(path, len));
-    std::panic::catch_unwind(run).unwrap_or_else(|_| Err(E::Damaged("its internal structure could not be read".into())))
+    Ok(len)
+}
+
+/// The Info section's lines for a file's spectrum images, or why they can't be read; nothing for
+/// a file without any. `opened` is the file already opened as HDF5, or why it couldn't be (`None`
+/// for a crash while opening). Without it, the file is opened here.
+pub(crate) fn info_lines(path: &Path, opened: Option<std::result::Result<&hdf5_pure::File, Option<String>>>) -> Vec<String> {
+    let r = match opened {
+        None => open(path).map(|f| f.summary()),
+        Some(h) => checked(path).and_then(|len| {
+            let h = match h {
+                Ok(h) => h,
+                Err(Some(e)) => return Err(E::Damaged(format!("its structure could not be read ({e})"))),
+                Err(None) => return Err(E::Damaged("its internal structure could not be read".into())),
+            };
+            // Only described: no handles are kept for reading the cubes.
+            let run = std::panic::AssertUnwindSafe(|| parse(h, path, len, false).map(|f| f.summary()));
+            std::panic::catch_unwind(run).unwrap_or_else(|_| Err(E::Damaged("its internal structure could not be read".into())))
+        }),
+    };
+    match r {
+        Ok(lines) => lines,
+        Err(E::NotEmd | E::NoSpectrumImage | E::OnlineOnly) => Vec::new(),
+        Err(E::EdsOnly(what)) => vec![format!("EDS: {what} (not supported)")],
+        Err(e) => vec![format!("Spectrum data: {e}")],
+    }
 }
 
 /// The end of the data the HDF5 superblock declares.
@@ -384,18 +401,18 @@ fn eds_content(h: &hdf5_pure::File) -> EdsContent {
     EdsContent { spectrum_images: count("Data/SpectrumImage"), streams: count("Data/SpectrumStream"), spectra: count("Data/Spectrum") }
 }
 
-fn parse(path: &Path, len: u64) -> Result<SpectrumFile> {
-    let h = hdf5_pure::File::open_streaming(path).map_err(|e| E::Damaged(format!("its structure could not be read ({e})")))?;
-    let eds = eds_content(&h);
+/// What the file holds. With `handles`, the file is opened again for reading each cube.
+fn parse(h: &hdf5_pure::File, path: &Path, len: u64, handles: bool) -> Result<SpectrumFile> {
+    let eds = eds_content(h);
     let cube_ids = h.group(EELS_GROUP).ok().and_then(|g| g.groups().ok()).unwrap_or_default();
     if cube_ids.is_empty() {
         return Err(if eds.any() { E::EdsOnly(eds.describe()) } else { E::NoSpectrumImage });
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut images = read_images(&h);
+    let mut images = read_images(h);
     let mut parsed = Vec::with_capacity(cube_ids.len());
     for id in &cube_ids {
-        parsed.push(parse_cube(&h, path, id, &stem, len)?);
+        parsed.push(parse_cube(h, path, id, &stem, len, handles)?);
     }
     // An overview image can have the same size as the spectrum image, so size alone isn't
     // enough: the dwell time must match too. Where the cube doesn't record its dwell, all its
@@ -455,7 +472,7 @@ fn calibrate(s: &mut EelsSignal, images: &[ImageInfo]) {
     s.spatial = Spatial { dx: size[0], dy: size[1], unit: unit.to_string(), source, field_over_size };
 }
 
-fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) -> Result<EelsSignal> {
+fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64, handles: bool) -> Result<EelsSignal> {
     let data_path = format!("{EELS_GROUP}/{id}/Data");
     let ds = h.dataset(&data_path).map_err(|_| E::Damaged("an EELS cube has no data".into()))?;
     let shape = ds.shape().map_err(|e| E::Damaged(e.to_string()))?;
@@ -548,10 +565,14 @@ fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) 
         intensity_offset: num(&acq["intensityOffset"]),
         energy_ranges: num(&cp["AnalyticalDetector[EELS].EnergyRangeCount"]["value"]).map(|v| v as u64),
     };
-    let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
-    // More handles on Windows only: elsewhere one is read from by every thread at once.
-    let more = if cfg!(windows) { 3 } else { 0 };
-    let files = std::iter::once(file).chain((0..more).filter_map(|_| File::open(path).ok())).collect();
+    let files = if handles {
+        let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
+        // More handles on Windows only: elsewhere one is read from by every thread at once.
+        let more = if cfg!(windows) { 3 } else { 0 };
+        std::iter::once(file).chain((0..more).filter_map(|_| File::open(path).ok())).collect()
+    } else {
+        Vec::new()
+    };
     let store = Store { files, rows, px, ne };
     let spatial = Spatial { dx: 1.0, dy: 1.0, unit: "px".into(), source: SpatialSource::None, field_over_size: None };
     Ok(EelsSignal { id: id.to_string(), title, kind, nx, ny, ne, px, energy, spatial, acquisition, missing_rows, notes, metadata: meta, store })

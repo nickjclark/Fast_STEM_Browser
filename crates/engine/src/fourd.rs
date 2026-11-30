@@ -1508,12 +1508,9 @@ pub fn microscope(path: &Path) -> Microscope {
     Microscope::default()
 }
 
-/// Open a 4D-STEM file.
+/// Open a 4D-STEM file: by its format (`crate::formats`), and any other file as HDF5.
 pub fn open(path: &Path) -> Result<Cube, String> {
-    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mib")) {
-        return open_mib(path);
-    }
-    open_hdf5(path)
+    crate::formats::of(path).and_then(|f| f.open_4d(path)).unwrap_or_else(|| open_hdf5(path))
 }
 
 /// One Merlin frame header: its size, the frame's rows and columns, and its pixel type.
@@ -1544,7 +1541,7 @@ type MibRows = ((std::path::PathBuf, u64, Option<std::time::SystemTime>), (usize
 static MIB_ROWS: std::sync::Mutex<Vec<MibRows>> = std::sync::Mutex::new(Vec::new());
 const MIB_ROWS_KEPT: usize = 8;
 
-fn open_mib(path: &Path) -> Result<Cube, String> {
+pub(crate) fn open_mib(path: &Path) -> Result<Cube, String> {
     // The headers through handles: a small read each (through a map, each touched a page of its
     // own: 1.8 s for the 65000 frames of a 16 GB file here, against 0.2 s).
     let data = Data::open(path)?;
@@ -1630,7 +1627,7 @@ fn mib_rows(times: &[Option<f64>]) -> Option<(usize, usize)> {
     (first + row <= t.len()).then_some((first, row))
 }
 
-fn open_hdf5(path: &Path) -> Result<Cube, String> {
+pub(crate) fn open_hdf5(path: &Path) -> Result<Cube, String> {
     let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
     let groups = f.group("Experiments").map_err(|_| "not a HyperSpy file".to_string())?.groups().map_err(err)?;
     for g in groups {

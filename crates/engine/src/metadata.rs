@@ -12,7 +12,10 @@
 
 use std::path::Path;
 
-use openreadout_em::dm::{Tag, TagGroup};
+use openreadout_em::dm::{DmDataset, Tag, TagGroup};
+
+use crate::formats;
+use crate::reader::tif::Tiff;
 
 use crate::reader::velox::{self, Velox, num};
 use crate::reader::{Calibration, dm_calibration};
@@ -90,60 +93,140 @@ impl std::fmt::Display for MetaError {
     }
 }
 
-#[cfg(windows)]
-fn online_only(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
-    m.file_attributes() & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0
-}
-#[cfg(target_os = "macos")]
-fn online_only(m: &std::fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt;
-    // SF_DATALESS: a cloud placeholder; reading it downloads it.
-    m.st_flags() & 0x4000_0000 != 0
-}
-#[cfg(not(any(windows, target_os = "macos")))]
-fn online_only(_: &std::fs::Metadata) -> bool {
-    false
-}
-
 /// A file's format from its name, and its extension in lower case. An online-only file is refused
 /// before it is opened (opening would download it).
-fn format_of(path: &Path) -> Result<(Format, Option<String>), MetaError> {
-    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
-    let format = match ext.as_deref() {
-        Some("emd") => Format::Emd,
-        Some("dm3") => Format::Dm3,
-        Some("dm4") => Format::Dm4,
-        // HyperSpy files named .hdf5 or .h5 too: Info was empty for them.
-        Some("hspy" | "hdf5" | "h5") => Format::Hspy,
-        Some("tif" | "tiff") => Format::Tiff,
-        _ => return Err(MetaError::NotAnImageFile),
-    };
+fn format_of(path: &Path) -> Result<(&'static dyn formats::Format, formats::MetadataReader, String), MetaError> {
+    let format = formats::of(path).ok_or(MetaError::NotAnImageFile)?;
+    let reader = format.metadata().ok_or(MetaError::NotAnImageFile)?;
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     let info = std::fs::metadata(path).map_err(|e| MetaError::Unreadable(e.to_string()))?;
-    if online_only(&info) {
+    if crate::listing::online_only(&info) {
         return Err(MetaError::OnlineOnly);
     }
-    Ok((format, ext))
+    Ok((format, reader, ext))
+}
+
+/// A part of what was read, as the caller is given it. A file whose name doesn't make its kind
+/// certain (an `.hdf5` that isn't HyperSpy's, such as a 4D scan's raw data) has no metadata of
+/// this kind if it can't be read.
+fn outcome<T>(format: &dyn formats::Format, ext: &str, r: Result<T, String>) -> Result<T, MetaError> {
+    if r.is_err() && !format.sure_of(ext) {
+        return Err(MetaError::NotAnImageFile);
+    }
+    r.map_err(MetaError::Unreadable)
 }
 
 /// Read the key facts about a file. Safe to call on any file: an online-only one is refused
 /// unopened, and a damaged one gives an error.
 pub fn read(path: &Path) -> Result<Meta, MetaError> {
-    let (format, ext) = format_of(path)?;
-    // The file parsers meet damaged files here first: a crash in one is that file's error.
-    let run = std::panic::AssertUnwindSafe(|| match format {
-        Format::Emd => read_emd(path),
-        Format::Hspy => read_hspy(path),
-        Format::Tiff => read_tiff(path),
-        _ => read_dm(path, format),
-    });
-    let r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the file is damaged".into()));
-    // An .hdf5 or .h5 that isn't HyperSpy's (a 4D scan's raw data) has no facts of this kind.
-    if r.is_err() && ext.as_deref() != Some("hspy") && format == Format::Hspy {
-        return Err(MetaError::NotAnImageFile);
+    let (format, reader, ext) = format_of(path)?;
+    let found = reader(path, Want { facts: true, ..Want::default() });
+    outcome(format, &ext, found.facts.unwrap_or_else(|| Err("not read".into())))
+}
+
+/// What the Info section shows about a file.
+#[derive(Clone, Debug, Default)]
+pub struct About {
+    /// The key facts, if they could be read.
+    pub meta: Option<Meta>,
+    /// Everything each image records, in the order of `Meta::images`.
+    pub tags: Vec<Vec<Recorded>>,
+    /// The spectrum images in the file, one line each, in plain words, or why they can't be read.
+    pub spectra: Vec<String>,
+}
+
+/// The key facts, everything recorded and the spectrum images, as [`read`], [`all_tags`] and
+/// `spectrum::open` give them, from one opening of the file.
+pub fn about(path: &Path) -> About {
+    let Ok((format, reader, ext)) = format_of(path) else {
+        // Not opened: an online-only file, a missing one, or not an image file.
+        return About { meta: None, tags: Vec::new(), spectra: crate::spectrum::info_lines(path, None) };
+    };
+    let found = reader(path, Want { facts: true, tags: true, spectra: true });
+    About {
+        meta: found.facts.and_then(|r| outcome(format, &ext, r).ok()),
+        tags: found.tags.and_then(|r| outcome(format, &ext, r).ok()).unwrap_or_default(),
+        spectra: found.spectra,
     }
-    r.map_err(MetaError::Unreadable)
+}
+
+/// What a format's metadata reader is asked for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Want {
+    /// The key facts ([`read`]).
+    pub facts: bool,
+    /// Everything recorded ([`all_tags`]).
+    pub tags: bool,
+    /// The spectrum images, for Info.
+    pub spectra: bool,
+}
+
+/// What a format's metadata reader found, from one opening of the file: each part asked for, or
+/// why it couldn't be read.
+#[derive(Default)]
+pub struct Found {
+    pub facts: Option<Result<Meta, String>>,
+    pub tags: Option<Result<Vec<Vec<Recorded>>, String>>,
+    pub spectra: Vec<String>,
+}
+
+/// The file parsers meet damaged files here first: a crash in one is that file's error.
+fn guard<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("the file is damaged".into()))
+}
+
+/// The parts asked for, from a file opened once (`opened`, or why it couldn't be).
+fn found<H>(want: Want, opened: &Result<H, String>, facts: impl FnOnce(&H) -> Result<Meta, String>, tags: impl FnOnce(&H) -> Result<Vec<Vec<Recorded>>, String>) -> Found {
+    let facts = want.facts.then(|| match opened {
+        Ok(h) => guard(|| facts(h)),
+        Err(e) => Err(e.clone()),
+    });
+    let tags = want.tags.then(|| match opened {
+        Ok(h) => guard(|| tags(h)),
+        Err(e) => Err(e.clone()),
+    });
+    Found { facts, tags, spectra: Vec::new() }
+}
+
+/// A Velox EMD's metadata, and for Info its spectrum images, from one opening.
+pub(crate) fn emd(path: &Path, want: Want) -> Found {
+    // A crash while opening is told apart: the spectrum reader words it its own way.
+    let opened = std::panic::catch_unwind(|| crate::reader::open_hdf5(path));
+    let as_text = match &opened {
+        Ok(Ok(f)) => Ok(f),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("the file is damaged".to_string()),
+    };
+    let mut out = found(want, &as_text, |f| read_emd(f), |f| emd_tags(f));
+    if want.spectra {
+        let h = match &opened {
+            Ok(Ok(f)) => Ok(f),
+            Ok(Err(e)) => Err(Some(e.to_string())),
+            Err(_) => Err(None),
+        };
+        out.spectra = crate::spectrum::info_lines(path, Some(h));
+    }
+    out
+}
+
+/// A DM3 or DM4 file's metadata, from one opening.
+pub(crate) fn dm(path: &Path, want: Want) -> Found {
+    let dm4 = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dm4"));
+    let format = if dm4 { Format::Dm4 } else { Format::Dm3 };
+    let opened = guard(|| DmDataset::open(path).map_err(|e| e.to_string()));
+    found(want, &opened, |d| read_dm(d, format), dm_tags)
+}
+
+/// A HyperSpy file's metadata, from one opening.
+pub(crate) fn hspy(path: &Path, want: Want) -> Found {
+    let opened = guard(|| crate::reader::open_hdf5(path).map_err(|e| e.to_string()));
+    found(want, &opened, read_hspy, hspy_tags)
+}
+
+/// A TIFF's metadata, from one reading of its tags.
+pub(crate) fn tiff(path: &Path, want: Want) -> Found {
+    let opened = guard(|| crate::reader::tif::scan(path));
+    found(want, &opened, read_tiff, tiff_tags)
 }
 
 fn text(s: Option<&str>) -> Option<String> {
@@ -320,9 +403,7 @@ fn dm_tag_groups(image: &TagGroup) -> Vec<&TagGroup> {
     out
 }
 
-fn read_dm(path: &Path, format: Format) -> Result<Meta, String> {
-    use openreadout_em::dm::DmDataset;
-    let ds = DmDataset::open(path).map_err(|e| e.to_string())?;
+fn read_dm(ds: &DmDataset, format: Format) -> Result<Meta, String> {
     let list = ds.tags().group("ImageList").map(|l| l.children());
     let tags_of = |index: usize| list.as_ref().and_then(|l| l.get(index).copied());
     let main: Vec<_> = ds.images().iter().filter(|i| !i.thumbnail && i.dimensions.len() >= 2).collect();
@@ -377,15 +458,13 @@ fn read_dm(path: &Path, format: Format) -> Result<Meta, String> {
 
 // ---------------------------------------------------------------- EMD (Velox)
 
-fn read_emd(path: &Path) -> Result<Meta, String> {
-    // open_streaming reads only the parts asked for.
-    let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
+fn read_emd(f: &hdf5_pure::File) -> Result<Meta, String> {
     let mut meta = Meta { format: Format::Emd, images: vec![], magnification: None, voltage_v: None, acquired: None };
     // A file holding only spectra has no images, which is not an error.
     let Ok(group) = f.group("Data/Image") else { return Ok(meta) };
     let uuids = group.groups().map_err(|e| e.to_string())?;
     // The viewer's own names for them, so Info and the channel list agree.
-    let labels = if uuids.len() > 1 { velox::labels(&f) } else { Default::default() };
+    let labels = if uuids.len() > 1 { velox::labels(f) } else { Default::default() };
     for id in &uuids {
         let ds = f.dataset(&format!("Data/Image/{id}/Data")).map_err(|e| e.to_string())?;
         let shape = ds.shape().map_err(|e| e.to_string())?;
@@ -395,7 +474,7 @@ fn read_emd(path: &Path) -> Result<Meta, String> {
             _ => continue,
         };
         let mut im = ImageMeta { name: labels.get(id.as_str()).cloned(), width, height, frames, ..Default::default() };
-        if let Some(v) = velox::image_json(&f, id) {
+        if let Some(v) = velox::image_json(f, id) {
             let vx = Velox::of_emd(&v);
             (im.pixel_size, im.unit) = pixel_size(vx.cal);
             im.detector = text(vx.detector.as_deref());
@@ -430,9 +509,8 @@ fn at<'a>(v: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
     path.split('.').fold(v, |x, k| &x[k])
 }
 
-fn read_hspy(path: &Path) -> Result<Meta, String> {
+fn read_hspy(f: &hdf5_pure::File) -> Result<Meta, String> {
     use crate::reader::hspy::{Kind, names, signals, tree};
-    let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
     let mut meta = Meta { format: Format::Hspy, images: vec![], magnification: None, voltage_v: None, acquired: None };
     let all = signals(&f)?;
     let images: Vec<_> = all.iter().filter(|s| matches!(s.kind, Kind::Image { .. })).collect();
@@ -462,9 +540,8 @@ fn read_hspy(path: &Path) -> Result<Meta, String> {
     Ok(meta)
 }
 
-fn hspy_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
+fn hspy_tags(f: &hdf5_pure::File) -> Result<Vec<Vec<Recorded>>, String> {
     use crate::reader::hspy::{Kind, signals, tree};
-    let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
     let mut all = Vec::new();
     for s in signals(&f)?.iter().filter(|s| matches!(s.kind, Kind::Image { .. })) {
         let mut out = Vec::new();
@@ -506,8 +583,7 @@ fn tiff_date(s: &str) -> Option<Acquired> {
     Some(Acquired { date: Some(date_text(y, m, d)), time: Some(format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)), clock: Clock::Local, epoch_s: None, unclear_date: None })
 }
 
-fn read_tiff(path: &Path) -> Result<Meta, String> {
-    let t = crate::reader::tif::scan(path)?;
+fn read_tiff(t: &Tiff) -> Result<Meta, String> {
     let v = t.velox.clone().unwrap_or_default();
     let vx = Velox::of_tiff(&v);
     let (pixel_size, unit) = pixel_size(t.cal.clone());
@@ -546,8 +622,7 @@ fn read_tiff(path: &Path) -> Result<Meta, String> {
 
 /// The Velox metadata as in an EMD, then "TIFF", "ImageJ" and "FEI". The same list for each
 /// channel of a colour image.
-fn tiff_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
-    let t = crate::reader::tif::scan(path)?;
+fn tiff_tags(t: &Tiff) -> Result<Vec<Vec<Recorded>>, String> {
     let mut out = Vec::new();
     if let Some(v) = &t.velox {
         flatten(v, String::new(), &mut out);
@@ -571,23 +646,12 @@ const SHORT_ARRAY: usize = 8;
 /// per image, in the same order as `Meta::images`. Empty values are left out. Large blocks of
 /// numbers (the pixels, look-up tables) are given by their length.
 pub fn all_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, MetaError> {
-    let (format, ext) = format_of(path)?;
-    let run = std::panic::AssertUnwindSafe(|| match format {
-        Format::Emd => emd_tags(path),
-        Format::Hspy => hspy_tags(path),
-        Format::Tiff => tiff_tags(path),
-        _ => dm_tags(path),
-    });
-    let r = std::panic::catch_unwind(run).unwrap_or_else(|_| Err("the file is damaged".into()));
-    if r.is_err() && ext.as_deref() != Some("hspy") && format == Format::Hspy {
-        return Err(MetaError::NotAnImageFile);
-    }
-    r.map_err(MetaError::Unreadable)
+    let (format, reader, ext) = format_of(path)?;
+    let found = reader(path, Want { tags: true, ..Want::default() });
+    outcome(format, &ext, found.tags.unwrap_or_else(|| Err("not read".into())))
 }
 
-fn dm_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
-    use openreadout_em::dm::DmDataset;
-    let ds = DmDataset::open(path).map_err(|e| e.to_string())?;
+fn dm_tags(ds: &DmDataset) -> Result<Vec<Vec<Recorded>>, String> {
     let list = ds.tags().group("ImageList").map(|l| l.children()).unwrap_or_default();
     Ok(ds
         .images()
@@ -603,8 +667,7 @@ fn dm_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
         .collect())
 }
 
-fn emd_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
-    let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
+fn emd_tags(f: &hdf5_pure::File) -> Result<Vec<Vec<Recorded>>, String> {
     let Ok(group) = f.group("Data/Image") else { return Ok(vec![]) };
     let mut all = Vec::new();
     for id in group.groups().map_err(|e| e.to_string())? {
@@ -614,7 +677,7 @@ fn emd_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
             continue;
         }
         let mut out = Vec::new();
-        if let Some(v) = velox::image_json(&f, &id) {
+        if let Some(v) = velox::image_json(f, &id) {
             flatten(&v, String::new(), &mut out);
         }
         all.push(out);
@@ -754,6 +817,39 @@ mod tests {
         // Empty values are left out.
         assert_eq!(find("Optics.Empty"), None);
         assert_eq!(find("Optics.Nothing"), None);
+    }
+
+    #[test]
+    fn info_opens_a_file_once() {
+        use rust_hdf5::H5File;
+        let dir = std::env::temp_dir().join(format!("metadata_once_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("one.emd");
+        let f = H5File::create(&p).unwrap();
+        let g = f.create_group("Data").unwrap().create_group("Image").unwrap().create_group("a").unwrap();
+        g.new_dataset::<u16>().shape([2, 3]).create("Data").unwrap().write_raw(&[1u16, 2, 3, 4, 5, 6]).unwrap();
+        let text = br#"{"Optics":{"AccelerationVoltage":"200000"},"BinaryResult":{"Detector":"HAADF"}}"#;
+        g.new_dataset::<u8>().shape([text.len(), 1]).create("Metadata").unwrap().write_raw(text).unwrap();
+        f.close().unwrap();
+        let opens = || crate::reader::HDF5_OPENS.with(|n| n.get());
+        let before = opens();
+        let a = about(&p);
+        assert_eq!(opens() - before, 1);
+        // The same as the three reads Info made before, which opened it three times.
+        let before = opens();
+        let (m, t, s) = (read(&p).unwrap(), all_tags(&p).unwrap(), crate::spectrum::open(&p).err());
+        assert_eq!(opens() - before, 3);
+        assert_eq!((a.meta.as_ref(), &a.tags), (Some(&m), &t));
+        assert_eq!(m.voltage_v, Some(200000.0));
+        assert_eq!(t[0].len(), 2);
+        assert_eq!(s, Some(crate::spectrum::SpectrumError::NoSpectrumImage));
+        assert!(a.spectra.is_empty());
+        // A file that isn't read gives nothing, and isn't opened.
+        let before = opens();
+        assert!(about(&dir.join("a.txt")).meta.is_none());
+        assert!(about(&dir.join("absent.dm4")).meta.is_none());
+        assert_eq!(opens(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

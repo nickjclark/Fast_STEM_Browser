@@ -21,6 +21,7 @@ pub fn tune_memory() {
 
 pub mod columns;
 pub mod export;
+pub mod formats;
 pub mod fourd;
 pub mod lattice;
 pub mod layers;

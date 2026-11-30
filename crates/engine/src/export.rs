@@ -346,10 +346,6 @@ pub fn recipe_of(layers: &[Layer], info: &ImageInfo) -> Result<Recipe, String> {
 
 // ---------------------------------------------------------------- what the source file says
 
-fn is_dm(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dm3") || e.eq_ignore_ascii_case("dm4"))
-}
-
 /// The details of an image made in the viewer, from what the viewer knows: its name, its pixel
 /// size, and the file it was made from.
 fn made_info(r: &Request, title: &str) -> SourceInfo {
@@ -362,21 +358,12 @@ fn made_info(r: &Request, title: &str) -> SourceInfo {
 
 /// Calibration, metadata and title of a channel of a file.
 pub fn source_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
-    if is_dm(path) {
-        dm_info(path, channel)
-    } else if reader::hdf5_named(path) {
-        // A HyperSpy file named .hdf5 or .h5 was taken for an EMD, and saving from it failed.
-        hspy_info(path, channel).or_else(|e| emd_info(path, channel).map_err(|_| e))
-    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")) {
-        tiff_info(path, channel)
-    } else {
-        emd_info(path, channel)
-    }
+    crate::formats::of(path).and_then(|f| f.source_info(path, channel)).unwrap_or_else(|| emd_info(path, channel))
 }
 
 /// A HyperSpy file's image: its axes, title and beam energy. Its original metadata goes on as
 /// the original metadata of what is saved.
-fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     use reader::hspy::{Kind, names, signals, tree};
     let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
     let all = signals(&f)?;
@@ -393,7 +380,7 @@ fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
 
 /// A TIFF file's image. The Velox metadata, the TIFF tags, ImageJ's description and the FEI text
 /// block go on as the original metadata of what is saved.
-fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let t = reader::tif::scan(path)?;
     let names = t.channels();
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -496,7 +483,7 @@ fn read_exact_at(f: &std::fs::File, off: u64, buf: &mut [u8]) -> std::io::Result
     }
 }
 
-fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let ds = DmDataset::open(path).map_err(|e| e.to_string())?;
     let ims: Vec<_> = ds.images().iter().filter(|i| !i.thumbnail && i.dimensions.len() >= 2).collect();
     let im = *ims.get(channel.min(ims.len().saturating_sub(1))).ok_or("no image in file")?;
@@ -543,7 +530,7 @@ fn emd_file_meta(f: &hdf5_pure::File) -> serde_json::Map<String, Value> {
     out
 }
 
-fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
     let g = f.group("Data/Image").map_err(|e| e.to_string())?;
     let ids = g.groups().map_err(|e| e.to_string())?;

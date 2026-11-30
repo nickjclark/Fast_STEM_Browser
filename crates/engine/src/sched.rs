@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use crate::formats::FourD;
 use crate::listing::Entry;
 use crate::reader;
 use crate::thumb::{self, Cache, Thumb, ThumbMeta};
@@ -146,14 +147,11 @@ impl Scheduler {
         self.sh.m.lock().unwrap().inflight.len()
     }
 
-    /// The file is 4D-STEM data: known from a `.mib` name, or once a worker has looked inside.
+    /// The file is 4D-STEM data: known from its name (a `.mib`), or once a worker has looked
+    /// inside.
     pub fn is_4d(&self, e: &Entry) -> bool {
-        has_ext(&e.path, &["mib"]) || self.sh.m.lock().unwrap().fourd.contains(&e.key)
+        crate::formats::of(&e.path).is_some_and(|f| f.fourd() == FourD::Yes) || self.sh.m.lock().unwrap().fourd.contains(&e.key)
     }
-}
-
-fn has_ext(path: &std::path::Path, exts: &[&str]) -> bool {
-    path.extension().and_then(|x| x.to_str()).is_some_and(|x| exts.iter().any(|w| x.eq_ignore_ascii_case(w)))
 }
 
 /// A 4D-STEM file, opened as one: a MIB file by its name (opening it may still fail), an HDF5
@@ -161,12 +159,11 @@ fn has_ext(path: &std::path::Path, exts: &[&str]) -> bool {
 /// the file's whole frame index (65,000 entries for a 254 x 255 scan); it had been opened three
 /// times.
 fn open_4d(path: &std::path::Path) -> Option<Result<crate::fourd::Cube, String>> {
-    if has_ext(path, &["mib"]) {
-        Some(crate::fourd::open(path))
-    } else if has_ext(path, &["hdf5", "h5", "hspy"]) {
-        crate::fourd::open(path).ok().map(Ok)
-    } else {
-        None
+    let f = crate::formats::of(path)?;
+    match f.fourd() {
+        FourD::Yes => f.open_4d(path),
+        FourD::Maybe => f.open_4d(path)?.ok().map(Ok),
+        FourD::No => None,
     }
 }
 

@@ -33,18 +33,6 @@ pub(crate) struct Facts {
     pub spectra: Vec<String>,
 }
 
-/// The file's spectrum images in plain words, or why they can't be read. Nothing for a file
-/// without any.
-fn spectrum_lines(path: &Path) -> Vec<String> {
-    use fsb_engine::spectrum::{self, SpectrumError as E};
-    match spectrum::open(path) {
-        Ok(f) => f.summary(),
-        Err(E::NotEmd | E::NoSpectrumImage | E::OnlineOnly) => Vec::new(),
-        Err(E::EdsOnly(what)) => vec![format!("EDS: {what} (not supported)")],
-        Err(e) => vec![format!("Spectrum data: {e}")],
-    }
-}
-
 /// The Info section's state: what has been read, and the pins.
 #[derive(Default)]
 pub(crate) struct InfoState {
@@ -71,7 +59,9 @@ impl InfoState {
             let (tx, rx) = channel();
             let (path, ctx) = (path.to_path_buf(), ctx.clone());
             std::thread::spawn(move || {
-                let facts = Facts { meta: metadata::read(&path).ok(), tags: metadata::all_tags(&path).unwrap_or_default(), spectra: spectrum_lines(&path) };
+                // One opening of the file for all three.
+                let a = metadata::about(&path);
+                let facts = Facts { meta: a.meta, tags: a.tags, spectra: a.spectra };
                 let _ = tx.send(facts);
                 ctx.request_repaint();
             });
