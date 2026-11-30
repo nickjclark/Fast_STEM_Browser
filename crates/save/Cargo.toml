@@ -11,6 +11,7 @@ fsb_colormaps.workspace = true
 rust-hdf5.workspace = true
 flate2.workspace = true
 png.workspace = true
+gif.workspace = true
 rayon.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 bytemuck.workspace = true

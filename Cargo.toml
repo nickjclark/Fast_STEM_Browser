@@ -26,6 +26,8 @@ bytemuck = "1"
 eframe = "0.37"   # default features: wgpu renderer (no OpenGL)
 faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
 flate2 = { version = "=1.1.11", features = ["zlib-rs"] }
+# GIF videos, without its own colour reduction: frames use the colour map's colours.
+gif = { version = "=0.14.2", default-features = false, features = ["std"] }
 hdf5-pure = "=0.48.0"
 memmap2 = "=0.9.12"
 mimalloc = { version = "=0.1.52", default-features = false }

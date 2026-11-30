@@ -187,13 +187,20 @@ pub fn export_png(path: &Path, s: &Signal, opt: &RenderOptions, if_exists: IfExi
     Ok(done)
 }
 
+/// Write a picture as PNG, with its pixel size when `unit` is a length.
+pub fn write_png(path: &Path, im: &RgbaImage, scale: f64, unit: &str, if_exists: IfExists) -> Result<PathBuf, SaveError> {
+    let ppm = pixels_per_metre(scale, unit);
+    write_atomic(path, if_exists, |f| encode_png(f, im, ppm))
+}
+
 /// An image for the clipboard. Use `.rgba` with a clipboard library, or `.to_dib()` for the
 /// Windows clipboard directly.
 pub fn clipboard_image(s: &Signal, opt: &RenderOptions) -> Result<RgbaImage, SaveError> {
     render(s, opt)
 }
 
-fn percentiles(values: &[f32], low: f64, high: f64) -> Result<(f32, f32), SaveError> {
+/// The values at two percentiles of an image (0 to 100), from a sample of it.
+pub fn percentiles(values: &[f32], low: f64, high: f64) -> Result<(f32, f32), SaveError> {
     // A regular sample of at most 2^20 values is enough for contrast.
     let step = (values.len() >> 20).max(1);
     let mut v: Vec<f32> = values.iter().step_by(step).copied().filter(|x| x.is_finite()).collect();
@@ -278,19 +285,50 @@ fn draw_scale_bar(im: &mut RgbaImage, scale: f64, unit: &str, bar: &ScaleBar) ->
         let (colour, grow) = if pass == 0 { (bg, edge as isize) } else { (fg, 0) };
         fill(im, bar_x as isize - grow, bar_y as isize - grow, bar_px as isize + 2 * grow, thick as isize + 2 * grow, colour);
         let colour = if pass == 0 { text_bg } else { text_fg };
-        for (i, c) in label.chars().enumerate() {
-            let cols = glyph(c);
-            let gx = text_x + i * (GLYPH_W + 1) * size;
-            for (cx, col) in cols.iter().enumerate() {
-                for cy in 0..GLYPH_H {
-                    if col >> cy & 1 == 1 {
-                        fill(im, (gx + cx * size) as isize - grow, (top + cy * size) as isize - grow,
-                             size as isize + 2 * grow, size as isize + 2 * grow, colour);
-                    }
+        draw_text(im, &label, text_x, top, size, colour, grow);
+    }
+    Ok(())
+}
+
+/// Text in the font, `size` pixels a dot, with its top left at (`x`, `y`); `grow` widens each
+/// dot, for an edge.
+fn draw_text(im: &mut RgbaImage, label: &str, x: usize, y: usize, size: usize, colour: [u8; 3], grow: isize) {
+    for (i, c) in label.chars().enumerate() {
+        let cols = glyph(c);
+        let gx = x + i * (GLYPH_W + 1) * size;
+        for (cx, col) in cols.iter().enumerate() {
+            for cy in 0..GLYPH_H {
+                if col >> cy & 1 == 1 {
+                    fill(im, (gx + cx * size) as isize - grow, (y + cy * size) as isize - grow,
+                         size as isize + 2 * grow, size as isize + 2 * grow, colour);
                 }
             }
         }
     }
+}
+
+/// A short label, such as a frame's time, in a corner: the scale bar's text size and margin,
+/// white with a black edge on a dark picture and black with a white edge on a light one.
+pub fn draw_label(im: &mut RgbaImage, label: &str, corner: Corner) -> Result<(), SaveError> {
+    let (w, h) = (im.width, im.height);
+    let size = (w.min(h) / 220).max(1);
+    let margin = (w.min(h) / 32).max(4);
+    let text_w = label.chars().count() * (GLYPH_W + 1) * size;
+    let text_h = GLYPH_H * size;
+    if text_w + 2 * margin > w || text_h + 2 * margin > h {
+        return Err(SaveError::Invalid("The image is too small for a label".into()));
+    }
+    let x = match corner {
+        Corner::BottomLeft | Corner::TopLeft => margin,
+        _ => w - margin - text_w,
+    };
+    let y = match corner {
+        Corner::TopLeft | Corner::TopRight => margin,
+        _ => h - margin - text_h,
+    };
+    let (fg, bg) = if light_box(im, x, y, text_w, text_h) { ([0u8, 0, 0], [255u8, 255, 255]) } else { ([255, 255, 255], [0, 0, 0]) };
+    draw_text(im, label, x, y, size, bg, size as isize);
+    draw_text(im, label, x, y, size, fg, 0);
     Ok(())
 }
 

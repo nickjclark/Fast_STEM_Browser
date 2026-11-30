@@ -6,6 +6,7 @@
 //! - [`render::export_png`], [`render::clipboard_image`]: colour-mapped images with an
 //!   optional scale bar.
 //! - [`csv::export_profile`]: line profiles.
+//! - [`video::GifFile`]: animated GIFs of colour-mapped pictures.
 //!
 //! Every save goes to a temporary file and is renamed into place, never replaces an existing
 //! file unless told to, reports progress and can be cancelled.
@@ -22,6 +23,7 @@ pub mod render;
 pub mod safe;
 pub mod tiff;
 pub mod units;
+pub mod video;
 
 pub use error::SaveError;
 pub use hdf5::{Compression, Hdf5Options, SaveReport, SavedRecipe, read_recipes, save_hdf5};

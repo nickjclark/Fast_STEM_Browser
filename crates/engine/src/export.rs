@@ -19,6 +19,8 @@ use crate::layers::{Channels, ImageInfo, Layer, Plane, Stop, Value as LayerValue
 pub use crate::reader::Cal;
 use crate::reader::{self, Px};
 
+pub mod series;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Format {
     Hspy,

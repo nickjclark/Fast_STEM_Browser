@@ -1495,6 +1495,7 @@ dependencies = [
  "fsb_gpu",
  "fsb_pca",
  "fsb_save",
+ "gif",
  "hdf5-pure 0.48.0",
  "libmimalloc-sys",
  "memmap2",
@@ -1539,6 +1540,7 @@ dependencies = [
  "bytemuck",
  "flate2",
  "fsb_colormaps",
+ "gif",
  "png",
  "rayon",
  "rust-hdf5",
@@ -1792,6 +1794,15 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 6.0.0",
+]
+
+[[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "weezl",
 ]
 
 [[package]]
