@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fsb_engine::layers::engine::{Engine, Published, Source, ViewHint};
@@ -502,8 +502,15 @@ fn video(n: usize, w: usize) -> Arc<fsb_engine::layers::video::VideoSource> {
     Arc::new(fsb_engine::layers::video::VideoSource { file: (500 + n as u64, 0), info, nframes: n, data: Arc::new(data), path: PathBuf::new() })
 }
 
-/// Records the order frames are processed in (their value is the frame number).
-struct Order(Arc<Mutex<Vec<usize>>>, Duration);
+/// Records the order frames are finished in (their value is the frame number). While `hold` is
+/// set, each frame waits at its start, stopping there if it is told to; `started` counts the
+/// frames begun.
+#[derive(Default)]
+struct Order {
+    log: Arc<Mutex<Vec<usize>>>,
+    hold: Arc<AtomicBool>,
+    started: Arc<AtomicUsize>,
+}
 
 impl Filter for Order {
     fn id(&self) -> &'static str {
@@ -522,12 +529,14 @@ impl Filter for Order {
         Some(0)
     }
     fn apply(&self, p: &Plane, _: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
-        let t = Instant::now();
-        while t.elapsed() < self.1 {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        while self.hold.load(Ordering::SeqCst) {
             cx.stop.check()?;
             std::thread::sleep(Duration::from_micros(200));
         }
-        self.0.lock().unwrap().push(p.data[0] as usize);
+        // A frame let go after it was told to stop isn't finished.
+        cx.stop.check()?;
+        self.log.lock().unwrap().push(p.data[0] as usize);
         Ok(p.data.iter().map(|v| v + 1000.0).collect())
     }
 }
@@ -548,8 +557,9 @@ fn wait_video(v: &fsb_engine::layers::video::Video) -> fsb_engine::layers::video
 fn a_video_is_processed_from_the_current_frame_outward() {
     use fsb_engine::layers::video::{Video, stack_key};
     let src = video(21, 8);
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let l = Layer::new(Arc::new(Order(log.clone(), Duration::ZERO)), &src.info);
+    let order = Order::default();
+    let log = order.log.clone();
+    let l = Layer::new(Arc::new(order), &src.info);
     let v = Video::new(2, 1 << 30, Box::new(|| {}));
     v.start(src.clone(), std::slice::from_ref(&l), 10, stack_key(src.file, std::slice::from_ref(&l)), false);
     let s = wait_video(&v);
@@ -565,20 +575,27 @@ fn a_video_is_processed_from_the_current_frame_outward() {
 fn jumping_to_an_unfinished_frame_puts_it_first() {
     use fsb_engine::layers::video::{Video, stack_key};
     let src = video(200, 8);
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let l = Layer::new(Arc::new(Order(log.clone(), Duration::from_millis(4))), &src.info);
+    // Each frame waits until let go, so that what is tested is the order, not how fast it goes.
+    let order = Order::default();
+    let (log, hold, started) = (order.log.clone(), order.hold.clone(), order.started.clone());
+    hold.store(true, Ordering::SeqCst);
+    let l = Layer::new(Arc::new(order), &src.info);
     let v = Video::new(2, 1 << 30, Box::new(|| {}));
     v.start(src.clone(), std::slice::from_ref(&l), 0, stack_key(src.file, std::slice::from_ref(&l)), false);
-    std::thread::sleep(Duration::from_millis(30));
-    v.set_focus(150);
+    // The jump comes while the first frame is under way and the others are queued behind it.
     let t = Instant::now();
-    while !v.is_ready(150) {
-        assert!(t.elapsed() < Duration::from_secs(2));
-        std::thread::sleep(Duration::from_micros(200));
+    while started.load(Ordering::SeqCst) == 0 {
+        assert!(t.elapsed() < Duration::from_secs(10), "no frame was begun");
+        std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(t.elapsed() < Duration::from_millis(40), "took {:?}", t.elapsed());
-    let done = log.lock().unwrap().len();
-    assert!(done < 40, "the jump must not wait for the queue ({done} frames done)");
+    v.set_focus(150);
+    hold.store(false, Ordering::SeqCst);
+    while !v.is_ready(150) {
+        assert!(t.elapsed() < Duration::from_secs(20), "frame 150 wasn't made");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log.first(), Some(&150), "the jump must not wait for the queue or for the frame under way: {:?}", &log[..log.len().min(10)]);
     v.cancel();
     assert!(v.status().is_none());
 }
@@ -588,7 +605,7 @@ fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
     use fsb_engine::layers::video::{Video, stack_key};
     let src = video(100, 16);
     let frame = 16 * 16 * 4;
-    let l = Layer::new(Arc::new(Order(Arc::new(Mutex::new(Vec::new())), Duration::ZERO)), &src.info);
+    let l = Layer::new(Arc::new(Order::default()), &src.info);
     let v = Video::new(2, 12 * frame, Box::new(|| {}));
     v.start(src.clone(), std::slice::from_ref(&l), 50, stack_key(src.file, std::slice::from_ref(&l)), false);
     let s = wait_video(&v);
