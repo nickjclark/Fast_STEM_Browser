@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fsb_engine::{Colormap, Family};
+use fsb_engine::task::{Poll, Task};
 use fsb_engine::thumb::Cache;
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
@@ -296,7 +297,7 @@ pub(crate) struct Prefs {
     /// The folder chosen instead of the usual places, if any.
     chosen: Option<PathBuf>,
     /// The folder dialog is open.
-    picking: Option<Receiver<Option<PathBuf>>>,
+    picking: Option<Task<Option<PathBuf>>>,
     /// Each folder's look (colour map, contrast, gamma, log), most recent last.
     looks: Vec<(PathBuf, Value)>,
     written: String,
@@ -501,12 +502,16 @@ impl App {
                 }
             }
         }
-        if let Some(rx) = &self.prefs.picking {
-            if let Ok(picked) = rx.try_recv() {
-                self.prefs.picking = None;
-                if let Some(d) = picked {
-                    self.prefs.send(Job::Move(Some(d)));
+        if let Some(t) = &mut self.prefs.picking {
+            match t.poll() {
+                Poll::Running => {}
+                Poll::Done(picked) => {
+                    self.prefs.picking = None;
+                    if let Some(d) = picked {
+                        self.prefs.send(Job::Move(Some(d)));
+                    }
                 }
+                Poll::Lost => self.prefs.picking = None,
             }
         }
         let now = Instant::now();
@@ -578,15 +583,7 @@ impl App {
         if self.prefs.picking.is_some() {
             return;
         }
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        // On a Mac the dialog has to be created on this thread; it can be waited for on another.
-        let future = rfd::AsyncFileDialog::new().pick_folder();
-        std::thread::spawn(move || {
-            let _ = tx.send(pollster::block_on(future).map(|h| h.path().to_path_buf()));
-            ctx.request_repaint();
-        });
-        self.prefs.picking = Some(rx);
+        self.prefs.picking = Some(crate::jobs::ask(&self.ctx, rfd::AsyncFileDialog::new().pick_folder()));
     }
 
     pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {

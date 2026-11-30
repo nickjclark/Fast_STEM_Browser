@@ -182,13 +182,7 @@ impl App {
             match &v.work {
                 Some((task, status)) => {
                     let (frac, what) = status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    ui.add(egui::ProgressBar::new(frac as f32).text(what));
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!task.stopping(), egui::Button::new("Cancel")).clicked() {
-                            task.stop();
-                        }
-                    });
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    crate::jobs::progress_row(ui, task, frac as f32, what);
                 }
                 None => {
                     ui.horizontal(|ui| {
@@ -258,9 +252,7 @@ impl App {
         if let Some(dir) = c.file.parent() {
             d = d.set_directory(dir);
         }
-        // On a Mac the dialog has to be made on this thread; it can be waited for on another.
-        let future = d.save_file();
-        let task = Task::spawn(crate::repaint(&self.ctx), move |_| pollster::block_on(future).map(|h| h.path().to_path_buf()));
+        let task = crate::jobs::ask(&self.ctx, d.save_file());
         self.video_out.note = None;
         self.video_out.picking = Some((task, r, o));
     }

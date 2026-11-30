@@ -455,7 +455,7 @@ impl LayerPanel {
     /// a crop, bin or rotate in the stack changes. The pane is fitted, measured and labelled in
     /// these pixels.
     pub fn frame_info(&self, w: Which, raw: &Loaded) -> ImageInfo {
-        let own = s_info(raw);
+        let own = ImageInfo::of(raw);
         let ours = self.source.as_ref().is_some_and(|s| (s.id.0, s.id.1) == (raw.key, raw.channel));
         let Some(st) = self.active_stack().filter(|_| ours) else { return own };
         let level = match (w, self.cmp.probe) {
@@ -491,7 +491,7 @@ impl LayerPanel {
             return None;
         }
         let st = self.active_stack()?;
-        let src = s_info(raw);
+        let src = ImageInfo::of(raw);
         let c = layers::map_between(&st.layers, &src, p.before, p.after, [first.center.x as f64, first.center.y as f64]);
         // Pixels a bin made larger are shown larger, so that both halves show the same area.
         let one = layers::infos(&st.layers, &ImageInfo { scale: Some(1.0), ..src });
@@ -506,7 +506,7 @@ impl LayerPanel {
         let pr = self.cmp.probe?;
         let st = self.active_stack()?;
         let (from, to) = if back { (pr.after, pr.before) } else { (pr.before, pr.after) };
-        Some(layers::map_between(&st.layers, &s_info(raw), from, to, p))
+        Some(layers::map_between(&st.layers, &ImageInfo::of(raw), from, to, p))
     }
 
     /// The corners of what the selected layer keeps of its input (a crop, a rotate), in its
@@ -530,7 +530,7 @@ impl LayerPanel {
     /// on screen.
     pub fn result_growth(&self, raw: &Loaded) -> f64 {
         match self.active_stack() {
-            Some(st) if self.showing_result() => layers::pixel_growth(&st.layers, &s_info(raw)),
+            Some(st) if self.showing_result() => layers::pixel_growth(&st.layers, &ImageInfo::of(raw)),
             _ => 1.0,
         }
     }
@@ -947,7 +947,7 @@ impl App {
         // A frame of a series is handed over where it lies in the series' pixels: never copied
         // here, on the window's thread (7 ms at 4096 x 4096).
         let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone().into() } } else { Plane::frame_of(s.data.clone(), w, h, f) };
-        let info = ImageInfo { w, h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() };
+        let info = ImageInfo::of(s);
         Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone() })
     }
 
@@ -978,7 +978,7 @@ impl App {
             if !same_image {
                 let p = &mut self.layers;
                 let engine = &p.engine;
-                p.follow.arrive(&mut p.stacks, (id.0, id.1), &s_info(&s), Instant::now(), &|l| engine.slow_status(l).is_some());
+                p.follow.arrive(&mut p.stacks, (id.0, id.1), &ImageInfo::of(&s), Instant::now(), &|l| engine.slow_status(l).is_some());
                 for l in p.follow.take_leaving() {
                     p.engine.stop_slow(l);
                 }
@@ -2041,11 +2041,7 @@ fn draw_eye(painter: &egui::Painter, c: Pos2, on: bool, col: Color32) {
 
 /// Nanometres per pixel, if the image is calibrated in a length.
 pub(crate) fn nm_of(s: &Loaded) -> Option<f64> {
-    s_info(s).nm_per_px()
-}
-
-fn s_info(s: &Loaded) -> ImageInfo {
-    ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() }
+    ImageInfo::of(s).nm_per_px()
 }
 
 /// What Residual says across a crop, bin or rotate.
@@ -2073,7 +2069,8 @@ mod tests {
     use crate::compare::ViewMode;
 
     mod sizes {
-        use super::super::{LayerPanel, Which, s_info};
+        use super::super::{LayerPanel, Which};
+        use fsb_engine::layers::ImageInfo;
         use fsb_engine::layers::engine::{Probe, Published, Source};
         use fsb_engine::layers::geometry::{Bin, Crop};
         use fsb_engine::layers::{Filter, Layer, Plane, Value};
@@ -2086,7 +2083,7 @@ mod tests {
             let data: Vec<f32> = (0..48).map(|v| v as f32).collect();
             let raw = Arc::new(Loaded { key, channel: 0, path: Default::default(), meta, data: Arc::new(data.clone()), nframes: 1, small: Vec::new(), small_wh: (0, 0), complete: true, shown_now: false, sorted: Vec::new(), hist: Vec::new(), hist_range: (0.0, 1.0), read_ms: 0.0, stats_ms: 0.0, version: 0 });
             let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
-            p.source = Some(Arc::new(Source { id: (key, 0, 0), version: 0, info: s_info(&raw), plane: Plane::new(8, 6, data), path: Default::default() }));
+            p.source = Some(Arc::new(Source { id: (key, 0, 0), version: 0, info: ImageInfo::of(&raw), plane: Plane::new(8, 6, data), path: Default::default() }));
             (p, raw)
         }
 
@@ -2162,7 +2159,7 @@ mod tests {
             let (mut p, raw) = panel(3);
             let crop = add(&mut p, 3, Arc::new(Crop), Some(vec![Value::Num(1.0), Value::Num(2.0), Value::Num(5.0), Value::Num(3.0)]));
             p.selected = Some(crop);
-            let input = s_info(&raw);
+            let input = ImageInfo::of(&raw);
             assert_eq!(p.kept_outline(&input), Some(vec![[1.0, 2.0], [6.0, 2.0], [6.0, 5.0], [1.0, 5.0]]));
             // Not on a version of another size.
             let out = p.frame_info(Which::Final, &raw);

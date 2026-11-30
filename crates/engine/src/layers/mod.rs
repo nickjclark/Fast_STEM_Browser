@@ -336,6 +336,12 @@ pub struct ImageInfo {
 }
 
 impl ImageInfo {
+    /// What a read image is: its size, calibration, channels and scan timing.
+    pub fn of(l: &crate::loader::Loaded) -> ImageInfo {
+        let m = &l.meta;
+        ImageInfo { w: m.w, h: m.h, scale: m.scale, unit: m.unit.clone(), channels: m.channels.clone(), channel: l.channel, timing: m.timing.clone() }
+    }
+
     /// Length of one pixel, or 1 when the image has no calibration (lengths are then pixels).
     pub fn px_len(&self) -> f64 {
         self.scale.filter(|s| *s > 0.0 && s.is_finite()).unwrap_or(1.0)

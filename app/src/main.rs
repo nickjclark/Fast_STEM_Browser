@@ -31,6 +31,7 @@ mod spectrum_ui;
 mod history;
 mod identity;
 mod info;
+mod jobs;
 mod layers_ui;
 mod layout;
 mod main_view;
@@ -165,7 +166,7 @@ struct App {
     list_error: Option<String>,
     /// The folder shown can't be read just now: the listing stays, and it is tried again.
     list_warning: Option<String>,
-    picking: Option<Receiver<Option<PathBuf>>>,
+    picking: Option<fsb_engine::task::Task<Option<PathBuf>>>,
     /// Rows on screen (folders and images), the scroll position, and one to go back to.
     view_rows: std::ops::Range<usize>,
     scroll_y: f32,

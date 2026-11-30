@@ -36,9 +36,8 @@ impl App {
         if let Some(dir) = self.shown.as_ref().and_then(|s| s.path.parent().map(|p| p.to_path_buf())) {
             d = d.set_directory(dir);
         }
-        let future = d.save_file();
-        let task = Task::spawn(crate::repaint(&self.ctx), move |_| {
-            let path = pollster::block_on(future).map(|h| h.path().to_path_buf())?;
+        let task = crate::jobs::ask_then(&self.ctx, d.save_file(), move |path, _| {
+            let path = path?;
             // The dialog asked about replacing.
             let r = fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
                 w.write_all(text.as_bytes())?;

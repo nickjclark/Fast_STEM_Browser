@@ -269,8 +269,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Into");
             if ui.add_enabled(a.folder_rx.is_none(), egui::Button::new("Choose…").small()).clicked() {
-                let future = rfd::AsyncFileDialog::new().pick_folder();
-                a.folder_rx = Some(Task::spawn(crate::repaint(ui.ctx()), move |_| pollster::block_on(future).map(|h| h.path().join("Noise2Void add-on"))));
+                let picked = crate::jobs::ask_then(ui.ctx(), rfd::AsyncFileDialog::new().pick_folder(), |f, _| f.map(|f| f.join("Noise2Void add-on")));
+                a.folder_rx = Some(picked);
             }
         });
         match &folder {
@@ -293,12 +293,12 @@ impl App {
         // A computer without internet: the package fetched on another one.
         if ui.add_enabled(can, egui::Button::new("Install from a file…")).clicked() {
             let folder = folder.unwrap();
-            let future = rfd::AsyncFileDialog::new().add_filter("libtorch package", &["zip"]).pick_file();
+            let dialog = rfd::AsyncFileDialog::new().add_filter("libtorch package", &["zip"]).pick_file();
             let pr = Arc::new(Progress::default());
             let kind = Arc::new(std::sync::Mutex::new(None));
             let (pr2, f2, k2) = (pr.clone(), folder.clone(), kind.clone());
-            let work = Task::spawn(crate::repaint(ui.ctx()), move |_| {
-                match pollster::block_on(future).map(|h| h.path().to_path_buf()) {
+            let work = crate::jobs::ask_then(ui.ctx(), dialog, move |zip, _| {
+                match zip {
                     Some(zip) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         *k2.lock().unwrap() = Some(addon::package_kind(&zip)?);
                         addon::install_from_file(&zip, &f2, &pr2)
