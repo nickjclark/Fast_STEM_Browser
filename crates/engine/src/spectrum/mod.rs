@@ -23,7 +23,7 @@ use std::ops::Range;
 pub use access::{EnergyIndex, WindowInfo};
 pub use eds::EdsStreams;
 pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned};
-pub use fsb_pca::Control;
+pub use fsb_pca::{Control, Setting};
 pub use fsb_pca::spectrum::SpectrumSettings;
 pub(crate) use dm::{is_spectrum as dm_is_spectrum, kinds as dm_kinds, sum_image as dm_sum_image};
 pub(crate) use velox::info_lines;
