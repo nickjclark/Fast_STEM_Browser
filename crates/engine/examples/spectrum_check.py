@@ -1,4 +1,4 @@
-"""Compare what the `spectrum_check` example wrote with velox_emd.py and HyperSpy.
+"""Compare what the `spectrum_check` program (crates/devtools) wrote with velox_emd.py and HyperSpy.
 
     python -I spectrum_check.py <HS_load folder> <output folder of spectrum_check>
 

@@ -1,13 +1,13 @@
 //! How long the image shader takes to draw a 1600 x 1000 view of a 4096² image on each graphics
 //! adapter, including Windows' software one. No window is opened.
-//!   cargo run --release -p fsb_app --example draw_speed
+//!   cargo run --release -p fsb_devtools --bin draw_speed
 
 use std::time::Instant;
 
 use eframe::egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 
-#[path = "../src/view.rs"]
+#[path = "../../../../app/src/view.rs"]
 #[allow(dead_code)]
 mod view;
 

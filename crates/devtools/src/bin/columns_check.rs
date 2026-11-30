@@ -1,6 +1,6 @@
 //! Try the Patch-PCA peak search on real images, and draw the peaks for checking by eye.
 //!
-//! cargo run --release -p fsb_engine --example columns_check -- <out folder> [sigma=1] [thr=0.25,..] [dist=N] [ch=N] <image>...
+//! cargo run --release -p fsb_devtools --bin columns_check -- <out folder> [sigma=1] [thr=0.25,..] [dist=N] [ch=N] <image>...
 //!
 //! For each image it prints the spacing from the FFT (spots, and which were taken as lowest
 //! orders), the spacing the Python app's ring method gives, and the number of peaks at each

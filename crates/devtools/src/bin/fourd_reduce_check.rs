@@ -1,5 +1,5 @@
-//! Times PCA and NMF on a 4D-STEM file held at full size: cargo run --release -p fsb_engine
-//! --example fourd_reduce_check -- <file> [components]
+//! Times PCA and NMF on a 4D-STEM file held at full size: cargo run --release -p fsb_devtools
+//! --bin fourd_reduce_check -- <file> [components]
 //!
 //! HOLD_BIN (default 1) holds the data binned, for computers without room for it whole (17 GB for
 //! a 515 x 515 scan of 64770 patterns); BINS (default 4,2,1) are the binnings decomposed, those

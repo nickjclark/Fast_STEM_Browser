@@ -1,6 +1,6 @@
 //! Times the full-size copy of a 4D-STEM file held binned (`Cube::hold_keeping`, `Held::full`):
 //! how long holding takes with packing, how small the packed frames are, and each full-size
-//! tool. `cargo run --release -p fsb_engine --example fourd_full_check -- <file> [hold bin]`
+//! tool. `cargo run --release -p fsb_devtools --bin fourd_full_check -- <file> [hold bin]`
 //!
 //! Times are also given scaled to a 254 x 255 scan (the 17 GB MoS2 scan) when the file is
 //! smaller, since a pass costs the same for every frame.

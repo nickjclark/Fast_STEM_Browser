@@ -1,7 +1,7 @@
 //! Crop test for the FFT filters' edges, on real images. Each image is filtered whole and as a
 //! central crop. Well inside the whole image there are no edge effects, so the difference shows
 //! what the crop's edges lost. Also times each filter on a 4096 px image.
-//!   cargo run --release -p fsb_engine --example fft_edges -- <image file> [<image file> ...]
+//!   cargo run --release -p fsb_devtools --bin fft_edges -- <image file> [<image file> ...]
 
 use std::path::Path;
 use std::time::Instant;

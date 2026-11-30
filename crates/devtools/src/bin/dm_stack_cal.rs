@@ -1,6 +1,6 @@
 //! Which DM files get their calibration from `plane info` because their normal calibration is
 //! 1 with no unit:
-//!   cargo run --release -p fsb_engine --example dm_stack_cal -- <folder>
+//!   cargo run --release -p fsb_devtools --bin dm_stack_cal -- <folder>
 //! Online-only files are never opened.
 
 use std::collections::{BTreeMap, BTreeSet};

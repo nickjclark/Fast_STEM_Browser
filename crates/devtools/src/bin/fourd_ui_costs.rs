@@ -1,7 +1,7 @@
 //! Times the work the 4D view does on the window's own thread, on its own and while PCA and
 //! NMF's matrix is made in the background, then after components arrive. No window.
 //!
-//! cargo run --release -p fsb_engine --example fourd_ui_costs -- <file>
+//! cargo run --release -p fsb_devtools --bin fourd_ui_costs -- <file>
 
 use std::sync::Arc;
 use std::time::Instant;

@@ -1,6 +1,6 @@
 //! Read the key facts of every image file in a folder, without pixel data, and time it.
 //!
-//! cargo run --release -p fsb_engine --example meta_scan -- <folder> [max files] [max seconds] [output.tsv]
+//! cargo run --release -p fsb_devtools --bin meta_scan -- <folder> [max files] [max seconds] [output.tsv]
 //!
 //! Files that are online-only are counted and never opened.
 

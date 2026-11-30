@@ -15,7 +15,7 @@ serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 rayon.workspace = true
 faer.workspace = true
-memmap2 = "=0.9.12"
+memmap2.workspace = true
 flate2.workspace = true
 realfft = "3"
 rustfft.workspace = true
@@ -24,7 +24,7 @@ fsb_save.workspace = true
 fsb_gpu.workspace = true
 bytemuck.workspace = true
 # 4D data held at full size in memory, packed: bit planes then zstd.
-zstd = { version = "0.13", default-features = false }
+zstd.workspace = true
 # TIFF files. All three were already in the build, for the clipboard and the DM reader.
 tiff = "=0.11.3"
 weezl = "=0.1.12"
@@ -40,7 +40,3 @@ rust-hdf5.workspace = true
 # Setting how mimalloc, the viewer's memory on Windows, hands memory back (`tune_memory`).
 libmimalloc-sys = { version = "=0.1.49", default-features = false, features = ["extended"] }
 windows-sys = { workspace = true, features = ["Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
-
-# The timing programs' memory on Windows, as the viewer's (see `tune_memory` in `lib.rs`).
-[target.'cfg(windows)'.dev-dependencies]
-mimalloc.workspace = true

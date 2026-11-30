@@ -1,7 +1,7 @@
 //! SSB on a 4D-STEM file: holds it, finds the bright disc and the scan's turn, reconstructs, and
 //! writes the phase as raw f32 (rows x columns) for a look.
 //!
-//! cargo run --release -p fsb_engine --example ssb_check -- <file> <out.f32> [bin]
+//! cargo run --release -p fsb_devtools --bin ssb_check -- <file> <out.f32> [bin]
 
 use std::time::Instant;
 

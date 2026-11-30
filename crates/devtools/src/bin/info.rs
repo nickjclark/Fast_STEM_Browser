@@ -1,5 +1,5 @@
 //! Print what the readers see in each file (for checking against HyperSpy / browser_speed):
-//!   cargo run --release -p fsb_engine --example info -- <file>...
+//!   cargo run --release -p fsb_devtools --bin info -- <file>...
 /// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]

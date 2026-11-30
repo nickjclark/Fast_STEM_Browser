@@ -14,7 +14,7 @@ OUT = Path(tempfile.gettempdir()) / "pca_core_out"
 OUT.mkdir(parents=True, exist_ok=True)
 PROJECTS = Path(__file__).resolve().parents[4]
 PATCH_SRC = PROJECTS / "Patch_PCA_denoise" / "src"
-TOOL = Path(os.environ.get("CARGO_TARGET_DIR", r"C:\STEM Viewer\build")) / "release" / "examples" / "pca_tool.exe"
+TOOL = Path(os.environ.get("CARGO_TARGET_DIR", r"C:\STEM Viewer\build")) / "release" / "pca_tool.exe"
 
 
 def is_online_only(path) -> bool:

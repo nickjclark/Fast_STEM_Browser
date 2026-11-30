@@ -1,5 +1,5 @@
 //! Scan-line correction on synthetic lattices with known errors:
-//!   cargo run --release -p fsb_engine --example scanline_eval
+//!   cargo run --release -p fsb_devtools --bin scanline_eval
 //!
 //! Reports how much of the known error is recovered, and how much of a clean lattice (with no
 //! scan errors at all) the correction would wrongly remove.

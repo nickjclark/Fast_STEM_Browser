@@ -1,5 +1,5 @@
 //! How small and how fast 4D frames pack in memory (`fourd::packed`), on a real scan.
-//! `cargo run --release -p fsb_engine --example packed_check -- <4D file>`
+//! `cargo run --release -p fsb_devtools --bin packed_check -- <4D file>`
 
 use std::time::Instant;
 

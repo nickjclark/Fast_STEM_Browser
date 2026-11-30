@@ -1,6 +1,6 @@
 //! List everything a file records for each image, as the Info section's full view shows it.
 //!
-//! cargo run --release -p fsb_engine --example all_tags -- <file> [how many to print]
+//! cargo run --release -p fsb_devtools --bin all_tags -- <file> [how many to print]
 
 use std::path::PathBuf;
 use std::time::Instant;

@@ -1,6 +1,6 @@
 //! How fast the 2-D FFT of a square image is on a given number of threads: forward and back.
 //!
-//! cargo run --release -p fsb_engine --example fft_speed -- [size] [threads]
+//! cargo run --release -p fsb_devtools --bin fft_speed -- [size] [threads]
 
 use std::time::Instant;
 

@@ -1,5 +1,8 @@
 [workspace]
-members = ["app", "crates/colormaps", "crates/engine", "crates/gpu", "crates/pca", "crates/save"]
+members = ["app", "crates/colormaps", "crates/devtools", "crates/engine", "crates/gpu", "crates/pca", "crates/save"]
+# Everything but crates/devtools, the timing and check programs: plain `cargo build` and
+# `cargo test` here leave those out. `-p fsb_devtools` builds them, as does `--workspace`.
+default-members = ["app", "crates/colormaps", "crates/engine", "crates/gpu", "crates/pca", "crates/save"]
 exclude = ["experiments", "crates/n2v_train"]
 resolver = "3"
 
@@ -19,9 +22,11 @@ fsb_gpu = { path = "crates/gpu" }
 fsb_pca = { path = "crates/pca" }
 fsb_save = { path = "crates/save" }
 bytemuck = "1"
+eframe = "0.37"   # default features: wgpu renderer (no OpenGL)
 faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
 flate2 = { version = "=1.1.11", features = ["zlib-rs"] }
 hdf5-pure = "=0.48.0"
+memmap2 = "=0.9.12"
 mimalloc = { version = "=0.1.52", default-features = false }
 openreadout-em = "=0.4.0"
 png = "0.18"
@@ -31,6 +36,7 @@ rust-hdf5 = "=0.7.13"
 rustfft = "6"
 serde_json = "1"
 windows-sys = "0.61"
+zstd = { version = "0.13", default-features = false }
 
 [profile.release]
 debug = false

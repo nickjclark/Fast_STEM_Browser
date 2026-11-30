@@ -109,11 +109,12 @@ Images are the best of 5 runs and the series a single run, on a PC doing other w
 ## Running the checks
 
 Build with `CARGO_TARGET_DIR` set outside any synced folder. `--offline` uses crates already on
-the PC. The program is `roundtrip` in the `release/examples` folder of `CARGO_TARGET_DIR`.
-`real` reads sample DM4 and EMD files from folders beside this project (paths in `examples/roundtrip.rs` and `verify/check.py`) and skips files kept online only.
+the PC. The program is `roundtrip` (`crates/devtools/src/bin/roundtrip.rs`), in the `release` folder
+of `CARGO_TARGET_DIR`.
+`real` reads sample DM4 and EMD files from folders beside this project (paths in `roundtrip.rs` and `verify/check.py`) and skips files kept online only.
 
 ```
-cargo build --offline -j 4 --release --example roundtrip
+cargo build --offline -j 4 --release -p fsb_devtools --bin roundtrip
 roundtrip <out_dir> synth | real | safety | export | compress | speed | all
 python -B verify/check.py <out_dir> synth | real | export | speed
 ```

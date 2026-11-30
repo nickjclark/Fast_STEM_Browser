@@ -189,7 +189,7 @@ folder; `C:\STEM Viewer\build` when unset).
 ```
 set "CARGO_TARGET_DIR=C:\STEM Viewer\build"
 cargo test -j 4 --release
-cargo build -j 4 --release --example pca_tool
+cargo build -j 4 --release -p fsb_devtools --bin pca_tool
 cd verify
 python make_inputs.py                 # exports the test data
 python check_peaks.py                 # 4096² images and awkward cases

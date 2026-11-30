@@ -1,4 +1,4 @@
-"""Checks files written by `examples/roundtrip.rs` with HyperSpy, h5py, tifffile and Pillow.
+"""Checks files written by `roundtrip` (crates/devtools) with HyperSpy, h5py, tifffile and Pillow.
 
     python -B check.py <out_dir> synth | real | speed | export
 

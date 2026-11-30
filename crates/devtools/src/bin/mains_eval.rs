@@ -1,5 +1,5 @@
 //! Mains-noise correction on synthetic lattices with a known wobble, and on a real image:
-//!   cargo run --release -p fsb_engine --example mains_eval -- [<image> <output.f32>]
+//!   cargo run --release -p fsb_devtools --bin mains_eval -- [<image> <output.f32>]
 
 use fsb_engine::layers::Stop;
 use fsb_engine::layers::mains::{Measured, Timing, displacement_field, line_gain, measure, resample, residual};

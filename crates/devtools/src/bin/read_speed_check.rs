@@ -1,7 +1,7 @@
 //! How fast a large file can be read on all cores: through a memory map (touching each page),
 //! and through one file handle per core in large blocks. For choosing how 4D-STEM files are read.
 //!
-//! cargo run --release -p fsb_engine --example read_speed_check -- <file>
+//! cargo run --release -p fsb_devtools --bin read_speed_check -- <file>
 
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Instant;

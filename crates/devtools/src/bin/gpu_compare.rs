@@ -1,7 +1,7 @@
 //! Is a filter faster on the GPU or the CPU? Runs a Gaussian blur and an FFT forward + inverse
 //! on a 4096 x 4096 image both ways, including the copies to and from the GPU that a result
 //! needs in order to feed the next layer, the contrast statistics and the pixel readout.
-//!   cargo run --release -p fsb_app --example gpu_compare -- out.json
+//!   cargo run --release -p fsb_devtools --bin gpu_compare -- out.json
 
 use std::time::Instant;
 

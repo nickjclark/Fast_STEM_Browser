@@ -1,5 +1,5 @@
 //! Timings of every filter through the real engine, on real images of about 1k, 2k and 4k:
-//!   cargo run --release -p fsb_engine --example layers_bench -- out.json <folder> [<folder> ...]
+//!   cargo run --release -p fsb_devtools --bin layers_bench -- out.json <folder> [<folder> ...]
 //!   [--threads N] [--size 2048] [--filters fourier_noise,local_wiener]
 //!
 //! Folders are searched (with subfolders) for square images. Online-only files are never opened.

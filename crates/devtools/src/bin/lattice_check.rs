@@ -1,6 +1,6 @@
 //! Fit the lattices of a real image and print everything, for checking by eye.
 //!
-//! cargo run --release -p fsb_engine --example lattice_check -- <image> [lattices] [ring low nm] [ring high nm]
+//! cargo run --release -p fsb_devtools --bin lattice_check -- <image> [lattices] [ring low nm] [ring high nm]
 //!
 //! The first lattice starts from the strongest spot in a ring of spacings (default 0.25 to
 //! 0.30 nm). A second one starts from the second-order spots beside the first lattice's own. The

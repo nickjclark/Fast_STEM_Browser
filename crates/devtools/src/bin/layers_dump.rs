@@ -1,6 +1,6 @@
 //! Writes every filter's output for a crop of a real image, for `check_filters.py` to compare
 //! with scipy, numpy and scikit-image:
-//!   cargo run --release -p fsb_engine --example layers_dump -- <image file> <output folder>
+//!   cargo run --release -p fsb_devtools --bin layers_dump -- <image file> <output folder>
 
 use std::path::Path;
 

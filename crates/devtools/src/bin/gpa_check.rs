@@ -2,7 +2,7 @@
 //! first two spots, prints how far each map spreads, and writes the Maps view's pictures as PNG
 //! files for checking by eye. The image is only read; an online-only file is refused.
 //!
-//! cargo run --release -p fsb_engine --example gpa_check -- <image> <folder for the PNGs> [lattices] [mask]
+//! cargo run --release -p fsb_devtools --bin gpa_check -- <image> <folder for the PNGs> [lattices] [mask]
 
 use std::path::PathBuf;
 use std::time::Instant;

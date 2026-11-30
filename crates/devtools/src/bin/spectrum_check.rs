@@ -1,6 +1,6 @@
 //! Real-file check of the spectrum-image engine. Writes what the engine returns so that
 //! `spectrum_check.py` can compare it with `velox_emd.py` and HyperSpy. Sample data is never
-//! committed, so this is an example and not a test.
+//! committed, so this is a program here and not a test.
 //!
 //!   spectrum_check <output folder> <crop size> <file.emd> [more files]
 //!

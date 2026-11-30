@@ -1,7 +1,7 @@
 //! Try the automatic lattice search (`lattice::find_lattices`) on real images, and draw what it
 //! found on the FFT for checking by eye.
 //!
-//! cargo run --release -p fsb_engine --example lattice_search_check -- <out folder> [n=3] [ch=N] <image>...
+//! cargo run --release -p fsb_devtools --bin lattice_search_check -- <out folder> [n=3] [ch=N] <image>...
 //!
 //! For each image it prints each lattice found (cell, verdict, spots used of those predicted) and
 //! the twist between the first two, and writes a PNG of the middle of the FFT (log power) with

@@ -1,4 +1,4 @@
-//! Times the two products on the graphics card: cargo run --release -p fsb_gpu --example speed
+//! Times the two products on the graphics card: cargo run --release -p fsb_devtools --bin gpu_speed
 //! -- [columns] [u8|u16|f32] [l]. The default is a 4D-STEM scan binned 4 x 4 (64770 x 16384,
 //! 16-bit, l = 18).
 

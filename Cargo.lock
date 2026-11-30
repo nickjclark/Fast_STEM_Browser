@@ -1463,6 +1463,28 @@ name = "fsb_colormaps"
 version = "0.0.0"
 
 [[package]]
+name = "fsb_devtools"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "eframe",
+ "faer",
+ "fsb_engine",
+ "fsb_gpu",
+ "fsb_pca",
+ "fsb_save",
+ "hdf5-pure 0.48.0",
+ "memmap2",
+ "mimalloc",
+ "openreadout-em",
+ "pollster 1.0.3",
+ "rayon",
+ "serde_json",
+ "sha2",
+ "zstd",
+]
+
+[[package]]
 name = "fsb_engine"
 version = "0.0.0"
 dependencies = [
@@ -1476,7 +1498,6 @@ dependencies = [
  "hdf5-pure 0.48.0",
  "libmimalloc-sys",
  "memmap2",
- "mimalloc",
  "openreadout-em",
  "rayon",
  "realfft",
@@ -1518,13 +1539,10 @@ dependencies = [
  "bytemuck",
  "flate2",
  "fsb_colormaps",
- "hdf5-pure 0.48.0",
- "openreadout-em",
  "png",
  "rayon",
  "rust-hdf5",
  "serde_json",
- "sha2",
  "windows-sys 0.61.2",
 ]
 

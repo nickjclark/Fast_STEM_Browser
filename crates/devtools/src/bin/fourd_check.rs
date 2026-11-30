@@ -2,7 +2,7 @@
 //! time for one pass over every frame with a bright-field disc and an annular dark-field ring
 //! round the centre of the mean pattern. For checking against HyperSpy or h5py by hand.
 //!
-//! cargo run --release -p fsb_engine --example fourd_check -- <file> [row col]
+//! cargo run --release -p fsb_devtools --bin fourd_check -- <file> [row col]
 //!
 //! HOLD_BINS (default 1,2) chooses the binnings held in memory: a full 515 x 515 scan of 64770
 //! patterns takes 17 GB, 2 x 2 8.6 GB, 4 x 4 2.1 GB. FOURD_HANDLES=1 reads through file handles,
