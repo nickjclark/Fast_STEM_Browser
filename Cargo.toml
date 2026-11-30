@@ -3,6 +3,35 @@ members = ["app", "crates/colormaps", "crates/engine", "crates/gpu", "crates/pca
 exclude = ["experiments", "crates/n2v_train"]
 resolver = "3"
 
+# The version, edition and licence of every crate here. crates/n2v_train is outside the
+# workspace (it needs libtorch to build), so it keeps its own copy in its Cargo.toml.
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Libraries used by more than one crate. A crate adds the features it needs where it lists one.
+[workspace.dependencies]
+fsb_colormaps = { path = "crates/colormaps" }
+fsb_engine = { path = "crates/engine" }
+fsb_gpu = { path = "crates/gpu" }
+fsb_pca = { path = "crates/pca" }
+fsb_save = { path = "crates/save" }
+bytemuck = "1"
+faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
+flate2 = { version = "=1.1.11", features = ["zlib-rs"] }
+hdf5-pure = "=0.48.0"
+mimalloc = { version = "=0.1.52", default-features = false }
+openreadout-em = "=0.4.0"
+png = "0.18"
+pollster = "1"
+rayon = "1"
+rust-hdf5 = "=0.7.13"
+rustfft = "6"
+serde_json = "1"
+windows-sys = "0.61"
+
 [profile.release]
 debug = false
 

@@ -1,28 +1,28 @@
 [package]
 name = "fsb_engine"
-version = "0.0.0"
-edition = "2024"
-publish = false
-license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 
 # Toolkit-independent part of the browser prototype: file reading, thumbnails and their
 # cache, background scheduling, folder listing and watching. No GUI code.
 [dependencies]
-fsb_colormaps = { path = "../colormaps" }
-hdf5-pure = "=0.48.0"
-openreadout-em = "=0.4.0"
-serde_json = "1"
+fsb_colormaps.workspace = true
+hdf5-pure.workspace = true
+openreadout-em.workspace = true
+serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
-rayon = "1"
-faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
+rayon.workspace = true
+faer.workspace = true
 memmap2 = "=0.9.12"
-flate2 = { version = "=1.1.11", features = ["zlib-rs"] }
+flate2.workspace = true
 realfft = "3"
-rustfft = "6"
-fsb_pca = { path = "../pca" }
-fsb_save = { path = "../save" }
-fsb_gpu = { path = "../gpu" }
-bytemuck = "1"
+rustfft.workspace = true
+fsb_pca.workspace = true
+fsb_save.workspace = true
+fsb_gpu.workspace = true
+bytemuck.workspace = true
 # 4D data held at full size in memory, packed: bit planes then zstd.
 zstd = { version = "0.13", default-features = false }
 # TIFF files. All three were already in the build, for the clipboard and the DM reader.
@@ -34,13 +34,13 @@ ureq = "=3.5.2"
 zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-rust-hdf5 = "=0.7.13"
+rust-hdf5.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Setting how mimalloc, the viewer's memory on Windows, hands memory back (`tune_memory`).
 libmimalloc-sys = { version = "=0.1.49", default-features = false, features = ["extended"] }
-windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows-sys = { workspace = true, features = ["Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 # The timing programs' memory on Windows, as the viewer's (see `tune_memory` in `lib.rs`).
 [target.'cfg(windows)'.dev-dependencies]
-mimalloc = { version = "=0.1.52", default-features = false }
+mimalloc.workspace = true

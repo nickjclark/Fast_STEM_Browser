@@ -1,9 +1,9 @@
 [package]
 name = "fsb_colormaps"
-version = "0.0.0"
-edition = "2024"
-publish = false
-license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 
 # Every colour map in the program. No dependencies. The tables come from scripts/make_colormaps.py.
 [dependencies]

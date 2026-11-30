@@ -35,7 +35,7 @@ pub fn window_icon() -> eframe::egui::IconData {
         let mut dec = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../../assets/icon/icon_256.png")[..]));
         dec.set_transformations(png::Transformations::EXPAND);
         let mut reader = dec.read_info().ok()?;
-        let mut buf = vec![0; reader.output_buffer_size()];
+        let mut buf = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut buf).ok()?;
         (info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight).then(|| {
             buf.truncate(info.buffer_size());

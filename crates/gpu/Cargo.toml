@@ -1,13 +1,13 @@
 [package]
 name = "fsb_gpu"
-version = "0.0.0"
-edition = "2024"
-publish = false
-license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 
 # Large matrix products on the graphics card, through wgpu compute shaders (DirectX 12, Vulkan
 # or Metal: the same code on Windows, Linux and macOS). No window code.
 [dependencies]
 wgpu = "30"
-pollster = "1"
-bytemuck = "1"
+pollster.workspace = true
+bytemuck.workspace = true
