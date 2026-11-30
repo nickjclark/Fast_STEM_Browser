@@ -2,7 +2,7 @@
 //! is shown, the next and previous ones are read into memory, so flicking shows them at once.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -161,6 +161,12 @@ fn evict(s: &mut State, budget: usize) {
 
 /// Said by a read given up because its image is no longer wanted.
 const NOT_WANTED: &str = "no longer wanted";
+
+/// One channel of a file, every frame that fits (as `load` reads the image shown), outside the
+/// reader's cache: for Batch.
+pub fn read_file(path: &Path, channel: usize) -> Result<Loaded, String> {
+    load(0, channel, path.to_path_buf(), true, false, &|_, _| true)
+}
 
 /// Read `all` frames of a series (as many as fit in `MAX_SERIES_BYTES`) or only the first.
 /// `progress` hears the frames read so far and of how many, and says whether to go on: a series

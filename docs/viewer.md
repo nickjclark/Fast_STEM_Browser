@@ -667,6 +667,13 @@ alone, to the clipboard.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
 - **Which program made it:** every saved file records the program's name, version and build
   (a TIFF's and a PNG's Software field, an `.hspy` file's `software` attribute).
+- **Batch** (File › Batch…, with files ticked in the browser): the filters on the image on
+  screen run on every ticked file, carried as Keep filters carries them (lengths in nm, Auto
+  settings worked out again), and each result is saved in the folder chosen as
+  `name_filtered.hspy` (or `.tif`, `.png`; the ending can be changed). Original saves the files as
+  they are. An existing file is never replaced: a new one is saved beside it. A file the filters
+  can't run on, or can't be read, is passed over and listed at the end. Cancel stops after the
+  file being saved.
 - **4D-STEM images** (a detector image, CoM, DPC, iDPC, SSB, a component) are saved as they are on
   screen, under their name (for example `iDPC`), with the scan's pixel size. The 4D file isn't
   read again. Original is the image before any filters.

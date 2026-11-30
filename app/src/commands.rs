@@ -26,6 +26,7 @@ pub(crate) enum Command {
     KeepLayers,
     Tick,
     UntickAll,
+    Batch,
     KeyboardShortcuts,
     CopyDiagnostics,
     About,
@@ -104,6 +105,7 @@ impl Command {
             Command::KeepLayers => "keep filters when changing image",
             Command::Tick => "tick or untick the image (Ctrl+click a thumbnail too), for Batch",
             Command::UntickAll => "untick every file",
+            Command::Batch => "run the filters on every ticked file and save each",
             Command::KeyboardShortcuts => "this list",
             Command::CopyDiagnostics => "copy details of this computer and program, for a bug report",
             Command::About => "version and licences",
@@ -144,6 +146,7 @@ impl App {
             Command::KeepLayers => "Keep filters when changing image",
             Command::Tick => "Tick",
             Command::UntickAll => "Untick all",
+            Command::Batch => "Batch…",
             Command::KeyboardShortcuts => "Keyboard shortcuts…",
             Command::CopyDiagnostics => "Copy diagnostics",
             Command::About => "About",
@@ -179,7 +182,7 @@ impl App {
             Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers => true,
             Command::Refresh => self.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
-            Command::UntickAll => !self.ticked.is_empty(),
+            Command::UntickAll | Command::Batch => !self.ticked.is_empty(),
             Command::Save | Command::ExportTiff | Command::ExportPng => !self.save.busy() && self.shown_for_save().is_some(),
             Command::Fit | Command::ActualPixels => self.shown.is_some(),
             Command::NextChannel => self.shown.as_ref().is_some_and(|s| s.meta.channels.len() > 1),
@@ -218,6 +221,7 @@ impl App {
                     self.toggle_tick(p);
                 }
             }
+            Command::Batch => self.open_batch(),
             Command::UntickAll => {
                 self.ticked.clear();
                 self.only_ticked = false;

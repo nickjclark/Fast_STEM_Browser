@@ -14,6 +14,7 @@
 mod about;
 mod args;
 mod atlas;
+mod batch;
 mod browser;
 mod cmap_picker;
 mod column;
@@ -180,6 +181,7 @@ struct App {
     ticked: std::collections::HashSet<PathBuf>,
     /// The browser shows only the ticked files.
     only_ticked: bool,
+    batch: batch::Batch,
     tiles: HashMap<u64, Tile>,
     grid: bool,
     /// Thumbnail size in points, worked out from the browser's width and `grid_cols`.
@@ -427,6 +429,7 @@ impl App {
             sort: browser::Sort::default(),
             ticked: Default::default(),
             only_ticked: false,
+            batch: Default::default(),
             tiles: HashMap::new(),
             grid: !args.list,
             tile_px: 124.0,
@@ -1269,6 +1272,7 @@ impl App {
                 self.item(ui, C::Save);
                 self.item(ui, C::ExportTiff);
                 self.item(ui, C::ExportPng);
+                self.item(ui, C::Batch);
                 ui.separator();
                 self.item(ui, C::Settings);
                 ui.separator();
@@ -1391,6 +1395,7 @@ impl eframe::App for App {
         self.arrow_click(&ctx);
         self.keys_window(&ctx);
         self.about_window(&ctx);
+        self.batch_window(&ctx);
         self.settings_window(&ctx);
         self.layer_tools_step(&ctx);
         self.prefs_step();
