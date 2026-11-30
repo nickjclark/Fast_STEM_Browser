@@ -913,8 +913,10 @@ mod tests {
 
     #[test]
     fn full_size_pca_and_nmf_on_the_card_match_the_scan_held_as_it_is() {
-        let Some(_) = reduce::card() else {
-            eprintln!("no graphics card: skipped");
+        // Full-size frames go only on a card with memory of its own (not a Mac's, nor built-in
+        // graphics, which share main memory).
+        let Some(_) = reduce::card().filter(|g| !g.shared_memory) else {
+            eprintln!("no graphics card with its own memory: skipped");
             return;
         };
         let (dir, cube) = file("card", 1);
