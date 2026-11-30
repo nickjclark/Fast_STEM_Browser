@@ -1,5 +1,6 @@
 //! Thumbnails: a rough one read from a few rows (instant first draft) and a full-quality one
-//! (block average of every pixel), plus the on-disk cache.
+//! (block average of every pixel, or of every few rows of a very large image), plus the on-disk
+//! cache.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -140,8 +141,52 @@ pub fn rough(im: &Image, size: usize) -> Result<Thumb, String> {
     Ok(to_grey(&out, tw, th))
 }
 
-/// Full quality: `step` x `step` block average of every pixel of frame 0.
+/// File data a final thumbnail reads at most, about: a larger image is read every few rows.
+const FULL_READ: usize = 64 << 20;
+
+/// Full quality: `step` x `step` block average of frame 0. Every pixel up to 64 MB of file data;
+/// above that, every k-th row (all of its pixels), at least two rows in each block: a 16384 px
+/// image of 16-bit values (512 MB) reads every 8th row, 8 rows in each 64-row block.
 pub fn full(im: &Image, size: usize) -> Result<Thumb, String> {
+    let bytes = im.w.saturating_mul(im.h).saturating_mul(im.px.bytes());
+    let every = bytes.div_ceil(FULL_READ).clamp(1, (step_for(im, size) / 2).max(1));
+    full_every(im, size, every)
+}
+
+/// As [`full`], from rows `every / 2`, `every / 2 + every`, ... only: each read on its own, the
+/// thumbnail's rows on every core.
+pub fn full_every(im: &Image, size: usize, every: usize) -> Result<Thumb, String> {
+    use rayon::prelude::*;
+    if every <= 1 {
+        return full_all(im, size);
+    }
+    let s = step_for(im, size);
+    let (tw, th) = ((im.w / s).max(1), (im.h / s).max(1));
+    let (w, xmax) = (im.w, (tw * s).min(im.w));
+    let mut out = vec![0f32; tw * th];
+    out.par_chunks_mut(tw).enumerate().try_for_each_init(
+        || (vec![0f32; w], Vec::new()),
+        |(row, buf), (ty, o)| {
+            let rows = (ty * s..((ty + 1) * s).min(im.h)).filter(|y| y % every == every / 2);
+            let mut n = 0;
+            for y in rows {
+                im.row(y, row, buf)?;
+                for (blk, v) in row[..xmax].chunks(s).zip(o.iter_mut()) {
+                    *v += blk.iter().sum::<f32>();
+                }
+                n += 1;
+            }
+            // Blocks of a row of the thumbnail can hold one row more or less than the others.
+            let k = 1.0 / n.max(1) as f32;
+            o.iter_mut().for_each(|v| *v *= k);
+            Ok::<(), String>(())
+        },
+    )?;
+    Ok(to_grey(&out, tw, th))
+}
+
+/// Every pixel of frame 0, streamed.
+fn full_all(im: &Image, size: usize) -> Result<Thumb, String> {
     let s = step_for(im, size);
     let (tw, th) = ((im.w / s).max(1), (im.h / s).max(1));
     let mut out = vec![0f32; tw * th];
@@ -359,6 +404,48 @@ mod trim_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_final_thumbnail_from_every_few_rows_is_close_to_one_from_every_pixel() {
+        // A lattice, a slope and noise, 2048 px, in blocks as wide as a real use's: 64 px with
+        // every 8th row (a 16384 px image of 16-bit values), 32 px with every 2nd or 4th (8192 px
+        // of 16 or 32-bit values).
+        let n = 2048;
+        let mut seed = 1u32;
+        let img: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let (x, y) = ((i % n) as f32, (i / n) as f32);
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 8) as f32 / (1 << 24) as f32 - 0.5;
+                1000.0 + 300.0 * ((x * 0.71).sin() * (y * 0.53).cos()) + 0.2 * x + 0.1 * y + 200.0 * noise
+            })
+            .collect();
+        let d = std::env::temp_dir().join(format!("stem_thumb_rows_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.npy");
+        let mut b = b"\x93NUMPY\x01\x00".to_vec();
+        let mut head = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({n}, {n}), }}");
+        while (10 + head.len() + 1) % 64 != 0 {
+            head.push(' ');
+        }
+        head.push('\n');
+        b.extend((head.len() as u16).to_le_bytes());
+        b.extend(head.as_bytes());
+        b.extend(img.iter().flat_map(|v| v.to_le_bytes()));
+        std::fs::write(&p, b).unwrap();
+        let im = crate::reader::open(&p, 0).unwrap();
+        for (size, every) in [(32, 8), (64, 2), (64, 4)] {
+            let all = full_every(&im, size, 1).unwrap();
+            let some = full_every(&im, size, every).unwrap();
+            assert_eq!((some.w, some.h), (all.w, all.h));
+            let diff: Vec<i32> = all.grey.iter().zip(&some.grey).map(|(a, b)| (*a as i32 - *b as i32).abs()).collect();
+            let mean = diff.iter().sum::<i32>() as f64 / diff.len() as f64;
+            let max = *diff.iter().max().unwrap();
+            // Of 255 grey levels: measured mean 1.1, 0.7 and 1.2, largest 5, 4 and 6.
+            assert!(mean < 2.0 && max <= 10, "{size} px, every {every} rows: mean difference {mean:.2}, largest {max}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn clearing_deletes_only_the_viewers_own_thumbnails() {

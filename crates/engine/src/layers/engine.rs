@@ -119,6 +119,15 @@ pub struct Published {
     pub small: (Vec<f32>, (usize, usize)),
     /// From the request to this result being ready.
     pub ms: f64,
+    /// When it was published.
+    pub at: Instant,
+    /// Taken from the cache, not worked out.
+    pub cached: bool,
+    /// Time spent working it out (0 for a cache hit).
+    pub work_ms: f64,
+    /// A slow layer in the stack has no result for these settings yet, so it passed its input
+    /// through: this is not that layer's result.
+    pub passed_through: bool,
     /// Layers that could not run (they pass their input through), with the reason.
     pub errors: Vec<(u64, String)>,
     /// Messages from layers about this result.
@@ -450,6 +459,13 @@ impl Engine {
         self.sh.cache.lock().unwrap().bytes
     }
 
+    /// Forget every result held, so the next ones are worked out again (for timing them).
+    pub fn forget_results(&self) {
+        let mut c = self.sh.cache.lock().unwrap();
+        c.map.clear();
+        c.bytes = 0;
+    }
+
     pub fn cache_entries(&self) -> usize {
         self.sh.cache.lock().unwrap().map.len()
     }
@@ -570,28 +586,36 @@ fn chain(req: &Req, slow: &HashMap<u64, SlowJob>) -> Vec<u64> {
     chain_state(req, slow).0
 }
 
+/// Whether a slow layer in the stack has no result for these settings, and so passes its input.
+fn passes_input(req: &Req, slow: &HashMap<u64, SlowJob>) -> bool {
+    chain_state(req, slow).2
+}
+
 /// The slow layer's result that applies to this input and these settings.
 fn applicable<'a>(slow: &'a HashMap<u64, SlowJob>, l: &Layer, source: (u64, usize, usize), input: u64, settings: u64) -> Option<&'a SlowJob> {
     slow.get(&l.id).filter(|j| j.source == source && j.input == input && j.settings == settings && j.latest.is_some())
 }
 
-/// The keys, and whether they include a quick result, which must not count as final.
-fn chain_state(req: &Req, slow: &HashMap<u64, SlowJob>) -> (Vec<u64>, bool) {
+/// The keys, whether they include a quick result, which must not count as final, and whether a
+/// slow layer has no result at all (it passes its input through).
+fn chain_state(req: &Req, slow: &HashMap<u64, SlowJob>) -> (Vec<u64>, bool, bool) {
     let mut keys = vec![source_key(&req.src)];
     let mut k = keys[0];
     let mut interim = false;
+    let mut passes = false;
     for l in req.layers.iter().filter(|l| l.on) {
         let s = settings_hash(l);
         k = if l.filter.slow() {
             let job = applicable(slow, l, req.src.id, k, s);
             interim |= job.is_some_and(|j| !j.complete);
+            passes |= job.is_none();
             hash2(k, (s, l.id, job.map_or(0, |j| j.revision)))
         } else {
             hash2(k, s)
         };
         keys.push(k);
     }
-    (keys, interim)
+    (keys, interim, passes)
 }
 
 fn slow_matches(req: &Req, layer: u64, j: &SlowJob, slow: &HashMap<u64, SlowJob>) -> bool {
@@ -921,7 +945,8 @@ fn compared(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, trim: 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [usize; 4], step: usize, errors: Vec<(u64, String)>, gen_id: u64, compare: Option<Compared>) {
+/// `work`: how long it took to work out; `None` for a result taken from the cache.
+fn publish(sh: &Shared, req: &Req, key: u64, (full, work): (bool, Option<Duration>), plane: Plane, rect: [usize; 4], step: usize, errors: Vec<(u64, String)>, gen_id: u64, compare: Option<Compared>) {
     let k = side_stats(sh, &plane, full);
     // The result's own size and pixel size, and the whole of it in its own pixels. A region
     // (never past a size change) is in the source's pixels, which are then the result's.
@@ -941,14 +966,18 @@ fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [us
     // thread, as the window keeps it as an image of its own.
     let plane = plane.owned();
     let ms = req.at.elapsed().as_secs_f64() * 1e3;
-    let keys = chain(req, &sh.slow.lock().unwrap());
+    let (keys, passed_through) = {
+        let slow = sh.slow.lock().unwrap();
+        (chain(req, &slow), passes_input(req, &slow))
+    };
     let notes = layer_notes(sh, req, &keys);
     // Checked again where it is written: new settings clear `out` after changing the generation.
     let mut out = sh.out.lock().unwrap();
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
-    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, info, rect, step, sorted, hist, hist_range, small, ms, errors, notes, compare });
+    let (cached, work_ms) = (work.is_none(), work.map_or(0.0, |d| d.as_secs_f64() * 1e3));
+    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, info, rect, step, sorted, hist, hist_range, small, ms, at: Instant::now(), cached, work_ms, passed_through, errors, notes, compare });
     drop(out);
     (sh.wake)();
 }
@@ -1082,7 +1111,7 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<u64>) -> Resul
             return Err(Cancelled);
         }
     }
-    let (keys, interim) = chain_state(req, &sh.slow.lock().unwrap());
+    let (keys, interim, _) = chain_state(req, &sh.slow.lock().unwrap());
     let top = *keys.last().unwrap();
     let n = keys.len() - 1;
     let (w, h) = (req.src.plane.w, req.src.plane.h);
@@ -1092,16 +1121,18 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<u64>) -> Resul
         let active: Vec<&Layer> = req.layers.iter().filter(|l| l.on).collect();
         let errors = layer_errors(sh, &active, &keys);
         let both = compared(sh, req, &keys, Level::Full, None, &stop)?;
-        publish(sh, req, top, !interim, p, [0, 0, w, h], 1, errors, gen_id, both);
+        publish(sh, req, top, (!interim, None), p, [0, 0, w, h], 1, errors, gen_id, both);
         return Ok(());
     }
     let (level, margin) = preview_level(sh, req, &keys);
     if let Some(level) = level {
+        let t = Instant::now();
         let out = eval(sh, req, &keys, level, n, &stop)?;
+        let work = Some(t.elapsed());
         match level {
             Level::Reduced(k) => {
                 let both = compared(sh, req, &keys, level, None, &stop)?;
-                publish(sh, req, top, false, out.plane, [0, 0, w, h], k as usize, out.errors, gen_id, both);
+                publish(sh, req, top, (false, work), out.plane, [0, 0, w, h], k as usize, out.errors, gen_id, both);
             }
             Level::Crop { x0, y0, w: cw, h: ch } => {
                 // Trim the margin, whose pixels did not see their full neighbourhood.
@@ -1114,7 +1145,7 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<u64>) -> Resul
                     let d = dsp::crop(&out.plane.data, cw, tx0, ty0, tx1 - tx0, ty1 - ty0);
                     let p = Plane::new(tx1 - tx0, ty1 - ty0, d);
                     let both = compared(sh, req, &keys, level, Some([tx0, ty0, tx1 - tx0, ty1 - ty0]), &stop)?;
-                    publish(sh, req, top, false, p, [x0 + tx0, y0 + ty0, x0 + tx1, y0 + ty1], 1, out.errors, gen_id, both);
+                    publish(sh, req, top, (false, work), p, [x0 + tx0, y0 + ty0, x0 + tx1, y0 + ty1], 1, out.errors, gen_id, both);
                 }
             }
             Level::Full => {}
@@ -1131,12 +1162,14 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<u64>) -> Resul
     }
     sh.progress.store(0, Ordering::Relaxed);
     sh.busy_full.store(true, Ordering::Relaxed);
+    let t = Instant::now();
     let out = eval(sh, req, &keys, Level::Full, n, &stop);
+    let work = Some(t.elapsed());
     sh.busy_full.store(false, Ordering::Relaxed);
     let out = out?;
     let both = compared(sh, req, &keys, Level::Full, None, &stop)?;
     // A quick result from a slow layer goes out as a preview, however much of the image it covers.
-    publish(sh, req, top, !interim, out.plane, [0, 0, w, h], 1, out.errors, gen_id, both);
+    publish(sh, req, top, (!interim, work), out.plane, [0, 0, w, h], 1, out.errors, gen_id, both);
     Ok(())
 }
 
@@ -1149,7 +1182,7 @@ fn show_after_crash(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64) {
     let (w, h) = (req.src.plane.w, req.src.plane.h);
     let keys = chain(req, &sh.slow.lock().unwrap());
     let errors = req.layers.iter().find(|l| l.on).map(|l| (l.id, CRASHED.to_string())).into_iter().collect();
-    publish(sh, req, *keys.last().unwrap(), true, req.src.plane.clone(), [0, 0, w, h], 1, errors, gen_id, None);
+    publish(sh, req, *keys.last().unwrap(), (true, Some(Duration::ZERO)), req.src.plane.clone(), [0, 0, w, h], 1, errors, gen_id, None);
 }
 
 fn worker(sh: Arc<Shared>) {

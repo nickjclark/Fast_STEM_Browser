@@ -221,10 +221,13 @@ fn read_at_aligned(f: &File, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
     let mut done = 0;
     while done < len {
         let n = read_raw(f, start + done as u64, &mut tmp[done..])?;
-        if n == 0 {
-            break; // end of file (the last block may be short)
-        }
         done += n;
+        // A short read is the end of the file, whose last block is short. Asking again would
+        // start at an unaligned place, which the system refuses (pixels that run to the end of a
+        // TIFF).
+        if n == 0 || n as u64 % A != 0 {
+            break;
+        }
     }
     let a = (off - start) as usize;
     if done < a + buf.len() {

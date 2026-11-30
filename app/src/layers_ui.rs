@@ -884,6 +884,8 @@ impl LayerPanel {
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
         self.version += 1;
+        #[cfg(feature = "dev")]
+        crate::dev::trace::got(&p, self.version);
         let stats = Stats { sorted: Arc::new(p.sorted), hist: Arc::new(p.hist), hist_range: p.hist_range };
         if !p.full {
             self.preview = Some(Preview { plane: p.plane, rect: p.rect, step: p.step, version: self.version, stats });
@@ -1115,6 +1117,8 @@ impl App {
                 let probe = p.cmp.probe;
                 p.cmp.shared = p.shares_contrast((id.0, id.1));
                 p.engine.submit_compare(src.clone(), &layers, p.view, settled, probe);
+                #[cfg(feature = "dev")]
+                crate::dev::trace::sent(|| Engine::content_of(&src, &layers), settled);
                 p.waiting_full = true;
             }
             p.dirty = false;
@@ -1226,6 +1230,8 @@ impl App {
         if let Some(l) = p.pending.clone() {
             let lid = (l.key, l.channel);
             if self.gpu.on_gpu(lid) {
+                #[cfg(feature = "dev")]
+                crate::dev::trace::on_card(l.key);
                 p.full_stats = Some(Stats::of(&l));
                 p.full = Some(l);
                 p.pending = None;
@@ -2098,7 +2104,7 @@ mod tests {
             let src = p.source.clone().unwrap();
             let st = &p.stacks[&(src.id.0, 0)];
             let info = fsb_engine::layers::infos(&st.layers, &src.info).pop().unwrap();
-            Published { source: src.id, version: 0, key: 77, content: 0, full: true, rect: [0, 0, info.w, info.h], info, plane, step: 1, sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)), ms: 0.0, errors: Vec::new(), notes: Vec::new(), compare: None }
+            Published { source: src.id, version: 0, key: 77, content: 0, full: true, rect: [0, 0, info.w, info.h], info, plane, step: 1, sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)), ms: 0.0, at: std::time::Instant::now(), cached: false, work_ms: 0.0, passed_through: false, errors: Vec::new(), notes: Vec::new(), compare: None }
         }
 
         #[test]

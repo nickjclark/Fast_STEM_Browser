@@ -399,6 +399,8 @@ impl App {
             let area: Option<Area> = self.region.on.then(|| self.region.area(pixels.w * pixels.step, pixels.h * pixels.step, pixels.nm_per_px));
             let round = area.is_some() && self.region.round;
             let key = hash_of((id, window, padding, area, round));
+            #[cfg(feature = "dev")]
+            crate::dev::trace::fft_asked(key, id);
             keys.push((w, key));
             if self.fft.get(key).is_none() {
                 jobs.push((key, w.index(), Work::Transform(Box::new(Request { pixels, area, window, padding, round }))));
@@ -451,6 +453,8 @@ impl App {
             if current {
                 self.fft.tracks[t].shown_place = place;
             } else if self.gpu.on_gpu((m.picture.key, 0)) {
+                #[cfg(feature = "dev")]
+                crate::dev::trace::fft_shown(key);
                 self.fft.tracks[t].shown = Some(m);
                 self.fft.tracks[t].shown_place = place;
             } else {

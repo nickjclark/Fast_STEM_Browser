@@ -860,6 +860,13 @@ fn coarse_step(sh: usize, sw: usize, most: usize) -> usize {
 trait Cell: Copy + Default + Send + Sync + 'static {
     fn of(v: f32) -> Self;
     fn f(self) -> f32;
+    /// The sum of a run of values: one after another as f32, or exactly for whole numbers (as
+    /// integers, which the processor adds several at a time). Half a 3 GB scan's patterns at full
+    /// size: 0.55-0.76 s before, 0.52-0.63 s after, much of it within the runs' spread: reading
+    /// half the held data is the memory's speed.
+    fn run_sum(run: &[Self]) -> f64 {
+        run.iter().map(|v| v.f()).sum::<f32>() as f64
+    }
 }
 impl Cell for u8 {
     fn of(v: f32) -> Self {
@@ -868,6 +875,9 @@ impl Cell for u8 {
     fn f(self) -> f32 {
         self as f32
     }
+    fn run_sum(run: &[Self]) -> f64 {
+        run.iter().map(|v| *v as u64).sum::<u64>() as f64
+    }
 }
 impl Cell for u16 {
     fn of(v: f32) -> Self {
@@ -875,6 +885,9 @@ impl Cell for u16 {
     }
     fn f(self) -> f32 {
         self as f32
+    }
+    fn run_sum(run: &[Self]) -> f64 {
+        run.iter().map(|v| *v as u64).sum::<u64>() as f64
     }
 }
 impl Cell for f32 {
@@ -1065,7 +1078,7 @@ impl Held {
         fn add<T: Cell>(d: &[T], sum: &mut [f64], n: usize, sw: usize, [y0, x0, y1, x1]: [usize; 4], sign: f64) {
             sum.par_iter_mut().enumerate().with_min_len(256).for_each(|(p, s)| {
                 let run = &d[p * n..(p + 1) * n];
-                let t: f64 = (y0..y1).map(|y| run[y * sw + x0..y * sw + x1].iter().map(|v| v.f()).sum::<f32>() as f64).sum();
+                let t: f64 = (y0..y1).map(|y| T::run_sum(&run[y * sw + x0..y * sw + x1])).sum();
                 *s += sign * t;
             });
         }
@@ -1805,6 +1818,19 @@ mod tests {
                 assert!((a - b).abs() < 1e-3, "{a} vs {b}");
             }
         }
+    }
+
+    #[test]
+    fn counts_are_summed_exactly() {
+        // Whole-number counts add up as integers: the same as one after another in f32 while the
+        // total stays within f32's whole numbers, exact beyond (where f32 rounded).
+        let small: Vec<u16> = (0..1000).map(|i| (i * 7 % 300) as u16).collect();
+        let f32_sum = small.iter().map(|v| *v as f32).sum::<f32>() as f64;
+        assert_eq!(<u16 as Cell>::run_sum(&small), f32_sum);
+        let bytes: Vec<u8> = (0..1000).map(|i| (i * 13 % 256) as u8).collect();
+        assert_eq!(<u8 as Cell>::run_sum(&bytes), bytes.iter().map(|v| *v as f64).sum::<f64>());
+        let large = vec![65535u16; 4097];
+        assert_eq!(<u16 as Cell>::run_sum(&large), 65535.0 * 4097.0);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 pub(crate) mod args;
+pub(crate) mod trace;
 
 // ---------------------------------------------------------------- screenshots
 
@@ -270,9 +271,17 @@ impl App {
                     }));
                     b.scroll_y = Some(0.0);
                     next(&mut b, Step::Settle);
-                    // Jump to the middle of the folder: an image nobody asked for yet (no read-ahead).
+                    // Jump to the middle of the folder, first forgetting it: in a short folder the
+                    // read-ahead holds it already, and the jump would not be cold.
                     let n_before = self.switches.len();
-                    self.select(self.order.len() / 2);
+                    let to = self.order.len() / 2;
+                    if Some(to) != self.sel {
+                        if let Some(k) = self.entry_at(to).map(|e| e.key) {
+                            self.loader.forget(k);
+                            self.gpu.forget(k);
+                        }
+                    }
+                    self.select(to);
                     b.i = n_before;
                 }
             }
