@@ -49,48 +49,56 @@ pub struct Gpa {
     kept: super::filters::Kept<Phases>,
 }
 
-/// The full complex 2D FFT of a complex image, in place: rows, then columns through a transpose.
-fn fft2(data: &mut Vec<C>, w: usize, h: usize, inverse: bool, stop: &Stop) -> Result<(), FilterError> {
-    let rows = spectral::complex_plan(w, inverse);
-    data.par_chunks_mut(w).try_for_each_init(
-        || vec![C::new(0.0, 0.0); rows.get_inplace_scratch_len()],
-        |s, row| {
+/// Each `n`-long run of `data` transformed in place, forward or back.
+fn runs(data: &mut [C], n: usize, inverse: bool, stop: &Stop) -> Result<(), FilterError> {
+    let plan = spectral::complex_plan(n, inverse);
+    data.par_chunks_mut(n).try_for_each_init(
+        || vec![C::new(0.0, 0.0); plan.get_inplace_scratch_len()],
+        |s, run| {
             stop.check().map_err(|_| FilterError::Cancelled)?;
-            rows.process_with_scratch(row, s);
+            plan.process_with_scratch(run, s);
             Ok::<(), FilterError>(())
         },
-    )?;
-    let mut t = dsp::transpose(data, w, h);
-    let cols = spectral::complex_plan(h, inverse);
-    t.par_chunks_mut(h).try_for_each_init(
-        || vec![C::new(0.0, 0.0); cols.get_inplace_scratch_len()],
-        |s, col| {
-            stop.check().map_err(|_| FilterError::Cancelled)?;
-            cols.process_with_scratch(col, s);
-            Ok::<(), FilterError>(())
-        },
-    )?;
-    *data = dsp::transpose(&t, h, w);
-    Ok(())
+    )
+}
+
+/// The full complex 2D FFT of an image (`w` x `h` by rows), left by columns: bin (kx, ky) at
+/// `kx * h + ky`. The inverse below starts from that order, so each takes one transpose, not two.
+fn fft2_by_columns(mut data: Vec<C>, w: usize, h: usize, stop: &Stop) -> Result<Vec<C>, FilterError> {
+    runs(&mut data, w, false, stop)?;
+    let mut t = dsp::transpose(&data, w, h);
+    drop(data);
+    runs(&mut t, h, false, stop)?;
+    Ok(t)
+}
+
+/// The inverse of [`fft2_by_columns`]: a spectrum by columns back to an image by rows.
+fn ifft2_from_columns(mut t: Vec<C>, w: usize, h: usize, stop: &Stop) -> Result<Vec<C>, FilterError> {
+    runs(&mut t, h, true, stop)?;
+    let mut data = dsp::transpose(&t, h, w);
+    drop(t);
+    runs(&mut data, w, true, stop)?;
+    Ok(data)
 }
 
 /// The phase gradient of the image's fringes of `g` (cycles per pixel), in radians per pixel,
-/// less the carrier 2 pi g: [d/dx, d/dy] at every pixel. `spec` is the image's full FFT.
+/// less the carrier 2 pi g: [d/dx, d/dy] at every pixel. `spec` is the image's full FFT, by
+/// columns ([`fft2_by_columns`]).
 fn phase_gradient(spec: &[C], w: usize, h: usize, g: [f64; 2], sigma: f64, stop: &Stop) -> Result<Vec<[f32; 2]>, FilterError> {
     // The Gaussian about +g, in FFT bins: k cycles across the image is k / w cycles a pixel.
     let (sx, sy) = (sigma * w as f64, sigma * h as f64);
     let (cx, cy) = (g[0] * w as f64, g[1] * h as f64);
     let signed = |k: usize, n: usize| if k > n / 2 { k as f64 - n as f64 } else { k as f64 };
-    let mut m: Vec<C> = spec
+    let m: Vec<C> = spec
         .par_iter()
         .enumerate()
         .map(|(i, z)| {
-            let (kx, ky) = (signed(i % w, w), signed(i / w, h));
+            let (kx, ky) = (signed(i / h, w), signed(i % h, h));
             let (dx, dy) = ((kx - cx) / sx, (ky - cy) / sy);
             *z * (-0.5 * (dx * dx + dy * dy)).exp() as f32
         })
         .collect();
-    fft2(&mut m, w, h, true, stop)?;
+    let mut m = ifft2_from_columns(m, w, h, stop)?;
     // The carrier off: what is left turns slowly, so neighbours' angles differ by little.
     let tau = std::f64::consts::TAU;
     m.par_iter_mut().enumerate().for_each(|(i, z)| {
@@ -201,9 +209,9 @@ pub fn phases(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, stop
     determinant(g)?;
     // The periodic part, so the image's edges don't put a cross through the FFT.
     let (p, _) = spectral::periodic_smooth(src, w, h, stop).map_err(|_| FilterError::Cancelled)?;
-    let mut spec: Vec<C> = p.iter().map(|v| C::new(*v, 0.0)).collect();
+    let spec: Vec<C> = p.par_iter().map(|v| C::new(*v, 0.0)).collect();
     drop(p);
-    fft2(&mut spec, w, h, false, stop)?;
+    let spec = fft2_by_columns(spec, w, h, stop)?;
     let sigma = mask * g[0][0].hypot(g[0][1]).min(g[1][0].hypot(g[1][1]));
     let d1 = phase_gradient(&spec, w, h, g[0], sigma, stop)?;
     stop.check()?;
