@@ -351,6 +351,7 @@ fn sample_patches(img: &Plane, peaks: &[[u32; 2]], side: usize, count: usize, ro
 fn maps(model: &PatchModel) -> ComponentMaps {
     let n = model.decomposition.n_components.min(model.scores.k).min(MAPPED);
     ComponentMaps {
+        id: crate::ResultId::fresh(),
         centres: Arc::new(model.centres.iter().map(|c| [c[1] as f32 + 0.5, c[0] as f32 + 0.5]).collect()),
         n_peaks: model.n_peaks,
         weights: (0..n).map(|c| model.component_weights(c)).collect(),
@@ -452,7 +453,7 @@ impl Filter for PatchPca {
         let at = self.locate(input, v, info, stop)?;
         let radius = (at.distance as f32 * 0.35).max(1.5);
         let side = side_px(v, info);
-        let marks = Marks { points: Arc::new(at.peaks.iter().map(|p| [p[1] as f32 + 0.5, p[0] as f32 + 0.5]).collect()), radius, square: Some(side as f32), round: round(v), text: at.text() };
+        let marks = Marks { id: crate::ResultId::fresh(), points: Arc::new(at.peaks.iter().map(|p| [p[1] as f32 + 0.5, p[0] as f32 + 0.5]).collect()), radius, square: Some(side as f32), round: round(v), text: at.text() };
         let key = fit_key(v);
         let found = {
             let g = self.fit.lock().unwrap();

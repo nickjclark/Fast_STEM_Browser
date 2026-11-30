@@ -36,6 +36,56 @@ pub mod thumb;
 
 pub use fsb_colormaps::{Colormap, Family, GPU_WIDTH};
 
+/// A number given to a result when it is made, and never again while the program runs. Pictures
+/// and results made from a result are kept under its number, never under where it sits in memory:
+/// a new result can be put where a freed one was, and would be taken for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ResultId(u64);
+
+impl ResultId {
+    /// A number no result has had before.
+    pub fn fresh() -> ResultId {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        ResultId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The number, for keys made of numbers.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A new number, so that a result made with `Default` is never taken for another.
+impl Default for ResultId {
+    fn default() -> Self {
+        ResultId::fresh()
+    }
+}
+
+#[cfg(test)]
+mod result_id_tests {
+    use super::ResultId;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_new_result_never_has_a_freed_one_s_number() {
+        // Freed and made again, a result often lands where the old one was (most allocators hand
+        // the same block straight back): its address can't tell them apart, its number can.
+        let (mut old, mut reused) = ((Arc::new([0u64; 64]), ResultId::fresh()), 0);
+        for _ in 0..1000 {
+            let (addr, id) = (Arc::as_ptr(&old.0) as usize, old.1);
+            drop(old);
+            old = (Arc::new([0u64; 64]), ResultId::fresh());
+            // Where the address is the same, a key made of it would take the new for the old.
+            reused += (Arc::as_ptr(&old.0) as usize == addr) as usize;
+            assert_ne!(old.1, id);
+        }
+        eprintln!("the same address came back {reused} times in 1000");
+        let ids: std::collections::HashSet<ResultId> = (0..1000).map(|_| ResultId::default()).collect();
+        assert_eq!(ids.len(), 1000);
+    }
+}
+
 /// A round scale-bar length about a fifth of `field` (in `unit`), and its label, switching
 /// to a smaller unit when the number would be below 1.
 pub fn nice_scalebar(field: f64, unit: &str) -> (f64, String) {

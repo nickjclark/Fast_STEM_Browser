@@ -38,6 +38,7 @@ use fsb_engine::fourd::reduce::{self, Method, Prepared, Reduced};
 use fsb_engine::fourd::{self, Cube, Detector, Held, Microscope, prep, ssb};
 use fsb_engine::layers::Stop;
 use fsb_engine::loader::{Loaded, loaded_from};
+use fsb_engine::ResultId;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::{App, drop_later};
@@ -166,8 +167,8 @@ struct Job {
 /// A PCA or NMF run in the background.
 struct CompJob {
     method: Method,
-    /// On the full-size patterns, after the binned run (which `from` was).
-    full: Option<std::sync::Weak<Reduced>>,
+    /// On the full-size patterns, after the binned run: the number of the components that run made.
+    full: Option<ResultId>,
     stop: Arc<AtomicBool>,
     progress: Arc<fourd::Progress>,
     rx: mpsc::Receiver<Result<(Arc<Prepared>, Reduced), String>>,
@@ -261,12 +262,12 @@ struct ComJob {
 #[derive(Clone, Debug, PartialEq)]
 enum FullKey {
     /// A detector's image: which detector, its shape, the mask (as `RegionFor`), the full-size
-    /// data's identity.
-    Image { active: usize, shape: DetShape, mask: (bool, usize, bool), data: usize },
+    /// data's number.
+    Image { active: usize, shape: DetShape, mask: (bool, usize, bool), data: ResultId },
     /// The centre of mass (or DPC, by quadrants) over a detector's area.
-    Com { shape: DetShape, quadrants: bool, mask: (bool, usize, bool), data: usize },
+    Com { shape: DetShape, quadrants: bool, mask: (bool, usize, bool), data: ResultId },
     /// The sum of the patterns at a rectangle of scan positions.
-    Sum { r: [usize; 4], data: usize },
+    Sum { r: [usize; 4], data: ResultId },
 }
 
 enum FullOut {
@@ -275,6 +276,16 @@ enum FullOut {
     Sum(Vec<f64>),
     /// Stopped: not tried again for the same key.
     Stopped,
+}
+
+/// What the pattern picture was made from, by number, never by where it sits in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PatternFrom {
+    /// One pattern read from the file while the patterns are being held.
+    File,
+    /// The held data; a component of components; the full-size data; whether a rectangle's sum
+    /// at full size was ready.
+    Data { held: ResultId, comp: Option<(ResultId, usize)>, twin: Option<ResultId>, full_sum: bool },
 }
 
 /// A full-size result being made off the window's thread.
@@ -354,8 +365,8 @@ pub(crate) struct FourDUi {
     /// Rebuild the data from the first `rebuild_n` components.
     pub rebuild: bool,
     pub rebuild_n: usize,
-    /// What the held data is rebuilt from now: the components' identity and how many.
-    rebuilt_for: Option<(usize, usize)>,
+    /// What the held data is rebuilt from now: the components' number and how many.
+    rebuilt_for: Option<(ResultId, usize)>,
     /// Hot pixels of the held data, worked out once for it; and of data rebuilt from full-size
     /// components, at their binning.
     hot_mask: Option<(usize, Vec<bool>)>,
@@ -385,9 +396,9 @@ pub(crate) struct FourDUi {
     version: u64,
     pub pz: PanZoom,
     tex: Option<egui::TextureHandle>,
-    /// What the pattern texture shows: the scan positions picked (or all), the held data's
-    /// identity, the look (as a hash).
-    tex_for: Option<(Option<[usize; 4]>, usize, u64)>,
+    /// What the pattern texture shows: the scan positions picked (or all), what it was made from,
+    /// the look (as a hash).
+    tex_for: Option<(Option<[usize; 4]>, PatternFrom, u64)>,
     /// The scan positions whose patterns are summed on the pattern pane, clicked or dragged out on
     /// the scan image (rows `pick[0]..pick[2]`, columns `pick[1]..pick[3]`); `None` for all.
     pub pick: Option<[usize; 4]>,
@@ -1023,7 +1034,7 @@ impl App {
         if let Some(job) = &f.comp_job {
             match job.rx.try_recv() {
                 Ok(Ok((_prep, r))) if job.full.is_some() => {
-                    let follows = job.full.as_ref().zip(f.comps.as_ref()).is_some_and(|(w, c)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(c)));
+                    let follows = job.full.zip(f.comps.as_ref()).is_some_and(|(from, c)| from == c.id);
                     if follows {
                         f.comp_tex.clear();
                         f.tex_for = None;
@@ -1160,7 +1171,7 @@ impl App {
         // The data rebuilt from the first n components, in the held data's place: before the centre
         // of mass, DPC and SSB, which return early and were never given it.
         let want_rebuilt = match (&f.comps, f.rebuild) {
-            (Some(r), true) => Some((Arc::as_ptr(r) as usize, f.rebuild_n.clamp(1, r.patterns.len().max(1)))),
+            (Some(r), true) => Some((r.id, f.rebuild_n.clamp(1, r.patterns.len().max(1)))),
             _ => None,
         };
         if want_rebuilt != f.rebuilt_for {
@@ -1265,7 +1276,7 @@ impl App {
             let mut full_com: Option<Arc<FullOut>> = None;
             if fresh && f.com_job.is_none() {
                 if let (Some(twin), Some(cube)) = (f.twin(), f.cube.clone()) {
-                    let key = FullKey::Com { shape: shape.clone(), quadrants, mask: (f.cross, f.cross_width, f.hot), data: Arc::as_ptr(&twin) as usize };
+                    let key = FullKey::Com { shape: shape.clone(), quadrants, mask: (f.cross, f.cross_width, f.hot), data: twin.id() };
                     let (cross, hot, sh) = (f.cross.then_some(f.cross_width), f.hot, shape.clone());
                     full_com = f.full_result(0, key, ctx, move |st| {
                         let mask = twin_mask_of(&cube, &twin, cross, hot);
@@ -1385,7 +1396,7 @@ impl App {
         if same {
             // Made again from the full-size patterns once still, when the held copy is binned.
             let (Some(twin), Some(shape), Some(cube)) = (f.twin(), f.chosen_shape(), f.cube.clone()) else { return };
-            let key = FullKey::Image { active: f.active, shape: shape.clone(), mask: (f.cross, f.cross_width, f.hot), data: Arc::as_ptr(&twin) as usize };
+            let key = FullKey::Image { active: f.active, shape: shape.clone(), mask: (f.cross, f.cross_width, f.hot), data: twin.id() };
             if f.full_shown.as_ref() == Some(&key) {
                 return;
             }
@@ -1669,7 +1680,7 @@ impl App {
             })();
             let _ = tx.send(r);
         }));
-        f.comp_job = Some(CompJob { method, full: Some(Arc::downgrade(&comps)), stop, rx, progress });
+        f.comp_job = Some(CompJob { method, full: Some(comps.id), stop, rx, progress });
     }
 
     /// Drop everything held for the last 4D file, stopping its reading.
@@ -1822,12 +1833,12 @@ impl App {
         let full_sum = match (several.or(one), &twin, several.is_none() || summed.is_some()) {
             (Some(r), Some(t), true) => {
                 let t2 = t.clone();
-                f.full_result(1, FullKey::Sum { r, data: Arc::as_ptr(t) as usize }, ui.ctx(), move |st| t2.patterns_sum_while(r, &st).map(FullOut::Sum))
+                f.full_result(1, FullKey::Sum { r, data: t.id() }, ui.ctx(), move |st| t2.patterns_sum_while(r, &st).map(FullOut::Sum))
             }
             _ => None,
         };
         let full_sum = full_sum.filter(|o| matches!(**o, FullOut::Sum(_)));
-        let src = Arc::as_ptr(&held) as usize + comp.as_ref().map_or(0, |_| 1 + f.shown_comp.unwrap_or(0)) + twin.as_ref().map_or(0, |t| (Arc::as_ptr(t) as usize) << 1) + full_sum.as_ref().map_or(0, |_| 7919);
+        let src = PatternFrom::Data { held: held.id(), comp: comp.as_ref().map(|(r, c)| (r.id, *c)), twin: twin.as_ref().map(|t| t.id()), full_sum: full_sum.is_some() };
         let key = (f.pick, src, look_key);
         if (f.tex_for != Some(key) || f.tex.is_none()) && !waiting {
             let (img, hist) = match comp {
@@ -2082,7 +2093,7 @@ impl App {
             h.finish()
         };
         // Keyed apart from any held data's, which replaces it once read.
-        let key = (Some([at[0], at[1], at[0] + 1, at[1] + 1]), usize::MAX, look_key);
+        let key = (Some([at[0], at[1], at[0] + 1, at[1] + 1]), PatternFrom::File, look_key);
         if f.tex_for != Some(key) || f.tex.is_none() {
             let (img, hist) = pattern_picture(pat, cube.det, Spread::Counts { log: look.log }, lim, map);
             f.pat_hist = hist;
