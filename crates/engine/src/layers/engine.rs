@@ -247,6 +247,42 @@ struct Shared {
     timing: Mutex<Option<(Instant, Option<f64>)>>,
     pool: rayon::ThreadPool,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// The display statistics and shrunk copy last made for a few planes (`side_stats`).
+    sides: Mutex<Vec<Arc<SideStats>>>,
+}
+
+/// A plane's display statistics and, at full resolution, its 4 x 4 shrunk copy, kept for the
+/// plane itself: during a drag in a comparison the side that doesn't change, and the result shown
+/// when it is also a side, were worked out again for every result (the shrunk copy 60-120 ms a
+/// side at 16k).
+struct SideStats {
+    data: std::sync::Weak<Vec<f32>>,
+    full: bool,
+    sorted: Vec<f32>,
+    hist: Vec<u32>,
+    hist_range: (f32, f32),
+    small: (Vec<f32>, (usize, usize)),
+}
+
+/// How many planes' statistics are kept: a comparison's three sides and the result shown.
+const SIDES_KEPT: usize = 4;
+
+/// [`SideStats`] for `plane`: kept from before, or made and kept.
+fn side_stats(sh: &Shared, plane: &Plane, full: bool) -> Arc<SideStats> {
+    {
+        let mut kept = sh.sides.lock().unwrap();
+        kept.retain(|k| k.data.strong_count() > 0);
+        if let Some(k) = kept.iter().find(|k| k.full == full && k.data.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &plane.data))) {
+            return k.clone();
+        }
+    }
+    let (sorted, hist, hist_range) = display_stats(&plane.data, if full { 1 << 18 } else { 1 << 16 });
+    let small = if full { crate::loader::shrink4(&plane.data, plane.w, plane.h, 1) } else { (Vec::new(), (0, 0)) };
+    let k = Arc::new(SideStats { data: Arc::downgrade(&plane.data), full, sorted, hist, hist_range, small });
+    let mut kept = sh.sides.lock().unwrap();
+    kept.insert(0, k.clone());
+    kept.truncate(SIDES_KEPT);
+    k
 }
 
 pub struct Engine {
@@ -322,6 +358,7 @@ impl Engine {
             timing: Mutex::new(None),
             pool,
             wake,
+            sides: Mutex::new(Vec::new()),
         });
         let s2 = sh.clone();
         std::thread::Builder::new().name("layers".into()).spawn(move || worker(s2)).unwrap();
@@ -833,10 +870,9 @@ pub fn flat_top(lo: f32) -> f32 {
 }
 
 /// One version of the image for a comparison, with its statistics.
-fn compare_side(key: u64, plane: Plane, full: bool) -> CompareSide {
-    let (sorted, hist, hist_range) = display_stats(&plane.data, if full { 1 << 18 } else { 1 << 16 });
-    let small = if full { crate::loader::shrink4(&plane.data, plane.w, plane.h, 1) } else { (Vec::new(), (0, 0)) };
-    CompareSide { key, plane, sorted, hist, hist_range, small }
+fn compare_side(sh: &Shared, key: u64, plane: Plane, full: bool) -> CompareSide {
+    let k = side_stats(sh, &plane, full);
+    CompareSide { key, plane, sorted: k.sorted.clone(), hist: k.hist.clone(), hist_range: k.hist_range, small: k.small.clone() }
 }
 
 /// The image at the two points asked for, at this level. `trim` cuts a region's margin off:
@@ -857,16 +893,16 @@ fn compared(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, trim: 
     let full = level == Level::Full;
     Ok(Some(Compared {
         probe,
-        residual: compare_side(hash2(keys[b], (keys[a], "residual")), residual, full),
-        before: compare_side(keys[b], before, full),
-        after: compare_side(keys[a], after, full),
+        residual: compare_side(sh, hash2(keys[b], (keys[a], "residual")), residual, full),
+        before: compare_side(sh, keys[b], before, full),
+        after: compare_side(sh, keys[a], after, full),
     }))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [usize; 4], step: usize, errors: Vec<(u64, String)>, gen_id: u64, compare: Option<Compared>) {
-    let (sorted, hist, hist_range) = display_stats(&plane.data, if full { 1 << 18 } else { 1 << 16 });
-    let small = if full { crate::loader::shrink4(&plane.data, plane.w, plane.h, 1) } else { (Vec::new(), (0, 0)) };
+    let k = side_stats(sh, &plane, full);
+    let (sorted, hist, hist_range, small) = (k.sorted.clone(), k.hist.clone(), k.hist_range, k.small.clone());
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
