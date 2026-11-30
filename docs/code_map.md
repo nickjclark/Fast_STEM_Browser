@@ -78,7 +78,7 @@
 | Thumbnails and their cache; the thumbnail queue | `engine/src/thumb.rs`; `sched.rs` |
 | Full images, read-ahead, shrunk copies | `engine/src/loader.rs` |
 | Listing folders, online-only files, folder watching | `engine/src/listing.rs` |
-| Spectrum images: opening a file (`velox.rs`, Velox EELS; `eds.rs`, Velox EDS streams; `dm.rs`, DM), where a cube's numbers are (`store.rs`: in the file, in memory, as X-ray events, as components), sums and energy windows (`access.rs`), PCA and rebuilt cubes (`decompose.rs`) | `engine/src/spectrum/` |
+| Spectrum images: opening a file (`velox.rs`, Velox EELS; `eds.rs`, Velox EDS streams; `dm.rs`, DM), where a cube's numbers are (`store.rs`: in the file, in memory, as X-ray events, as components), sums and energy windows (`access.rs`), PCA and rebuilt cubes (`decompose.rs`), NMF through the 4D view's (`nmf.rs`) | `engine/src/spectrum/` |
 | Measuring, lattice fitting, metadata | `engine/src/measure.rs`, `lattice.rs`, `metadata.rs` |
 | 4D-STEM: reading MIB and HDF5 (file handles, a memory map for repeated passes), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |

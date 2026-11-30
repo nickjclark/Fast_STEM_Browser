@@ -271,3 +271,61 @@ fn a_dm_spectrum_image_reads_spectrum_by_spectrum() {
     assert!(im.scale.is_some_and(|s| (s - 2.0).abs() < 1e-6) && im.unit == "nm");
 }
 
+
+// ---------------------------------------------------------------- NMF
+
+/// Three known spectra (peaks at channels 10, 30 and 50 on a small background), each with a map.
+fn known(c: usize, e: usize) -> f32 {
+    let centre = [10.0, 30.0, 50.0][c];
+    (100.0 * (-((e as f32 - centre) / 4.0).powi(2)).exp()) + 1.0
+}
+
+fn amount(c: usize, x: usize, y: usize) -> f32 {
+    match c {
+        0 => 1.0 + x as f32,
+        1 => 1.0 + y as f32,
+        _ => 1.0 + ((x * 7 + y * 3) % 5) as f32,
+    }
+}
+
+#[test]
+fn nmf_finds_the_spectra_a_cube_is_made_of() {
+    let (nx, ny, ne) = (12, 10, 64);
+    let v = |x: usize, y: usize, e: usize| (0..3).map(|c| amount(c, x, y) * known(c, e)).sum::<f32>();
+    let p = tmp("nmf.dm3");
+    write_dm3(&p, nx, ny, ne, v);
+    let f = open(&p).unwrap();
+    let s = &f.signals[0];
+    let r = nmf(s, &PcaRegion::full(s), 1, 3, GB, &fsb_engine::layers::Stop::never()).unwrap();
+    assert_eq!((r.spectra.len(), r.maps.len(), r.bin), (3, 3, 1));
+    assert!(r.spectra.iter().all(|sp| sp.len() == ne && sp.iter().all(|v| *v >= 0.0)));
+    assert!(r.maps.iter().all(|m| m.len() == nx * ny && m.iter().all(|v| *v >= 0.0)));
+    // The cube is made again closely.
+    let mut worst = 0f32;
+    for y in 0..ny {
+        for x in 0..nx {
+            for e in 0..ne {
+                let fit: f32 = (0..3).map(|k| r.maps[k][y * nx + x] * r.spectra[k][e]).sum();
+                worst = worst.max((fit - v(x, y, e)).abs() / v(x, y, e));
+            }
+        }
+    }
+    assert!(worst < 0.05, "worst relative misfit {worst}");
+    // Each component's peak is at one of the known peaks, each found once.
+    let mut peaks: Vec<usize> = r.spectra.iter().map(|sp| (0..ne).max_by(|a, b| sp[*a].total_cmp(&sp[*b])).unwrap()).collect();
+    peaks.sort();
+    assert_eq!(peaks, [10, 30, 50]);
+    // As components, the cube reads like the original.
+    let c = s.from_components(r.energy.clone(), r.spectra.clone(), r.maps.clone(), "NMF").unwrap();
+    let a = s.sum_spectrum(Rect::full(nx, ny), GB, &Control::none()).unwrap();
+    let b = c.sum_spectrum(Rect::full(nx, ny), GB, &Control::none()).unwrap();
+    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() / a < 0.05));
+
+    // On a rectangle and an energy range only, binned in pairs.
+    let part = PcaRegion { rect: Rect { x: 2, y: 1, w: 6, h: 5 }, channels: 20..60 };
+    let r = nmf(s, &part, 2, 2, GB, &fsb_engine::layers::Stop::never()).unwrap();
+    assert_eq!((r.maps[0].len(), r.spectra[0].len(), r.energy.channels), (30, 20, 20));
+    assert_eq!(r.energy, binned_axis(&s.energy, &(20..60), 2));
+    // Too little memory is refused.
+    assert!(matches!(nmf(s, &PcaRegion::full(s), 1, 3, 1000, &fsb_engine::layers::Stop::never()), Err(SpectrumError::OverMemory { .. })));
+}

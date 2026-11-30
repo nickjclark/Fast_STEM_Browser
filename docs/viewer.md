@@ -372,19 +372,29 @@ differently. The right column starts collapsed, as for 4D-STEM.
   - **Wheel** on the spectrum zooms the energy axis about the pointer; **Fit** or a double-click
     shows all of it. **Log** shows counts on a log scale (on at first for EDS, whose noise peak
     near 0 keV dwarfs the X-ray lines).
-- **Decompose › PCA**: PCA of the whole scan, as HyperSpy's `decomposition(normalize_poissonian_noise=True)`
-  (without the weighting, and saying so, when the data has negative values). EDS channels are
-  added in pairs first, for speed. A strip under the panes shows the scree plot and each
-  component's map with its share of the variance; click one to see its map as the image and its
-  spectrum on the left, again to go back.
-  - **Components** sets how many to use; the suggested number is a guide only (it is known to be
-    unreliable on real EELS). **Rebuild from n** puts the data rebuilt from that many components
-    in place of the data: spectra, sums and windows all come from it.
-  - As a guide on this PC: 0.8 s for 78 × 81 × 2048, 10 s for a 771 × 732 EDS scan.
+- **Decompose** finds components, by **PCA** or **NMF**. A strip under the panes shows each
+  component's map with its share; click one to see its map as the image and its spectrum on the
+  left, again to go back.
+  - **PCA** is HyperSpy's `decomposition(normalize_poissonian_noise=True)` (without the
+    weighting, and saying so, when the data has negative values). The strip starts with the scree
+    plot; shares are of the variance. The suggested number is a guide only (it is known to be
+    unreliable on real EELS).
+  - **NMF** finds **Components** parts that are never negative, which often look like real
+    spectra (the 4D view's NMF, on the graphics card when there is one). Values below zero are
+    taken as zero, and it says so; shares are of the fitted counts.
+  - **In the rectangle** runs on the rectangle dragged on the image only; **In the energy window**
+    on the window's energies only. Many channels (EDS's 4096) are added in pairs first, and NMF
+    adds more together when the spectra don't fit in memory; the menu says when.
+  - **Rebuild from n** (components of the whole image only) puts the data rebuilt from that many
+    components in place of the data: spectra, sums and windows all come from it.
+  - As a guide on this PC: PCA 0.8 s and NMF of 4 components 0.9 s for 78 × 81 × 2048; for a
+    771 × 732 EDS scan, PCA 12 s and NMF 3 s. EDS spectra of single positions hold only a few
+    dozen X-rays, so NMF of a whole EDS scan fits poorly (the misfit is shown): use a smaller
+    energy window around the lines of interest.
 - **Work in the background** (opening, decoding EDS, the energy table, PCA) shows at the bottom
   left of the panes with its progress and **Stop**. Sums and windows are made in the background
   too: the image on screen stays until the new one is ready.
-- Not yet: NMF and other blind source separation, zero-loss alignment, background subtraction,
+- Not yet: other blind source separation (ICA), zero-loss alignment, background subtraction,
   peak finding and X-ray line labels.
 
 ### 4D-STEM

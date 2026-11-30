@@ -10,9 +10,10 @@
 //!   image follows it live. With an energy table (`EnergyIndex`) that has had to skip channels,
 //!   the window's edges snap to stored channels while dragging and the exact image is made once
 //!   it is let go. Wheel zooms the energy axis; double-click shows all of it.
-//! - PCA (`spectrum::decompose`), on the whole scan, in the background: the scree plot and each
-//!   component's map and spectrum in a strip under the panes; Rebuild from n puts the cube rebuilt
-//!   from n components in place of the data.
+//! - PCA (`spectrum::decompose`) or NMF (`spectrum::nmf`, the 4D view's NMF), on the whole scan or
+//!   the rectangle picked, over every channel or the energy window, in the background: each
+//!   component's map and spectrum in a strip under the panes (with PCA's scree plot); Rebuild from
+//!   n puts the cube rebuilt from n components in place of the data.
 //!
 //! Every read, sum, window and PCA runs off the window's thread (`fsb_engine::task::Task`).
 
@@ -23,7 +24,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use fsb_engine::loader::{Loaded, loaded_from};
-use fsb_engine::spectrum::{self as sp, Control, EelsSignal, EnergyAxis, EnergyIndex, LossKind, PcaRegion, SpectrumDecomposition, SpectrumSettings};
+use fsb_engine::spectrum::{self as sp, Control, EelsSignal, EnergyAxis, EnergyIndex, LossKind, PcaRegion, SpectrumSettings};
 use fsb_engine::task::{Poll, Task};
 
 use crate::App;
@@ -57,10 +58,75 @@ struct Curve {
     v: Arc<Vec<f64>>,
 }
 
-/// The components of a PCA, and their maps as small pictures.
-struct Comps {
-    d: Arc<SpectrumDecomposition>,
+/// Components found by PCA or NMF, over `rect` and on `energy`, and their maps as small pictures.
+pub(crate) struct Comps {
+    method: &'static str,
+    rect: sp::Rect,
+    energy: EnergyAxis,
+    spectra: Vec<Vec<f32>>,
+    maps: Vec<Vec<f32>>,
+    /// Each component's share: of the variance (PCA) or of the fitted counts (NMF).
+    share: Vec<f64>,
+    /// PCA: every component's share, for the scree plot.
+    scree: Vec<f64>,
+    /// PCA: the suggested count and how far to trust it.
+    suggested: Option<(usize, String)>,
+    notes: Vec<String>,
     tex: Vec<egui::TextureHandle>,
+}
+
+/// The most components kept for the strip and for rebuilding.
+const MOST_COMPS: usize = 32;
+
+/// The PCA of `region` of `s`, as components (Poisson weighting unless the data has negative
+/// values; many channels, as EDS has, binned to at most 2048).
+fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, String> {
+    let bin = region.channels.len().div_ceil(2048).max(1);
+    let lim = limit();
+    let run = |poisson: bool| {
+        let settings = SpectrumSettings { poisson: sp::Setting::Value(poisson), memory_limit: lim, ..SpectrumSettings::default() };
+        sp::decompose_binned(s, region, bin, &settings, ctl)
+    };
+    let d = match run(true) {
+        Err(sp::SpectrumError::Invalid(_)) => run(false).map(|mut d| {
+            d.notes.push("Without Poisson weighting: the data has negative values.".into());
+            d
+        }),
+        r => r,
+    }
+    .map_err(|e| e.to_string())?;
+    let kept = d.kept().min(MOST_COMPS);
+    let scree = d.explained_ratio();
+    let mut notes = d.notes.clone();
+    if d.bin > 1 {
+        notes.push(format!("Every {} channels added into one.", d.bin));
+    }
+    Ok(Comps {
+        method: "PCA",
+        rect: d.region.rect,
+        energy: d.energy.clone(),
+        spectra: (0..kept).map(|k| d.component(k).unwrap_or_default()).collect(),
+        maps: (0..kept).map(|k| d.loading(k).unwrap_or_default()).collect(),
+        share: scree.iter().take(kept).copied().collect(),
+        scree,
+        suggested: Some((d.advice.count.clamp(1, kept), d.advice.note.clone())),
+        notes,
+        tex: Vec::new(),
+    })
+}
+
+/// NMF with `k` components of `region` of `s` (many channels binned to at most 2048).
+fn run_nmf(s: &EelsSignal, region: &PcaRegion, k: usize, stop: &fsb_engine::layers::Stop) -> Result<Comps, String> {
+    let bin = region.channels.len().div_ceil(2048).max(1);
+    let r = sp::nmf(s, region, bin, k, limit(), stop).map_err(|e| e.to_string())?;
+    let mut notes = r.notes;
+    if let Some(m) = r.misfit {
+        notes.push(format!("Misfit {:.2} % of the data, on the {}, {:.1} s.", m * 100.0, r.on, r.secs));
+    }
+    if r.bin > 1 {
+        notes.push(format!("Every {} channels added into one.", r.bin));
+    }
+    Ok(Comps { method: "NMF", rect: r.rect, energy: r.energy, spectra: r.spectra, maps: r.maps, share: r.share, scree: Vec::new(), suggested: None, notes, tex: Vec::new() })
 }
 
 /// What a drag on the spectrum is doing: making a window from an energy, moving the window (by
@@ -113,9 +179,12 @@ pub(crate) struct SpecUi {
     /// The image being drawn is the spectrum view's.
     pub image_pane: bool,
     version: u64,
-    /// PCA: running, done, and the component shown as the image.
-    pca_job: Option<Task<Result<SpectrumDecomposition, String>>>,
+    /// PCA or NMF: running, done, and the component shown as the image.
+    pca_job: Option<Task<Result<Comps, String>>>,
     comps: Option<Comps>,
+    /// PCA and NMF on the rectangle picked only, and on the energy window only.
+    pub in_rect: bool,
+    pub in_window: bool,
     pub shown_comp: Option<usize>,
     comp_shown: Option<usize>,
     pub count: usize,
@@ -170,7 +239,7 @@ impl SpecUi {
         add("Opening", of(&self.open_job));
         add("Decoding EDS", of(&self.load_job));
         add("Energy table", of(&self.index_job));
-        add("PCA", of(&self.pca_job));
+        add("Decomposing", of(&self.pca_job));
         out
     }
 }
@@ -331,10 +400,13 @@ impl App {
         // The PCA finished.
         if let Some(t) = &mut f.pca_job {
             match t.poll() {
-                Poll::Done(Ok(d)) => {
+                Poll::Done(Ok(c)) => {
                     f.pca_job = None;
-                    f.count = d.advice.count.clamp(1, d.kept());
-                    f.comps = Some(Comps { d: Arc::new(d), tex: Vec::new() });
+                    if let Some((n, _)) = c.suggested {
+                        f.count = n;
+                    }
+                    f.count = f.count.clamp(1, c.spectra.len().max(1));
+                    f.comps = Some(c);
                     f.shown_comp = None;
                     f.rebuild = None;
                 }
@@ -351,7 +423,7 @@ impl App {
         if want_rebuilt != f.rebuilt_for {
             let (Some(orig), Some(c)) = (f.orig.clone(), f.comps.as_ref()) else { return };
             let next = match want_rebuilt {
-                Some(n) => match c.d.rebuilt(&orig, n.clamp(1, c.d.kept())) {
+                Some(n) => match rebuilt(&orig, c, n) {
                     Ok(r) => Arc::new(r),
                     Err(e) => {
                         f.error = Some(e.to_string());
@@ -426,7 +498,8 @@ impl App {
         // A component's map as the image.
         if let (Some(k), Some(c)) = (f.shown_comp, f.comps.as_ref()) {
             if f.comp_shown != Some(k) {
-                if let Ok(m) = c.d.loading(k) {
+                if let (Some(m), Some(s)) = (c.maps.get(k), f.orig.as_ref()) {
+                    let m = whole_map(m, c.rect, s.nx, s.ny);
                     f.comp_shown = Some(k);
                     f.shown_win = None;
                     self.spectrum_show(m);
@@ -501,6 +574,9 @@ impl App {
         let f = &mut self.spec;
         // EDS counts at the lowest energies (the detector's noise peak) dwarf the X-ray lines.
         f.log = s.kind == LossKind::Eds;
+        if f.count == 0 {
+            f.count = 4;
+        }
         f.orig = Some(s.clone());
         f.sig = Some(s);
         f.data_changed();
@@ -567,8 +643,8 @@ impl App {
         let f = &self.spec;
         let s = f.sig.as_ref()?;
         let from = f.rebuilt_for.map_or(String::new(), |n| format!("  ·  rebuilt from {n}"));
-        if let (Some(k), Some(_)) = (f.comp_shown, &f.comps) {
-            return Some(format!("PCA {}", k + 1));
+        if let (Some(k), Some(c)) = (f.comp_shown, &f.comps) {
+            return Some(format!("{} {}", c.method, k + 1));
         }
         let e = &s.energy;
         let name = match &f.shown_win {
@@ -638,8 +714,8 @@ impl App {
             }
         }
         if let (Some(k), Some(c)) = (f.shown_comp, &f.comps) {
-            if let Ok(v) = c.d.component(k) {
-                return Some((Curve { axis: c.d.energy.clone(), v: Arc::new(v.iter().map(|&x| x as f64).collect()) }, format!("PCA {}", k + 1)));
+            if let Some(v) = c.spectra.get(k) {
+                return Some((Curve { axis: c.energy.clone(), v: Arc::new(v.iter().map(|&x| x as f64).collect()) }, format!("{} {}", c.method, k + 1)));
             }
         }
         match f.pick {
@@ -927,12 +1003,14 @@ impl App {
         let ctx = ui.ctx().clone();
         let f = &mut self.spec;
         let Some(c) = f.comps.as_mut() else { return };
-        let d = c.d.clone();
-        // The scree plot: each component's share of the variance, log scale.
-        let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(200.0, rect.height() - 16.0));
+        // PCA: the scree plot, each component's share of the variance, log scale.
+        let wide = if c.scree.is_empty() { 0.0 } else { 200.0 };
+        let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(wide, rect.height() - 16.0));
         let painter = ui.painter_at(scree);
-        painter.rect_filled(scree, 2.0, p.bgv);
-        let ratio = d.explained_ratio();
+        if wide > 0.0 {
+            painter.rect_filled(scree, 2.0, p.bgv);
+        }
+        let ratio = c.scree.clone();
         let n = ratio.len().min(40);
         let logs: Vec<f64> = ratio[..n].iter().map(|r| r.max(1e-12).log10()).collect();
         let (lo, hi) = logs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
@@ -943,20 +1021,23 @@ impl App {
             let col = if k < f.count { p.accent } else { p.text2 };
             painter.circle_filled(Pos2::new(x, y), 2.2, col);
         }
-        painter.text(scree.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "Scree (log)", egui::FontId::proportional(10.0), p.text3);
+        if wide > 0.0 {
+            painter.text(scree.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "Scree (log)", egui::FontId::proportional(10.0), p.text3);
+        }
         // The maps.
-        let kept = d.kept().min(32);
+        let kept = c.maps.len().min(MOST_COMPS);
         if c.tex.len() < kept {
             for k in c.tex.len()..kept {
-                let m = d.loading(k).unwrap_or_default();
+                let m = &c.maps[k];
                 let (lo, hi) = m.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
                 let g: Vec<u8> = m.iter().map(|&v| (((v - lo) / (hi - lo).max(1e-30)) * 255.0) as u8).collect();
-                let (w, h) = (d.region.rect.w, d.region.rect.h);
+                let (w, h) = (c.rect.w, c.rect.h);
                 let img = egui::ColorImage::from_gray([w, h], &g);
                 c.tex.push(ctx.load_texture(format!("spectrum comp {k}"), img, egui::TextureOptions::LINEAR));
             }
         }
-        let strip = Rect::from_min_max(Pos2::new(scree.right() + 8.0, rect.top()), rect.max);
+        let strip = Rect::from_min_max(Pos2::new(if wide > 0.0 { scree.right() + 8.0 } else { rect.left() + 8.0 }, rect.top()), rect.max);
+        let ratio = c.share.clone();
         let mut clicked = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
             egui::ScrollArea::horizontal().id_salt("spectrum comps").show(ui, |ui| {
@@ -1011,56 +1092,89 @@ impl App {
         let f = &mut self.spec;
         ui.menu_button("Decompose", |ui| {
             let busy = f.pca_job.is_some();
-            if ui.add_enabled(!busy && f.orig.is_some(), egui::Button::new("PCA")).on_hover_text("PCA of the whole scan").clicked() {
-                if let Some(s) = f.orig.clone() {
-                    // Many channels (EDS) are binned to at most 2048 for speed.
-                    let bin = s.ne.div_ceil(2048).max(1);
-                    let lim = limit();
-                    f.pca_job = Some(Task::spawn(crate::repaint(&ctx), move |cx| {
-                        with_control(cx, |ctl| {
-                            let region = PcaRegion::full(&s);
-                            let run = |poisson: bool| {
-                                let settings = SpectrumSettings { poisson: sp::Setting::Value(poisson), memory_limit: lim, ..SpectrumSettings::default() };
-                                sp::decompose_binned(&s, &region, bin, &settings, ctl)
-                            };
-                            // Poisson weighting needs counts that aren't negative: without it otherwise.
-                            match run(true) {
-                                Err(sp::SpectrumError::Invalid(_)) => run(false).map(|mut d| {
-                                    d.notes.push("Without Poisson weighting: the data has negative values.".into());
-                                    d
-                                }),
-                                r => r,
-                            }
-                            .map_err(|e| e.to_string())
-                        })
-                    }));
+            let rect_ok = f.pick.is_some_and(|r| r.w >= 2 && r.h >= 2);
+            ui.add_enabled(rect_ok, egui::Checkbox::new(&mut f.in_rect, "In the rectangle")).on_hover_text("Only the rectangle dragged on the image");
+            ui.add_enabled(f.window.is_some(), egui::Checkbox::new(&mut f.in_window, "In the energy window")).on_hover_text("Only the energies in the window");
+            ui.horizontal(|ui| {
+                ui.label("Components");
+                ui.add(egui::DragValue::new(&mut f.count).range(1..=MOST_COMPS));
+            });
+            let region = f.orig.clone().map(|s| {
+                let rect = f.pick.filter(|r| f.in_rect && r.w >= 2 && r.h >= 2).unwrap_or(sp::Rect::full(s.nx, s.ny));
+                let channels = match f.window.filter(|_| f.in_window) {
+                    Some((a, b)) => s.energy.channels_between(a, b),
+                    None => 0..s.ne,
+                };
+                (s, PcaRegion { rect, channels })
+            });
+            ui.horizontal(|ui| {
+                let can = !busy && region.is_some();
+                let pca = ui.add_enabled(can, egui::Button::new("PCA")).on_hover_text("Components by PCA");
+                let nmf = ui.add_enabled(can, egui::Button::new("NMF")).on_hover_text(format!("{} components by NMF", f.count));
+                let Some((s, region)) = region.clone() else { return };
+                let job = if pca.clicked() {
+                    Some(Task::spawn(crate::repaint(&ctx), move |cx| with_control(cx, |ctl| run_pca(&s, &region, ctl))))
+                } else if nmf.clicked() {
+                    let k = f.count;
+                    Some(Task::spawn(crate::repaint(&ctx), move |cx| {
+                        let p = cx.progress();
+                        fsb_engine::fourd::in_background_with(Some(p), || run_nmf(&s, &region, k, &cx.stop()))
+                    }))
+                } else {
+                    None
+                };
+                if let Some(j) = job {
+                    f.pca_job = Some(j);
                     f.comps = None;
                     f.shown_comp = None;
                     f.rebuild = None;
-                    ui.close();
                 }
-            }
+            });
             if let Some(c) = &f.comps {
                 ui.separator();
-                let kept = c.d.kept();
-                ui.horizontal(|ui| {
-                    ui.label("Components");
-                    ui.add(egui::DragValue::new(&mut f.count).range(1..=kept));
-                });
-                ui.label(RichText::new(format!("Suggested {} (a guide only)", c.d.advice.count)).size(11.0)).on_hover_text(&c.d.advice.note);
+                ui.label(RichText::new(format!("{}: {} components", c.method, c.spectra.len())).size(11.5));
+                if let Some((n, note)) = &c.suggested {
+                    ui.label(RichText::new(format!("Suggested {n} (a guide only)")).size(11.0)).on_hover_text(note);
+                }
+                let whole = f.orig.as_ref().is_some_and(|s| c.rect == sp::Rect::full(s.nx, s.ny));
+                let n = f.count.min(c.spectra.len());
                 let mut on = f.rebuild.is_some();
-                if ui.checkbox(&mut on, format!("Rebuild from {}", f.count)).on_hover_text("Use the data rebuilt from these components").changed() {
-                    f.rebuild = on.then_some(f.count);
+                let tip = if whole { "Use the data rebuilt from these components" } else { "Only from components of the whole image" };
+                if ui.add_enabled(whole, egui::Checkbox::new(&mut on, format!("Rebuild from {n}"))).on_hover_text(tip).changed() {
+                    f.rebuild = on.then_some(n);
                 }
-                if f.rebuild.is_some() && f.rebuild != Some(f.count) {
-                    f.rebuild = Some(f.count);
+                if f.rebuild.is_some() && f.rebuild != Some(n) {
+                    f.rebuild = Some(n);
                 }
-                for n in &c.d.notes {
+                for n in &c.notes {
                     ui.label(RichText::new(n).size(11.0));
                 }
             }
         });
     }
+}
+
+/// The cube rebuilt from the first `n` of `c` (made over the whole scan of `orig`).
+fn rebuilt(orig: &EelsSignal, c: &Comps, n: usize) -> Result<EelsSignal, String> {
+    if c.rect != sp::Rect::full(orig.nx, orig.ny) {
+        return Err("Only components of the whole image can be rebuilt".into());
+    }
+    let n = n.clamp(1, c.spectra.len());
+    orig.from_components(c.energy.clone(), c.spectra[..n].to_vec(), c.maps[..n].to_vec(), &format!("rebuilt from {n}")).map_err(|e| e.to_string())
+}
+
+/// A map of `rect` as an image of the whole scan, the rest at the map's lowest value.
+fn whole_map(m: &[f32], rect: sp::Rect, nx: usize, ny: usize) -> Vec<f32> {
+    if rect == sp::Rect::full(nx, ny) {
+        return m.to_vec();
+    }
+    let lo = m.iter().copied().fold(f32::INFINITY, f32::min);
+    let mut out = vec![if lo.is_finite() { lo } else { 0.0 }; nx * ny];
+    for (r, row) in m.chunks(rect.w).enumerate().take(rect.h) {
+        let at = (rect.y + r) * nx + rect.x;
+        out[at..at + rect.w].copy_from_slice(row);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1075,6 +1189,14 @@ mod tests {
         assert_eq!(label(0.25, 0.05), "0.25");
         assert_eq!(label(-0.0, 1.0), "0");
         assert_eq!(count_label(25_000.0), "25k");
+    }
+
+    #[test]
+    fn a_rectangle_map_sits_in_its_place() {
+        let m = [5.0, 6.0, 7.0, 8.0];
+        let r = sp::Rect { x: 1, y: 1, w: 2, h: 2 };
+        assert_eq!(whole_map(&m, r, 4, 3), [5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 6.0, 5.0, 5.0, 7.0, 8.0, 5.0]);
+        assert_eq!(whole_map(&m, sp::Rect::full(2, 2), 2, 2), m);
     }
 
     #[test]

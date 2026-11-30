@@ -15,6 +15,7 @@ mod access;
 mod decompose;
 mod dm;
 mod eds;
+mod nmf;
 mod store;
 mod velox;
 
@@ -23,6 +24,7 @@ use std::ops::Range;
 
 pub use access::{EnergyIndex, WindowInfo};
 pub use eds::EdsStreams;
+pub use nmf::{SpectrumNmf, nmf};
 pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned};
 pub use fsb_pca::{Control, Setting};
 pub use fsb_pca::spectrum::SpectrumSettings;

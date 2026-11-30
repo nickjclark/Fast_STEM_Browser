@@ -7,7 +7,8 @@
 //!
 //! Prints the time each step took and the memory the decoded cube takes. With `SPECTRUM_PCA` set,
 //! also times the viewer's PCA of the whole scan (channels binned to at most 2048, Poisson
-//! weighting) and of the cube rebuilt from 5 components.
+//! weighting) and of the cube rebuilt from 5 components, and its NMF with 4 components (the 4D
+//! view's NMF; also on a quarter of the scan and the middle half of the channels).
 
 use std::path::Path;
 use std::time::Instant;
@@ -78,6 +79,22 @@ fn check(out: &Path, path: &Path, k: usize, s: &EelsSignal, open_s: f64) -> serd
                 println!("  PCA (bin {bin}): {pca_s:.2} s, {} kept, suggested {}; rebuilt from 5 and its whole window {:.3} s ({} values)", d.kept(), d.advice.count, t.elapsed().as_secs_f64(), w.len());
             }
             Err(e) => println!("  PCA: {e}"),
+        }
+        let stop = fsb_engine::layers::Stop::never();
+        let quarter = PcaRegion { rect: Rect { x: s.nx / 4, y: s.ny / 4, w: (s.nx / 2).max(2), h: (s.ny / 2).max(2) }, channels: s.ne / 4..s.ne * 3 / 4 };
+        for (what, region) in [("whole", PcaRegion::full(s)), ("quarter", quarter)] {
+            let t = Instant::now();
+            match nmf(s, &region, bin, 4, 4 << 30, &stop) {
+                Ok(r) => println!(
+                    "  NMF 4 ({what}, bin {}): {:.2} s on the {}, misfit {:.3} %, shares {:?}",
+                    r.bin,
+                    t.elapsed().as_secs_f64(),
+                    r.on,
+                    r.misfit.unwrap_or(f64::NAN) * 100.0,
+                    r.share.iter().map(|v| (v * 1000.0).round() / 1000.0).collect::<Vec<_>>()
+                ),
+                Err(e) => println!("  NMF ({what}): {e}"),
+            }
         }
     }
     json!({"file": path.display().to_string(), "index": k, "title": s.title, "nx": s.nx, "ny": s.ny, "ne": s.ne,

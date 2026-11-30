@@ -988,8 +988,8 @@ impl Held {
     }
 
     /// Held data from numbers already pixel by pixel (`det` pixels, each a run over the scan).
-    #[cfg(test)]
-    pub(crate) fn from_f32(scan: [usize; 2], det: [usize; 2], data: Vec<f32>) -> Self {
+    /// Spectrum images use it for NMF (`spectrum::nmf`): each energy channel a pattern pixel.
+    pub fn from_f32(scan: [usize; 2], det: [usize; 2], data: Vec<f32>) -> Self {
         let n = scan[0] * scan[1];
         let mean = data.chunks(n).map(|r| r.iter().sum::<f32>() / n as f32).collect();
         Held { id: crate::ResultId::fresh(), scan, det, bin: 1, mean, data: HeldData::F32(data), unread: (0, None), totals: None }

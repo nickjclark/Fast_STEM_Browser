@@ -24,11 +24,11 @@ impl PcaRegion {
 }
 
 /// Spectra of a region, read from the file in scan order, `bin` channels added into one.
-struct RegionRows<'a> {
-    signal: &'a EelsSignal,
-    rect: Rect,
-    channels: Range<usize>,
-    bin: usize,
+pub(super) struct RegionRows<'a> {
+    pub signal: &'a EelsSignal,
+    pub rect: Rect,
+    pub channels: Range<usize>,
+    pub bin: usize,
 }
 
 impl RowSource for RegionRows<'_> {
