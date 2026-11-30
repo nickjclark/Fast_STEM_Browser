@@ -4,7 +4,8 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+
+use fsb_engine::task::{Poll, Task};
 
 use crate::App;
 
@@ -23,7 +24,8 @@ pub(crate) fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
 }
 
 /// A save in progress: what it will say when done. Several can be in progress at once.
-pub(crate) type CsvJob = Receiver<Result<PathBuf, String>>;
+/// `None` when no file was chosen.
+pub(crate) type CsvJob = Task<Option<Result<PathBuf, String>>>;
 
 impl App {
     /// Ask where to save `text`, offering `<image name>_<what>.csv` beside the image, and save it
@@ -35,21 +37,17 @@ impl App {
             d = d.set_directory(dir);
         }
         let future = d.save_file();
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            if let Some(path) = pollster::block_on(future).map(|h| h.path().to_path_buf()) {
-                // The dialog asked about replacing.
-                let r = fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
-                    w.write_all(text.as_bytes())?;
-                    Ok(())
-                })
-                .map_err(|e| e.to_string());
-                let _ = tx.send(r);
-            }
-            ctx.request_repaint();
+        let task = Task::spawn(crate::repaint(&self.ctx), move |_| {
+            let path = pollster::block_on(future).map(|h| h.path().to_path_buf())?;
+            // The dialog asked about replacing.
+            let r = fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
+                w.write_all(text.as_bytes())?;
+                Ok(())
+            })
+            .map_err(|e| e.to_string());
+            Some(r)
         });
-        self.csv_jobs.push(rx);
+        self.csv_jobs.push(task);
     }
 
     /// Once a frame: say how each CSV save went, a failure as an error.
@@ -63,17 +61,17 @@ impl App {
 /// What the saves that have ended say, and whether each failed; those ended are taken off `jobs`.
 fn finished(jobs: &mut Vec<CsvJob>) -> Vec<(String, bool)> {
     let mut said = Vec::new();
-    jobs.retain(|rx| match rx.try_recv() {
-        Ok(Ok(p)) => {
+    jobs.retain_mut(|t| match t.poll() {
+        Poll::Done(Some(Ok(p))) => {
             said.push((format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false));
             false
         }
-        Ok(Err(e)) => {
+        Poll::Done(Some(Err(e))) => {
             said.push((format!("Could not save: {e}"), true));
             false
         }
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
-        Err(std::sync::mpsc::TryRecvError::Empty) => true,
+        Poll::Done(None) | Poll::Lost => false,
+        Poll::Running => true,
     });
     said
 }
@@ -90,15 +88,30 @@ mod tests {
 
     #[test]
     fn each_save_says_how_it_went_and_a_failure_is_an_error() {
+        use std::sync::mpsc::channel;
+        // Each save waits for its answer on a channel, to end when told.
+        let gated = |rx: std::sync::mpsc::Receiver<Result<PathBuf, String>>| Task::spawn(|| {}, move |_| rx.recv().ok());
         let (a, ra) = channel();
         let (b, rb) = channel();
-        let mut jobs = vec![ra, rb];
+        let mut jobs = vec![gated(ra), gated(rb)];
         assert!(finished(&mut jobs).is_empty());
         // The second ends first; the first still gets its say.
         b.send(Err("disk full".into())).unwrap();
-        assert_eq!(finished(&mut jobs), [("Could not save: disk full".to_string(), true)]);
+        assert_eq!(until_said(&mut jobs), [("Could not save: disk full".to_string(), true)]);
         a.send(Ok(PathBuf::from("x/t.csv"))).unwrap();
-        assert_eq!(finished(&mut jobs), [("Saved t.csv".to_string(), false)]);
+        assert_eq!(until_said(&mut jobs), [("Saved t.csv".to_string(), false)]);
         assert!(jobs.is_empty());
+    }
+
+    /// What the saves say once one has ended (each runs on its own thread).
+    fn until_said(jobs: &mut Vec<CsvJob>) -> Vec<(String, bool)> {
+        for _ in 0..2000 {
+            let said = finished(jobs);
+            if !said.is_empty() {
+                return said;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Vec::new()
     }
 }

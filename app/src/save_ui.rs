@@ -3,13 +3,14 @@
 //! `fsb_engine::export`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fsb_engine::export::{self, Capture, Format, Outcome, Request, Status, TiffType, What};
 use fsb_engine::layers::ImageInfo;
+use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, RichText};
 use fsb_save::IfExists;
 
@@ -61,15 +62,15 @@ impl Kind {
 }
 
 /// Save work under way.
-struct Task {
+struct Saving {
     label: String,
     /// Files it writes, one after another.
     files: usize,
     /// What to say when it has put a picture on the clipboard.
     copied: &'static str,
     status: Status,
-    cancel: Arc<AtomicBool>,
-    rx: Receiver<Result<Outcome, String>>,
+    /// The work; Cancel stops it.
+    work: Task<Result<Outcome, String>>,
     /// Files written so far: they stay when a later one fails or is cancelled.
     saved: Arc<AtomicUsize>,
 }
@@ -101,8 +102,8 @@ struct SaveTest {
 #[derive(Default)]
 pub struct SavePanel {
     dialog: Option<Dialog>,
-    picking: Option<(Receiver<Option<PathBuf>>, Picking)>,
-    task: Option<Task>,
+    picking: Option<(Task<Option<PathBuf>>, Picking)>,
+    task: Option<Saving>,
     /// Chosen in a right-click menu, to carry out once the frame has been drawn.
     wanted: Option<Wanted>,
     pub(crate) message: Option<(String, bool, Instant)>,
@@ -165,10 +166,10 @@ impl SavePanel {
     }
 
     /// The app is ending: stop a running save and give it a moment to remove its temporary file.
-    pub fn stop_for_exit(&self) {
-        if let Some(t) = &self.task {
-            t.cancel.store(true, Ordering::Relaxed);
-            let _ = t.rx.recv_timeout(Duration::from_secs(5));
+    pub fn stop_for_exit(&mut self) {
+        if let Some(t) = &mut self.task {
+            t.work.stop();
+            let _ = t.work.wait(Duration::from_secs(5));
         }
     }
 }
@@ -316,15 +317,14 @@ impl App {
     /// Run the saves one after another on a background thread, stopping at the first that fails.
     fn start_task(&mut self, rs: Vec<Request>, label: String) {
         let status: Status = Arc::new(Mutex::new((0.0, String::new())));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = channel();
-        let (st, c2, ctx) = (status.clone(), cancel.clone(), self.ctx.clone());
+        let st = status.clone();
         let files = rs.len();
         let saved = Arc::new(AtomicUsize::new(0));
         let s2 = saved.clone();
-        let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
+        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
+            let c2 = cx.flag();
             fsb_engine::background_priority(1);
-            let result = export::guarded(|| {
+            export::guarded(|| {
                 let mut all = Outcome::default();
                 for r in &rs {
                     let mut o = export::run(r, c2.clone(), st.clone())?;
@@ -337,12 +337,10 @@ impl App {
                     s2.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(all)
-            });
-            let _ = tx.send(result);
-            ctx.request_repaint();
+            })
         });
         match spawned {
-            Ok(_) => self.save.task = Some(Task { label, files, copied: "Image copied to the clipboard", status, cancel, rx, saved }),
+            Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -351,12 +349,11 @@ impl App {
     /// a file if `to` is given.
     pub(crate) fn start_panels(&mut self, panels: Vec<Panel>, to: Option<(PathBuf, IfExists)>, label: String, copied: &'static str) {
         let status: Status = Arc::new(Mutex::new((0.0, "Drawing".to_string())));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = channel();
-        let (st, c2, ctx) = (status.clone(), cancel.clone(), self.ctx.clone());
-        let spawned = std::thread::Builder::new().name("save".into()).spawn(move || {
+        let st = status.clone();
+        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
+            let c2 = cx.flag();
             fsb_engine::background_priority(1);
-            let result = export::guarded(|| {
+            export::guarded(|| {
                 let im = if let [one] = panels.as_slice() { pane_export::draw_one(one) } else { pane_export::draw_all(&panels) };
                 if c2.load(Ordering::Relaxed) {
                     return Err("Cancelled".to_string());
@@ -372,32 +369,23 @@ impl App {
                         Ok(Outcome::default())
                     }
                 }
-            });
-            let _ = tx.send(result);
-            ctx.request_repaint();
+            })
         });
         match spawned {
-            Ok(_) => self.save.task = Some(Task { label, files: 1, copied, status, cancel, rx, saved: Arc::new(AtomicUsize::new(0)) }),
+            Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)) }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
 
     /// The system's save dialog, which waits on another thread so the window keeps running.
-    fn ask_path(&self, source: &std::path::Path, name: String, kind: Kind) -> Receiver<Option<PathBuf>> {
+    fn ask_path(&self, source: &std::path::Path, name: String, kind: Kind) -> Task<Option<PathBuf>> {
         let mut dialog = rfd::AsyncFileDialog::new().set_file_name(name).add_filter(kind.filter(), &[kind.ext()]);
         if let Some(dir) = source.parent() {
             dialog = dialog.set_directory(dir);
         }
         // On a Mac the dialog has to be created on this thread; it can be waited for on another.
         let future = dialog.save_file();
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let picked = pollster::block_on(future).map(|h| h.path().to_path_buf());
-            let _ = tx.send(picked);
-            ctx.request_repaint();
-        });
-        rx
+        Task::spawn(crate::repaint(&self.ctx), move |_| pollster::block_on(future).map(|h| h.path().to_path_buf()))
     }
 
     fn pick_path(&mut self, d: Dialog) {
@@ -480,9 +468,9 @@ impl App {
                 }
             }
         }
-        if let Some((rx, _)) = &self.save.picking {
-            match rx.try_recv() {
-                Ok(picked) => {
+        if let Some((t, _)) = &mut self.save.picking {
+            match t.poll() {
+                Poll::Done(picked) => {
                     let (_, what) = self.save.picking.take().unwrap();
                     match (what, picked) {
                         (Picking::Save(d), Some(p)) => self.begin(&d, p),
@@ -494,16 +482,16 @@ impl App {
                         _ => {}
                     }
                 }
-                Err(TryRecvError::Disconnected) => self.save.picking = None,
-                Err(TryRecvError::Empty) => {}
+                Poll::Lost => self.save.picking = None,
+                Poll::Running => {}
             }
         }
-        if let Some(t) = &self.save.task {
+        if let Some(t) = &mut self.save.task {
             // A worker that vanished without answering counts as a failed save.
-            let answer = match t.rx.try_recv() {
-                Ok(res) => Some(res),
-                Err(TryRecvError::Disconnected) => Some(Err("it stopped unexpectedly".to_string())),
-                Err(TryRecvError::Empty) => None,
+            let answer = match t.work.poll() {
+                Poll::Done(res) => Some(res),
+                Poll::Lost => Some(Err("it stopped unexpectedly".to_string())),
+                Poll::Running => None,
             };
             if let Some(res) = answer {
                 let label = t.label.clone();
@@ -543,7 +531,7 @@ impl App {
     /// Stop the running save; the window closes once it has ended.
     fn stop_and_close(&mut self) {
         if let Some(t) = &self.save.task {
-            t.cancel.store(true, Ordering::Relaxed);
+            t.work.stop();
             self.save.close_after = true;
         }
         self.save.asking_close = false;
@@ -683,7 +671,7 @@ impl App {
                 });
             });
             if cancel {
-                t.cancel.store(true, Ordering::Relaxed);
+                t.work.stop();
             }
         }
         // How it ended, for a few seconds (errors until dismissed).

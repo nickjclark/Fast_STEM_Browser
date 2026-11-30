@@ -1385,30 +1385,8 @@ pub fn for_the_view<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     }
 }
 
-/// How far a background job has got: a fraction and what it is doing.
-#[derive(Default)]
-pub struct Progress {
-    frac: std::sync::atomic::AtomicU32,
-    what: std::sync::Mutex<String>,
-}
-
-impl Progress {
-    pub fn new() -> std::sync::Arc<Progress> {
-        std::sync::Arc::new(Progress::default())
-    }
-    /// The fraction done (0 to 1) and what it is doing.
-    pub fn get(&self) -> (f32, String) {
-        (f32::from_bits(self.frac.load(std::sync::atomic::Ordering::Relaxed)), self.what.lock().map(|w| w.clone()).unwrap_or_default())
-    }
-    fn set(&self, frac: f32, what: &str) {
-        self.frac.store(frac.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut w) = self.what.lock() {
-            if *w != what {
-                *w = what.to_string();
-            }
-        }
-    }
-}
+/// How far a background job has got (`task::Progress`, which every background task has).
+pub use crate::task::Progress;
 
 thread_local! {
     static CURRENT: std::cell::RefCell<Option<std::sync::Arc<Progress>>> = const { std::cell::RefCell::new(None) };
