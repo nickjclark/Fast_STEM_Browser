@@ -66,7 +66,7 @@
 |---|---|
 | How filters work together and with the window: the view a layer opens on (`OpensOn`), lattices offered and settings taken from other layers (`Offer`, `Link`, `links_due`), outputs saved one file each (`Outputs`, `outputs_of`) | `engine/src/layers/mod.rs`, as `Filter` methods with defaults |
 | A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
-| Work on a background thread that the window polls each frame, with Stop and progress (`Task`), and a line in a list of work going on (`Bar`); used by the 4D and spectrum views, saving, CSV files and the Noise2Void add-on | `engine/src/task.rs` |
+| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used by the 4D view, saving, CSV files and the Noise2Void add-on | `engine/src/task.rs` |
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
