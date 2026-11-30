@@ -13,10 +13,9 @@ use serde_json::Value;
 
 use super::{EnergyAxis, Result, SpectrumError as E};
 use crate::reader::Px;
+use crate::reader::velox::{Velox, display_labels, json_column, json_columns, num};
 
 const EELS_GROUP: &str = "Data/EelsSpectrumImage";
-/// Largest metadata text that will be read.
-const MAX_JSON_BYTES: u64 = 32 << 20;
 /// Pixel sizes from two sources count as the same within this fraction.
 const SAME_SIZE: f64 = 0.01;
 
@@ -335,36 +334,6 @@ fn check_complete(file: &File, len: u64) -> Result<()> {
     }
 }
 
-fn num(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|x: &f64| x.is_finite())
-}
-
-fn parse_json(raw: &[u8]) -> Option<Value> {
-    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    let text = String::from_utf8_lossy(&raw[..end]);
-    let t = text.trim();
-    serde_json::from_str(t).ok().or_else(|| t.lines().find_map(|l| serde_json::from_str(l.trim()).ok()))
-}
-
-/// One column of a Velox metadata dataset (JSON stored as bytes), decoded.
-fn json_column(h: &hdf5_pure::File, path: &str, column: u64) -> Option<Value> {
-    let ds = h.dataset(path).ok()?;
-    if !matches!(ds.dtype(), Ok(DType::U8)) {
-        return None;
-    }
-    let shape = ds.shape().ok()?;
-    let raw = match shape.as_slice() {
-        [n] if *n <= MAX_JSON_BYTES => ds.read_raw().ok()?,
-        [n, c] if *n <= MAX_JSON_BYTES && *c > 0 => ds.read_raw_region(&[0, column.min(*c - 1)], &[*n, 1]).ok()?,
-        _ => return None,
-    };
-    parse_json(&raw)
-}
-
-fn json_columns(h: &hdf5_pure::File, path: &str) -> u64 {
-    h.dataset(path).ok().and_then(|d| d.shape().ok()).and_then(|s| s.get(1).copied()).unwrap_or(1)
-}
-
 fn px_of(d: &DType) -> Option<Px> {
     Some(match d {
         DType::U8 => Px::U8,
@@ -377,40 +346,6 @@ fn px_of(d: &DType) -> Option<Px> {
         DType::F64 => Px::F64,
         _ => return None,
     })
-}
-
-fn display_json(h: &hdf5_pure::File, path: &str) -> Option<Value> {
-    let ds = h.dataset(path).ok()?;
-    let shape = ds.shape().ok()?;
-    if shape.iter().product::<u64>() > 1 || !crate::reader::text_fits(&ds, &shape) {
-        return None;
-    }
-    let s = ds.read_string().ok()?;
-    serde_json::from_str(s.first()?.trim_matches(char::from(0))).ok()
-}
-
-/// The names Velox shows for images, by id, from either file layout.
-fn display_labels(h: &hdf5_pure::File) -> std::collections::HashMap<String, String> {
-    let mut labels = std::collections::HashMap::new();
-    for base in ["Presentation/Displays/ImageDisplay", "Displays/ImageDisplay"] {
-        let Ok(g) = h.group(base) else { continue };
-        for k in g.datasets().unwrap_or_default() {
-            let Some(v) = display_json(h, &format!("{base}/{k}")) else { continue };
-            let entry = match (v["dataPath"].as_str(), v["display"]["label"].as_str()) {
-                (Some(p), Some(l)) => Some((p.to_string(), l.to_string())),
-                _ => v["data"]
-                    .as_str()
-                    .and_then(|p| display_json(h, p.trim_start_matches('/')))
-                    .and_then(|t| Some((t["dataPath"].as_str()?.to_string(), v["title"].as_str()?.to_string()))),
-            };
-            if let Some((path, label)) = entry {
-                if let Some(id) = path.rsplit('/').next().filter(|s| !s.is_empty()) {
-                    labels.insert(id.to_string(), label);
-                }
-            }
-        }
-    }
-    labels
 }
 
 fn scan_area(meta: &Value) -> Option<[f64; 4]> {
@@ -432,13 +367,11 @@ fn read_images(h: &hdf5_pure::File) -> Vec<ImageInfo> {
             _ => continue,
         };
         let meta = json_column(h, &format!("Data/Image/{id}/Metadata"), 0).unwrap_or(Value::Null);
-        let br = &meta["BinaryResult"];
-        let detector = br["Detector"].as_str().map(str::to_string);
-        let in_metres = br["PixelUnitX"].as_str() == Some("m");
-        let pixel_size_m = in_metres
-            .then(|| Some([num(&br["PixelSize"]["width"])?, num(&br["PixelSize"]["height"])?]))
-            .flatten()
-            .filter(|p| p[0] > 0.0 && p[1] > 0.0);
+        let vx = Velox::of_emd(&meta);
+        let detector = vx.detector;
+        // Each axis Velox gives a size for has its unit; one it doesn't has none.
+        let (x, y) = (&vx.cal.x, &vx.cal.y);
+        let pixel_size_m = (x.unit == "m" && y.unit == "m").then_some([x.scale, y.scale]).filter(|p| p[0] > 0.0 && p[1] > 0.0);
         let name = labels.get(&id).cloned().or_else(|| detector.clone()).unwrap_or_else(|| "Image".to_string());
         let px = ds.dtype().ok().as_ref().and_then(px_of);
         out.push(ImageInfo { name, detector, width, height, frames, px, pixel_size_m, scan_area: scan_area(&meta), dwell_s: num(&meta["Scan"]["DwellTime"]), simultaneous: false, id });
@@ -604,9 +537,10 @@ fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) 
     let kind = if offset <= 0.0 && 0.0 <= energy.end() { LossKind::LowLoss } else { LossKind::CoreLoss };
     let title = format!("{stem} EELS {} [{:.0},{:.0}]eV", kind.name(), offset, energy.end());
     let cp = &meta["CustomProperties"];
+    let vx = Velox::of_emd(&meta);
     let acquisition = Acquisition {
-        detector: meta["BinaryResult"]["Detector"].as_str().map(str::to_string),
-        beam_kv: num(&meta["Optics"]["AccelerationVoltage"]).map(|v| v / 1000.0),
+        detector: vx.detector,
+        beam_kv: vx.voltage_v.map(|v| v / 1000.0),
         collection_mrad: num(&cp["EnergyFilter.CollectionAngleRange.End"]["value"]).map(|v| v * 1000.0),
         exposure_s: num(&acq["exposureTime"]),
         dwell_s: num(&meta["Scan"]["DwellTime"]),

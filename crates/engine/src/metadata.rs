@@ -14,7 +14,8 @@ use std::path::Path;
 
 use openreadout_em::dm::{Tag, TagGroup};
 
-use crate::reader::{Calibration, dm_calibration, emd_calibration};
+use crate::reader::velox::{self, Velox, num};
+use crate::reader::{Calibration, dm_calibration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -376,23 +377,6 @@ fn read_dm(path: &Path, format: Format) -> Result<Meta, String> {
 
 // ---------------------------------------------------------------- EMD (Velox)
 
-/// The metadata of an image's first frame: one JSON text per frame, stored as a column of bytes.
-fn emd_frame_json(f: &hdf5_pure::File, uuid: &str) -> Option<serde_json::Value> {
-    let md = f.dataset(&format!("Data/Image/{uuid}/Metadata")).ok()?;
-    let shape = md.shape().ok()?;
-    if shape.len() != 2 || shape[1] == 0 || !crate::reader::text_fits(&md, &shape[..1]) {
-        return None;
-    }
-    let raw = md.read_raw_region(&[0, 0], &[shape[0], 1]).ok()?;
-    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    serde_json::from_slice(&raw[..end]).ok()
-}
-
-/// Velox stores numbers as strings.
-fn num(v: &serde_json::Value) -> Option<f64> {
-    v.as_str().and_then(|s| s.trim().parse().ok()).or(v.as_f64()).filter(|x: &f64| x.is_finite())
-}
-
 fn read_emd(path: &Path) -> Result<Meta, String> {
     // open_streaming reads only the parts asked for.
     let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
@@ -401,7 +385,7 @@ fn read_emd(path: &Path) -> Result<Meta, String> {
     let Ok(group) = f.group("Data/Image") else { return Ok(meta) };
     let uuids = group.groups().map_err(|e| e.to_string())?;
     // The viewer's own names for them, so Info and the channel list agree.
-    let labels = if uuids.len() > 1 { crate::reader::emd_labels(&f) } else { Default::default() };
+    let labels = if uuids.len() > 1 { velox::labels(&f) } else { Default::default() };
     for id in &uuids {
         let ds = f.dataset(&format!("Data/Image/{id}/Data")).map_err(|e| e.to_string())?;
         let shape = ds.shape().map_err(|e| e.to_string())?;
@@ -411,17 +395,18 @@ fn read_emd(path: &Path) -> Result<Meta, String> {
             _ => continue,
         };
         let mut im = ImageMeta { name: labels.get(id.as_str()).cloned(), width, height, frames, ..Default::default() };
-        if let Some(v) = emd_frame_json(&f, id) {
-            (im.pixel_size, im.unit) = pixel_size(emd_calibration(&v));
-            im.detector = text(v["BinaryResult"]["Detector"].as_str());
-            im.dwell_s = num(&v["Scan"]["DwellTime"]).filter(|d| *d > 0.0);
+        if let Some(v) = velox::image_json(&f, id) {
+            let vx = Velox::of_emd(&v);
+            (im.pixel_size, im.unit) = pixel_size(vx.cal);
+            im.detector = text(vx.detector.as_deref());
+            im.dwell_s = vx.timing.dwell_s;
             // The microscope state from the first image that records each field. An image
             // made by processing holds empty values, and a date of 0 means none.
             if meta.magnification.is_none() {
-                meta.magnification = num(&v["CustomProperties"]["StemMagnification"]["value"]).or(num(&v["Optics"]["NominalMagnification"])).filter(|m| *m > 0.0);
+                meta.magnification = vx.magnification;
             }
             if meta.voltage_v.is_none() {
-                meta.voltage_v = num(&v["Optics"]["AccelerationVoltage"]).filter(|x| *x > 0.0);
+                meta.voltage_v = vx.voltage_v.filter(|x| *x > 0.0);
             }
             if meta.acquired.is_none() {
                 let a = &v["Acquisition"];
@@ -524,6 +509,7 @@ fn tiff_date(s: &str) -> Option<Acquired> {
 fn read_tiff(path: &Path) -> Result<Meta, String> {
     let t = crate::reader::tif::scan(path)?;
     let v = t.velox.clone().unwrap_or_default();
+    let vx = Velox::of_tiff(&v);
     let (pixel_size, unit) = pixel_size(t.cal.clone());
     let colour = t.channels().len() > 1;
     let images = t
@@ -537,7 +523,7 @@ fn read_tiff(path: &Path) -> Result<Meta, String> {
             frames: t.frames(),
             pixel_size,
             unit: unit.clone(),
-            dwell_s: num(&v["ScanSettings"]["DwellTime"]).filter(|d| *d > 0.0),
+            dwell_s: vx.timing.dwell_s,
         })
         .collect();
     let a = &v["Acquisition"];
@@ -552,8 +538,8 @@ fn read_tiff(path: &Path) -> Result<Meta, String> {
     Ok(Meta {
         format: Format::Tiff,
         images,
-        magnification: num(&v["CustomPropertyGroup"]["CustomProperties"]["StemMagnification"]["value"]).or(num(&v["Optics"]["NominalMagnification"])).filter(|m| *m > 0.0),
-        voltage_v: num(&v["Optics"]["AccelerationVoltage"]).filter(|x| *x > 0.0),
+        magnification: vx.magnification,
+        voltage_v: vx.voltage_v.filter(|x| *x > 0.0),
         acquired,
     })
 }
@@ -628,7 +614,7 @@ fn emd_tags(path: &Path) -> Result<Vec<Vec<Recorded>>, String> {
             continue;
         }
         let mut out = Vec::new();
-        if let Some(v) = emd_frame_json(&f, &id) {
+        if let Some(v) = velox::image_json(&f, &id) {
             flatten(&v, String::new(), &mut out);
         }
         all.push(out);
@@ -743,15 +729,6 @@ mod tests {
         // An impossible clock value is ignored.
         let a = dm_acquired(Some(5.0), Some("25/04/2025"), None, None).unwrap();
         assert_eq!((a.date.as_deref(), a.epoch_s), (Some("2025-04-25"), None));
-    }
-
-    #[test]
-    fn numbers_stored_as_text() {
-        assert_eq!(num(&serde_json::json!("300000")), Some(300000.0));
-        assert_eq!(num(&serde_json::json!(2.5)), Some(2.5));
-        assert_eq!(num(&serde_json::json!("")), None);
-        assert_eq!(num(&serde_json::json!("nan")), None);
-        assert_eq!(num(&serde_json::Value::Null), None);
     }
 
     #[test]

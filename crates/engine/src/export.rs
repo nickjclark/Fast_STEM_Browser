@@ -398,8 +398,7 @@ fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let names = t.channels();
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = if names.len() > 1 { names[channel.min(names.len() - 1)].clone() } else { t.detector().unwrap_or(stem) };
-    let num = |v: &Value| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).or(v.as_f64());
-    let beam_kv = t.velox.as_ref().and_then(|v| num(&v["Optics"]["AccelerationVoltage"])).map(|v| v / 1000.0);
+    let beam_kv = t.velox.as_ref().and_then(|v| reader::velox::Velox::of_tiff(v).voltage_v).map(|v| v / 1000.0);
     let mut original = match &t.velox {
         Some(Value::Object(m)) => m.clone(),
         _ => serde_json::Map::new(),
@@ -516,26 +515,8 @@ fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: tags, beam_kv })
 }
 
-fn emd_json(f: &hdf5_pure::File, path: &str) -> Value {
-    let Ok(d) = f.dataset(path) else { return Value::Null };
-    let Ok(sh) = d.shape() else { return Value::Null };
-    if !reader::text_fits(&d, if sh.len() == 2 { &sh[..1] } else { &sh }) {
-        return Value::Null;
-    }
-    let raw = if sh.len() == 2 { d.read_raw_region(&[0, 0], &[sh[0], 1]) } else { d.read_raw() };
-    let Ok(raw) = raw else { return Value::Null };
-    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    serde_json::from_slice(&raw[..end]).unwrap_or(Value::Null)
-}
-
 fn emd_text_json(f: &hdf5_pure::File, path: &str) -> Value {
-    f.dataset(path)
-        .ok()
-        .filter(|d| d.shape().is_ok_and(|s| reader::text_fits(d, &s)))
-        .and_then(|d| d.read_string().ok())
-        .and_then(|v| v.into_iter().next())
-        .and_then(|t| serde_json::from_str(t.trim_matches(char::from(0))).ok())
-        .unwrap_or(Value::Null)
+    reader::velox::json_text(f, path).unwrap_or(Value::Null)
 }
 
 /// The file-wide metadata groups Velox keeps beside the images.
@@ -567,14 +548,14 @@ fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let g = f.group("Data/Image").map_err(|e| e.to_string())?;
     let ids = g.groups().map_err(|e| e.to_string())?;
     let id = ids.get(channel.min(ids.len().saturating_sub(1))).ok_or("no image in file")?;
-    let mut md = emd_json(&f, &format!("Data/Image/{id}/Metadata"));
+    let mut md = reader::velox::image_json(&f, id).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut md {
         m.extend(emd_file_meta(&f));
     }
-    let cal = reader::emd_calibration(&md).in_nm();
-    let num = |v: &Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or(v.as_f64());
-    let beam_kv = num(&md["Optics"]["AccelerationVoltage"]).map(|v| v / 1000.0);
-    let title = md["BinaryResult"]["Detector"].as_str().unwrap_or("image").to_string();
+    let vx = reader::velox::Velox::of_emd(&md);
+    let cal = vx.cal.in_nm();
+    let beam_kv = vx.voltage_v.map(|v| v / 1000.0);
+    let title = vx.detector.unwrap_or_else(|| "image".to_string());
     Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: md, beam_kv })
 }
 

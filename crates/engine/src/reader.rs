@@ -9,6 +9,7 @@ use openreadout_em::dm::{Tag, TagGroup};
 
 pub(crate) mod hspy;
 pub(crate) mod tif;
+pub(crate) mod velox;
 
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
@@ -353,111 +354,10 @@ pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image
 /// An image's pixel size and unit, detector, scan timing and beam energy (volts) from its first
 /// frame's metadata.
 fn emd_detector(f: &hdf5_pure::File, uuid: &str) -> (Option<f64>, String, Option<String>, ScanTiming, Option<f64>) {
-    let none = || (None, String::new(), None, ScanTiming::default(), None);
-    let Ok(md) = f.dataset(&format!("Data/Image/{uuid}/Metadata")) else { return none() };
-    let Ok(ms) = md.shape() else { return none() };
-    if ms.len() != 2 || !text_fits(&md, &ms[..1]) {
-        return none();
-    }
-    // One JSON string per frame, stored as a column of bytes: read column 0 only.
-    let Ok(raw) = md.read_raw_region(&[0, 0], &[ms[0], 1]) else { return none() };
-    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw[..end]) else { return none() };
-    let cal = emd_calibration(&v);
-    let ps = &v["BinaryResult"]["PixelSize"]["width"];
-    let scale = ps.as_str().and_then(|s| s.parse::<f64>().ok()).or(ps.as_f64()).map(|_| cal.x.scale);
-    let unit = v["BinaryResult"]["PixelUnitX"].as_str().unwrap_or("").to_string();
-    let det = v["BinaryResult"]["Detector"].as_str().map(str::to_string);
-    // Velox stores numbers as strings.
-    let sc = &v["Scan"];
-    let num = |x: &serde_json::Value| x.as_str().and_then(|s| s.parse::<f64>().ok()).or(x.as_f64());
-    let (dwell_s, line_s) = (num(&sc["DwellTime"]).filter(|d| *d > 0.0), num(&sc["LineTime"]).filter(|d| *d > 0.0));
-    let flyback_s = match (dwell_s, line_s, num(&sc["ScanSize"]["width"])) {
-        (Some(d), Some(l), Some(w)) => Some((l - w * d).max(0.0)),
-        _ => None,
-    };
-    let line_sync = sc["MainsLockOn"].as_str().map(|s| s.eq_ignore_ascii_case("true")).or(sc["MainsLockOn"].as_bool());
-    let voltage = num(&v["Optics"]["AccelerationVoltage"]).filter(|x| x.is_finite() && *x > 0.0);
-    (scale, unit, det, ScanTiming { dwell_s, flyback_s, line_s, line_sync }, voltage)
-}
-
-fn emd_json_text(f: &hdf5_pure::File, path: &str) -> Option<serde_json::Value> {
-    let d = f.dataset(path).ok()?;
-    if !text_fits(&d, &d.shape().ok()?) {
-        return None;
-    }
-    let s = d.read_string().ok()?;
-    serde_json::from_str(s.first()?.trim_matches(char::from(0))).ok()
-}
-
-/// The image a display entry shows, and its label. Older files give both in the entry. Newer ones
-/// give a title and point to a reference that holds the image's path.
-fn display_entry(v: &serde_json::Value, follow: impl Fn(&str) -> Option<serde_json::Value>) -> Option<(String, String)> {
-    let (path, label) = match (v["dataPath"].as_str(), v["display"]["label"].as_str()) {
-        (Some(p), Some(l)) => (p.to_string(), l),
-        _ => (follow(v["data"].as_str()?)?["dataPath"].as_str()?.to_string(), v["title"].as_str()?),
-    };
-    let id = path.rsplit('/').next().filter(|s| !s.is_empty())?;
-    Some((id.to_string(), label.to_string()))
-}
-
-/// The names Velox shows for a file's images, by UUID, from either file layout.
-pub(crate) fn emd_labels(f: &hdf5_pure::File) -> std::collections::HashMap<String, String> {
-    let mut labels = std::collections::HashMap::new();
-    for base in ["Presentation/Displays/ImageDisplay", "Displays/ImageDisplay"] {
-        let Ok(g) = f.group(base) else { continue };
-        for k in g.datasets().unwrap_or_default() {
-            let Some(v) = emd_json_text(f, &format!("{base}/{k}")) else { continue };
-            if let Some((id, label)) = display_entry(&v, |p| emd_json_text(f, p.trim_start_matches('/'))) {
-                labels.insert(id, label);
-            }
-        }
-    }
-    // How an image was made says more than its display label: Velox labels a filtered iDPC "iDPC",
-    // and leaves the unfiltered one under its detector's name.
-    let mut made: std::collections::HashMap<String, String> = Default::default();
-    for op in ["SurfaceReconstructionOperation", "MathematicsOperation"] {
-        let base = format!("Operations/{op}");
-        let Ok(g) = f.group(&base) else { continue };
-        for k in g.datasets().unwrap_or_default() {
-            let Some(v) = emd_json_text(f, &format!("{base}/{k}")) else { continue };
-            for (id, name) in operation_names(op, &v) {
-                made.entry(id).or_insert(name);
-            }
-        }
-    }
-    labels.extend(made);
-    labels
-}
-
-/// The images one Velox operation produced, with their names, as HyperSpy reads them.
-fn operation_names(op: &str, v: &serde_json::Value) -> Vec<(String, String)> {
-    let image = |key: &str| v[key].as_str().and_then(|p| p.rsplit('/').next()).filter(|s| !s.is_empty()).map(str::to_string);
-    let mut out = Vec::new();
-    match op {
-        "SurfaceReconstructionOperation" => {
-            let kind = if v["integrationMode"].as_str() == Some("true") { "iDPC" } else { "dDPC" };
-            if let Some(id) = image("unfilteredDataPath") {
-                out.push((id, kind.to_string()));
-            }
-            if let Some(id) = image("dataPath") {
-                let filtered = v["enableFilter"].as_str() == Some("true");
-                out.push((id, if filtered { format!("Filtered {kind}") } else { kind.to_string() }));
-            }
-        }
-        "MathematicsOperation" => {
-            let name = match v["outputs"][0]["inputIndex"].as_str() {
-                Some("0") => Some("A-C"),
-                Some("1") => Some("B-D"),
-                _ => None,
-            };
-            if let (Some(id), Some(name)) = (image("dataPath"), name) {
-                out.push((id, name.to_string()));
-            }
-        }
-        _ => {}
-    }
-    out
+    let Some(v) = velox::image_json(f, uuid) else { return (None, String::new(), None, ScanTiming::default(), None) };
+    let v = velox::Velox::of_emd(&v);
+    let scale = v.sized.then_some(v.cal.x.scale);
+    (scale, v.unit, v.detector, v.timing, v.voltage_v.filter(|x| *x > 0.0))
 }
 
 /// One name per channel from its (display label, detector). A label shared by several images,
@@ -602,7 +502,7 @@ fn open_emd(path: &Path, channel: usize) -> Result<Image, String> {
     let channel = channel.min(uuids.len() - 1);
     // Names Velox shows (iDPC, A-C, HAADF ...): display labels, keyed by the image's UUID.
     // The detector name alone is often the same for many images (all "DF-S").
-    let labels = if uuids.len() > 1 { emd_labels(&f) } else { Default::default() };
+    let labels = if uuids.len() > 1 { velox::labels(&f) } else { Default::default() };
     let mut found = Vec::with_capacity(uuids.len());
     let (mut scale, mut unit, mut timing) = (None, String::new(), ScanTiming::default());
     let mut facts = Facts::default();
@@ -821,20 +721,6 @@ pub(crate) fn dm_calibration(own: &[openreadout_em::dm::Calibration], image: Opt
         }
     }
     Calibration { y, x, frame: axis(2) }
-}
-
-/// The calibration of a Velox image from its metadata, in the unit the file uses: the one
-/// reading used by both the viewer and saved files.
-pub(crate) fn emd_calibration(md: &serde_json::Value) -> Calibration {
-    let num = |v: &serde_json::Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or(v.as_f64());
-    let unit = md["BinaryResult"]["PixelUnitX"].as_str().unwrap_or("").to_string();
-    let axis = |size: &str, offset: &str| -> Cal {
-        match num(&md["BinaryResult"]["PixelSize"][size]) {
-            Some(scale) => Cal { scale, offset: num(&md["BinaryResult"]["Offset"][offset]).unwrap_or(0.0), unit: unit.clone() },
-            None => Cal::default(),
-        }
-    };
-    Calibration { y: axis("height", "y"), x: axis("width", "x"), frame: Cal::default() }
 }
 
 // ---------------------------------------------------------------- pixels
@@ -1333,29 +1219,6 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn display_names_come_from_either_velox_layout() {
-        let old = serde_json::json!({"dataPath": "/Data/Image/abc", "display": {"label": "iDPC"}});
-        assert_eq!(display_entry(&old, |_| None), Some(("abc".into(), "iDPC".into())));
-        let new = serde_json::json!({"title": "Ref DF-S", "data": "/SharedProperties/ImageSeriesDataReference/r1"});
-        let follow = |p: &str| (p == "/SharedProperties/ImageSeriesDataReference/r1").then(|| serde_json::json!({"dataPath": "/Data/Image/def", "frameIndex": 0}));
-        assert_eq!(display_entry(&new, follow), Some(("def".into(), "Ref DF-S".into())));
-        // A colour mix shows no single image.
-        assert_eq!(display_entry(&serde_json::json!({"title": "ColorMix", "settings": "/x"}), follow), None);
-    }
-
-    #[test]
-    fn dpc_images_are_named_by_how_they_were_made() {
-        let s = serde_json::json!({"integrationMode": "true", "enableFilter": "true", "dataPath": "/Data/Image/f", "unfilteredDataPath": "/Data/Image/u"});
-        assert_eq!(operation_names("SurfaceReconstructionOperation", &s), [("u".to_string(), "iDPC".to_string()), ("f".to_string(), "Filtered iDPC".to_string())]);
-        let s = serde_json::json!({"integrationMode": "false", "enableFilter": "false", "dataPath": "/Data/Image/d"});
-        assert_eq!(operation_names("SurfaceReconstructionOperation", &s), [("d".to_string(), "dDPC".to_string())]);
-        let m = |i: &str| serde_json::json!({"dataPath": "/Data/Image/m", "outputs": [{"inputIndex": i}]});
-        assert_eq!(operation_names("MathematicsOperation", &m("0")), [("m".to_string(), "A-C".to_string())]);
-        assert_eq!(operation_names("MathematicsOperation", &m("1")), [("m".to_string(), "B-D".to_string())]);
-        assert!(operation_names("MathematicsOperation", &m("7")).is_empty());
-    }
 
     #[test]
     fn channels_never_share_a_name() {
