@@ -513,7 +513,7 @@ impl Held {
         };
         let full = Full { store: Arc::new(store), full: det, shift: None, bin: 1 };
         let totals = (parts.totals.len() == scan[0] * scan[1]).then_some(parts.totals);
-        Held { scan, det, bin: 1, mean: parts.mean, data: HeldData::Full(full), unread: (0, None), totals }
+        Held { id: crate::ResultId::fresh(), scan, det, bin: 1, mean: parts.mean, data: HeldData::Full(full), unread: (0, None), totals }
     }
 
     /// Whether this is the full-size scan read frame by frame, and if so whether from the file.
@@ -544,7 +544,7 @@ impl Held {
     /// A copy of full-size held data (the frames shared).
     fn clone_full(&self) -> Held {
         match &self.data {
-            HeldData::Full(f) => Held { scan: self.scan, det: self.det, bin: self.bin, mean: self.mean.clone(), data: HeldData::Full(f.clone()), unread: (0, None), totals: None },
+            HeldData::Full(f) => Held { id: crate::ResultId::fresh(), scan: self.scan, det: self.det, bin: self.bin, mean: self.mean.clone(), data: HeldData::Full(f.clone()), unread: (0, None), totals: None },
             _ => panic!("not full-size frames"),
         }
     }
@@ -557,7 +557,7 @@ impl Held {
             HeldData::F32(d) => HeldData::F32(d.clone()),
             _ => panic!("not held as it is"),
         };
-        Held { scan: self.scan, det: self.det, bin: self.bin, mean: self.mean.clone(), data, unread: (0, None), totals: None }
+        Held { id: crate::ResultId::fresh(), scan: self.scan, det: self.det, bin: self.bin, mean: self.mean.clone(), data, unread: (0, None), totals: None }
     }
 }
 

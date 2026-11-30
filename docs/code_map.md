@@ -48,6 +48,10 @@
   or moved. Per-frame resets are in `start_drawing_images` in `main.rs`.
 - Tools have no shared frame. Each tool's own view is designed for that tool.
 - Never check a filter's id in shared code.
+- Keep a picture or result made from something under that thing's number (`fsb_engine::ResultId`,
+  given when it is made) or, for a colour map, under which map it is: never under a memory
+  address, which a new result can take over from a freed one. Comparing two things that are both
+  still alive (`Arc::ptr_eq`), or with a `Weak` (which keeps its address from being reused), is fine.
 
 ## The engine (`crates/`)
 

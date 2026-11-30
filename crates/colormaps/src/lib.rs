@@ -125,9 +125,14 @@ impl Colormap {
         [DATA[at], DATA[at + 1], DATA[at + 2]]
     }
 
-    /// The whole map, as shown.
-    pub fn lut(self) -> Vec<[u8; 3]> {
-        (0..self.len()).map(|i| self.rgb(i)).collect()
+    /// The whole map, as shown. Every map's table is made once, the first time one is asked for,
+    /// and kept: the same map always gives the same table.
+    pub fn lut(self) -> &'static [[u8; 3]] {
+        static TABLES: std::sync::OnceLock<Vec<Vec<[u8; 3]>>> = std::sync::OnceLock::new();
+        let all = TABLES.get_or_init(|| {
+            Colormap::all().flat_map(|m| [m, m.with_reversed(true)]).map(|m| (0..m.len()).map(|i| m.rgb(i)).collect()).collect()
+        });
+        &all[self.gpu_row() as usize]
     }
 
     /// This map's row in `gpu_table`.
@@ -205,11 +210,28 @@ mod tests {
     #[test]
     fn reversed_is_exactly_the_map_backwards() {
         for m in Colormap::all() {
-            let mut forward = m.lut();
+            let mut forward = m.lut().to_vec();
             forward.reverse();
             assert_eq!(m.with_reversed(true).lut(), forward, "{}", m.name());
             assert_eq!(m.with_reversed(true).with_reversed(false), m);
         }
+    }
+
+    #[test]
+    fn each_map_and_direction_has_its_own_row_and_table() {
+        // Pictures coloured by a map are kept under its row, so no two may share one.
+        let mut rows = std::collections::HashSet::new();
+        for m in Colormap::all() {
+            for m in [m, m.with_reversed(true)] {
+                assert!(rows.insert(m.gpu_row()), "{}", m.key());
+                let t = m.lut();
+                assert_eq!(t.len(), m.len());
+                assert!(t.iter().enumerate().all(|(i, c)| *c == m.rgb(i)), "{}", m.key());
+                // The same table every time, not a new one each frame.
+                assert!(std::ptr::eq(t, m.lut()));
+            }
+        }
+        assert_eq!(rows.len() as u32, Colormap::gpu_rows());
     }
 
     #[test]

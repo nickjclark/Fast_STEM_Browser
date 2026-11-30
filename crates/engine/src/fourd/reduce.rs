@@ -80,6 +80,8 @@ pub enum Method {
 
 /// Components found in the data.
 pub struct Reduced {
+    /// These components' own number: what is made from them is kept under it.
+    pub id: crate::ResultId,
     pub method: Method,
     pub scan: [usize; 2],
     /// The component patterns' size, and their binning from the full patterns.
@@ -1410,7 +1412,7 @@ pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Red
             (patterns, maps, weight, Some(misfit))
         }
     };
-    Ok(Reduced { method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: match t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)) {
+    Ok(Reduced { id: crate::ResultId::fresh(), method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: match t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)) {
         Some(name) if t.card_cols < p => format!("{name} and the processor"),
         Some(name) => name,
         None => "processor".into(),
@@ -1466,6 +1468,21 @@ mod tests {
         for (x, y) in img.iter().zip(&by_runs) {
             assert!((x - y).abs() < 1e-2 * y.abs().max(1.0), "{x} {y}");
         }
+    }
+
+    #[test]
+    fn every_run_and_every_copy_of_the_data_has_its_own_number() {
+        // The window keeps what it made from components and held data under these numbers, so a
+        // run made again, even of the same data into the same place in memory, must not share one.
+        let h = Arc::new(two_parts());
+        let first = reduce(&h, Method::Pca, 2, None, &Stop::never()).unwrap();
+        let id = first.id;
+        drop(first);
+        let again = reduce(&h, Method::Pca, 2, None, &Stop::never()).unwrap();
+        assert_ne!(again.id, id);
+        let made = [again.rebuilt(2).id(), again.rebuilt(2).id(), h.binned(2).id(), h.shifted(&[]).id(), h.id()];
+        let distinct: std::collections::HashSet<_> = made.iter().collect();
+        assert_eq!(distinct.len(), made.len());
     }
 
     #[test]

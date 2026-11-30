@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::ResultId;
+
 #[derive(Clone, Default)]
 pub struct ToolData {
     /// A sentence for the user, such as why there is nothing to show yet.
@@ -23,6 +25,8 @@ pub struct ToolData {
 /// Points on an image, in pixels: x along a row, y down, a pixel's centre at its index plus 0.5.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Marks {
+    /// A new number whenever the points are found again: pictures of them are kept under it.
+    pub id: ResultId,
     pub points: Arc<Vec<[f32; 2]>>,
     /// Radius to draw each one at, in image pixels.
     pub radius: f32,
@@ -38,6 +42,8 @@ pub struct Marks {
 /// Where each patch sits and how much of each component it has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComponentMaps {
+    /// A new number whenever the maps are made again: pictures of them are kept under it.
+    pub id: ResultId,
     /// Patch centres, as in [`Marks`]. The first `n_peaks` are peaks, the rest fill gaps.
     pub centres: Arc<Vec<[f32; 2]>>,
     pub n_peaks: usize,

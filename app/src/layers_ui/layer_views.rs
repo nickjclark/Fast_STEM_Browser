@@ -8,7 +8,7 @@
 //! - Components: the components and example patches, large, with the variance plot. A click keeps
 //!   the components up to the one clicked.
 
-use fsb_engine::Colormap;
+use fsb_engine::{Colormap, ResultId};
 use fsb_engine::layers::{ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
@@ -47,6 +47,22 @@ fn dots_key(parts: &[u64]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     parts.hash(&mut h);
     h.finish()
+}
+
+/// The key of the peaks' dots picture: which peaks (their number, never their address), in which
+/// colour, seen how (`view`).
+fn marks_dots_key(points: ResultId, colour: Color32, view: &[u64]) -> u64 {
+    let mut parts = vec![0, points.get(), u32::from_ne_bytes(colour.to_array()) as u64];
+    parts.extend(view);
+    dots_key(&parts)
+}
+
+/// The key of a component map's dots picture: which maps (their number), which component, in which
+/// colour map (which map it is, never where its table sits), seen how (`view`).
+fn maps_dots_key(maps: ResultId, component: usize, map: Colormap, view: &[u64]) -> u64 {
+    let mut parts = vec![1, maps.get(), component as u64, map.gpu_row() as u64];
+    parts.extend(view);
+    dots_key(&parts)
 }
 
 /// A colour for marks that stands out against every colour of `map`: of a few strong colours,
@@ -164,9 +180,7 @@ impl App {
                 if r < RING_SMALLEST {
                     // Zoomed out: rings would run into each other, so every peak is a dot, which
                     // still shows where there are peaks and where there are none.
-                    let mut parts = vec![0, std::sync::Arc::as_ptr(&m.points) as u64, m.points.len() as u64, u32::from_ne_bytes(colour.to_array()) as u64];
-                    parts.extend(view);
-                    picture(dots_key(&parts), &|| {
+                    picture(marks_dots_key(m.id, colour, &view), &|| {
                         let mut d: Vec<(Pos2, f32, Color32)> = inside.iter().map(|q| (*q, 2.0, Color32::from_black_alpha(170))).collect();
                         d.extend(inside.iter().map(|q| (*q, 1.1, colour)));
                         d
@@ -206,7 +220,8 @@ impl App {
                 let c = self.layers.extras.map_component.min(n - 1);
                 let w = &maps.weights[c];
                 let top = w.iter().fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
-                let lut = self.disp.shown(Slot::ImageResidual).lut();
+                let map = self.disp.shown(Slot::ImageResidual);
+                let lut = map.lut();
                 painter.rect_filled(rect, 0.0, Color32::from_black_alpha(120));
                 let r = (maps.dot * zoom).min(30.0);
                 let inside: Vec<(Pos2, f32)> = maps.centres.iter().zip(w).map(|(p, v)| (at(*p), *v)).filter(|(q, _)| rect.expand(20.0).contains(*q)).collect();
@@ -217,9 +232,7 @@ impl App {
                 };
                 if r < RING_SMALLEST {
                     // Zoomed out: a small square each, so that every patch still shows.
-                    let mut parts = vec![1, std::sync::Arc::as_ptr(&maps.centres) as u64, c as u64, w.as_ptr() as u64, lut.as_ptr() as u64];
-                    parts.extend(view);
-                    picture(dots_key(&parts), &|| inside.iter().map(|(q, v)| (*q, (2.0 * r).max(1.6) / 2.0, colour_of(*v))).collect());
+                    picture(maps_dots_key(maps.id, c, map, &view), &|| inside.iter().map(|(q, v)| (*q, (2.0 * r).max(1.6) / 2.0, colour_of(*v))).collect());
                 } else {
                     let step = inside.len().div_ceil(MOST_MARKS).max(1);
                     for (q, v) in inside.iter().step_by(step) {
@@ -344,6 +357,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dots_pictures_are_kept_for_what_they_show_never_for_an_address() {
+        let view = [1u64, 2, 3];
+        let (maps, peaks) = (ResultId::fresh(), ResultId::fresh());
+        // A change of colour map, or of its direction, draws the picture again: which map it is
+        // counts, not where its table sits.
+        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 0, Colormap::TORCH, &view));
+        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 0, Colormap::ICEBURN.with_reversed(true), &view));
+        // The same map asked for again keeps it, though asked for afresh.
+        assert_eq!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 0, Colormap::from_key("Iceburn").unwrap(), &view));
+        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 1, Colormap::ICEBURN, &view));
+        // New maps or peaks, even with the same numbers in the same place in memory, are new.
+        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(ResultId::fresh(), 0, Colormap::ICEBURN, &view));
+        assert_ne!(marks_dots_key(peaks, Color32::RED, &view), marks_dots_key(ResultId::fresh(), Color32::RED, &view));
+        assert_ne!(marks_dots_key(peaks, Color32::RED, &view), marks_dots_key(peaks, Color32::GREEN, &view));
+        assert_ne!(marks_dots_key(peaks, Color32::RED, &view), marks_dots_key(peaks, Color32::RED, &[1, 2, 4]));
     }
 
     #[test]

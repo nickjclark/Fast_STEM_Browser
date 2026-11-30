@@ -528,6 +528,8 @@ impl Drop for Scratch {
 /// and moving a detector only adds and takes away the runs of the pixels its edge passes over.
 /// The mean pattern, and the matrix for PCA or NMF, are read the same way.
 pub struct Held {
+    /// This data's own number (see [`Held::id`]).
+    id: crate::ResultId,
     pub scan: [usize; 2],
     /// Pattern rows and columns after binning.
     pub det: [usize; 2],
@@ -789,7 +791,7 @@ impl Cube {
         }
         let mean: Vec<f32> = pixel_sums.iter().map(|s| (s / n.max(1) as f64) as f32).collect();
         let unread = (unread.into_inner(), first_unread.into_inner().unwrap_or(None));
-        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread, totals: Some(totals) }, frame_totals))
+        Ok((data, Held { id: crate::ResultId::fresh(), scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread, totals: Some(totals) }, frame_totals))
     }
 }
 
@@ -945,7 +947,13 @@ const SPAN: usize = 4096;
 impl Held {
     fn with(mut self, d: HeldData) -> Self {
         self.data = d;
+        self.id = crate::ResultId::fresh();
         self
+    }
+
+    /// A number this held data alone has: results and pictures made from it are kept under it.
+    pub fn id(&self) -> crate::ResultId {
+        self.id
     }
 
     fn n(&self) -> usize {
@@ -957,7 +965,7 @@ impl Held {
     pub(crate) fn from_f32(scan: [usize; 2], det: [usize; 2], data: Vec<f32>) -> Self {
         let n = scan[0] * scan[1];
         let mean = data.chunks(n).map(|r| r.iter().sum::<f32>() / n as f32).collect();
-        Held { scan, det, bin: 1, mean, data: HeldData::F32(data), unread: (0, None), totals: None }
+        Held { id: crate::ResultId::fresh(), scan, det, bin: 1, mean, data: HeldData::F32(data), unread: (0, None), totals: None }
     }
 
     /// Data rebuilt from components: `mean` (one value per pattern pixel; zeros for none) plus
@@ -967,7 +975,7 @@ impl Held {
     pub fn rank(scan: [usize; 2], det: [usize; 2], bin: usize, mean: Vec<f32>, patterns: Vec<Vec<f32>>, maps: Vec<Vec<f32>>) -> Held {
         let r = Rank { mean, patterns, maps };
         let m = r.mean_pattern(scan[0] * scan[1]);
-        Held { scan, det, bin, mean: m, data: HeldData::Rank(r), unread: (0, None), totals: None }
+        Held { id: crate::ResultId::fresh(), scan, det, bin, mean: m, data: HeldData::Rank(r), unread: (0, None), totals: None }
     }
 
     /// Whether this is data rebuilt from components.
