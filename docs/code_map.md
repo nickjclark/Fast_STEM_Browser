@@ -31,6 +31,7 @@
 | **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
 | Rectangles, circles and polygons for every region tool (measuring, the FFT region), Bragg's apertures, boxes and polygons, and Strain's reference area | `overlays/shapes.rs` |
 | Measuring and its panel under the image, Set scale | `measure_ui.rs` |
+| Round numbers and their labels on a plot's axes (a tool's charts, the line profile, the 4D pattern's profiles) | `axis.rs` |
 | Undo and Redo, each image its own history | `history.rs` |
 | Tables saved as CSV | `csv_out.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
@@ -64,7 +65,7 @@
 |---|---|
 | How filters work together and with the window: the view a layer opens on (`OpensOn`), lattices offered and settings taken from other layers (`Offer`, `Link`, `links_due`), outputs saved one file each (`Outputs`, `outputs_of`) | `engine/src/layers/mod.rs`, as `Filter` methods with defaults |
 | A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
-| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used by the 4D view, saving, CSV files and the Noise2Void add-on | `engine/src/task.rs` |
+| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used by the 4D view, saving, CSV files and the Noise2Void add-on. What long work checks to know it is no longer wanted (`Stop`, also named in `layers`) | `engine/src/task.rs` |
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
@@ -96,6 +97,7 @@
 | PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, `tsqr`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`, used by `engine/src/fourd/reduce.rs` too) |
 | Saving files | `save/`, and `engine/src/export.rs` |
+| A scale bar's round length and its label, for the screen and every picture | `save/src/render.rs` (`round_length`, `length_label`); `nice_scalebar` in `engine/src/lib.rs` gives both |
 | A series as a video: the frames drawn as on screen and handed to a `Sink` per format (GIF, MP4, PNG frames), the GIF writer and its palette | `engine/src/export/series.rs`, `save/src/video.rs`; tests in `engine/tests/video_export.rs` |
 | MP4 (the `mp4` feature): RGB to YUV, x264 through a small C file, and the MP4 itself with its index first; finding and linking x264 | `save/src/mp4.rs`, `save/src/x264_shim.c`, `save/build.rs`; tests in `save/tests/mp4.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
