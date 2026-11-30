@@ -378,11 +378,12 @@ differently. The right column starts collapsed, as for 4D-STEM.
     shows all of it. **Log** shows counts on a log scale (on at first for EDS, whose noise peak
     near 0 keV dwarfs the X-ray lines).
 - **Decompose** finds components, by **PCA** or **NMF**. A strip under the panes shows each
-  component's map with its share; click one to see its map as the image and its spectrum on the
-  left, again to go back.
+  component's map with its share, the first **Components** of them outlined; click one to see its
+  map as the image and its spectrum on the left, again to go back.
   - **PCA** is HyperSpy's `decomposition(normalize_poissonian_noise=True)` (without the
     weighting, and saying so, when the data has negative values). The strip starts with the scree
-    plot; shares are of the variance. The suggested number is a guide only (it is known to be
+    plot, as Patch-PCA's: a bar for each component's share of the variance on a log scale, a line
+    after the suggested number, and the share under the pointer. The suggested number is a guide only (it is known to be
     unreliable on real EELS).
   - **NMF** finds **Components** parts that are never negative, which often look like real
     spectra (the 4D view's NMF, on the graphics card when there is one). Values below zero are

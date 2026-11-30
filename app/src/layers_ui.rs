@@ -1959,7 +1959,7 @@ impl App {
             }
             // In the settings bar (no Run here) it goes beside the components instead.
             if !report.scree.is_empty() && with_run {
-                if let Some(n) = scree_plot(ui, &p, &report.scree, report.used, report.suggested) {
+                if let Some(n) = crate::components::scree_plot(ui, &p, &report.scree, report.used, report.suggested, Vec2::new(ui.available_width(), 84.0)) {
                     vals[pca_layer::COMPONENTS_PARAM] = Value::Num(n as f64);
                     changed = true;
                     released = true;
@@ -1992,38 +1992,6 @@ fn tool_needs_frame(open: bool, playing: bool) -> bool {
 /// Whether moving to another frame can skip copying it for the layers.
 fn frame_copy_avoidable(active: usize, complete: bool, dragging: bool, runs_whole: bool) -> bool {
     active == 0 || (complete && !dragging && runs_whole)
-}
-
-/// Bars of the variance per component on a log scale. Returns a component count if clicked.
-fn scree_plot(ui: &mut egui::Ui, p: &Pal, scree: &[f64], used: usize, suggested: usize) -> Option<usize> {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 84.0), Sense::click());
-    let area = Rect::from_min_max(rect.min + Vec2::new(0.0, 2.0), rect.max - Vec2::new(0.0, 2.0));
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 3.0, p.bgv);
-    let logs: Vec<f64> = scree.iter().map(|v| v.max(1e-12).log10()).collect();
-    let (lo, hi) = logs.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-    let span = (hi - lo).max(1e-6);
-    let n = scree.len();
-    let bw = area.width() / n as f32;
-    for (i, v) in logs.iter().enumerate() {
-        let t = (((v - lo) / span) as f32 * 0.92 + 0.08) * area.height();
-        let x = area.left() + i as f32 * bw;
-        let bar = Rect::from_min_max(Pos2::new(x + 0.5, area.bottom() - t), Pos2::new(x + bw.max(1.5) - 0.5, area.bottom()));
-        painter.rect_filled(bar, 0.0, if i < used { p.accent } else { p.text3 });
-    }
-    if suggested > 0 && suggested <= n {
-        let x = area.left() + suggested as f32 * bw;
-        painter.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(1.0, p.text2));
-    }
-    let at = |q: Pos2| (((q.x - area.left()) / bw).floor().max(0.0) as usize + 1).min(n);
-    let resp = match resp.hover_pos() {
-        Some(q) => {
-            let c = at(q);
-            resp.on_hover_text(format!("Component {c}: {:.3} %", scree[c - 1] * 100.0))
-        }
-        None => resp,
-    };
-    if resp.clicked() { resp.interact_pointer_pos().map(at) } else { None }
 }
 
 fn draw_eye(painter: &egui::Painter, c: Pos2, on: bool, col: Color32) {

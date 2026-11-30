@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub use crate::task::Bar;
+use crate::task::Waker;
 use super::com;
 use super::reduce::{self, Method, Prepared, Reduced};
 use super::{Cube, Detector, Held, Microscope, prep, ssb};
@@ -147,31 +149,6 @@ impl Step {
     }
 }
 
-/// How a task tells the window it has ended.
-#[derive(Clone)]
-struct Waker(Arc<dyn Fn() + Send + Sync>);
-
-impl Default for Waker {
-    fn default() -> Self {
-        Waker(Arc::new(|| {}))
-    }
-}
-
-impl Waker {
-    fn get(&self) -> impl Fn() + Send + Sync + 'static {
-        let w = self.0.clone();
-        move || w()
-    }
-}
-
-/// One line in the bar of work going on: how far (below 0: no fraction to show), what, and its
-/// Stop (none for work that stops by itself).
-pub struct Bar {
-    pub frac: f32,
-    pub what: String,
-    pub stop: Option<Arc<AtomicBool>>,
-}
-
 /// Drop `x` on another thread: freeing gigabytes of held data takes a moment.
 fn drop_later<T: Send + 'static>(x: T) {
     std::thread::spawn(move || drop(x));
@@ -281,7 +258,7 @@ impl Session {
     /// `want`: components asked for, kept from the last file. `wake` is called as background
     /// work ends.
     pub fn open(path: &Path, sums: &[f32], total: usize, want: usize, wake: impl Fn() + Send + Sync + 'static) -> Session {
-        let wake = Waker(Arc::new(wake));
+        let wake = Waker::new(wake);
         let (path, done) = (path.to_path_buf(), Arc::new(AtomicUsize::new(0)));
         let live: Arc<Vec<AtomicU32>> = Arc::new(sums.iter().take(total).map(|v| AtomicU32::new(v.to_bits())).collect());
         let (d2, l2) = (done.clone(), live.clone());

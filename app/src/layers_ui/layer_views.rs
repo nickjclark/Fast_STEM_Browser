@@ -293,7 +293,7 @@ impl App {
             egui::ScrollArea::vertical().id_salt("components view").auto_shrink([false, false]).show(ui, |ui| {
                 if let Some((report, _, _)) = self.layers.engine.slow_detail(o.id) {
                     if !report.scree.is_empty() {
-                        if let Some(n) = super::scree_plot(ui, &p, &report.scree, report.used, report.suggested) {
+                        if let Some(n) = crate::components::scree_plot(ui, &p, &report.scree, report.used, report.suggested, Vec2::new(ui.available_width(), 84.0)) {
                             picked = Some(tool_plots::TilePick::Keep(n));
                         }
                         ui.add_space(12.0);

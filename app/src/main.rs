@@ -21,6 +21,7 @@ mod cmap_picker;
 mod column;
 mod commands;
 mod compare;
+mod components;
 mod csv_out;
 #[cfg(feature = "dev")]
 mod dev;
@@ -51,6 +52,7 @@ mod prefs;
 mod region;
 mod routing;
 mod save_ui;
+mod side_view;
 mod style;
 mod tools;
 mod video_out;
