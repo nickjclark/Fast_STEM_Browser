@@ -197,7 +197,7 @@ fn clipboard_thread(jobs: Receiver<ClipboardJob>) {
     }
 }
 
-fn set_clipboard(width: usize, height: usize, rgba: Vec<u8>) -> Result<(), String> {
+pub(crate) fn set_clipboard(width: usize, height: usize, rgba: Vec<u8>) -> Result<(), String> {
     static WORKER: OnceLock<Option<Sender<ClipboardJob>>> = OnceLock::new();
     let unavailable = || "Could not use the clipboard".to_string();
     let worker = WORKER.get_or_init(|| {

@@ -451,7 +451,46 @@ pub fn write_png(path: &Path, if_exists: IfExists, im: &RgbaImage) -> Result<(Pa
 
 // ---------------------------------------------------------------- image
 
+/// How a figure is finished (File › Export figure): its scale bar and the corner it is in, the
+/// size of its text, a colour bar and a panel letter. The default is what copies and exports draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FigureLook {
+    pub bar: BarChoice,
+    pub bar_right: bool,
+    /// Text and marks, as a multiple of the usual size.
+    pub text: f64,
+    pub colour_bar: bool,
+    /// "a", "b"...: drawn large at the top left. Empty for none.
+    pub letter: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BarChoice {
+    /// A round length about a fifth of the width.
+    Auto,
+    /// This length, in the image's unit.
+    Length(f64),
+    Off,
+}
+
+impl Default for FigureLook {
+    fn default() -> Self {
+        FigureLook { bar: BarChoice::Auto, bar_right: false, text: 1.0, colour_bar: false, letter: String::new() }
+    }
+}
+
 fn draw_image(p: &ImagePanel, w: usize, h: usize) -> RgbaImage {
+    draw_image_with(p, w, h, &FigureLook::default())
+}
+
+/// The image of a panel as a figure, `w` pixels wide.
+pub fn draw_figure(p: &Panel, w: usize, look: &FigureLook) -> Result<RgbaImage, String> {
+    let Picture::Image(ip) = &p.picture else { return Err("Only an image can be a figure".into()) };
+    let h = ((w as f64 / p.aspect()).round() as usize).max(1);
+    Ok(draw_image_with(ip, w, h, look))
+}
+
+fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> RgbaImage {
     let step = p.step.max(1) as f64;
     let per_out = (p.crop[2] - p.crop[0]) / w as f64;
     let per_out_y = (p.crop[3] - p.crop[1]) / h as f64;
@@ -467,13 +506,128 @@ fn draw_image(p: &ImagePanel, w: usize, h: usize) -> RgbaImage {
     }
     draw_rulers(&mut c, p, frame, out_per_px, scale);
     draw_measures(&mut c, p, out_per_px, scale);
+    let tscale = scale * look.text;
     if let Some((sc, unit)) = &p.scale {
-        let (len, label) = nice_scalebar((p.crop[2] - p.crop[0]) * sc, unit);
-        if len > 0.0 {
-            scale_bar(&mut c, len / sc * out_per_px, &label, scale, false);
+        let bar = match look.bar {
+            BarChoice::Auto => Some(nice_scalebar((p.crop[2] - p.crop[0]) * sc, unit)),
+            BarChoice::Length(l) => Some((l, fsb_engine::fmt_len(l, unit))),
+            BarChoice::Off => None,
+        };
+        if let Some((len, label)) = bar.filter(|b| b.0 > 0.0) {
+            scale_bar(&mut c, len / sc * out_per_px, &label, tscale, look.bar_right);
         }
     }
+    if look.colour_bar {
+        colour_bar(&mut c, &p.colours, tscale);
+    }
+    if !look.letter.is_empty() {
+        let size = text_scale(tscale) * 2;
+        outlined(&mut c, 20.0 * tscale, 20.0 * tscale, size, &look.letter);
+    }
     im
+}
+
+/// Text in white with a black edge on a dark picture, black with a white edge on a light one.
+fn outlined(c: &mut Canvas, x: f64, y: f64, size: usize, text: &str) {
+    let (tw, th) = text_size(text, size);
+    let (fill, edge) = if light_area(c, x, y, tw, th) { ([0, 0, 0], [255, 255, 255]) } else { ([255, 255, 255], [0, 0, 0]) };
+    let o = size as f64;
+    for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o), (-o, -o), (o, o), (-o, o), (o, -o)] {
+        c.text(x + dx, y + dy, size, text, edge);
+    }
+    c.text(x, y, size, text, fill);
+}
+
+/// A number for a colour bar's end: three significant figures, or powers of ten for very large or
+/// small values.
+fn short_number(v: f64) -> String {
+    if v == 0.0 || !v.is_finite() {
+        return "0".into();
+    }
+    if v.abs() >= 1e4 || v.abs() < 1e-2 {
+        return format!("{v:.2e}");
+    }
+    let digits = (2 - v.abs().log10().floor() as i32).max(0) as usize;
+    tidy(format!("{v:.digits$}").parse().unwrap_or(v))
+}
+
+/// The colours from black point to white point as a strip at the right edge, its two ends
+/// labelled with their values.
+fn colour_bar(c: &mut Canvas, col: &Colours, scale: f64) {
+    let (w, h) = (c.im.width as f64, c.im.height as f64);
+    let (bw, bh, margin, edge) = ((14.0 * scale).max(6.0), (h * 0.4).round(), 20.0 * scale, (1.5 * scale).max(1.0));
+    let (x0, y0) = (w - margin - bw, ((h - bh) / 2.0).round());
+    // The value at a fraction `t` up the bar, as the picture's colouring takes it.
+    let value = |t: f64| -> f64 {
+        let (lo, hi) = (col.lo as f64, col.hi as f64);
+        if col.mode == MODE_DIVERGING {
+            hi * (2.0 * t - 1.0)
+        } else if col.mode == MODE_LOG {
+            10f64.powf(lo + t * (hi - lo))
+        } else {
+            lo + t * (hi - lo)
+        }
+    };
+    let lut = col.map.lut();
+    c.rect(x0 - edge, y0 - edge, x0 + bw + edge, y0 + bh + edge, [255, 255, 255], 1.0);
+    for r in 0..bh as usize {
+        let t = 1.0 - (r as f64 + 0.5) / bh;
+        let k = lut[col.index(value(t) as f32).min(lut.len() - 1)];
+        c.rect(x0, y0 + r as f64, x0 + bw, y0 + r as f64 + 1.0, k, 1.0);
+    }
+    let size = text_scale(scale);
+    for (t, y) in [(1.0, y0), (0.0, y0 + bh)] {
+        let label = short_number(value(t));
+        let (tw, th) = text_size(&label, size);
+        outlined(c, x0 - 6.0 * scale - tw, y - th / 2.0, size, &label);
+    }
+}
+
+/// An 8-bit RGB TIFF of a picture, written as safely as a save.
+pub fn write_rgb_tiff(path: &Path, if_exists: IfExists, im: &RgbaImage) -> Result<(PathBuf, u64), String> {
+    let (w, h) = (im.width as u32, im.height as u32);
+    let mut rgb = Vec::with_capacity(im.rgba.len() / 4 * 3);
+    for px in im.rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    // Header, one directory of 10 entries, the three bit depths, then the pixels.
+    const N: u32 = 10;
+    let bits_at = 8 + 2 + N * 12 + 4;
+    let data_at = bits_at + 6 + 2;
+    let mut head = Vec::new();
+    head.extend_from_slice(b"II\x2A\x00");
+    head.extend_from_slice(&8u32.to_le_bytes());
+    head.extend_from_slice(&(N as u16).to_le_bytes());
+    let mut tag = |t: u16, ty: u16, count: u32, value: u32| {
+        head.extend_from_slice(&t.to_le_bytes());
+        head.extend_from_slice(&ty.to_le_bytes());
+        head.extend_from_slice(&count.to_le_bytes());
+        head.extend_from_slice(&value.to_le_bytes());
+    };
+    // SHORT values sit in the low two bytes, which is the value itself on a little-endian file.
+    tag(256, 4, 1, w);
+    tag(257, 4, 1, h);
+    tag(258, 3, 3, bits_at);
+    tag(259, 3, 1, 1);
+    tag(262, 3, 1, 2);
+    tag(273, 4, 1, data_at);
+    tag(277, 3, 1, 3);
+    tag(278, 4, 1, h);
+    tag(279, 4, 1, rgb.len() as u32);
+    tag(284, 3, 1, 1);
+    head.extend_from_slice(&0u32.to_le_bytes());
+    for _ in 0..3 {
+        head.extend_from_slice(&8u16.to_le_bytes());
+    }
+    head.extend_from_slice(&[0, 0]);
+    debug_assert_eq!(head.len() as u32, data_at);
+    let done = fsb_save::safe::write_atomic(path, if_exists, |f| {
+        f.write_all(&head)?;
+        f.write_all(&rgb).map_err(Into::into)
+    })
+    .map_err(|e| e.to_string())?;
+    let size = std::fs::metadata(&done).map_or(0, |m| m.len());
+    Ok((done, size))
 }
 
 /// The measurements, as `measure_draw` in `measure_ui.rs` draws them on screen.
@@ -894,7 +1048,7 @@ impl App {
         Ok(Panel { picture: Picture::Image(picture), label: panel_label(which) })
     }
 
-    fn panel_of(&mut self, part: Part) -> Result<Panel, String> {
+    pub(crate) fn panel_of(&mut self, part: Part) -> Result<Panel, String> {
         let &(_, rect, in_main) = self.drawn.iter().find(|d| d.0 == part).ok_or(STILL_WORKING)?;
         match part {
             Part::Image(w) => self.image_panel(w, rect, in_main),
@@ -1130,6 +1284,38 @@ mod tests {
             }),
             label: None,
         }
+    }
+
+    #[test]
+    fn a_figure_is_the_width_asked_with_its_letter_colour_bar_and_bar() {
+        let mut p = image_panel_of(400, 200, [0.0, 0.0, 400.0, 200.0]);
+        if let Picture::Image(ip) = &mut p.picture {
+            ip.scale = Some((0.1, "nm".into()));
+        }
+        let plain = draw_figure(&p, 1000, &FigureLook { bar: BarChoice::Off, ..Default::default() }).unwrap();
+        assert_eq!((plain.width, plain.height), (1000, 500));
+        let full = draw_figure(&p, 1000, &FigureLook { bar: BarChoice::Length(10.0), colour_bar: true, letter: "a".into(), ..Default::default() }).unwrap();
+        let differs = |x0: usize, x1: usize, y0: usize, y1: usize| (y0..y1).any(|y| (x0..x1).any(|x| plain.rgba[(y * 1000 + x) * 4..][..3] != full.rgba[(y * 1000 + x) * 4..][..3]));
+        assert!(differs(0, 120, 0, 120), "the letter, top left");
+        assert!(differs(900, 1000, 150, 350), "the colour bar, right");
+        assert!(differs(0, 500, 400, 500), "the scale bar, bottom left");
+        // 10 nm at 0.1 nm a pixel is 100 image pixels, 250 output pixels.
+        let row = 500 - 25;
+        let black: Vec<usize> = (0..1000).filter(|&x| full.rgba[(row * 1000 + x) * 4..][..3] == [0, 0, 0]).collect();
+        assert!((black.len() as i64 - 250).abs() <= 4, "{} px", black.len());
+    }
+
+    #[test]
+    fn an_rgb_tiff_of_a_figure_reads_back() {
+        let p = image_panel_of(64, 32, [0.0, 0.0, 64.0, 32.0]);
+        let im = draw_figure(&p, 300, &FigureLook::default()).unwrap();
+        let path = std::env::temp_dir().join(format!("fsb_figure_{}.tif", std::process::id()));
+        let (done, bytes) = write_rgb_tiff(&path, IfExists::Replace, &im).unwrap();
+        assert_eq!(bytes as usize, 8 + 2 + 10 * 12 + 4 + 8 + 300 * 150 * 3);
+        let back = fsb_engine::reader::open(&done, 0);
+        let _ = std::fs::remove_file(&done);
+        let back = back.unwrap();
+        assert_eq!((back.w, back.h), (300, 150));
     }
 
     #[test]

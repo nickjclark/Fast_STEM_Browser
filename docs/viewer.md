@@ -718,6 +718,12 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
   the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
 - **Copy image** copies the image in the main area alone, as on screen, with its scale bar: for a
   slide.
+- **File › Export figure…** draws the image in the main area, as on screen, for a paper or a
+  talk: **Width** in pixels; **Scale bar** Auto (a round length), a **Length** you type in the
+  image's unit, or None, in the bottom **Corner** left or right; **Text** larger or smaller;
+  **Colour bar** at the right edge, its ends labelled with the black and white values; a
+  **Letter** (a, b...) at the top left. **Save…** writes a PNG or an 8-bit RGB TIFF; **Copy**
+  puts it on the clipboard.
 - **Copy all panels** puts the image on the left and the FFT on the right, or the two halves of a
   split, at one height: the image pixels on show, between 1000 and 2048. Panels in a comparison
   are labelled Before, After or Residual.
