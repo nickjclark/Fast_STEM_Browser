@@ -395,17 +395,47 @@ fn middle_mean(t: &mut [f32]) -> f32 {
     if n > 0 { (sum / n as f64) as f32 } else { 0.0 }
 }
 
+/// Each row's shift to remove at full Strength: the slow part of a correction, which Strength
+/// doesn't change. Zero for images too small to measure.
+fn row_shifts(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
+    if w < 4 * MAX_SHIFT || h < 8 {
+        return Ok(vec![0f32; h]);
+    }
+    let est = estimate_shifts(src, w, h, stop)?;
+    // Keep the slow trend, then the regular part.
+    let trend = running_mean(&est, SHIFT_TREND_HALF);
+    let fast: Vec<f32> = est.iter().zip(&trend).map(|(a, b)| a - b).collect();
+    Ok(split_periodic(&fast).1)
+}
+
+/// Each scan line's shift to remove at full Strength, along rows (`columns` false) or columns:
+/// kept, a Strength move needs only [`correct_with`].
+pub fn line_shifts(src: &[f32], w: usize, h: usize, columns: bool, stop: &Stop) -> Res<Vec<f32>> {
+    if !columns {
+        return row_shifts(src, w, h, stop);
+    }
+    row_shifts(&transpose(src, w, h), h, w, stop)
+}
+
 /// Correct scan lines that run along the rows.
 pub fn correct_rows(src: &[f32], w: usize, h: usize, o: Options, stop: &Stop) -> Res<Corrected> {
+    correct_rows_with(src, w, h, o, None, stop)
+}
+
+/// As [`correct_rows`], with each row's shift at full Strength from [`line_shifts`] if given.
+fn correct_rows_with(src: &[f32], w: usize, h: usize, o: Options, full: Option<&[f32]>, stop: &Stop) -> Res<Corrected> {
     let mut image = src.to_vec();
     let mut shifts = vec![0f32; h];
     if o.shift && w >= 4 * MAX_SHIFT && h >= 8 {
-        let est = estimate_shifts(src, w, h, stop)?;
-        // Keep the slow trend, then the regular part.
-        let trend = running_mean(&est, SHIFT_TREND_HALF);
-        let fast: Vec<f32> = est.iter().zip(&trend).map(|(a, b)| a - b).collect();
-        let (_, irregular) = split_periodic(&fast);
-        shifts = irregular.iter().map(|v| v * o.strength).collect();
+        let measured;
+        let full = match full {
+            Some(f) if f.len() == h => f,
+            _ => {
+                measured = row_shifts(src, w, h, stop)?;
+                &measured
+            }
+        };
+        shifts = full.iter().map(|v| v * o.strength).collect();
         let sh = &shifts;
         image.par_chunks_mut(w).enumerate().try_for_each_init(Vec::new, |pad, (y, out)| {
             stop.check()?;
@@ -442,11 +472,16 @@ pub fn correct_rows(src: &[f32], w: usize, h: usize, o: Options, stop: &Stop) ->
 
 /// Correct scan lines along rows (`columns` false) or columns.
 pub fn correct(src: &[f32], w: usize, h: usize, columns: bool, o: Options, stop: &Stop) -> Res<Corrected> {
+    correct_with(src, w, h, columns, o, None, stop)
+}
+
+/// As [`correct`], with each line's shift at full Strength from [`line_shifts`] if given.
+pub fn correct_with(src: &[f32], w: usize, h: usize, columns: bool, o: Options, full: Option<&[f32]>, stop: &Stop) -> Res<Corrected> {
     if !columns {
-        return correct_rows(src, w, h, o, stop);
+        return correct_rows_with(src, w, h, o, full, stop);
     }
     let t = transpose(src, w, h);
-    let mut c = correct_rows(&t, h, w, o, stop)?;
+    let mut c = correct_rows_with(&t, h, w, o, full, stop)?;
     c.image = transpose(&c.image, h, w);
     Ok(c)
 }

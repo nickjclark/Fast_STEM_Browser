@@ -573,6 +573,9 @@ pub struct ScanLines {
     /// The last few runs' measurements, the latest last: every layer, video run and save shares
     /// this one filter object, and with one kept they threw each other's away.
     last: Mutex<Vec<LineFit>>,
+    /// Each line's shift at full Strength, for rows (key 0) or columns (1): a Strength move
+    /// needn't measure it again (at 2048 px most of the correction's time).
+    shifts: Kept<Vec<f32>>,
 }
 
 /// Runs of scan-line correction kept.
@@ -609,9 +612,18 @@ impl ScanLines {
             return Ok((f.offsets.clone(), f.shifts.clone()));
         }
         require_finite_for(p, "Scan-line correction")?;
-        let c = scanline::correct(&p.data, p.w, p.h, columns, o, stop)?;
+        let c = self.correct(p, columns, o, stop)?;
         self.keep(p, columns, &o, &c);
         Ok((Arc::new(c.offsets), Arc::new(c.shifts)))
+    }
+
+    /// The correction, with each line's shift at full Strength kept for the image.
+    fn correct(&self, p: &Plane, columns: bool, o: scanline::Options, stop: &Stop) -> Result<scanline::Corrected, FilterError> {
+        let full = match o.shift {
+            true => self.shifts.get_for(p, columns as u64, 4 * p.w.max(p.h) as u64, || Ok(scanline::line_shifts(&p.data, p.w, p.h, columns, stop)?))?,
+            false => None,
+        };
+        Ok(scanline::correct_with(&p.data, p.w, p.h, columns, o, full.as_deref().map(|v| v.as_slice()), stop)?)
     }
 }
 
@@ -724,7 +736,7 @@ impl Filter for ScanLines {
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         require_finite_for(p, "Scan-line correction")?;
         let (columns, o) = Self::options(v);
-        let c = scanline::correct(&p.data, p.w, p.h, columns, o, cx.stop)?;
+        let c = self.correct(p, columns, o, cx.stop)?;
         // A reduced preview's lines aren't the image's lines.
         if cx.step == 1.0 {
             self.keep(p, columns, &o, &c);
@@ -1650,6 +1662,26 @@ mod tests {
             assert!(d.charts[0].series[0].points.iter().any(|q| q[1] != 7.5));
     
         }
+    }
+
+    #[test]
+    fn a_strength_move_uses_the_kept_shifts_and_matches_a_fresh_correction() {
+        let f = ScanLines::default();
+        let info = ImageInfo { w: 160, h: 160, ..Default::default() };
+        let p = jittered();
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        for columns in [0, 1] {
+            let mut v = shift_on(&f, &info);
+            v[0] = Value::Choice(columns);
+            f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
+            for strength in [0.5, 0.2] {
+                v[3] = Value::Num(strength);
+                let got = f.apply(&p, &v, &scan_cx(&info, 1.0, &stop, &progress, &note)).unwrap();
+                let (c, o) = ScanLines::options(&v);
+                assert_eq!(got, scanline::correct(&p.data, p.w, p.h, c, o, &stop).unwrap().image);
+            }
+        }
+        assert_eq!(f.shifts.len(), 2);
     }
 
     #[test]
