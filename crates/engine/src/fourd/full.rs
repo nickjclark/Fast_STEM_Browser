@@ -278,6 +278,10 @@ impl Full {
     /// `f` and `end` must not run parallel work themselves: a core waiting on it could take up
     /// another stretch of this pass and wait on its own slot's lock.
     pub(crate) fn pass_with<S: Send>(&self, count: usize, stop: &Stop, init: &(dyn Fn() -> S + Sync), f: &(dyn Fn(&mut S, usize, &mut Reader) + Sync), end: &(dyn Fn(&mut S) + Sync)) -> Result<Vec<S>, String> {
+        // Read from the file on every pass: mapped, where that helps (see `Data`).
+        if let Store::File(c) = &*self.store {
+            c.map_now();
+        }
         let threads = rayon::current_num_threads().max(1);
         let slots: Vec<std::sync::Mutex<Option<(S, Reader)>>> = (0..threads).map(|_| std::sync::Mutex::new(None)).collect();
         let task = (count / (8 * threads)).clamp(1, 64);
@@ -686,7 +690,7 @@ mod tests {
         }
         std::fs::write(&path, bytes).unwrap();
         let px = if elem == 1 { Px::U8 } else { Px::U16 };
-        let c = Cube { scan: [sh, sw], det: [side, side], px, scan_step: None, det_step: None, mask: None, quad: false, data: Data::handles(&path).unwrap(), frames: Frames::Strided { first: 64, stride: 64 + (side * side * elem) as u64, big: true, skip: 0, row: sw } };
+        let c = Cube { scan: [sh, sw], det: [side, side], px, scan_step: None, det_step: None, mask: None, quad: false, data: Data::open(&path).unwrap(), frames: Frames::Strided { first: 64, stride: 64 + (side * side * elem) as u64, big: true, skip: 0, row: sw } };
         (dir, Arc::new(c))
     }
 

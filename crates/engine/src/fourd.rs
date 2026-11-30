@@ -57,17 +57,24 @@ pub struct Cube {
     frames: Frames,
 }
 
-/// Where a 4D file's bytes are read from.
-enum Data {
-    /// The whole file mapped into memory, on an internal disk on Windows: every core reads its
-    /// own frames from it at once (reads through one Windows file handle wait for each other).
-    Map(memmap2::Mmap),
-    /// Read through file handles: on network shares and USB or other removable drives, and on
-    /// Mac and Linux, where it is as quick from the system's file cache. A part of a map that can
-    /// no longer be read (the share dropped, the drive pulled out, the file cut short by another
-    /// program) ends the program; a read only gives an error. On Windows each core gets a handle
-    /// of its own, opened the first time it reads (a thumbnail reads on one or two).
-    Handles { first: std::fs::File, more: Vec<std::sync::OnceLock<Option<std::fs::File>>>, path: std::path::PathBuf, len: u64 },
+/// Where a 4D file's bytes are read from: through file handles, and on Windows, once the file is
+/// to be read over and over ([`Cube::map_now`]), from a map of it.
+///
+/// On Windows each core gets a handle of its own, opened the first time it reads (a thumbnail
+/// reads on one or two): reads through one handle wait for each other. A map is quicker for a
+/// second pass and later ones (the 17 GB MIB: 1.3 s against 4.4), but making it and the first
+/// touch of each page cost more than reading (1.0 s to map, the first pass 5.7 s, a hold 3.8 s
+/// against 2.3), and most files are read once, to hold them. A map is made only on an internal
+/// disk: a part that can no longer be read (the share dropped, the drive pulled out, the file
+/// cut short by another program) ends the program, where a read only gives an error. On Mac and
+/// Linux reading is as quick from the system's file cache, and nothing is mapped.
+struct Data {
+    first: std::fs::File,
+    more: Vec<std::sync::OnceLock<Option<std::fs::File>>>,
+    path: std::path::PathBuf,
+    len: u64,
+    /// `Some` where the file may be mapped; the map once made (`None` inside if that failed).
+    map: Option<std::sync::OnceLock<Option<memmap2::Mmap>>>,
 }
 
 /// Test switch: read through file handles even from a local disk, to time and test that way.
@@ -78,52 +85,45 @@ pub fn set_handles_only(on: bool) {
 }
 
 impl Data {
-    /// The file mapped where that is safe, else read through handles.
+    /// The file read through handles, to be mapped later where that is safe.
     fn open(path: &Path) -> Result<Data, String> {
-        Data::handles(path)?.mapped_if_safe(path)
-    }
-
-    /// The file read through handles.
-    fn handles(path: &Path) -> Result<Data, String> {
         let n = if cfg!(windows) { std::thread::available_parallelism().map_or(4, |v| v.get()).min(64) } else { 1 };
         let first = crate::reader::open_pixels(path).map_err(err)?;
         let len = first.metadata().map_err(err)?.len();
-        Ok(Data::Handles { first, more: (1..n).map(|_| std::sync::OnceLock::new()).collect(), path: path.to_path_buf(), len })
+        let map = (!HANDLES_ONLY.load(std::sync::atomic::Ordering::Relaxed) && mapped_safely(path)).then(std::sync::OnceLock::new);
+        Ok(Data { first, more: (1..n).map(|_| std::sync::OnceLock::new()).collect(), path: path.to_path_buf(), len, map })
     }
 
-    /// The same file, mapped into memory where that is safe.
-    fn mapped_if_safe(self, path: &Path) -> Result<Data, String> {
-        if HANDLES_ONLY.load(std::sync::atomic::Ordering::Relaxed) || !mapped_safely(path) {
-            return Ok(self);
+    /// Map the file now, where that is safe: it is about to be read over and over.
+    fn map_now(&self) {
+        if let Some(m) = &self.map {
+            m.get_or_init(|| {
+                let f = std::fs::File::open(&self.path).ok()?;
+                // Safe while nothing else writes to the file; a microscope file isn't changed once
+                // written.
+                unsafe { memmap2::Mmap::map(&f) }.ok().filter(|m| m.len() as u64 == self.len)
+            });
         }
-        let f = std::fs::File::open(path).map_err(err)?;
-        // Safe while nothing else writes to the file; a microscope file isn't changed once written.
-        unsafe { memmap2::Mmap::map(&f) }.map(Data::Map).map_err(err)
     }
 
-    fn len(&self) -> u64 {
-        match self {
-            Data::Map(m) => m.len() as u64,
-            Data::Handles { len, .. } => *len,
-        }
+    fn mapped(&self) -> Option<&memmap2::Mmap> {
+        self.map.as_ref().and_then(|m| m.get()).and_then(|m| m.as_ref())
     }
 
     /// `size` bytes of the file from `at`: from the map, or read into `buf`.
     fn bytes<'a>(&'a self, at: u64, size: u64, buf: &'a mut Vec<u8>) -> Result<&'a [u8], String> {
-        let end = at.checked_add(size).filter(|e| *e <= self.len()).ok_or("the file is shorter than its header says")?;
-        match self {
-            Data::Map(m) => Ok(&m[at as usize..end as usize]),
-            Data::Handles { first, more, path, .. } => {
-                let k = rayon::current_thread_index().unwrap_or(0) % (more.len() + 1);
-                let f = match k {
-                    0 => first,
-                    k => more[k - 1].get_or_init(|| crate::reader::open_pixels(path).ok()).as_ref().unwrap_or(first),
-                };
-                buf.resize(size as usize, 0);
-                crate::reader::read_at(f, at, buf).map_err(|e| format!("can't read the file: {e}"))?;
-                Ok(buf)
-            }
+        let end = at.checked_add(size).filter(|e| *e <= self.len).ok_or("the file is shorter than its header says")?;
+        if let Some(m) = self.mapped() {
+            return Ok(&m[at as usize..end as usize]);
         }
+        let k = rayon::current_thread_index().unwrap_or(0) % (self.more.len() + 1);
+        let f = match k {
+            0 => &self.first,
+            k => self.more[k - 1].get_or_init(|| crate::reader::open_pixels(&self.path).ok()).as_ref().unwrap_or(&self.first),
+        };
+        buf.resize(size as usize, 0);
+        crate::reader::read_at(f, at, buf).map_err(|e| format!("can't read the file: {e}"))?;
+        Ok(buf)
     }
 }
 
@@ -247,9 +247,16 @@ impl Detector {
 }
 
 impl Cube {
-    /// Read through a memory map (an internal disk on Windows), not file handles.
+    /// Read through a memory map (an internal disk on Windows, once [`Cube::map_now`]), not file
+    /// handles.
     pub fn mapped(&self) -> bool {
-        matches!(self.data, Data::Map(_))
+        self.data.mapped().is_some()
+    }
+
+    /// Map the file, where that is safe and helps (Windows, an internal disk): it is about to be
+    /// read over and over. See [`Data`].
+    pub fn map_now(&self) {
+        self.data.map_now();
     }
 
     pub fn frames(&self) -> usize {
@@ -1511,8 +1518,8 @@ fn mib_header(h: &[u8]) -> Result<(u64, [usize; 2], Px, bool), String> {
 fn open_mib(path: &Path) -> Result<Cube, String> {
     // The headers through handles: a small read each (through a map, each touched a page of its
     // own: 1.8 s for the 65000 frames of a 16 GB file here, against 0.2 s).
-    let data = Data::handles(path)?;
-    let len = data.len();
+    let data = Data::open(path)?;
+    let len = data.len;
     let mut head = Vec::new();
     let (hsize, det, px, quad) = mib_header(data.bytes(0, len.min(2048), &mut head)?)?;
     // Sizes from the header, checked before anything is read with them.
@@ -1527,7 +1534,6 @@ fn open_mib(path: &Path) -> Result<Cube, String> {
     }
     // Each frame's time, from its header, to find the rows.
     let times: Vec<Option<f64>> = (0..n).into_par_iter().map_init(Vec::new, |buf, i| data.bytes(i as u64 * stride, hsize.min(200), buf).ok().and_then(mib_time)).collect();
-    let data = data.mapped_if_safe(path)?;
     let (skip, row, scan) = match mib_rows(&times) {
         Some((skip, row)) => (skip, row, [(n - skip) / row, row - 1]),
         None => {
@@ -1835,7 +1841,7 @@ mod tests {
             bytes.extend((0..side * side).map(|p| px(f, p)));
         }
         std::fs::write(&path, bytes).unwrap();
-        let c = Cube { scan: [sh, sw], det: [side, side], px: Px::U8, scan_step: None, det_step: None, mask: None, quad: false, data: Data::handles(&path).unwrap(), frames: Frames::Strided { first: 64, stride: 64 + 64, big: true, skip, row } };
+        let c = Cube { scan: [sh, sw], det: [side, side], px: Px::U8, scan_step: None, det_step: None, mask: None, quad: false, data: Data::open(&path).unwrap(), frames: Frames::Strided { first: 64, stride: 64 + 64, big: true, skip, row } };
         for bin in [1, 2, 3, 4, 8] {
             let held = c.hold(bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
             let d = side / bin;
@@ -1874,14 +1880,19 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let c = open(&path).unwrap();
         assert_eq!((c.scan, c.det, c.px.bytes(), c.quad), ([2, 2], [3, 2], 2, false));
-        // Read through file handles, as from a network share: the same frames.
+        // Read through file handles, then from a map of the file where it is made (Windows, an
+        // internal disk), and with handles only, as from a network share: the same frames.
         let frames: Vec<Vec<f32>> = (0..4).map(|i| c.frame(i).unwrap()).collect();
+        c.map_now();
+        assert_eq!(c.mapped(), c.data.map.is_some());
         set_handles_only(true);
         let h = open(&path);
         set_handles_only(false);
         let h = h.unwrap();
-        assert!(matches!(h.data, Data::Handles { .. }));
+        h.map_now();
+        assert!(!h.mapped());
         for (i, f) in frames.iter().enumerate() {
+            assert_eq!(&c.frame(i).unwrap(), f);
             assert_eq!(&h.frame(i).unwrap(), f);
         }
         // The cross with a half-width of 1: on these 3 x 2 patterns, rows 0 and 1 and both

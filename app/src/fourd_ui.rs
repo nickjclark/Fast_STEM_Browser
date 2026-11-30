@@ -2570,6 +2570,11 @@ fn read_label(done: usize, total: usize, bin: usize) -> String {
 }
 
 fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &std::sync::Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32], binned: &AtomicUsize) -> Result<(Held, Option<Held>), String> {
+    // The graphics card started beside the read, so PCA and NMF don't wait for it: after the
+    // read, it held up the held data by 0.5-1 s.
+    std::thread::spawn(|| {
+        let _ = fourd::reduce::card();
+    });
     let cube = Arc::new(fourd::open(path)?);
     // The microscope's record beside the file is read here too, not on the window's thread, where
     // a slow share froze the window. A damaged one is no record.
@@ -2590,8 +2595,6 @@ fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &
     let keep = room.saturating_sub(cube.held_size(bin));
     let (held, parts) = cube.hold_keeping(bin, &Stop::flag(stop.clone()), done, live, Some(keep))?;
     let full = parts.map(|p| Held::full(cube.clone(), p));
-    // The graphics card started now, so PCA and NMF don't wait for it.
-    let _ = fourd::reduce::card();
     Ok((held, full))
 }
 

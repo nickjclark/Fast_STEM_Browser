@@ -354,7 +354,9 @@ panes to share the width differently.
   takes about 2.5 s on a Ryzen 9 9950X once it is in Windows' file cache.
   - On a network share or a removable drive (and on Mac and Linux), the file is read piece by
     piece, so a share that drops or a drive pulled out gives a message instead of ending the
-    program. On a local disk on Windows it is mapped into memory, slightly quicker.
+    program. On a local disk on Windows, when the full-size results read the file on every pass
+    (the full-size copy didn't fit in memory), it is also mapped into memory, quicker from the
+    second pass on.
   - A frame that can't be read (cut short, or badly compressed) is left at 0, and a note at the
     bottom left says how many. More than one in a hundred stops the reading with the reason.
   - A file whose scan has no frames yet (an acquisition stopped early, or still being written)

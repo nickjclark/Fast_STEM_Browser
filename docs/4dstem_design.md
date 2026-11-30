@@ -37,9 +37,12 @@ Downloaded to `C:\STEM Viewer\reference` (not used by the viewer):
 ## The engine (`crates/engine/src/fourd.rs`)
 - `fourd::open` reads HyperSpy/pyxem 4D files (two scan axes, two pattern axes, one frame per
   chunk, deflate and shuffle) and Merlin `.mib` with assembled frames (`U08`, `U16`, `U32`).
-  On a local disk on Windows the file is mapped into memory, so every core reads its own frames
-  at once; anywhere else, and on Mac and Linux, it is read through file handles, so a share that
-  drops or a drive pulled out gives an error instead of ending the program.
+  The file is read through file handles, on Windows one for each core (reads through one handle
+  wait for each other). On a local disk on Windows it is also mapped into memory once it is to be
+  read on every pass (the full-size results, when the full-size copy didn't fit): quicker from
+  the second pass on. Anywhere else (a share, a removable drive, Mac and Linux) it is never
+  mapped, so a share that drops or a drive pulled out gives an error instead of ending the
+  program.
 - `Cube::pass`: one pass over every frame, giving detector images and the mean pattern,
   without holding anything.
 - `Cube::hold`: every frame into memory, binned 1, 2, 4, 8 or 16 to fit (`bin_for`).
@@ -83,7 +86,12 @@ Set aside, with the reason:
 - One file handle per core instead of mapping the file, on a local disk on Windows: slower (6.3 s
   against 4.5 s a pass). Handles are used everywhere else (shares, removable drives, Mac and
   Linux), where a mapped file that goes away or is cut short would end the program. Holding the
-  17 GB scans: 2.5 s mapped, 2.5 to 2.7 s through handles.
+  17 GB scans: 2.5 s mapped, 2.5 to 2.7 s through handles. Taken up on 30 Nov for opening and
+  holding: in the viewer each is the first read of the file, and a first read through a map
+  pays for the map (0.7-1.1 s) and for each page's first touch (1.7-1.8 s on 32 cores). The
+  17 GB MIB binned 4 x 4 with every frame packed: held in 2.3 s through handles, 3.8 s mapped
+  (1.5 s mapped a second time); in the window 3.0 s against 6.0-6.2 from opening. The map is
+  still made for full-size results that read the file on every pass (1.3 s a pass against 4.4).
 - Holding frame by frame: a detector is then a scattered read of every frame. Pixel by pixel
   makes detector moves a few milliseconds.
 

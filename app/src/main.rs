@@ -1455,7 +1455,7 @@ fn main() -> eframe::Result {
     if args.offscreen {
         opts.viewport = opts.viewport.with_position([-4000.0, -3000.0]).with_active(false);
     }
-    if args.bench.is_some() || args.bench_layers.is_some() || args.bench_video.is_some() {
+    if args.bench.is_some() || args.bench_layers.is_some() || args.bench_video.is_some() || args.bench_4d.is_some() {
         // Measure real frame times, not the monitor's refresh interval.
         opts.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
