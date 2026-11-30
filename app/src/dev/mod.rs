@@ -1,7 +1,12 @@
-//! Screenshots and the browsing benchmark, for scripted checks (`--screenshot`, `--bench`).
+//! The dev build only (the `dev` feature): its command-line options, screenshots and the browsing
+//! benchmark, for scripted checks (`--screenshot`, `--bench`).
 //! Nothing here runs unless one of those options is given.
 
 use super::*;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+pub(crate) mod args;
 
 // ---------------------------------------------------------------- screenshots
 
@@ -10,6 +15,12 @@ pub(crate) struct Shot {
     pub(crate) frames_ready: u32,
     pub(crate) asked: bool,
     pub(crate) done: Arc<AtomicBool>,
+}
+
+impl Shot {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Shot { path, frames_ready: 0, asked: false, done: Arc::new(AtomicBool::new(false)) }
+    }
 }
 
 pub(crate) fn save_png(path: &Path, img: &egui::ColorImage) {
@@ -239,7 +250,7 @@ impl App {
                 // Scroll at 3000 points per second, timed by the clock, to the end or for 4 s.
                 b.frame_log.push((frame_ms, ui_ms, n, any, full));
                 b.parts_log.push(self.parts);
-                let speed = self.args.scroll_speed.unwrap_or(3000.0);
+                let speed = self.args.dev.scroll_speed.unwrap_or(3000.0);
                 let y = (el / 1000.0 * speed) as f32;
                 b.scroll_y = Some(y);
                 if (y > b.scroll_max + 10.0 && b.step_frames > 5) || el > 4000.0 {
@@ -249,7 +260,7 @@ impl App {
                     let shown: usize = b.frame_log.iter().map(|f| f.3).sum();
                     let full_n: usize = b.frame_log.iter().map(|f| f.4).sum();
                     b.res.insert("scroll".into(), serde_json::json!({
-                        "speed_points_per_s": self.args.scroll_speed.unwrap_or(3000.0), "duration_ms": el, "distance_points": b.scroll_now,
+                        "speed_points_per_s": self.args.dev.scroll_speed.unwrap_or(3000.0), "duration_ms": el, "distance_points": b.scroll_now,
                         "frame_ms": stats_json(&fr), "ui_ms": stats_json(&um),
                         "tiles_with_picture_fraction": if tiles > 0 { shown as f64 / tiles as f64 } else { 0.0 },
                         "tiles_with_full_size_picture_fraction": if tiles > 0 { full_n as f64 / tiles as f64 } else { 0.0 },

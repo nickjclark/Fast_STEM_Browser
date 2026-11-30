@@ -27,8 +27,9 @@ The folder at the end is optional: it is where the viewer starts.
 (about 27 MB), needs only DLLs that come with Windows.
 
 On Windows the release build opens no command window. Started from a terminal, it prints its
-messages there. PowerShell doesn't wait for a windowed program, so scripts that use `--bench`,
-`--bench-layers`, `--bench-video` or `--screenshot` need `Start-Process -Wait`.
+messages there (`--help`, `--version`, `--verbose`). PowerShell doesn't wait for a windowed program,
+so scripts that use the dev build's test options (`--bench`, `--screenshot`...; see "The dev build"
+in `CONTRIBUTING.md`) need `Start-Process -Wait`.
 
 ## Sharing a build
 

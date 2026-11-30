@@ -2963,6 +2963,7 @@ mod tests {
 /// shown and to the full-size one (with `STEM_4D_BIN` to hold a small file binned). With no
 /// full-size copy (the scan held whole, or no room for one), the first result is the last: each
 /// tool's time is then noted once, as `<tool>_s`.
+#[cfg(feature = "dev")]
 pub(crate) struct FourDBench {
     out: PathBuf,
     step: usize,
@@ -2972,12 +2973,14 @@ pub(crate) struct FourDBench {
     whole: bool,
 }
 
+#[cfg(feature = "dev")]
 impl FourDBench {
     pub(crate) fn new(out: PathBuf) -> FourDBench {
         FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false }
     }
 }
 
+#[cfg(feature = "dev")]
 impl App {
     pub(crate) fn bench_4d_step(&mut self, ctx: &egui::Context) {
         let Some(mut b) = self.fourd_bench.take() else { return };

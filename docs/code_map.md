@@ -38,8 +38,8 @@
 | Saving and exporting | `save_ui.rs`, `pane_export.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
 | The layers kept with the remembered settings | `layers_ui/saved.rs` |
-| Command-line options | `args.rs` |
-| Scripted checks, benchmark and screenshots | `dev/` and `layers_ui/scripts.rs`. Nothing there runs unless its option is given |
+| Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
+| Scripted checks, benchmark and screenshots | `dev/`, `layers_ui/scripts.rs`, and `FourDBench` at the end of `fourd_ui.rs`: built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given |
 
 **Rules:**
 - A panel's drawing function draws into the space it is given. It never creates a panel:

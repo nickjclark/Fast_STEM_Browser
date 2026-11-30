@@ -15,34 +15,16 @@ Options:
 
 | Option | What it does |
 |---|---|
-| `--open DIR` | Folder to open at start |
-| `--recursive` | Include subfolders (same as the "Subfolders" tick box) |
-| `--list` | List view instead of the thumbnail grid |
-| `--light` | Light theme |
-| `--cmap ember` | The image's colour map, by name. Add `_r` to reverse it (`ember_r`). The default is torch |
-| `--select N` | Start on the N-th image |
-| `--columns 3` | Thumbnail columns in the grid, 1 to 4 |
-| `--size 1600x1000` | Window size |
-| `--cache DIR`, `--clear-cache` | Test switch: save thumbnails in this folder, and first delete the viewer's own thumbnails from it (other files are left alone). Without it they stay in memory unless saving is turned on in Settings |
-| `--verbose` | Print details such as the graphics adapter in use. Normal start-up prints nothing |
-| `--uncached` | Read pixels with Windows' file cache bypassed (a test switch, for timing) |
-| `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
-| `--bench out.json` | Run the timing script, save the results, quit |
-| `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
-| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`) |
-| `--before` | Start on the Before side |
-| `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
-| `--measure-demo` | Test switch: put one of each measurement on the first image shown, for screenshots |
-| `--bench-layers out.json` | Drag a slider on every filter, then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit |
-| `--select-name FILE` | Start on the file with this name |
-| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
-| `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
-| `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
-| `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
-| `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
 | `--threads N` | Use at most N threads for background work, for a slower PC |
 | `--integrated` | Draw with the processor's built-in graphics instead of the graphics card |
 | `--software` | Draw without any graphics hardware, using Windows' software renderer (WARP) |
+| `--verbose` | Print details such as the graphics adapter in use. Normal start-up prints nothing |
+| `--help` | List the options, and quit |
+| `--version` | Print the version and the commit it was built from, and quit |
+
+On Windows, started from a Command Prompt or PowerShell, the text comes after the next prompt,
+as the terminal doesn't wait for a windowed program. The test options (`--bench`, `--screenshot`
+and others) are only in a build made for developers: see "The dev build" in `CONTRIBUTING.md`.
 
 Keys:
 
@@ -526,8 +508,8 @@ left there. If the chosen folder has gone, the viewer goes back to the usual pla
 options off deletes everything, wherever it is, and `location.txt` too, except Noise2Void's
 files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
 
-`--cache <folder>` is a test switch that saves thumbnails in that folder. Test and benchmark runs
-(`--screenshot`, `--bench` and similar) ignore saved settings.
+`--cache <folder>`, a test switch of the dev build, saves thumbnails in that folder. Test and
+benchmark runs (`--screenshot`, `--bench` and similar) ignore saved settings.
 
 ### How it stays fast
 

@@ -14,6 +14,11 @@ path = "src/main.rs"
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+# `dev`: the test and timing options (`--bench`, `--screenshot`, ...) and the code behind them, for
+# developers (CONTRIBUTING.md, "The dev build"). The program people download is built without it.
+[features]
+dev = []
+
 [dependencies]
 fsb_engine.workspace = true
 fsb_save.workspace = true
