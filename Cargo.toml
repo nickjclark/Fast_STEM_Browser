@@ -3,7 +3,8 @@ members = ["app", "crates/colormaps", "crates/devtools", "crates/engine", "crate
 # Everything but crates/devtools, the timing and check programs: plain `cargo build` and
 # `cargo test` here leave those out. `-p fsb_devtools` builds them, as does `--workspace`.
 default-members = ["app", "crates/colormaps", "crates/engine", "crates/gpu", "crates/pca", "crates/save"]
-exclude = ["experiments", "crates/n2v_train"]
+# Folders with Cargo projects of their own that aren't part of this one.
+exclude = ["crates/n2v_train", "notes"]
 resolver = "3"
 
 # The version, edition and licence of every crate here. crates/n2v_train is outside the

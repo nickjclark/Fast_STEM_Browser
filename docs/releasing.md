@@ -3,9 +3,11 @@
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) on Windows, macOS
 (Apple silicon) and Linux.
 
-1. Set the version in every `Cargo.toml` (`app/` and `crates/*/`). Bring both `Cargo.lock`
-   files up to date (`cargo update --workspace` in the project folder and in `crates/n2v_train`),
-   as the builds use `--locked`. Commit.
+1. Set the version in the root `Cargo.toml` (`[workspace.package]`) and in
+   `crates/n2v_train/Cargo.toml`, which is outside the workspace. Bring both `Cargo.lock` files up
+   to date (`cargo update --workspace` in the project folder and in `crates/n2v_train`), as the
+   builds use `--locked`. In `CHANGELOG.md`, turn Unreleased into the version and its date.
+   Commit.
 2. Tag and push:
 
    ```
