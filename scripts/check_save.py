@@ -3,6 +3,8 @@
 Saves a real DM4, a DM stack and a multichannel EMD, loads the results with plain hs.load, and
 compares data, type, axes and units with the source. Give it the viewer itself, which opens each
 file off-screen, saves it through its normal save code and quits, or the `export_check` example.
+The viewer must be the dev build, as it uses the test options (`--save-to`, `--offscreen`...):
+`cargo build --release -p fsb_app --features dev`.
 
     python scripts/check_save.py <fast_stem_browser.exe or export_check.exe> <empty output folder>
 

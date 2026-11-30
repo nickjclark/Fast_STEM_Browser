@@ -3,6 +3,8 @@
 //! checks read the panel's own state.
 
 use super::*;
+use crate::stats_json;
+use serde_json::json;
 
 impl App {
     /// The scripted timing and control test (`--bench-layers`).

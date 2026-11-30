@@ -120,6 +120,7 @@ impl LayerTools {
     }
 
     /// Something is being worked out.
+    #[cfg(feature = "dev")]
     pub(crate) fn busy(&self) -> bool {
         self.bragg.busy() || self.data_job.is_some()
     }

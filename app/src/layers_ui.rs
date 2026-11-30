@@ -12,12 +12,11 @@ use fsb_engine::layers::video::{self, Video, VideoSource};
 use fsb_engine::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, bragg, pca_layer};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use serde_json::json;
 
 use crate::compare::{Compare, ViewMode, Which, probe_for_level, side_note};
 use crate::routing::{ArrowsOn, nudged};
 use crate::style::Pal;
-use crate::{App, Args, stats_json, view};
+use crate::{App, Args, view};
 
 pub(crate) mod follow;
 mod bragg_ui;
@@ -25,8 +24,10 @@ mod gpa_ui;
 mod nodes;
 mod rows;
 pub(crate) mod saved;
+#[cfg(feature = "dev")]
 mod scripts;
 
+#[cfg(feature = "dev")]
 use scripts::{PcaBench, Script, VideoBench};
 pub(crate) mod tool_plots;
 mod layer_tools;
@@ -166,6 +167,7 @@ pub struct LayerPanel {
     start_view: Option<String>,
     /// Places of controls on screen, for the scripted test.
     rects: HashMap<String, Rect>,
+    #[cfg(feature = "dev")]
     script: Option<Script>,
     /// Processes whole videos in the background.
     video: Video,
@@ -175,7 +177,9 @@ pub struct LayerPanel {
     video_version: u64,
     /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
     source_stale: bool,
+    #[cfg(feature = "dev")]
     video_bench: Option<VideoBench>,
+    #[cfg(feature = "dev")]
     pca_bench: Option<PcaBench>,
     /// Slow layers to start at the next chance.
     slow_want: HashSet<u64>,
@@ -205,8 +209,10 @@ impl LayerPanel {
             video_frame: None,
             video_version: 0,
             source_stale: false,
-            video_bench: args.bench_video.as_ref().map(|p| VideoBench::new(p.clone())),
-            pca_bench: args.bench_pca.as_ref().map(|p| PcaBench { out: p.clone(), step: 0, t: Instant::now(), t0: Instant::now(), first: None, res: Default::default(), done: 0 }),
+            #[cfg(feature = "dev")]
+            video_bench: args.dev.bench_video.as_ref().map(|p| VideoBench::new(p.clone())),
+            #[cfg(feature = "dev")]
+            pca_bench: args.dev.bench_pca.as_ref().map(|p| PcaBench { out: p.clone(), step: 0, t: Instant::now(), t0: Instant::now(), first: None, res: Default::default(), done: 0 }),
             slow_want: HashSet::new(),
             slow_issued: HashMap::new(),
             slow_frame: HashMap::new(),
@@ -246,11 +252,13 @@ impl LayerPanel {
             waiting: None,
             start_view: args.view.clone(),
             rects: HashMap::new(),
-            script: args.bench_layers.as_ref().map(|p| Script::new(p.clone())),
+            #[cfg(feature = "dev")]
+            script: args.dev.bench_layers.as_ref().map(|p| Script::new(p.clone())),
         }
     }
 
     /// The selected layer's extras are still being worked out.
+    #[cfg(feature = "dev")]
     pub fn tool_busy(&self) -> bool {
         self.extras.busy()
     }
@@ -260,11 +268,14 @@ impl LayerPanel {
         self.source.as_ref().map(|s| s.info.clone())
     }
 
-    /// Remember where a control is, for the scripted test.
+    /// Remember where a control is, for the scripted test (dev build).
     pub fn note_rect(&mut self, name: &str, r: Rect) {
+        #[cfg(feature = "dev")]
         if self.script.is_some() {
             self.rects.insert(name.to_string(), r);
         }
+        #[cfg(not(feature = "dev"))]
+        let _ = (name, r);
     }
 
     /// The one selected layer, whose row is open.
@@ -573,7 +584,11 @@ impl LayerPanel {
     }
 
     pub fn needs_repaint(&self) -> bool {
-        self.pending.is_some() || self.engine.progress().is_some() || self.script.is_some() || self.video_bench.is_some() || self.pca_bench.is_some()
+        #[cfg(feature = "dev")]
+        if self.script.is_some() || self.video_bench.is_some() || self.pca_bench.is_some() {
+            return true;
+        }
+        self.pending.is_some() || self.engine.progress().is_some()
     }
 
     /// A slow layer on this frame is still to start or still working, or its final result has

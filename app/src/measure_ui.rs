@@ -602,12 +602,14 @@ impl App {
             .collect()
     }
 
-    /// For the scripted check: each measurement of the image on screen, and its points.
+    /// For the scripted check (dev build): each measurement of the image on screen, and its points.
+    #[cfg(feature = "dev")]
     pub(crate) fn measure_list(&self) -> Vec<(Tool, Vec<[f64; 2]>)> {
         self.measurements().iter().map(|it| (it.tool, it.pts.clone())).collect()
     }
 
-    /// For the scripted check: each region's shape and how many pixels its statistics counted.
+    /// For the scripted check (dev build): each region's shape and how many pixels its statistics counted.
+    #[cfg(feature = "dev")]
     pub(crate) fn measure_region_counts(&self) -> Vec<(ShapeKind, Vec<[f64; 2]>, Option<u64>)> {
         self.measurements()
             .iter()
@@ -775,7 +777,8 @@ impl App {
         });
     }
 
-    /// For the scripted check: start from no measurements on this image.
+    /// For the scripted check (dev build): start from no measurements on this image.
+    #[cfg(feature = "dev")]
     pub(crate) fn measure_clear_for_script(&mut self) {
         self.measure_clear();
     }
@@ -1131,14 +1134,15 @@ impl App {
         }
     }
 
-    /// Test switch `--measure-demo`: one of each measurement on the first image shown.
+    /// Test switch `--measure-demo` (dev build): one of each measurement on the first image shown.
+    #[cfg(feature = "dev")]
     pub(crate) fn measure_demo_step(&mut self) {
-        if !self.args.measure_demo {
+        if !self.args.dev.measure_demo {
             return;
         }
         let Some(s) = self.shown.clone() else { return };
         let Some(image) = self.measure_image().filter(|k| *k == (s.key, s.channel)) else { return };
-        self.args.measure_demo = false;
+        self.args.dev.measure_demo = false;
         let (w, h) = (s.meta.w as f64, s.meta.h as f64);
         let at = |x: f64, y: f64| [x * w, y * h];
         let item = |tool, pts: Vec<[f64; 2]>, colour, width| Item { tool, pts, colour, width, result: None, other: None, fft: false, spans: Vec::new() };

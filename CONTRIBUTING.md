@@ -45,6 +45,51 @@ The trainer is outside the workspace and has its own tests: see
 app and HyperSpy are described in [crates/pca/README.md](crates/pca/README.md) and
 [crates/save/README.md](crates/save/README.md); they read sample files kept outside the project.
 
+## The dev build
+
+The program people download answers only the options in `docs/viewer.md` (a folder or file,
+`--threads`, `--integrated`, `--software`, `--verbose`, `--help`, `--version`). The test and
+timing options below, and the code behind them, are in the dev build only:
+
+```
+cargo build --release -p fsb_app --features dev
+```
+
+`cargo run --release -p fsb_app --features dev -- <options>` builds and runs it in one step. Tests
+of the dev code run with `cargo test --workspace --features fsb_app/dev`. Without the feature, a
+test option stops the program with a message saying it needs the dev build.
+
+Test and timing runs (`--screenshot`, `--bench`, `--save-to` and the like) ignore saved settings.
+On Windows the release build is a windowed program, which PowerShell doesn't wait for: scripts
+that use these options need `Start-Process -Wait`.
+
+| Option | What it does |
+|---|---|
+| `--open DIR` | Folder to open at start |
+| `--recursive` | Include subfolders (same as the "Subfolders" tick box) |
+| `--list` | List view instead of the thumbnail grid |
+| `--light` | Light theme |
+| `--cmap ember` | The image's colour map, by name. Add `_r` to reverse it (`ember_r`). The default is torch |
+| `--select N` | Start on the N-th image |
+| `--select-name FILE` | Start on the file with this name |
+| `--columns 3` | Thumbnail columns in the grid, 1 to 4 |
+| `--size 1600x1000` | Window size |
+| `--cache DIR`, `--clear-cache` | Save thumbnails in this folder, and first delete the viewer's own thumbnails from it (other files are left alone). Without it they stay in memory unless saving is turned on in Settings |
+| `--uncached` | Read pixels with Windows' file cache bypassed, for timing |
+| `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
+| `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
+| `--bench out.json` | Run the timing script, save the results, quit |
+| `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
+| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`) |
+| `--before` | Start on the Before side |
+| `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
+| `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |
+| `--bench-layers out.json` | Drag a slider on every filter, then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit |
+| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
+| `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
+| `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
+| `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
+
 ## Timing
 
 The timing programs are in `crates/engine/examples/` (each says how to run it at the top). On
@@ -57,7 +102,7 @@ Switches for comparing paths on one computer:
 |---|---|
 | `RAYON_NUM_THREADS=N` | Use N threads |
 | `STEM_NO_GPU=1` | 4D PCA and NMF on the processor, not the graphics card |
-| `STEM_4D_BIN=N` | Hold a 4D file binned at least N x N, with the full-size copy packed beside it (to test that on a small file; `--bench-4d` in `docs/viewer.md`) |
+| `STEM_4D_BIN=N` | Hold a 4D file binned at least N x N, with the full-size copy packed beside it (to test that on a small file; `--bench-4d` in "The dev build" above) |
 | `STEM_FFT_THREADS=N` | FFTs on at most N threads (8 by default; `examples/fft_speed.rs`) |
 | `N2V_FLOAT32=1` | Noise2Void in float32, not bfloat16 |
 | `FOURD_HANDLES=1` | 4D files read through file handles, as from a share (`examples/fourd_check.rs`) |

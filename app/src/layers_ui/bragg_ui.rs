@@ -118,6 +118,7 @@ pub(crate) struct BraggUi {
 }
 
 impl BraggUi {
+    #[cfg(feature = "dev")]
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some()
     }

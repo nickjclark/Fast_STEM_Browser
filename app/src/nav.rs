@@ -398,6 +398,7 @@ impl App {
             self.scroll_sel_later = false;
         }
         self.sel_dir = keep_dir;
+        #[cfg(feature = "dev")]
         if let Some(b) = &mut self.bench {
             b.listed(ms);
         }

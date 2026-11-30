@@ -14,7 +14,7 @@ use eframe::egui::{self, RichText};
 use fsb_save::IfExists;
 
 use crate::pane_export::{self, Panel, Wanted};
-use crate::{App, Args};
+use crate::App;
 
 /// What the options window is about to do.
 struct Dialog {
@@ -88,7 +88,8 @@ enum Picking {
     Panels(Vec<Panel>),
 }
 
-/// `--save-to`: save once through the real path when the image is ready, then quit.
+/// `--save-to` (dev build): save once through the real path when the image is ready, then quit.
+#[cfg(feature = "dev")]
 struct SaveTest {
     path: PathBuf,
     kind: Kind,
@@ -105,6 +106,7 @@ pub struct SavePanel {
     /// Chosen in a right-click menu, to carry out once the frame has been drawn.
     wanted: Option<Wanted>,
     pub(crate) message: Option<(String, bool, Instant)>,
+    #[cfg(feature = "dev")]
     test: Option<SaveTest>,
     quit_after: bool,
     /// The window was closed during a save: asking what to do.
@@ -132,7 +134,9 @@ fn on_close(saving: bool, stopping: bool, scripted: bool) -> OnClose {
 }
 
 impl SavePanel {
-    pub fn new(args: &Args) -> Self {
+    /// With `--save-to` (dev build), set to save once and quit.
+    #[cfg(feature = "dev")]
+    pub fn scripted(args: &crate::dev::args::DevArgs) -> Self {
         let test = args.save_to.as_ref().map(|p| {
             let e = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             let kind = match e.as_str() {
@@ -442,7 +446,8 @@ impl App {
 
     /// Once a frame: follow the dialog and the save, and draw their windows.
     pub(crate) fn save_step(&mut self, ctx: &egui::Context) {
-        // Scripted save (`--save-to`).
+        // Scripted save (`--save-to`, dev build).
+        #[cfg(feature = "dev")]
         if self.save.test.is_some() && self.save.task.is_none() {
             let ready = self.shown_for_save().is_some() && self.layers.settled();
             let late = self.save.test.as_ref().is_some_and(|t| t.t.elapsed() > Duration::from_secs(40));
