@@ -250,8 +250,8 @@ impl<T> Default for Kept<T> {
     }
 }
 
-/// The most one piece of kept work may take.
-const KEEP_BYTES: u64 = 256 << 20;
+/// The most one piece of kept work may take: Strain's at 4096 px is 268 MB.
+const KEEP_BYTES: u64 = 320 << 20;
 
 impl<T> Kept<T> {
     /// The work kept for `p`, or `make` run and its result kept; `None` when it may not be kept
@@ -289,7 +289,7 @@ impl<T> Kept<T> {
     }
 
     #[cfg(test)]
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.v.lock().unwrap().len()
     }
 }

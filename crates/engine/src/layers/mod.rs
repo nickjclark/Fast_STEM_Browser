@@ -510,7 +510,7 @@ impl Registry {
         r.add(filters::FftFilter::default());
         r.add(filters::FourierNoise::default());
         r.add(bragg::Bragg::default());
-        r.add(gpa::Gpa);
+        r.add(gpa::Gpa::default());
         r.add(filters::Flatten);
         r.add(filters::ScanLines::default());
         r.add(filters::Mains::default());

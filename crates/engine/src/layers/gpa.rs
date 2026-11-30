@@ -42,7 +42,12 @@ fn unit_of(output: usize) -> &'static str {
     if output == 5 { "degrees" } else { "%" }
 }
 
-pub struct Gpa;
+/// Strain (GPA). The phase gradients, which only the image, the spots and Mask change, are kept
+/// between changes of Output, Axes and Reference (at 4096 px, 200 ms each without).
+#[derive(Default)]
+pub struct Gpa {
+    kept: super::filters::Kept<Phases>,
+}
 
 /// The full complex 2D FFT of a complex image, in place: rows, then columns through a transpose.
 fn fft2(data: &mut Vec<C>, w: usize, h: usize, inverse: bool, stop: &Stop) -> Result<(), FilterError> {
@@ -111,9 +116,19 @@ fn phase_gradient(spec: &[C], w: usize, h: usize, g: [f64; 2], sigma: f64, stop:
 const REFERENCE_SAMPLES: f64 = 1e6;
 
 /// The two spots' phase gradients less the reference's, and what turns them into strain.
-struct Gradients {
+/// The two phase gradients at every pixel, before the reference area's comes off: all that the
+/// image, the two spots and the mask decide. Kept between changes of Output, Axes and Reference.
+pub struct Phases {
     d1: Vec<[f32; 2]>,
     d2: Vec<[f32; 2]>,
+}
+
+struct Gradients<'a> {
+    d1: &'a [[f32; 2]],
+    d2: &'a [[f32; 2]],
+    /// The reference area's median gradients, taken off each.
+    m1: [f32; 2],
+    m2: [f32; 2],
     /// G^-1 x -(1 / 2 pi).
     inv: [[f64; 2]; 2],
     /// The spots' directions.
@@ -122,10 +137,11 @@ struct Gradients {
     turn: (f64, f64),
 }
 
-impl Gradients {
+impl Gradients<'_> {
     /// Every map at pixel `i`, as [`maps`] gives them.
     fn at(&self, i: usize) -> [f32; 8] {
         let (a, b) = (self.d1[i], self.d2[i]);
+        let (a, b) = ([a[0] - self.m1[0], a[1] - self.m1[1]], [b[0] - self.m2[0], b[1] - self.m2[1]]);
         let (a, b) = ([a[0] as f64, a[1] as f64], [b[0] as f64, b[1] as f64]);
         let inv = self.inv;
         // D_ij = sum_a inv_ia Phi_aj.
@@ -152,35 +168,54 @@ impl Gradients {
 /// against, as fractions [left, top, right, bottom]; `None` for the whole image.
 #[allow(clippy::too_many_arguments)]
 pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
-    let gr = gradients(src, w, h, g, mask, axes, reference, stop)?;
+    let ph = phases(src, w, h, g, mask, stop)?;
+    let gr = gradients(&ph, w, h, g, axes, reference, stop)?;
     Ok((0..w * h).into_par_iter().map(|i| gr.at(i)).collect())
 }
 
 /// One of the maps, `output` as in [`maps`]: an eighth of the memory of all of them.
 #[allow(clippy::too_many_arguments)]
 pub fn map(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, output: usize, stop: &Stop) -> Result<Vec<f32>, FilterError> {
-    let gr = gradients(src, w, h, g, mask, axes, reference, stop)?;
+    map_from(&phases(src, w, h, g, mask, stop)?, w, h, g, axes, reference, output, stop)
+}
+
+/// [`map`] from the image's [`Phases`] for the same spots and mask.
+#[allow(clippy::too_many_arguments)]
+pub fn map_from(ph: &Phases, w: usize, h: usize, g: [[f64; 2]; 2], axes: f64, reference: Option<[f64; 4]>, output: usize, stop: &Stop) -> Result<Vec<f32>, FilterError> {
+    let gr = gradients(ph, w, h, g, axes, reference, stop)?;
     let o = output.min(7);
     Ok((0..w * h).into_par_iter().map(|i| gr.at(i)[o]).collect())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn gradients(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Gradients, FilterError> {
+/// The spots must not lie in one line.
+fn determinant(g: [[f64; 2]; 2]) -> Result<f64, FilterError> {
     let det = g[0][0] * g[1][1] - g[0][1] * g[1][0];
     if det.abs() < 1e-12 {
         return Err(FilterError::Msg("The two spots are in one line".into()));
     }
+    Ok(det)
+}
+
+/// The image's two phase gradients for spots `g` and the mask's width `mask`.
+pub fn phases(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, stop: &Stop) -> Result<Phases, FilterError> {
+    determinant(g)?;
     // The periodic part, so the image's edges don't put a cross through the FFT.
     let (p, _) = spectral::periodic_smooth(src, w, h, stop).map_err(|_| FilterError::Cancelled)?;
     let mut spec: Vec<C> = p.iter().map(|v| C::new(*v, 0.0)).collect();
     drop(p);
     fft2(&mut spec, w, h, false, stop)?;
     let sigma = mask * g[0][0].hypot(g[0][1]).min(g[1][0].hypot(g[1][1]));
-    let mut d1 = phase_gradient(&spec, w, h, g[0], sigma, stop)?;
+    let d1 = phase_gradient(&spec, w, h, g[0], sigma, stop)?;
     stop.check()?;
-    let mut d2 = phase_gradient(&spec, w, h, g[1], sigma, stop)?;
+    let d2 = phase_gradient(&spec, w, h, g[1], sigma, stop)?;
     drop(spec);
     stop.check()?;
+    Ok(Phases { d1, d2 })
+}
+
+/// The maps' working from the phases: the reference area's gradients, the axes.
+fn gradients<'a>(ph: &'a Phases, w: usize, h: usize, g: [[f64; 2]; 2], axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Gradients<'a>, FilterError> {
+    let det = determinant(g)?;
     // The reference area's median gradient comes off: the whole image's, or a rectangle's,
     // from a regular sample of its pixels.
     let span = |a: f64, b: f64, n: usize| {
@@ -194,16 +229,16 @@ fn gradients(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes:
         None => (0..w, 0..h),
     };
     let step = ((xs.len() * ys.len()) as f64 / REFERENCE_SAMPLES).sqrt().ceil().max(1.0) as usize;
-    for d in [&mut d1, &mut d2] {
+    let median_of = |d: &[[f32; 2]]| {
         let median = |k: usize| {
             let mut v: Vec<f32> = ys.clone().step_by(step).flat_map(|y| xs.clone().step_by(step).map(move |x| (y, x))).map(|(y, x)| d[y * w + x][k]).collect();
             let mid = v.len() / 2;
             *v.select_nth_unstable_by(mid, f32::total_cmp).1
         };
-        let m = [median(0), median(1)];
-        d.par_iter_mut().for_each(|v| *v = [v[0] - m[0], v[1] - m[1]]);
-        stop.check()?;
-    }
+        [median(0), median(1)]
+    };
+    let (m1, m2) = (median_of(&ph.d1), median_of(&ph.d2));
+    stop.check()?;
     // D = -(1 / 2 pi) G^-1 Phi, G rows g1, g2; Phi rows the two gradients.
     let k = -1.0 / (std::f64::consts::TAU * det);
     let inv = [[g[1][1] * k, -g[0][1] * k], [-g[1][0] * k, g[0][0] * k]];
@@ -211,7 +246,7 @@ fn gradients(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes:
         let n = v[0].hypot(v[1]);
         [v[0] / n, v[1] / n]
     };
-    Ok(Gradients { d1, d2, inv, u: [unit(g[0]), unit(g[1])], turn: axes.sin_cos() })
+    Ok(Gradients { d1: &ph.d1, d2: &ph.d2, m1, m2, inv, u: [unit(g[0]), unit(g[1])], turn: axes.sin_cos() })
 }
 
 /// sRGB (0 to 255) of an OKLCH colour: lightness 0 to 1, chroma, hue in radians. Chroma is taken
@@ -410,7 +445,17 @@ impl Filter for Gpa {
         }
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
         let o = v[OUTPUT].choice().min(OUTPUTS.len() - 1);
-        let mut m = map(&p.data, p.w, p.h, g, v[MASK].num(), axes, reference(v), o, cx.stop)?;
+        let mask = v[MASK].num();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut k = std::collections::hash_map::DefaultHasher::new();
+            g.iter().flatten().chain([&mask]).for_each(|x| x.to_bits().hash(&mut k));
+            k.finish()
+        };
+        let mut m = match self.kept.get_for(p, key, 16 * p.data.len() as u64, || phases(&p.data, p.w, p.h, g, mask, cx.stop))? {
+            Some(ph) => map_from(&ph, p.w, p.h, g, axes, reference(v), o, cx.stop)?,
+            None => map(&p.data, p.w, p.h, g, mask, axes, reference(v), o, cx.stop)?,
+        };
         m.par_iter_mut().for_each(|q| *q = shown_value(o, *q));
         Ok(m)
     }
@@ -435,15 +480,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_kept_phases_give_every_output_as_the_whole_filter() {
+        use crate::layers::{Cx, NoChannels};
+        let (n, g) = (128, [[0.11, 0.02], [-0.03, 0.12]]);
+        let p = Plane::new(n, n, lattice(n, g, 0.01, 0.0));
+        let info = ImageInfo { w: n, h: n, ..Default::default() };
+        let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let f = Gpa::default();
+        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        v[SPOTS] = Value::Weights(vec![g[0][0], g[0][1], g[1][0], g[1][1]]);
+        for (o, refer) in [(0, None), (2, Some([0.1, 0.1, 0.6, 0.5])), (5, None)] {
+            v[OUTPUT] = Value::Choice(o);
+            v[REFERENCE] = Value::Weights(refer.map_or_else(Vec::new, |r: [f64; 4]| r.to_vec()));
+            let want: Vec<f32> = map(&p.data, n, n, g, v[MASK].num(), 0.0, refer, o, &stop).unwrap().into_iter().map(|q| shown_value(o, q)).collect();
+            assert_eq!(f.apply(&p, &v, &cx).unwrap(), want, "output {o}");
+        }
+        assert_eq!(f.kept.len(), 1);
+    }
+
+    #[test]
     fn a_fine_lattice_on_a_large_image_still_has_its_maps() {
         // 1536 px with 6 px spacing: shrunk to 512 px it was past the small copy's finest frequency.
         let n = 1536;
         let g = [[1.0 / 6.0, 0.0], [0.0, 1.0 / 7.0]];
         let p = Plane::new(n, n, lattice(n, g, 0.0, 0.0));
         let info = ImageInfo { w: n, h: n, ..Default::default() };
-        let mut v: Params = Gpa.params(&info).into_iter().map(|d| d.default).collect();
+        let mut v: Params = Gpa::default().params(&info).into_iter().map(|d| d.default).collect();
         v[SPOTS] = Value::Weights(vec![g[0][0], g[0][1], g[1][0], g[1][1]]);
-        let d = Gpa.tool_data(&p, &v, &info, &Stop::never()).unwrap();
+        let d = Gpa::default().tool_data(&p, &v, &info, &Stop::never()).unwrap();
         assert_eq!(d.tiles.len(), 1);
         assert_eq!(d.tiles[0].title, "Maps, centre");
         assert!(d.tiles[0].tiles.len() >= 7);

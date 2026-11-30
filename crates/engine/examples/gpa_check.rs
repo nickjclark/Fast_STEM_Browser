@@ -76,11 +76,11 @@ fn main() {
             println!("  {name:18} middle half: 1 % {:+8.3}  25 % {:+8.3}  median {:+8.3}  75 % {:+8.3}  99 % {:+8.3}", q(0.01), q(0.25), q(0.5), q(0.75), q(0.99));
         }
         // The Maps view, as the window gets it.
-        let mut v: Vec<Value> = gpa::Gpa.params(&info).into_iter().map(|d| d.default).collect();
+        let mut v: Vec<Value> = gpa::Gpa::default().params(&info).into_iter().map(|d| d.default).collect();
         v[gpa::SPOTS] = Value::Weights(vec![f.g1[0], f.g1[1], f.g2[0], f.g2[1]]);
         v[gpa::MASK] = Value::Num(mask);
         let t = Instant::now();
-        let view = gpa::Gpa.tool_data(&plane, &v, &info, &Stop::never()).expect("the Maps view");
+        let view = gpa::Gpa::default().tool_data(&plane, &v, &info, &Stop::never()).expect("the Maps view");
         println!("  Maps view in {:.2} s", t.elapsed().as_secs_f64());
         for tile in view.tiles.iter().flat_map(|g| g.tiles.iter()) {
             let Some(rgba) = &tile.rgba else { continue };
