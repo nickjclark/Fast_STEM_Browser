@@ -712,6 +712,8 @@ alone, to the clipboard.
   then `name_lattice1`, `name_lattice2`, ... and `name_rest` beside it. If several Bragg filters
   are on, it is the top one's outputs.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
+- **Which program made it:** every saved file records the program's name, version and build
+  (a TIFF's and a PNG's Software field, an `.hspy` file's `software` attribute).
 - **4D-STEM images** (a detector image, CoM, DPC, iDPC, SSB, a component) are saved as they are on
   screen, under their name (for example `iDPC`), with the scan's pixel size. The 4D file isn't
   read again. Original is the image before any filters.

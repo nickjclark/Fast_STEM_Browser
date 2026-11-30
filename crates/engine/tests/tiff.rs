@@ -239,6 +239,12 @@ fn the_viewers_own_tiffs_read_back_with_their_calibration() {
     let im = reader::open(&p, 0).unwrap();
     assert_eq!(im.px, reader::Px::U16);
     assert_eq!(im.frames_up_to(4).unwrap(), raw.iter().map(|v| *v as f32).collect::<Vec<_>>());
+
+    // Every page names the program that wrote it, in the Software tag another reader sees.
+    let mut dec = tiff::decoder::Decoder::new(std::io::BufReader::new(std::fs::File::open(&p).unwrap())).unwrap();
+    assert_eq!(dec.get_tag_ascii_string(tiff::tags::Tag::Software).unwrap(), fsb_save::software());
+    dec.next_image().unwrap();
+    assert_eq!(dec.get_tag_ascii_string(tiff::tags::Tag::Software).unwrap(), fsb_save::software());
 }
 
 #[test]

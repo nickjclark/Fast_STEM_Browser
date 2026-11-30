@@ -122,6 +122,7 @@ fn encode_png<W: std::io::Write>(w: W, im: &RgbaImage, ppm: Option<u32>) -> Resu
     if let Some(v) = ppm {
         enc.set_pixel_dims(Some(png::PixelDimensions { xppu: v, yppu: v, unit: png::Unit::Meter }));
     }
+    enc.add_text_chunk("Software".into(), crate::software().into()).map_err(err)?;
     let mut writer = enc.write_header().map_err(err)?;
     let body: Vec<u8> = if grey {
         im.rgba.chunks_exact(4).map(|p| p[0]).collect()

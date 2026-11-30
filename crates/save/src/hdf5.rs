@@ -126,6 +126,7 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
     let file = H5File::options().best_effort_locking().create(path)?;
     file.set_attr_string("file_format", "HyperSpy")?;
     file.set_attr_string("file_format_version", "3.3")?;
+    file.set_attr_string("software", crate::software())?;
     let exps = file.create_group("Experiments")?;
     let names = group_names(signals);
     let mut done = 0u64;
@@ -145,7 +146,7 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
     if !recipes.is_empty() {
         let v = file.create_group("viewer")?;
         v.set_attr_numeric("format_version", &1i64)?;
-        let bytes = serde_json::to_vec(&json!({"format_version": 1, "signals": recipes}))
+        let bytes = serde_json::to_vec(&json!({"format_version": 1, "software": crate::software(), "signals": recipes}))
             .map_err(|e| SaveError::Hdf5(e.to_string()))?;
         let ds = v.new_dataset::<u8>().shape([bytes.len()]).create("recipes_json")?;
         ds.write_raw(&bytes)?;

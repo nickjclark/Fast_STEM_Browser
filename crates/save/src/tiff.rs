@@ -137,14 +137,17 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
         (rational(1.0 / (s.axes[n - 1].scale.abs() * fx)), rational(1.0 / (s.axes[n - 2].scale.abs() * fy)))
     };
 
-    // Layout: header, description, resolutions, directories, then the pixels.
+    // Layout: header, description, the program's name, resolutions, directories, then the pixels.
     let classic = total <= CLASSIC_LIMIT;
     let n_ifds = if classic { frames } else { 1 };
     let desc_off = 8u64;
     let desc_len = description.len() as u64 + 1;
-    let res_off = (desc_off + desc_len + 1) & !1;
+    let software = crate::software();
+    let soft_off = (desc_off + desc_len + 1) & !1;
+    let soft_len = software.len() as u64 + 1;
+    let res_off = (soft_off + soft_len + 1) & !1;
     let ifd_off = res_off + 16;
-    const N_TAGS: u64 = 14;
+    const N_TAGS: u64 = 15;
     let ifd_size = 2 + N_TAGS * 12 + 4;
     let data_off = (ifd_off + n_ifds as u64 * ifd_size + 15) & !15;
     if data_off + frame_bytes > u32::MAX as u64 {
@@ -157,6 +160,11 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
         f.write_all(description.as_bytes())?;
         f.write_all(&[0])?;
         if (desc_off + desc_len) % 2 == 1 {
+            f.write_all(&[0])?;
+        }
+        f.write_all(software.as_bytes())?;
+        f.write_all(&[0])?;
+        if (soft_off + soft_len) % 2 == 1 {
             f.write_all(&[0])?;
         }
         for v in [xres.0, xres.1, yres.0, yres.1] {
@@ -192,6 +200,7 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
                 Entry { tag: 279, ty: LONG, count: 1, value: frame_bytes as u32 },
                 Entry { tag: 282, ty: RATIONAL, count: 1, value: res_off as u32 },
                 Entry { tag: 283, ty: RATIONAL, count: 1, value: res_off as u32 + 8 },
+                Entry { tag: 305, ty: ASCII, count: soft_len as u32, value: soft_off as u32 },
                 Entry { tag: 339, ty: SHORT, count: 1, value: format },
             ];
             debug_assert_eq!(tags.len() as u64, N_TAGS);

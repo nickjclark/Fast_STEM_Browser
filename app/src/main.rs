@@ -1415,6 +1415,7 @@ fn main() -> eframe::Result {
     let t_main = Instant::now();
     let args = parse_args();
     about::crash_message(!args.scripted());
+    fsb_save::set_software(about::version_line());
     if (args.bench.is_some() || args.bench_layers.is_some() || args.bench_video.is_some() || args.bench_pca.is_some() || args.bench_4d.is_some() || args.save_to.is_some())
         && args.open.is_none()
         && args.paths.is_empty()

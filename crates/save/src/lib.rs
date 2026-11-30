@@ -31,6 +31,20 @@ pub use model::{Axis, BlockSource, Element, PixelType, Signal, Source};
 pub use recipe::{RECIPE_VERSION, Recipe, RecipeLayer, RecipeValue};
 pub use safe::IfExists;
 
+static SOFTWARE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The program and build that writes the files (e.g. "Fast STEM Browser 0.1.0 (1a2b3c4d5)"),
+/// recorded in every file saved: a TIFF's Software tag, a PNG's Software text, an HSPY's
+/// `software` attribute and its filter stacks. Set once at start-up.
+pub fn set_software(s: impl Into<String>) {
+    let _ = SOFTWARE.set(s.into());
+}
+
+/// What `set_software` was given, or this library's own name and version.
+pub fn software() -> &'static str {
+    SOFTWARE.get().map_or(concat!("fsb_save ", env!("CARGO_PKG_VERSION")), String::as_str)
+}
+
 /// The name of the HDF5 format, as shown to users.
 pub const HDF5_FORMAT_NAME: &str = "HyperSpy (.hspy)";
 /// The file extension of the HDF5 format.
