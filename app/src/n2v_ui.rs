@@ -9,7 +9,6 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use crate::layers_ui::filter_ui::FilterUi;
@@ -19,6 +18,7 @@ use fsb_engine::loader::Loaded;
 use fsb_engine::n2v::client::{Frame, From, Session, State};
 use fsb_engine::n2v::filter::{Model, Noise2Void};
 use fsb_engine::n2v::{self, Preset, Settings};
+use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
 use rayon::prelude::*;
 use serde_json::Value as Json;
@@ -63,7 +63,9 @@ struct Of {
 
 /// Work done off the window's thread.
 enum Done {
-    Loaded(Result<(PathBuf, Vec<u8>, Json), String>),
+    /// A model read from a file, and the work that shows what it does to the image on screen,
+    /// which follows.
+    Loaded(Result<(PathBuf, Vec<u8>, Json), String>, Option<Task<Option<Done>>>),
     Saved(Result<PathBuf, String>),
     ForFilter(Result<(Vec<u8>, Json), String>),
     Preview(Of, Result<Vec<f32>, String>),
@@ -96,8 +98,8 @@ pub(crate) struct N2vUi {
     loaded: Option<(String, Json)>,
     /// Whole pictures of the original and of the live result being made off the window's thread
     /// (150-300 ms at 8k to 16k): the original's for that frame, and the live one's.
-    orig_job: Option<((u64, usize, usize, u64), std::sync::mpsc::Receiver<egui::ColorImage>)>,
-    live_job: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
+    orig_job: Option<((u64, usize, usize, u64), Task<egui::ColorImage>)>,
+    live_job: Option<Task<egui::ColorImage>>,
     /// The trainer holds weights from a run that did at least one step.
     trained: bool,
     /// Runs seen ending.
@@ -115,7 +117,9 @@ pub(crate) struct N2vUi {
     levels: Option<((u64, usize, usize, u64), [f32; 2])>,
     region_sent: Option<[usize; 4]>,
     region_at: Option<Instant>,
-    busy: Option<(&'static str, Receiver<Done>, Instant)>,
+    /// What is being done, the work (None when it ends without a word, as a dialog closed with
+    /// nothing chosen) and since when.
+    busy: Option<(&'static str, Task<Option<Done>>, Instant)>,
     /// Set when the trainers are ended: a loaded model's preview stops waiting.
     cancel: Arc<AtomicBool>,
     message: Option<(String, bool)>,
@@ -204,10 +208,6 @@ pub(crate) fn estimate(times: &std::collections::HashMap<String, f64>, device: &
 /// saves a preset.
 fn presets_file() -> Option<PathBuf> {
     Some(crate::prefs::settings_file()?.parent()?.join("n2v_presets.json"))
-}
-
-fn info_of(s: &Loaded) -> ImageInfo {
-    ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() }
 }
 
 /// One pixel in this many each way is shown, so that the picture fits the card's largest texture.
@@ -331,23 +331,20 @@ impl N2vUi {
     }
 
     fn take_done(&mut self) -> Option<Done> {
-        let (_, rx, _) = self.busy.as_ref()?;
-        match rx.try_recv() {
-            Ok(d) => {
-                // A loaded model is followed by its preview: keep listening for it.
-                if matches!(d, Done::Loaded(Ok(_))) {
-                    let (_, rx, since) = self.busy.take().unwrap();
-                    self.busy = Some(("Denoising with the model…", rx, since));
-                } else {
-                    self.busy = None;
-                }
-                Some(d)
+        let (_, t, _) = self.busy.as_mut()?;
+        let d = match t.poll() {
+            Poll::Running => return None,
+            Poll::Done(d) => d,
+            Poll::Lost => None,
+        };
+        let (_, _, since) = self.busy.take()?;
+        match d {
+            // A loaded model is followed by its preview: wait for that too.
+            Some(Done::Loaded(r, Some(next))) => {
+                self.busy = Some(("Denoising with the model…", next, since));
+                Some(Done::Loaded(r, None))
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(_) => {
-                self.busy = None;
-                None
-            }
+            d => d,
         }
     }
 }
@@ -441,22 +438,18 @@ impl App {
         }
         let [lo, hi] = u.levels.as_ref().unwrap().1;
         if u.tex_orig.as_ref().is_none_or(|t| t.1 != id) {
-            match u.orig_job.as_ref().filter(|j| j.0 == id).map(|j| j.1.try_recv()) {
-                Some(Ok(img)) => {
+            match u.orig_job.as_mut().filter(|j| j.0 == id).map(|j| j.1.poll()) {
+                Some(Poll::Done(img)) => {
                     u.orig_job = None;
                     u.tex_orig = Some((ui.ctx().load_texture("n2v original", img, egui::TextureOptions::NEAREST), id));
                     u.tex_live = None;
                     u.live_job = None;
                 }
-                Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
+                Some(Poll::Running) => {}
                 _ => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let (data, c) = (s.data.clone(), ui.ctx().clone());
-                    std::thread::spawn(move || {
-                        let _ = tx.send(picture_part(&data[f * w * h..(f + 1) * w * h], None, w, [0, 0, w, h], fold, lo, hi, map).1);
-                        c.request_repaint();
-                    });
-                    u.orig_job = Some((id, rx));
+                    let data = s.data.clone();
+                    let t = Task::spawn(crate::repaint(ui.ctx()), move |_| picture_part(&data[f * w * h..(f + 1) * w * h], None, w, [0, 0, w, h], fold, lo, hi, map).1);
+                    u.orig_job = Some((id, t));
                 }
             }
         }
@@ -466,20 +459,16 @@ impl App {
             // and zoom while it trains.
             let orig = &s.data[f * w * h..(f + 1) * w * h];
             match (&mut u.tex_live, u.live_dirty.take()) {
-                (None, _) => match u.live_job.as_ref().map(|j| j.try_recv()) {
-                    Some(Ok(img)) => {
+                (None, _) => match u.live_job.as_mut().map(|j| j.poll()) {
+                    Some(Poll::Done(img)) => {
                         u.live_job = None;
                         u.tex_live = Some(ui.ctx().load_texture("n2v live", img, egui::TextureOptions::NEAREST));
                     }
-                    Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {}
+                    Some(Poll::Running) => {}
                     _ => {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let (live, data, c) = (u.live.clone(), s.data.clone(), ui.ctx().clone());
-                        std::thread::spawn(move || {
-                            let _ = tx.send(picture_part(&live, Some(&data[f * w * h..(f + 1) * w * h]), w, [0, 0, w, h], fold, lo, hi, map).1);
-                            c.request_repaint();
-                        });
-                        u.live_job = Some(rx);
+                        let (live, data) = (u.live.clone(), s.data.clone());
+                        let t = Task::spawn(crate::repaint(ui.ctx()), move |_| picture_part(&live, Some(&data[f * w * h..(f + 1) * w * h]), w, [0, 0, w, h], fold, lo, hi, map).1);
+                        u.live_job = Some(t);
                     }
                 },
                 (Some(t), Some(r)) if r[0] + r[2] <= w && r[1] + r[3] <= h && r[2] * r[3] > 0 => {
@@ -571,7 +560,7 @@ impl App {
     fn n2v_panel(&mut self, ui: &mut egui::Ui, state: Option<&State>) {
         let p = self.pal;
         let shown = self.n2v_shown();
-        let info = shown.as_ref().map(|(s, _)| info_of(s));
+        let info = shown.as_ref().map(|(s, _)| ImageInfo::of(s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
         let nframes = shown.as_ref().map_or(1, |(s, _)| s.nframes);
         let queue = self.n2v.each.running();
@@ -821,7 +810,7 @@ impl App {
     /// run is going above them. Laid out from the bottom up.
     fn n2v_actions(&mut self, ui: &mut egui::Ui, state: Option<&State>) {
         let p = self.pal;
-        let info = self.n2v_shown().map(|(s, _)| info_of(&s));
+        let info = self.n2v_shown().map(|(s, _)| ImageInfo::of(&s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
         let queue = self.n2v.each.running();
         let training = state.is_some_and(|st| st.training);
@@ -944,7 +933,7 @@ impl App {
             return;
         }
         let (w, h) = (s.meta.w, s.meta.h);
-        let nm = info_of(&s).nm_per_px();
+        let nm = ImageInfo::of(&s).nm_per_px();
         let list: Vec<usize> = match self.n2v.frames {
             _ if s.nframes == 1 => vec![0],
             Frames::This => vec![f],
@@ -964,14 +953,11 @@ impl App {
         self.n2v.live_done = false;
         // The frames go from a thread: a long series takes a while to pass to the trainer.
         let settings = self.n2v.settings.clone();
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
             let frames: Vec<Frame> = list.iter().map(|&i| Frame { w, h, nm, data: &s.data[i * w * h..(i + 1) * w * h] }).collect();
-            let _ = tx.send(Done::Sent(session.train(&settings, &frames, show, region, from, &name).map(|_| None)));
-            ctx.request_repaint();
+            Some(Done::Sent(session.train(&settings, &frames, show, region, from, &name).map(|_| None)))
         });
-        self.n2v.busy = Some(("Starting…", rx, Instant::now()));
+        self.n2v.busy = Some(("Starting…", t, Instant::now()));
     }
 
     /// Train once on the ticked files together: a few frames of each (`queue::set_frames`). The
@@ -993,9 +979,7 @@ impl App {
         let settings = self.n2v.settings.clone();
         let name = self.shown_channel_name();
         let shown_path = s.path.clone();
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
             let sent = fsb_engine::n2v::queue::set_frames(&files, &|p| fsb_engine::loader::channel_named(p, name.as_deref()), &settings).and_then(|(set, left_out)| {
                 let show = set.iter().position(|f| f.file == shown_path).map_or(0, |i| set[..i].iter().map(|f| f.n).sum());
                 let frames: Vec<Frame> = set.iter().flat_map(|f| f.frames()).collect();
@@ -1003,10 +987,9 @@ impl App {
                 session.train(&settings, &frames, show, None, from, &source)?;
                 Ok((!left_out.is_empty()).then(|| format!("Left out: {}", left_out.iter().map(|(n, e)| format!("{n} ({e})")).collect::<Vec<_>>().join(", "))))
             });
-            let _ = tx.send(Done::Sent(sent));
-            ctx.request_repaint();
+            Some(Done::Sent(sent))
         });
-        self.n2v.busy = Some(("Reading the ticked files…", rx, Instant::now()));
+        self.n2v.busy = Some(("Reading the ticked files…", t, Instant::now()));
     }
 
     fn n2v_save_model(&mut self) {
@@ -1017,26 +1000,20 @@ impl App {
         if let Some(dir) = dir {
             d = d.set_directory(dir);
         }
-        let future = d.save_file();
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            if let Some(path) = pollster::block_on(future).map(|h| h.path().to_path_buf()) {
-                // Written beside it and moved into place, so a full disk or a lost connection
-                // never leaves part of a model where a good one was. The dialog asked about
-                // replacing.
-                let saved = session.save(None).and_then(|b| b.ok_or_else(|| "The trainer sent no model".to_string())).and_then(|b| {
-                    fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
-                        w.write_all(&b)?;
-                        Ok(())
-                    })
-                    .map_err(|e| e.to_string())
-                });
-                let _ = tx.send(Done::Saved(saved));
-            }
-            ctx.request_repaint();
+        let t = crate::jobs::ask_then(&self.ctx, d.save_file(), move |path, _| {
+            let path = path?;
+            // Written beside it and moved into place, so a full disk or a lost connection never
+            // leaves part of a model where a good one was. The dialog asked about replacing.
+            let saved = session.save(None).and_then(|b| b.ok_or_else(|| "The trainer sent no model".to_string())).and_then(|b| {
+                fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
+                    w.write_all(&b)?;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())
+            });
+            Some(Done::Saved(saved))
         });
-        self.n2v.busy = Some(("Saving the model…", rx, Instant::now()));
+        self.n2v.busy = Some(("Saving the model…", t, Instant::now()));
     }
 
     fn n2v_load_model(&mut self, ctx: &egui::Context) {
@@ -1047,52 +1024,45 @@ impl App {
                 return;
             }
         };
-        let future = rfd::AsyncFileDialog::new().add_filter("Noise2Void model", &["safetensors"]).pick_file();
+        let dialog = rfd::AsyncFileDialog::new().add_filter("Noise2Void model", &["safetensors"]).pick_file();
         let shown = self.n2v_shown();
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
         let cancel = self.n2v.cancel.clone();
-        std::thread::spawn(move || {
-            let Some(path) = pollster::block_on(future).map(|h| h.path().to_path_buf()) else {
-                ctx.request_repaint();
-                return;
-            };
+        let t = crate::jobs::ask_then(&self.ctx, dialog, move |path, cx| {
+            let path = path?;
             let got = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|bytes| session.load(Err(&bytes)).map(|meta| (path.clone(), bytes, meta)));
-            let ok = got.is_ok();
-            let _ = tx.send(Done::Loaded(got));
             // Show what it does to the image on screen straight away.
-            if let (true, Some((s, f))) = (ok, shown) {
-                let (w, h) = (s.meta.w, s.meta.h);
-                let nm = info_of(&s).nm_per_px();
-                let frame = Frame { w, h, nm, data: &s.data[f * w * h..(f + 1) * w * h] };
-                let of = Of { key: s.key, channel: s.channel, version: s.version, shown: f, w };
-                let _ = tx.send(Done::Preview(of, session.denoise(&frame, None, None, &|| cancel.load(Ordering::Relaxed))));
-            }
-            ctx.request_repaint();
+            let preview = match (&got, shown) {
+                (Ok(_), Some((s, f))) => Some(Task::spawn(cx.waker(), move |_| {
+                    let (w, h) = (s.meta.w, s.meta.h);
+                    let nm = ImageInfo::of(&s).nm_per_px();
+                    let frame = Frame { w, h, nm, data: &s.data[f * w * h..(f + 1) * w * h] };
+                    let of = Of { key: s.key, channel: s.channel, version: s.version, shown: f, w };
+                    Some(Done::Preview(of, session.denoise(&frame, None, None, &|| cancel.load(Ordering::Relaxed))))
+                })),
+                _ => None,
+            };
+            Some(Done::Loaded(got, preview))
         });
-        self.n2v.busy = Some(("Loading the model…", rx, Instant::now()));
+        self.n2v.busy = Some(("Loading the model…", t, Instant::now()));
     }
 
     fn n2v_for_filter(&mut self) {
         let Some(session) = self.n2v.session.clone() else { return };
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
             let got = session.save(None).and_then(|b| {
                 let b = b.ok_or("The trainer sent no model")?;
                 let meta = n2v::model_meta(&b).ok_or("The trainer's model has no header")?;
                 Ok((b, meta))
             });
-            let _ = tx.send(Done::ForFilter(got));
-            ctx.request_repaint();
+            Some(Done::ForFilter(got))
         });
-        self.n2v.busy = Some(("Adding the filter…", rx, Instant::now()));
+        self.n2v.busy = Some(("Adding the filter…", t, Instant::now()));
     }
 
     fn n2v_done(&mut self, d: Done) {
         let u = &mut self.n2v;
         match d {
-            Done::Loaded(Ok((path, _bytes, meta))) => {
+            Done::Loaded(Ok((path, _bytes, meta)), _) => {
                 if let Ok(s) = serde_json::from_value::<Settings>(meta["settings"].clone()) {
                     u.settings = s;
                 }
@@ -1101,7 +1071,7 @@ impl App {
                 u.trained = false;
                 u.message = None;
             }
-            Done::Loaded(Err(e)) | Done::Saved(Err(e)) | Done::ForFilter(Err(e)) => u.message = Some((e, true)),
+            Done::Loaded(Err(e), _) | Done::Saved(Err(e)) | Done::ForFilter(Err(e)) => u.message = Some((e, true)),
             Done::Saved(Ok(path)) => u.message = Some((format!("Saved {}", path.display()), false)),
             Done::Preview(of, Ok(v)) => {
                 u.of = Some(of);

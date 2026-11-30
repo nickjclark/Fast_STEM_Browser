@@ -54,3 +54,5 @@ What changes for the user in each version. The newest is at the top.
 - Linux: a `.deb` package that installs for everyone, with a menu entry.
 - Fixed: Patch-PCA's component map could keep its old colours when zoomed out after the colour map
   changed.
+- Fixed: the folder chosen in Batch, or in Noise2Void's Each on its own, could appear only once
+  the mouse moved.

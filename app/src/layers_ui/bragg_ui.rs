@@ -13,7 +13,6 @@
 //!
 //! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::layers::bragg`).
 
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::Arc;
 
 use fsb_engine::fmt_len;
@@ -22,6 +21,7 @@ use fsb_engine::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RA
 use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{ImageInfo, Plane, Stop, Value, WeakData};
 use fsb_engine::measure::Scale;
+use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
 use super::filter_ui::FilterUi;
@@ -96,7 +96,7 @@ struct Hit {
 pub(crate) struct BraggUi {
     /// The FFT of the layer's input, for snapping, and the image it is of.
     map: Option<(WeakData, Arc<FftMap>)>,
-    pub(super) job: Option<(WeakData, Receiver<Option<FftMap>>)>,
+    pub(super) job: Option<(WeakData, Task<Option<FftMap>>)>,
     /// The image whose FFT couldn't be made (under 16 px a side, or no numbers in it): not tried
     /// again every frame, which started a thread a frame and kept the window redrawing.
     failed: Option<WeakData>,
@@ -330,20 +330,17 @@ impl App {
     pub(crate) fn bragg_step(&mut self, ctx: &egui::Context, input: Option<&Plane>) {
         self.layers.extras.bragg.took_right = false;
         let b = &mut self.layers.extras.bragg;
-        if let Some((k, rx)) = &b.job {
-            match rx.try_recv() {
-                Ok(r) => {
-                    match r {
-                        Some(map) => b.map = Some((k.clone(), Arc::new(map))),
-                        None => b.failed = Some(k.clone()),
-                    }
+        if let Some((k, t)) = &mut b.job {
+            match t.poll() {
+                Poll::Done(Some(map)) => {
+                    b.map = Some((k.clone(), Arc::new(map)));
                     b.job = None;
                 }
-                Err(TryRecvError::Disconnected) => {
+                Poll::Done(None) | Poll::Lost => {
                     b.failed = Some(k.clone());
                     b.job = None;
                 }
-                Err(TryRecvError::Empty) => {}
+                Poll::Running => {}
             }
         }
         let Some(input) = input else { return };
@@ -369,18 +366,15 @@ impl App {
         if b.job.is_some() {
             return;
         }
-        let (tx, rx) = channel();
-        let (plane, c) = (input.clone(), ctx.clone());
-        std::thread::Builder::new()
-            .name("bragg fft".into())
-            .spawn(move || {
-                fsb_engine::background_priority(1);
-                let map = FftMap::from_image(&plane.data, plane.w, plane.h, &Scale::pixels(), FftOptions::default(), &Stop::never()).ok();
-                let _ = tx.send(map);
-                c.request_repaint();
-            })
-            .ok();
-        b.job = Some((key, rx));
+        let plane = input.clone();
+        let spawned = Task::spawn_named("bragg fft", crate::repaint(ctx), move |_| {
+            fsb_engine::background_priority(1);
+            FftMap::from_image(&plane.data, plane.w, plane.h, &Scale::pixels(), FftOptions::default(), &Stop::never()).ok()
+        });
+        match spawned {
+            Ok(t) => b.job = Some((key, t)),
+            Err(_) => b.failed = Some(key),
+        }
     }
 
     /// Put down what the tool places, at the spot nearest `at` (within `rho` spot half-widths).

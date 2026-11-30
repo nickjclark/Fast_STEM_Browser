@@ -1,7 +1,6 @@
 //! Moving between folders: history, the clickable path, the system's open dialogs, dropped files
 //! and the background work that lists folders.
 
-use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,6 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use fsb_engine::listing::{self, Listing, Watch};
+use fsb_engine::task::Poll;
 use eframe::egui::{self, Color32, Key, Modifiers, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind};
 
 use crate::style::Pal;
@@ -457,20 +457,6 @@ impl App {
 
     // ------------------------------------------------------------ dialogs and dropped files
 
-    fn wait_for_pick<F>(&mut self, future: F)
-    where
-        F: Future<Output = Option<rfd::FileHandle>> + Send + 'static,
-    {
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let picked = pollster::block_on(future).map(|h| h.path().to_path_buf());
-            let _ = tx.send(picked);
-            ctx.request_repaint();
-        });
-        self.picking = Some(rx);
-    }
-
     fn dialog(&self) -> rfd::AsyncFileDialog {
         let d = rfd::AsyncFileDialog::new();
         match self.folder.as_ref().filter(|_| self.list_error.is_none()) {
@@ -481,31 +467,29 @@ impl App {
 
     pub(crate) fn pick_folder(&mut self) {
         if self.picking.is_none() {
-            // On a Mac the dialog has to be created on this thread; it can be waited for on another.
-            let future = self.dialog().pick_folder();
-            self.wait_for_pick(future);
+            self.picking = Some(crate::jobs::ask(&self.ctx, self.dialog().pick_folder()));
         }
     }
 
     pub(crate) fn pick_file(&mut self) {
         if self.picking.is_none() {
-            let future = self.dialog().add_filter("Microscope images", &fsb_engine::formats::extensions()).add_filter("All files", &["*"]).pick_file();
-            self.wait_for_pick(future);
+            let d = self.dialog().add_filter("Microscope images", &fsb_engine::formats::extensions()).add_filter("All files", &["*"]);
+            self.picking = Some(crate::jobs::ask(&self.ctx, d.pick_file()));
         }
     }
 
     /// Results of the open dialogs, and anything dropped on the window.
     pub(crate) fn nav_step(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.picking {
-            match rx.try_recv() {
-                Ok(picked) => {
+        if let Some(t) = &mut self.picking {
+            match t.poll() {
+                Poll::Running => {}
+                Poll::Done(picked) => {
                     self.picking = None;
                     if let Some(p) = picked {
                         self.go(p);
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.picking = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Poll::Lost => self.picking = None,
             }
         }
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {

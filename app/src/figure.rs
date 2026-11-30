@@ -2,9 +2,9 @@
 //! length and corner, larger or smaller text, a colour bar and a panel letter; PNG, TIFF or a copy.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui::{self, RichText};
+use fsb_engine::task::{Poll, Task};
 use fsb_save::IfExists;
 
 use crate::App;
@@ -25,7 +25,7 @@ pub(crate) struct Figure {
     length: f64,
     out: Out,
     /// A drawing or a file being written, and what to say when it ends.
-    busy: Option<Receiver<Result<String, String>>>,
+    busy: Option<Task<Result<String, String>>>,
     note: Option<String>,
 }
 
@@ -45,10 +45,15 @@ impl App {
     }
 
     pub(crate) fn figure_window(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.figure.busy {
-            if let Ok(r) = rx.try_recv() {
+        if let Some(t) = &mut self.figure.busy {
+            let said = match t.poll() {
+                Poll::Running => None,
+                Poll::Done(r) => Some(r.unwrap_or_else(|e| e)),
+                Poll::Lost => Some("It stopped unexpectedly".to_string()),
+            };
+            if said.is_some() {
                 self.figure.busy = None;
-                self.figure.note = Some(r.unwrap_or_else(|e| e));
+                self.figure.note = said;
             }
         }
         if !self.figure.show {
@@ -131,32 +136,9 @@ impl App {
 
     fn start_figure(&mut self, panel: Panel, to: Option<Out>) {
         let (look, width) = (self.figure.look.clone(), self.figure.width);
-        // A path asked for first, on the dialog's own thread; then drawn and written.
-        let path_rx = to.map(|out| {
-            let stem = self.shown.as_ref().and_then(|s| s.path.file_stem()).map_or("figure".into(), |n| n.to_string_lossy().into_owned());
-            let (ext, kind) = match out {
-                Out::Png => ("png", "PNG"),
-                Out::Tiff => ("tif", "TIFF"),
-            };
-            let mut d = rfd::AsyncFileDialog::new().set_file_name(format!("{stem}_figure.{ext}")).add_filter(kind, &[ext]);
-            if let Some(dir) = self.shown.as_ref().and_then(|s| s.path.parent()) {
-                d = d.set_directory(dir);
-            }
-            let future = d.save_file();
-            (future, out)
-        });
-        let (tx, rx) = channel();
-        let ctx = self.ctx.clone();
-        self.figure.note = Some(if to.is_some() { "Saving…" } else { "Copying…" }.into());
-        let spawned = std::thread::Builder::new().name("figure".into()).spawn(move || {
-            let result = fsb_engine::export::guarded(|| {
-                let target: Option<(PathBuf, Out)> = match path_rx {
-                    Some((future, out)) => match pollster::block_on(future) {
-                        Some(h) => Some((h.path().to_path_buf(), out)),
-                        None => return Ok(String::new()),
-                    },
-                    None => None,
-                };
+        // Drawn, then written to `target` or copied.
+        let draw = move |target: Option<(PathBuf, Out)>| {
+            fsb_engine::export::guarded(|| {
                 let im = pane_export::draw_figure(&panel, width, &look)?;
                 match target {
                     // The system's dialog has already asked about replacing.
@@ -164,12 +146,31 @@ impl App {
                     Some((path, Out::Tiff)) => pane_export::write_rgb_tiff(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
                     None => crate::save_ui::set_clipboard(im.width, im.height, im.rgba).map(|_| "Copied".into()),
                 }
-            });
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-        if spawned.is_ok() {
-            self.figure.busy = Some(rx);
+            })
+        };
+        self.figure.note = Some(if to.is_some() { "Saving…" } else { "Copying…" }.into());
+        let task = match to {
+            // A path asked for first, on the same thread.
+            Some(out) => {
+                let stem = self.shown.as_ref().and_then(|s| s.path.file_stem()).map_or("figure".into(), |n| n.to_string_lossy().into_owned());
+                let (ext, kind) = match out {
+                    Out::Png => ("png", "PNG"),
+                    Out::Tiff => ("tif", "TIFF"),
+                };
+                let mut d = rfd::AsyncFileDialog::new().set_file_name(format!("{stem}_figure.{ext}")).add_filter(kind, &[ext]);
+                if let Some(dir) = self.shown.as_ref().and_then(|s| s.path.parent()) {
+                    d = d.set_directory(dir);
+                }
+                Ok(crate::jobs::ask_then(&self.ctx, d.save_file(), move |path, _| match path {
+                    Some(path) => draw(Some((path, out))),
+                    None => Ok(String::new()),
+                }))
+            }
+            None => Task::spawn_named("figure", crate::repaint(&self.ctx), move |_| draw(None)),
+        };
+        match task {
+            Ok(t) => self.figure.busy = Some(t),
+            Err(e) => self.figure.note = Some(format!("Could not start: {e}")),
         }
     }
 }

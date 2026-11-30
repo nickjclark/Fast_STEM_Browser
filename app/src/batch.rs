@@ -4,57 +4,23 @@
 //! Noise2Void's Each on its own saves its results the same way (`save_file`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, RichText};
-use fsb_engine::export::{self, Format, Look, Request, What};
+use fsb_engine::export::{self, Look, Request, What};
 use fsb_engine::layers::{ImageInfo, Layer};
-use fsb_engine::loader::Loaded;
+use fsb_engine::task::{Cx, Poll, Task};
 use fsb_save::IfExists;
 
 use crate::App;
+use crate::save_ui::Kind;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Kind {
-    Hspy,
-    Tiff,
-    Png,
-}
-
-impl Kind {
-    fn label(self) -> &'static str {
-        match self {
-            Kind::Hspy => "HyperSpy (.hspy)",
-            Kind::Tiff => "TIFF",
-            Kind::Png => "PNG",
-        }
-    }
-    fn ext(self) -> &'static str {
-        match self {
-            Kind::Hspy => "hspy",
-            Kind::Tiff => "tif",
-            Kind::Png => "png",
-        }
-    }
-    fn format(self) -> Format {
-        match self {
-            Kind::Hspy => Format::Hspy,
-            Kind::Tiff => Format::Tiff { ty: Default::default() },
-            Kind::Png => Format::Png,
-        }
-    }
-}
-
-/// How a run is going: files done of all, the one being worked on, and each file's outcome.
-#[derive(Default)]
-struct Progress {
+/// How a run went: files tried of all, and those that failed, with why.
+struct Ran {
     done: usize,
     total: usize,
-    now: String,
     failed: Vec<(String, String)>,
-    finished: bool,
 }
 
 pub(crate) struct Batch {
@@ -64,13 +30,15 @@ pub(crate) struct Batch {
     folder: Option<PathBuf>,
     /// Added to each file's name: `name_suffix.ext`.
     suffix: String,
-    picking: Option<Receiver<Option<PathBuf>>>,
-    run: Option<(Arc<Mutex<Progress>>, Arc<AtomicBool>)>,
+    picking: Option<Task<Option<PathBuf>>>,
+    run: Option<Task<Ran>>,
+    /// How the last run went, or why it stopped.
+    ran: Option<Result<Ran, String>>,
 }
 
 impl Default for Batch {
     fn default() -> Self {
-        Batch { show: false, kind: Kind::Hspy, filtered: true, folder: None, suffix: "_filtered".into(), picking: None, run: None }
+        Batch { show: false, kind: Kind::Hspy, filtered: true, folder: None, suffix: "_filtered".into(), picking: None, run: None, ran: None }
     }
 }
 
@@ -89,10 +57,6 @@ fn out_path(dir: &Path, file: &Path, suffix: &str, ext: &str) -> PathBuf {
     dir.join(format!("{stem}{suffix}.{ext}"))
 }
 
-fn info_of(l: &Loaded) -> ImageInfo {
-    ImageInfo { w: l.meta.w, h: l.meta.h, scale: l.meta.scale, unit: l.meta.unit.clone(), channels: l.meta.channels.clone(), channel: l.channel, timing: l.meta.timing.clone() }
-}
-
 /// What one batch run is given, copied when Start is pressed.
 struct Plan {
     files: Vec<PathBuf>,
@@ -109,13 +73,13 @@ struct Plan {
 pub(crate) fn save_file(file: &Path, channel: usize, layers: &dyn Fn(&ImageInfo) -> Result<Vec<Layer>, String>, finished: Vec<Option<Arc<Vec<f32>>>>, to: &SaveTo, cancel: Arc<AtomicBool>) -> Result<PathBuf, String> {
     export::guarded(|| {
         let l = fsb_engine::loader::read_file(file, channel)?;
-        let info = info_of(&l);
+        let info = ImageInfo::of(&l);
         let layers = layers(&info)?;
         let status: export::Status = Arc::new(Mutex::new((0.0, String::new())));
         let r = Request {
             path: out_path(&to.folder, file, &to.suffix, to.kind.ext()),
             if_exists: IfExists::KeepBoth,
-            format: to.kind.format(),
+            format: to.kind.format(Default::default()),
             what: if layers.is_empty() { What::Original } else { What::Processed },
             all_channels: false,
             file: file.to_path_buf(),
@@ -137,16 +101,16 @@ pub(crate) fn save_file(file: &Path, channel: usize, layers: &dyn Fn(&ImageInfo)
     })
 }
 
-fn run(plan: Plan, pr: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool>) {
+/// Save every file of the plan in turn, saying which one it is on, until done or stopped.
+fn run(plan: Plan, cx: &Cx) -> Ran {
+    let total = plan.files.len();
+    let mut ran = Ran { done: 0, total, failed: Vec::new() };
     for (i, file) in plan.files.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cx.stopped() {
             break;
         }
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        {
-            let mut p = pr.lock().unwrap();
-            p.now = name.clone();
-        }
+        cx.report(i as f32 / total.max(1) as f32, &format!("{} of {total}  {name}", i + 1));
         // Carried as Keep filters carries them: lengths in nm, Auto settings worked out again.
         let carry = |to: &ImageInfo| {
             let mut layers = Vec::new();
@@ -160,33 +124,27 @@ fn run(plan: Plan, pr: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool>) {
             Ok(layers)
         };
         let channel = fsb_engine::loader::channel_named(file, plan.channel.as_deref());
-        let outcome = save_file(file, channel, &carry, Vec::new(), &plan.to, cancel.clone());
-        let mut p = pr.lock().unwrap();
+        let outcome = save_file(file, channel, &carry, Vec::new(), &plan.to, cx.flag());
         if let Err(e) = outcome {
-            if !cancel.load(Ordering::Relaxed) {
-                p.failed.push((name, e));
+            if !cx.stopped() {
+                ran.failed.push((name, e));
             }
         }
-        p.done = i + 1;
+        ran.done = i + 1;
     }
-    pr.lock().unwrap().finished = true;
+    ran
 }
 
 /// Format, folder and the name each result is given, as Batch shows them.
-pub(crate) fn save_options(ui: &mut egui::Ui, p: &crate::style::Pal, kind: &mut Kind, folder: &Option<PathBuf>, picking: &mut Option<Receiver<Option<PathBuf>>>, suffix: &mut String) {
+pub(crate) fn save_options(ui: &mut egui::Ui, p: &crate::style::Pal, kind: &mut Kind, folder: &Option<PathBuf>, picking: &mut Option<Task<Option<PathBuf>>>, suffix: &mut String) {
     egui::ComboBox::from_label("Format").selected_text(kind.label()).show_ui(ui, |ui| {
-        for k in [Kind::Hspy, Kind::Tiff, Kind::Png] {
+        for k in Kind::ALL {
             ui.selectable_value(kind, k, k.label());
         }
     });
     ui.horizontal(|ui| {
         if ui.button("Folder…").clicked() && picking.is_none() {
-            let (tx, rx) = channel();
-            let future = rfd::AsyncFileDialog::new().pick_folder();
-            std::thread::spawn(move || {
-                let _ = tx.send(pollster::block_on(future).map(|h| h.path().to_path_buf()));
-            });
-            *picking = Some(rx);
+            *picking = Some(crate::jobs::ask(ui.ctx(), rfd::AsyncFileDialog::new().pick_folder()));
         }
         let shown = folder.as_ref().map_or("none".into(), |f| f.to_string_lossy().into_owned());
         ui.label(RichText::new(shown).size(11.0).color(p.text2));
@@ -200,14 +158,17 @@ pub(crate) fn save_options(ui: &mut egui::Ui, p: &crate::style::Pal, kind: &mut 
 }
 
 /// A folder picked in the dialog, once it is.
-pub(crate) fn take_picked(picking: &mut Option<Receiver<Option<PathBuf>>>, folder: &mut Option<PathBuf>) {
-    if let Some(rx) = picking {
-        if let Ok(picked) = rx.try_recv() {
+pub(crate) fn take_picked(picking: &mut Option<Task<Option<PathBuf>>>, folder: &mut Option<PathBuf>) {
+    let Some(t) = picking else { return };
+    match t.poll() {
+        Poll::Running => {}
+        Poll::Done(picked) => {
             *picking = None;
             if picked.is_some() {
                 *folder = picked;
             }
         }
+        Poll::Lost => *picking = None,
     }
 }
 
@@ -228,6 +189,17 @@ impl App {
 
     pub(crate) fn batch_window(&mut self, ctx: &egui::Context) {
         take_picked(&mut self.batch.picking, &mut self.batch.folder);
+        if let Some(t) = &mut self.batch.run {
+            let ended = match t.poll() {
+                Poll::Running => None,
+                Poll::Done(r) => Some(Ok(r)),
+                Poll::Lost => Some(Err("It stopped unexpectedly".to_string())),
+            };
+            if ended.is_some() {
+                self.batch.run = None;
+                self.batch.ran = ended;
+            }
+        }
         if !self.batch.show {
             return;
         }
@@ -246,27 +218,23 @@ impl App {
             });
             save_options(ui, &p, &mut b.kind, &b.folder, &mut b.picking, &mut b.suffix);
             ui.separator();
-            match &b.run {
-                Some((pr, cancel)) => {
-                    let g = pr.lock().unwrap();
-                    if g.finished {
-                        let ok = g.done - g.failed.len();
-                        ui.label(format!("Saved {ok} of {}", g.total));
-                        for (n, e) in &g.failed {
-                            ui.label(RichText::new(format!("{n}: {e}")).size(11.0).color(p.text3));
-                        }
-                    } else {
-                        ui.add(egui::ProgressBar::new((g.done as f32) / (g.total.max(1) as f32)).text(format!("{} of {}  {}", g.done + 1, g.total, g.now)));
-                        if ui.button("Cancel").clicked() {
-                            cancel.store(true, Ordering::Relaxed);
-                        }
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            match (&b.run, &b.ran) {
+                (Some(t), _) => {
+                    let (frac, what) = t.progress();
+                    crate::jobs::progress_row(ui, t, frac, what);
+                }
+                (None, Some(Ok(r))) => {
+                    ui.label(format!("Saved {} of {}", r.done - r.failed.len(), r.total));
+                    for (n, e) in &r.failed {
+                        ui.label(RichText::new(format!("{n}: {e}")).size(11.0).color(p.text3));
                     }
                 }
-                None => {}
+                (None, Some(Err(e))) => {
+                    ui.label(RichText::new(e).size(11.0).color(p.text3));
+                }
+                (None, None) => {}
             }
-            let running = b.run.as_ref().is_some_and(|(pr, _)| !pr.lock().unwrap().finished);
-            let ready = !files.is_empty() && b.folder.is_some() && !running && (!b.filtered || on > 0);
+            let ready = !files.is_empty() && b.folder.is_some() && b.run.is_none() && (!b.filtered || on > 0);
             if ui.add_enabled(ready, egui::Button::new("Start")).clicked() {
                 start = true;
             }
@@ -302,19 +270,15 @@ impl App {
 
     fn start_batch(&mut self, files: Vec<PathBuf>, layers: Vec<Layer>) {
         let Some(folder) = self.batch.folder.clone() else { return };
-        let from = self.shown.as_ref().map(|s| info_of(s)).unwrap_or_default();
-        let pr = Arc::new(Mutex::new(Progress { total: files.len(), ..Default::default() }));
-        let cancel = Arc::new(AtomicBool::new(false));
+        let from = self.shown.as_ref().map(|s| ImageInfo::of(s)).unwrap_or_default();
         let to = SaveTo { kind: self.batch.kind, folder, suffix: self.batch.suffix.clone(), look: self.batch_look(), threads: self.batch_threads() };
         let plan = Plan { files, layers, from, channel: self.shown_channel_name(), to };
-        let (pr2, c2) = (pr.clone(), cancel.clone());
-        let ctx = self.ctx.clone();
-        let spawned = std::thread::Builder::new().name("batch".into()).spawn(move || {
-            run(plan, pr2, c2);
-            ctx.request_repaint();
-        });
-        if spawned.is_ok() {
-            self.batch.run = Some((pr, cancel));
+        match Task::spawn_named("batch", crate::repaint(&self.ctx), move |cx| run(plan, cx)) {
+            Ok(t) => {
+                self.batch.run = Some(t);
+                self.batch.ran = None;
+            }
+            Err(e) => self.batch.ran = Some(Err(format!("Could not start: {e}"))),
         }
     }
 }
@@ -322,6 +286,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run, as Start runs it, waited for.
+    fn run_to_end(plan: Plan) -> Ran {
+        let mut t = Task::spawn(|| {}, move |cx| run(plan, cx));
+        match t.wait(std::time::Duration::from_secs(60)) {
+            Poll::Done(r) => r,
+            _ => panic!("the run didn't end"),
+        }
+    }
 
     #[test]
     fn every_ticked_file_is_filtered_and_saved_and_a_bad_one_listed() {
@@ -340,14 +313,12 @@ mod tests {
             files.push(p);
         }
         files.push(dir.join("missing.tif"));
-        let from = info_of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
+        let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
         let look = Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
         let plan = Plan { files, layers, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 } };
-        let pr = Arc::new(Mutex::new(Progress { total: 3, ..Default::default() }));
-        run(plan, pr.clone(), Arc::new(AtomicBool::new(false)));
-        let p = pr.lock().unwrap();
-        assert!(p.finished && p.done == 3);
+        let p = run_to_end(plan);
+        assert_eq!((p.done, p.total), (3, 3));
         assert_eq!(p.failed.len(), 1, "{:?}", p.failed);
         assert_eq!(p.failed[0].0, "missing.tif");
         for k in 0..2 {
@@ -390,16 +361,14 @@ mod tests {
         set_starter(Some(Box::new(move || Ok(stand_in::logging(0, l2.clone())))));
         let meta = serde_json::json!({"settings": {"deco": false}, "steps_done": 10, "source": "im0.tif"});
         let model = Model::new("trained on im0.tif".into(), stand_in::model_file(&meta), meta);
-        let from = info_of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
+        let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
         let look = Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
         let plan = Plan { files, layers, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 } };
-        let pr = Arc::new(Mutex::new(Progress { total: 2, ..Default::default() }));
-        run(plan, pr.clone(), Arc::new(AtomicBool::new(false)));
+        let p = run_to_end(plan);
         let cmds = stand_in::commands(&log);
         set_starter(None);
-        let p = pr.lock().unwrap();
-        assert!(p.finished && p.failed.is_empty(), "{:?}", p.failed);
+        assert!(p.done == 2 && p.failed.is_empty(), "{:?}", p.failed);
         // The stand-in halves each frame.
         for (k, (n, img)) in inputs.iter().enumerate() {
             let saved = fsb_engine::reader::open(&out.join(format!("im{k}_n2v.tif")), 0).unwrap();

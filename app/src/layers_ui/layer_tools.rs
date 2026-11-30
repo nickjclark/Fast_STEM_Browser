@@ -4,12 +4,11 @@
 //! (charts, tables, small images) is shown in the settings bar. All of it follows the selected
 //! layer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::Arc;
 
 use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, WeakData, pca_layer};
+use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::filter_ui;
@@ -68,8 +67,8 @@ pub(crate) struct ShownData {
 
 pub(super) struct DataJob {
     key: DataKey,
-    rx: Receiver<Option<MadeData>>,
-    cancel: Arc<AtomicBool>,
+    /// Stopped when what it depends on changes.
+    work: Task<Option<MadeData>>,
 }
 
 /// Turn the small images and the mask into pixels, off the window's thread.
@@ -134,7 +133,7 @@ impl App {
         }
         let Some(o) = self.open_layer() else {
             if let Some(j) = &self.layers.extras.data_job {
-                j.cancel.store(true, Ordering::Relaxed);
+                j.work.stop();
             }
             return;
         };
@@ -153,15 +152,15 @@ impl App {
     }
 
     /// Collect the tool's data, and ask for it again if what it depends on has changed. It is
-    /// worked out on its own plain thread.
+    /// worked out on a thread of its own.
     fn update_data(&mut self, ctx: &egui::Context, o: &OpenLayer, source: (u64, usize, usize), planes: Option<&(Plane, Option<Plane>)>) {
         let running = o.filter.slow() && self.layers.engine.slow_status(o.id).is_some_and(|s| s.running);
         let tool = &mut self.layers.extras;
-        if let Some(j) = &tool.data_job {
-            let ended = match j.rx.try_recv() {
-                Ok(made) => Some(made),
-                Err(TryRecvError::Disconnected) => Some(None),
-                Err(TryRecvError::Empty) => None,
+        if let Some(j) = &mut tool.data_job {
+            let ended = match j.work.poll() {
+                Poll::Done(made) => Some(made),
+                Poll::Lost => Some(None),
+                Poll::Running => None,
             };
             if let Some(made) = ended {
                 let j = tool.data_job.take().unwrap();
@@ -175,7 +174,7 @@ impl App {
                     }
                     // Stopped by something else. Asking again for the same thing won't help, so
                     // say so until a setting changes.
-                    None if !j.cancel.load(Ordering::Relaxed) => {
+                    None if !j.work.stopping() => {
                         let data = ToolData::with_note("Details unavailable");
                         tool.data = Some(Arc::new(ShownData { key: j.key, data, tiles: vec![], mask: None }));
                     }
@@ -207,26 +206,22 @@ impl App {
         tool.data_current = tool.data.as_ref().is_some_and(|d| d.key == key);
         if let Some(j) = &tool.data_job {
             if j.key != key {
-                j.cancel.store(true, Ordering::Relaxed);
+                j.work.stop();
             }
             return;
         }
         if tool.data_current {
             return;
         }
-        let (tx, rx) = channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (f, plane, v, inf, flag, c) = (o.filter.clone(), input.clone(), o.vals.clone(), o.info.clone(), cancel.clone(), ctx.clone());
-        std::thread::Builder::new()
-            .name("tool data".into())
-            .spawn(move || {
-                fsb_engine::background_priority(1);
-                let made = ask(f.as_ref(), &plane, &v, &inf, &Stop::flag(flag)).map(prepare);
-                let _ = tx.send(made);
-                c.request_repaint();
-            })
-            .ok();
-        tool.data_job = Some(DataJob { key, rx, cancel });
+        let (f, plane, v, inf) = (o.filter.clone(), input.clone(), o.vals.clone(), o.info.clone());
+        let spawned = Task::spawn_named("tool data", crate::repaint(ctx), move |cx| {
+            fsb_engine::background_priority(1);
+            ask(f.as_ref(), &plane, &v, &inf, &cx.stop()).map(prepare)
+        });
+        match spawned {
+            Ok(work) => tool.data_job = Some(DataJob { key, work }),
+            Err(_) => tool.data = Some(Arc::new(ShownData { key, data: ToolData::with_note("Details unavailable"), tiles: vec![], mask: None })),
+        }
     }
 
     /// In the settings bar, under the settings: Bragg's spot list, the mask switch, and what the

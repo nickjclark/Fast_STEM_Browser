@@ -37,7 +37,8 @@
 | Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
 | The GPU image view and its shader | `view.rs`; the shader and its numbers in `view/shader.rs`, which `draw_speed` builds too |
 | Colours, spacing and fonts | `style.rs` |
-| Saving and exporting | `save_ui.rs`, `pane_export.rs`; File › Export video in `video_out.rs` |
+| Saving and exporting | `save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `pane_export.rs`; File › Export video in `video_out.rs`, File › Export figure in `figure.rs` |
+| What the windows that work in the background share: the system's file dialogs (`ask`, `ask_then`) and the progress bar with Cancel (`progress_row`) | `jobs.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
 | The layers kept with the remembered settings | `layers_ui/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
@@ -53,6 +54,9 @@
   the engine (the view a layer opens on, links between layers, carrying to another image), or
   window code in the filter's own file with an entry in `layers_ui/filter_ui.rs`.
 - Don't copy a frame of a series on the window's thread: hand it on as `Plane::frame_of`.
+- Work the window waits for runs as a `Task` (`engine/src/task.rs`), and a file dialog through
+  `jobs::ask`, so the window is woken when the answer comes. Threads that serve many requests
+  (folder listing, remembered settings, the clipboard) keep their own.
 - Keep a picture or result made from something under that thing's number (`fsb_engine::ResultId`,
   given when it is made) or, for a colour map, under which map it is: never under a memory
   address, which a new result can take over from a freed one. Comparing two things that are both
@@ -64,7 +68,7 @@
 |---|---|
 | How filters work together and with the window: the view a layer opens on (`OpensOn`), lattices offered and settings taken from other layers (`Offer`, `Link`, `links_due`), outputs saved one file each (`Outputs`, `outputs_of`) | `engine/src/layers/mod.rs`, as `Filter` methods with defaults |
 | A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
-| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used by the 4D view, saving, CSV files and the Noise2Void add-on | `engine/src/task.rs` |
+| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used for the window's background work and file dialogs | `engine/src/task.rs` |
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |

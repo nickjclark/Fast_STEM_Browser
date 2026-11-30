@@ -925,7 +925,7 @@ impl App {
                 let k = self.layers.source.as_ref().map(|x| (x.id.0, x.id.1));
                 if let Some(st) = k.and_then(|k| self.layers.stacks.get_mut(&k)) {
                     if let Some(l) = st.layers.last_mut() {
-                        let defs = l.filter.params(&s_info(&s));
+                        let defs = l.filter.params(&ImageInfo::of(&s));
                         if let Some(i) = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. })) {
                             l.params[i] = Value::Num(l.params[i].num() * 1.07);
                         }
