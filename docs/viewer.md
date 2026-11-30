@@ -149,6 +149,11 @@ FFT, PNG files and copies all show it inverted. Double-click the histogram to go
 defaults. A residual's two handles both set its one limit either side of zero. There are no Min and
 Max sliders.
 
+**Auto** (under the histogram, with More open) sets black and white so 0.1 % of the pixels are
+saturated at each end. Pressed again it shows the image on a log scale with the same points, and
+again goes back to linear. On a log scale, values at or below a ten-thousandth of the brighter end
+are black.
+
 ### Colour maps
 
 **Display** (with More) has a drop-down list of every map, each with its name and a gradient. They are grouped

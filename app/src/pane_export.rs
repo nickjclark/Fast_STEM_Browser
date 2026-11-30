@@ -816,7 +816,16 @@ impl App {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
             Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual, map: Some(map) }
         } else {
-            Limits { lo: d.percentile(look.lo_pct as f64), hi: d.percentile(look.hi_pct as f64), gamma: look.gamma, mode: MODE_PLAIN, slot: Slot::Image, map: None }
+            let (lo, hi) = (d.percentile(look.lo_pct as f64), d.percentile(look.hi_pct as f64));
+            if look.log {
+                // log10 of the values; anything at or below a ten-thousandth of the brighter end
+                // is black.
+                let floor = lo.abs().max(hi.abs()) * 1e-4;
+                let lg = |v: f32| v.max(floor).max(f32::MIN_POSITIVE).log10();
+                Limits { lo: lg(lo), hi: lg(hi), gamma: look.gamma, mode: MODE_LOG, slot: Slot::Image, map: None }
+            } else {
+                Limits { lo, hi, gamma: look.gamma, mode: MODE_PLAIN, slot: Slot::Image, map: None }
+            }
         }
     }
 

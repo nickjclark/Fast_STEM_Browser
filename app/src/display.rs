@@ -55,7 +55,19 @@ pub struct ImageLook {
     pub lo_pct: f32,
     pub hi_pct: f32,
     pub gamma: f32,
+    /// Values shown on a log scale (the black and white points stay percentiles).
+    pub log: bool,
     pub residual: ResidualLook,
+}
+
+impl ImageLook {
+    /// The Auto button: black and white at `AUTO_PCT` from each end, on a linear scale; pressed
+    /// again with that already set, the same on a log scale; again, back to linear.
+    pub fn auto(&mut self) {
+        let at_auto = self.lo_pct == AUTO_PCT && self.hi_pct == 100.0 - AUTO_PCT;
+        self.log = at_auto && !self.log;
+        (self.lo_pct, self.hi_pct) = (AUTO_PCT, 100.0 - AUTO_PCT);
+    }
 }
 
 /// FFT limits, as fractions of the way from the automatic black to the automatic white.
@@ -109,6 +121,8 @@ pub const FFT_GAMMA: f32 = 0.3;
 /// percentiles of its pixels.
 pub const IMAGE_LO_PCT: f32 = 0.5;
 pub const IMAGE_HI_PCT: f32 = 99.5;
+/// What the Auto button leaves saturated at each end, in per cent (Nick, 25 Nov).
+pub const AUTO_PCT: f32 = 0.1;
 /// A residual's limit when opened, as a multiple of the automatic one.
 pub const RESIDUAL_LIMIT: f32 = 1.0;
 
@@ -186,7 +200,7 @@ impl Display {
     pub fn new(cmap: Colormap) -> Self {
         Display {
             active: Active::Image,
-            image: ImageLook { cmap, lo_pct: IMAGE_LO_PCT, hi_pct: IMAGE_HI_PCT, gamma: 1.0, residual: ResidualLook { cmap: Colormap::ICEBURN, limit: RESIDUAL_LIMIT, gamma: 1.0 } },
+            image: ImageLook { cmap, lo_pct: IMAGE_LO_PCT, hi_pct: IMAGE_HI_PCT, gamma: 1.0, log: false, residual: ResidualLook { cmap: Colormap::ICEBURN, limit: RESIDUAL_LIMIT, gamma: 1.0 } },
             fft: FftLook {
                 cmap: Colormap::TORCH,
                 log: false,
@@ -413,7 +427,13 @@ impl App {
         if full {
             let look = &mut self.disp.image;
             let inverted = if look.hi_pct < look.lo_pct { "  ·  inverted" } else { "" };
-            ui.label(RichText::new(format!("Black {:.2} %  ·  white {:.2} %{inverted}", look.lo_pct, look.hi_pct)).size(11.0).color(p.text3));
+            let scale = if look.log { "  ·  log" } else { "" };
+            ui.horizontal(|ui| {
+                if ui.small_button("Auto").on_hover_text("0.1 % saturated each end; again for log").clicked() {
+                    look.auto();
+                }
+                ui.label(RichText::new(format!("Black {:.2} %  ·  white {:.2} %{scale}{inverted}", look.lo_pct, look.hi_pct)).size(11.0).color(p.text3));
+            });
             gamma_row(ui, &p, &mut look.gamma, 0.2..=3.0);
         }
     }
@@ -431,6 +451,23 @@ pub(crate) fn gamma_row(ui: &mut egui::Ui, p: &Pal, gamma: &mut f32, range: std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_cycles_linear_and_log() {
+        let mut look = Display::new(Colormap::TORCH).image;
+        look.lo_pct = 3.0;
+        look.auto();
+        assert_eq!((look.lo_pct, look.hi_pct, look.log), (AUTO_PCT, 100.0 - AUTO_PCT, false));
+        look.auto();
+        assert!(look.log);
+        look.auto();
+        assert!(!look.log);
+        // Handles moved by hand: Auto starts again from linear.
+        look.auto();
+        look.hi_pct = 90.0;
+        look.auto();
+        assert!(!look.log && look.hi_pct == 100.0 - AUTO_PCT);
+    }
 
     #[test]
     fn reverse_and_crossed_handles_are_one_setting() {
