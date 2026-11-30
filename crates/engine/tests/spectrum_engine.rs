@@ -452,3 +452,26 @@ fn storage_it_cannot_read_is_named() {
     let e = open(&p).err().unwrap();
     assert!(matches!(&e, SpectrumError::Unsupported(m) if m.contains("chunk")), "{e:?}");
 }
+
+#[test]
+fn info_describes_spectrum_images_as_open_does() {
+    // The Info section's lines come from the file opened once for its metadata too.
+    let lines = |p: &Path| fsb_engine::metadata::about(p).spectra;
+    let p = tmp("info.emd");
+    write_dual(&p, Some(2));
+    assert_eq!(lines(&p), open(&p).unwrap().summary());
+    assert_eq!(lines(&p).len(), 2);
+    let bytes = std::fs::read(&p).unwrap();
+    let cut = tmp("info cut.emd");
+    std::fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+    assert_eq!(lines(&cut), [format!("Spectrum data: {}", open(&cut).err().unwrap())]);
+    let junk = tmp("info junk.emd");
+    std::fs::write(&junk, vec![7u8; 5000]).unwrap();
+    assert_eq!(lines(&junk), [format!("Spectrum data: {}", open(&junk).err().unwrap())]);
+    assert!(lines(&tmp("absent.emd"))[0].starts_with("Spectrum data: Unreadable"));
+    let images = tmp("info images.emd");
+    let f = H5File::create(&images).unwrap();
+    df_image(&f.create_group("Data").unwrap());
+    f.close().unwrap();
+    assert!(lines(&images).is_empty());
+}

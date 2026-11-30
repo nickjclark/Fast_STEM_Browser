@@ -13,29 +13,11 @@ use serde_json::Value;
 
 use super::{EnergyAxis, Result, SpectrumError as E};
 use crate::reader::Px;
+use crate::reader::velox::{Velox, display_labels, json_column, json_columns, num};
 
 const EELS_GROUP: &str = "Data/EelsSpectrumImage";
-/// Largest metadata text that will be read.
-const MAX_JSON_BYTES: u64 = 32 << 20;
 /// Pixel sizes from two sources count as the same within this fraction.
 const SAME_SIZE: f64 = 0.01;
-
-#[cfg(windows)]
-fn online_only(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
-    m.file_attributes() & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0
-}
-#[cfg(target_os = "macos")]
-fn online_only(m: &std::fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt;
-    // SF_DATALESS: a cloud placeholder; reading it downloads it.
-    m.st_flags() & 0x4000_0000 != 0
-}
-#[cfg(not(any(windows, target_os = "macos")))]
-fn online_only(_: &std::fs::Metadata) -> bool {
-    false
-}
 
 pub(super) fn read_exact_at(f: &File, mut off: u64, mut buf: &mut [u8]) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -275,20 +257,54 @@ fn round3(v: f64) -> String {
 /// Open a Velox file and describe its spectrum images, without reading the cubes.
 /// An online-only file is refused unopened.
 pub fn open(path: &Path) -> Result<SpectrumFile> {
+    let len = checked(path)?;
+    // The HDF5 parser meets damaged files here first: a crash in it is that file's error.
+    let run = std::panic::AssertUnwindSafe(|| {
+        let h = crate::reader::open_hdf5(path).map_err(|e| E::Damaged(format!("its structure could not be read ({e})")))?;
+        parse(&h, path, len, true)
+    });
+    std::panic::catch_unwind(run).unwrap_or_else(|_| Err(E::Damaged("its internal structure could not be read".into())))
+}
+
+/// The file's length, once it is known to be a whole HDF5 file of a kind that can hold
+/// spectrum images, and not online-only.
+fn checked(path: &Path) -> Result<u64> {
     let info = std::fs::metadata(path).map_err(|e| E::Unreadable(e.to_string()))?;
-    if online_only(&info) {
+    if crate::listing::online_only(&info) {
         return Err(E::OnlineOnly);
     }
-    let is_emd = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("emd"));
-    if !is_emd {
+    if !crate::formats::of(path).is_some_and(|f| f.spectra()) {
         return Err(E::NotEmd);
     }
     let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
     let len = info.len();
     check_complete(&file, len)?;
-    // The HDF5 parser meets damaged files here first: a crash in it is that file's error.
-    let run = std::panic::AssertUnwindSafe(|| parse(path, len));
-    std::panic::catch_unwind(run).unwrap_or_else(|_| Err(E::Damaged("its internal structure could not be read".into())))
+    Ok(len)
+}
+
+/// The Info section's lines for a file's spectrum images, or why they can't be read; nothing for
+/// a file without any. `opened` is the file already opened as HDF5, or why it couldn't be (`None`
+/// for a crash while opening). Without it, the file is opened here.
+pub(crate) fn info_lines(path: &Path, opened: Option<std::result::Result<&hdf5_pure::File, Option<String>>>) -> Vec<String> {
+    let r = match opened {
+        None => open(path).map(|f| f.summary()),
+        Some(h) => checked(path).and_then(|len| {
+            let h = match h {
+                Ok(h) => h,
+                Err(Some(e)) => return Err(E::Damaged(format!("its structure could not be read ({e})"))),
+                Err(None) => return Err(E::Damaged("its internal structure could not be read".into())),
+            };
+            // Only described: no handles are kept for reading the cubes.
+            let run = std::panic::AssertUnwindSafe(|| parse(h, path, len, false).map(|f| f.summary()));
+            std::panic::catch_unwind(run).unwrap_or_else(|_| Err(E::Damaged("its internal structure could not be read".into())))
+        }),
+    };
+    match r {
+        Ok(lines) => lines,
+        Err(E::NotEmd | E::NoSpectrumImage | E::OnlineOnly) => Vec::new(),
+        Err(E::EdsOnly(what)) => vec![format!("EDS: {what} (not supported)")],
+        Err(e) => vec![format!("Spectrum data: {e}")],
+    }
 }
 
 /// The end of the data the HDF5 superblock declares.
@@ -335,36 +351,6 @@ fn check_complete(file: &File, len: u64) -> Result<()> {
     }
 }
 
-fn num(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|x: &f64| x.is_finite())
-}
-
-fn parse_json(raw: &[u8]) -> Option<Value> {
-    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    let text = String::from_utf8_lossy(&raw[..end]);
-    let t = text.trim();
-    serde_json::from_str(t).ok().or_else(|| t.lines().find_map(|l| serde_json::from_str(l.trim()).ok()))
-}
-
-/// One column of a Velox metadata dataset (JSON stored as bytes), decoded.
-fn json_column(h: &hdf5_pure::File, path: &str, column: u64) -> Option<Value> {
-    let ds = h.dataset(path).ok()?;
-    if !matches!(ds.dtype(), Ok(DType::U8)) {
-        return None;
-    }
-    let shape = ds.shape().ok()?;
-    let raw = match shape.as_slice() {
-        [n] if *n <= MAX_JSON_BYTES => ds.read_raw().ok()?,
-        [n, c] if *n <= MAX_JSON_BYTES && *c > 0 => ds.read_raw_region(&[0, column.min(*c - 1)], &[*n, 1]).ok()?,
-        _ => return None,
-    };
-    parse_json(&raw)
-}
-
-fn json_columns(h: &hdf5_pure::File, path: &str) -> u64 {
-    h.dataset(path).ok().and_then(|d| d.shape().ok()).and_then(|s| s.get(1).copied()).unwrap_or(1)
-}
-
 fn px_of(d: &DType) -> Option<Px> {
     Some(match d {
         DType::U8 => Px::U8,
@@ -377,40 +363,6 @@ fn px_of(d: &DType) -> Option<Px> {
         DType::F64 => Px::F64,
         _ => return None,
     })
-}
-
-fn display_json(h: &hdf5_pure::File, path: &str) -> Option<Value> {
-    let ds = h.dataset(path).ok()?;
-    let shape = ds.shape().ok()?;
-    if shape.iter().product::<u64>() > 1 || !crate::reader::text_fits(&ds, &shape) {
-        return None;
-    }
-    let s = ds.read_string().ok()?;
-    serde_json::from_str(s.first()?.trim_matches(char::from(0))).ok()
-}
-
-/// The names Velox shows for images, by id, from either file layout.
-fn display_labels(h: &hdf5_pure::File) -> std::collections::HashMap<String, String> {
-    let mut labels = std::collections::HashMap::new();
-    for base in ["Presentation/Displays/ImageDisplay", "Displays/ImageDisplay"] {
-        let Ok(g) = h.group(base) else { continue };
-        for k in g.datasets().unwrap_or_default() {
-            let Some(v) = display_json(h, &format!("{base}/{k}")) else { continue };
-            let entry = match (v["dataPath"].as_str(), v["display"]["label"].as_str()) {
-                (Some(p), Some(l)) => Some((p.to_string(), l.to_string())),
-                _ => v["data"]
-                    .as_str()
-                    .and_then(|p| display_json(h, p.trim_start_matches('/')))
-                    .and_then(|t| Some((t["dataPath"].as_str()?.to_string(), v["title"].as_str()?.to_string()))),
-            };
-            if let Some((path, label)) = entry {
-                if let Some(id) = path.rsplit('/').next().filter(|s| !s.is_empty()) {
-                    labels.insert(id.to_string(), label);
-                }
-            }
-        }
-    }
-    labels
 }
 
 fn scan_area(meta: &Value) -> Option<[f64; 4]> {
@@ -432,13 +384,11 @@ fn read_images(h: &hdf5_pure::File) -> Vec<ImageInfo> {
             _ => continue,
         };
         let meta = json_column(h, &format!("Data/Image/{id}/Metadata"), 0).unwrap_or(Value::Null);
-        let br = &meta["BinaryResult"];
-        let detector = br["Detector"].as_str().map(str::to_string);
-        let in_metres = br["PixelUnitX"].as_str() == Some("m");
-        let pixel_size_m = in_metres
-            .then(|| Some([num(&br["PixelSize"]["width"])?, num(&br["PixelSize"]["height"])?]))
-            .flatten()
-            .filter(|p| p[0] > 0.0 && p[1] > 0.0);
+        let vx = Velox::of_emd(&meta);
+        let detector = vx.detector;
+        // Each axis Velox gives a size for has its unit; one it doesn't has none.
+        let (x, y) = (&vx.cal.x, &vx.cal.y);
+        let pixel_size_m = (x.unit == "m" && y.unit == "m").then_some([x.scale, y.scale]).filter(|p| p[0] > 0.0 && p[1] > 0.0);
         let name = labels.get(&id).cloned().or_else(|| detector.clone()).unwrap_or_else(|| "Image".to_string());
         let px = ds.dtype().ok().as_ref().and_then(px_of);
         out.push(ImageInfo { name, detector, width, height, frames, px, pixel_size_m, scan_area: scan_area(&meta), dwell_s: num(&meta["Scan"]["DwellTime"]), simultaneous: false, id });
@@ -451,18 +401,18 @@ fn eds_content(h: &hdf5_pure::File) -> EdsContent {
     EdsContent { spectrum_images: count("Data/SpectrumImage"), streams: count("Data/SpectrumStream"), spectra: count("Data/Spectrum") }
 }
 
-fn parse(path: &Path, len: u64) -> Result<SpectrumFile> {
-    let h = hdf5_pure::File::open_streaming(path).map_err(|e| E::Damaged(format!("its structure could not be read ({e})")))?;
-    let eds = eds_content(&h);
+/// What the file holds. With `handles`, the file is opened again for reading each cube.
+fn parse(h: &hdf5_pure::File, path: &Path, len: u64, handles: bool) -> Result<SpectrumFile> {
+    let eds = eds_content(h);
     let cube_ids = h.group(EELS_GROUP).ok().and_then(|g| g.groups().ok()).unwrap_or_default();
     if cube_ids.is_empty() {
         return Err(if eds.any() { E::EdsOnly(eds.describe()) } else { E::NoSpectrumImage });
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut images = read_images(&h);
+    let mut images = read_images(h);
     let mut parsed = Vec::with_capacity(cube_ids.len());
     for id in &cube_ids {
-        parsed.push(parse_cube(&h, path, id, &stem, len)?);
+        parsed.push(parse_cube(h, path, id, &stem, len, handles)?);
     }
     // An overview image can have the same size as the spectrum image, so size alone isn't
     // enough: the dwell time must match too. Where the cube doesn't record its dwell, all its
@@ -522,7 +472,7 @@ fn calibrate(s: &mut EelsSignal, images: &[ImageInfo]) {
     s.spatial = Spatial { dx: size[0], dy: size[1], unit: unit.to_string(), source, field_over_size };
 }
 
-fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) -> Result<EelsSignal> {
+fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64, handles: bool) -> Result<EelsSignal> {
     let data_path = format!("{EELS_GROUP}/{id}/Data");
     let ds = h.dataset(&data_path).map_err(|_| E::Damaged("an EELS cube has no data".into()))?;
     let shape = ds.shape().map_err(|e| E::Damaged(e.to_string()))?;
@@ -604,9 +554,10 @@ fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) 
     let kind = if offset <= 0.0 && 0.0 <= energy.end() { LossKind::LowLoss } else { LossKind::CoreLoss };
     let title = format!("{stem} EELS {} [{:.0},{:.0}]eV", kind.name(), offset, energy.end());
     let cp = &meta["CustomProperties"];
+    let vx = Velox::of_emd(&meta);
     let acquisition = Acquisition {
-        detector: meta["BinaryResult"]["Detector"].as_str().map(str::to_string),
-        beam_kv: num(&meta["Optics"]["AccelerationVoltage"]).map(|v| v / 1000.0),
+        detector: vx.detector,
+        beam_kv: vx.voltage_v.map(|v| v / 1000.0),
         collection_mrad: num(&cp["EnergyFilter.CollectionAngleRange.End"]["value"]).map(|v| v * 1000.0),
         exposure_s: num(&acq["exposureTime"]),
         dwell_s: num(&meta["Scan"]["DwellTime"]),
@@ -614,10 +565,14 @@ fn parse_cube(h: &hdf5_pure::File, path: &Path, id: &str, stem: &str, len: u64) 
         intensity_offset: num(&acq["intensityOffset"]),
         energy_ranges: num(&cp["AnalyticalDetector[EELS].EnergyRangeCount"]["value"]).map(|v| v as u64),
     };
-    let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
-    // More handles on Windows only: elsewhere one is read from by every thread at once.
-    let more = if cfg!(windows) { 3 } else { 0 };
-    let files = std::iter::once(file).chain((0..more).filter_map(|_| File::open(path).ok())).collect();
+    let files = if handles {
+        let file = File::open(path).map_err(|e| E::Unreadable(e.to_string()))?;
+        // More handles on Windows only: elsewhere one is read from by every thread at once.
+        let more = if cfg!(windows) { 3 } else { 0 };
+        std::iter::once(file).chain((0..more).filter_map(|_| File::open(path).ok())).collect()
+    } else {
+        Vec::new()
+    };
     let store = Store { files, rows, px, ne };
     let spatial = Spatial { dx: 1.0, dy: 1.0, unit: "px".into(), source: SpatialSource::None, field_over_size: None };
     Ok(EelsSignal { id: id.to_string(), title, kind, nx, ny, ne, px, energy, spatial, acquisition, missing_rows, notes, metadata: meta, store })

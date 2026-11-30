@@ -127,7 +127,7 @@ pub(crate) fn names(images: &[&Signal]) -> Vec<String> {
     channel_names(images.iter().map(|s| (label(s), None)).collect())
 }
 
-pub(super) fn open(path: &Path, channel: usize) -> Result<Image, String> {
+pub(crate) fn open(path: &Path, channel: usize) -> Result<Image, String> {
     let f = hdf5_pure::File::open_streaming(path).map_err(err)?;
     let all = signals(&f)?;
     let images: Vec<&Signal> = all.iter().filter(|s| matches!(s.kind, Kind::Image { .. })).collect();

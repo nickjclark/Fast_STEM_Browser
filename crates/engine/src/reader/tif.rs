@@ -23,6 +23,7 @@ use ::tiff::decoder::{Decoder, DecodingResult, Limits};
 use ::tiff::tags::{ByteOrder, Tag, Type};
 use serde_json::{Map, Value};
 
+use super::velox::{Velox, num};
 use super::{Cal, Calibration, Image, Layout, MOST_PER_FILE_BYTE, MOST_TEXT, Px, ScanTiming, buffer, decode_into, err, file_size, image_bytes, open_pixels, read_at, too_large};
 
 const FEI_TEXT: u16 = 34682;
@@ -78,8 +79,7 @@ impl Tiff {
     }
 
     pub fn detector(&self) -> Option<String> {
-        let d = self.velox.as_ref()?["BinaryResult"]["Detector"].as_str()?.trim();
-        (!d.is_empty()).then(|| d.to_string())
+        Velox::of_tiff(self.velox.as_ref()?).detector
     }
 
     pub fn channels(&self) -> Vec<String> {
@@ -93,22 +93,8 @@ impl Tiff {
     }
 
     pub fn timing(&self) -> ScanTiming {
-        let Some(v) = &self.velox else { return ScanTiming::default() };
-        let sc = &v["ScanSettings"];
-        let (dwell_s, line_s) = (num(&sc["DwellTime"]).filter(|d| *d > 0.0), num(&sc["LineTime"]).filter(|d| *d > 0.0));
-        // The scan's width, not the image's: an exported image can be a crop.
-        let flyback_s = match (dwell_s, line_s, num(&sc["ScanSize"]["Width"])) {
-            (Some(d), Some(l), Some(w)) => Some((l - w * d).max(0.0)),
-            _ => None,
-        };
-        let line_sync = sc["MainsLockOn"].as_str().map(|s| s.trim().eq_ignore_ascii_case("true"));
-        ScanTiming { dwell_s, flyback_s, line_s, line_sync }
+        self.velox.as_ref().map(|v| Velox::of_tiff(v).timing).unwrap_or_default()
     }
-}
-
-/// Velox and ImageJ store numbers as text.
-fn num(v: &Value) -> Option<f64> {
-    v.as_str().and_then(|s| s.trim().parse().ok()).or(v.as_f64()).filter(|x: &f64| x.is_finite())
 }
 
 /// The most a tag's values may take in memory while the directories are read: the `tiff` crate
@@ -358,13 +344,8 @@ fn imagej_unit(u: &str) -> String {
 }
 
 fn velox_cal(v: &Value) -> Option<Calibration> {
-    let r = &v["BinaryResult"];
-    let axis = |k: &str| -> Option<Cal> {
-        let scale = num(&r["PixelSize"][k]["value"]).filter(|s| *s > 0.0)?;
-        let unit = r["PixelSize"][k]["unit"].as_str()?.trim().to_string();
-        (!unit.is_empty()).then(|| Cal { scale, offset: num(&r["Offset"][k]).unwrap_or(0.0), unit })
-    };
-    Some(Calibration { y: axis("Y")?, x: axis("X")?, frame: Cal::default() })
+    let v = Velox::of_tiff(v);
+    v.sized.then_some(v.cal)
 }
 
 fn fei_cal(m: &Map<String, Value>) -> Option<Calibration> {

@@ -20,6 +20,7 @@ pub use access::{EnergyIndex, WindowInfo};
 pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, decompose};
 pub use fsb_pca::Control;
 pub use fsb_pca::spectrum::SpectrumSettings;
+pub(crate) use velox::info_lines;
 pub use velox::{Acquisition, EdsContent, EelsSignal, ImageInfo, LossKind, Spatial, SpatialSource, SpectrumFile, open};
 
 /// Why a spectrum-image call did not work. The text is written for the user.

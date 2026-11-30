@@ -346,10 +346,6 @@ pub fn recipe_of(layers: &[Layer], info: &ImageInfo) -> Result<Recipe, String> {
 
 // ---------------------------------------------------------------- what the source file says
 
-fn is_dm(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dm3") || e.eq_ignore_ascii_case("dm4"))
-}
-
 /// The details of an image made in the viewer, from what the viewer knows: its name, its pixel
 /// size, and the file it was made from.
 fn made_info(r: &Request, title: &str) -> SourceInfo {
@@ -362,21 +358,12 @@ fn made_info(r: &Request, title: &str) -> SourceInfo {
 
 /// Calibration, metadata and title of a channel of a file.
 pub fn source_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
-    if is_dm(path) {
-        dm_info(path, channel)
-    } else if reader::hdf5_named(path) {
-        // A HyperSpy file named .hdf5 or .h5 was taken for an EMD, and saving from it failed.
-        hspy_info(path, channel).or_else(|e| emd_info(path, channel).map_err(|_| e))
-    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("tiff")) {
-        tiff_info(path, channel)
-    } else {
-        emd_info(path, channel)
-    }
+    crate::formats::of(path).and_then(|f| f.source_info(path, channel)).unwrap_or_else(|| emd_info(path, channel))
 }
 
 /// A HyperSpy file's image: its axes, title and beam energy. Its original metadata goes on as
 /// the original metadata of what is saved.
-fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     use reader::hspy::{Kind, names, signals, tree};
     let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
     let all = signals(&f)?;
@@ -393,13 +380,12 @@ fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
 
 /// A TIFF file's image. The Velox metadata, the TIFF tags, ImageJ's description and the FEI text
 /// block go on as the original metadata of what is saved.
-fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let t = reader::tif::scan(path)?;
     let names = t.channels();
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = if names.len() > 1 { names[channel.min(names.len() - 1)].clone() } else { t.detector().unwrap_or(stem) };
-    let num = |v: &Value| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).or(v.as_f64());
-    let beam_kv = t.velox.as_ref().and_then(|v| num(&v["Optics"]["AccelerationVoltage"])).map(|v| v / 1000.0);
+    let beam_kv = t.velox.as_ref().and_then(|v| reader::velox::Velox::of_tiff(v).voltage_v).map(|v| v / 1000.0);
     let mut original = match &t.velox {
         Some(Value::Object(m)) => m.clone(),
         _ => serde_json::Map::new(),
@@ -497,7 +483,7 @@ fn read_exact_at(f: &std::fs::File, off: u64, buf: &mut [u8]) -> std::io::Result
     }
 }
 
-fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let ds = DmDataset::open(path).map_err(|e| e.to_string())?;
     let ims: Vec<_> = ds.images().iter().filter(|i| !i.thumbnail && i.dimensions.len() >= 2).collect();
     let im = *ims.get(channel.min(ims.len().saturating_sub(1))).ok_or("no image in file")?;
@@ -516,26 +502,8 @@ fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: tags, beam_kv })
 }
 
-fn emd_json(f: &hdf5_pure::File, path: &str) -> Value {
-    let Ok(d) = f.dataset(path) else { return Value::Null };
-    let Ok(sh) = d.shape() else { return Value::Null };
-    if !reader::text_fits(&d, if sh.len() == 2 { &sh[..1] } else { &sh }) {
-        return Value::Null;
-    }
-    let raw = if sh.len() == 2 { d.read_raw_region(&[0, 0], &[sh[0], 1]) } else { d.read_raw() };
-    let Ok(raw) = raw else { return Value::Null };
-    let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-    serde_json::from_slice(&raw[..end]).unwrap_or(Value::Null)
-}
-
 fn emd_text_json(f: &hdf5_pure::File, path: &str) -> Value {
-    f.dataset(path)
-        .ok()
-        .filter(|d| d.shape().is_ok_and(|s| reader::text_fits(d, &s)))
-        .and_then(|d| d.read_string().ok())
-        .and_then(|v| v.into_iter().next())
-        .and_then(|t| serde_json::from_str(t.trim_matches(char::from(0))).ok())
-        .unwrap_or(Value::Null)
+    reader::velox::json_text(f, path).unwrap_or(Value::Null)
 }
 
 /// The file-wide metadata groups Velox keeps beside the images.
@@ -562,19 +530,19 @@ fn emd_file_meta(f: &hdf5_pure::File) -> serde_json::Map<String, Value> {
     out
 }
 
-fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
+pub(crate) fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
     let f = hdf5_pure::File::open_streaming(path).map_err(|e| e.to_string())?;
     let g = f.group("Data/Image").map_err(|e| e.to_string())?;
     let ids = g.groups().map_err(|e| e.to_string())?;
     let id = ids.get(channel.min(ids.len().saturating_sub(1))).ok_or("no image in file")?;
-    let mut md = emd_json(&f, &format!("Data/Image/{id}/Metadata"));
+    let mut md = reader::velox::image_json(&f, id).unwrap_or(Value::Null);
     if let Value::Object(m) = &mut md {
         m.extend(emd_file_meta(&f));
     }
-    let cal = reader::emd_calibration(&md).in_nm();
-    let num = |v: &Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or(v.as_f64());
-    let beam_kv = num(&md["Optics"]["AccelerationVoltage"]).map(|v| v / 1000.0);
-    let title = md["BinaryResult"]["Detector"].as_str().unwrap_or("image").to_string();
+    let vx = reader::velox::Velox::of_emd(&md);
+    let cal = vx.cal.in_nm();
+    let beam_kv = vx.voltage_v.map(|v| v / 1000.0);
+    let title = vx.detector.unwrap_or_else(|| "image".to_string());
     Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: md, beam_kv })
 }
 
