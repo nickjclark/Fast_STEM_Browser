@@ -643,7 +643,20 @@ fn count_levels(src: &[f32]) -> Option<(f64, f64)> {
 /// Local mean and variance over a (2r + 1) square window, edges mirrored: two running sums, along
 /// the rows then down the columns, of the values less the image's mean (so the variance doesn't
 /// lose its digits to the mean).
-fn local_moments(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<(Vec<f32>, Vec<f32>, f64)> {
+/// Each window's mean and variance about it, and the mean variance (the noise at strength 1).
+pub struct Moments {
+    mean: Vec<f32>,
+    var: Vec<f32>,
+    noise: f64,
+}
+
+/// [`Moments`] of `src` over windows of radius `r`.
+pub fn local_moments(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<Moments> {
+    let (mean, var, noise) = local_moments_parts(src, w, h, r, stop)?;
+    Ok(Moments { mean, var, noise })
+}
+
+fn local_moments_parts(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<(Vec<f32>, Vec<f32>, f64)> {
     let m0 = src.par_iter().map(|v| *v as f64).sum::<f64>() / (w * h) as f64;
     let k = 2 * r + 1;
     // Along the rows: sums of x and x^2 over the window.
@@ -721,13 +734,16 @@ fn local_moments(src: &[f32], w: usize, h: usize, r: usize, stop: &Stop) -> Res<
 /// `strength` x the mean variance of all windows (scipy's estimate at strength 1). Where the
 /// window varies less than the noise, the mean.
 pub fn local_wiener(src: &[f32], w: usize, h: usize, r: usize, strength: f64, stop: &Stop) -> Res<Vec<f32>> {
-    let (mean, var, noise) = local_moments(src, w, h, r, stop)?;
-    let noise = (noise * strength) as f32;
-    Ok(src
-        .par_iter()
-        .zip(mean.par_iter().zip(var.par_iter()))
+    Ok(local_wiener_with(&local_moments(src, w, h, r, stop)?, src, strength))
+}
+
+/// [`local_wiener`] from the windows' moments of the same `src`.
+pub fn local_wiener_with(m: &Moments, src: &[f32], strength: f64) -> Vec<f32> {
+    let noise = (m.noise * strength) as f32;
+    src.par_iter()
+        .zip(m.mean.par_iter().zip(m.var.par_iter()))
         .map(|(&x, (&m, &v))| if v > noise { m + (x - m) * (1.0 - noise / v) } else { m })
-        .collect())
+        .collect()
 }
 
 pub fn despike(src: &[f32], w: usize, h: usize, k: f64, stop: &Stop) -> Res<Vec<f32>> {
@@ -743,6 +759,20 @@ pub fn despike(src: &[f32], w: usize, h: usize, k: f64, stop: &Stop) -> Res<Vec<
 /// fewer than 1% of pixels deviate: those are outliers and are replaced.
 #[allow(clippy::too_many_arguments)]
 pub fn despike_shaped(src: &[f32], w: usize, h: usize, k: f64, r: usize, shape: Shape, stop: &Stop) -> Res<Vec<f32>> {
+    Ok(despike_with(&despike_prepare(src, w, h, r, shape, stop)?, src, k))
+}
+
+/// What [`despike_shaped`] works out before the threshold comes in: the local median, each
+/// pixel's deviation from it, the scale of the deviations and the counting levels.
+pub struct DespikePrep {
+    med: Vec<f32>,
+    dev: Vec<f32>,
+    global: f64,
+    levels: Option<(f64, f64)>,
+}
+
+/// [`DespikePrep`] of `src` over windows of radius `r` and `shape`.
+pub fn despike_prepare(src: &[f32], w: usize, h: usize, r: usize, shape: Shape, stop: &Stop) -> Res<DespikePrep> {
     let med = median_shaped(src, w, h, r, shape, stop)?;
     let dev: Vec<f32> = src.par_iter().zip(med.par_iter()).map(|(a, b)| (a - b).abs()).collect();
     stop.check()?;
@@ -756,13 +786,19 @@ pub fn despike_shaped(src: &[f32], w: usize, h: usize, k: f64, r: usize, shape: 
     }
     .max(1e-12);
     stop.check()?;
+    Ok(DespikePrep { med, dev, global, levels })
+}
+
+/// [`despike_shaped`] at threshold `k`, from its prepared part for the same `src`.
+pub fn despike_with(d: &DespikePrep, src: &[f32], k: f64) -> Vec<f32> {
+    let (global, levels) = (d.global, d.levels);
     let limit = |m: f32| -> f64 {
         k * match levels {
             Some((base, unit)) => global.max(unit * (0.55 * ((m as f64 - base) / unit).max(1.0).sqrt() + 0.45)),
             None => global,
         }
     };
-    Ok(src.par_iter().zip(med.par_iter()).zip(dev.par_iter()).map(|((s, m), d)| if *d as f64 > limit(*m) { *m } else { *s }).collect())
+    src.par_iter().zip(d.med.par_iter()).zip(d.dev.par_iter()).map(|((s, m), d)| if *d as f64 > limit(*m) { *m } else { *s }).collect()
 }
 
 // ---------------------------------------------------------------- Sobel

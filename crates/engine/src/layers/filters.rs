@@ -131,7 +131,12 @@ impl Filter for Median {
 
 /// Wiener filtering in the image rather than its FFT (Nick, 28 Nov): each pixel moves towards its
 /// window's mean as far as the window's variance is noise.
-pub struct LocalWiener;
+/// Local Wiener. Each window's mean and variance, which only Radius changes, are kept between
+/// moves of Strength.
+#[derive(Default)]
+pub struct LocalWiener {
+    moments: Kept<dsp::Moments>,
+}
 
 impl Filter for LocalWiener {
     fn main_settings(&self) -> &'static [usize] {
@@ -160,7 +165,11 @@ impl Filter for LocalWiener {
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         // The noise is the mean over the whole image: one bad pixel would reach everywhere.
         require_finite_for(p, "Wiener (local)")?;
-        Ok(dsp::local_wiener(&p.data, p.w, p.h, scaled_radius(v[0].num(), cx.step), v[1].num(), cx.stop)?)
+        let r = scaled_radius(v[0].num(), cx.step);
+        Ok(match self.moments.get_for(p, r as u64, 8 * p.data.len() as u64, || Ok(dsp::local_moments(&p.data, p.w, p.h, r, cx.stop)?))? {
+            Some(m) => dsp::local_wiener_with(&m, &p.data, v[1].num()),
+            None => dsp::local_wiener(&p.data, p.w, p.h, r, v[1].num(), cx.stop)?,
+        })
     }
 }
 
@@ -232,7 +241,7 @@ fn require_finite_for(p: &Plane, what: &str) -> Result<(), FilterError> {
 /// push out the window's), only up to [`KEEP_BYTES`], and only while free memory is four times
 /// what it takes. Parts of images that are gone are let go.
 pub(crate) struct Kept<T> {
-    v: Mutex<Vec<(Weak<Vec<f32>>, (usize, usize), Arc<T>)>>,
+    v: Mutex<Vec<(Weak<Vec<f32>>, (usize, usize), u64, Arc<T>)>>,
 }
 
 impl<T> Default for Kept<T> {
@@ -248,12 +257,17 @@ impl<T> Kept<T> {
     /// The work kept for `p`, or `make` run and its result kept; `None` when it may not be kept
     /// (`bytes`, about what it takes, says whether it may), and nothing is made.
     pub(crate) fn get(&self, p: &Plane, bytes: u64, make: impl FnOnce() -> Result<T, FilterError>) -> Result<Option<Arc<T>>, FilterError> {
+        self.get_for(p, 0, bytes, make)
+    }
+
+    /// As [`Kept::get`], for work that also depends on settings: `key` stands for them.
+    pub(crate) fn get_for(&self, p: &Plane, key: u64, bytes: u64, make: impl FnOnce() -> Result<T, FilterError>) -> Result<Option<Arc<T>>, FilterError> {
         {
             let mut kept = self.v.lock().unwrap();
-            kept.retain(|(w, _, _)| w.strong_count() > 0);
-            if let Some(i) = kept.iter().position(|(w, size, _)| *size == (p.w, p.h) && w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data))) {
+            kept.retain(|(w, ..)| w.strong_count() > 0);
+            if let Some(i) = kept.iter().position(|(w, size, k, _)| *k == key && *size == (p.w, p.h) && w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data))) {
                 let e = kept.remove(i);
-                let t = e.2.clone();
+                let t = e.3.clone();
                 kept.insert(0, e);
                 return Ok(Some(t));
             }
@@ -269,7 +283,7 @@ impl<T> Kept<T> {
         }
         let t = Arc::new(make()?);
         let mut kept = self.v.lock().unwrap();
-        kept.insert(0, (Arc::downgrade(&p.data), (p.w, p.h), t.clone()));
+        kept.insert(0, (Arc::downgrade(&p.data), (p.w, p.h), key, t.clone()));
         kept.truncate(2);
         Ok(Some(t))
     }
@@ -1049,7 +1063,12 @@ fn mains_note(m: &mains::Measured, left: &[f64], info: &ImageInfo, vertical: boo
 
 // ---------------------------------------------------------------- despike
 
-pub struct Despike;
+/// Despike. The local median, each pixel's deviation from it and the threshold's scale, which
+/// only Radius and the window's shape change, are kept between moves of Threshold.
+#[derive(Default)]
+pub struct Despike {
+    prepared: Kept<dsp::DespikePrep>,
+}
 
 impl Filter for Despike {
     fn main_settings(&self) -> &'static [usize] {
@@ -1081,7 +1100,12 @@ impl Filter for Despike {
         None
     }
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
-        Ok(dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), v[1].num() as usize, Shape::from_choice(v[2].choice()), cx.stop)?)
+        let (r, shape) = (v[1].num() as usize, Shape::from_choice(v[2].choice()));
+        let key = (r as u64) << 8 | v[2].choice() as u64;
+        Ok(match self.prepared.get_for(p, key, 8 * p.data.len() as u64, || Ok(dsp::despike_prepare(&p.data, p.w, p.h, r, shape, cx.stop)?))? {
+            Some(d) => dsp::despike_with(&d, &p.data, v[0].num()),
+            None => dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), r, shape, cx.stop)?,
+        })
     }
 }
 
@@ -1714,6 +1738,28 @@ mod tests {
             assert_eq!(f.apply(&p, &v, &cx).unwrap(), dsp::bandpass(&p.data, p.w, p.h, a, b, shape, &stop).unwrap());
         }
         assert_eq!(f.coefficients.len(), 1);
+    }
+
+    #[test]
+    fn despike_and_local_wiener_keep_their_windows_with_the_same_result() {
+        let mut p = noise(9);
+        let mut d = p.data.to_vec();
+        d[300] = 1e9;
+        p = Plane::new(p.w, p.h, d);
+        let info = ImageInfo { w: p.w, h: p.h, ..Default::default() };
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let (lw, ds) = (LocalWiener::default(), Despike::default());
+        for (r, s) in [(2.0, 0.5), (2.0, 1.5), (3.0, 1.0)] {
+            let mut v: Params = lw.params(&info).into_iter().map(|d| d.default).collect();
+            (v[0], v[1]) = (Value::Num(r), Value::Num(s));
+            assert_eq!(lw.apply(&p, &v, &cx).unwrap(), dsp::local_wiener(&p.data, p.w, p.h, r as usize, s, &stop).unwrap());
+            let mut v: Params = ds.params(&info).into_iter().map(|d| d.default).collect();
+            (v[0], v[1]) = (Value::Num(s * 4.0), Value::Num(r));
+            assert_eq!(ds.apply(&p, &v, &cx).unwrap(), dsp::despike_shaped(&p.data, p.w, p.h, s * 4.0, r as usize, Shape::from_choice(v[2].choice()), &stop).unwrap());
+        }
+        // One kept for each radius, the last two.
+        assert_eq!((lw.moments.len(), ds.prepared.len()), (2, 2));
     }
 
     fn mains_params(info: &ImageInfo) -> Params {

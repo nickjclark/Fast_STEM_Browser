@@ -503,7 +503,7 @@ impl Registry {
         let mut r = Registry::default();
         r.add(filters::Gaussian);
         r.add(filters::Median);
-        r.add(filters::LocalWiener);
+        r.add(filters::LocalWiener::default());
         r.add(filters::NonLocalMeans);
         r.add(pca_layer::PatchPca::default());
         r.add(crate::n2v::filter::Noise2Void::default());
@@ -514,7 +514,7 @@ impl Registry {
         r.add(filters::Flatten);
         r.add(filters::ScanLines::default());
         r.add(filters::Mains::default());
-        r.add(filters::Despike);
+        r.add(filters::Despike::default());
         r.add(filters::Clahe);
         r.add(filters::Sobel);
         r.add(filters::Entropy);
