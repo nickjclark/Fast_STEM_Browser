@@ -3,10 +3,42 @@
 A fast viewer and workbench for STEM images and 4D-STEM scans: a file browser on the left, the
 image in the middle, and the FFT, display settings and live filters on the right.
 
-## Running it
+## Getting it
 
-Building: [windows_build.md](windows_build.md), [mac_build.md](mac_build.md) and
+Download the file for your computer from the project's **Releases** page on GitHub:
+
+- **Windows:** the `...-windows-x64.zip`. Unzip it anywhere and double-click
+  `fast_stem_browser.exe`. The first time, Windows may say it protected your PC: choose **More
+  info**, then **Run anyway**. Make a shortcut to it if you like.
+- **Mac (Apple silicon):** the `...-macos-arm64.zip`. Unzip it and drag **Fast STEM Browser** into
+  Applications. The first time, right-click it and choose **Open**, then **Open** again, as it
+  isn't signed by a registered developer.
+- **Linux (Ubuntu 22.04 or newer):** the `.deb`. Install it with
+  `sudo apt install ./fast-stem-browser_*.deb`; it appears in the app menu. More in
+  [linux_build.md](linux_build.md).
+
+Noise2Void needs an add-on of 1 to 4 GB, which the program offers to download the first time you
+use it. Nothing else is installed or written to your computer unless you turn it on in Settings.
+
+To build it yourself: [windows_build.md](windows_build.md), [mac_build.md](mac_build.md) and
 [linux_build.md](linux_build.md).
+
+## First steps
+
+1. **Open folder** at the top left (or Ctrl+O), or drop a folder or file on the window. The folder's
+   images appear as thumbnails on the left.
+2. Click a thumbnail, or press ← and → to flick through them. Drag the image to pan, use the wheel
+   to zoom, double-click to fit.
+3. The right column shows the file's details (Info), its FFT, the contrast and colour map
+   (Display) and the filters.
+4. Add a filter from the **Filters** menu, and drag its sliders: the image follows
+   as you drag. **Before** and **After** compare it with the original.
+5. **File › Save** (Ctrl+S) keeps the result with its calibration; Export TIFF and Export PNG are
+   beside it. Right-click the image to copy it for a slide.
+
+Help › Keyboard shortcuts lists every key; the rest of this manual says what each part does.
+
+## Running it
 
 With no folder on the command line the viewer opens nothing. Use **Open folder** at the top left.
 A folder path opens that folder. A file path opens its folder with that file selected.
@@ -510,78 +542,6 @@ files (`n2v_presets.json`, `n2v_times.json`, `n2v_addon.txt`), which stay.
 
 `--cache <folder>`, a test switch of the dev build, saves thumbnails in that folder. Test and
 benchmark runs (`--screenshot`, `--bench` and similar) ignore saved settings.
-
-### How it stays fast
-
-**Nothing slow holds up the window.**
-- Listing folders, reading files and making thumbnails happen in the background, at lower
-  priority, so the window always comes first.
-- Images read ahead are handed to the graphics card a little at a time, so drawing never
-  stalls. An image you are waiting for goes over at once; a long series gets its first frame at
-  once and the rest soon after. Until a frame arrives, the nearest one is shown with a note, and
-  playback waits for it.
-
-**Thumbnails.**
-- Order of work:
-  1. files on screen;
-  2. files just off screen, in the direction of scrolling, looking further ahead the faster
-     the list moves;
-  3. a rough picture of everything within 1,500 files.
-- A rough picture comes first, then full quality. A file read whole when it opens (compressed,
-  or a TIFF decoded into memory) gets its full picture at once.
-- Full-quality thumbnails are kept until the viewer closes, or saved to disk if Settings says so.
-- Files that scroll away are dropped from the queue, so no stale work piles up.
-- **4D-STEM files** show a 4D sign until their thumbnail is made: MIB files at once, HDF5 files
-  once their header has been read. Their thumbnail is the summed image from about 4000 patterns,
-  made in under a second.
-
-**Flinging the list.** Every file that has had any thumbnail also has a small copy. While the
-list moves fast, tiles are drawn from those, and full-quality ones follow within a few frames of
-stopping. The small copies for a folder of a few hundred files are ready within a second or so of
-opening it.
-
-**Read-ahead.** While one image is shown, the next two and the previous one are read and
-sent to the graphics card in the background, so the next key press shows its image at once.
-
-**Contrast, gamma and colour map are applied on the graphics card**, so dragging them never runs
-a filter again.
-- When zoomed out, each screen pixel averages the image pixels under it, so lattices don't show
-  false patterns.
-- Percentile limits come from a sample of the image made when it is read, so moving a slider is
-  instant.
-
-**Very large images** (over 8,192 px across) are split into tiles on the graphics card. Images
-6,000 px or more across also keep a smaller copy for viewing zoomed out, so fine lattices don't
-show stripes at fit-to-window.
-
-**Series** (multi-frame files):
-- the tile shows a frame count ("100 fr");
-- the image shown has all its frames read, de-interleaving Velox's per-pixel frame order;
-- every frame goes to the graphics card together, so playing only changes which frame is drawn.
-  A frame past what the card can hold together (2,048 on the cards tried) is drawn on its own;
-- Play/Pause, a frame slider and a speed menu (5–60 fps, or one frame per screen refresh)
-  sit above the image;
-- read-ahead reads only the first frame of neighbouring series;
-- a series is held up to 2 GB (as 32-bit floats); longer ones show their first frames.
-
-Also:
-- **Until the image arrives**, its thumbnail is shown enlarged.
-- **Dropbox online-only files** get a cloud mark and are never opened, because opening one
-  would download it.
-- **Folder watching.** The open folder is listed again every second.
-  - A new file appears once its size and time stop changing between two listings. On a network
-    drive it must also stay the same for 12 s, as such drives report sizes a few seconds late.
-  - A subfolder that can't be read just then (a share gone, an online-only folder while Dropbox
-    isn't running) keeps the files it had; the rest of the folder keeps updating.
-  - Hidden and system files and folders are not listed (names starting with a dot, `__MACOSX`,
-    the recycle bin).
-  - The selection stays where it is when new files arrive.
-  - If the selected file changes on disk, it is read again. Its filters are not carried over.
-- **Files holding several images** get one tile with a badge ("11 ch"). The channel menu
-  above the image uses Velox's display names (DF-A, HAADF, ...). DPC images are named by how
-  they were made, as in HyperSpy: iDPC, Filtered iDPC, dDPC, Filtered dDPC, A-C and B-D.
-  A name used by several images gets its detector added, as in "C (Zebra)", and anything still
-  repeated is numbered, as in "DF-S 2".
 
 ### What tools add
 

@@ -15,6 +15,11 @@ written in Rust. Runs on Windows, macOS and Linux.
 - 4D-STEM: virtual detectors, centre of mass, DPC, PCA and NMF on the GPU, SSB ptychography
 - Measurement tools, FFT with d-spacings, export to HyperSpy, TIFF, PNG and CSV
 
+## Download
+
+Windows, Mac (Apple silicon) and Linux (Ubuntu 22.04 or newer) builds are on the **Releases**
+page. How to install each, and first steps: [the user manual](docs/viewer.md).
+
 ## Building from source
 
 Requires [Rust](https://rustup.rs) (stable). On Windows, install Visual Studio Build Tools with

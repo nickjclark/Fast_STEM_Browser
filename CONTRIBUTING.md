@@ -131,3 +131,75 @@ Anything given to other people is built with the scripts in `scripts/` (see the 
 which remove the builder's folder paths from the programs.
 
 Releases: [docs/releasing.md](docs/releasing.md).
+
+## How it stays fast
+
+**Nothing slow holds up the window.**
+- Listing folders, reading files and making thumbnails happen in the background, at lower
+  priority, so the window always comes first.
+- Images read ahead are handed to the graphics card a little at a time, so drawing never
+  stalls. An image you are waiting for goes over at once; a long series gets its first frame at
+  once and the rest soon after. Until a frame arrives, the nearest one is shown with a note, and
+  playback waits for it.
+
+**Thumbnails.**
+- Order of work:
+  1. files on screen;
+  2. files just off screen, in the direction of scrolling, looking further ahead the faster
+     the list moves;
+  3. a rough picture of everything within 1,500 files.
+- A rough picture comes first, then full quality. A file read whole when it opens (compressed,
+  or a TIFF decoded into memory) gets its full picture at once.
+- Full-quality thumbnails are kept until the viewer closes, or saved to disk if Settings says so.
+- Files that scroll away are dropped from the queue, so no stale work piles up.
+- **4D-STEM files** show a 4D sign until their thumbnail is made: MIB files at once, HDF5 files
+  once their header has been read. Their thumbnail is the summed image from about 4000 patterns,
+  made in under a second.
+
+**Flinging the list.** Every file that has had any thumbnail also has a small copy. While the
+list moves fast, tiles are drawn from those, and full-quality ones follow within a few frames of
+stopping. The small copies for a folder of a few hundred files are ready within a second or so of
+opening it.
+
+**Read-ahead.** While one image is shown, the next two and the previous one are read and
+sent to the graphics card in the background, so the next key press shows its image at once.
+
+**Contrast, gamma and colour map are applied on the graphics card**, so dragging them never runs
+a filter again.
+- When zoomed out, each screen pixel averages the image pixels under it, so lattices don't show
+  false patterns.
+- Percentile limits come from a sample of the image made when it is read, so moving a slider is
+  instant.
+
+**Very large images** (over 8,192 px across) are split into tiles on the graphics card. Images
+6,000 px or more across also keep a smaller copy for viewing zoomed out, so fine lattices don't
+show stripes at fit-to-window.
+
+**Series** (multi-frame files):
+- the tile shows a frame count ("100 fr");
+- the image shown has all its frames read, de-interleaving Velox's per-pixel frame order;
+- every frame goes to the graphics card together, so playing only changes which frame is drawn.
+  A frame past what the card can hold together (2,048 on the cards tried) is drawn on its own;
+- Play/Pause, a frame slider and a speed menu (5–60 fps, or one frame per screen refresh)
+  sit above the image;
+- read-ahead reads only the first frame of neighbouring series;
+- a series is held up to 2 GB (as 32-bit floats); longer ones show their first frames.
+
+Also:
+- **Until the image arrives**, its thumbnail is shown enlarged.
+- **Dropbox online-only files** get a cloud mark and are never opened, because opening one
+  would download it.
+- **Folder watching.** The open folder is listed again every second.
+  - A new file appears once its size and time stop changing between two listings. On a network
+    drive it must also stay the same for 12 s, as such drives report sizes a few seconds late.
+  - A subfolder that can't be read just then (a share gone, an online-only folder while Dropbox
+    isn't running) keeps the files it had; the rest of the folder keeps updating.
+  - Hidden and system files and folders are not listed (names starting with a dot, `__MACOSX`,
+    the recycle bin).
+  - The selection stays where it is when new files arrive.
+  - If the selected file changes on disk, it is read again. Its filters are not carried over.
+- **Files holding several images** get one tile with a badge ("11 ch"). The channel menu
+  above the image uses Velox's display names (DF-A, HAADF, ...). DPC images are named by how
+  they were made, as in HyperSpy: iDPC, Filtered iDPC, dDPC, Filtered dDPC, A-C and B-D.
+  A name used by several images gets its detector added, as in "C (Zebra)", and anything still
+  repeated is numbered, as in "DF-S 2".
