@@ -394,38 +394,17 @@ impl App {
         };
         let unit = unit_of(m);
         let calibrated = m.nm_per_px.is_some();
-        let gap = 14.0;
-        let half = ((strip.width() - gap) / 2.0).max(1.0);
-        let radial = Rect::from_min_size(strip.min, egui::vec2(half, strip.height()));
-        let angle = Rect::from_min_max(Pos2::new(radial.right() + gap, strip.top()), strip.right_bottom());
-        let label_h = 24.0;
-        let inner = |r: Rect| Rect::from_min_max(r.min + egui::vec2(6.0, 16.0), Pos2::new(r.right() - 6.0, r.bottom() - label_h));
-        let (rp, ap) = (inner(radial), inner(angle));
+        let parts = strip_parts(strip);
         // ln |g| across the radial plot, degrees across the angle plot.
         let (g0, g1) = ((polar.r_min * unit).ln(), (polar.r_max * unit).ln());
-        let x_of_g = |lg: f64| rp.left() + ((lg - g0) / (g1 - g0)) as f32 * rp.width();
-        let g_at = |x: f32| g0 + ((x - rp.left()) / rp.width()).clamp(0.0, 1.0) as f64 * (g1 - g0);
-        let x_of_a = |a: f64| ap.left() + (a / 180.0) as f32 * ap.width();
-        let a_at = |x: f32| ((x - ap.left()) / ap.width()).clamp(0.0, 1.0) as f64 * 180.0;
-        let rs = ui.interact(radial, ui.scope_id().with(("radial under fft", slot)), Sense::click_and_drag());
-        if rs.double_clicked() {
-            self.fft.polar.radius_band = None;
-        } else if rs.dragged_by(egui::PointerButton::Primary) {
-            if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), rs.interact_pointer_pos()) {
-                let (x, y) = (g_at(a.x), g_at(b.x));
-                self.fft.polar.radius_band = Some((x.min(y), x.max(y)));
-            }
+        let input = strip_input(ui, &parts, ui.scope_id().with(("profiles under fft", slot)), (g0, g1), 180.0);
+        if let Some(b) = input.radius_band {
+            self.fft.polar.radius_band = b;
         }
-        let st = ui.interact(angle, ui.scope_id().with(("angle under fft", slot)), Sense::click_and_drag());
-        if st.double_clicked() {
-            self.fft.polar.angle_band = None;
-        } else if st.dragged_by(egui::PointerButton::Primary) {
-            if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), st.interact_pointer_pos()) {
-                let (x, y) = (a_at(a.x), a_at(b.x));
-                self.fft.polar.angle_band = Some((x.min(y), x.max(y)));
-            }
+        if let Some(b) = input.angle_band {
+            self.fft.polar.angle_band = b;
         }
-        if rs.is_pointer_button_down_on() || st.is_pointer_button_down_on() {
+        if input.pressed {
             self.disp.active = Active::Fft;
         }
         let bands = [self.fft.polar.angle_band, self.fft.polar.radius_band];
@@ -436,16 +415,7 @@ impl App {
         }
         let Some(c) = &self.fft.polar.profiles[side] else { return };
         // Right-click either profile: both, as a table.
-        let mut save = false;
-        for r in [&rs, &st] {
-            r.context_menu(|ui| {
-                if ui.button("Save CSV…").clicked() {
-                    save = true;
-                    ui.close();
-                }
-            });
-        }
-        if save {
+        if input.save {
             let (per, len) = if calibrated { ("1/nm", "nm") } else { ("1/px", "px") };
             let mut rows: Vec<Vec<String>> = c.radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| {
                 let g = polar.r_of_row(j as f64) * unit;
@@ -456,44 +426,15 @@ impl App {
             self.save_csv("fft_profiles", text);
             return;
         }
-        let Some(c) = &self.fft.polar.profiles[side] else { return };
-        let line = Stroke::new(1.3, p.text);
-        let band_fill = p.accent.gamma_multiply(0.18);
-        let small = egui::FontId::proportional(10.0);
         // A signed residual has no log, so it stays linear.
         let height = |q: f64| if polar.signed { q } else { q.max(1e-30).ln() };
-        let draw = |plot: Rect, pts: Vec<(f32, f64)>| {
-            let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.1), b.max(q.1)));
-            if hi > lo {
-                let line_pts: Vec<Pos2> = pts.iter().map(|(x, q)| Pos2::new(*x, plot.bottom() - ((q - lo) / (hi - lo)) as f32 * plot.height())).collect();
-                painter.add(egui::Shape::line(line_pts, line));
-            }
-        };
         // Radial: row j is at |g| = r_of_row(j).
-        let pts: Vec<(f32, f64)> = c.radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| (x_of_g((polar.r_of_row(j as f64) * unit).ln()), height(q)))).collect();
-        if let Some((a, b)) = bands[1] {
-            painter.rect_filled(Rect::from_min_max(Pos2::new(x_of_g(a), rp.top()), Pos2::new(x_of_g(b), rp.bottom())), 0.0, band_fill);
-        }
-        draw(rp, pts);
-        let (per, len) = if calibrated { ("/nm", "nm") } else { ("/px", "px") };
-        for g in nice_ticks(g0.exp(), g1.exp()) {
-            let x = x_of_g(g.ln());
-            painter.line_segment([Pos2::new(x, rp.bottom()), Pos2::new(x, rp.bottom() + 3.0)], Stroke::new(1.0, p.text3));
-            painter.text(Pos2::new(x, rp.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{} {per}\n{} {len}", tick_text(g), tick_text(1.0 / g)), egui::FontId::proportional(9.5), p.text2);
-        }
-        painter.text(radial.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP, "Radial", small.clone(), p.text3);
+        let radial: Vec<(f64, f64)> = c.radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| ((polar.r_of_row(j as f64) * unit).ln(), height(q)))).collect();
         // Angle: 0 to 180 degrees, anticlockwise from the image's horizontal.
-        let pts: Vec<(f32, f64)> = c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| (x_of_a(Polar::angle_of_column(i)), q))).collect();
-        if let Some((a, b)) = bands[0] {
-            painter.rect_filled(Rect::from_min_max(Pos2::new(x_of_a(a), ap.top()), Pos2::new(x_of_a(b), ap.bottom())), 0.0, band_fill);
-        }
-        draw(ap, pts);
-        for t in (0..=180).step_by(30) {
-            let x = x_of_a(t as f64);
-            painter.line_segment([Pos2::new(x, ap.bottom()), Pos2::new(x, ap.bottom() + 3.0)], Stroke::new(1.0, p.text3));
-            painter.text(Pos2::new(x, ap.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{t}°"), small.clone(), p.text2);
-        }
-        painter.text(angle.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP, "Angle", small, p.text3);
+        let angle: Vec<(f64, f64)> = c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| (Polar::angle_of_column(i), q))).collect();
+        let (per, len) = if calibrated { ("/nm", "nm") } else { ("/px", "px") };
+        let ticks: Vec<(f64, String)> = nice_ticks(g0.exp(), g1.exp()).into_iter().map(|g| (g.ln(), format!("{} {per}\n{} {len}", tick_text(g), tick_text(1.0 / g)))).collect();
+        strip_draw(ui, &p, &parts, (g0, g1), &radial, &ticks, 180.0, &angle, bands);
     }
 
     /// A click on the picture: remove the mark there, or look for a spot.
@@ -543,6 +484,135 @@ impl App {
     }
 }
 
+/// A strip of two profiles: the radial one on the left, the angle one on the right, and the plot
+/// inside each (`rp`, `ap`), leaving room for the name above and the axis labels below. Used under
+/// the FFT and under a 4D-STEM pattern.
+pub(crate) struct StripParts {
+    pub radial: Rect,
+    pub angle: Rect,
+    pub rp: Rect,
+    pub ap: Rect,
+}
+
+pub(crate) fn strip_parts(strip: Rect) -> StripParts {
+    let gap = 14.0;
+    let half = ((strip.width() - gap) / 2.0).max(1.0);
+    let radial = Rect::from_min_size(strip.min, egui::vec2(half, strip.height()));
+    let angle = Rect::from_min_max(Pos2::new(radial.right() + gap, strip.top()), strip.right_bottom());
+    let label_h = 24.0;
+    let inner = |r: Rect| Rect::from_min_max(r.min + egui::vec2(6.0, 16.0), Pos2::new(r.right() - 6.0, r.bottom() - label_h));
+    StripParts { radial, angle, rp: inner(radial), ap: inner(angle) }
+}
+
+/// What the pointer did on a strip of profiles: a band dragged out on one (for the other to
+/// average over), or `Some(None)` after a double-click for all of it; a press; Save CSV… asked for.
+#[derive(Default)]
+pub(crate) struct StripInput {
+    pub radius_band: Option<Option<(f64, f64)>>,
+    pub angle_band: Option<Option<(f64, f64)>>,
+    pub pressed: bool,
+    pub save: bool,
+}
+
+/// Take the pointer on a strip of profiles. `r_range`: the ends of the radial axis, in the units
+/// its band is kept in; `turn`: the end of the angle axis in degrees (180 or 360).
+pub(crate) fn strip_input(ui: &egui::Ui, parts: &StripParts, id: egui::Id, r_range: (f64, f64), turn: f64) -> StripInput {
+    let (rp, ap) = (parts.rp, parts.ap);
+    let (g0, g1) = r_range;
+    let g_at = |x: f32| g0 + ((x - rp.left()) / rp.width()).clamp(0.0, 1.0) as f64 * (g1 - g0);
+    let a_at = |x: f32| ((x - ap.left()) / ap.width()).clamp(0.0, 1.0) as f64 * turn;
+    let mut out = StripInput::default();
+    let rs = ui.interact(parts.radial, id.with("radial"), Sense::click_and_drag());
+    if rs.double_clicked() {
+        out.radius_band = Some(None);
+    } else if rs.dragged_by(egui::PointerButton::Primary) {
+        if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), rs.interact_pointer_pos()) {
+            let (x, y) = (g_at(a.x), g_at(b.x));
+            out.radius_band = Some(Some((x.min(y), x.max(y))));
+        }
+    }
+    let st = ui.interact(parts.angle, id.with("angle"), Sense::click_and_drag());
+    if st.double_clicked() {
+        out.angle_band = Some(None);
+    } else if st.dragged_by(egui::PointerButton::Primary) {
+        if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), st.interact_pointer_pos()) {
+            let (x, y) = (a_at(a.x), a_at(b.x));
+            out.angle_band = Some(Some((x.min(y), x.max(y))));
+        }
+    }
+    out.pressed = rs.is_pointer_button_down_on() || st.is_pointer_button_down_on();
+    // Right-click either profile: both, as a table.
+    for r in [&rs, &st] {
+        r.context_menu(|ui| {
+            if ui.button("Save CSV…").clicked() {
+                out.save = true;
+                ui.close();
+            }
+        });
+    }
+    out
+}
+
+/// Draw a strip of profiles: `radial` as (place on its axis, height) with the axis's ticks
+/// (place, label), `angle` as (degrees, height) from 0 to `turn`; each is scaled to fill its
+/// plot, and the bands each averages the other over ([angle, radius]) are shaded.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn strip_draw(ui: &egui::Ui, p: &crate::style::Pal, parts: &StripParts, r_range: (f64, f64), radial: &[(f64, f64)], r_ticks: &[(f64, String)], turn: f64, angle: &[(f64, f64)], bands: [Option<(f64, f64)>; 2]) {
+    let (rp, ap) = (parts.rp, parts.ap);
+    let (g0, g1) = r_range;
+    let x_of_g = |lg: f64| rp.left() + ((lg - g0) / (g1 - g0)) as f32 * rp.width();
+    let x_of_a = |a: f64| ap.left() + (a / turn) as f32 * ap.width();
+    let painter = ui.painter_at(parts.radial.union(parts.angle));
+    let line = Stroke::new(1.3, p.text);
+    let band_fill = p.accent.gamma_multiply(0.18);
+    let small = egui::FontId::proportional(10.0);
+    let draw = |plot: Rect, pts: Vec<(f32, f64)>| {
+        let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.1), b.max(q.1)));
+        if hi > lo {
+            let line_pts: Vec<Pos2> = pts.iter().map(|(x, q)| Pos2::new(*x, plot.bottom() - ((q - lo) / (hi - lo)) as f32 * plot.height())).collect();
+            painter.add(egui::Shape::line(line_pts, line));
+        }
+    };
+    if let Some((a, b)) = bands[1] {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(x_of_g(a), rp.top()), Pos2::new(x_of_g(b), rp.bottom())), 0.0, band_fill);
+    }
+    draw(rp, radial.iter().map(|(g, q)| (x_of_g(*g), *q)).collect());
+    for (g, text) in r_ticks {
+        let x = x_of_g(*g);
+        painter.line_segment([Pos2::new(x, rp.bottom()), Pos2::new(x, rp.bottom() + 3.0)], Stroke::new(1.0, p.text3));
+        painter.text(Pos2::new(x, rp.bottom() + 4.0), egui::Align2::CENTER_TOP, text, egui::FontId::proportional(9.5), p.text2);
+    }
+    painter.text(parts.radial.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP, "Radial", small.clone(), p.text3);
+    if let Some((a, b)) = bands[0] {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(x_of_a(a), ap.top()), Pos2::new(x_of_a(b), ap.bottom())), 0.0, band_fill);
+    }
+    draw(ap, angle.iter().map(|(a, q)| (x_of_a(*a), *q)).collect());
+    let step = if turn > 180.0 { 60 } else { 30 };
+    for t in (0..=turn as usize).step_by(step) {
+        let x = x_of_a(t as f64);
+        painter.line_segment([Pos2::new(x, ap.bottom()), Pos2::new(x, ap.bottom() + 3.0)], Stroke::new(1.0, p.text3));
+        painter.text(Pos2::new(x, ap.bottom() + 4.0), egui::Align2::CENTER_TOP, format!("{t}°"), small.clone(), p.text2);
+    }
+    painter.text(parts.angle.left_top() + egui::vec2(6.0, 2.0), egui::Align2::LEFT_TOP, "Angle", small, p.text3);
+}
+
+/// Round numbers from `lo` to `hi` for a linear axis, about six of them.
+pub(crate) fn linear_ticks(lo: f64, hi: f64) -> Vec<f64> {
+    if !(hi > lo) {
+        return Vec::new();
+    }
+    let raw = (hi - lo) / 6.0;
+    let p = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(10.0 * p);
+    let mut t = (lo / step).ceil() * step;
+    let mut out = Vec::new();
+    while t <= hi + step * 1e-9 {
+        out.push(if t.abs() < step * 1e-9 { 0.0 } else { t });
+        t += step;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,6 +642,13 @@ mod tests {
         assert!((angle_deg(g) - 30.0).abs() < 1e-9);
         assert!((g[0].hypot(g[1]) - 2.0).abs() < 1e-9);
         assert!(g[1] < 0.0, "up the screen is negative y");
+    }
+
+    #[test]
+    fn linear_axis_ticks_are_round_numbers() {
+        assert_eq!(linear_ticks(0.0, 120.0), vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0]);
+        assert_eq!(linear_ticks(0.0, 7.0), vec![0.0, 2.0, 4.0, 6.0]);
+        assert!(linear_ticks(3.0, 3.0).is_empty());
     }
 
     #[test]

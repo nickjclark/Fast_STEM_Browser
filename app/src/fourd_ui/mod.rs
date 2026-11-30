@@ -103,6 +103,12 @@ struct ComJob {
     task: Task<(Com, (f64, bool))>,
 }
 
+/// The pattern a profile is of: the scan positions picked and what it was made from.
+type ProfileFrom = (Option<[usize; 4]>, PatternFrom);
+/// What a pattern's profile sums depend on: the pattern, the centre, and the mask (the cross, its
+/// width, hot pixels).
+type ProfileKey = (ProfileFrom, [u64; 2], (bool, usize, bool));
+
 /// What the pattern picture was made from, by number, never by where it sits in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PatternFrom {
@@ -185,6 +191,16 @@ pub(crate) struct FourDUi {
     /// The bright disc's radius in full pattern pixels, for measuring in mrad, and its centre.
     pub disc_r: Option<f64>,
     pub disc_c: Option<[f64; 2]>,
+    /// The radial and angle profiles are shown under the pattern.
+    pub profiles: bool,
+    /// The pattern shown, for its profiles: its values, size, whether it is signed (a PCA
+    /// component), and the scan positions and data it was made from.
+    shown_pat: Option<(Arc<Vec<f32>>, [usize; 2], bool, ProfileFrom)>,
+    /// Its sums by ring and degree, for that pattern, centre and mask.
+    prof: Option<(ProfileKey, Arc<fourd::profile::PatternPolar>)>,
+    /// The bands each profile averages the other over: degrees, and full pattern pixels from the
+    /// centre.
+    prof_bands: [Option<(f64, f64)>; 2],
     /// The centre of mass, and the detector pixels it was made over.
     com: Option<(Arc<Detector>, bool, Com)>,
     /// What the CoM image shown was made with.

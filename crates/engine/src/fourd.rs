@@ -22,6 +22,7 @@ pub mod session;
 mod full;
 pub mod packed;
 pub mod prep;
+pub mod profile;
 pub mod reduce;
 pub mod ssb;
 

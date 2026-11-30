@@ -1,7 +1,10 @@
 //! The pattern pane: the pattern, the detectors on it and their dragging, its right-click menu,
 //! and the patterns' display settings.
 
+use std::sync::Arc;
+
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use fsb_engine::fourd::profile::{self, PatternPolar};
 use fsb_engine::fourd::reduce::Method;
 use fsb_engine::fourd::session::Source;
 use fsb_engine::task::{Poll, Task};
@@ -13,10 +16,16 @@ use super::{PICKED, PatternFrom};
 use crate::App;
 use crate::display::{FftLimits, Slot};
 use crate::overlays::shapes::{self, ShapeKind, outline_colour};
+use crate::polar_view::{linear_ticks, strip_draw, strip_input, strip_parts};
 
 impl App {
     /// The pattern pane, in `rect`: the pattern, the detectors on it, and their dragging.
     pub(crate) fn fourd_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        // The profiles in a strip under it, when asked for and there is room.
+        let (rect, strip) = if self.fourd.profiles && self.fourd.s.held.is_some() { crate::fft_pane::picture_and_strip(rect, true) } else { (rect, None) };
+        if let Some(s) = strip {
+            self.fourd_profiles(ui, s);
+        }
         let p = self.pal;
         let (look, map) = (self.disp.pattern, self.disp.shown(Slot::Pattern));
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -77,8 +86,8 @@ impl App {
         let src = PatternFrom::Data { held: held.id(), comp: comp.as_ref().map(|(r, c)| (r.id, *c)), twin: twin.as_ref().map(|t| t.id()), full_sum: full_sum.is_some() };
         let key = (f.pick, src, look_key);
         if (f.tex_for != Some(key) || f.tex.is_none()) && !waiting {
-            let (img, hist) = match comp {
-                Some((r, c)) => pattern_picture(&r.patterns[c], r.det, if r.method == Method::Pca { Spread::Signed } else { Spread::Unsigned }, lim, map),
+            let (pat, det, spread) = match comp {
+                Some((r, c)) => (r.patterns[c].clone(), r.det, if r.method == Method::Pca { Spread::Signed } else { Spread::Unsigned }),
                 None => {
                     let (pat, det) = match (f.pick, full_sum.as_deref(), summed, &twin) {
                         (_, Some(FullOut::Sum(s)), _, Some(t)) => (s.iter().map(|v| *v as f32).collect(), t.det),
@@ -88,9 +97,15 @@ impl App {
                         (None, _, _, Some(t)) => (t.mean.clone(), t.det),
                         (None, _, _, None) => (held.mean.clone(), held.det),
                     };
-                    pattern_picture(&pat, det, Spread::Counts { log: look.log }, lim, map)
+                    (pat, det, Spread::Counts { log: look.log })
                 }
             };
+            let (img, hist) = pattern_picture(&pat, det, spread, lim, map);
+            f.shown_pat = Some((Arc::new(pat), det, matches!(spread, Spread::Signed), (f.pick, src)));
+            // The profiles, drawn before the pattern, follow on the next frame.
+            if f.profiles {
+                ui.ctx().request_repaint();
+            }
             f.pat_hist = hist;
             match &mut f.tex {
                 Some(t) => t.set(img, egui::TextureOptions::NEAREST),
@@ -288,6 +303,64 @@ impl App {
         if right_hit.is_none() && !self.measure.took_right {
             self.fourd_pattern_menu(&resp);
         }
+    }
+
+    /// The radial and angle profiles of the pattern shown, in `strip`, about the bright disc's
+    /// centre: against mrad once the convergence angle is known, else pattern pixels. As under the
+    /// FFT, a drag on one chooses the band the other averages over, a double-click goes back to
+    /// all of it, and a right-click offers Save CSV…. Pixels left out of the detectors are left
+    /// out here too.
+    fn fourd_profiles(&mut self, ui: &egui::Ui, strip: Rect) {
+        let p = self.pal;
+        let k = self.fourd_mrad_per_px();
+        let log = self.disp.pattern.log;
+        let f = &mut self.fourd;
+        ui.painter_at(strip).rect_filled(strip, 0.0, p.bg);
+        let (Some((pat, det, signed, from)), Some(held)) = (f.shown_pat.clone(), f.s.held.clone()) else { return };
+        let full = [held.det[0] * held.bin, held.det[1] * held.bin];
+        // Each pixel of this pattern is this many full pattern pixels across (binned, or a
+        // component of patterns binned further).
+        let scale = full[1] as f64 / det[1].max(1) as f64;
+        let centre = f.disc_c.unwrap_or([full[1] as f64 / 2.0, full[0] as f64 / 2.0]);
+        let key = (from, [centre[0].to_bits(), centre[1].to_bits()], (f.s.cross, f.s.cross_width, f.s.hot));
+        if f.prof.as_ref().is_none_or(|(had, _)| *had != key) {
+            let mask = f.s.mask(scale.round().max(1.0) as usize).filter(|m| m.len() == det[0] * det[1]);
+            f.prof = Some((key, Arc::new(profile::polar(&pat, det, scale, centre, mask.as_deref()))));
+        }
+        let Some((_, polar)) = f.prof.clone() else { return };
+        // The radial axis in mrad, or full pattern pixels; its band is kept in pixels.
+        let unit = k.unwrap_or(1.0);
+        let unit_name = if k.is_some() { "mrad" } else { "px" };
+        let r1 = polar.rings as f64 * polar.ring * unit;
+        let parts = strip_parts(strip);
+        let input = strip_input(ui, &parts, ui.scope_id().with("pattern profiles"), (0.0, r1), 360.0);
+        if let Some(b) = input.radius_band {
+            f.prof_bands[1] = b.map(|(a, b)| (a / unit, b / unit));
+        }
+        if let Some(b) = input.angle_band {
+            f.prof_bands[0] = b;
+        }
+        if input.pressed {
+            f.on_pattern = true;
+        }
+        let radial = polar.radial_profile(f.prof_bands[0]);
+        let angle = polar.angle_profile(f.prof_bands[1]);
+        if input.save {
+            let mut rows: Vec<Vec<String>> = radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| vec!["radial".into(), (polar.radius_of(j) * unit).to_string(), q.to_string()])).collect();
+            rows.extend(angle.iter().enumerate().filter_map(|(a, x)| x.map(|q| vec!["angle".into(), PatternPolar::angle_of(a).to_string(), q.to_string()])));
+            let text = crate::csv_out::csv(&["profile", &format!("radius ({unit_name}) or angle (degrees)"), "mean"], &rows);
+            self.save_csv("pattern_profiles", text);
+            return;
+        }
+        // On the pattern's own scale: Log as the pattern pane shows it.
+        let height = |q: f64| if log && !signed { q.max(0.0).ln_1p() } else { q };
+        let rpts: Vec<(f64, f64)> = radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| (polar.radius_of(j) * unit, height(q)))).collect();
+        let apts: Vec<(f64, f64)> = angle.iter().enumerate().filter_map(|(a, x)| x.map(|q| (PatternPolar::angle_of(a), q))).collect();
+        let ticks = linear_ticks(0.0, r1);
+        let last = ticks.len().saturating_sub(1);
+        let ticks: Vec<(f64, String)> = ticks.into_iter().enumerate().map(|(i, t)| (t, if i == last { format!("{t} {unit_name}") } else { format!("{t}") })).collect();
+        let bands = [f.prof_bands[0], f.prof_bands[1].map(|(a, b)| (a * unit, b * unit))];
+        strip_draw(ui, &p, &parts, (0.0, r1), &rpts, &ticks, 360.0, &apts, bands);
     }
 
     /// While the patterns are being read: the pattern at the one scan position picked, read
