@@ -177,6 +177,11 @@ pub fn run_each(work: Work, settings: &Settings, session: &Arc<Session>, cx: &Cx
                         sum.done += 1;
                     }
                 }
+                // The trainer has gone (ended in Settings, or it crashed): the rest can't run.
+                if session.with_state(|st| st.ended) && !cx.stopped() {
+                    sum.failed.extend(files[i + 1..].iter().map(|f| (name_of(f), "The trainer has stopped".to_string())));
+                    break;
+                }
             }
         }
         Work::Frames { file, channel, w, h, nm, data, n } => {

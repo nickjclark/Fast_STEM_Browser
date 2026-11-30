@@ -392,3 +392,62 @@ fn a_set_of_files_is_sent_in_one_train() {
     assert!(set_frames(&files[..1], &|_| 0, &big).err().unwrap().contains("too small"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The real trainer works through a queue of three files in one run of the program, each trained
+/// on and denoised by itself, and a set of them in one run: `STEM_N2V_TRAINER` names it. About
+/// 5 s with a graphics card. Also times applying a model frame by frame.
+#[test]
+#[ignore = "needs the n2v_train program and libtorch; run with STEM_N2V_TRAINER set and --ignored"]
+fn the_real_trainer_runs_a_queue_and_a_set() {
+    use fsb_engine::n2v::queue::{Work, run_each, set_frames};
+    use std::sync::{Arc, Mutex};
+    let (dir, files) = tiffs("real", &[1, 1, 1]);
+    let t = fsb_engine::n2v::find_trainer().expect("set STEM_N2V_TRAINER");
+    let t0 = std::time::Instant::now();
+    let s = Arc::new(Session::start(&t, || {}).unwrap());
+    wait_until(&s, |st| st.device.is_some() || st.ended);
+    eprintln!("trainer ready on {:?} {:?} in {:.2} s", s.state().device, s.state().precision, t0.elapsed().as_secs_f64());
+    let set = Settings { steps: 50, crop: 80, batch: 4, holdout: 0.0, lr: 1e-3, ..Default::default() };
+    let times: Arc<Mutex<Vec<f64>>> = Default::default();
+    let (s2, tm, set2) = (s.clone(), times.clone(), set.clone());
+    let started = std::time::Instant::now();
+    let work = Work::Files { files: files.clone(), channel: Box::new(|_: &Path| 0) };
+    let mut task = fsb_engine::task::Task::spawn(|| {}, move |cx| {
+        run_each(work, &set2, &s2, cx, &|out, _| {
+            // Denoised in the trainer that trained it, as the save does.
+            let fr = fsb_engine::n2v::queue::read_frames(&out.file, 0, 1)?;
+            let d = s2.denoise(&fr.frames()[0], None, None, &|| false)?;
+            assert!(d.iter().all(|v| v.is_finite()));
+            tm.lock().unwrap().push(started.elapsed().as_secs_f64());
+            Ok(out.file)
+        })
+    });
+    let sum = finish_within(&mut task, 120);
+    assert!(sum.failed.is_empty(), "{:?}", sum.failed);
+    assert_eq!(sum.saved.len(), 3);
+    eprintln!("queue of 3 x 50 steps: each done at {:?} s; {:.1} s in all", times.lock().unwrap(), sum.seconds);
+    // The same trainer, never restarted.
+    assert!(!s.state().ended);
+    let (frames, left) = set_frames(&files, &|_| 0, &set).unwrap();
+    assert!(left.is_empty());
+    let all: Vec<Frame> = frames.iter().flat_map(|f| f.frames()).collect();
+    let t1 = std::time::Instant::now();
+    let (steps, _) = s.train_to_end(&set, &all, 0, From::Scratch, "set", &|| false).unwrap();
+    assert_eq!(steps, 50);
+    eprintln!("a set of 3 files, 50 steps: {:.1} s", t1.elapsed().as_secs_f64());
+    // Applying a model to a long series goes a frame at a time through one trainer.
+    let px: Vec<f32> = (0..512 * 512).map(|i| (i % 97) as f32).collect();
+    let t2 = std::time::Instant::now();
+    for _ in 0..100 {
+        s.denoise(&Frame { w: 512, h: 512, nm: None, data: &px }, None, None, &|| false).unwrap();
+    }
+    eprintln!("100 frames of 512 x 512 denoised one at a time: {:.1} ms a frame", t2.elapsed().as_secs_f64() * 10.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn finish_within<T>(t: &mut fsb_engine::task::Task<T>, secs: u64) -> T {
+    match t.wait(Duration::from_secs(secs)) {
+        fsb_engine::task::Poll::Done(r) => r,
+        _ => panic!("the queue didn't end"),
+    }
+}
