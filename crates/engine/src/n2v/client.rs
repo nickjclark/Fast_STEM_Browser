@@ -333,6 +333,50 @@ impl Session {
         self.send(msg, &data)
     }
 
+    /// Train and wait for the run to end, for work done in the background (Noise2Void's queue).
+    /// `stop` is asked every 50 ms; once it says so the run is stopped, keeping what it learnt.
+    /// Gives the steps done and whether it was stopped, or why it couldn't run.
+    #[allow(clippy::too_many_arguments)]
+    pub fn train_to_end(&self, settings: &Settings, frames: &[Frame], show: usize, from: From, source: &str, stop: &dyn Fn() -> bool) -> Result<(u32, bool), String> {
+        let runs = self.with_state(|st| st.runs);
+        self.train(settings, frames, show, None, from, source)?;
+        let mut asked: Option<Instant> = None;
+        let mut st = self.shared.state.lock().unwrap();
+        loop {
+            if st.runs != runs {
+                if let Some(f) = st.finished {
+                    return Ok(f);
+                }
+            }
+            if st.ended {
+                return Err(st.error.clone().unwrap_or_else(|| "The trainer has stopped".into()));
+            }
+            // Refused before it started: no run ends.
+            if !st.training && st.runs == runs {
+                return Err(st.error.clone().unwrap_or_else(|| "The run didn't start".into()));
+            }
+            if stop() {
+                match asked {
+                    None => {
+                        drop(st);
+                        let _ = self.stop();
+                        asked = Some(Instant::now());
+                        st = self.shared.state.lock().unwrap();
+                        continue;
+                    }
+                    // A trainer that doesn't answer Stop is ended.
+                    Some(t) if t.elapsed() > REPLY => {
+                        drop(st);
+                        self.kill();
+                        return Err("The trainer didn't stop".into());
+                    }
+                    _ => {}
+                }
+            }
+            st = self.shared.changed.wait_timeout(st, Duration::from_millis(50)).unwrap().0;
+        }
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         self.send(json!({"cmd": "stop"}), &[])
     }

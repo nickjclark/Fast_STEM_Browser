@@ -45,11 +45,19 @@ pub const OUTPUT: usize = 1;
 #[derive(Clone, Default)]
 pub struct Noise2Void {
     pub model: Option<Arc<Model>>,
+    /// A trainer that holds this model as its current weights, to denoise with in place of the
+    /// shared one: Noise2Void's queue saves each file's result through the trainer that has just
+    /// trained on it. Never in the user's stacks.
+    via: Option<Arc<Session>>,
 }
 
 impl Noise2Void {
     pub fn with(model: Arc<Model>) -> Self {
-        Noise2Void { model: Some(model) }
+        Noise2Void { model: Some(model), via: None }
+    }
+    /// The filter for `model`, applied by `session`, which holds it as its current weights.
+    pub fn via(model: Arc<Model>, session: Arc<Session>) -> Self {
+        Noise2Void { model: Some(model), via: Some(session) }
     }
     fn deco(&self) -> bool {
         self.model.as_ref().is_some_and(|m| m.deco())
@@ -58,6 +66,29 @@ impl Noise2Void {
 
 /// The trainer that applies models, and the model it holds.
 static APPLY: Mutex<Option<(Session, Option<u64>)>> = Mutex::new(None);
+
+type Starter = Box<dyn Fn() -> Result<Session, String> + Send>;
+
+/// How the trainer that applies models is started, in place of the trainer program: for tests,
+/// with a stand-in (`super::stand_in`). None goes back to the program.
+static STARTER: Mutex<Option<Starter>> = Mutex::new(None);
+
+/// Start the trainer that applies models with `start` from now on (None: the program). The one
+/// running is ended.
+pub fn set_starter(start: Option<Starter>) {
+    *STARTER.lock().unwrap() = start;
+    if let Some((s, _)) = APPLY.lock().unwrap().take() {
+        s.kill();
+    }
+}
+
+fn start_apply() -> Result<Session, String> {
+    if let Some(f) = STARTER.lock().unwrap().as_ref() {
+        return f();
+    }
+    let t = super::find_trainer()?;
+    Session::start(&t, || {})
+}
 
 /// End the trainer that applies models, unless it is busy; the next use starts another.
 pub fn end_apply() {
@@ -122,12 +153,20 @@ impl Filter for Noise2Void {
     }
     fn iterate(&self, input: &Plane, v: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
         let model = self.model.as_ref().ok_or_else(|| FilterError::Msg("No model: train one or load one in the Noise2Void view".into()))?;
+        let nm = cx.info.nm_per_px().map(|n| n * cx.step);
+        let output = if v.get(OUTPUT).map_or(0, Value::choice) == 1 { "deconvolved" } else { "denoised" };
+        let flips = v.get(FLIPS).map_or(0, Value::choice) == 1;
+        let frame = Frame { w: input.w, h: input.h, nm, data: &input.data };
+        if let Some(s) = &self.via {
+            let d = s.denoise(&frame, Some(output), Some(flips), &|| cx.stop.stale()).map_err(|e| if cx.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) })?;
+            emit(d);
+            return Ok(());
+        }
         cx.report(0.05);
         cx.say("Starting the trainer".into());
         let mut slot = APPLY.lock().unwrap();
         if slot.as_ref().is_none_or(|s| s.0.with_state(|st| st.ended)) {
-            let t = super::find_trainer().map_err(FilterError::Msg)?;
-            *slot = Some((Session::start(&t, || {}).map_err(FilterError::Msg)?, None));
+            *slot = Some((start_apply().map_err(FilterError::Msg)?, None));
         }
         let (session, held) = slot.as_mut().unwrap();
         if *held != Some(model.uid) {
@@ -141,10 +180,6 @@ impl Filter for Noise2Void {
         }
         cx.report(0.2);
         cx.say("Denoising".into());
-        let nm = cx.info.nm_per_px().map(|n| n * cx.step);
-        let output = if v.get(OUTPUT).map_or(0, Value::choice) == 1 { "deconvolved" } else { "denoised" };
-        let flips = v.get(FLIPS).map_or(0, Value::choice) == 1;
-        let frame = Frame { w: input.w, h: input.h, nm, data: &input.data };
         let out = session.denoise(&frame, Some(output), Some(flips), &|| cx.stop.stale());
         match out {
             Ok(d) => {

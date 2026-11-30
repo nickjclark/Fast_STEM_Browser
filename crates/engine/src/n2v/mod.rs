@@ -6,6 +6,8 @@
 pub mod addon;
 pub mod client;
 pub mod filter;
+pub mod queue;
+pub mod stand_in;
 
 use std::path::{Path, PathBuf};
 

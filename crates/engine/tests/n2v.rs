@@ -1,144 +1,23 @@
 //! The Noise2Void client against a stand-in trainer that speaks the same messages
-//! (`crates/n2v_train/README.md` ("Messages")), so these tests need neither libtorch nor a graphics card. The stand-in
-//! "denoises" by halving the image.
+//! (`fsb_engine::n2v::stand_in`), so these tests need neither libtorch nor a graphics card. The
+//! stand-in "denoises" by halving the image.
 
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use fsb_engine::n2v::client::{Frame, From, Session};
 use fsb_engine::n2v::{Preset, Settings, read_presets, write_presets};
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
-fn send(out: &mut impl Write, m: Json, data: &[f32]) {
-    let mut m = m;
-    if !data.is_empty() {
-        m["bytes"] = json!(data.len() * 4);
-    }
+fn send(out: &mut impl std::io::Write, m: serde_json::Value) {
     let mut line = m.to_string();
     line.push('\n');
     out.write_all(line.as_bytes()).unwrap();
-    for v in data {
-        out.write_all(&v.to_le_bytes()).unwrap();
-    }
     out.flush().unwrap();
 }
 
-fn read(r: &mut impl BufRead) -> Option<(Json, Vec<u8>)> {
-    let mut line = String::new();
-    if r.read_line(&mut line).ok()? == 0 {
-        return None;
-    }
-    let m: Json = serde_json::from_str(line.trim()).unwrap();
-    let mut b = vec![0u8; m["bytes"].as_u64().unwrap_or(0) as usize];
-    r.read_exact(&mut b).ok()?;
-    Some((m, b))
-}
-
-fn halve(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(4).map(|c| 0.5 * f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
-}
-
-/// The stand-in trainer, on a thread: commands come in on `input`, messages go out on `output`.
-/// Each step takes `step_ms`.
-fn stand_in(input: impl Read + Send + 'static, mut out: impl Write + Send + 'static, step_ms: u64) {
-    let (tx, rx) = mpsc::channel::<(Json, Vec<u8>)>();
-    std::thread::spawn(move || {
-        let mut r = BufReader::new(input);
-        while let Some(m) = read(&mut r) {
-            if tx.send(m).is_err() {
-                break;
-            }
-        }
-    });
-    std::thread::spawn(move || {
-        send(&mut out, json!({"msg": "ready", "device": "Stand-in", "precision": "f32", "free_gb": 1.0, "protocol": 2}), &[]);
-        let mut model: Option<Vec<u8>> = None;
-        let mut pending: Option<(Json, Vec<u8>)> = None;
-        loop {
-            let Some((m, b)) = pending.take().or_else(|| rx.recv().ok()) else { return };
-            match m["cmd"].as_str().unwrap() {
-                "train" => {
-                    let steps = m["settings"]["steps"].as_u64().unwrap() as u32;
-                    // Refused before it starts, as the real trainer refuses bad settings.
-                    if steps == 0 {
-                        send(&mut out, json!({"msg": "error", "text": "settings: steps must be at least 1"}), &[]);
-                        continue;
-                    }
-                    let f = &m["frames"][m["show"].as_u64().unwrap() as usize];
-                    let (w, h) = (f["w"].as_u64().unwrap() as usize, f["h"].as_u64().unwrap() as usize);
-                    let start = (0..m["show"].as_u64().unwrap() as usize).map(|i| m["frames"][i]["w"].as_u64().unwrap() as usize * m["frames"][i]["h"].as_u64().unwrap() as usize * 4).sum::<usize>();
-                    let shown = halve(&b[start..start + w * h * 4]);
-                    send(&mut out, json!({"msg": "started", "steps": steps, "part": 16, "held_out": true}), &[]);
-                    let mut stopped = false;
-                    let mut done = 0;
-                    for s in 1..=steps {
-                        std::thread::sleep(Duration::from_millis(step_ms));
-                        send(&mut out, json!({"msg": "step", "step": s, "loss": 1.0 / s as f64, "lr": 1e-4, "ms": step_ms}), &[]);
-                        done = s;
-                        if s % 5 == 0 {
-                            send(&mut out, json!({"msg": "heldout", "step": s, "loss": 2.0 / s as f64, "widths": null}), &[]);
-                            send(&mut out, json!({"msg": "image", "step": s, "final": false, "region": [0, 0, w, h]}), &shown);
-                        }
-                        if let Ok(c) = rx.try_recv() {
-                            if c.0["cmd"] == "stop" {
-                                stopped = true;
-                                break;
-                            }
-                            // The run carries on after an error, as the real trainer does for a bad region.
-                            if c.0["cmd"] == "region" {
-                                send(&mut out, json!({"msg": "error", "text": "region: outside the image"}), &[]);
-                                continue;
-                            }
-                            pending = Some(c);
-                        }
-                    }
-                    send(&mut out, json!({"msg": "image", "step": done, "final": true, "region": [0, 0, w, h]}), &shown);
-                    send(&mut out, json!({"msg": "done", "steps": done, "stopped": stopped}), &[]);
-                    model = Some(b"weights".to_vec());
-                }
-                "denoise" => {
-                    let (w, h) = (m["w"].as_u64().unwrap(), m["h"].as_u64().unwrap());
-                    if model.is_none() {
-                        send(&mut out, json!({"msg": "error", "text": "no model", "id": m["id"]}), &[]);
-                    } else {
-                        let img = halve(&b);
-                        // A slow image: one the viewer gives up on before its reply comes.
-                        if img.first().is_some_and(|v| *v < 0.0) {
-                            std::thread::sleep(Duration::from_millis(300));
-                        }
-                        send(&mut out, json!({"msg": "image", "step": 0, "final": true, "region": [0, 0, w, h], "id": m["id"]}), &img);
-                    }
-                }
-                "save" => {
-                    let bytes = model.clone().unwrap_or_default();
-                    let mut line = json!({"msg": "saved", "path": null, "bytes": bytes.len()}).to_string();
-                    line.push('\n');
-                    out.write_all(line.as_bytes()).unwrap();
-                    out.write_all(&bytes).unwrap();
-                    out.flush().unwrap();
-                }
-                "load" => {
-                    if b.is_empty() {
-                        send(&mut out, json!({"msg": "error", "text": "empty model"}), &[]);
-                    } else {
-                        model = Some(b);
-                        send(&mut out, json!({"msg": "model", "meta": {"settings": {"deco": false}, "steps_done": 7}}), &[]);
-                    }
-                }
-                "quit" => return,
-                _ => {}
-            }
-        }
-    });
-}
-
 fn session(step_ms: u64) -> Session {
-    let (to_trainer_r, to_trainer_w) = std::io::pipe().unwrap();
-    let (from_trainer_r, from_trainer_w) = std::io::pipe().unwrap();
-    stand_in(to_trainer_r, from_trainer_w, step_ms);
-    Session::connect(Box::new(from_trainer_r), Box::new(to_trainer_w), || {})
+    fsb_engine::n2v::stand_in::session(step_ms).0
 }
 
 fn wait_until(s: &Session, what: impl Fn(&fsb_engine::n2v::client::State) -> bool) {
@@ -271,7 +150,7 @@ fn a_trainer_from_another_version_is_refused_not_waited_for() {
     // answer a numbered denoise as the viewer waits for.
     let (to_r, to_w) = std::io::pipe().unwrap();
     let (from_r, mut from_w) = std::io::pipe().unwrap();
-    send(&mut from_w, json!({"msg": "ready", "device": "Old", "precision": "f32", "free_gb": 1.0, "version": "0.0.0"}), &[]);
+    send(&mut from_w, json!({"msg": "ready", "device": "Old", "precision": "f32", "free_gb": 1.0, "version": "0.0.0"}));
     let s = Session::connect(Box::new(from_r), Box::new(to_w), || {});
     let a = image(4, 4);
     let t0 = std::time::Instant::now();
@@ -364,4 +243,211 @@ fn the_real_trainer_trains_saves_and_applies() {
     eprintln!("after a kill: {e}");
     assert!(e.starts_with("The trainer stopped unexpectedly"), "{e}");
     assert!(e.contains(':'), "{e}");
+}
+
+/// TIFF files of noise-free test images in a new folder: one per entry of `frames` (its number of
+/// frames), 128 x 96.
+fn tiffs(tag: &str, frames: &[usize]) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    use fsb_save::tiff::{TiffDepth, TiffOptions, export_tiff};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("n2v_queue_{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (h, w) = (96, 128);
+    let mut files = Vec::new();
+    for (k, &n) in frames.iter().enumerate() {
+        let img: Vec<f32> = (0..n * h * w).map(|i| ((i * (k + 3)) % 17) as f32).collect();
+        let p = dir.join(format!("im{k}.tif"));
+        let s = if n == 1 { fsb_save::Signal::image("HAADF", h, w, &img) } else { fsb_save::Signal::series("HAADF", n, h, w, &img) };
+        export_tiff(&p, &s.calibrated(0.1, "nm"), &TiffOptions { depth: TiffDepth::Float32, if_exists: fsb_save::IfExists::Replace }, &fsb_save::Job::new()).unwrap();
+        files.push(p);
+    }
+    (dir, files)
+}
+
+/// Settings the 128 x 96 test images can take.
+fn small() -> Settings {
+    Settings { steps: 10, crop: 80, holdout: 0.0, ..Default::default() }
+}
+
+fn finish<T>(t: &mut fsb_engine::task::Task<T>) -> T {
+    match t.wait(Duration::from_secs(20)) {
+        fsb_engine::task::Poll::Done(r) => r,
+        other => panic!("the queue didn't end: {}", matches!(other, fsb_engine::task::Poll::Running)),
+    }
+}
+
+#[test]
+fn the_queue_trains_and_saves_each_file_in_order_in_one_trainer() {
+    use fsb_engine::n2v::queue::{Work, run_each};
+    use fsb_engine::n2v::stand_in;
+    use std::sync::{Arc, Mutex};
+    let (dir, mut files) = tiffs("order", &[1, 3, 1]);
+    // An unreadable file in the middle is listed, and the rest go on.
+    files.insert(1, dir.join("missing.tif"));
+    let (s, log) = stand_in::session(0);
+    let s = Arc::new(s);
+    let saved: Arc<Mutex<Vec<(String, u64, usize)>>> = Default::default();
+    let (s2, sv) = (s.clone(), saved.clone());
+    let work = Work::Files { files: files.clone(), channel: Box::new(|_: &Path| 0) };
+    let mut t = fsb_engine::task::Task::spawn(|| {}, move |cx| {
+        run_each(work, &small(), &s2, cx, &|out, _| {
+            let m = fsb_engine::layers::Filter::model(&*out.filter).unwrap();
+            sv.lock().unwrap().push((fsb_engine::n2v::queue::name_of(&out.file), m.steps_done(), out.finished.len()));
+            Ok(out.file.with_extension("out"))
+        })
+    });
+    let sum = finish(&mut t);
+    assert!(!sum.cancelled);
+    assert_eq!((sum.total, sum.done, sum.saved.len()), (4, 4, 3));
+    assert_eq!(sum.failed.len(), 1);
+    assert_eq!(sum.failed[0].0, "missing.tif");
+    let names: Vec<String> = saved.lock().unwrap().iter().map(|x| x.0.clone()).collect();
+    assert_eq!(names, ["im0.tif", "im1.tif", "im2.tif"]);
+    // Each model is the one just trained (10 steps), and the filter denoises every frame.
+    assert!(saved.lock().unwrap().iter().all(|x| x.1 == 10 && x.2 == 0));
+    // One trainer for all: train then save for each file, in turn. The series sent all 3 frames.
+    let cmds = stand_in::commands(&log);
+    assert_eq!(cmds, ["train", "save", "train", "save", "train", "save"]);
+    let frames: Vec<usize> = log.lock().unwrap().iter().filter(|m| m["cmd"] == "train").map(|m| m["frames"].as_array().unwrap().len()).collect();
+    assert_eq!(frames, [1, 3, 1]);
+    assert!(log.lock().unwrap().iter().filter(|m| m["cmd"] == "train").all(|m| m["from"] == "none"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancel_stops_the_run_and_saves_nothing_more() {
+    use fsb_engine::n2v::queue::{Work, run_each};
+    use fsb_engine::n2v::stand_in;
+    use std::sync::Arc;
+    let (dir, files) = tiffs("cancel", &[1, 1, 1]);
+    let (s, log) = stand_in::session(2);
+    let s = Arc::new(s);
+    let s2 = s.clone();
+    let work = Work::Files { files, channel: Box::new(|_: &Path| 0) };
+    let set = Settings { steps: 100_000, ..small() };
+    let mut t = fsb_engine::task::Task::spawn(|| {}, move |cx| run_each(work, &set, &s2, cx, &|out, _| Ok(out.file)));
+    wait_until(&s, |st| st.step >= 3);
+    t.stop();
+    let sum = finish(&mut t);
+    assert!(sum.cancelled);
+    assert!(sum.saved.is_empty() && sum.failed.is_empty());
+    // The run was stopped, not left going, and no other file was started.
+    assert_eq!(stand_in::commands(&log), ["train", "stop"]);
+    assert!(!s.state().training);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn each_frame_of_a_series_is_trained_and_denoised_by_itself() {
+    use fsb_engine::n2v::queue::{Work, run_each};
+    use fsb_engine::n2v::stand_in;
+    use std::sync::{Arc, Mutex};
+    let (w, h, n) = (128, 96, 3);
+    let data: Arc<Vec<f32>> = Arc::new((0..n * w * h).map(|i| (i % 23) as f32).collect());
+    let (s, log) = stand_in::session(0);
+    let s = Arc::new(s);
+    let got: Arc<Mutex<Vec<Option<Arc<Vec<f32>>>>>> = Default::default();
+    let (s2, g2, d2) = (s.clone(), got.clone(), data.clone());
+    let work = Work::Frames { file: "series.emd".into(), channel: 0, w, h, nm: Some(0.1), data: d2, n };
+    let mut t = fsb_engine::task::Task::spawn(|| {}, move |cx| {
+        run_each(work, &small(), &s2, cx, &|out, _| {
+            *g2.lock().unwrap() = out.finished;
+            Ok("series_n2v.hspy".into())
+        })
+    });
+    let sum = finish(&mut t);
+    assert_eq!((sum.done, sum.saved.len()), (3, 1));
+    assert_eq!(stand_in::commands(&log), ["train", "denoise", "train", "denoise", "train", "denoise", "save"]);
+    let got = got.lock().unwrap();
+    for f in 0..n {
+        let d = got[f].as_ref().unwrap();
+        assert!(d.iter().zip(&data[f * w * h..]).all(|(a, b)| *a == 0.5 * b));
+    }
+}
+
+#[test]
+fn a_set_of_files_is_sent_in_one_train() {
+    use fsb_engine::n2v::queue::set_frames;
+    use fsb_engine::n2v::stand_in;
+    let (dir, mut files) = tiffs("set", &[1, 10, 1]);
+    files.push(dir.join("missing.tif"));
+    let set = small();
+    let (frames, left_out) = set_frames(&files, &|_| 0, &set).unwrap();
+    assert_eq!(left_out.len(), 1);
+    // A few frames of the series, spread through it.
+    assert_eq!(frames.iter().map(|f| (f.n, f.total)).collect::<Vec<_>>(), [(1, 1), (4, 10), (1, 1)]);
+    assert_eq!(frames[0].nm, Some(0.1));
+    let (s, log) = stand_in::session(0);
+    let all: Vec<Frame> = frames.iter().flat_map(|f| f.frames()).collect();
+    let (steps, stopped) = s.train_to_end(&set, &all, 0, From::Scratch, "set", &|| false).unwrap();
+    assert_eq!((steps, stopped), (10, false));
+    let l = log.lock().unwrap();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0]["frames"].as_array().unwrap().len(), 6);
+    assert_eq!(l[0]["bytes"].as_u64().unwrap() as usize, 6 * 128 * 96 * 4);
+    // Too small for the settings: left out, with the reason.
+    let (_, left) = set_frames(&files[..1], &|_| 0, &set).unwrap();
+    assert!(left.is_empty());
+    let big = Settings { crop: 256, ..set };
+    assert!(set_frames(&files[..1], &|_| 0, &big).err().unwrap().contains("too small"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The real trainer works through a queue of three files in one run of the program, each trained
+/// on and denoised by itself, and a set of them in one run: `STEM_N2V_TRAINER` names it. About
+/// 5 s with a graphics card. Also times applying a model frame by frame.
+#[test]
+#[ignore = "needs the n2v_train program and libtorch; run with STEM_N2V_TRAINER set and --ignored"]
+fn the_real_trainer_runs_a_queue_and_a_set() {
+    use fsb_engine::n2v::queue::{Work, run_each, set_frames};
+    use std::sync::{Arc, Mutex};
+    let (dir, files) = tiffs("real", &[1, 1, 1]);
+    let t = fsb_engine::n2v::find_trainer().expect("set STEM_N2V_TRAINER");
+    let t0 = std::time::Instant::now();
+    let s = Arc::new(Session::start(&t, || {}).unwrap());
+    wait_until(&s, |st| st.device.is_some() || st.ended);
+    eprintln!("trainer ready on {:?} {:?} in {:.2} s", s.state().device, s.state().precision, t0.elapsed().as_secs_f64());
+    let set = Settings { steps: 50, crop: 80, batch: 4, holdout: 0.0, lr: 1e-3, ..Default::default() };
+    let times: Arc<Mutex<Vec<f64>>> = Default::default();
+    let (s2, tm, set2) = (s.clone(), times.clone(), set.clone());
+    let started = std::time::Instant::now();
+    let work = Work::Files { files: files.clone(), channel: Box::new(|_: &Path| 0) };
+    let mut task = fsb_engine::task::Task::spawn(|| {}, move |cx| {
+        run_each(work, &set2, &s2, cx, &|out, _| {
+            // Denoised in the trainer that trained it, as the save does.
+            let fr = fsb_engine::n2v::queue::read_frames(&out.file, 0, 1)?;
+            let d = s2.denoise(&fr.frames()[0], None, None, &|| false)?;
+            assert!(d.iter().all(|v| v.is_finite()));
+            tm.lock().unwrap().push(started.elapsed().as_secs_f64());
+            Ok(out.file)
+        })
+    });
+    let sum = finish_within(&mut task, 120);
+    assert!(sum.failed.is_empty(), "{:?}", sum.failed);
+    assert_eq!(sum.saved.len(), 3);
+    eprintln!("queue of 3 x 50 steps: each done at {:?} s; {:.1} s in all", times.lock().unwrap(), sum.seconds);
+    // The same trainer, never restarted.
+    assert!(!s.state().ended);
+    let (frames, left) = set_frames(&files, &|_| 0, &set).unwrap();
+    assert!(left.is_empty());
+    let all: Vec<Frame> = frames.iter().flat_map(|f| f.frames()).collect();
+    let t1 = std::time::Instant::now();
+    let (steps, _) = s.train_to_end(&set, &all, 0, From::Scratch, "set", &|| false).unwrap();
+    assert_eq!(steps, 50);
+    eprintln!("a set of 3 files, 50 steps: {:.1} s", t1.elapsed().as_secs_f64());
+    // Applying a model to a long series goes a frame at a time through one trainer.
+    let px: Vec<f32> = (0..512 * 512).map(|i| (i % 97) as f32).collect();
+    let t2 = std::time::Instant::now();
+    for _ in 0..100 {
+        s.denoise(&Frame { w: 512, h: 512, nm: None, data: &px }, None, None, &|| false).unwrap();
+    }
+    eprintln!("100 frames of 512 x 512 denoised one at a time: {:.1} ms a frame", t2.elapsed().as_secs_f64() * 10.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn finish_within<T>(t: &mut fsb_engine::task::Task<T>, secs: u64) -> T {
+    match t.wait(Duration::from_secs(secs)) {
+        fsb_engine::task::Poll::Done(r) => r,
+        _ => panic!("the queue didn't end"),
+    }
 }

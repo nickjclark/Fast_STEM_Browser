@@ -168,6 +168,13 @@ pub fn read_file(path: &Path, channel: usize) -> Result<Loaded, String> {
     load(0, channel, path.to_path_buf(), true, false, &|_, _| true)
 }
 
+/// The channel of a file called `name` (as the reader names its images), else its first: so
+/// that work set up on one file's HAADF image runs on the HAADF image of the others.
+pub fn channel_named(path: &Path, name: Option<&str>) -> usize {
+    let Some(name) = name else { return 0 };
+    reader::open(path, 0).ok().and_then(|im| im.channels.iter().position(|c| c == name)).unwrap_or(0)
+}
+
 /// Read `all` frames of a series (as many as fit in `MAX_SERIES_BYTES`) or only the first.
 /// `progress` hears the frames read so far and of how many, and says whether to go on: a series
 /// is read in pieces, and given up once it isn't wanted (a read couldn't be stopped).

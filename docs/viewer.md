@@ -669,7 +669,8 @@ alone, to the clipboard.
   (a TIFF's and a PNG's Software field, an `.hspy` file's `software` attribute).
 - **Batch** (File › Batch…, with files ticked in the browser): the filters on the image on
   screen run on every ticked file, carried as Keep filters carries them (lengths in nm, Auto
-  settings worked out again), and each result is saved in the folder chosen as
+  settings worked out again), on each file's image of the same name as the one on screen (HAADF,
+  say; a file without one uses its first). Each result is saved in the folder chosen as
   `name_filtered.hspy` (or `.tif`, `.png`; the ending can be changed). Original saves the files as
   they are. An existing file is never replaced: a new one is saved beside it. A file the filters
   can't run on, or can't be read, is passed over and listed at the end. Cancel stops after the
@@ -997,6 +998,31 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   stack recalls it without the model.
 - The trainer is a separate program, so a crash on the graphics card can't take the viewer
   down, and Stop frees the card's memory.
+
+**Many images.** Tick files in the browser (T, or Ctrl+click) first; the view then offers three
+ways of working. Without ticks the panel says so.
+
+1. **Train on one image, apply to many.** Train on the image shown, then **Apply to ticked (N)…**:
+   the model goes into the filter stack (as Use as filter does) and File › Batch opens with the
+   ticked files. Start runs the filter stack, the Noise2Void model included, on every one and
+   saves each result as Batch does. The model is loaded once into the trainer that applies it,
+   not once a file, and each frame of a series is denoised in turn. The same works by hand: Use
+   as filter, then File › Batch.
+2. **Train on each image by itself.** **Each on its own…** opens a window for the ticked files,
+   or, with none ticked, the frames of the series shown (all of it must be held; each frame is
+   then trained on alone). It uses the view's settings. It shows `About …` first, from this
+   computer's earlier runs (`n2v_times.json`), then Start trains on the first file, denoises all
+   its frames, saves the result, and goes on to the next. A series file is trained on up to 16 of
+   its frames, spread through it, and all its frames are denoised. The bar shows the file, the
+   step and the time left; **Cancel** stops the run in progress and saves nothing more. At the
+   end it says how many were saved and lists any it couldn't do, with the reason. Results are
+   saved as Batch saves them: the format, the folder, and `name_n2v` (the ending can be changed).
+   One trainer does the whole queue; it isn't started again for each file.
+3. **Train on a set, apply to it and to others.** **Train on: Ticked (N)** trains one model on
+   the ticked files together: every ticked image, and up to 4 frames of each series, spread
+   through it (at most 2 GB of frames in all). Images can differ in size; one too small for the
+   crop is left out, and the view says which. The live image is of the image shown when it is one
+   of them. Then **Apply to ticked (N)…** as in 1: the same files, or tick others first.
 
 ### Robustness
 

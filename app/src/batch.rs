@@ -1,5 +1,7 @@
 //! File › Batch: the image's filters run on every ticked file, each result saved beside the others
 //! in a folder, named after its file. A file the filters can't run on is passed over and listed.
+//! Each file's image is the one with the shown image's name (HAADF, say), else its first.
+//! Noise2Void's Each on its own saves its results the same way (`save_file`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +17,7 @@ use fsb_save::IfExists;
 use crate::App;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Hspy,
     Tiff,
     Png,
@@ -72,6 +74,15 @@ impl Default for Batch {
     }
 }
 
+/// Where and how results are saved: format, folder and the ending added to each file's name.
+pub(crate) struct SaveTo {
+    pub kind: Kind,
+    pub folder: PathBuf,
+    pub suffix: String,
+    pub look: Look,
+    pub threads: usize,
+}
+
 /// `dir/name<suffix>.ext` for `file`.
 fn out_path(dir: &Path, file: &Path, suffix: &str, ext: &str) -> PathBuf {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -88,11 +99,42 @@ struct Plan {
     /// The filters, and the image they were set up on.
     layers: Vec<Layer>,
     from: ImageInfo,
-    kind: Kind,
-    folder: PathBuf,
-    suffix: String,
-    look: Look,
-    threads: usize,
+    /// The name of the image they were set up on, to find the same one in each file.
+    channel: Option<String>,
+    to: SaveTo,
+}
+
+/// Save one file's image (channel `channel`) through the layers `layers` gives for it, as
+/// `to` says. Frames given in `finished` are already done. Gives where it was saved.
+pub(crate) fn save_file(file: &Path, channel: usize, layers: &dyn Fn(&ImageInfo) -> Result<Vec<Layer>, String>, finished: Vec<Option<Arc<Vec<f32>>>>, to: &SaveTo, cancel: Arc<AtomicBool>) -> Result<PathBuf, String> {
+    export::guarded(|| {
+        let l = fsb_engine::loader::read_file(file, channel)?;
+        let info = info_of(&l);
+        let layers = layers(&info)?;
+        let status: export::Status = Arc::new(Mutex::new((0.0, String::new())));
+        let r = Request {
+            path: out_path(&to.folder, file, &to.suffix, to.kind.ext()),
+            if_exists: IfExists::KeepBoth,
+            format: to.kind.format(),
+            what: if layers.is_empty() { What::Original } else { What::Processed },
+            all_channels: false,
+            file: file.to_path_buf(),
+            file_key: 0,
+            channel,
+            frame: 0,
+            nframes: l.nframes,
+            info,
+            data: l.data.clone(),
+            layers,
+            finished,
+            look: to.look,
+            threads: to.threads,
+            made: None,
+            pixel_size: None,
+        };
+        let out = export::run(&r, cancel.clone(), status)?;
+        Ok(out.path.unwrap_or(r.path))
+    })
 }
 
 fn run(plan: Plan, pr: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool>) {
@@ -105,41 +147,20 @@ fn run(plan: Plan, pr: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool>) {
             let mut p = pr.lock().unwrap();
             p.now = name.clone();
         }
-        let outcome = export::guarded(|| {
-            let l = fsb_engine::loader::read_file(file, 0)?;
-            let to = info_of(&l);
-            // Carried as Keep filters carries them: lengths in nm, Auto settings worked out again.
+        // Carried as Keep filters carries them: lengths in nm, Auto settings worked out again.
+        let carry = |to: &ImageInfo| {
             let mut layers = Vec::new();
             for src in &plan.layers {
-                let (layer, cant) = crate::layers_ui::follow::carried_layer(src, &plan.from, &to, false);
+                let (layer, cant) = crate::layers_ui::follow::carried_layer(src, &plan.from, to, false);
                 if cant && src.on {
                     return Err(format!("{} can't run on it", src.filter.name()));
                 }
                 layers.push(layer);
             }
-            let status: export::Status = Arc::new(Mutex::new((0.0, String::new())));
-            let r = Request {
-                path: out_path(&plan.folder, file, &plan.suffix, plan.kind.ext()),
-                if_exists: IfExists::KeepBoth,
-                format: plan.kind.format(),
-                what: if layers.is_empty() { What::Original } else { What::Processed },
-                all_channels: false,
-                file: file.clone(),
-                file_key: 0,
-                channel: 0,
-                frame: 0,
-                nframes: l.nframes,
-                info: to,
-                data: l.data.clone(),
-                layers,
-                finished: Vec::new(),
-                look: plan.look,
-                threads: plan.threads,
-                made: None,
-                pixel_size: None,
-            };
-            export::run(&r, cancel.clone(), status).map(|_| ())
-        });
+            Ok(layers)
+        };
+        let channel = fsb_engine::loader::channel_named(file, plan.channel.as_deref());
+        let outcome = save_file(file, channel, &carry, Vec::new(), &plan.to, cancel.clone());
         let mut p = pr.lock().unwrap();
         if let Err(e) = outcome {
             if !cancel.load(Ordering::Relaxed) {
@@ -151,9 +172,48 @@ fn run(plan: Plan, pr: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool>) {
     pr.lock().unwrap().finished = true;
 }
 
+/// Format, folder and the name each result is given, as Batch shows them.
+pub(crate) fn save_options(ui: &mut egui::Ui, p: &crate::style::Pal, kind: &mut Kind, folder: &Option<PathBuf>, picking: &mut Option<Receiver<Option<PathBuf>>>, suffix: &mut String) {
+    egui::ComboBox::from_label("Format").selected_text(kind.label()).show_ui(ui, |ui| {
+        for k in [Kind::Hspy, Kind::Tiff, Kind::Png] {
+            ui.selectable_value(kind, k, k.label());
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Folder…").clicked() && picking.is_none() {
+            let (tx, rx) = channel();
+            let future = rfd::AsyncFileDialog::new().pick_folder();
+            std::thread::spawn(move || {
+                let _ = tx.send(pollster::block_on(future).map(|h| h.path().to_path_buf()));
+            });
+            *picking = Some(rx);
+        }
+        let shown = folder.as_ref().map_or("none".into(), |f| f.to_string_lossy().into_owned());
+        ui.label(RichText::new(shown).size(11.0).color(p.text2));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.label(RichText::new("name").color(p.text3));
+        ui.add(egui::TextEdit::singleline(suffix).desired_width(90.0));
+        ui.label(RichText::new(format!(".{}", kind.ext())).color(p.text3));
+    });
+}
+
+/// A folder picked in the dialog, once it is.
+pub(crate) fn take_picked(picking: &mut Option<Receiver<Option<PathBuf>>>, folder: &mut Option<PathBuf>) {
+    if let Some(rx) = picking {
+        if let Ok(picked) = rx.try_recv() {
+            *picking = None;
+            if picked.is_some() {
+                *folder = picked;
+            }
+        }
+    }
+}
+
 impl App {
     /// The ticked files in the browser's order.
-    fn ticked_files(&self) -> Vec<PathBuf> {
+    pub(crate) fn ticked_files(&self) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = self.files.iter().map(|e| e.path.clone()).filter(|p| self.ticked.contains(p)).collect();
         v.dedup();
         v
@@ -167,14 +227,7 @@ impl App {
     }
 
     pub(crate) fn batch_window(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.batch.picking {
-            if let Ok(picked) = rx.try_recv() {
-                self.batch.picking = None;
-                if picked.is_some() {
-                    self.batch.folder = picked;
-                }
-            }
-        }
+        take_picked(&mut self.batch.picking, &mut self.batch.folder);
         if !self.batch.show {
             return;
         }
@@ -191,29 +244,7 @@ impl App {
                 ui.radio_value(&mut b.filtered, true, format!("With filters ({on})"));
                 ui.radio_value(&mut b.filtered, false, "Original");
             });
-            egui::ComboBox::from_label("Format").selected_text(b.kind.label()).show_ui(ui, |ui| {
-                for k in [Kind::Hspy, Kind::Tiff, Kind::Png] {
-                    ui.selectable_value(&mut b.kind, k, k.label());
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Folder…").clicked() && b.picking.is_none() {
-                    let (tx, rx) = channel();
-                    let future = rfd::AsyncFileDialog::new().pick_folder();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(pollster::block_on(future).map(|h| h.path().to_path_buf()));
-                    });
-                    b.picking = Some(rx);
-                }
-                let shown = b.folder.as_ref().map_or("none".into(), |f| f.to_string_lossy().into_owned());
-                ui.label(RichText::new(shown).size(11.0).color(p.text2));
-            });
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.label(RichText::new("name").color(p.text3));
-                ui.add(egui::TextEdit::singleline(&mut b.suffix).desired_width(90.0));
-                ui.label(RichText::new(format!(".{}", b.kind.ext())).color(p.text3));
-            });
+            save_options(ui, &p, &mut b.kind, &b.folder, &mut b.picking, &mut b.suffix);
             ui.separator();
             match &b.run {
                 Some((pr, cancel)) => {
@@ -246,21 +277,36 @@ impl App {
         }
     }
 
-    fn start_batch(&mut self, files: Vec<PathBuf>, layers: Vec<Layer>) {
-        let Some(folder) = self.batch.folder.clone() else { return };
-        let from = self.shown.as_ref().map(|s| info_of(s)).unwrap_or_default();
-        let look = Look {
+    /// How Batch saves pictures: the colour map and contrast on screen.
+    pub(crate) fn batch_look(&self) -> Look {
+        Look {
             colormap: self.disp.image.cmap,
             lo: 0.0,
             hi: 0.0,
             gamma: self.disp.image.gamma,
             scale_bar: true,
             percentiles: Some((self.disp.image.lo_pct as f64, self.disp.image.hi_pct as f64)),
-        };
+        }
+    }
+
+    /// Threads for saving: half the processor's.
+    pub(crate) fn batch_threads(&self) -> usize {
         let cores = self.args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        (cores / 2).max(1)
+    }
+
+    /// The name of the image shown, to find the same image in other files.
+    pub(crate) fn shown_channel_name(&self) -> Option<String> {
+        self.shown.as_ref().and_then(|s| s.meta.channels.get(s.channel).cloned())
+    }
+
+    fn start_batch(&mut self, files: Vec<PathBuf>, layers: Vec<Layer>) {
+        let Some(folder) = self.batch.folder.clone() else { return };
+        let from = self.shown.as_ref().map(|s| info_of(s)).unwrap_or_default();
         let pr = Arc::new(Mutex::new(Progress { total: files.len(), ..Default::default() }));
         let cancel = Arc::new(AtomicBool::new(false));
-        let plan = Plan { files, layers, from, kind: self.batch.kind, folder, suffix: self.batch.suffix.clone(), look, threads: (cores / 2).max(1) };
+        let to = SaveTo { kind: self.batch.kind, folder, suffix: self.batch.suffix.clone(), look: self.batch_look(), threads: self.batch_threads() };
+        let plan = Plan { files, layers, from, channel: self.shown_channel_name(), to };
         let (pr2, c2) = (pr.clone(), cancel.clone());
         let ctx = self.ctx.clone();
         let spawned = std::thread::Builder::new().name("batch".into()).spawn(move || {
@@ -297,7 +343,7 @@ mod tests {
         let from = info_of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
         let look = Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
-        let plan = Plan { files, layers, from, kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 };
+        let plan = Plan { files, layers, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 } };
         let pr = Arc::new(Mutex::new(Progress { total: 3, ..Default::default() }));
         run(plan, pr.clone(), Arc::new(AtomicBool::new(false)));
         let p = pr.lock().unwrap();
@@ -315,5 +361,53 @@ mod tests {
     fn each_result_is_named_after_its_file() {
         let p = out_path(Path::new("/out"), Path::new("/data/1350 HAADF.emd"), "_filtered", "tif");
         assert_eq!(p, Path::new("/out").join("1350 HAADF_filtered.tif"));
+    }
+
+    /// Train on one image, Use as filter, then Batch: the Noise2Void filter goes to every file
+    /// with its model, which the trainer that applies it loads once, not once a file.
+    #[test]
+    fn a_noise2void_filter_carries_its_model_to_every_file() {
+        use fsb_engine::n2v::filter::{Model, Noise2Void, set_starter};
+        use fsb_engine::n2v::stand_in;
+        use fsb_save::tiff::{TiffDepth, TiffOptions, export_tiff};
+        let dir = std::env::temp_dir().join(format!("fsb_batch_n2v_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let (h, w) = (24, 40);
+        let mut files = Vec::new();
+        let mut inputs = Vec::new();
+        for (k, n) in [1usize, 3].into_iter().enumerate() {
+            let img: Vec<f32> = (0..n * h * w).map(|i| ((i * (k + 3)) % 17) as f32).collect();
+            let p = dir.join(format!("im{k}.tif"));
+            let s = if n == 1 { fsb_save::Signal::image("HAADF", h, w, &img) } else { fsb_save::Signal::series("HAADF", n, h, w, &img) };
+            export_tiff(&p, &s.calibrated(0.1, "nm"), &TiffOptions { depth: TiffDepth::Float32, if_exists: IfExists::Replace }, &fsb_save::Job::new()).unwrap();
+            files.push(p);
+            inputs.push((n, img));
+        }
+        let log: stand_in::Log = Default::default();
+        let l2 = log.clone();
+        set_starter(Some(Box::new(move || Ok(stand_in::logging(0, l2.clone())))));
+        let meta = serde_json::json!({"settings": {"deco": false}, "steps_done": 10, "source": "im0.tif"});
+        let model = Model::new("trained on im0.tif".into(), stand_in::model_file(&meta), meta);
+        let from = info_of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
+        let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
+        let look = Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
+        let plan = Plan { files, layers, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 } };
+        let pr = Arc::new(Mutex::new(Progress { total: 2, ..Default::default() }));
+        run(plan, pr.clone(), Arc::new(AtomicBool::new(false)));
+        let cmds = stand_in::commands(&log);
+        set_starter(None);
+        let p = pr.lock().unwrap();
+        assert!(p.finished && p.failed.is_empty(), "{:?}", p.failed);
+        // The stand-in halves each frame.
+        for (k, (n, img)) in inputs.iter().enumerate() {
+            let saved = fsb_engine::reader::open(&out.join(format!("im{k}_n2v.tif")), 0).unwrap();
+            assert_eq!((saved.w, saved.h, saved.frames), (w, h, *n));
+            let got = saved.frames_up_to(*n).unwrap();
+            assert!(got.iter().zip(img).all(|(a, b)| *a == 0.5 * b));
+        }
+        assert_eq!(cmds, ["load", "denoise", "denoise", "denoise", "denoise"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

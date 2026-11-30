@@ -18,6 +18,12 @@ What changes for the user in each version. The newest is at the top.
 - File › Batch: the filters on every ticked file, each result saved in a folder.
 - File › Export video: a series as a looping GIF or as numbered PNG frames, as on screen, with
   filters or the original: a range of frames, every n-th, the speed, scale bar and frame time.
+- File › Batch: the filters on every ticked file, each result saved in a folder. Each file's
+  image is the one with the same name as the image shown (HAADF, say), else its first.
+- Noise2Void over many images: Train on the ticked files together (one model from all of them);
+  Apply to ticked, which puts the model in the filter stack and opens Batch; and Each on its own,
+  which trains on each ticked file, or each frame of a series, by itself and saves each result,
+  with the time it should take shown first, progress, Cancel and a summary.
 - File › Export figure: the image at a chosen width, with a scale bar of a chosen length, a colour
   bar and a panel letter, as PNG or TIFF, or copied.
 - Copy image (right-click the image): the image alone with its scale bar, for a slide.

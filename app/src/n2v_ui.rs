@@ -1,7 +1,9 @@
 //! The Noise2Void view: training a network on the image shown, with the result live beside the
 //! original, and its settings, presets, loss plot and models in a panel on the right. It takes
 //! over the image area while open. Applying a model is the Noise2Void filter
-//! (`fsb_engine::n2v::filter`), added here with Use as filter.
+//! (`fsb_engine::n2v::filter`), added here with Use as filter. With files ticked in the browser it
+//! trains on them together (Train on: Ticked), applies a model to them (Apply to ticked…: Use as
+//! filter, then File › Batch), or trains on each by itself (Each on its own…, `n2v_each`).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -40,6 +42,14 @@ enum Frames {
     Range,
 }
 
+/// What Train trains on: the image shown (its frames as Frames says), or the ticked files
+/// together.
+#[derive(Clone, Copy, PartialEq)]
+enum TrainOn {
+    Shown,
+    Ticked,
+}
+
 /// The image a run is of: file, channel, the frames trained on and the one shown.
 #[derive(Clone, PartialEq)]
 struct Of {
@@ -57,19 +67,23 @@ enum Done {
     Saved(Result<PathBuf, String>),
     ForFilter(Result<(Vec<u8>, Json), String>),
     Preview(Of, Result<Vec<f32>, String>),
-    /// The frames for a run have reached the trainer.
-    Sent(Result<(), String>),
+    /// The frames for a run have reached the trainer: with ticked files, those left out and why.
+    Sent(Result<Option<String>, String>),
 }
 
 pub(crate) struct N2vUi {
     pub open: bool,
-    settings: Settings,
+    pub(crate) settings: Settings,
     builtin: Vec<Preset>,
     mine: Vec<Preset>,
     naming: Option<String>,
     frames: Frames,
     range: [usize; 2],
-    session: Option<Arc<Session>>,
+    train_on: TrainOn,
+    /// Use as filter was pressed as Apply to ticked: Batch opens once the filter is added.
+    then_batch: bool,
+    pub(crate) each: crate::n2v_each::Each,
+    pub(crate) session: Option<Arc<Session>>,
     /// Why training can't start, from the last try.
     problem: Option<String>,
     /// What the live image is of, and the image itself, put together from the parts sent.
@@ -90,7 +104,7 @@ pub(crate) struct N2vUi {
     runs_seen: u32,
     /// Seconds a training step took on this computer, by device and network size, from runs
     /// before: for the estimate before Train. Kept beside the settings file.
-    times: std::collections::HashMap<String, f64>,
+    pub(crate) times: std::collections::HashMap<String, f64>,
     pz: PanZoom,
     split: f32,
     dragging_split: bool,
@@ -120,6 +134,9 @@ impl Default for N2vUi {
             naming: None,
             frames: Frames::This,
             range: [0, 0],
+            train_on: TrainOn::Shown,
+            then_batch: false,
+            each: Default::default(),
             session: None,
             problem: None,
             of: None,
@@ -163,7 +180,7 @@ fn time_key(device: &str, precision: Option<&str>, s: &Settings) -> String {
 /// How long `s` would take to train: from a run with the same settings on this device, else from
 /// the nearest one on it, scaled by the work in a step (batch x crop^2 x channels^2). None with
 /// no run on this device yet.
-fn estimate(times: &std::collections::HashMap<String, f64>, device: &str, precision: Option<&str>, s: &Settings) -> Option<f64> {
+pub(crate) fn estimate(times: &std::collections::HashMap<String, f64>, device: &str, precision: Option<&str>, s: &Settings) -> Option<f64> {
     let start = 2.0;
     if let Some(t) = times.get(&time_key(device, precision, s)) {
         return Some(start + t * s.steps as f64);
@@ -237,7 +254,7 @@ fn union(a: Option<[usize; 4]>, b: [usize; 4]) -> [usize; 4] {
 }
 
 impl N2vUi {
-    fn preset_name(&self) -> String {
+    pub(crate) fn preset_name(&self) -> String {
         let all: Vec<Preset> = self.builtin.iter().chain(&self.mine).cloned().collect();
         n2v::preset_of(&self.settings, &all).unwrap_or("Custom").to_string()
     }
@@ -261,12 +278,21 @@ impl N2vUi {
         self.runs_seen = 0;
     }
 
-    fn training(&self) -> bool {
+    pub(crate) fn training(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.with_state(|st| st.training))
     }
 
+    /// The live image belongs to no run: the trainer is working for the queue.
+    pub(crate) fn forget_live(&mut self) {
+        self.of = None;
+        self.live = Arc::new(Vec::new());
+        self.tex_live = None;
+        self.live_job = None;
+        self.live_dirty = None;
+    }
+
     /// The trainer, started if need be.
-    fn session(&mut self, ctx: &egui::Context) -> Result<Arc<Session>, String> {
+    pub(crate) fn session(&mut self, ctx: &egui::Context) -> Result<Arc<Session>, String> {
         if let Some(s) = self.session.as_ref().filter(|s| !s.with_state(|st| st.ended)) {
             return Ok(s.clone());
         }
@@ -384,7 +410,7 @@ impl App {
     }
 
     /// The selected file's image, once it is read: never the one before it.
-    fn n2v_shown(&self) -> Option<(Arc<Loaded>, usize)> {
+    pub(crate) fn n2v_shown(&self) -> Option<(Arc<Loaded>, usize)> {
         let sel = self.sel_entry().map(|e| e.key);
         let s = self.shown.clone().filter(|s| s.channel == self.channel && Some(s.key) == sel)?;
         let f = self.frame.min(s.nframes.saturating_sub(1));
@@ -548,7 +574,12 @@ impl App {
         let info = shown.as_ref().map(|(s, _)| info_of(s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
         let nframes = shown.as_ref().map_or(1, |(s, _)| s.nframes);
-        let training = state.is_some_and(|st| st.training);
+        let queue = self.n2v.each.running();
+        let training = state.is_some_and(|st| st.training) || queue;
+        let ticked = self.ticked_files().len();
+        if ticked == 0 {
+            self.n2v.train_on = TrainOn::Shown;
+        }
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Noise2Void").size(15.0).strong());
@@ -696,7 +727,15 @@ impl App {
                     ui.end_row();
                 });
             });
-            if nframes > 1 {
+            if ticked > 0 {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Train on");
+                    ui.radio_value(&mut u.train_on, TrainOn::Shown, "This image");
+                    ui.radio_value(&mut u.train_on, TrainOn::Ticked, format!("Ticked ({ticked})")).on_hover_text("One model from all of them");
+                });
+            }
+            if nframes > 1 && u.train_on == TrainOn::Shown {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Frames");
@@ -739,6 +778,26 @@ impl App {
         ui.separator();
         let has_weights = self.n2v.trained || self.n2v.loaded.is_some();
         let idle = !training && self.n2v.busy.is_none();
+        // Many images: the model applied to the ticked files through Batch, or each file (or
+        // frame) trained on by itself.
+        let series = nframes > 1;
+        if ticked > 0 || series {
+            ui.horizontal(|ui| {
+                if ticked > 0 {
+                    let r = ui.add_enabled(idle && has_weights, egui::Button::new(format!("Apply to ticked ({ticked})…")));
+                    let r = r.on_hover_text("Use as filter, then File › Batch").on_disabled_hover_text("Train a model, or load one, first");
+                    if r.clicked() {
+                        self.n2v.then_batch = true;
+                        self.n2v_for_filter();
+                    }
+                }
+                if ui.add_enabled(!training && self.n2v.busy.is_none(), egui::Button::new("Each on its own…")).on_hover_text("Train on each file or frame by itself, and save each result").clicked() {
+                    self.open_n2v_each(ui.ctx());
+                }
+            });
+        } else {
+            ui.label(RichText::new("Tick files in the browser (T) to train on several or apply to many").size(11.0).color(p.text3));
+        }
         if let Some((name, meta)) = &self.n2v.loaded {
             let steps = meta["steps_done"].as_u64().unwrap_or(0);
             ui.label(RichText::new(format!("Model: {name} · {steps} steps")).size(11.0).color(p.text2));
@@ -764,10 +823,12 @@ impl App {
         let p = self.pal;
         let info = self.n2v_shown().map(|(s, _)| info_of(&s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
+        let queue = self.n2v.each.running();
         let training = state.is_some_and(|st| st.training);
-        let idle = !training && self.n2v.busy.is_none();
+        let idle = !training && self.n2v.busy.is_none() && !queue;
         let has_weights = self.n2v.trained || self.n2v.loaded.is_some();
         let problem = match &info {
+            _ if queue => Some("Each on its own is running".to_string()),
             None => Some("No image to train on".to_string()),
             Some(i) => self.n2v.settings.problem(nm, i.w, i.h),
         };
@@ -790,11 +851,12 @@ impl App {
         let wait = if has_weights { "Wait until training ends" } else { "Train a model, or load one, first" };
         let r = ui.add_enabled(idle && has_weights, big("Use as filter", p.accent, w));
         if r.on_disabled_hover_text(wait).clicked() {
+            self.n2v.then_batch = false;
             self.n2v_for_filter();
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if training {
+            if training && !queue {
                 if ui.add(big("Stop", p.err, w)).clicked() {
                     self.n2v_stop();
                 }
@@ -875,6 +937,12 @@ impl App {
             }
         };
         self.n2v.problem = None;
+        self.n2v.message = None;
+        let files = self.ticked_files();
+        if self.n2v.train_on == TrainOn::Ticked && !files.is_empty() {
+            self.n2v_train_set(s, files, session, from);
+            return;
+        }
         let (w, h) = (s.meta.w, s.meta.h);
         let nm = info_of(&s).nm_per_px();
         let list: Vec<usize> = match self.n2v.frames {
@@ -900,10 +968,45 @@ impl App {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let frames: Vec<Frame> = list.iter().map(|&i| Frame { w, h, nm, data: &s.data[i * w * h..(i + 1) * w * h] }).collect();
-            let _ = tx.send(Done::Sent(session.train(&settings, &frames, show, region, from, &name)));
+            let _ = tx.send(Done::Sent(session.train(&settings, &frames, show, region, from, &name).map(|_| None)));
             ctx.request_repaint();
         });
         self.n2v.busy = Some(("Starting…", rx, Instant::now()));
+    }
+
+    /// Train once on the ticked files together: a few frames of each (`queue::set_frames`). The
+    /// live image is of the image shown when it is one of them.
+    fn n2v_train_set(&mut self, s: Arc<Loaded>, files: Vec<PathBuf>, session: Arc<Session>, from: From) {
+        let (w, h) = (s.meta.w, s.meta.h);
+        let in_set = files.contains(&s.path);
+        if in_set {
+            let of = Of { key: s.key, channel: s.channel, version: s.version, shown: 0, w };
+            if self.n2v.of.as_ref() != Some(&of) || self.n2v.live.len() != w * h {
+                self.n2v.live = Arc::new(vec![f32::NAN; w * h]);
+                self.n2v.tex_live = None;
+            }
+            self.n2v.of = Some(of);
+        } else {
+            self.n2v.forget_live();
+        }
+        self.n2v.live_done = false;
+        let settings = self.n2v.settings.clone();
+        let name = self.shown_channel_name();
+        let shown_path = s.path.clone();
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let sent = fsb_engine::n2v::queue::set_frames(&files, &|p| fsb_engine::loader::channel_named(p, name.as_deref()), &settings).and_then(|(set, left_out)| {
+                let show = set.iter().position(|f| f.file == shown_path).map_or(0, |i| set[..i].iter().map(|f| f.n).sum());
+                let frames: Vec<Frame> = set.iter().flat_map(|f| f.frames()).collect();
+                let source = format!("{} files", set.len());
+                session.train(&settings, &frames, show, None, from, &source)?;
+                Ok((!left_out.is_empty()).then(|| format!("Left out: {}", left_out.iter().map(|(n, e)| format!("{n} ({e})")).collect::<Vec<_>>().join(", "))))
+            });
+            let _ = tx.send(Done::Sent(sent));
+            ctx.request_repaint();
+        });
+        self.n2v.busy = Some(("Reading the ticked files…", rx, Instant::now()));
     }
 
     fn n2v_save_model(&mut self) {
@@ -1009,7 +1112,8 @@ impl App {
                 u.tex_live = None;
             }
             Done::Preview(_, Err(e)) => u.message = Some((e, true)),
-            Done::Sent(Ok(())) => {}
+            Done::Sent(Ok(None)) => {}
+            Done::Sent(Ok(Some(note))) => u.message = Some((note, false)),
             Done::Sent(Err(e)) => u.problem = Some(e),
             Done::ForFilter(Ok((bytes, meta))) => {
                 let name = match &u.loaded {
@@ -1024,6 +1128,9 @@ impl App {
                 ];
                 if self.use_model_filter(Arc::new(Noise2Void::with(model)), &set) {
                     self.n2v.open = false;
+                    if std::mem::take(&mut self.n2v.then_batch) {
+                        self.open_batch();
+                    }
                 } else {
                     self.n2v.message = Some(("No image for the filter: select one, then Use as filter again".into(), true));
                 }
@@ -1040,7 +1147,7 @@ fn save_presets(mine: &[Preset]) -> Option<(String, bool)> {
     }
 }
 
-fn secs(t: f64) -> String {
+pub(crate) fn secs(t: f64) -> String {
     if t < 90.0 { format!("{t:.0} s") } else { format!("{:.0} min", t / 60.0) }
 }
 
