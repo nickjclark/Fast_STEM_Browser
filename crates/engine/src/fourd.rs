@@ -861,8 +861,9 @@ trait Cell: Copy + Default + Send + Sync + 'static {
     fn of(v: f32) -> Self;
     fn f(self) -> f32;
     /// The sum of a run of values: one after another as f32, or exactly for whole numbers (as
-    /// integers, which the processor adds several at a time; a rectangle of half a 3 GB scan's
-    /// patterns at full size went from 0.55-0.72 s to 0.52-0.61 s, the rest being the memory's speed).
+    /// integers, which the processor adds several at a time). Half a 3 GB scan's patterns at full
+    /// size: 0.55-0.76 s before, 0.52-0.63 s after, much of it within the runs' spread: reading
+    /// half the held data is the memory's speed.
     fn run_sum(run: &[Self]) -> f64 {
         run.iter().map(|v| v.f()).sum::<f32>() as f64
     }

@@ -54,9 +54,10 @@ Options:
 | `--help` | List the options, and quit |
 | `--version` | Print the version and the commit it was built from, and quit |
 
-On Windows the viewer draws through Vulkan when that offers a graphics card, and otherwise
-through DirectX 12 (setting up both took 0.2 s longer to start). Setting `WGPU_BACKEND=dx12`
-before starting it uses DirectX 12 instead.
+On Windows, when Vulkan offers a separate graphics card the viewer sets up only Vulkan, which
+starts 0.2 s sooner than setting up DirectX 12 too; it draws on the same card either way.
+Otherwise, and with `--integrated` or `--software`, both are set up as before. Setting
+`WGPU_BACKEND=dx12` before starting it uses DirectX 12 instead.
 
 On Windows, started from a Command Prompt or PowerShell, the text comes after the next prompt,
 as the terminal doesn't wait for a windowed program. The test options (`--bench`, `--screenshot`
