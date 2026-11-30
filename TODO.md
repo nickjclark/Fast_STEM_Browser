@@ -38,6 +38,12 @@ in `PLANNING.md`; how the viewer works is in `docs/viewer.md`. Dated notes and r
       against 1.0 s once the full-size copy is on the card; turning blocks into columns on the card
       (0.5 s of 2.4); whether to put the frames on the card in the background after reading; a
       card-friendly packing, so a card holds whole scans (first measure its size on the real scans)
+- [ ] Rethink the tests and timings (Nick, 30 Nov): each open choice timed as two or three variants
+      behind switches, on every machine, so the numbers decide; and time what the user waits for.
+      The filters check (`--bench-layers`) times only how smoothly the window draws, not how long
+      each filter's result takes to appear; a first try at timing that (30 Nov) gave impossible
+      numbers (Patch-PCA's full result 0.003 s) and was undone: learn how results reach the screen
+      first
 - [ ] Test-only instructions for the other machines (the smaller-card Windows PC, the Ubuntu PC,
       the Mac), real files in the window; results into `../STEM_Viewer_testing/results/`; then the
       fixes in batches from one machine (Nick, 30 Nov)
