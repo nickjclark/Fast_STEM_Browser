@@ -1,11 +1,19 @@
 //! The file browser: its folder bar, grid and list.
 
+use std::path::PathBuf;
 use super::*;
 
 /// The most thumbnail columns the browser offers.
 pub(crate) const MAX_COLUMNS: usize = 4;
 
-/// Short label for files the browser cannot show as an image.
+/// A ticked file's mark: a filled circle with a check.
+fn tick_badge(pt: &egui::Painter, c: Pos2, r: f32, p: &crate::style::Pal) {
+    pt.circle_filled(c, r, p.accent);
+    let s = Stroke::new((r / 4.5).max(1.2), Color32::WHITE);
+    pt.line_segment([c + egui::vec2(-r * 0.45, 0.0), c + egui::vec2(-r * 0.1, r * 0.38)], s);
+    pt.line_segment([c + egui::vec2(-r * 0.1, r * 0.38), c + egui::vec2(r * 0.5, -r * 0.35)], s);
+}
+
 /// A 4D-STEM file's tile before its picture is made: "4D" in a rounded frame, `size` the text's.
 fn fourd_icon(pt: &egui::Painter, at: Pos2, size: f32, c: Color32) {
     let g = pt.layout_no_wrap("4D".into(), egui::FontId::proportional(size), c);
@@ -14,6 +22,7 @@ fn fourd_icon(pt: &egui::Painter, at: Pos2, size: f32, c: Color32) {
     pt.galley(r.center() - g.size() / 2.0, g, c);
 }
 
+/// Short label for files the browser cannot show as an image.
 pub(crate) fn err_label(e: &str) -> &str {
     if e.contains("spectrum") {
         "spectrum"
@@ -86,6 +95,13 @@ impl App {
         // Right to left, so the filter box takes exactly the width left over (a fixed
         // guess made the panel widen itself every frame).
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 24.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !self.ticked.is_empty() {
+                let r = ui.selectable_label(self.only_ticked, format!("✓ {}", self.ticked.len())).on_hover_text("Only the ticked files");
+                if r.clicked() {
+                    self.only_ticked = !self.only_ticked;
+                    self.reorder_keeping_selection();
+                }
+            }
             let was = self.sort;
             egui::ComboBox::from_id_salt("sort").selected_text(self.sort.label()).width(64.0).show_ui(ui, |ui| {
                 for s in [Sort::Name, Sort::Time, Sort::Newest] {
@@ -209,6 +225,7 @@ impl App {
             }
         }
         let mut clicked = None;
+        let mut tick: Option<PathBuf> = None;
         let (mut pick_dir, mut open_dir) = (None, None);
         let out = sa.show_rows(ui, rh - gap, rows, |ui, range| {
             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
@@ -269,8 +286,14 @@ impl App {
                             pt.rect_filled(br, 3.0, Color32::from_black_alpha(160));
                             pt.galley(br.min + egui::vec2(3.0, 1.0), g, Color32::WHITE);
                         }
+                        let ticked = self.ticked.contains(&e.path);
+                        if ticked {
+                            tick_badge(pt, img_r.left_top() + egui::vec2(10.0, 10.0), 7.5, &p);
+                        }
                         if sel {
                             pt.rect_stroke(img_r, 4.0, Stroke::new(2.0, p.accent), StrokeKind::Outside);
+                        } else if ticked {
+                            pt.rect_stroke(img_r, 4.0, Stroke::new(1.5, p.accent.gamma_multiply(0.7)), StrokeKind::Outside);
                         } else if resp.hovered() {
                             pt.rect_stroke(img_r, 4.0, Stroke::new(1.0, p.line2), StrokeKind::Outside);
                         }
@@ -286,7 +309,9 @@ impl App {
                             g
                         };
                         pt.galley(Pos2::new(name_r.center().x - g.size().x / 2.0, name_r.top()), g, Color32::WHITE);
-                        if resp.clicked() {
+                        if resp.clicked() && ui.input(|i| i.modifiers.command) {
+                            tick = Some(e.path.clone());
+                        } else if resp.clicked() {
                             clicked = Some(pos);
                         }
                         resp.on_hover_text(format!("{}\n{}{}", e.name, human_size(e.size), if e.sub.is_empty() { String::new() } else { format!("\n{}", e.sub) }));
@@ -308,6 +333,9 @@ impl App {
         if let Some(b) = &mut self.bench {
             b.scroll_max = (out.content_size.y - out.inner_rect.height()).max(0.0);
             b.scroll_now = out.state.clamped_offset().y;
+        }
+        if let Some(t) = tick {
+            self.toggle_tick(t);
         }
         if let Some(c) = clicked {
             self.layers.deselect();
@@ -360,6 +388,7 @@ impl App {
         }
         self.cols = 1;
         let mut clicked = None;
+        let mut tick: Option<PathBuf> = None;
         let (mut pick_dir, mut open_dir) = (None, None);
         ui.spacing_mut().item_spacing.y = 0.0;
         let out = sa.show_rows(ui, rh, extra + self.order.len(), |ui, range| {
@@ -416,7 +445,12 @@ impl App {
                     info = format!("online only  {info}");
                 }
                 pt.text(Pos2::new(ic.right() + 8.0, rect.top() + 24.0), egui::Align2::LEFT_CENTER, info, egui::FontId::proportional(11.0), p.text3);
-                if resp.clicked() {
+                if self.ticked.contains(&e.path) {
+                    tick_badge(pt, ic.left_top() + egui::vec2(5.0, 5.0), 5.5, &p);
+                }
+                if resp.clicked() && ui.input(|i| i.modifiers.command) {
+                    tick = Some(e.path.clone());
+                } else if resp.clicked() {
                     clicked = Some(pos);
                 }
             }
@@ -436,6 +470,9 @@ impl App {
         if let Some(b) = &mut self.bench {
             b.scroll_max = (out.content_size.y - out.inner_rect.height()).max(0.0);
             b.scroll_now = out.state.clamped_offset().y;
+        }
+        if let Some(t) = tick {
+            self.toggle_tick(t);
         }
         if let Some(c) = clicked {
             self.layers.deselect();

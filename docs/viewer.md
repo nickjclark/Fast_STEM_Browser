@@ -69,6 +69,7 @@ Keys:
 | Ctrl+S | Save |
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand (and whether it is for all images like it). Each image keeps its own history until the viewer closes; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
+| T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
 | Ctrl+L | Type or paste a path |
@@ -101,7 +102,9 @@ The main screen has:
   **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
   (keyboard shortcuts);
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders,
-  the order (Sort: Time, oldest first, by default; Name; Newest first), a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images
+  the order (Sort: Time, oldest first, by default; Name; Newest first), with ticked files a
+  ✓ switch that shows only them (Image › Untick all clears them; ticks last until the program
+  closes), a thumbnail grid (1 to 4 columns, filling the width) or a list. While you flick through images
   it glides to keep the current one in view, keeping up with a held key; the mouse wheel stops it;
 - a tools bar: on the left Fit, 1:1 (and, with the FFT in the main area, Reset and Region), Measure
   and the channel when a file has several; in the

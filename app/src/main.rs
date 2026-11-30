@@ -176,6 +176,10 @@ struct App {
     /// A file's metadata arrived while the metadata filter is on: list again.
     metas_new: bool,
     sort: browser::Sort,
+    /// Files ticked in the browser, for Batch: for the session only, nothing is written.
+    ticked: std::collections::HashSet<PathBuf>,
+    /// The browser shows only the ticked files.
+    only_ticked: bool,
     tiles: HashMap<u64, Tile>,
     grid: bool,
     /// Thumbnail size in points, worked out from the browser's width and `grid_cols`.
@@ -421,6 +425,8 @@ impl App {
             metas: HashMap::new(),
             metas_new: false,
             sort: browser::Sort::default(),
+            ticked: Default::default(),
+            only_ticked: false,
             tiles: HashMap::new(),
             grid: !args.list,
             tile_px: 124.0,
@@ -550,6 +556,7 @@ impl App {
         let mut o: Vec<usize> = (0..self.files.len())
             .filter(|&i| f.is_empty() || self.files[i].name.to_lowercase().contains(&f))
             .filter(|&i| want.is_none_or(|w| meta_filter::matches(w, self.metas.get(&self.files[i].key))))
+            .filter(|&i| !self.only_ticked || self.ticked.contains(&self.files[i].path))
             .collect();
         match self.sort {
             browser::Sort::Name => {}
@@ -560,6 +567,20 @@ impl App {
         self.order = o;
         self.dirs = self.all_dirs.iter().filter(|d| f.is_empty() || nav::dir_name(d).to_lowercase().contains(&f)).cloned().collect();
         self.list_gen += 1;
+    }
+
+    /// Tick or untick a file. Showing only ticked files, an unticked one stays on screen until the
+    /// next move.
+    pub(crate) fn toggle_tick(&mut self, path: PathBuf) {
+        if !self.ticked.remove(&path) {
+            self.ticked.insert(path);
+        }
+        if self.only_ticked {
+            if self.ticked.is_empty() {
+                self.only_ticked = false;
+            }
+            self.reorder_keeping_selection();
+        }
     }
 
     /// Sort or filter the list again, staying on the selected file. One the filter hides stays on
@@ -1261,6 +1282,9 @@ impl App {
                 self.item(ui, C::Fit);
                 self.item(ui, C::ActualPixels);
                 self.item(ui, C::NextChannel);
+                ui.separator();
+                self.item(ui, C::Tick);
+                self.item(ui, C::UntickAll);
             });
             if !self.filters_hidden() {
                 let filters = ui.menu_button("Filters", |ui| {
