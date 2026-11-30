@@ -863,6 +863,14 @@ pub(crate) fn display_stats(data: &[f32], max: usize) -> (Vec<f32>, Vec<u32>, (f
     (sorted, hist, (lo, hi))
 }
 
+/// The value `p` per cent of the way through `sorted` (nearest sample); 0 when there are none.
+pub fn percentile(sorted: &[f32], p: f64) -> f32 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * (p / 100.0).clamp(0.0, 1.0)).round() as usize]
+}
+
 /// The top of the range for an image of one value, `lo`: a step above it that f32 can hold
 /// (`lo + 1` is `lo` again above 2^24, which left an empty range to divide by).
 pub fn flat_top(lo: f32) -> f32 {

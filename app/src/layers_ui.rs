@@ -99,11 +99,7 @@ pub struct Stats {
 
 impl Stats {
     pub fn percentile(&self, p: f64) -> f32 {
-        if self.sorted.is_empty() {
-            return 0.0;
-        }
-        let i = ((self.sorted.len() - 1) as f64 * (p / 100.0).clamp(0.0, 1.0)).round() as usize;
-        self.sorted[i]
+        fsb_engine::layers::engine::percentile(&self.sorted, p)
     }
     /// The percentile of a value.
     pub fn percent_of(&self, v: f32) -> f32 {

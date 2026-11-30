@@ -54,11 +54,7 @@ impl Loaded {
     }
 
     pub fn percentile(&self, p: f64) -> f32 {
-        if self.sorted.is_empty() {
-            return 0.0;
-        }
-        let i = ((self.sorted.len() - 1) as f64 * (p / 100.0).clamp(0.0, 1.0)).round() as usize;
-        self.sorted[i]
+        crate::layers::engine::percentile(&self.sorted, p)
     }
     pub fn bytes(&self) -> usize {
         self.data.len() * 4
@@ -208,19 +204,7 @@ fn load(key: u64, channel: usize, path: PathBuf, all: bool, shown: bool, progres
 pub fn loaded_from(key: u64, channel: usize, path: PathBuf, meta: ThumbMeta, data: Vec<f32>, nframes: usize, version: u64) -> Loaded {
     let (w, h) = (meta.w, meta.h);
     let t = Instant::now();
-    let step = (data.len() >> 18).max(1);
-    let mut sorted: Vec<f32> = data.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
-    sorted.sort_unstable_by(f32::total_cmp);
-    let pick = |p: f64| if sorted.is_empty() { 0.0 } else { sorted[((sorted.len() - 1) as f64 * p) as usize] };
-    let (lo, hi) = (pick(0.0005), pick(0.9995));
-    let hi = if hi > lo { hi } else { crate::layers::engine::flat_top(lo) };
-    let mut hist = vec![0u32; 256];
-    for v in &sorted {
-        let b = ((v - lo) / (hi - lo) * 256.0) as isize;
-        if (0..256).contains(&b) {
-            hist[b as usize] += 1;
-        }
-    }
+    let (sorted, hist, (lo, hi)) = crate::layers::engine::display_stats(&data, 1 << 18);
     let stats_ms = t.elapsed().as_secs_f64() * 1e3;
     let (small, small_wh) = shrink4(&data, w, h, nframes);
     Loaded { key, channel, path, meta, data: Arc::new(data), nframes, complete: true, shown_now: true, small, small_wh, sorted, hist, hist_range: (lo, hi), read_ms: 0.0, stats_ms, version }
