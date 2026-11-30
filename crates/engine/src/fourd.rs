@@ -18,6 +18,7 @@ use std::path::Path;
 use rayon::prelude::*;
 
 pub mod com;
+pub mod session;
 mod full;
 pub mod packed;
 pub mod prep;

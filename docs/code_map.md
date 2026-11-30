@@ -39,7 +39,7 @@
 | Remembered settings and the Settings window | `prefs.rs` |
 | The layers kept with the remembered settings | `layers_ui/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
-| Scripted checks, benchmark and screenshots | `dev/`, `layers_ui/scripts.rs`, and `FourDBench` at the end of `fourd_ui.rs`: built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given |
+| Scripted checks, benchmark and screenshots | `dev/`, `layers_ui/scripts.rs`, and `FourDBench` in `fourd_ui/bench.rs`: built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given |
 
 **Rules:**
 - A panel's drawing function draws into the space it is given. It never creates a panel:
@@ -58,6 +58,7 @@
 | To change... | Look in |
 |---|---|
 | A filter | `engine/src/layers/filters.rs` (Patch-PCA in `layers/pca_layer.rs`, the FFT peak mask in `layers/bragg.rs`, Strain (GPA) in `layers/gpa.rs`, Wiener / ABSF's maths in `layers/spectral.rs`, Wiener (local)'s in `layers/dsp.rs`; rolling ball, CLAHE and non-local means in `layers/restore.rs`), registered in `Registry::builtin` in `layers/mod.rs`. Mains is `layers/mains.rs`, scan lines `layers/scanline.rs`; what a filter hands its own view, `layers/tool_data.rs` |
+| Work on a background thread that the window polls each frame, with Stop and progress (`Task`); used by the 4D view, saving, CSV files and the Noise2Void add-on | `engine/src/task.rs` |
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
@@ -74,7 +75,8 @@
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
-| 4D-STEM in the window: the pattern, detectors and their dragging, picks on either pane; results made again at full size once still (`full_result`, `twin`) | `app/src/fourd_ui.rs` |
+| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd_ui/mod.rs`); detector shapes and what a press grabs (`detectors.rs`); the pattern pane and its menu (`pattern.rs`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' strip, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd_ui/` |
+| 4D-STEM's data apart from the window: reading the file, the held data in its versions (as read, after the 4D filters, rebuilt, full size), hot pixels, centring and binning, PCA, NMF, SSB and the probe guess, and which results go stale when the data changes. The window calls `Session::step` each frame; tested without a window | `engine/src/fourd/session.rs` |
 | Noise2Void: the view (training, live image, presets, models, the buttons at its foot) | `app/src/n2v_ui.rs` |
 | Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v_addon_ui.rs` |
 | Noise2Void: settings and presets, the client that runs the trainer (and checks its protocol), the filter, the add-on's download | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`, `addon.rs`); tests against a stand-in trainer in `engine/tests/n2v.rs`, the add-on in `engine/tests/n2v_addon.rs` |
