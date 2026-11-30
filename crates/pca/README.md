@@ -180,17 +180,18 @@ with 4 known components. HyperSpy used `normalize_poissonian_noise=True` and its
 
 ## Running the checks
 
-On Windows only. The Python checks read sample images and spectrum images from folders beside
-this project, and the Python app's code (`../Patch_PCA_denoise`); the paths are in
-`verify/make_inputs.py` and `verify/common.py`. Their data goes to `pca_core_out` in the
+On Windows only. The Python checks are in `verify/pca/` at the top of the project, listed with
+the others in [verify/README.md](../../verify/README.md). They read sample images and spectrum
+images from folders beside this project, and the Python app's code (`../Patch_PCA_denoise`); the
+paths are in `make_inputs.py` and `common.py`. Their data goes to `pca_core_out` in the
 temporary folder. `common.py` looks for `pca_tool` under `CARGO_TARGET_DIR` (outside any synced
 folder; `C:\STEM Viewer\build` when unset).
 
 ```
 set "CARGO_TARGET_DIR=C:\STEM Viewer\build"
 cargo test -j 4 --release
-cargo build -j 4 --release --example pca_tool
-cd verify
+cargo build -j 4 --release -p fsb_devtools --bin pca_tool
+cd ../../verify/pca
 python make_inputs.py                 # exports the test data
 python check_peaks.py                 # 4096² images and awkward cases
 python check_peaks.py --rust-16k      # adds the 16k Rust-only timing

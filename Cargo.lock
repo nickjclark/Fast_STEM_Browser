@@ -1448,7 +1448,7 @@ dependencies = [
  "fsb_engine",
  "fsb_save",
  "mimalloc",
- "png 0.17.16",
+ "png",
  "pollster 1.0.3",
  "rayon",
  "rfd",
@@ -1461,6 +1461,28 @@ dependencies = [
 [[package]]
 name = "fsb_colormaps"
 version = "0.0.0"
+
+[[package]]
+name = "fsb_devtools"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "eframe",
+ "faer",
+ "fsb_engine",
+ "fsb_gpu",
+ "fsb_pca",
+ "fsb_save",
+ "hdf5-pure 0.48.0",
+ "memmap2",
+ "mimalloc",
+ "openreadout-em",
+ "pollster 1.0.3",
+ "rayon",
+ "serde_json",
+ "sha2",
+ "zstd",
+]
 
 [[package]]
 name = "fsb_engine"
@@ -1476,7 +1498,6 @@ dependencies = [
  "hdf5-pure 0.48.0",
  "libmimalloc-sys",
  "memmap2",
- "mimalloc",
  "openreadout-em",
  "rayon",
  "realfft",
@@ -1518,13 +1539,10 @@ dependencies = [
  "bytemuck",
  "flate2",
  "fsb_colormaps",
- "hdf5-pure 0.48.0",
- "openreadout-em",
- "png 0.18.1",
+ "png",
  "rayon",
  "rust-hdf5",
  "serde_json",
- "sha2",
  "windows-sys 0.61.2",
 ]
 
@@ -1798,7 +1816,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "log",
  "peniko",
- "png 0.18.1",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -2170,7 +2188,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
- "png 0.18.1",
+ "png",
  "tiff",
 ]
 
@@ -3290,19 +3308,6 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
-
-[[package]]
-name = "png"
-version = "0.17.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
-dependencies = [
- "bitflags 1.3.2",
- "crc32fast",
- "fdeflate",
- "flate2",
- "miniz_oxide 0.8.9",
-]
 
 [[package]]
 name = "png"
@@ -4703,7 +4708,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
- "png 0.18.1",
+ "png",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -4717,7 +4722,7 @@ dependencies = [
  "bytemuck",
  "glifo",
  "hashbrown 0.17.1",
- "png 0.18.1",
+ "png",
  "vello_common",
 ]
 

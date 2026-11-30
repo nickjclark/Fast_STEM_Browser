@@ -1,5 +1,5 @@
 //! Saving and exporting what the viewer has open, with no GUI code. The window calls [`run`] on
-//! a background thread. The test tool `examples/export_check.rs` calls the same function.
+//! a background thread. The test tool `export_check` (crates/devtools) calls the same function.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};

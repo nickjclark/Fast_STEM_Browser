@@ -1108,7 +1108,7 @@ pub(crate) fn transpose<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h:
 
 /// Most threads a 2-D FFT runs on. Its stages wait on memory, and on a 16-core Ryzen 9950X more
 /// threads made it slower: a 2250 px FFT took 4.0 ms on 8 threads and 5.2 to 6.7 ms on 32, a
-/// 1024 px one 0.7 against 1.9 ms (`examples/fft_speed.rs`). The cosine transforms (`dct2`) are
+/// 1024 px one 0.7 against 1.9 ms (`fft_speed` in crates/devtools). The cosine transforms (`dct2`) are
 /// not run this way: limited to 8 threads, the FFT filter took 24 ms instead of 17 at 2048 px.
 const FFT_THREADS: usize = 8;
 

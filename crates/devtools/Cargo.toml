@@ -1,0 +1,36 @@
+[package]
+name = "fsb_devtools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Timing runs and checks against real files, with no window: one program per file in src/bin/,
+# whose first lines say what it does and how to run it. Left out of `cargo build` and `cargo test`
+# at the top of the project (it isn't in `default-members`); build one when needed with
+#   cargo run --release -p fsb_devtools --bin <name> -- <arguments>
+[dependencies]
+fsb_engine.workspace = true
+fsb_gpu.workspace = true
+fsb_pca.workspace = true
+fsb_save.workspace = true
+bytemuck = { workspace = true, features = ["derive"] }
+eframe.workspace = true
+faer.workspace = true
+hdf5-pure.workspace = true
+memmap2.workspace = true
+openreadout-em.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+zstd.workspace = true
+
+# Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
+[target.'cfg(windows)'.dependencies]
+mimalloc.workspace = true
+
+# Draws with the window's own shader code (app/src/view.rs), whose tests belong to the app.
+[[bin]]
+name = "draw_speed"
+test = false
