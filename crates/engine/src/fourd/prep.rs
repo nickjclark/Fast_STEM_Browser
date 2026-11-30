@@ -87,7 +87,7 @@ impl Held {
             // Full-size frames are moved as they are read; only the mean pattern is made again.
             let g = f.shifted(shift, n);
             let mean = full::mean(&g, n, stop).ok()?;
-            return Some(Held { scan: self.scan, det: self.det, bin: self.bin, mean, data: HeldData::Full(g), unread: (0, None) });
+            return Some(Held { scan: self.scan, det: self.det, bin: self.bin, mean, data: HeldData::Full(g), unread: (0, None), totals: None });
         }
         let (h, w) = (self.det[0], self.det[1]);
         let s: Vec<(i64, i64)> = (0..n).map(|i| shift.get(i).map_or((0, 0), |v| (v.0.round() as i64, v.1.round() as i64))).collect();
@@ -182,7 +182,7 @@ impl Held {
             // Full-size frames are binned as they are read; the mean pattern binned is exact.
             let w = self.det[1];
             let mean = (0..dh * dw).map(|p| (0..b * b).map(|k| self.mean[((p / dw) * b + k / b) * w + (p % dw) * b + k % b]).sum()).collect();
-            return Some(Held { scan: self.scan, det: [dh, dw], bin: self.bin * b, mean, data: HeldData::Full(f.binned(b)), unread: (0, None) });
+            return Some(Held { scan: self.scan, det: [dh, dw], bin: self.bin * b, mean, data: HeldData::Full(f.binned(b)), unread: (0, None), totals: None });
         }
         let sum = |p: usize, run: &mut [f32]| {
             let (oy, ox) = (p / dw, p % dw);
@@ -236,7 +236,7 @@ impl Held {
             HeldData::Rank(r) => r.mean_pattern(n),
             HeldData::Full(f) => full::mean(f, n, &Stop::never()).unwrap_or_default(),
         };
-        Held { scan, det, bin, mean, data, unread: (0, None) }
+        Held { scan, det, bin, mean, data, unread: (0, None), totals: None }
     }
 }
 

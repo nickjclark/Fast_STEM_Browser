@@ -76,6 +76,10 @@ fn main() {
         let t = Instant::now();
         let held = c.hold(bin, &Stop::never(), &std::sync::atomic::AtomicUsize::new(0)).unwrap();
         println!("held {bin}x{bin}: {:.1} GB in {:.2} s", c.held_size(bin) as f64 / 1e9, t.elapsed().as_secs_f64());
+        // The window asks for each position's total straight after.
+        let t = Instant::now();
+        let tot = held.totals();
+        println!("  each position's total: {:.0} ms (mean {:.1})", t.elapsed().as_secs_f64() * 1e3, mean(&tot));
         let b = bin as f64;
         let dets = [Detector::ring(held.det, cx / b, cy / b, 0.0, 20.0 / b), Detector::ring(held.det, cx / b, cy / b, 60.0 / b, 200.0 / b)];
         let t = Instant::now();

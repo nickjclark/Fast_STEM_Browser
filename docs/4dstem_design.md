@@ -240,8 +240,8 @@ need view controls like the FFT's. Timed with `examples/fourd_ui_costs.rs` (no w
   latest goes.
 - `Held::image_of` makes a detector's image the cheapest of three ways: from zeros, from the
   image shown (only the pixels that differ), or from each position's total over the pattern
-  (`Held::totals`, 0.5 s once per held data, in the background) less what the detector leaves
-  out. A wide ring reads a quarter of the pattern that way.
+  (`Held::totals`: added up while holding; for other data a pass, in the background) less what
+  the detector leaves out. A wide ring reads a quarter of the pattern that way.
 - The chosen detector's pixels are worked out only when it, the held data or the mask changes
   (before: every frame, with the mask rebuilt each time).
 - Large data (held copies, the card's copy) is freed on a thread of its own.

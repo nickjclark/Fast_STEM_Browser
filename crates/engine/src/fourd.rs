@@ -529,6 +529,8 @@ pub struct Held {
     /// Frames that couldn't be read (cut short, or badly compressed), left at 0, and the first
     /// one's error.
     pub unread: (usize, Option<String>),
+    /// Each scan position's total, when holding added it up as it went (see [`Held::totals`]).
+    totals: Option<Vec<f32>>,
 }
 
 enum HeldData {
@@ -628,6 +630,13 @@ impl Cube {
         let per = dh * dw;
         let mut data: Vec<T> = vec![T::default(); per * n];
         let out = SharedOut(data.as_mut_ptr());
+        // Each frame's total and each pixel's sum, added up as the frames go by: they took a pass
+        // over the held data each afterwards. In the same order as those passes, so the same to
+        // the bit.
+        let mut totals = vec![0f32; n];
+        let tot_out = SharedOut(totals.as_mut_ptr());
+        let mut pixel_sums = vec![0f64; per];
+        let sum_out = SharedOut(pixel_sums.as_mut_ptr());
         let group = (GROUP_BYTES / (per * std::mem::size_of::<T>()).max(1)).clamp(64, 8192).min(n.max(1));
         let bytes = matches!(self.px, Px::U8);
         // Frame `i` into `dst`, binned; its total counts.
@@ -715,6 +724,10 @@ impl Cube {
                     one(i0 + j, sc, &mut dsts[j * per..(j + 1) * per])?;
                     j += 1;
                 }
+                for (t, d) in dsts.chunks(per).enumerate() {
+                    // SAFETY: frame i0 + t is this task's alone.
+                    unsafe { *tot_out.at(i0 + t) = d.iter().fold(0f32, |a, v| a + v.f()) };
+                }
                 Ok(())
             })?;
             Ok(m)
@@ -730,9 +743,14 @@ impl Cube {
                     for p in p0..p1 {
                         // SAFETY: tile t alone writes pixels p0..p1, and only this group's stretch.
                         let run = unsafe { std::slice::from_raw_parts_mut(out.at(p * n + g0 + f0), f1 - f0) };
+                        let sum = unsafe { &mut *sum_out.at(p) };
+                        let mut s = *sum;
                         for (k, r) in run.iter_mut().enumerate() {
-                            *r = buf[(f0 + k) * per + p];
+                            let v = buf[(f0 + k) * per + p];
+                            *r = v;
+                            s += v.f() as f64;
                         }
+                        *sum = s;
                     }
                 }
             });
@@ -753,9 +771,9 @@ impl Cube {
         if let Some((p0, pm)) = last {
             turn(p0, pm, &b);
         }
-        let mean: Vec<f32> = data.par_chunks(n.max(1)).map(|run| (run.iter().map(|v| v.f() as f64).sum::<f64>() / n.max(1) as f64) as f32).collect();
+        let mean: Vec<f32> = pixel_sums.iter().map(|s| (s / n.max(1) as f64) as f32).collect();
         let unread = (unread.into_inner(), first_unread.into_inner().unwrap_or(None));
-        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread }))
+        Ok((data, Held { scan: self.scan, det: [dh, dw], bin, mean, data: HeldData::U8(Vec::new()), unread, totals: Some(totals) }))
     }
 }
 
@@ -923,7 +941,7 @@ impl Held {
     pub(crate) fn from_f32(scan: [usize; 2], det: [usize; 2], data: Vec<f32>) -> Self {
         let n = scan[0] * scan[1];
         let mean = data.chunks(n).map(|r| r.iter().sum::<f32>() / n as f32).collect();
-        Held { scan, det, bin: 1, mean, data: HeldData::F32(data), unread: (0, None) }
+        Held { scan, det, bin: 1, mean, data: HeldData::F32(data), unread: (0, None), totals: None }
     }
 
     /// Data rebuilt from components: `mean` (one value per pattern pixel; zeros for none) plus
@@ -933,7 +951,7 @@ impl Held {
     pub fn rank(scan: [usize; 2], det: [usize; 2], bin: usize, mean: Vec<f32>, patterns: Vec<Vec<f32>>, maps: Vec<Vec<f32>>) -> Held {
         let r = Rank { mean, patterns, maps };
         let m = r.mean_pattern(scan[0] * scan[1]);
-        Held { scan, det, bin, mean: m, data: HeldData::Rank(r), unread: (0, None) }
+        Held { scan, det, bin, mean: m, data: HeldData::Rank(r), unread: (0, None), totals: None }
     }
 
     /// Whether this is data rebuilt from components.
@@ -1107,6 +1125,9 @@ impl Held {
     }
 
     fn totals_held(&self) -> Vec<f32> {
+        if let Some(t) = &self.totals {
+            return t.clone();
+        }
         let per = (self.det[0] * self.det[1]) as u32;
         let all: Vec<(u32, f32)> = (0..per).map(|p| (p, 1.0)).collect();
         let mut img = vec![0f32; self.n()];
@@ -1931,6 +1952,14 @@ mod tests {
         let full = c.pattern(1, 2).unwrap();
         assert_eq!(b2.det, [2, 3]);
         assert_eq!(b2.pattern(1, 2)[0], full[0] + full[1] + full[6] + full[7]);
+        // The totals and mean added up while holding: as passes over the held data give them.
+        for h in [&held, &b2] {
+            let pats: Vec<Vec<f32>> = (0..15).map(|i| h.pattern(i / 5, i % 5)).collect();
+            let totals: Vec<f32> = pats.iter().map(|p| p.iter().fold(0f32, |a, v| a + v)).collect();
+            assert_eq!(h.totals(), totals);
+            let mean: Vec<f32> = (0..h.det[0] * h.det[1]).map(|q| (pats.iter().map(|p| p[q] as f64).sum::<f64>() / 15.0) as f32).collect();
+            assert_eq!(h.mean, mean);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
