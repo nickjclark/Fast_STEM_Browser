@@ -38,7 +38,7 @@ Options:
 | `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
 | `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
-| `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one: the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
+| `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
 | `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
 | `--threads N` | Use at most N threads for background work, for a slower PC |
 | `--integrated` | Draw with the processor's built-in graphics instead of the graphics card |
