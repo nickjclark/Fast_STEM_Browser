@@ -265,7 +265,7 @@ the final image. Click the bar, and Left and Right step through its views. **Sav
 
 Selecting a filter opens it on the view that suits it:
 - Split image: Gaussian, Median, Wiener (local), Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
-  correction, Mains noise, CLAHE, Mask, Blend.
+  correction, Mains noise, CLAHE, Mask, Blend, Crop, Bin, Rotate.
 - Split FFT: the FFT filter, Wiener / ABSF.
 - Residual: Background flatten.
 - After: the FFT peak mask (its own layout), Strain (GPA), Sobel, Local entropy, Channel mix.
@@ -665,7 +665,8 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
 
 ### Videos with filters
 
-When a video has filters switched on, the whole video is processed in the background.
+When a video has filters switched on, the whole video is processed in the background (not with
+a crop, bin or rotate on: then each frame is worked out as it is shown).
 - **Order.** It starts at the frame on screen and works outward, favouring the frames ahead.
 - **Watching.** Scrolling and playback run through finished frames. They wait at the edge of what
   is ready, so the picture never switches between processed and original frames.
@@ -1084,8 +1085,8 @@ A stack of live filters on the image, like an editable history. The original dat
 changed.
 
 **Using it** (Filters, on the right, under the FFT):
-- The **tools bar** has a menu per filter group (Denoise, FFT, Background, Contrast, Channels
-  and Combine), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
+- The **tools bar** has a menu per filter group (Denoise, FFT, Background, Contrast, Channels,
+  Combine and Size), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
   menu bar lists them all. A new filter goes on top.
 - The list reads from the top: the top filter is applied last.
 - Click a row to select it and open it in place, with its main settings. One row is open at a
@@ -1164,6 +1165,31 @@ using, with their settings and on/off state.
 | Channels | Channel mix | A weight for each channel of the file | Weighted sum of the filter below and the file's other channels. Only offered for files with several channels |
 | Combine | Mask | Apply to (a level of the stack: the original by default); Threshold, in % of the range, or Auto; Softness (%); Keep: Bright or Dark; Strength | Keeps the level chosen where the filter below is bright (or dark) and takes the rest away, by Strength. The filter below decides, so a blurred copy can mask the original: Gaussian, then Mask applied to the original. Auto splits the values in two (Otsu) |
 | | Blend | With (a level of the stack: the original by default); Amount | Mixes the filter below with the level chosen: Amount 0 is the filter below, 1 that level. With the original, how much of a filter to keep |
+| Size | Crop | Left, Top, Width, Height (pixels) | Keeps a rectangle of the image. A new crop keeps the whole image |
+| | Bin | Factor (2 to 16) | Averages blocks of factor × factor pixels: the image smaller by the factor, its pixels larger. A part block at the right or bottom edge is left out |
+| | Rotate | Angle (degrees, anticlockwise) | Turns the image and keeps the largest upright rectangle inside it, so no empty corners. Quarter turns move pixels exactly; other angles are interpolated (bicubic) |
+
+**Crop, Bin and Rotate** change the image's size or pixel size, and every filter above them
+works on the new image: its settings, limits and lengths are those of the smaller or turned
+image.
+- **What you see.** The image, its scale bar, the status line, the FFT and measuring are all in
+  the result's own pixels. While a new result is on its way, its preview or "Working…" shows,
+  never an image of the old size.
+- **Selected,** each opens on Split image: its input on the left, with the rectangle it keeps
+  drawn on it (Crop, Rotate), and the result on the right. The right half follows the left: the
+  same place of the image, zoomed so a binned pixel is shown larger. The crosshair marks the same
+  place in both. Panning is done in the left half.
+- **Residual** needs Before and After of one size, so it is empty across a crop, bin or rotate.
+- **Measurements** and FFT marks on an image are removed when its result changes size or pixel
+  size (a crop added, changed or switched off, say), as they would no longer be in the right
+  place. Measuring and rulers show only on views of the result's size.
+- **Set scale** from an FFT spot or a line on a binned result sets the file's own pixel size.
+- **Saving** with filters writes the result at its size and pixel size.
+- **Videos.** A series with one of them on is worked out frame by frame as it is shown, not in the
+  background; saving still covers every frame.
+- **Not yet:** a lattice from an FFT peak mask (Bragg) is passed to Strain (GPA) and Patch-PCA as
+  it is, so a bin or rotate between them gives those the wrong spots. Noise2Void trains on the
+  file's own frames whatever is below it.
 
 Window shapes are offered where they change the result in a useful way. Median and despike have
 no Gaussian-weighted window, because a weighted median would be many times slower. CLAHE's tiles

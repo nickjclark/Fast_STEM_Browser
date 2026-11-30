@@ -2179,7 +2179,7 @@ mod tests {
         // The list the window kept before each filter said for itself.
         for f in &reg.filters {
             let was = match f.id() {
-                "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" => ViewMode::SplitImage,
+                "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" | "crop" | "bin" | "rotate" => ViewMode::SplitImage,
                 "fft" | "fourier_noise" => ViewMode::SplitFft,
                 "flatten" => ViewMode::Residual,
                 _ => ViewMode::After,

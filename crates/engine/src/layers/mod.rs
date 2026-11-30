@@ -795,6 +795,9 @@ impl Registry {
         r.add(filters::ChannelMix);
         r.add(filters::Mask);
         r.add(filters::Blend);
+        r.add(geometry::Crop);
+        r.add(geometry::Bin);
+        r.add(geometry::Rotate);
         r
     }
     pub fn add(&mut self, f: impl Filter + 'static) {

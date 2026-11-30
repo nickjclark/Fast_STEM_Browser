@@ -4,6 +4,9 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Crop, Bin and Rotate filters (Filters › Size). Filters above them work on the smaller or turned
+  image; the view, scale bar, FFT, measuring and saving use the result's own size and pixel size.
+
 - The program is called Fast STEM Browser (`fast_stem_browser`). Its settings and thumbnails move
   to a folder of that name the first time it runs; nothing is lost.
 - An icon, in the taskbar, the window and on the Mac.

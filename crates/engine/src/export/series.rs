@@ -16,7 +16,7 @@ use fsb_save::video::{GifFile, GifFrame, Palette, gif_delay};
 use fsb_save::{IfExists, Signal};
 use rayon::prelude::*;
 
-use super::{FrameMaker, Outcome, Request, SourceInfo, Status, err, hand_calibrated, made_info, source_info};
+use super::{FrameMaker, Outcome, Request, SourceInfo, Status, err, grown, hand_calibrated, made_info, processed_info, source_info};
 use crate::layers::ImageInfo;
 use crate::reader;
 
@@ -192,6 +192,13 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
             return Err("The image in the file has changed since it was opened".into());
         }
         im.frames.max(1)
+    };
+    // With filters, at the result's size and pixel size: a crop, bin or rotate changes them.
+    let (w, h, src) = if r.layers.is_empty() {
+        (w, h, src)
+    } else {
+        let (out, k) = processed_info(r);
+        (out.w, out.h, grown(src, k))
     };
     let list = o.frames(total);
     if list.is_empty() {

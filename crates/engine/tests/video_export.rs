@@ -129,6 +129,20 @@ fn filters_change_the_frames() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[test]
+fn a_video_with_a_bin_is_at_the_binned_size() {
+    let d = folder("binned");
+    let file = d.join("in.tif");
+    write_series(&file);
+    let out = d.join("out.gif");
+    let mut r = request(&file, &out, true);
+    r.layers = vec![Layer::new(Registry::builtin().get("bin").unwrap(), &r.info)];
+    run(&r, &options(VideoFormat::Gif, 0, 1, 1)).unwrap();
+    let (frames, size, _) = read_gif(&out);
+    assert_eq!((frames.len(), size), (2, ((W / 2) as u16, (H / 2) as u16)));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Width and height from a PNG's header.
 fn png_size(path: &Path) -> (u32, u32) {
     let b = std::fs::read(path).unwrap();
