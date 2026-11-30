@@ -4,11 +4,11 @@
 use rayon::prelude::*;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use super::dsp::{BandShape, Shape};
 use super::tool_data::{Chart, FftMask, Series, Table, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Plot, Stop, Unit, Value, dsp, mains, restore, scanline, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Plot, Stop, Unit, Value, WeakData, dsp, mains, restore, scanline, spectral};
 use crate::fmt_len;
 
 type Out = Result<Vec<f32>, FilterError>;
@@ -253,7 +253,7 @@ fn require_finite_for(p: &Plane, what: &str) -> Result<(), FilterError> {
 /// push out the window's), only up to [`KEEP_BYTES`], and only while free memory is four times
 /// what it takes. Parts of images that are gone are let go.
 pub(crate) struct Kept<T> {
-    v: Mutex<Vec<(Weak<Vec<f32>>, (usize, usize), u64, Arc<T>)>>,
+    v: Mutex<Vec<(WeakData, (usize, usize), u64, Arc<T>)>>,
 }
 
 impl<T> Default for Kept<T> {
@@ -276,8 +276,8 @@ impl<T> Kept<T> {
     pub(crate) fn get_for(&self, p: &Plane, key: u64, bytes: u64, make: impl FnOnce() -> Result<T, FilterError>) -> Result<Option<Arc<T>>, FilterError> {
         {
             let mut kept = self.v.lock().unwrap();
-            kept.retain(|(w, ..)| w.strong_count() > 0);
-            if let Some(i) = kept.iter().position(|(w, size, k, _)| *k == key && *size == (p.w, p.h) && w.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &p.data))) {
+            kept.retain(|(w, ..)| w.alive());
+            if let Some(i) = kept.iter().position(|(w, size, k, _)| *k == key && *size == (p.w, p.h) && w.is(&p.data)) {
                 let e = kept.remove(i);
                 let t = e.3.clone();
                 kept.insert(0, e);
@@ -295,7 +295,7 @@ impl<T> Kept<T> {
         }
         let t = Arc::new(make()?);
         let mut kept = self.v.lock().unwrap();
-        kept.insert(0, (Arc::downgrade(&p.data), (p.w, p.h), key, t.clone()));
+        kept.insert(0, (p.data.downgrade(), (p.w, p.h), key, t.clone()));
         kept.truncate(2);
         Ok(Some(t))
     }
@@ -583,7 +583,7 @@ impl Filter for Flatten {
 
 /// What the last full-size run measured, for the window. It doesn't keep the image alive.
 struct LineFit {
-    input: Weak<Vec<f32>>,
+    input: WeakData,
     key: (bool, bool, bool, u32),
     offsets: Arc<Vec<f32>>,
     shifts: Arc<Vec<f32>>,
@@ -618,8 +618,8 @@ impl ScanLines {
         }
         let key = Self::key(columns, o);
         let mut g = self.last.lock().unwrap();
-        g.retain(|f| f.input.strong_count() > 0 && !(f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))));
-        g.push(LineFit { input: Arc::downgrade(&p.data), key, offsets: Arc::new(c.offsets.clone()), shifts: Arc::new(c.shifts.clone()) });
+        g.retain(|f| f.input.alive() && !(f.key == key && f.input.is(&p.data)));
+        g.push(LineFit { input: p.data.downgrade(), key, offsets: Arc::new(c.offsets.clone()), shifts: Arc::new(c.shifts.clone()) });
         if g.len() > KEPT_LINE_FITS {
             g.remove(0);
         }
@@ -629,7 +629,7 @@ impl ScanLines {
     /// these settings, otherwise measured now.
     fn measured(&self, p: &Plane, columns: bool, o: scanline::Options, stop: &Stop) -> Result<(Arc<Vec<f32>>, Arc<Vec<f32>>), FilterError> {
         let key = Self::key(columns, &o);
-        if let Some(f) = self.last.lock().unwrap().iter().find(|f| f.key == key && std::ptr::eq(f.input.as_ptr(), Arc::as_ptr(&p.data))) {
+        if let Some(f) = self.last.lock().unwrap().iter().find(|f| f.key == key && f.input.is(&p.data)) {
             return Ok((f.offsets.clone(), f.shifts.clone()));
         }
         require_finite_for(p, "Scan-line correction")?;
@@ -824,7 +824,7 @@ impl Mains {
             j.waiting.fetch_add(1, Ordering::SeqCst);
             MainsWait(j.waiting.clone())
         };
-        if let Some(i) = jobs.iter().position(|j| Arc::ptr_eq(&j.input.data, &p.data) && j.timing == t && j.orders == orders) {
+        if let Some(i) = jobs.iter().position(|j| j.input.data.same(&p.data) && j.timing == t && j.orders == orders) {
             let j = jobs.remove(i);
             let w = wait(&j);
             jobs.push(j.clone());

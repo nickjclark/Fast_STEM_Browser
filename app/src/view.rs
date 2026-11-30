@@ -648,7 +648,7 @@ pub fn init(rs: &egui_wgpu::RenderState, uploaded: Uploaded) -> Gpu {
 pub struct Overlay {
     pub w: usize,
     pub h: usize,
-    pub data: Arc<Vec<f32>>,
+    pub data: fsb_engine::layers::PlaneData,
     /// Changes whenever the pixels do.
     pub version: u64,
     pub u: Uniforms,
@@ -796,7 +796,7 @@ impl egui_wgpu::CallbackTrait for Paint {
             if p.version != o.version {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo { texture: &p.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                    bytemuck::cast_slice(o.data.as_slice()),
+                    bytemuck::cast_slice(&o.data[..]),
                     wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
                     wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
                 );

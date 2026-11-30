@@ -509,7 +509,7 @@ impl LayerPanel {
             o.sw = 0;
             o.sh = 0;
             o.smooth = (step > 1) as u32;
-            return Some(view::Overlay { w: pw, h: ph, data, version: v.version | 1 << 63, u: o });
+            return Some(view::Overlay { w: pw, h: ph, data: data.into(), version: v.version | 1 << 63, u: o });
         }
         let p = self.preview.as_ref()?;
         let (w, h) = (p.plane.w as u32, p.plane.h as u32);
@@ -563,7 +563,7 @@ impl LayerPanel {
                 return (v.version | 1 << 62, Pixels { data: v.data.clone(), offset: 0, w, h, step: 1, nm_per_px });
             }
             if let Some(q) = self.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
-                return (q.version | 1 << 61, Pixels { data: q.plane.data.clone(), offset: 0, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px });
+                return (q.version | 1 << 61, Pixels { data: q.plane.data.buffer().0.clone(), offset: q.plane.data.buffer().1, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px });
             }
             if let Some(f) = &self.full {
                 return (f.key, Pixels { data: f.data.clone(), offset: 0, w, h, step: 1, nm_per_px });
@@ -799,7 +799,7 @@ impl LayerPanel {
             channel: 0,
             path: template.path.clone(),
             meta,
-            data: p.plane.data,
+            data: p.plane.data.to_arc(),
             nframes: 1,
             small,
             small_wh,
@@ -837,7 +837,9 @@ impl App {
     fn layer_source(&self, s: &Arc<Loaded>) -> Arc<Source> {
         let f = self.frame.min(s.nframes.saturating_sub(1));
         let (w, h) = (s.meta.w, s.meta.h);
-        let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone() } } else { Plane::new(w, h, s.data[f * w * h..(f + 1) * w * h].to_vec()) };
+        // A frame of a series is handed over where it lies in the series' pixels: never copied
+        // here, on the window's thread (7 ms at 4096 x 4096).
+        let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone().into() } } else { Plane::frame_of(s.data.clone(), w, h, f) };
         let info = ImageInfo { w, h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() };
         Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone() })
     }
@@ -1090,7 +1092,7 @@ impl App {
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
                     if r.errors.is_empty() && r.content == Engine::content_of(&src, &stack) {
                         let st = video::FrameStats { sorted: Arc::new(r.sorted.clone()), hist: Arc::new(r.hist.clone()), hist_range: r.hist_range };
-                        p.video.offer(key, f, r.plane.data.clone(), st);
+                        p.video.offer(key, f, r.plane.data.to_arc(), st);
                     }
                 }
                 p.take(r, &s);

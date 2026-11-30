@@ -51,6 +51,7 @@
 - Never check a filter's id in shared code. What differs between filters is a `Filter` method in
   the engine (the view a layer opens on, links between layers, carrying to another image), or
   window code in the filter's own file with an entry in `layers_ui/filter_ui.rs`.
+- Don't copy a frame of a series on the window's thread: hand it on as `Plane::frame_of`.
 - Keep a picture or result made from something under that thing's number (`fsb_engine::ResultId`,
   given when it is made) or, for a colour map, under which map it is: never under a memory
   address, which a new result can take over from a freed one. Comparing two things that are both
@@ -65,6 +66,7 @@
 | How many threads FFTs use (at most 8, one pool for the window's work and one for background work) | `engine/src/layers/dsp.rs` (`FFT_THREADS`, `on_fft_threads`) |
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
+| The image a filter works on (`Plane`): its pixels (`PlaneData`) are a buffer of their own or one frame of a series where it lies, never copied on the window's thread. A cache keyed on an image keeps `PlaneData::downgrade`, which tells frames of one series apart | `engine/src/layers/mod.rs` |
 | Filters that change the size (Crop, Bin, Rotate; not in the window's menus) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info` in `layers/mod.rs`; tests in `engine/tests/sizes.rs` |
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
 | Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |

@@ -14,13 +14,13 @@
 //! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::layers::bragg`).
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use fsb_engine::fmt_len;
 use fsb_engine::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Seed, fit_lattice, kind_of_pair, moire, spacing_and_angle};
 use fsb_engine::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
 use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{ImageInfo, Plane, Stop, Value};
+use fsb_engine::layers::{ImageInfo, Plane, Stop, Value, WeakData};
 use fsb_engine::measure::Scale;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
@@ -95,11 +95,11 @@ struct Hit {
 #[derive(Default)]
 pub(crate) struct BraggUi {
     /// The FFT of the layer's input, for snapping, and the image it is of.
-    map: Option<(Weak<Vec<f32>>, Arc<FftMap>)>,
-    job: Option<(Weak<Vec<f32>>, Receiver<Option<FftMap>>)>,
+    map: Option<(WeakData, Arc<FftMap>)>,
+    job: Option<(WeakData, Receiver<Option<FftMap>>)>,
     /// The image whose FFT couldn't be made (under 16 px a side, or no numbers in it): not tried
     /// again every frame, which started a thread a frame and kept the window redrawing.
-    failed: Option<Weak<Vec<f32>>>,
+    failed: Option<WeakData>,
     /// Clicks made before the FFT was ready, with the tool they were made with.
     pending: Vec<([f64; 2], f64, Tool)>,
     pub(crate) tool: Tool,
@@ -352,8 +352,8 @@ impl App {
             }
         }
         let Some(input) = input else { return };
-        let key = Arc::downgrade(&input.data);
-        let current = |k: &Weak<Vec<f32>>| k.ptr_eq(&key);
+        let key = input.data.downgrade();
+        let current = |k: &WeakData| *k == key;
         if b.map.as_ref().is_some_and(|m| current(&m.0)) {
             let clicks = std::mem::take(&mut b.pending);
             for (at, rho, tool) in clicks {

@@ -216,8 +216,8 @@ struct App {
     /// The picture that also moves read-ahead along has been drawn this frame.
     primary_drawn: bool,
     fft: fft_pane::FftPane,
-    /// A frame past what the graphics card holds, copied out to be drawn on its own.
-    past_frame: Option<((u64, usize, usize), Arc<Vec<f32>>)>,
+    /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
+    past_frame: Option<((u64, usize, usize), fsb_engine::layers::PlaneData)>,
     /// Spots marked on the FFT, per image.
     marks: marks::Marks,
     measure: measure_ui::Measure,

@@ -16,13 +16,13 @@
 //! Every number is a value or Auto. Changing only the number of components rebuilds the image
 //! from the last fit, without fitting again.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use fsb_pca::patch::{self, PatchModel, PatchSettings, Resolved};
 use fsb_pca::{Control, Error, Setting};
 
 use super::tool_data::{ComponentMaps, Marks, Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, Link, Offer, OpensOn, ParamDef, Params, Plane, Quality, SlowReport, Stop, Unit, Value, ViewKind};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, Link, Offer, OpensOn, ParamDef, Params, Plane, Quality, SlowReport, Stop, Unit, Value, ViewKind, WeakData};
 use crate::columns::{self, Candidates, Spacing};
 
 /// Which setting is which.
@@ -71,7 +71,7 @@ const VIEWS: &[LayerView] = &[
 /// A fit kept, to rebuild at another number of components.
 struct Fit {
     /// What the peaks were found on: the layer's input. Not kept alive by the fit.
-    input: Weak<Vec<f32>>,
+    input: WeakData,
     /// What the patches were cut from.
     patches: Plane,
     others: Vec<Plane>,
@@ -82,7 +82,7 @@ struct Fit {
 
 /// What the peak search has worked out for the last input.
 struct PeakCache {
-    input: Weak<Vec<f32>>,
+    input: WeakData,
     spacing: Option<Spacing>,
     /// The input with its background taken off.
     flat: Arc<Vec<f32>>,
@@ -138,10 +138,10 @@ impl PatchPca {
     /// The peaks these settings find on `input`, using what was kept from the last search on it.
     pub fn locate(&self, input: &Plane, v: &Params, info: &ImageInfo, stop: &Stop) -> Result<Located, FilterError> {
         let msg = |e: String| if stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
-        let key = Arc::downgrade(&input.data);
+        let key = input.data.downgrade();
         let kept = {
             let g = self.peaks.lock().unwrap();
-            g.iter().find(|c| c.input.ptr_eq(&key)).map(|c| (c.spacing.clone(), c.flat.clone(), c.candidates.clone()))
+            g.iter().find(|c| c.input == key).map(|c| (c.spacing.clone(), c.flat.clone(), c.candidates.clone()))
         };
         let (spacing, flat, mut candidates) = match kept {
             Some(k) => k,
@@ -156,8 +156,8 @@ impl PatchPca {
                 let flat = Arc::new(columns::flatten(&input.data, input.w, input.h, across, stop).map_err(msg)?);
                 let mut g = self.peaks.lock().unwrap();
                 // Searches on images no longer held go first.
-                g.retain(|c| c.input.strong_count() > 0);
-                keep_latest(&mut g, PeakCache { input: key.clone(), spacing: spacing.clone(), flat: flat.clone(), candidates: Vec::new() }, |c| c.input.ptr_eq(&key));
+                g.retain(|c| c.input.alive());
+                keep_latest(&mut g, PeakCache { input: key.clone(), spacing: spacing.clone(), flat: flat.clone(), candidates: Vec::new() }, |c| c.input == key);
                 (spacing, flat, Vec::new())
             }
         };
@@ -179,7 +179,7 @@ impl PatchPca {
                 if candidates.len() > KEPT_DISTANCES {
                     candidates.remove(0);
                 }
-                if let Some(cache) = self.peaks.lock().unwrap().iter_mut().find(|c| c.input.ptr_eq(&key)) {
+                if let Some(cache) = self.peaks.lock().unwrap().iter_mut().find(|c| c.input == key) {
                     cache.candidates = candidates;
                 }
                 c
@@ -454,15 +454,15 @@ impl Filter for PatchPca {
         let key = fit_key(v);
         let found = {
             let g = self.fit.lock().unwrap();
-            g.iter().rev().find(|f| f.key == key && f.input.ptr_eq(&Arc::downgrade(&input.data))).map(|f| (f.model.clone(), f.patches.clone(), f.others.clone()))
+            g.iter().rev().find(|f| f.key == key && f.input.is(&input.data)).map(|f| (f.model.clone(), f.patches.clone(), f.others.clone()))
         };
         let values = vec![(PATCH, side as f64 * info.px_len()), (DISTANCE, at.distance as f64), (THRESHOLD, at.threshold)];
         let Some((model, first, others)) = found else {
             let tiles = if at.peaks.is_empty() || side > input.w.min(input.h) { Vec::new() } else { vec![sample_patches(input, &at.peaks, side, 12, round(v))] };
             return Ok(ToolData { marks: Some(marks), tiles, values, ..Default::default() });
         };
-        let mut refs: Vec<&[f32]> = vec![first.data.as_slice()];
-        refs.extend(others.iter().map(|p| p.data.as_slice()));
+        let mut refs: Vec<&[f32]> = vec![&first.data];
+        refs.extend(others.iter().map(|p| &*p.data));
         let k = kept(settings(v, info).components, &model);
         Ok(ToolData { tiles: tiles(&model, &refs, k, &left_out(v)), marks: Some(marks), maps: Some(maps(&model)), values, ..Default::default() })
     }
@@ -612,15 +612,15 @@ impl Filter for PatchPca {
                 .rev()
                 .find(|f| {
                     f.key == key
-                        && f.input.ptr_eq(&Arc::downgrade(&input.data))
-                        && Arc::ptr_eq(&f.patches.data, &patches.data)
+                        && f.input.is(&input.data)
+                        && f.patches.data.same(&patches.data)
                         && f.others.len() == others.len()
-                        && f.others.iter().zip(&others).all(|(a, b)| Arc::ptr_eq(&a.data, &b.data))
+                        && f.others.iter().zip(&others).all(|(a, b)| a.data.same(&b.data))
                 })
                 .map(|f| (f.model.clone(), f.resolved.clone()))
         };
-        let mut refs: Vec<&[f32]> = vec![patches.data.as_slice()];
-        refs.extend(others.iter().map(|p| p.data.as_slice()));
+        let mut refs: Vec<&[f32]> = vec![&patches.data];
+        refs.extend(others.iter().map(|p| &*p.data));
         let at = self.locate(input, v, cx.info, cx.stop)?;
         if let Some((model, resolved)) = cached {
             let k = kept(s.components, &model);
@@ -636,7 +636,7 @@ impl Filter for PatchPca {
         // The fit it renumbers from: the last one on this input, else the last one.
         let earlier = {
             let g = self.fit.lock().unwrap();
-            g.iter().rev().find(|f| f.input.ptr_eq(&Arc::downgrade(&input.data))).or(g.last()).map(|f| f.model.clone()).filter(|_| !s.exclude.is_empty())
+            g.iter().rev().find(|f| f.input.is(&input.data)).or(g.last()).map(|f| f.model.clone()).filter(|_| !s.exclude.is_empty())
         };
         let mut s = s;
         let asked = std::mem::take(&mut s.exclude);
@@ -656,11 +656,11 @@ impl Filter for PatchPca {
             emit(built.images.swap_remove(0), Quality::Complete);
         }
         report(cx, &r.model, &r.settings, &at, r.used_k, refs.len(), left);
-        let fit = Fit { input: Arc::downgrade(&input.data), patches, others, key, model: Arc::new(r.model), resolved: r.settings };
+        let fit = Fit { input: input.data.downgrade(), patches, others, key, model: Arc::new(r.model), resolved: r.settings };
         let mut g = self.fit.lock().unwrap();
-        g.retain(|f| f.input.strong_count() > 0);
-        let same = Arc::downgrade(&input.data);
-        keep_latest(&mut g, fit, |f| f.key == key && f.input.ptr_eq(&same));
+        g.retain(|f| f.input.alive());
+        let same = input.data.downgrade();
+        keep_latest(&mut g, fit, |f| f.key == key && f.input == same);
         Ok(())
     }
 }
@@ -942,7 +942,7 @@ mod tests {
         let model = f.fit.lock().unwrap().last().unwrap().model.clone();
         // A patch that runs off the edge is filled by reflection, and is left out.
         let inside = |c: [u32; 2]| (5..155).contains(&c[0]) && (5..155).contains(&c[1]);
-        let examples: Vec<_> = model.example_patches(&[p.data.as_slice()], 4, 8).into_iter().filter(|e| inside(e.centre)).collect();
+        let examples: Vec<_> = model.example_patches(&[&p.data], 4, 8).into_iter().filter(|e| inside(e.centre)).collect();
         assert!(examples.len() >= 4);
         for e in examples {
             let rms = (e.measured.iter().zip(&e.rebuilt).map(|(a, b)| (a - b).powi(2)).sum::<f32>() / e.measured.len() as f32).sqrt();

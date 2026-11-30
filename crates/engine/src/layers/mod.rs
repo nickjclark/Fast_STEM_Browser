@@ -162,16 +162,110 @@ pub fn outputs_of(layers: &[Layer]) -> Option<(usize, Outputs)> {
 pub struct Plane {
     pub w: usize,
     pub h: usize,
-    pub data: Arc<Vec<f32>>,
+    pub data: PlaneData,
 }
 
 impl Plane {
     pub fn new(w: usize, h: usize, data: Vec<f32>) -> Self {
         assert_eq!(data.len(), w * h);
-        Plane { w, h, data: Arc::new(data) }
+        Plane { w, h, data: data.into() }
+    }
+    /// Frame `frame` of a series of `w` x `h` frames held one after another in `series`, without
+    /// copying it.
+    pub fn frame_of(series: Arc<Vec<f32>>, w: usize, h: usize, frame: usize) -> Self {
+        Plane { w, h, data: PlaneData::frame(series, frame * w * h, w * h) }
+    }
+    /// The plane with pixels of its own: itself when they are, or its frame copied out of its
+    /// series, so that what is kept or handed on doesn't hold the whole series.
+    pub fn owned(self) -> Plane {
+        if self.data.is_whole() { self } else { Plane::new(self.w, self.h, self.data.to_vec()) }
     }
     pub fn bytes(&self) -> usize {
         self.data.len() * 4
+    }
+}
+
+/// The pixels of a [`Plane`]: a buffer of their own, or one frame inside a series' buffer
+/// ([`Plane::frame_of`]), shared without copying either way. They read as a slice.
+#[derive(Clone)]
+pub struct PlaneData {
+    buf: Arc<Vec<f32>>,
+    at: usize,
+    len: usize,
+}
+
+impl PlaneData {
+    /// `len` values from `at` in `buf`.
+    pub fn frame(buf: Arc<Vec<f32>>, at: usize, len: usize) -> Self {
+        assert!(at.checked_add(len).is_some_and(|end| end <= buf.len()), "a frame past the end of its series");
+        PlaneData { buf, at, len }
+    }
+    /// The buffer they are in, and where in it they start.
+    pub fn buffer(&self) -> (&Arc<Vec<f32>>, usize) {
+        (&self.buf, self.at)
+    }
+    /// They are the whole of their buffer, not one frame of a series.
+    pub fn is_whole(&self) -> bool {
+        self.at == 0 && self.len == self.buf.len()
+    }
+    /// The same pixels: the same place in the same buffer.
+    pub fn same(&self, other: &PlaneData) -> bool {
+        Arc::ptr_eq(&self.buf, &other.buf) && self.at == other.at && self.len == other.len
+    }
+    /// A link to these pixels that doesn't keep them alive, for a cache's key. It keeps their
+    /// buffer's address from being reused, so a new image can't be taken for a freed one.
+    pub fn downgrade(&self) -> WeakData {
+        WeakData { buf: Arc::downgrade(&self.buf), at: self.at, len: self.len }
+    }
+    /// The pixels as a buffer of their own: shared when they are one, copied out of their series
+    /// otherwise.
+    pub fn to_arc(&self) -> Arc<Vec<f32>> {
+        if self.is_whole() { self.buf.clone() } else { Arc::new(self.to_vec()) }
+    }
+}
+
+impl std::ops::Deref for PlaneData {
+    type Target = [f32];
+    fn deref(&self) -> &[f32] {
+        &self.buf[self.at..self.at + self.len]
+    }
+}
+
+impl From<Arc<Vec<f32>>> for PlaneData {
+    fn from(buf: Arc<Vec<f32>>) -> Self {
+        let len = buf.len();
+        PlaneData { buf, at: 0, len }
+    }
+}
+
+impl From<Vec<f32>> for PlaneData {
+    fn from(v: Vec<f32>) -> Self {
+        Arc::new(v).into()
+    }
+}
+
+/// A link to a plane's pixels that doesn't keep them alive ([`PlaneData::downgrade`]).
+#[derive(Clone, Debug)]
+pub struct WeakData {
+    buf: std::sync::Weak<Vec<f32>>,
+    at: usize,
+    len: usize,
+}
+
+impl WeakData {
+    /// Whether these are the pixels of `d`.
+    pub fn is(&self, d: &PlaneData) -> bool {
+        std::ptr::eq(self.buf.as_ptr(), Arc::as_ptr(&d.buf)) && self.at == d.at && self.len == d.len
+    }
+    /// Whether the pixels still exist.
+    pub fn alive(&self) -> bool {
+        self.buf.strong_count() > 0
+    }
+}
+
+impl PartialEq for WeakData {
+    fn eq(&self, other: &Self) -> bool {
+        self.buf.ptr_eq(&other.buf) && self.at == other.at && self.len == other.len
     }
 }
 
@@ -780,6 +874,22 @@ mod tests {
         let mut b = layer("bragg");
         b.params[bragg::OBJECTS] = bragg::to_value(objects);
         b
+    }
+
+    #[test]
+    fn a_frame_of_a_series_is_its_own_image_without_a_copy() {
+        let series = Arc::new((0..12).map(|v| v as f32).collect::<Vec<f32>>());
+        let (a, b) = (Plane::frame_of(series.clone(), 2, 2, 1), Plane::frame_of(series.clone(), 2, 2, 2));
+        assert_eq!((&a.data[..], &b.data[..]), (&[4.0, 5.0, 6.0, 7.0][..], &[8.0, 9.0, 10.0, 11.0][..]));
+        assert!(Arc::ptr_eq(a.data.buffer().0, &series) && a.data.buffer().1 == 4 && a.bytes() == 16);
+        assert!(!a.data.same(&b.data) && a.data.same(&Plane::frame_of(series.clone(), 2, 2, 1).data));
+        let (wa, wb) = (a.data.downgrade(), b.data.downgrade());
+        assert!(wa.is(&a.data) && !wa.is(&b.data) && wa != wb && wa == a.data.downgrade());
+        // Handed on, a frame gets pixels of its own; a whole image is shared as it is.
+        let own = a.clone().owned();
+        assert!(own.data.is_whole() && own.data[..] == a.data[..] && !own.data.same(&a.data));
+        let whole = Plane::new(2, 1, vec![1.0, 2.0]);
+        assert!(whole.clone().owned().data.same(&whole.data) && Arc::ptr_eq(&whole.data.to_arc(), whole.data.buffer().0));
     }
 
     #[test]
