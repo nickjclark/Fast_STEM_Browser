@@ -91,7 +91,21 @@ cargo build --release -p fsb_app --features dev
 
 `cargo run --release -p fsb_app --features dev -- <options>` builds and runs it in one step. Tests
 of the dev code run with `cargo test --workspace --features fsb_app/dev`. Without the feature, a
-test option stops the program with a message saying it needs the dev build.
+test option stops the program with a message saying it needs the dev build. The release workflow
+checks that the dev build and `crates/devtools` still build.
+
+The dev code is in `app/src/dev/`, except the checks that read a part of the window's own state,
+which sit beside that part (`layers_ui/scripts.rs`, `measure_ui/scripts.rs`,
+`save_ui/scripts.rs`, `fourd_ui/bench.rs`), each behind one `#[cfg(feature = "dev")]` line. The
+rest of the window reaches it only through a few hooks, which `app/src/dev/off.rs` replaces with
+ones that do nothing in the program people download:
+- `App::dev`, which holds every test run's state;
+- `dev_input`, `dev_frame_start` and `dev_frame_end`, called once a frame;
+- `LayerPanel::note_rect`, where a control was drawn, for the scripted clicks (give a name made
+  from parts as `format_args!`, which then costs nothing);
+- `dev::trace`, the moments timed from a slider to the screen.
+
+A new test option adds to these rather than putting a `cfg` of its own in the window's code.
 
 Test and timing runs (`--screenshot`, `--bench`, `--save-to` and the like) ignore saved settings.
 On Windows the release build is a windowed program, which PowerShell doesn't wait for: scripts

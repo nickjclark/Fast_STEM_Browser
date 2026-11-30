@@ -65,7 +65,7 @@ pub(crate) struct ShownData {
     mask: Option<egui::TextureHandle>,
 }
 
-struct DataJob {
+pub(super) struct DataJob {
     key: DataKey,
     /// Stopped when what it depends on changes.
     work: Task<Option<MadeData>>,
@@ -100,7 +100,7 @@ pub(crate) struct LayerTools {
     /// Strain (GPA)'s reference area being drawn.
     pub(crate) gpa: super::gpa_ui::GpaUi,
     data: Option<Arc<ShownData>>,
-    data_job: Option<DataJob>,
+    pub(super) data_job: Option<DataJob>,
     /// `data` is for the layer as it is now.
     data_current: bool,
     /// The FFT filter's mask is hidden on the FFT.
@@ -117,12 +117,6 @@ impl LayerTools {
     /// `source` on screen.
     pub(crate) fn shown_for(&self, id: u64, source: Option<(u64, usize, usize)>) -> Option<Arc<ShownData>> {
         self.data.clone().filter(|d| d.key.layer == id && Some(d.key.source) == source)
-    }
-
-    /// Something is being worked out.
-    #[cfg(feature = "dev")]
-    pub(crate) fn busy(&self) -> bool {
-        self.bragg.busy() || self.data_job.is_some()
     }
 }
 

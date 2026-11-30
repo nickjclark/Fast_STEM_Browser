@@ -31,7 +31,7 @@ impl FourDBench {
 
 impl App {
     pub(crate) fn bench_4d_step(&mut self, ctx: &egui::Context) {
-        let Some(mut b) = self.fourd_bench.take() else { return };
+        let Some(mut b) = self.dev.fourd.take() else { return };
         ctx.request_repaint();
         let el = b.t.elapsed().as_secs_f64();
         let note = |b: &mut FourDBench, k: &str, v: serde_json::Value| {
@@ -160,6 +160,6 @@ impl App {
             println!("{text}");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.fourd_bench = Some(b);
+        self.dev.fourd = Some(b);
     }
 }

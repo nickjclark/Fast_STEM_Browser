@@ -96,7 +96,7 @@ struct Hit {
 pub(crate) struct BraggUi {
     /// The FFT of the layer's input, for snapping, and the image it is of.
     map: Option<(WeakData, Arc<FftMap>)>,
-    job: Option<(WeakData, Task<Option<FftMap>>)>,
+    pub(super) job: Option<(WeakData, Task<Option<FftMap>>)>,
     /// The image whose FFT couldn't be made (under 16 px a side, or no numbers in it): not tried
     /// again every frame, which started a thread a frame and kept the window redrawing.
     failed: Option<WeakData>,
@@ -119,11 +119,6 @@ pub(crate) struct BraggUi {
 }
 
 impl BraggUi {
-    #[cfg(feature = "dev")]
-    pub(crate) fn busy(&self) -> bool {
-        self.job.is_some()
-    }
-
     /// Each frame, the Bragg layer selected and its image, if one is: when that changes, a shape
     /// half placed or dragged is given up. A polygon's points or a Rectangle's first spot carried
     /// to the next image, and a box whose drag Esc cut short was finished on reselecting.
@@ -845,7 +840,7 @@ impl App {
             for t in Tool::ALL {
                 let on = self.layers.extras.bragg.tool == t;
                 let r = ui.selectable_label(on, small(t.name().into()));
-                self.layers.note_rect(&format!("bragg_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
+                self.layers.note_rect(format_args!("bragg_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
                 if r.clicked() {
                     self.layers.extras.bragg.tool = t;
                     self.layers.extras.bragg.first = None;

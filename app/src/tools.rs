@@ -123,7 +123,7 @@ impl App {
                         ui.add_space(10.0);
                     }
                     let b = ui.selectable_label(self.layers.cmp.mode == m, RichText::new(name).size(12.0));
-                    self.layers.note_rect(&format!("view_{}", name.replace(' ', "_")), b.rect);
+                    self.layers.note_rect(format_args!("view_{}", name.replace(' ', "_")), b.rect);
                     all = all.union(b.rect);
                     if b.clicked() {
                         self.layers.cmp.mode = m;
@@ -193,11 +193,8 @@ impl App {
             if !usable {
                 continue;
             }
-            let has_sobel = filters.iter().any(|f| f.id() == "sobel");
             let menu = ui.add_enabled_ui(info.is_some(), |ui| ui.menu_button(short_group(group), |ui| self.filter_group(ui, group, &filters))).inner;
-            if has_sobel {
-                self.layers.note_rect("add", menu.response.rect);
-            }
+            self.layers.note_rect(format_args!("menu_{group}"), menu.response.rect);
         }
     }
 
@@ -211,7 +208,7 @@ impl App {
             }
             // A filter added from a view of its own opens that view (Noise2Void, trained there).
             let item = ui.button(crate::layers_ui::add_label(f.as_ref()));
-            self.layers.note_rect(&format!("add_{}", f.id()), item.rect);
+            self.layers.note_rect(format_args!("add_{}", f.id()), item.rect);
             if item.clicked() {
                 match crate::layers_ui::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
                     Some(open) => open(self),

@@ -398,10 +398,7 @@ impl App {
             self.scroll_sel_later = false;
         }
         self.sel_dir = keep_dir;
-        #[cfg(feature = "dev")]
-        if let Some(b) = &mut self.bench {
-            b.listed(ms);
-        }
+        self.dev.listed(ms);
     }
 
     pub(crate) fn on_failed(&mut self, path: PathBuf, message: String) {

@@ -27,10 +27,7 @@ mod nodes;
 mod rows;
 pub(crate) mod saved;
 #[cfg(feature = "dev")]
-mod scripts;
-
-#[cfg(feature = "dev")]
-use scripts::{PcaBench, Script, VideoBench};
+pub(crate) mod scripts;
 pub(crate) mod tool_plots;
 mod layer_tools;
 pub(crate) mod layer_views;
@@ -163,10 +160,6 @@ pub struct LayerPanel {
     waiting: Option<saved::Waiting>,
     /// The view to start in once a layer is selected (`--view`).
     start_view: Option<String>,
-    /// Places of controls on screen, for the scripted test.
-    rects: HashMap<String, Rect>,
-    #[cfg(feature = "dev")]
-    script: Option<Script>,
     /// Processes whole videos in the background.
     video: Video,
     /// The stack the background run is for.
@@ -175,10 +168,6 @@ pub struct LayerPanel {
     video_version: u64,
     /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
     source_stale: bool,
-    #[cfg(feature = "dev")]
-    video_bench: Option<VideoBench>,
-    #[cfg(feature = "dev")]
-    pca_bench: Option<PcaBench>,
     /// Slow layers to start at the next chance.
     slow_want: HashSet<u64>,
     /// The request each slow layer was last started for, and on which frame.
@@ -210,10 +199,6 @@ impl LayerPanel {
             video_frame: None,
             video_version: 0,
             source_stale: false,
-            #[cfg(feature = "dev")]
-            video_bench: args.dev.bench_video.as_ref().map(|p| VideoBench::new(p.clone())),
-            #[cfg(feature = "dev")]
-            pca_bench: args.dev.bench_pca.as_ref().map(|p| PcaBench { out: p.clone(), step: 0, t: Instant::now(), t0: Instant::now(), first: None, res: Default::default(), done: 0 }),
             slow_want: HashSet::new(),
             slow_issued: HashMap::new(),
             slow_frame: HashMap::new(),
@@ -253,16 +238,7 @@ impl LayerPanel {
             start_with: args.layers.clone(),
             waiting: None,
             start_view: args.view.clone(),
-            rects: HashMap::new(),
-            #[cfg(feature = "dev")]
-            script: args.dev.bench_layers.as_ref().map(|p| Script::new(p.clone())),
         }
-    }
-
-    /// The selected layer's extras are still being worked out.
-    #[cfg(feature = "dev")]
-    pub fn tool_busy(&self) -> bool {
-        self.extras.busy()
     }
 
     /// What is known about the image the layers work on.
@@ -270,14 +246,10 @@ impl LayerPanel {
         self.source.as_ref().map(|s| s.info.clone())
     }
 
-    /// Remember where a control is, for the scripted test (dev build).
-    pub fn note_rect(&mut self, name: &str, r: Rect) {
-        #[cfg(feature = "dev")]
-        if self.script.is_some() {
-            self.rects.insert(name.to_string(), r);
-        }
-        #[cfg(not(feature = "dev"))]
-        let _ = (name, r);
+    /// Remember where a control is, for the scripted checks of the dev build; nothing without it.
+    /// A name made up from parts is best given as `format_args!`, which costs nothing then.
+    pub fn note_rect(&self, name: impl std::fmt::Display, r: Rect) {
+        crate::dev::note_rect(name, r);
     }
 
     /// The one selected layer, whose row is open.
@@ -692,10 +664,6 @@ impl LayerPanel {
     }
 
     pub fn needs_repaint(&self) -> bool {
-        #[cfg(feature = "dev")]
-        if self.script.is_some() || self.video_bench.is_some() || self.pca_bench.is_some() {
-            return true;
-        }
         self.pending.is_some() || self.engine.progress().is_some()
     }
 
@@ -884,7 +852,6 @@ impl LayerPanel {
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
         self.version += 1;
-        #[cfg(feature = "dev")]
         crate::dev::trace::got(&p, self.version);
         let stats = Stats { sorted: Arc::new(p.sorted), hist: Arc::new(p.hist), hist_range: p.hist_range };
         if !p.full {
@@ -1117,7 +1084,6 @@ impl App {
                 let probe = p.cmp.probe;
                 p.cmp.shared = p.shares_contrast((id.0, id.1));
                 p.engine.submit_compare(src.clone(), &layers, p.view, settled, probe);
-                #[cfg(feature = "dev")]
                 crate::dev::trace::sent(|| Engine::content_of(&src, &layers), settled);
                 p.waiting_full = true;
             }
@@ -1230,7 +1196,6 @@ impl App {
         if let Some(l) = p.pending.clone() {
             let lid = (l.key, l.channel);
             if self.gpu.on_gpu(lid) {
-                #[cfg(feature = "dev")]
                 crate::dev::trace::on_card(l.key);
                 p.full_stats = Some(Stats::of(&l));
                 p.full = Some(l);
@@ -1401,7 +1366,7 @@ impl App {
                 // A filter added from a view of its own opens that view, as in the tools bar
                 // (Noise2Void, trained there: added here it had no model and failed).
                 let item = ui.add_enabled(f.available(&src.info), egui::Button::new(add_label(f.as_ref())));
-                self.layers.rects.insert(format!("add_{}", f.id()), item.rect);
+                self.layers.note_rect(format_args!("add_{}", f.id()), item.rect);
                 if item.clicked() {
                     match filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
                         Some(open) => view = Some(open),
@@ -1480,7 +1445,7 @@ impl App {
             let x = to_x(f);
             let hit = Rect::from_center_size(Pos2::new(x, area.center().y), egui::vec2(12.0, area.height()));
             let r = ui.interact(hit, ui.scope_id().with(("cutoff", id, pi)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(defs[pi].label);
-            self.layers.rects.insert(format!("cut{pi}"), hit);
+            self.layers.note_rect(format_args!("cut{pi}"), hit);
             let strong = r.hovered() || r.dragged();
             painter.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(if strong { 2.0 } else { 1.2 }, p.accent));
             painter.circle_filled(Pos2::new(x, area.top() + 5.0), if strong { 4.5 } else { 3.5 }, p.accent);
@@ -1587,7 +1552,7 @@ impl App {
                         }
                         let r = ui.add(s);
                         self.slider_for_arrows(ui, r.rect, id, pi);
-                        self.layers.rects.insert(format!("slider{pi}"), r.rect);
+                        self.layers.note_rect(format_args!("slider{pi}"), r.rect);
                         self.open_followed_view(id, filter, pi, &r);
                         dragging |= r.dragged();
                         released |= r.drag_stopped();
@@ -1631,7 +1596,7 @@ impl App {
                         }
                         let r = ui.add(s);
                         self.slider_for_arrows(ui, r.rect, id, pi);
-                        self.layers.rects.insert(format!("slider{pi}"), r.rect);
+                        self.layers.note_rect(format_args!("slider{pi}"), r.rect);
                         self.open_followed_view(id, filter, pi, &r);
                         dragging |= r.dragged();
                         released |= r.drag_stopped();
@@ -1814,7 +1779,7 @@ impl App {
             });
         });
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 2.0, 20.0), Sense::click_and_drag());
-        self.layers.rects.insert(format!("range{a}"), rect);
+        self.layers.note_rect(format_args!("range{a}"), rect);
         let track = rect.shrink2(egui::vec2(7.0, 0.0));
         let to_t = |v: f64| if log { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min) };
         let from_t = |t: f64| if log { min * (max / min).powf(t) } else { min + t * (max - min) };

@@ -219,11 +219,8 @@ impl App {
         if let Some(y) = self.restore_scroll.take() {
             sa = sa.vertical_scroll_offset(y);
         }
-        #[cfg(feature = "dev")]
-        if let Some(b) = &self.bench {
-            if let Some(y) = b.scroll_y {
-                sa = sa.vertical_scroll_offset(y);
-            }
+        if let Some(y) = self.dev.scroll_to() {
+            sa = sa.vertical_scroll_offset(y);
         }
         (sa, asked)
     }
@@ -240,11 +237,7 @@ impl App {
             // The list can't scroll that far: stop rather than keep trying.
             self.glide_to = None;
         }
-        #[cfg(feature = "dev")]
-        if let Some(b) = &mut self.bench {
-            b.scroll_max = (out.content_size.y - out.inner_rect.height()).max(0.0);
-            b.scroll_now = out.state.clamped_offset().y;
-        }
+        self.dev.scrolled((out.content_size.y - out.inner_rect.height()).max(0.0), out.state.clamped_offset().y);
         if let Some(t) = clicks.tick {
             self.toggle_tick(t);
         }

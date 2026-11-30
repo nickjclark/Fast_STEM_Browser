@@ -54,15 +54,13 @@ use crate::pane::PanZoom;
 
 mod bar;
 #[cfg(feature = "dev")]
-mod bench;
+pub(crate) mod bench;
 mod detectors;
 mod full;
 mod menus;
 mod pattern;
 mod scan;
 
-#[cfg(feature = "dev")]
-pub(crate) use bench::FourDBench;
 pub(crate) use detectors::{Det, DetShape, NewDet};
 use detectors::{Part, first_detectors};
 use full::{FullJob, FullKey, FullOut};

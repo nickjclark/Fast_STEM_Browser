@@ -41,18 +41,14 @@ pub(crate) struct Args {
     pub(crate) select_name: Option<String>,
     /// Open the window off-screen and without taking the focus (for scripted runs).
     pub(crate) offscreen: bool,
-    /// The test and timing runs.
-    #[cfg(feature = "dev")]
+    /// The test and timing runs (none without the `dev` feature).
     pub(crate) dev: crate::dev::args::DevArgs,
 }
 
 impl Args {
     /// A test or benchmark run, which must not use the person's saved settings.
     pub(crate) fn scripted(&self) -> bool {
-        #[cfg(feature = "dev")]
-        return self.dev.scripted();
-        #[cfg(not(feature = "dev"))]
-        false
+        self.dev.scripted()
     }
 }
 
@@ -62,16 +58,6 @@ pub(crate) enum Cli {
     Help,
     Version,
 }
-
-/// The options moved to the dev build, for a clear message when one is given to the program
-/// people download.
-#[cfg(not(feature = "dev"))]
-const DEV_ONLY: &[&str] = &[
-    "--bench", "--bench-4d", "--bench-layers", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
-    "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
-    "--offscreen", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
-    "--columns", "--size",
-];
 
 pub(crate) const HELP: &str = "\
 Usage: fast_stem_browser [folder or file] [options]
@@ -100,14 +86,10 @@ pub(crate) fn parse(v: &[String]) -> Result<Cli, String> {
             "--integrated" => a.integrated = true,
             "--verbose" => a.verbose = true,
             o if o.starts_with("--") => {
-                #[cfg(feature = "dev")]
-                if let Some(used) = crate::dev::args::option(&mut a, o, &next) {
+                // The dev build's options; without the feature, a clear message for one of them.
+                if let Some(used) = crate::dev::args::option(&mut a, o, &next)? {
                     i += used + 1;
                     continue;
-                }
-                #[cfg(not(feature = "dev"))]
-                if DEV_ONLY.contains(&o) {
-                    return Err(format!("{o} is a test option, only in the dev build (see CONTRIBUTING.md)."));
                 }
                 return Err(format!("Unknown option {o}. See --help."));
             }
@@ -116,6 +98,7 @@ pub(crate) fn parse(v: &[String]) -> Result<Cli, String> {
         i += 1;
     }
     a.open = a.open.map(nav::tidy);
+    crate::dev::args::check(&a)?;
     Ok(Cli::Run(a))
 }
 
@@ -125,9 +108,7 @@ pub(crate) fn parse_args() -> Args {
     match parse(&v) {
         Ok(Cli::Run(a)) => a,
         Ok(Cli::Help) => {
-            println!("{} {}\n\n{HELP}", crate::identity::NAME, env!("CARGO_PKG_VERSION"));
-            #[cfg(feature = "dev")]
-            println!("\nThis is a dev build: its test options are listed in CONTRIBUTING.md.");
+            println!("{} {}\n\n{HELP}{}", crate::identity::NAME, env!("CARGO_PKG_VERSION"), crate::dev::args::HELP_NOTE);
             std::process::exit(0)
         }
         Ok(Cli::Version) => {
@@ -196,25 +177,5 @@ mod tests {
     fn an_unknown_option_is_a_mistake_not_a_path() {
         let e = run(&["--frobnicate", "folder"]).err().unwrap();
         assert!(e.contains("--frobnicate") && e.contains("--help"), "{e}");
-    }
-
-    #[cfg(not(feature = "dev"))]
-    #[test]
-    fn a_test_option_says_it_needs_the_dev_build() {
-        for o in ["--bench", "--screenshot", "--offscreen", "--open", "--cmap"] {
-            let e = run(&[o, "x"]).err().unwrap();
-            assert!(e.contains("dev build"), "{e}");
-        }
-    }
-
-    #[cfg(feature = "dev")]
-    #[test]
-    fn the_dev_build_reads_the_test_options() {
-        let Ok(Cli::Run(a)) = run(&["--bench", "out.json", "--select-name", "a.dm4", "--offscreen", "--size", "800x600", "folder"]) else { panic!() };
-        assert_eq!(a.dev.bench, Some(PathBuf::from("out.json")));
-        assert_eq!(a.select_name.as_deref(), Some("a.dm4"));
-        assert!(a.offscreen && a.scripted());
-        assert_eq!(a.size, Some((800.0, 600.0)));
-        assert!(a.paths.len() == 1 && a.paths[0].ends_with("folder"));
     }
 }

@@ -17,6 +17,10 @@ use fsb_save::IfExists;
 use crate::pane_export::{self, Panel, Wanted};
 use crate::App;
 
+// `--save-to` (dev build).
+#[cfg(feature = "dev")]
+pub(crate) mod scripts;
+
 /// What the options window is about to do.
 struct Dialog {
     /// What Save was chosen for. The dialogs and the save itself use only this.
@@ -108,16 +112,6 @@ enum Picking {
     Panels(Vec<Panel>),
 }
 
-/// `--save-to` (dev build): save once through the real path when the image is ready, then quit.
-#[cfg(feature = "dev")]
-struct SaveTest {
-    path: PathBuf,
-    kind: Kind,
-    what: What,
-    all_channels: bool,
-    t: Instant,
-}
-
 #[derive(Default)]
 pub struct SavePanel {
     dialog: Option<Dialog>,
@@ -126,8 +120,6 @@ pub struct SavePanel {
     /// Chosen in a right-click menu, to carry out once the frame has been drawn.
     wanted: Option<Wanted>,
     pub(crate) message: Option<(String, bool, Instant)>,
-    #[cfg(feature = "dev")]
-    test: Option<SaveTest>,
     quit_after: bool,
     /// The window was closed during a save: asking what to do.
     asking_close: bool,
@@ -154,22 +146,6 @@ fn on_close(saving: bool, stopping: bool, scripted: bool) -> OnClose {
 }
 
 impl SavePanel {
-    /// With `--save-to` (dev build), set to save once and quit.
-    #[cfg(feature = "dev")]
-    pub fn scripted(args: &crate::dev::args::DevArgs) -> Self {
-        let test = args.save_to.as_ref().map(|p| {
-            let e = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let kind = match e.as_str() {
-                "tif" | "tiff" => Kind::Tiff,
-                "png" => Kind::Png,
-                _ => Kind::Hspy,
-            };
-            let what = if args.save_original { What::Original } else { What::Processed };
-            SaveTest { path: p.clone(), kind, what, all_channels: args.save_all, t: Instant::now() }
-        });
-        SavePanel { test, ..Default::default() }
-    }
-
     pub fn busy(&self) -> bool {
         self.task.is_some() || self.picking.is_some()
     }
@@ -447,25 +423,6 @@ impl App {
 
     /// Once a frame: follow the dialog and the save, and draw their windows.
     pub(crate) fn save_step(&mut self, ctx: &egui::Context) {
-        // Scripted save (`--save-to`, dev build).
-        #[cfg(feature = "dev")]
-        if self.save.test.is_some() && self.save.task.is_none() {
-            let ready = self.shown_for_save().is_some() && self.layers.settled();
-            let late = self.save.test.as_ref().is_some_and(|t| t.t.elapsed() > Duration::from_secs(40));
-            if ready || late {
-                let t = self.save.test.take().unwrap();
-                self.save.quit_after = true;
-                if let Some(c) = self.capture() {
-                    self.begin_at(&c, t.kind, t.what, t.all_channels, TiffType::Own, true, false, t.path, IfExists::Refuse);
-                }
-                if self.save.task.is_none() {
-                    eprintln!("save test: nothing to save");
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(30));
-            }
-        }
         // The window's close button, during a save.
         if ctx.input(|i| i.viewport().close_requested()) {
             let scripted = self.save.quit_after;

@@ -1,13 +1,123 @@
-//! The dev build only (the `dev` feature): its command-line options, screenshots and the browsing
-//! benchmark, for scripted checks (`--screenshot`, `--bench`).
-//! Nothing here runs unless one of those options is given.
+//! The dev build only (the `dev` feature): its command-line options, screenshots, the browsing
+//! benchmark, and the hooks the window calls for the scripted checks (`--screenshot`, `--bench`,
+//! `--bench-layers`, ...). Nothing here runs unless one of those options is given.
+//!
+//! The window reaches the dev code only through these hooks: the `dev` field of `App`, the
+//! `dev_input`, `dev_frame_start` and `dev_frame_end` calls, `window_options`, `note_rect` and
+//! `trace`. The checks that read a part of the window's own state are kept beside that part, each
+//! behind one `cfg` line: `layers_ui/scripts.rs`, `measure_ui/scripts.rs`, `save_ui/scripts.rs`
+//! and `fourd_ui/bench.rs`, and the readers `spectrum_settled` and `Gpu::forget`. Without the
+//! feature, `off.rs` stands in for this module: the same hooks, doing nothing.
 
 use super::*;
+use std::fmt::Display;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 pub(crate) mod args;
+pub(crate) mod places;
 pub(crate) mod trace;
+
+use crate::fourd_ui::bench::FourDBench;
+use crate::layers_ui::scripts::{PcaBench, Script, VideoBench};
+use crate::save_ui::scripts::SaveTest;
+
+/// What the test and timing runs keep between frames: each is there only if its option was given.
+pub(crate) struct Dev {
+    /// `--bench`.
+    pub(crate) bench: Option<Bench>,
+    /// `--screenshot`.
+    pub(crate) shot: Option<Shot>,
+    /// Every image switch timed, for `--bench`.
+    pub(crate) switches: Vec<Switch>,
+    /// `--bench-layers`, `--bench-video` and `--bench-pca`.
+    pub(crate) script: Option<Script>,
+    pub(crate) video: Option<VideoBench>,
+    pub(crate) pca: Option<PcaBench>,
+    /// `--bench-4d`.
+    pub(crate) fourd: Option<FourDBench>,
+    /// `--save-to`.
+    pub(crate) save: Option<SaveTest>,
+}
+
+impl Dev {
+    pub(crate) fn new(a: &args::DevArgs) -> Dev {
+        Dev {
+            bench: a.bench.clone().map(Bench::new),
+            shot: a.shot.clone().map(Shot::new),
+            switches: vec![],
+            script: a.bench_layers.clone().map(Script::new),
+            video: a.bench_video.clone().map(VideoBench::new),
+            pca: a.bench_pca.clone().map(PcaBench::new),
+            fourd: a.bench_4d.clone().map(FourDBench::new),
+            save: SaveTest::new(a),
+        }
+    }
+
+    /// The folder was listed, in `ms`.
+    pub(crate) fn listed(&mut self, ms: f64) {
+        if let Some(b) = &mut self.bench {
+            b.listed(ms);
+        }
+    }
+
+    /// Where the benchmark wants the browser scrolled to, if anywhere.
+    pub(crate) fn scroll_to(&self) -> Option<f32> {
+        self.bench.as_ref().and_then(|b| b.scroll_y)
+    }
+
+    /// How far the browser can scroll, and where it is.
+    pub(crate) fn scrolled(&mut self, max: f32, now: f32) {
+        if let Some(b) = &mut self.bench {
+            b.scroll_max = max;
+            b.scroll_now = now;
+        }
+    }
+
+    /// An image switch was timed.
+    pub(crate) fn switched(&mut self, sw: Switch) {
+        self.switches.push(sw);
+    }
+}
+
+impl App {
+    /// Before the frame sees its input: the scripted checks' pointer and key events.
+    pub(crate) fn dev_input(&mut self, raw: &mut egui::RawInput) {
+        self.script_events(raw);
+    }
+
+    /// At the start of each frame: the browsing benchmark, which moves the selection, the scrolling
+    /// and the contrast before the frame is worked out.
+    pub(crate) fn dev_frame_start(&mut self, ctx: &egui::Context) {
+        self.bench_step(ctx);
+    }
+
+    /// At the end of each frame, once everything is drawn: the screenshot and the other checks.
+    pub(crate) fn dev_frame_end(&mut self, ctx: &egui::Context) {
+        self.shot_step(ctx);
+        self.measure_demo_step();
+        self.save_test_step(ctx);
+        self.bench_layers_step(ctx);
+        self.bench_video_step(ctx);
+        self.bench_pca_step(ctx);
+        self.bench_4d_step(ctx);
+        if self.dev.bench.is_some() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// The window's options: a timing run measures real frame times, not the monitor's refresh.
+pub(crate) fn window_options(a: &args::DevArgs, opts: &mut eframe::NativeOptions) {
+    if a.timed() {
+        opts.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
+}
+
+/// Where a control is, for the scripted checks (`places`).
+pub(crate) fn note_rect(name: impl Display, r: egui::Rect) {
+    places::note(name, r);
+}
 
 // ---------------------------------------------------------------- screenshots
 
@@ -43,7 +153,7 @@ impl App {
     /// Take the screenshot once the visible thumbnails are final and the image is drawn.
     pub(crate) fn shot_step(&mut self, ctx: &egui::Context) {
         let spec_ready = self.spectrum_settled();
-        let Some(s) = &mut self.shot else { return };
+        let Some(s) = &mut self.dev.shot else { return };
         if s.done.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -132,7 +242,6 @@ impl Bench {
     pub(crate) fn listed(&mut self, ms: f64) {
         self.res.insert("list_ms".into(), ms.into());
     }
-    pub(crate) fn frame(&mut self, _ui_ms: f64) {}
 }
 
 pub(crate) fn stats_json(v: &[f64]) -> serde_json::Value {
@@ -179,7 +288,7 @@ impl App {
     }
 
     pub(crate) fn bench_step(&mut self, ctx: &egui::Context) {
-        let Some(mut b) = self.bench.take() else { return };
+        let Some(mut b) = self.dev.bench.take() else { return };
         let now = Instant::now();
         let el = now.duration_since(b.t_step).as_secs_f64() * 1e3;
         b.step_frames += 1;
@@ -273,7 +382,7 @@ impl App {
                     next(&mut b, Step::Settle);
                     // Jump to the middle of the folder, first forgetting it: in a short folder the
                     // read-ahead holds it already, and the jump would not be cold.
-                    let n_before = self.switches.len();
+                    let n_before = self.dev.switches.len();
                     let to = self.order.len() / 2;
                     if Some(to) != self.sel {
                         if let Some(k) = self.entry_at(to).map(|e| e.key) {
@@ -288,10 +397,10 @@ impl App {
             Step::Settle => {
                 b.scroll_y = None;
                 if (self.pending.is_none() && self.shown.is_some() && el > 1500.0) || el > 10_000.0 {
-                    if let Some(sw) = self.switches.get(b.i) {
+                    if let Some(sw) = self.dev.switches.get(b.i) {
                         b.res.insert("jump_to_image_not_read_ahead".into(), serde_json::json!({"key_to_drawn_ms": sw.ms, "read_ms": sw.read_ms, "upload_ms": sw.upload_ms, "size": format!("{}x{}", sw.w, sw.h)}));
                     }
-                    b.switch_base = self.switches.len();
+                    b.switch_base = self.dev.switches.len();
                     next(&mut b, Step::FlickPaced);
                     b.next_at = Instant::now();
                 }
@@ -311,7 +420,7 @@ impl App {
                         b.i += 1;
                         b.next_at = now + Duration::from_millis(gap);
                     } else if self.pending.is_none() || el > 30_000.0 {
-                        let sw: Vec<Switch> = self.switches[b.switch_base..].to_vec();
+                        let sw: Vec<Switch> = self.dev.switches[b.switch_base..].to_vec();
                         let ms: Vec<f64> = sw.iter().map(|s| s.ms).collect();
                         let pre: Vec<f64> = sw.iter().filter(|s| s.preloaded).map(|s| s.ms).collect();
                         let cold: Vec<f64> = sw.iter().filter(|s| !s.preloaded).map(|s| s.ms).collect();
@@ -326,7 +435,7 @@ impl App {
                             "upload_ms": stats_json(&up), "read_ms": stats_json(&rd),
                         }));
                         if paced {
-                            b.switch_base = self.switches.len();
+                            b.switch_base = self.dev.switches.len();
                             next(&mut b, Step::FlickHeld);
                             b.next_at = Instant::now();
                         } else {
@@ -399,6 +508,6 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        self.bench = Some(b);
+        self.dev.bench = Some(b);
     }
 }

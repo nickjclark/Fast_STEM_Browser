@@ -198,9 +198,9 @@ pub(crate) fn report(l: &Log, release: Instant, content: u64, image_key: impl Fn
     let mut out = serde_json::json!({
         "moves_sent": moves,
         "previews_drawn": to_drawn.len(),
-        "move_to_preview_drawn_ms": crate::stats_json(&to_drawn),
-        "preview_engine_ms": crate::stats_json(&engine),
-        "preview_wait_for_frame_ms": crate::stats_json(&frame_wait),
+        "move_to_preview_drawn_ms": crate::dev::stats_json(&to_drawn),
+        "preview_engine_ms": crate::dev::stats_json(&engine),
+        "preview_wait_for_frame_ms": crate::dev::stats_json(&frame_wait),
         "cache_hits": l.got.iter().filter(|g| g.cached).count(),
         "passed_through": l.got.iter().filter(|g| g.passed_through).count(),
     });
