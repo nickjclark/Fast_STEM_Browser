@@ -1525,6 +1525,15 @@ fn mib_header(h: &[u8]) -> Result<(u64, [usize; 2], Px, bool), String> {
     Ok((size, [h, w], px, quad))
 }
 
+/// The rows found in the last few MIB files opened (frames before the first row, frames per row,
+/// the scan), by path, length and time of change: finding them reads every frame's header (0.2 s
+/// for the 65,000 of a 17 GB file, longer on a thumbnail's few threads), and the viewer opens a
+/// file for its thumbnail, its first picture and its hold. Only these numbers are kept, not the
+/// file: kept open, it couldn't be deleted or renamed.
+type MibRows = ((std::path::PathBuf, u64, Option<std::time::SystemTime>), (usize, usize, [usize; 2]));
+static MIB_ROWS: std::sync::Mutex<Vec<MibRows>> = std::sync::Mutex::new(Vec::new());
+const MIB_ROWS_KEPT: usize = 8;
+
 fn open_mib(path: &Path) -> Result<Cube, String> {
     // The headers through handles: a small read each (through a map, each touched a page of its
     // own: 1.8 s for the 65000 frames of a 16 GB file here, against 0.2 s).
@@ -1542,13 +1551,26 @@ fn open_mib(path: &Path) -> Result<Cube, String> {
     if n == 0 {
         return Err("no whole frame in the file".into());
     }
-    // Each frame's time, from its header, to find the rows.
-    let times: Vec<Option<f64>> = (0..n).into_par_iter().map_init(Vec::new, |buf, i| data.bytes(i as u64 * stride, hsize.min(200), buf).ok().and_then(mib_time)).collect();
-    let (skip, row, scan) = match mib_rows(&times) {
-        Some((skip, row)) => (skip, row, [(n - skip) / row, row - 1]),
+    // The file as it is now: one being written is read again once it has grown.
+    let key = (path.to_path_buf(), len, std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    let known = MIB_ROWS.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, r)| *r);
+    let (skip, row, scan) = match known {
+        Some(r) => r,
         None => {
-            let side = (n as f64).sqrt().round() as usize;
-            (0, if side * side == n { side } else { n }, if side * side == n { [side, side] } else { [1, n] })
+            // Each frame's time, from its header, to find the rows.
+            let times: Vec<Option<f64>> = (0..n).into_par_iter().map_init(Vec::new, |buf, i| data.bytes(i as u64 * stride, hsize.min(200), buf).ok().and_then(mib_time)).collect();
+            let r = match mib_rows(&times) {
+                Some((skip, row)) => (skip, row, [(n - skip) / row, row - 1]),
+                None => {
+                    let side = (n as f64).sqrt().round() as usize;
+                    (0, if side * side == n { side } else { n }, if side * side == n { [side, side] } else { [1, n] })
+                }
+            };
+            let mut kept = MIB_ROWS.lock().unwrap();
+            kept.retain(|(k, _)| k.0 != key.0);
+            kept.insert(0, (key, r));
+            kept.truncate(MIB_ROWS_KEPT);
+            r
         }
     };
     Ok(Cube { scan, det, px, scan_step: None, det_step: None, mask: None, quad, data, frames: Frames::Strided { first: hsize, stride, big: true, skip, row } })
@@ -1869,6 +1891,30 @@ mod tests {
             }
         }
         drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_merlin_file_that_grows_is_read_again() {
+        // 8-bit 2 x 2 frames without times: a square scan of them.
+        let dir = std::env::temp_dir().join(format!("stem_mib_grow_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grow.mib");
+        let frames = |n: usize| -> Vec<u8> {
+            let mut b = Vec::new();
+            for f in 0..n {
+                let mut h = format!("MQ1,{:06},00064,01,0002,0002,U08,   1x1", f + 1).into_bytes();
+                h.resize(64, b' ');
+                b.extend(h);
+                b.extend([f as u8; 4]);
+            }
+            b
+        };
+        std::fs::write(&path, frames(36)).unwrap();
+        assert_eq!(open(&path).unwrap().scan, [6, 6]);
+        assert_eq!(open(&path).unwrap().scan, [6, 6]);
+        std::fs::write(&path, frames(49)).unwrap();
+        assert_eq!(open(&path).unwrap().scan, [7, 7]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

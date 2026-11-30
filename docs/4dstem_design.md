@@ -43,6 +43,9 @@ Downloaded to `C:\STEM Viewer\reference` (not used by the viewer):
   the second pass on. Anywhere else (a share, a removable drive, Mac and Linux) it is never
   mapped, so a share that drops or a drive pulled out gives an error instead of ending the
   program.
+- A MIB file's scan rows are found from every frame's time, in its header (0.2 s for 65,000
+  frames); what was found is kept for the last 8 files, by path, length and time of change, as
+  the viewer opens a file for its thumbnail, its first picture and its hold.
 - `Cube::pass`: one pass over every frame, giving detector images and the mean pattern,
   without holding anything.
 - `Cube::hold`: every frame into memory, binned 1, 2, 4, 8 or 16 to fit (`bin_for`).
