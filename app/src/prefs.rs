@@ -297,6 +297,8 @@ pub(crate) struct Prefs {
     chosen: Option<PathBuf>,
     /// The folder dialog is open.
     picking: Option<Receiver<Option<PathBuf>>>,
+    /// Each folder's look (colour map, contrast, gamma, log), most recent last.
+    looks: Vec<(PathBuf, Value)>,
     written: String,
     next_check: Instant,
     jobs: Option<Sender<Job>>,
@@ -324,6 +326,7 @@ impl Prefs {
             count: None,
             chosen: if scripted { None } else { chosen_dir() },
             picking: None,
+            looks: vec![],
             written: String::new(),
             next_check: Instant::now(),
             jobs: Some(jobs),
@@ -352,6 +355,9 @@ impl App {
         if self.args.layers.is_empty() {
             self.layers.wait_for(&v["layers"]);
         }
+        self.prefs.looks = v["folder_looks"].as_array().map_or(vec![], |a| {
+            a.iter().filter_map(|e| Some((PathBuf::from(e[0].as_str()?), e[1].clone()))).collect()
+        });
         self.prefs.recent = v["recent"].as_array().map_or(vec![], |a| a.iter().filter_map(|s| s.as_str()).map(PathBuf::from).take(MAX_RECENT).collect());
         let view = &v["view"];
         let flag = |k: &str| view[k].as_bool();
@@ -408,20 +414,60 @@ impl App {
     }
 
     pub(crate) fn note_opened(&mut self, dir: &Path) {
+        if self.prefs.remember {
+            // The folder left keeps the look it had; the one opened gets its own back, if it has
+            // one (otherwise the look carries on).
+            if let Some(old) = self.prefs.last.clone().filter(|o| o != dir) {
+                let v = self.look_json();
+                keep_look(&mut self.prefs.looks, &old, v);
+            }
+            if let Some(v) = self.prefs.looks.iter().find(|(k, _)| k == dir).map(|(_, v)| v.clone()) {
+                self.apply_look(&v);
+            }
+        }
         self.prefs.last = Some(dir.to_path_buf());
         if self.prefs.remember {
             add_recent(&mut self.prefs.recent, dir);
         }
     }
 
+    /// The image's look, as kept for a folder.
+    fn look_json(&self) -> Value {
+        let l = &self.disp.image;
+        json!({"colormap": l.cmap.key(), "black": l.lo_pct, "white": l.hi_pct, "gamma": l.gamma, "log": l.log})
+    }
+
+    fn apply_look(&mut self, v: &Value) {
+        let l = &mut self.disp.image;
+        if self.args.cmap.is_none() {
+            if let Some(c) = v["colormap"].as_str().and_then(Colormap::from_key).filter(|c| c.family() == Family::Sequential) {
+                l.cmap = c;
+            }
+        }
+        let num = |k: &str| v[k].as_f64().filter(|x| x.is_finite()).map(|x| x as f32);
+        if let (Some(lo), Some(hi)) = (num("black"), num("white")) {
+            (l.lo_pct, l.hi_pct) = (lo.clamp(0.0, 100.0), hi.clamp(0.0, 100.0));
+        }
+        if let Some(g) = num("gamma") {
+            l.gamma = g.clamp(0.2, 3.0);
+        }
+        l.log = v["log"].as_bool().unwrap_or(false);
+    }
+
     fn settings_json(&self) -> String {
         let text = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let mut kept = self.prefs.looks.clone();
+        if let Some(d) = &self.prefs.last {
+            keep_look(&mut kept, d, self.look_json());
+        }
+        let looks: Vec<Value> = kept.iter().map(|(k, v)| json!([text(k), v])).collect();
         let v = json!({
             "version": 1,
             "last_folder": self.prefs.last.as_ref().map(text),
             "recent": self.prefs.recent.iter().map(text).collect::<Vec<_>>(),
             "last_file": self.sel_entry().map(|e| e.path.clone()).or_else(|| self.prefs.last_file.clone()).as_ref().map(text),
             "layers": self.layers.saved_json(),
+            "folder_looks": looks,
             "view": {
                 "grid": self.grid,
                 "columns": self.grid_cols,
@@ -659,6 +705,18 @@ impl App {
     }
 }
 
+/// Most folders whose look is kept.
+const MAX_LOOKS: usize = 100;
+
+/// `dir`'s look, kept as the most recent; the oldest dropped past `MAX_LOOKS`.
+fn keep_look(looks: &mut Vec<(PathBuf, Value)>, dir: &Path, v: Value) {
+    looks.retain(|(k, _)| k != dir);
+    looks.push((dir.to_path_buf(), v));
+    if looks.len() > MAX_LOOKS {
+        looks.remove(0);
+    }
+}
+
 fn add_recent(list: &mut Vec<PathBuf>, dir: &Path) {
     list.retain(|d| d != dir);
     list.insert(0, dir.to_path_buf());
@@ -668,6 +726,19 @@ fn add_recent(list: &mut Vec<PathBuf>, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_folder_keeps_one_look_and_the_oldest_go_first() {
+        let mut looks = vec![];
+        for i in 0..MAX_LOOKS + 5 {
+            keep_look(&mut looks, Path::new(&format!("/f{i}")), json!(i));
+        }
+        assert_eq!(looks.len(), MAX_LOOKS);
+        assert_eq!(looks[0].0, PathBuf::from("/f5"));
+        keep_look(&mut looks, Path::new("/f5"), json!("again"));
+        assert_eq!(looks.len(), MAX_LOOKS);
+        assert_eq!(looks.last().unwrap(), &(PathBuf::from("/f5"), json!("again")));
+    }
 
     #[test]
     fn the_settings_folder_follows_the_operating_system() {

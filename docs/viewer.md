@@ -517,7 +517,10 @@ Thumbnails are kept in memory until the viewer closes. Both options are off to s
   with the image you had selected. The filters on the image on screen when you closed go back on
   that image, but only in the same build of the viewer (a rebuilt or updated program starts with
   none), and only if every one of them still fits what its filter takes; otherwise there are no
-  filters at all. Slow filters such as Patch-PCA start by themselves when they come back.
+  filters at all. Slow filters such as Patch-PCA start by themselves when they come back. Each
+  folder (up to the last 100) also keeps the image's look: colour map, black and white, gamma and
+  log scale, which come back when you open it again; a folder opened for the first time keeps the
+  look you had.
 - **Save thumbnails to disk** makes folders you've seen before quicker to show. **Empty saved
   thumbnails** deletes them.
 
