@@ -210,26 +210,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
             _ => {}
         }
     }
-    let maker = FrameMaker::new(r, total, cancel.clone())?;
-    let say = |done: usize, what: &str| *status.lock().unwrap() = (done as f64 / list.len() as f64, what.to_string());
-    say(0, "Making frame 1");
-    let first = maker.frame(list[0])?;
-    let (lo, hi) = match r.look.percentiles {
-        Some((low, high)) => render::percentiles(&first, low, high).map_err(err)?,
-        None => (r.look.lo, r.look.hi),
-    };
-    let opt = RenderOptions { colormap: r.look.colormap, contrast: Contrast::Range { min: lo, max: hi }, gamma: r.look.gamma as f64, scale_bar: bar, frame: 0 };
-    let draw = |f: usize, d: &[f32]| -> Result<RgbaImage, String> {
-        let mut s = Signal::image("frame", h, w, d);
-        if !src.x.unit.is_empty() {
-            s = s.calibrated(src.x.scale, &src.x.unit);
-        }
-        let mut im = render::render(&s, &opt).map_err(err)?;
-        if let Some((t0, dt, _)) = clock {
-            render::draw_label(&mut im, &time_label(t0 + dt * f as f64, dt * o.step.max(1) as f64), Corner::TopLeft).map_err(err)?;
-        }
-        Ok(im)
-    };
+    // Before any frame is made, so a name in use stops it at once.
     let mut sink = match o.format {
         VideoFormat::Gif => {
             let palette = Palette::for_colormap(r.look.colormap.lut());
@@ -249,6 +230,26 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
             }
             Sink::Png { paths, scale: src.x.scale, unit: src.x.unit.clone(), written: Written(Mutex::new(Vec::new())) }
         }
+    };
+    let maker = FrameMaker::new(r, total, cancel.clone())?;
+    let say = |done: usize, what: &str| *status.lock().unwrap() = (done as f64 / list.len() as f64, what.to_string());
+    say(0, "Making frame 1");
+    let first = maker.frame(list[0])?;
+    let (lo, hi) = match r.look.percentiles {
+        Some((low, high)) => render::percentiles(&first, low, high).map_err(err)?,
+        None => (r.look.lo, r.look.hi),
+    };
+    let opt = RenderOptions { colormap: r.look.colormap, contrast: Contrast::Range { min: lo, max: hi }, gamma: r.look.gamma as f64, scale_bar: bar, frame: 0 };
+    let draw = |f: usize, d: &[f32]| -> Result<RgbaImage, String> {
+        let mut s = Signal::image("frame", h, w, d);
+        if !src.x.unit.is_empty() {
+            s = s.calibrated(src.x.scale, &src.x.unit);
+        }
+        let mut im = render::render(&s, &opt).map_err(err)?;
+        if let Some((t0, dt, _)) = clock {
+            render::draw_label(&mut im, &time_label(t0 + dt * f as f64, dt * o.step.max(1) as f64), Corner::TopLeft).map_err(err)?;
+        }
+        Ok(im)
     };
     // Several frames at a time are drawn and compressed together.
     let per_frame = w * h * 10;

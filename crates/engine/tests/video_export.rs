@@ -156,6 +156,11 @@ fn a_series_saves_as_numbered_png_frames_and_never_over_old_ones() {
     let again = run(&request(&file, &out, false), &options(VideoFormat::PngFrames, 0, 3, 1));
     assert!(again.unwrap_err().contains("clip_0001.png"));
     assert_eq!(std::fs::read_dir(out.parent().unwrap()).unwrap().count(), FRAMES);
+    // A cancelled save leaves no frames.
+    let other = d.join("other.png");
+    let stopped = series::run(&request(&file, &other, false), &options(VideoFormat::PngFrames, 0, 3, 1), Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new((0.0, String::new()))));
+    assert_eq!(stopped.unwrap_err(), "Cancelled");
+    assert!(!d.join("other_0001.png").exists());
     let _ = std::fs::remove_dir_all(&d);
 }
 
