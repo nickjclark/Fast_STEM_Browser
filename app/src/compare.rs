@@ -230,7 +230,7 @@ impl Side {
     pub fn pixels(&self, raw: &Arc<Loaded>, nm_per_px: Option<f64>) -> Option<(u64, Pixels)> {
         let (w, h) = (raw.meta.w, raw.meta.h);
         if let Some(q) = self.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
-            return Some((q.version | 1 << 60, Pixels { data: q.plane.data.clone(), offset: 0, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px }));
+            return Some((q.version | 1 << 60, Pixels { data: q.plane.data.buffer().0.clone(), offset: q.plane.data.buffer().1, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px }));
         }
         if let Some(f) = &self.full {
             let own = Arc::ptr_eq(f, raw);
@@ -410,7 +410,7 @@ impl Compare {
                 channel: 0,
                 path: template.path.clone(),
                 meta,
-                data: plane.data,
+                data: plane.data.to_arc(),
                 nframes: 1,
                 small,
                 small_wh,

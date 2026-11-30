@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use crate::layers_ui::filter_ui::FilterUi;
 use fsb_engine::layers::ImageInfo;
 use fsb_engine::layers::tool_data::{Chart, Series};
 use fsb_engine::loader::Loaded;
@@ -324,6 +325,9 @@ impl N2vUi {
         }
     }
 }
+
+/// Noise2Void is added from its view, where it is trained.
+pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), ..FilterUi::NONE };
 
 impl App {
     pub(crate) fn open_n2v(&mut self) {

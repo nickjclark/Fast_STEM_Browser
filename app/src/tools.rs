@@ -201,15 +201,15 @@ impl App {
             if !f.available(&info) {
                 continue;
             }
-            // Noise2Void is trained in a view of its own, which adds the filter.
-            let n2v = f.id() == "noise2void";
-            let item = ui.button(if n2v { "Noise2Void…" } else { f.name() });
+            // A filter added from a view of its own opens that view (Noise2Void, trained there).
+            let item = ui.button(crate::layers_ui::add_label(f.as_ref()));
             self.layers.note_rect(&format!("add_{}", f.id()), item.rect);
             if item.clicked() {
-                if n2v {
-                    self.open_n2v();
-                } else {
-                    self.add_layer(f.clone());
+                match crate::layers_ui::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
+                    Some(open) => open(self),
+                    None => {
+                        self.add_layer(f.clone());
+                    }
                 }
                 ui.close();
             }

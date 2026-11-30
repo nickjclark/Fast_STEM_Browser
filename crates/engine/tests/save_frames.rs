@@ -273,7 +273,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         pixel_size: None,
         own_type: "uint16".into(),
     };
-    let rs = c.each_bragg_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
+    let rs = c.each_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
     assert_eq!(rs.len(), 4);
     for r in &rs {
         run(r).unwrap();

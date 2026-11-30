@@ -390,7 +390,8 @@ impl App {
         }
         let id = (raw.key, raw.channel, f);
         if self.past_frame.as_ref().is_none_or(|x| x.0 != id) {
-            self.past_frame = Some((id, Arc::new(raw.data[f * w * h..(f + 1) * w * h].to_vec())));
+            // Where it lies in the series: not copied on the window's thread.
+            self.past_frame = Some((id, fsb_engine::layers::PlaneData::frame(raw.data.clone(), f * w * h, w * h)));
         }
         let data = self.past_frame.as_ref()?.1.clone();
         let mut o = *u;

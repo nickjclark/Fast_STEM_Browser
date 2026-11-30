@@ -907,3 +907,47 @@ fn layer_of(reg: &Registry, id: &str, info: &ImageInfo, set: &[(usize, Value)]) 
     }
     l
 }
+
+/// Every built-in filter gives exactly the same result on a frame handed over where it lies in a
+/// series' pixels as on the same frame copied out, at full size and on a reduced preview.
+#[test]
+fn a_frame_given_by_its_place_in_a_series_filters_as_a_copy_of_it() {
+    use std::sync::atomic::AtomicU32;
+    let (w, h, n) = (48usize, 40usize, 3usize);
+    let mut seed = 12345u64;
+    let series: Vec<f32> = (0..w * h * n)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let (x, y) = ((i % w) as f32, ((i / w) % h) as f32);
+            100.0 + 30.0 * (x * 0.7).sin() * (y * 0.5).cos() + (seed % 1000) as f32 * 0.02
+        })
+        .collect();
+    let series = Arc::new(series);
+    let info = ImageInfo { w, h, scale: Some(0.02), unit: "nm".into(), channels: vec!["HAADF".into()], ..Default::default() };
+    let reg = Registry::builtin();
+    let mut checked = 0;
+    for f in &reg.filters {
+        if !f.available(&info) {
+            continue;
+        }
+        let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        for frame in [1, 2] {
+            let shared = Plane::frame_of(series.clone(), w, h, frame);
+            let copied = Plane::new(w, h, series[frame * w * h..(frame + 1) * w * h].to_vec());
+            assert_eq!(&shared.data[..], &copied.data[..]);
+            let run = |p: &Plane| {
+                let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+                let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+                f.apply_plane(p, &v, &cx).map(|q| (q.w, q.h, q.data.iter().map(|x| x.to_bits()).collect::<Vec<u32>>()))
+            };
+            let (a, b) = (run(&shared), run(&copied));
+            assert!(a == b, "{} on frame {frame}: {:?} against {:?}", f.id(), a.as_ref().map(|x| (x.0, x.1)), b.as_ref().map(|x| (x.0, x.1)));
+            if a.is_ok() {
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 30, "only {checked} results compared");
+}

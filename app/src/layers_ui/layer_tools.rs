@@ -6,12 +6,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, pca_layer};
+use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, WeakData, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
+use super::filter_ui;
 use super::rows::OpenLayer;
 use super::tool_plots;
 use crate::App;
@@ -33,8 +34,8 @@ fn wants_data(f: &dyn Filter) -> bool {
 struct DataKey {
     source: (u64, usize, usize),
     layer: u64,
-    input: Weak<Vec<f32>>,
-    output: Option<Weak<Vec<f32>>>,
+    input: WeakData,
+    output: Option<WeakData>,
     settings: String,
     /// A slow layer stores what it found just after its last result, so look again when it stops.
     running: bool,
@@ -43,11 +44,11 @@ struct DataKey {
 impl PartialEq for DataKey {
     fn eq(&self, o: &Self) -> bool {
         let same_output = match (&self.output, &o.output) {
-            (Some(a), Some(b)) => a.ptr_eq(b),
+            (Some(a), Some(b)) => a == b,
             (None, None) => true,
             _ => false,
         };
-        self.source == o.source && self.layer == o.layer && self.running == o.running && self.settings == o.settings && same_output && self.input.ptr_eq(&o.input)
+        self.source == o.source && self.layer == o.layer && self.running == o.running && self.settings == o.settings && same_output && self.input == o.input
     }
 }
 
@@ -129,13 +130,14 @@ impl LayerTools {
 impl App {
     /// The selected layer has extras that need its input or output pixels.
     pub(crate) fn layer_tools_active(&self) -> bool {
-        self.open_layer().is_some_and(|o| o.filter.id() == "bragg" || wants_data(o.filter.as_ref()))
+        self.open_layer().is_some_and(|o| filter_ui::of(o.filter.as_ref()).is_some_and(|x| x.step.is_some()) || wants_data(o.filter.as_ref()))
     }
 
     /// Each frame: keep what the selected layer's extras need up to date.
     pub(crate) fn layer_tools_step(&mut self, ctx: &egui::Context) {
-        let bragg = self.open_layer().filter(|o| o.filter.id() == "bragg").map(|o| (o.id, o.k));
-        self.layers.extras.bragg.follow(bragg);
+        for every_frame in filter_ui::all().iter().filter_map(|x| x.every_frame) {
+            every_frame(self);
+        }
         let Some(o) = self.open_layer() else {
             if let Some(j) = &self.layers.extras.data_job {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -150,8 +152,8 @@ impl App {
             let layers = self.layers.stacks.get(&o.k).map(|s| s.layers.clone()).unwrap_or_default();
             self.layers.engine.layer_planes(&src, &layers, o.id)
         };
-        if o.filter.id() == "bragg" {
-            self.bragg_step(ctx, planes.as_ref().map(|x| &x.0));
+        if let Some(step) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.step) {
+            step(self, ctx, planes.as_ref().map(|x| &x.0));
         }
         self.update_data(ctx, &o, src.id, planes.as_ref());
     }
@@ -203,8 +205,8 @@ impl App {
         let key = DataKey {
             source,
             layer: o.id,
-            input: Arc::downgrade(&input.data),
-            output: if overlay { None } else { output.as_ref().map(|x| Arc::downgrade(&x.data)) },
+            input: input.data.downgrade(),
+            output: if overlay { None } else { output.as_ref().map(|x| x.data.downgrade()) },
             settings: format!("{:?}", o.vals),
             running,
         };
@@ -240,11 +242,8 @@ impl App {
         let p = self.pal;
         let mut edited = false;
         let mut dragging = false;
-        if o.filter.id() == "bragg" {
-            edited |= self.bragg_rows(ui, o);
-        }
-        if o.filter.id() == "gpa" {
-            edited |= self.gpa_rows(ui, o);
+        if let Some(rows) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.rows) {
+            edited |= rows(self, ui, o);
         }
         if o.filter.fft_overlay() {
             ui.add_space(6.0);
@@ -415,24 +414,28 @@ mod tests {
         }
         assert!(!wants_data(reg.get("gaussian").unwrap().as_ref()));
     }
-    use fsb_engine::layers::Value;
+    use fsb_engine::layers::{PlaneData, Value};
 
     #[test]
     fn data_is_asked_for_again_only_when_something_changed() {
-        let (a, b) = (Arc::new(vec![0f32; 4]), Arc::new(vec![0f32; 4]));
-        let key = DataKey { source: (1, 0, 0), layer: 7, input: Arc::downgrade(&a), output: Some(Arc::downgrade(&b)), settings: format!("{:?}", vec![Value::Num(f64::NAN)]), running: false };
+        let (a, b) = (PlaneData::from(vec![0f32; 4]), PlaneData::from(vec![0f32; 4]));
+        let key = DataKey { source: (1, 0, 0), layer: 7, input: a.downgrade(), output: Some(b.downgrade()), settings: format!("{:?}", vec![Value::Num(f64::NAN)]), running: false };
         // Auto is stored as NaN, which must still count as the same setting.
         let same = DataKey { settings: format!("{:?}", vec![Value::Num(f64::NAN)]), ..key.clone() };
         assert!(key == same);
         assert!(key != DataKey { running: true, ..key.clone() }, "a slow layer finishing counts");
-        assert!(key != DataKey { input: Arc::downgrade(&b), ..key.clone() });
+        assert!(key != DataKey { input: b.downgrade(), ..key.clone() });
         assert!(key != DataKey { output: None, ..key.clone() });
         assert!(key != DataKey { settings: "other".into(), ..key.clone() });
         // A key holds its image's address, so a new image can't be mistaken for a freed one.
         let (kept, old) = (key.clone(), a.as_ptr());
         drop(a);
-        let fresh = Arc::new(vec![0f32; 4]);
-        assert!(kept != DataKey { input: Arc::downgrade(&fresh), ..kept.clone() });
+        let fresh = PlaneData::from(vec![0f32; 4]);
+        assert!(kept != DataKey { input: fresh.downgrade(), ..kept.clone() });
         let _ = old;
+        // Two frames of one series are two images.
+        let series = Arc::new(vec![0f32; 8]);
+        let (f0, f1) = (PlaneData::frame(series.clone(), 0, 4), PlaneData::frame(series, 4, 4));
+        assert!(DataKey { input: f0.downgrade(), ..kept.clone() } != DataKey { input: f1.downgrade(), ..kept.clone() });
     }
 }

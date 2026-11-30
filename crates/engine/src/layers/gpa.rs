@@ -19,7 +19,7 @@ use rayon::prelude::*;
 use realfft::num_complex::Complex;
 
 use super::tool_data::{Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, Link, Offer, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
 
 type C = Complex<f32>;
 
@@ -419,6 +419,10 @@ impl Filter for Gpa {
     }
     fn id(&self) -> &'static str {
         "gpa"
+    }
+    /// Its two spots are the first lattice in the stack, from a Bragg filter switched on or off.
+    fn links(&self) -> &'static [Link] {
+        &[Link { setting: SPOTS, takes: Offer::Lattice }]
     }
     fn name(&self) -> &'static str {
         "Strain (GPA)"

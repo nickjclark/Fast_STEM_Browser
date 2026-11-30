@@ -408,7 +408,7 @@ impl Channels for FrameChannels {
 /// failure is returned. Slow layers run only if `run_slow` is set.
 pub fn process_frame(src: &VideoSource, layers: &[Layer], f: usize, store: &ChannelStore, stop: &Stop, run_slow: bool) -> Result<(Arc<Vec<f32>>, Option<LayerFailure>), Cancelled> {
     let (w, h) = (src.info.w, src.info.h);
-    let input = Plane::new(w, h, src.data[f * w * h..(f + 1) * w * h].to_vec());
+    let input = Plane::frame_of(src.data.clone(), w, h, f);
     let chans = FrameChannels { store: store.clone(), path: src.path.clone(), frame: f };
     process_plane(input, &src.info, layers, &chans, stop, run_slow, false)
 }
@@ -462,7 +462,7 @@ pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &d
         }
         levels.push(cur.clone());
     }
-    Ok((cur.data, error))
+    Ok((cur.data.to_arc(), error))
 }
 
 fn worker(sh: Arc<Shared>) {

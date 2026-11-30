@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value, bragg};
+use fsb_engine::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value};
 
 /// How long an image has to stay on screen before its layers start. A held key changes image
 /// faster than this, so it never starts work that would only be thrown away.
@@ -21,9 +21,6 @@ pub const VIDEO_QUIET: Duration = Duration::from_millis(500);
 /// How long an image has to stay on screen before slow layers that came with it start by themselves.
 pub const SLOW_QUIET: Duration = Duration::from_secs(1);
 
-/// The settings of a filter that come from what the file recorded.
-const MAINS_TIMES: [usize; 2] = [5, 6];
-const MAINS_SYNC: usize = 7;
 
 /// An image: its file key and channel.
 type ImageId = (u64, usize);
@@ -131,26 +128,10 @@ pub fn carried_layer(l: &Layer, from: &ImageInfo, to: &ImageInfo, parked: bool) 
     let mut out = Layer::new(l.filter.clone(), to);
     if from_defs.len() == to_defs.len() && l.params.len() == to_defs.len() {
         out.params = (0..to_defs.len()).map(|i| carried_value(i, &from_defs[i], &to_defs[i], &l.params[i], from, to)).collect();
-        if l.filter.id() == "mains" {
-            // What this file recorded wins over anything typed for another file.
-            for i in MAINS_TIMES {
-                if to_defs[i].default.num() > 0.0 {
-                    out.params[i] = to_defs[i].default.clone();
-                }
-            }
-            if to.timing.line_sync.is_some() {
-                out.params[MAINS_SYNC] = to_defs[MAINS_SYNC].default.clone();
-            }
-        }
     }
-    // Bragg: spots picked one by one stay with their image; its lattices come along, switched off
-    // until Fit snaps them onto this image's spots (Nick, 28 Nov).
-    let mut unfitted = false;
-    if l.filter.id() == "bragg" && l.params.len() > bragg::OBJECTS {
-        let lattices: Vec<bragg::Object> = bragg::objects(&l.params[bragg::OBJECTS]).into_iter().filter(|o| matches!(o.shape, bragg::Shape::Lattice(_))).collect();
-        unfitted = !lattices.is_empty();
-        out.params[bragg::OBJECTS] = bragg::to_value(&lattices);
-    }
+    // The filter's own say: Mains takes this file's scan timing; Bragg's lattices wait switched
+    // off until Fit snaps them onto this image's spots.
+    let unfitted = l.filter.carry(&l.params, &mut out.params, to);
     let can_run = l.filter.available(to);
     out.on = (l.on || parked) && can_run && !unfitted;
     let parks = (l.on || parked) && !can_run;
@@ -267,7 +248,7 @@ impl Follow {
 mod tests {
     use super::*;
     use fsb_engine::layers::Registry;
-    use fsb_engine::layers::bragg::OBJECTS as BRAGG_SPOTS;
+    use fsb_engine::layers::bragg::{self, OBJECTS as BRAGG_SPOTS};
     use fsb_engine::reader::ScanTiming;
 
     fn image(w: usize, nm: Option<f64>) -> ImageInfo {

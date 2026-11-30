@@ -256,7 +256,7 @@ struct Shared {
 /// when it is also a side, were worked out again for every result (the shrunk copy 60-120 ms a
 /// side at 16k).
 struct SideStats {
-    data: std::sync::Weak<Vec<f32>>,
+    data: super::WeakData,
     full: bool,
     sorted: Vec<f32>,
     hist: Vec<u32>,
@@ -271,14 +271,14 @@ const SIDES_KEPT: usize = 4;
 fn side_stats(sh: &Shared, plane: &Plane, full: bool) -> Arc<SideStats> {
     {
         let mut kept = sh.sides.lock().unwrap();
-        kept.retain(|k| k.data.strong_count() > 0);
-        if let Some(k) = kept.iter().find(|k| k.full == full && k.data.upgrade().is_some_and(|d| Arc::ptr_eq(&d, &plane.data))) {
+        kept.retain(|k| k.data.alive());
+        if let Some(k) = kept.iter().find(|k| k.full == full && k.data.is(&plane.data)) {
             return k.clone();
         }
     }
     let (sorted, hist, hist_range) = display_stats(&plane.data, if full { 1 << 18 } else { 1 << 16 });
     let small = if full { crate::loader::shrink4(&plane.data, plane.w, plane.h, 1) } else { (Vec::new(), (0, 0)) };
-    let k = Arc::new(SideStats { data: Arc::downgrade(&plane.data), full, sorted, hist, hist_range, small });
+    let k = Arc::new(SideStats { data: plane.data.downgrade(), full, sorted, hist, hist_range, small });
     let mut kept = sh.sides.lock().unwrap();
     kept.insert(0, k.clone());
     kept.truncate(SIDES_KEPT);
@@ -914,6 +914,9 @@ fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [us
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
+    // A result no layer changed is a frame of the file's series: copied here, off the window's
+    // thread, as the window keeps it as an image of its own.
+    let plane = plane.owned();
     let ms = req.at.elapsed().as_secs_f64() * 1e3;
     let keys = chain(req, &sh.slow.lock().unwrap());
     let notes = layer_notes(sh, req, &keys);

@@ -14,16 +14,17 @@
 //! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::layers::bragg`).
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use fsb_engine::fmt_len;
 use fsb_engine::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Seed, fit_lattice, kind_of_pair, moire, spacing_and_angle};
 use fsb_engine::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
 use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{ImageInfo, Plane, Stop, Value};
+use fsb_engine::layers::{ImageInfo, Plane, Stop, Value, WeakData};
 use fsb_engine::measure::Scale;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
+use super::filter_ui::FilterUi;
 use super::layer_views::contrast_colours;
 use super::rows::OpenLayer;
 use crate::App;
@@ -94,11 +95,11 @@ struct Hit {
 #[derive(Default)]
 pub(crate) struct BraggUi {
     /// The FFT of the layer's input, for snapping, and the image it is of.
-    map: Option<(Weak<Vec<f32>>, Arc<FftMap>)>,
-    job: Option<(Weak<Vec<f32>>, Receiver<Option<FftMap>>)>,
+    map: Option<(WeakData, Arc<FftMap>)>,
+    job: Option<(WeakData, Receiver<Option<FftMap>>)>,
     /// The image whose FFT couldn't be made (under 16 px a side, or no numbers in it): not tried
     /// again every frame, which started a thread a frame and kept the window redrawing.
-    failed: Option<Weak<Vec<f32>>>,
+    failed: Option<WeakData>,
     /// Clicks made before the FFT was ready, with the tool they were made with.
     pending: Vec<([f64; 2], f64, Tool)>,
     pub(crate) tool: Tool,
@@ -313,10 +314,20 @@ fn fitted(map: &FftMap, seed: &Seed, order: i32) -> Result<[[f64; 2]; 2], String
     fit_lattice(map, seed, &opts).map(|f| [f.g1, f.g2]).map_err(|e| e.reason)
 }
 
+/// The window's extras for Bragg filtering.
+pub(super) const FILTER_UI: FilterUi = FilterUi { id: "bragg", every_frame: Some(App::bragg_follow), step: Some(App::bragg_step), rows: Some(App::bragg_rows), ..FilterUi::NONE };
+
 impl App {
     /// The selected layer, if it is Bragg filtering.
     fn bragg_open(&self) -> Option<OpenLayer> {
         self.open_layer().filter(|o| o.filter.id() == "bragg")
+    }
+
+    /// Each frame: when the Bragg layer selected or its image changes, a shape half placed or
+    /// dragged is given up.
+    fn bragg_follow(&mut self) {
+        let owner = self.bragg_open().map(|o| (o.id, o.k));
+        self.layers.extras.bragg.follow(owner);
     }
 
     /// Each frame: keep the FFT used for snapping up to date, and place clicks that were waiting
@@ -341,8 +352,8 @@ impl App {
             }
         }
         let Some(input) = input else { return };
-        let key = Arc::downgrade(&input.data);
-        let current = |k: &Weak<Vec<f32>>| k.ptr_eq(&key);
+        let key = input.data.downgrade();
+        let current = |k: &WeakData| *k == key;
         if b.map.as_ref().is_some_and(|m| current(&m.0)) {
             let clicks = std::mem::take(&mut b.pending);
             for (at, rho, tool) in clicks {

@@ -9,7 +9,7 @@ use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Published, SlowStatus, 
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::filters::{show_len, show_period};
 use fsb_engine::layers::video::{self, Video, VideoSource};
-use fsb_engine::layers::{Filter, ImageInfo, Kind, Layer, LayerView, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, bragg, pca_layer};
+use fsb_engine::layers::{self, Filter, ImageInfo, Kind, Layer, LayerView, OpensOn, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, pca_layer};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -20,6 +20,7 @@ use crate::{App, Args, view};
 
 pub(crate) mod follow;
 mod bragg_ui;
+pub(crate) mod filter_ui;
 mod gpa_ui;
 mod nodes;
 mod rows;
@@ -324,7 +325,7 @@ impl LayerPanel {
             // A layer just selected opens on the view that suits it.
             if changed {
                 if let Some(l) = self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == *one)) {
-                    self.cmp.mode = opens_on(l.filter.id());
+                    self.cmp.mode = opens_on(l.filter.as_ref());
                 }
             }
         } else {
@@ -508,7 +509,7 @@ impl LayerPanel {
             o.sw = 0;
             o.sh = 0;
             o.smooth = (step > 1) as u32;
-            return Some(view::Overlay { w: pw, h: ph, data, version: v.version | 1 << 63, u: o });
+            return Some(view::Overlay { w: pw, h: ph, data: data.into(), version: v.version | 1 << 63, u: o });
         }
         let p = self.preview.as_ref()?;
         let (w, h) = (p.plane.w as u32, p.plane.h as u32);
@@ -562,7 +563,7 @@ impl LayerPanel {
                 return (v.version | 1 << 62, Pixels { data: v.data.clone(), offset: 0, w, h, step: 1, nm_per_px });
             }
             if let Some(q) = self.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
-                return (q.version | 1 << 61, Pixels { data: q.plane.data.clone(), offset: 0, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px });
+                return (q.version | 1 << 61, Pixels { data: q.plane.data.buffer().0.clone(), offset: q.plane.data.buffer().1, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px });
             }
             if let Some(f) = &self.full {
                 return (f.key, Pixels { data: f.data.clone(), offset: 0, w, h, step: 1, nm_per_px });
@@ -798,7 +799,7 @@ impl LayerPanel {
             channel: 0,
             path: template.path.clone(),
             meta,
-            data: p.plane.data,
+            data: p.plane.data.to_arc(),
             nframes: 1,
             small,
             small_wh,
@@ -836,7 +837,9 @@ impl App {
     fn layer_source(&self, s: &Arc<Loaded>) -> Arc<Source> {
         let f = self.frame.min(s.nframes.saturating_sub(1));
         let (w, h) = (s.meta.w, s.meta.h);
-        let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone() } } else { Plane::new(w, h, s.data[f * w * h..(f + 1) * w * h].to_vec()) };
+        // A frame of a series is handed over where it lies in the series' pixels: never copied
+        // here, on the window's thread (7 ms at 4096 x 4096).
+        let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone().into() } } else { Plane::frame_of(s.data.clone(), w, h, f) };
         let info = ImageInfo { w, h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() };
         Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone() })
     }
@@ -1058,40 +1061,27 @@ impl App {
         } else {
             p.stop_video();
         }
-        // A Bragg lattice in the stack gives Strain (GPA) its two spots, on or off.
+        // Settings layers take from others in the stack (a Bragg lattice gives Strain (GPA) its
+        // two spots and Patch-PCA its automatic peak distance).
         if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
-            let spots = st.layers.iter().filter(|l| l.filter.id() == "bragg").flat_map(|l| bragg::objects(&l.params[bragg::OBJECTS])).find(|o| matches!(o.shape, bragg::Shape::Lattice(_)));
-            let want = Value::Weights(spots.map_or(vec![], |o| vec![o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1]]));
-            for l in st.layers.iter_mut().filter(|l| l.filter.id() == "gpa") {
-                if l.params[fsb_engine::layers::gpa::SPOTS] != want {
-                    l.params[fsb_engine::layers::gpa::SPOTS] = want.clone();
-                    self.history.window_set((id.0, id.1), l.id, fsb_engine::layers::gpa::SPOTS, &want);
-                    p.dirty = true;
-                }
+            for (i, setting, want) in layers::links_due(&st.layers) {
+                let l = &mut st.layers[i];
+                self.history.window_set((id.0, id.1), l.id, setting, &want);
+                l.params[setting] = want;
+                p.dirty = true;
             }
         }
-        // A Bragg lattice in the stack sets Patch-PCA's automatic peak distance (Nick, 28 Nov).
+        // A new fit of a slow layer may renumber a setting (Patch-PCA's components, and with
+        // them the list left out): it follows what the fit found, once; a change made after that
+        // stands.
         if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
-            let d = st.layers.iter().filter(|l| l.on && l.filter.id() == "bragg").find_map(|l| bragg::finest_spacing(&bragg::objects(&l.params[bragg::OBJECTS])));
-            let want = Value::Num(d.unwrap_or(f64::NAN));
-            for l in st.layers.iter_mut().filter(|l| l.filter.id() == "patch_pca" && l.params.len() > pca_layer::LATTICE_HINT) {
-                let now = &l.params[pca_layer::LATTICE_HINT];
-                if now.num().to_bits() != want.num().to_bits() {
-                    l.params[pca_layer::LATTICE_HINT] = want.clone();
-                    self.history.window_set((id.0, id.1), l.id, pca_layer::LATTICE_HINT, &want);
-                    p.dirty = true;
-                }
-            }
-        }
-        // A new Patch-PCA fit renumbers its components: the list left out follows what it found,
-        // once; a change made after that stands.
-        if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
-            for l in st.layers.iter_mut().filter(|l| l.filter.id() == "patch_pca") {
+            for l in st.layers.iter_mut() {
+                let Some(setting) = l.filter.renumbers().filter(|s| *s < l.params.len()) else { continue };
                 let report = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone());
-                if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &pca_layer::left_out(&l.params)) {
+                if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &l.params[setting].numbers()) {
                     let v = Value::Weights(out.iter().map(|n| *n as f64).collect());
-                    self.history.window_set((id.0, id.1), l.id, pca_layer::LEAVE_OUT_PARAM, &v);
-                    l.params[pca_layer::LEAVE_OUT_PARAM] = v;
+                    self.history.window_set((id.0, id.1), l.id, setting, &v);
+                    l.params[setting] = v;
                     p.dirty = true;
                 }
             }
@@ -1102,7 +1092,7 @@ impl App {
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
                     if r.errors.is_empty() && r.content == Engine::content_of(&src, &stack) {
                         let st = video::FrameStats { sorted: Arc::new(r.sorted.clone()), hist: Arc::new(r.hist.clone()), hist_range: r.hist_range };
-                        p.video.offer(key, f, r.plane.data.clone(), st);
+                        p.video.offer(key, f, r.plane.data.to_arc(), st);
                     }
                 }
                 p.take(r, &s);
@@ -1278,30 +1268,28 @@ impl App {
         let p = self.pal;
         ui.set_min_width(200.0);
         let Some(src) = self.layers.source.clone() else { return };
-        let (mut add, mut n2v_view) = (None, false);
+        let (mut add, mut view) = (None, None::<fn(&mut App)>);
         for (k, (group, filters)) in self.layers.reg.grouped().into_iter().enumerate() {
             if k > 0 {
                 ui.add_space(3.0);
             }
             ui.label(RichText::new(group).size(11.0).color(p.text3));
             for f in filters {
-                // Noise2Void is trained in a view of its own, which adds the filter, as in the
-                // tools bar: added here it had no model and failed.
-                let n2v = f.id() == "noise2void";
-                let item = ui.add_enabled(f.available(&src.info), egui::Button::new(if n2v { "Noise2Void…" } else { f.name() }));
+                // A filter added from a view of its own opens that view, as in the tools bar
+                // (Noise2Void, trained there: added here it had no model and failed).
+                let item = ui.add_enabled(f.available(&src.info), egui::Button::new(add_label(f.as_ref())));
                 self.layers.rects.insert(format!("add_{}", f.id()), item.rect);
                 if item.clicked() {
-                    if n2v {
-                        n2v_view = true;
-                    } else {
-                        add = Some(f);
+                    match filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
+                        Some(open) => view = Some(open),
+                        None => add = Some(f),
                     }
                     ui.close();
                 }
             }
         }
-        if n2v_view {
-            self.open_n2v();
+        if let Some(open) = view {
+            open(self);
         } else if let Some(f) = add {
             self.add_layer(f);
         }
@@ -1937,17 +1925,19 @@ fn s_info(s: &Loaded) -> ImageInfo {
     ImageInfo { w: s.meta.w, h: s.meta.h, scale: s.meta.scale, unit: s.meta.unit.clone(), channels: s.meta.channels.clone(), channel: s.channel, timing: s.meta.timing.clone() }
 }
 
-/// The view a filter opens on when its layer is selected: where its main setting is judged.
-/// Smoothing and cleaning at full size beside the original; a change to frequencies on the
-/// FFT; a background by what was taken off. Bragg has its own layout, and a filter whose output is
-/// another quantity is seen as it is.
-pub(crate) fn opens_on(filter_id: &str) -> ViewMode {
-    match filter_id {
-        "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" => ViewMode::SplitImage,
-        "fft" | "fourier_noise" => ViewMode::SplitFft,
-        "flatten" => ViewMode::Residual,
-        _ => ViewMode::After,
+/// The view a filter opens on when its layer is selected ([`Filter::opens_on`]).
+pub(crate) fn opens_on(f: &dyn Filter) -> ViewMode {
+    match f.opens_on() {
+        OpensOn::Beside => ViewMode::SplitImage,
+        OpensOn::BesideFft => ViewMode::SplitFft,
+        OpensOn::Removed => ViewMode::Residual,
+        OpensOn::After => ViewMode::After,
     }
+}
+
+/// A filter's item in the Add menus: its name, with "…" when it opens a view of its own.
+pub(crate) fn add_label(f: &dyn Filter) -> String {
+    if f.added_from_view() { format!("{}…", f.name()) } else { f.name().to_string() }
 }
 
 #[cfg(test)]
@@ -1961,16 +1951,23 @@ mod tests {
         let reg = fsb_engine::layers::Registry::builtin();
         for (_, fs) in reg.grouped() {
             for f in fs {
-                let m = opens_on(f.id());
+                let m = opens_on(f.as_ref());
                 // Only these keep After: Bragg (its own layout) and outputs of another quantity.
                 if m == ViewMode::After {
                     assert!(["bragg", "gpa", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
                 }
             }
         }
-        assert_eq!(opens_on("gaussian"), ViewMode::SplitImage);
-        assert_eq!(opens_on("fft"), ViewMode::SplitFft);
-        assert_eq!(opens_on("flatten"), ViewMode::Residual);
+        // The list the window kept before each filter said for itself.
+        for f in &reg.filters {
+            let was = match f.id() {
+                "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" => ViewMode::SplitImage,
+                "fft" | "fourier_noise" => ViewMode::SplitFft,
+                "flatten" => ViewMode::Residual,
+                _ => ViewMode::After,
+            };
+            assert_eq!(opens_on(f.as_ref()), was, "{}", f.id());
+        }
     }
 
     #[test]
