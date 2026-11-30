@@ -88,7 +88,8 @@
 | Script | What it does |
 |---|---|
 | `build_share.ps1`, `build_mac.sh`, `build_linux.sh` | Builds to give to other people, with this computer's folder paths removed (see the build notes) |
-| `install_linux.sh` | Installs a Linux build for everyone on the computer |
+| `make_deb.sh` | Makes the Linux package (`.deb`) from a Linux build |
+| `make_icon.py` | Draws the icon in `assets/icon/` at every size, with the Windows and Mac icon files |
 | `third_party.py` | Writes `THIRD_PARTY_NOTICES.md` with every Rust library's licence added |
 | `make_colormaps.py` | Writes the colour map tables in `crates/colormaps/` |
 | `make_test_files.py` | Writes synthetic Velox EMD files: very large images, multi-frame series |

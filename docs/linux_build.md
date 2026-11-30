@@ -1,4 +1,35 @@
-# Building and testing on Linux (Ubuntu)
+# Linux (Ubuntu): installing, building and testing
+
+## Installing a release
+
+Each release has a package for Ubuntu 22.04 or newer, `fast-stem-browser_<version>_amd64.deb`.
+Download it, then:
+
+```
+sudo apt install ./fast-stem-browser_*.deb
+```
+
+That installs the program for everyone on the computer: it appears in the app menu as Fast STEM
+Browser, and `fast_stem_browser` starts it from any terminal. A newer package installs over it the
+same way; anyone using the program at the time keeps the old one until they close it. To remove
+it: `sudo apt remove fast-stem-browser`.
+
+A computer that had the program from the old install script (before the package): remove that
+first, keeping a shared Noise2Void add-on if there is one:
+
+```
+sudo mv "/opt/stem-viewer/Noise2Void add-on" /opt/ 2>/dev/null
+sudo rm -r /opt/stem-viewer /usr/local/bin/stem_browser /usr/local/share/applications/stem-viewer.desktop
+```
+
+After installing the package, `sudo mv "/opt/Noise2Void add-on" /opt/fast-stem-browser/` puts the
+add-on back for everyone (see The Noise2Void trainer, below).
+
+The program saves nothing by default. If someone turns on either option in File > Settings, the
+files go in their own home folder (`~/.config/fast-stem-browser`, `~/.cache/fast-stem-browser`)
+unless they choose another folder there.
+
+The rest of this page is for building it yourself.
 
 Tested on Ubuntu 26.04 with Rust 1.100.
 
@@ -56,28 +87,13 @@ programs, and stops with an error if one of those folders, or the user name as a
 is still in either. Start the viewer with
 `"$HOME/STEM Viewer/fast_stem_browser"`, or double-click it in Files.
 
-## Install for everyone on the computer
+## Trying a build without installing
+
+Start the program the build script made, as above. To make a package of it, as the release
+does (needs `dpkg-dev`, part of `build-essential`):
 
 ```
-bash scripts/install_linux.sh [folder] [admin account]
-```
-
-This puts the program in `/opt/fast-stem-browser` (with the Noise2Void trainer and add-on, when they
-are in the folder: see below), adds "Fast STEM Browser" to the app menu
-(`/usr/local/share/applications/fast-stem-browser.desktop`) and a `fast_stem_browser` command for any
-terminal (`/usr/local/bin`). All three are on the computer's own disk. Without an admin
-account it uses `sudo` as yourself; with one, it asks for that account's password twice (once to
-switch to it, once for `sudo`). Run it again after each build to update; anyone using the
-viewer at the time keeps the old one until they close it.
-
-The viewer saves nothing by default. If someone turns on either option in File > Settings, the
-files go in their own home folder (`~/.config/fast-stem-browser`,
-`~/.cache/fast-stem-browser`) unless they choose another folder there.
-
-To remove it:
-
-```
-sudo rm -r /opt/fast-stem-browser /usr/local/bin/fast_stem_browser /usr/local/share/applications/fast-stem-browser.desktop
+bash scripts/make_deb.sh "$HOME/STEM Viewer" "$HOME/STEM Viewer"
 ```
 
 ## What to check
@@ -109,27 +125,27 @@ libraries are there when it starts. Then, from the project folder:
 LIBTORCH="$HOME/STEM Viewer/libtorch" bash scripts/build_linux.sh
 ```
 
-This makes `n2v_train` beside `fast_stem_browser`, and the install script puts it beside the viewer.
+This makes `n2v_train` beside `fast_stem_browser`; the package puts it beside the program.
 Users get libtorch's libraries from the viewer itself, as Noise2Void's add-on: it offers the
 NVIDIA package (3.9 GB) when it finds an NVIDIA card, otherwise the processor-only one. The
 add-on goes in a `Noise2Void add-on` folder beside the viewer when that folder can be written to,
 otherwise in one they choose.
 
-The viewer runs as each user, so it can never write to `/opt/fast-stem-browser`, even for an admin.
-The install script can install the add-on once for everyone. It copies it from the folder the
-script is given, so it works on the computer the viewer was built on:
+The program runs as each user, so it can never write to `/opt/fast-stem-browser`, even for an
+admin. To install the add-on once for everyone: install it in the program, choosing a folder of
+your own when it asks, then copy that folder into the program's:
 
-1. In the viewer, install the add-on and, when it asks for a folder, choose the build folder
-   (the one given to the build script). It makes `Noise2Void add-on` inside it.
-2. Run the install script again. It copies the add-on to `/opt/fast-stem-browser/Noise2Void add-on`,
-   where every user's viewer finds it. Later runs copy only what changed.
-3. Optionally, remove your own copy in **Settings › Noise2Void add-on** (5.5 GB). Your viewer then
-   uses the one in `/opt/fast-stem-browser`. The install script leaves that one in place when your copy
-   is gone.
+```
+sudo cp -r "<your folder>/Noise2Void add-on" /opt/fast-stem-browser/
+```
+
+Every user's program then finds it there. Your own copy can then be removed in **Settings ›
+Noise2Void add-on**. The package leaves the add-on in place when it is updated or removed (`sudo
+rm -r "/opt/fast-stem-browser/Noise2Void add-on"` removes it).
 
 Checks: `crates/n2v_train/README.md` ("Linux").
 
-## Sharing a Linux build
+## Builds for other people
 
-The program needs the same or a newer Ubuntu than the one it was built on (it links to that
-system's C library), and the libraries listed above.
+Only GitHub releases go to other people (docs/releasing.md). A build made here needs the same or a
+newer Ubuntu than the one it was built on (it links to that system's C library).

@@ -23,8 +23,9 @@ To build without releasing, run the workflow from the **Actions** tab.
 |---|---|
 | `...-windows-x64.zip` | `fast_stem_browser.exe`, `n2v_train.exe`, Microsoft's C++ runtime DLLs |
 | `...-macos-arm64.zip` | `Fast STEM Browser.app`, with the trainer inside. Not signed by a registered developer |
-| `...-linux-x64.tar.gz` | `fast_stem_browser`, `n2v_train`, `install_linux.sh`. Ubuntu 22.04 or newer |
+| `fast-stem-browser_..._amd64.deb` | The Linux package: installs for everyone on the computer, with an app menu entry. Ubuntu 22.04 or newer |
+| `...-linux-x64.tar.gz` | `fast_stem_browser` and `n2v_train` on their own, for other Linux systems |
 
 Each also holds `LICENSE` and `THIRD_PARTY_NOTICES.md`. Noise2Void's libraries aren't
-included: the viewer downloads them (Settings › Noise2Void add-on). On Linux,
-`bash install_linux.sh .` in the unpacked folder installs it for every user.
+included: the viewer downloads them (Settings › Noise2Void add-on). Installing the Linux
+package: `docs/linux_build.md`.
