@@ -305,11 +305,26 @@ run on this frame.
   for example) open as 8 or 16 bits, uncompressed or with LZW, Deflate or PackBits; with a
   predictor, in tiles, or with reversed bit order they aren't read yet. Not read: 16-bit floats,
   64-bit integers, CMYK and YCbCr colour.
+- **NumPy (`.npy`)**: one array, of any integer type (8 to 64 bits, signed or not), 32- or
+  64-bit floats or booleans, in either byte order, in C or Fortran order. There is no pixel size
+  unless you set one.
+  - Two dimensions: an image. Four: a 4D-STEM scan (scan rows, scan columns, pattern rows,
+    pattern columns), opened as below.
+  - Three dimensions are read from their sizes. Two of about the same size (within 4 times) and
+    the frames along the other, first or last: a video. Two scan axes of about the same size and
+    a long last one (100 channels or more, longer than both): a spectrum image, shown for now as
+    a series of energy slices. A square number of patterns first (16 × 16 positions or more): a
+    4D-STEM scan listed position by position, taken as square.
+  - When more than one reading is likely, each is a channel of the file, the likeliest first:
+    the channel list on the tools bar switches between Video, Spectrum image and 4D-STEM.
+  - Python objects, complex numbers, 16-bit floats, text and records are refused with a message.
+  - Little-endian arrays in C order are read straight from the file. Big-endian ones, Fortran
+    order and 64-bit integers are put in order in memory when the file opens.
 - **4D-STEM**: Merlin `.mib` files (frames already assembled: `U08`, `U16`, `U32`; the scan's
   rows are found from the frames' times, each row ending where the beam flies back, and the
   flyback frames and those before the first row are left out), and
-  HyperSpy or pyxem files (`.hspy`, `.hdf5`, `.h5`) with two scan and two pattern axes. See
-  4D-STEM below.
+  HyperSpy or pyxem files (`.hspy`, `.hdf5`, `.h5`) with two scan and two pattern axes, and
+  NumPy files (above). See 4D-STEM below.
 - Not read: `.zspy`, HyperSpy's Zarr format.
 
 ### Channels and spectrum images
@@ -359,10 +374,19 @@ panes to share the width differently.
   so the look carries over as the pointer moves. A component's pattern uses the same map: a PCA
   component's from minus to plus its largest value, an NMF component's from its lowest to its
   highest. The components strip stays grey.
+- **Profiles**, at the pattern's top right, shows the pattern's radial and angle profiles in a
+  strip under it, about the bright disc's centre. The radial one is against mrad once the
+  convergence angle is known (pixels before), on the pattern's Log or Normal scale; the angle one
+  goes round the whole turn, 0 to 360°, anticlockwise from the right. As under the FFT, drag on
+  one to choose the band the other averages over, double-click it to go back to all of it, and
+  right-click either for **Save CSV…** (both profiles as a table). They follow the pattern shown:
+  the sum, a scan position, a rectangle's sum or a component. Pixels left out of the detectors
+  (the file's mask, the cross, hot pixels) are left out of the profiles too.
 - **Measuring** works on both panes, as it does on the FFT: the pane last pressed is the one
   measured. On the pattern, Distance and Angle read in mrad once the bright disc and the
   convergence angle are known (in pixels before), and a measuring tool out takes presses before
-  the detectors do.
+  the detectors do. The convergence angle is known when the microscope's file beside the data
+  gives it (see Phase), or once it is typed in the Detectors or Phase menu.
 - **Reading:** the summed image opens at once, made from about 4000 patterns spread over the
   scan (also the browser's thumbnail). Every pattern is then read into memory in the
   background, and the summed image sharpens to the exact one as they arrive. If they don't fit
@@ -405,6 +429,14 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
   pattern's bright disc when the file has been read; the image stays the sum until you choose
   one. The list picks the detector that makes the image (clicking its rim on the pattern does
   too), and × deletes one.
+  - **BF**, **ABF**, **ADF** and **HAADF** place a ready-made ring on the bright disc, whose edge
+    is the probe's convergence semi-angle (α) whatever the camera length: BF 0 to α (the whole
+    disc), ABF α/2 to α, ADF 1.2 α to 3 α (just clear of the disc's soft edge) and HAADF 3 α to
+    6 α. A ring reaching past the pattern's farthest corner is cut there; past its nearest edge,
+    the camera's edges cut it. Each button's tip gives its range, and the list shows each
+    detector's range, in mrad once the convergence angle is known (**Convergence**, below them:
+    from the microscope's file, or typed once), else in pattern pixels. Drag them afterwards like
+    any detector; pressing the button again puts it back.
   - Drag a detector's outer or inner rim to resize it, a rectangle's or polygon's corner to
     reshape it, and the inside of the one making the image to move it. Elsewhere, a press on the
     pattern picks pixels (above), so a ring's hole and the inside of a detector not in use pick

@@ -16,6 +16,7 @@
 | The right column's sections, their headers, the FFT's drag handle, and the strips along the window's edges | `column.rs` |
 | The Info section, and reading facts from files in the background (one opening of each file, `fsb_engine::metadata::about`) | `info.rs` |
 | The FFT pane, and the log-polar view | `fft_pane.rs`, `polar_view.rs` |
+| The strip of radial and angle profiles under the FFT and under a 4D pattern (`strip_parts`, `strip_input`, `strip_draw`) | `polar_view.rs` |
 | The filters panel | `layers_ui.rs` and `layers_ui/` |
 | Filters › Keep filters when changing image | `layers_ui/follow.rs` |
 | A selected filter's own views (Patch-PCA's Peaks, Components and Component maps; Bragg's Outputs; Strain's Maps) | `layers_ui/layer_views.rs` |
@@ -72,7 +73,7 @@
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
 | Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |
 | **A new file format** | `engine/src/formats.rs`: one entry in `FORMATS` (its extensions, how to open it, its metadata reader, 4D or spectrum images, what a save carries); see CONTRIBUTING.md, "Adding a file format" |
-| Reading files | `engine/src/reader.rs` (EMD via hdf5-pure in streaming mode, DM3/DM4 via openreadout-em, series, compressed files, the cache-bypass test switch); HyperSpy in `reader/hspy.rs`; TIFF in `reader/tif.rs` (the `tiff` crate decodes, except pixels of 1 to 15 bits, which are unpacked there; Velox's XML is read with roxmltree) |
+| Reading files | `engine/src/reader.rs` (EMD via hdf5-pure in streaming mode, DM3/DM4 via openreadout-em, series, compressed files, the cache-bypass test switch); HyperSpy in `reader/hspy.rs`; NumPy `.npy` in `reader/npy.rs` (how a 3-D array is read, guessed from its shape: `readings`); TIFF in `reader/tif.rs` (the `tiff` crate decodes, except pixels of 1 to 15 bits, which are unpacked there; Velox's XML is read with roxmltree) |
 | Velox metadata (EMD and TIFF): reading its JSON, the display labels, the "number or text" helper, and the fields every reader takes from it (`Velox`) | `engine/src/reader/velox.rs` |
 | Thumbnails and their cache; the thumbnail queue | `engine/src/thumb.rs`; `sched.rs` |
 | Full images, read-ahead, shrunk copies | `engine/src/loader.rs` |
@@ -80,10 +81,10 @@
 | Spectrum images | `engine/src/spectrum/` |
 | Measuring, lattice fitting, metadata | `engine/src/measure.rs`, `lattice.rs`, `metadata.rs` |
 | 4D-STEM: reading MIB and HDF5 (file handles, a memory map for repeated passes), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` |
-| 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs` |
+| 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
-| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd_ui/mod.rs`); detector shapes and what a press grabs (`detectors.rs`); the pattern pane and its menu (`pattern.rs`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' strip, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd_ui/` |
+| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd_ui/mod.rs`); detector shapes, the ready-made BF, ABF, ADF and HAADF (`Preset`) and what a press grabs (`detectors.rs`); the pattern pane, its menu and its profiles (`pattern.rs`, `fourd_profiles`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' strip, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd_ui/` |
 | 4D-STEM's data apart from the window: reading the file, the held data in its versions (as read, after the 4D filters, rebuilt, full size), hot pixels, centring and binning, PCA, NMF, SSB and the probe guess, and which results go stale when the data changes. The window calls `Session::step` each frame; tested without a window | `engine/src/fourd/session.rs` |
 | Noise2Void: the view (training, live image, presets, models, the buttons at its foot) | `app/src/n2v_ui.rs` |
 | Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v_addon_ui.rs` |
