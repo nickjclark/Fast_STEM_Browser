@@ -429,6 +429,8 @@ impl Cube {
     /// Every frame read once: each detector's scan image and the mean pattern. Scan rows are
     /// shared out over the cores; `stop` ends it early with an error.
     pub fn pass(&self, dets: &[Detector], stop: &Stop) -> Result<Pass, String> {
+        // A pass over the whole file, without holding it: mapped, where that helps (see `Data`).
+        self.map_now();
         let [sh, sw] = self.scan;
         let np = self.det[0] * self.det[1];
         let nd = dets.len();
