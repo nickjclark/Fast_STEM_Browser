@@ -115,8 +115,10 @@ enum PatternFrom {
 
 #[derive(Default)]
 pub(crate) struct FourDUi {
-    /// The 4D file this is for.
+    /// The 4D file this is for, and its channel (a NumPy file's 3-D array can be read several ways,
+    /// one channel each, 4D-STEM among them).
     key: Option<u64>,
+    channel: usize,
     /// The file's data, its versions, the 4D filters and the work on them.
     pub s: Session,
     /// Full-size results, one for the image (0) and one for the pattern (1): the one being
@@ -343,10 +345,12 @@ impl FourDUi {
     }
 }
 
-/// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts.
+/// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts, or (a NumPy
+/// file's 3-D array) the channel shown is its reading as 4D-STEM.
 pub(crate) fn is_4d(l: &Loaded) -> bool {
     use fsb_engine::formats::{self, FourD};
-    formats::of(&l.path).is_some_and(|f| f.fourd() != FourD::No) && l.meta.channels == ["Sum"]
+    use fsb_engine::reader::npy::FOURD_CHANNEL;
+    formats::of(&l.path).is_some_and(|f| f.fourd() != FourD::No) && (l.meta.channels == ["Sum"] || l.meta.channels.get(l.channel).is_some_and(|c| c == FOURD_CHANNEL))
 }
 
 impl App {
@@ -354,16 +358,17 @@ impl App {
     /// background (`Session::step`), and keep the scan image in step with the chosen detector.
     pub(crate) fn fourd_step(&mut self, ctx: &egui::Context) {
         let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key));
-        let Some(s) = shown.filter(|s| is_4d(s) || self.fourd.key == Some(s.key)) else {
+        let Some(s) = shown.filter(|s| is_4d(s) || (self.fourd.key == Some(s.key) && self.fourd.channel == s.channel)) else {
             self.fourd_forget();
             return;
         };
-        if self.fourd.key != Some(s.key) {
+        if self.fourd.key != Some(s.key) || self.fourd.channel != s.channel {
             self.fourd_forget();
             self.fourd.col_was = Some(self.col.open);
             self.col.open = false;
             let f = &mut self.fourd;
             f.key = Some(s.key);
+            f.channel = s.channel;
             f.base = Some(s.clone());
             f.pz = PanZoom::default();
             f.s = Session::open(&s.path, &s.data, s.meta.w * s.meta.h, f.s.want, crate::repaint(ctx));
@@ -715,7 +720,7 @@ impl App {
     }
 
     pub(crate) fn fourd_on(&self) -> bool {
-        self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key)
+        self.fourd.key.is_some() && self.shown.as_ref().is_some_and(|s| Some(s.key) == self.fourd.key && s.channel == self.fourd.channel)
     }
 
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the

@@ -1,5 +1,5 @@
-//! Minimal readers for EMD (Velox), DM3/DM4, HyperSpy (`.hspy`, in `hspy.rs`) and TIFF (in
-//! `tif.rs`) images: shape, type, calibration, channel names and frame 0 of a chosen channel,
+//! Minimal readers for EMD (Velox), DM3/DM4, HyperSpy (`.hspy`, in `hspy.rs`), TIFF (in
+//! `tif.rs`) and NumPy (`.npy`, in `npy.rs`) images: shape, type, calibration, channel names and frame 0 of a chosen channel,
 //! read straight from the file offsets. Compressed data is decompressed into memory once, at open.
 //! Which reader a file gets is chosen by its extension in `crate::formats`; Velox's metadata is
 //! read in `velox.rs`.
@@ -10,6 +10,7 @@ use std::path::Path;
 use openreadout_em::dm::{Tag, TagGroup};
 
 pub(crate) mod hspy;
+pub mod npy;
 pub(crate) mod tif;
 pub(crate) mod velox;
 
