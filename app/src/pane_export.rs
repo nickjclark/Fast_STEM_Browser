@@ -10,7 +10,7 @@ use fsb_engine::{Colormap, fmt_len, nice_scalebar};
 use eframe::egui::{Pos2, Rect, vec2};
 use fsb_save::IfExists;
 use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
-use fsb_save::render::RgbaImage;
+use fsb_save::render::{RgbaImage, round_length};
 
 use crate::App;
 use crate::compare::{self, Part, Which};
@@ -246,17 +246,6 @@ fn overlay_scale(w: usize, h: usize) -> f64 {
 /// The size of text about as tall as 12-point text, at this overlay scale.
 fn text_scale(scale: f64) -> usize {
     ((12.0 * scale / GLYPH_H as f64).round() as usize).max(1)
-}
-
-/// A round length for a scale bar over a field this wide: 1, 2 or 5 times a power of ten, at most
-/// a fifth of the field.
-pub fn round_length(field: f64) -> f64 {
-    let target = field / 5.0;
-    if !(target > 0.0) || !target.is_finite() {
-        return 0.0;
-    }
-    let mag = 10f64.powf(target.log10().floor());
-    [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).filter(|v| *v <= target * (1.0 + 1e-9)).last().unwrap_or(mag)
 }
 
 /// A number with no trailing zeros, for a label.
@@ -1241,15 +1230,6 @@ mod tests {
         assert_eq!(label, format!("{} 1/nm", tidy(len)));
         let (_, _, plain) = reciprocal_bar(0.001, 1000, false);
         assert_eq!(plain, "0.2 1/px");
-    }
-
-    #[test]
-    fn round_lengths_are_one_two_or_five() {
-        assert_eq!(round_length(10.0), 2.0);
-        assert_eq!(round_length(5.0), 1.0);
-        assert_eq!(round_length(29.0), 5.0);
-        assert_eq!(round_length(0.0), 0.0);
-        assert!((round_length(0.34) - 0.05).abs() < 1e-12);
     }
 
     #[test]

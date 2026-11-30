@@ -212,11 +212,15 @@ pub fn percentiles(values: &[f32], low: f64, high: f64) -> Result<(f32, f32), Sa
     Ok((at(low), at(high)))
 }
 
-/// A round length near a fifth of the field: 1, 2 or 5 times a power of ten.
-fn nice_length(field: f64) -> f64 {
+/// A round length for a scale bar over a field this wide: 1, 2 or 5 times a power of ten, at most
+/// a fifth of the field. 0 for an empty or endless field. The screen and every picture use it.
+pub fn round_length(field: f64) -> f64 {
     let target = field / 5.0;
+    if !(target > 0.0) || !target.is_finite() {
+        return 0.0;
+    }
     let mag = 10f64.powf(target.log10().floor());
-    [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).filter(|&v| v <= target * 1.0000001).last().unwrap_or(mag)
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).filter(|v| *v <= target * (1.0 + 1e-9)).last().unwrap_or(mag)
 }
 
 /// A readable label for a length, moving to a smaller or larger unit where that helps.
@@ -241,7 +245,7 @@ fn draw_scale_bar(im: &mut RgbaImage, scale: f64, unit: &str, bar: &ScaleBar) ->
         return Err(SaveError::Invalid("This image has no calibration, so it can't have a scale bar".into()));
     }
     let (w, h) = (im.width, im.height);
-    let length = bar.length.unwrap_or_else(|| nice_length(scale * w as f64));
+    let length = bar.length.unwrap_or_else(|| round_length(scale * w as f64));
     let bar_px = (length / scale).round() as usize;
     if bar_px == 0 || bar_px >= w {
         return Err(SaveError::Invalid(format!("A scale bar of {length} {unit} doesn't fit this image")));
@@ -362,6 +366,29 @@ fn fill(im: &mut RgbaImage, x: isize, y: isize, w: isize, h: isize, c: [u8; 3]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn round_lengths_are_one_two_or_five() {
+        assert_eq!(round_length(10.0), 2.0);
+        assert_eq!(round_length(5.0), 1.0);
+        assert_eq!(round_length(29.0), 5.0);
+        assert_eq!(round_length(0.0), 0.0);
+        assert_eq!(round_length(f64::INFINITY), 0.0);
+        assert!((round_length(0.34) - 0.05).abs() < 1e-12);
+        // A field a hair under a round number's five times still gets that number.
+        assert_eq!(round_length(10.0 * (1.0 - 1e-12)), 2.0);
+    }
+
+    #[test]
+    fn bar_labels_move_to_a_unit_that_suits_them() {
+        assert_eq!(length_label(0.5, "nm"), "500 pm");
+        assert_eq!(length_label(2000.0, "nm"), "2 µm");
+        assert_eq!(length_label(20.0, "nm"), "20 nm");
+        assert_eq!(length_label(5e-9, "m"), "5 nm");
+        assert_eq!(length_label(0.5, "µm"), "500 nm");
+        assert_eq!(length_label(5.0, "Å"), "5 Å");
+        assert_eq!(length_label(0.2, "1/nm"), "0.2 1/nm");
+    }
 
     /// Count the black and white pixels in a box.
     fn black_white(im: &RgbaImage, x0: usize, y0: usize, x1: usize, y1: usize) -> (usize, usize) {

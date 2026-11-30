@@ -28,7 +28,7 @@ pub mod ssb;
 
 pub use full::{FullParts, Packed};
 
-use crate::layers::Stop;
+use crate::task::Stop;
 use crate::reader::{Px, hspy};
 
 /// One axis's step and unit, e.g. 0.04 "nm" or 0.25 "mrad". The unit is empty when the file

@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::layers::video::{self, LayerFailure};
 pub use crate::layers::outputs_of;
-use crate::layers::{Channels, ImageInfo, Layer, Plane, Stop, Value as LayerValue};
+use crate::layers::{Channels, ImageInfo, Layer, Plane, Value as LayerValue};
+use crate::task::Stop;
 pub use crate::reader::Cal;
 use crate::reader::{self, Px};
 

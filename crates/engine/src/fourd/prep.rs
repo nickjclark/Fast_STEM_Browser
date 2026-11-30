@@ -11,7 +11,7 @@
 use rayon::prelude::*;
 
 use super::{Cell, Detector, Held, HeldData, com, full};
-use crate::layers::Stop;
+use crate::task::Stop;
 
 /// Pattern pixels brighter in the mean pattern than `ratio` times the median of their eight
 /// neighbours (and than the median plus `ratio` times the pattern's typical spread).

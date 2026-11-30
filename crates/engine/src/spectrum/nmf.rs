@@ -17,7 +17,7 @@ use super::velox::EelsSignal;
 use super::{EnergyAxis, Rect, Result, SpectrumError as E};
 use crate::fourd::reduce::{self, Method};
 use crate::fourd::Held;
-use crate::layers::Stop;
+use crate::task::Stop;
 
 /// Components found by NMF. Maps cover `rect`; spectra lie on `energy`.
 pub struct SpectrumNmf {

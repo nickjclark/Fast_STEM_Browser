@@ -14,6 +14,7 @@
 mod about;
 mod args;
 mod atlas;
+mod axis;
 mod batch;
 mod browser;
 mod cmap_picker;

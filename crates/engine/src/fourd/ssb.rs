@@ -29,7 +29,7 @@ use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use super::Held;
-use crate::layers::Stop;
+use crate::task::Stop;
 
 /// What SSB needs to know about the experiment.
 #[derive(Clone, Copy, Debug, PartialEq)]

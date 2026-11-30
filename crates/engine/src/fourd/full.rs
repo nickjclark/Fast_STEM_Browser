@@ -13,7 +13,7 @@ use rayon::prelude::*;
 
 use super::packed::Packer;
 use super::{Cube, Held, HeldData, Scratch, bin_into, to_f32_into};
-use crate::layers::Stop;
+use crate::task::Stop;
 use crate::reader::Px;
 
 /// Every frame, packed (see `packed`).
