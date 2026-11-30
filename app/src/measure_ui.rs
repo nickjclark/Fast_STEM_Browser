@@ -731,6 +731,8 @@ impl App {
             ui.label(RichText::new("nm").size(11.5).color(p.text2));
             let typed = self.measure.scale_text.trim().replace(',', ".").parse::<f64>().ok();
             let nm = typed.and_then(|t| pixel_size_from(self.measure.scale_how, measured, t));
+            // A spot or a line measured on a binned result: its pixels are larger than the file's.
+            let nm = if self.measure.scale_how < 2 { nm.map(|n| n / self.layers.result_growth(&own)) } else { nm };
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.add_enabled(nm.is_some(), egui::Button::new("Set")).clicked() || enter) && nm.is_some() {
                 set = nm;

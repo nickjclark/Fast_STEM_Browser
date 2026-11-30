@@ -525,6 +525,15 @@ impl LayerPanel {
         Some([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].iter().map(|c| l.filter.map_point(&l.params, &input, *c, true)).collect())
     }
 
+    /// How many times larger the result's pixels are than the file's (a bin), when the result is
+    /// on screen.
+    pub fn result_growth(&self, raw: &Loaded) -> f64 {
+        match self.active_stack() {
+            Some(st) if self.showing_result() => layers::pixel_growth(&st.layers, &s_info(raw)),
+            _ => 1.0,
+        }
+    }
+
     /// A layer switched on in this stack changes the image's size or pixel size.
     fn changes_size(layers: &[Layer], src: &ImageInfo) -> bool {
         layers.iter().any(|l| l.on && l.filter.output_info(&l.params, src).is_some())
