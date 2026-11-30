@@ -10,6 +10,7 @@ This file must go with every copy of the program that is passed on, next to the 
 | Ubuntu Light font | epaint_default_fonts 0.37.0 | Ubuntu Font Licence 1.0 |
 | egui icons font (from emoji-icon-font) | epaint_default_fonts 0.37.0 | MIT |
 | Noise2Void trainer | PyTorch 2.9.0 (libtorch) | BSD 3-Clause |
+| MP4 export | x264 (0.163 to 0.165, from vcpkg, Homebrew or Ubuntu) | GNU GPL 2 or later |
 | Rust libraries | crates.io | Below, in each download |
 
 The colour map tables are in `crates/colormaps/src/tables.bin`, written by `scripts/make_colormaps.py`.
@@ -303,6 +304,22 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## x264
+
+```
+x264: an H.264 encoder. Copyright (C) 2003-2025 x264 project.
+Authors: Laurent Aimar, Loren Merritt, Fiona Glaser, Anton Mitrofanov, Henrik Gramner and others.
+
+This program is free software; you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation; either version 2 of the
+License, or (at your option) any later version.
+
+Source: https://code.videolan.org/videolan/x264
+```
+
+x264 is built into this program, which uses it under the GNU GPL version 3 (the LICENSE file
+beside the program).
 
 ## PyTorch
 

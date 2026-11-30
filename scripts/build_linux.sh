@@ -4,7 +4,8 @@
 # Folder paths from this computer are removed from both programs, and the build stops with an
 # error if the user name is still in either. The build folder is outside Dropbox.
 #
-# Needs, once:  sudo apt install build-essential curl
+# Needs, once:  sudo apt install build-essential curl pkg-config libx264-dev
+#               (x264 is for MP4 export, and is built into the program)
 #               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # Then:         [LIBTORCH=<libtorch folder>] bash scripts/build_linux.sh [folder]
 #
@@ -37,7 +38,7 @@ for m in "${maps[@]}"; do flags+="${flags:+$sep}--remap-path-prefix=$m"; done
 unset RUSTFLAGS
 export CARGO_TARGET_DIR="$target"
 export CARGO_ENCODED_RUSTFLAGS="$flags"
-(cd "$project" && cargo build --release --locked -p fsb_app)
+(cd "$project" && cargo build --release --locked -p fsb_app --features mp4)
 
 # The Noise2Void trainer, beside the program, when LIBTORCH names an unzipped libtorch 2.9.0
 # (users get libtorch's libraries from the viewer itself, as its add-on).

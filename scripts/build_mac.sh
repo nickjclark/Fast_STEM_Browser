@@ -6,6 +6,7 @@
 #
 # Needs, once:  xcode-select --install
 #               curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+#               brew install x264          (for MP4 export; built into the program)
 # Then:         [LIBTORCH=<libtorch folder>] bash scripts/build_mac.sh
 #
 # The result is in ~/Library/Caches/stem-viewer/apps. The version comes from app/Cargo.toml.
@@ -30,7 +31,7 @@ for m in "${maps[@]}"; do flags+="${flags:+$sep}--remap-path-prefix=$m"; done
 unset RUSTFLAGS
 export CARGO_TARGET_DIR="$target"
 export CARGO_ENCODED_RUSTFLAGS="$flags"
-(cd "$project" && cargo build --release --locked -p fsb_app)
+(cd "$project" && cargo build --release --locked -p fsb_app --features mp4)
 
 # The Noise2Void trainer, beside the program, when LIBTORCH names an unzipped libtorch 2.9.0
 # (users get libtorch's libraries from the viewer itself, as its add-on).

@@ -7,6 +7,7 @@
 //!   optional scale bar.
 //! - [`csv::export_profile`]: line profiles.
 //! - [`video::GifFile`]: animated GIFs of colour-mapped pictures.
+//! - [`mp4::Mp4File`]: MP4 videos (H.264 by x264), with the `mp4` feature.
 //!
 //! Every save goes to a temporary file and is renamed into place, never replaces an existing
 //! file unless told to, reports progress and can be cancelled.
@@ -18,6 +19,8 @@ pub mod hdf5;
 pub mod job;
 pub mod meta;
 pub mod model;
+#[cfg(feature = "mp4")]
+pub mod mp4;
 pub mod recipe;
 pub mod render;
 pub mod safe;

@@ -5,6 +5,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+# MP4 videos. Needs x264 to build: fsb_save's build.rs says how to get it.
+[features]
+mp4 = ["fsb_save/mp4"]
+
 # Toolkit-independent part of the browser prototype: file reading, thumbnails and their
 # cache, background scheduling, folder listing and watching. No GUI code.
 [dependencies]
@@ -36,6 +40,7 @@ zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 rust-hdf5.workspace = true
 gif.workspace = true
+mp4.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Setting how mimalloc, the viewer's memory on Windows, hands memory back (`tune_memory`).

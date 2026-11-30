@@ -26,6 +26,8 @@ What changes for the user in each version. The newest is at the top.
 - File › Batch: the filters on every ticked file, each result saved in a folder.
 - File › Export video: a series as a looping GIF or as numbered PNG frames, as on screen, with
   filters or the original: a range of frames, every n-th, the speed, scale bar and frame time.
+- File › Export video: MP4 (H.264), which plays in any player, browser or slide show, with a
+  CRF slider from more detail to a smaller file. About half the size of a GIF of noisy data.
 - File › Batch: the filters on every ticked file, each result saved in a folder. Each file's
   image is the one with the same name as the image shown (HAADF, say), else its first.
 - Noise2Void over many images: Train on the ticked files together (one model from all of them);

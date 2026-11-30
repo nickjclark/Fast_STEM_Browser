@@ -5,6 +5,8 @@
 # The trainer is built against libtorch: set LIBTORCH to an unzipped libtorch 2.9.0, or leave it
 # unset to use C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch. Without libtorch the trainer is left
 # out, with a warning. Users get libtorch's libraries from the viewer itself (the add-on).
+# MP4 export needs x264, built in: from vcpkg (x264:x64-windows-static), found through X264_DIR,
+# VCPKG_ROOT or VCPKG_INSTALLATION_ROOT, or else C:\STEM Viewer\vcpkg (docs/windows_build.md).
 #
 #   .\scripts\build_share.ps1
 #
@@ -33,7 +35,7 @@ $flags = @(
 )
 
 # These apply to this build only: the terminal gets its own values back afterwards.
-$names = 'CARGO_TARGET_DIR', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'LIBTORCH', 'CXXFLAGS', 'CC_SHELL_ESCAPED_FLAGS'
+$names = 'CARGO_TARGET_DIR', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'LIBTORCH', 'CXXFLAGS', 'CC_SHELL_ESCAPED_FLAGS', 'VCPKG_ROOT'
 $before = @{}
 foreach ($n in $names) { $before[$n] = [Environment]::GetEnvironmentVariable($n, 'Process') }
 
@@ -43,7 +45,8 @@ try {
     # The encoded form allows spaces in paths (the Dropbox folder has them).
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-    cargo build --release --locked -p fsb_app
+    if (-not ($env:X264_DIR -or $env:VCPKG_ROOT -or $env:VCPKG_INSTALLATION_ROOT)) { $env:VCPKG_ROOT = 'C:\STEM Viewer\vcpkg' }
+    cargo build --release --locked -p fsb_app --features mp4
     if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
     # The trainer: its own workspace, the same build folder and flags.
     if (-not $env:LIBTORCH) { $env:LIBTORCH = 'C:\STEM Viewer\libtorch\2.9.0-cu128\libtorch' }

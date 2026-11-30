@@ -43,7 +43,7 @@ Tested on Ubuntu 26.04 with Rust 1.100.
 ## Set up, once
 
 ```
-sudo apt install build-essential curl
+sudo apt install build-essential curl pkg-config libx264-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
 ```
@@ -57,6 +57,13 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-mod
 ```
 
 The build script finds Rust there by itself.
+
+`libx264-dev` is x264, for MP4 export. The build finds it with pkg-config (or `X264_DIR`) and
+builds its static library (`libx264.a`) into the program, so the program and the package need no
+x264 package where they are installed. (Ubuntu's shared x264 changes name with each release,
+`libx264-163` on 22.04 and `libx264-164` on 24.04, so a program linked to it would only start on
+the release it was built on.) `cargo build --release -p fsb_app` without `--features mp4` builds
+the program without MP4, and without x264.
 
 Nothing else is needed to build. The window's libraries (X11 or Wayland, keyboard maps) and
 the graphics driver are loaded when the program starts, and an Ubuntu desktop has them. On a

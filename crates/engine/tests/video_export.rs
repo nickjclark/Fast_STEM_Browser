@@ -64,7 +64,7 @@ fn request(file: &Path, out: &Path, filtered: bool) -> Request {
 }
 
 fn options(format: VideoFormat, from: usize, to: usize, step: usize) -> VideoOptions {
-    VideoOptions { format, from, to, step, fps: 5.0, frame_time: false }
+    VideoOptions { format, from, to, step, fps: 5.0, frame_time: false, crf: series::DEFAULT_CRF }
 }
 
 fn run(r: &Request, o: &VideoOptions) -> Result<fsb_engine::export::Outcome, String> {
@@ -140,6 +140,26 @@ fn a_video_with_a_bin_is_at_the_binned_size() {
     run(&r, &options(VideoFormat::Gif, 0, 1, 1)).unwrap();
     let (frames, size, _) = read_gif(&out);
     assert_eq!((frames.len(), size), (2, ((W / 2) as u16, (H / 2) as u16)));
+}
+
+/// The MP4 is checked fully in fsb_save's tests; here, that the frames chosen are in it.
+#[cfg(feature = "mp4")]
+#[test]
+fn a_series_saves_as_an_mp4_of_the_frames_chosen() {
+    let d = folder("mp4");
+    let file = d.join("in.tif");
+    write_series(&file);
+    let out = d.join("out.mp4");
+    let done = run(&request(&file, &out, true), &options(VideoFormat::Mp4, 1, 10, 3)).unwrap();
+    assert_eq!(done.path.as_deref(), Some(out.as_path()));
+    let size = std::fs::metadata(&out).unwrap().len();
+    assert_eq!(done.bytes, size);
+    let r = mp4::Mp4Reader::read_header(std::io::BufReader::new(std::fs::File::open(&out).unwrap()), size).unwrap();
+    let t = r.tracks().values().next().unwrap();
+    assert_eq!((t.width() as usize, t.height() as usize, t.sample_count()), (W, H, 4));
+    assert_eq!(t.duration().as_secs_f64(), 4.0 / 5.0);
+    // An existing file is left alone unless replacing was confirmed.
+    assert!(run(&request(&file, &out, false), &options(VideoFormat::Mp4, 0, 3, 1)).is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -198,11 +218,12 @@ fn the_frame_range_and_names_and_times() {
     assert_eq!(time_label(24.0, 12.0), "24 s");
 }
 
-/// 200 frames of 1024 × 1024 as a GIF, timed: `cargo test --release -p fsb_engine --test
-/// video_export -- --ignored --nocapture`.
+/// 200 noisy frames of 1024 × 1024 as a GIF, PNG frames and (with the `mp4` feature) MP4s at
+/// two qualities, timed: `cargo test --release -p fsb_engine --features mp4 --test video_export
+/// -- --ignored --nocapture`.
 #[test]
 #[ignore]
-fn gif_speed() {
+fn video_speed() {
     let (n, w, h) = (200, 1024, 1024);
     let d = folder("speed");
     let mut seed = 1u32;
@@ -234,12 +255,17 @@ fn gif_speed() {
         made: Some("speed".into()),
         pixel_size: None,
     };
-    for format in [VideoFormat::Gif, VideoFormat::PngFrames] {
+    let mut runs = vec![(VideoFormat::Gif, 0.0), (VideoFormat::PngFrames, 0.0)];
+    if cfg!(feature = "mp4") {
+        runs.extend([(VideoFormat::Mp4, 18.0), (VideoFormat::Mp4, 28.0)]);
+    }
+    for (format, crf) in runs {
         let t = std::time::Instant::now();
         let mut r = r.clone();
-        r.path = d.join(format!("speed.{}", format.ext()));
-        let done = run(&r, &VideoOptions { format, from: 0, to: n - 1, step: 1, fps: 20.0, frame_time: false }).unwrap();
-        println!("{}: {n} frames of {w} x {h} in {:.2} s, {:.1} MB, {} threads", format.label(), t.elapsed().as_secs_f64(), done.bytes as f64 / 1e6, r.threads);
+        r.path = d.join(format!("speed{crf}.{}", format.ext()));
+        let done = run(&r, &VideoOptions { format, from: 0, to: n - 1, step: 1, fps: 20.0, frame_time: false, crf }).unwrap();
+        let q = if format == VideoFormat::Mp4 { format!(" (CRF {crf})") } else { String::new() };
+        println!("{}{q}: {n} frames of {w} x {h} in {:.2} s, {:.1} MB, {} threads", format.label(), t.elapsed().as_secs_f64(), done.bytes as f64 / 1e6, r.threads);
     }
     let _ = std::fs::remove_dir_all(&d);
 }
