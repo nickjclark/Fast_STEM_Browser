@@ -1233,9 +1233,9 @@ the scan-line filter can't fix it.
   150 ms. It replaces the preview once it has been copied to the GPU, a few MB per frame.
 - Each filter's result is stored. Changing a filter recomputes only from that filter upward, and
   switching a filter off or on usually needs no computing at all.
-- The FFT filter, Wiener / ABSF, Bragg, Despike and Wiener (local) also keep the part of their
-  work their sliders don't change (for Despike and Wiener (local), all but Radius and the window
-  shape), for the last two images (the preview's and the full one), on images up to a little
+- The FFT filter, Wiener / ABSF, Bragg, Despike, Wiener (local) and Strain (GPA) also keep the
+  part of their work their sliders don't change (for Despike and Wiener (local), all but Radius
+  and the window shape; for Strain, Output, Axes and Reference), for the last two images (the preview's and the full one), on images up to a little
   over 4096 × 4096: moving a slider again takes a half to a quarter as long.
 - Stored results are limited to 4 GB, dropping the least recently used.
 

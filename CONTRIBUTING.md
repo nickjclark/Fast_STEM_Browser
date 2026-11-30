@@ -40,7 +40,10 @@ access: `cargo test -- --ignored`.
 
 ## Timing
 
-The timing programs are in `crates/engine/examples/` (each says how to run it at the top).
+The timing programs are in `crates/engine/examples/` (each says how to run it at the top). On
+Windows the viewer gets its memory from mimalloc: a timing program measures what the viewer does
+only if it does too, with the four lines at the top of `examples/layers_bench.rs` (the allocator,
+and `browse_core::tune_memory()` first in `main`).
 Switches for comparing paths on one computer:
 
 | Variable | Effect |
