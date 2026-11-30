@@ -27,6 +27,7 @@ use fsb_engine::spectrum::session::{Comps, MOST_COMPS, Session};
 use fsb_engine::spectrum::{self as sp, LossKind};
 
 use crate::App;
+use crate::axis::{self, Spacing};
 use crate::pane::PanZoom;
 
 /// What a drag on the spectrum is doing: making a window from an energy, moving the window (by
@@ -65,30 +66,6 @@ impl SpecUi {
     pub(crate) fn shows(&self, s: &Loaded) -> bool {
         self.key == Some(s.key) && self.s.sig.is_some()
     }
-}
-
-/// Round numbers for an axis from `a` to `b`: about `n` of them.
-fn ticks(a: f64, b: f64, n: usize) -> Vec<f64> {
-    if !(b > a) || !a.is_finite() || !b.is_finite() {
-        return Vec::new();
-    }
-    let raw = (b - a) / n.max(1) as f64;
-    let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
-    let mut t = (a / step).ceil() * step;
-    let mut out = Vec::new();
-    while t <= b + step * 1e-9 && out.len() < 50 {
-        out.push(t + 0.0);
-        t += step;
-    }
-    out
-}
-
-/// A number for an axis label, with no more decimals than the step needs.
-fn label(v: f64, step: f64) -> String {
-    let d = if step >= 1.0 { 0 } else { (-step.log10().floor()) as usize };
-    let s = format!("{v:.d$}");
-    if s == "-0" { "0".into() } else { s }
 }
 
 /// Counts for an axis label: short, with k and M.
@@ -327,15 +304,14 @@ impl App {
         }
         // Axes and their numbers.
         let grid = Stroke::new(1.0, p.line.gamma_multiply(0.5));
-        let xt = ticks(x0, x1, ((plot.width() / 80.0) as usize).max(2));
-        let step = if xt.len() > 1 { xt[1] - xt[0] } else { 1.0 };
+        let (xt, step) = axis::ticks(x0, x1, ((plot.width() / 80.0) as usize).max(2), Spacing::AtMost);
         for t in &xt {
             let x = sx(*t);
             painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], grid);
-            painter.text(Pos2::new(x, plot.bottom() + 3.0), egui::Align2::CENTER_TOP, label(*t, step), font.clone(), p.text2);
+            painter.text(Pos2::new(x, plot.bottom() + 3.0), egui::Align2::CENTER_TOP, axis::tick_text(*t, step), font.clone(), p.text2);
         }
         painter.text(Pos2::new(plot.right(), rect.bottom() - 3.0), egui::Align2::RIGHT_BOTTOM, if e.calibrated { format!("Energy ({})", e.unit) } else { "Channel".into() }, font.clone(), p.text3);
-        for t in ticks(y0, y1, ((plot.height() / 50.0) as usize).max(2)) {
+        for t in axis::ticks(y0, y1, ((plot.height() / 50.0) as usize).max(2), Spacing::AtMost).0 {
             let y = sy(t);
             painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], grid);
             let v = if log { 10f64.powf(t) } else { t };
@@ -370,7 +346,7 @@ impl App {
         let resp = ui.interact(plot, ui.scope_id().with("spectrum plot"), Sense::click_and_drag());
         if let Some(q) = resp.hover_pos() {
             let v = ex(q.x);
-            painter.text(Pos2::new(plot.right() - 4.0, plot.bottom() - 4.0), egui::Align2::RIGHT_BOTTOM, format!("{} {}", label(v, step / 10.0), e.unit), font.clone(), p.text3);
+            painter.text(Pos2::new(plot.right() - 4.0, plot.bottom() - 4.0), egui::Align2::RIGHT_BOTTOM, format!("{} {}", axis::tick_text(v, step / 10.0), e.unit), font.clone(), p.text3);
             // Wheel: zoom the energy axis about the pointer.
             let scroll = ui.input(|i| i.smooth_scroll_delta.y + i.zoom_delta().log2() * 200.0);
             if scroll.abs() > 0.1 {
@@ -552,12 +528,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn axis_numbers_are_round() {
-        assert_eq!(ticks(0.0, 10.0, 5), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
-        assert_eq!(ticks(-50.0, 462.0, 4), [0.0, 200.0, 400.0]);
-        assert!(ticks(1.0, 1.0, 4).is_empty());
-        assert_eq!(label(0.25, 0.05), "0.25");
-        assert_eq!(label(-0.0, 1.0), "0");
+    fn counts_are_short() {
         assert_eq!(count_label(25_000.0), "25k");
     }
 
