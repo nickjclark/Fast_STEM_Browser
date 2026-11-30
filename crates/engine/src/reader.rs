@@ -1083,19 +1083,23 @@ impl Image {
 
     /// Frame 0 as f32, row-major.
     pub fn frame(&self) -> Result<Vec<f32>, String> {
+        let mut img = floats(self.w * self.h)?;
+        self.frame_into(&mut img)?;
+        Ok(img)
+    }
+
+    /// Frame 0 into `img` (`w * h`).
+    fn frame_into(&self, img: &mut [f32]) -> Result<(), String> {
         let w = self.w;
-        let mut img = floats(w * self.h)?;
         if let (Layout::Contiguous { offset, frame_stride: 1 }, None) = (&self.layout, &self.mem) {
-            self.frame_blocks(*offset, &mut img)?;
-            return Ok(img);
+            return self.frame_blocks(*offset, img);
         }
         if let (Layout::Chunks(cs), None) = (&self.layout, &self.mem) {
-            if self.frame_tiles(cs, &mut img)? {
-                return Ok(img);
+            if self.frame_tiles(cs, img)? {
+                return Ok(());
             }
         }
-        self.for_rows(|y, rows| img[y * w..y * w + rows.len()].copy_from_slice(rows))?;
-        Ok(img)
+        self.for_rows(|y, rows| img[y * w..y * w + rows.len()].copy_from_slice(rows))
     }
 
     /// Every frame in the file's own pixel type, frame after frame, as little-endian bytes.
@@ -1199,20 +1203,30 @@ impl Image {
     /// frames per pixel (rows, cols, frames), so frames are pulled apart while reading; DM stores
     /// them one after another.
     pub fn frames_range(&self, first: usize, n: usize) -> Result<Vec<f32>, String> {
+        let mut out = floats(self.w * self.h * n)?;
+        self.frames_into(first, n, &mut out)?;
+        Ok(out)
+    }
+
+    /// As [`Image::frames_range`], into `out` (`n` frames long): a series read in pieces goes
+    /// straight to its place, not into a piece of its own first and then copied.
+    pub fn frames_into(&self, first: usize, n: usize, out: &mut [f32]) -> Result<(), String> {
         let total = self.frames.max(1);
         if n == 0 || first + n > total {
             return Err(format!("frames {first} to {} asked for, the image has {total}", first + n));
         }
+        if out.len() != self.w * self.h * n {
+            return Err(format!("{} values for {n} frames of {} x {}", out.len(), self.w, self.h));
+        }
         if first == 0 && n == 1 {
-            return self.frame();
+            return self.frame_into(out);
         }
         let (w, h, b) = (self.w, self.h, self.px.bytes());
         let plane = w * h;
-        let mut out = floats(plane * n)?;
         if let Some(l) = &self.lazy {
             let raw = l.read(&self.path, first, n, w, h, b)?;
-            decode_into(self.px, &raw, 1, &mut out);
-            return Ok(out);
+            decode_into(self.px, &raw, 1, out);
+            return Ok(());
         }
         match (&self.layout, &self.stack) {
             (Layout::Contiguous { offset, frame_stride: 1 }, _) => {
@@ -1287,9 +1301,9 @@ impl Image {
                     chunks.par_iter().try_for_each_init(new, one)?;
                 }
             }
-            _ => return self.frame(),
+            _ => return self.frame_into(&mut out[..plane]),
         }
-        Ok(out)
+        Ok(())
     }
 }
 

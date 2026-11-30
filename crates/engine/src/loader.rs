@@ -179,14 +179,16 @@ fn load(key: u64, channel: usize, path: PathBuf, all: bool, shown: bool, progres
     } else {
         // At most 16 pieces: Velox interleaves frames, so each piece reads across the whole file.
         let piece = nframes.div_ceil(16).max((64 << 20) / plane).max(1);
-        let mut d = Vec::with_capacity(nframes * im.w * im.h);
+        // Each piece read straight into its place (it was read into one of its own, then copied).
+        let px = im.w * im.h;
+        let mut d = vec![0f32; nframes * px];
         let mut at = 0;
         while at < nframes {
             if !progress(at, nframes) {
                 return Err(NOT_WANTED.into());
             }
             let n = piece.min(nframes - at);
-            d.extend(im.frames_range(at, n)?);
+            im.frames_into(at, n, &mut d[at * px..(at + n) * px])?;
             at += n;
         }
         progress(nframes, nframes);
