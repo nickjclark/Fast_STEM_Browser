@@ -90,7 +90,7 @@ impl App {
             self.part_label(ui, f, Which::Before, "Before");
             self.part_label(ui, a, Which::Before, "Before");
             self.part_label(ui, b, Which::After, "After");
-            if let Some(e) = ui.input(|i| i.pointer.hover_pos()).and_then(|q| echo_point(q, a, b)) {
+            if let Some(e) = ui.input(|i| i.pointer.hover_pos()).and_then(|q| self.echo(q, a, b)) {
                 self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
                 crosshair(ui, e);
             } else {
@@ -118,7 +118,7 @@ impl App {
             self.part_label(ui, a, lw, ln);
             self.part_label(ui, b, rw, rn);
             // The pointer's place, echoed in the other half: only between two of the same kind.
-            if let Some(e) = ui.input(|i| i.pointer.hover_pos()).filter(|_| !beside).and_then(|q| echo_point(q, a, b)) {
+            if let Some(e) = ui.input(|i| i.pointer.hover_pos()).filter(|_| !beside).and_then(|q| if matches!(left, Part::Image(_)) { self.echo(q, a, b) } else { echo_point(q, a, b) }) {
                 self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
                 crosshair(ui, e);
             } else {
@@ -144,6 +144,33 @@ impl App {
         // Nothing to swap without an image.
         if self.shown_is_selected() {
             self.swap_button(ui, rect);
+        }
+    }
+
+    /// Where a pointer at `q` over one half of a split of images, `a` (Before) or `b` (After),
+    /// falls in the other: the same place of the image, through a crop, bin or rotate between.
+    fn echo(&self, q: Pos2, a: Rect, b: Rect) -> Option<Pos2> {
+        let s = self.shown.as_ref()?;
+        let Some(right) = self.layers.split_view(self.im, s) else { return echo_point(q, a, b) };
+        let (fa, fb) = (self.layers.frame_info(Which::Before, s), self.layers.frame_info(Which::After, s));
+        let mut left = self.im;
+        left.apply_fit(a, fa.w as f32, fa.h as f32);
+        let mut right = right;
+        right.apply_fit(b, fb.w as f32, fb.h as f32);
+        let (from, to, there, here, back) = if a.contains(q) { (left, right, b, a, false) } else if b.contains(q) { (right, left, a, b, true) } else { return None };
+        let p = from.to_image(here, q);
+        let m = self.layers.map_split([p.x as f64, p.y as f64], s, back)?;
+        let e = to.to_screen(there, egui::vec2(m[0] as f32, m[1] as f32));
+        there.contains(e).then_some(e)
+    }
+
+    /// The outline of what the selected layer keeps (a crop, rotate), drawn on its input.
+    fn kept_draw(&self, ui: &egui::Ui, rect: Rect, at: &fsb_engine::layers::ImageInfo, origin: Pos2, zoom: f32) {
+        let Some(corners) = self.layers.kept_outline(at) else { return };
+        let pts: Vec<Pos2> = corners.iter().map(|c| origin + egui::vec2(c[0] as f32, c[1] as f32) * zoom).collect();
+        let painter = ui.painter_at(rect);
+        for (w, c) in [(3.0, Color32::from_black_alpha(190)), (1.3, Color32::WHITE)] {
+            painter.add(egui::Shape::closed_line(pts.clone(), egui::Stroke::new(w, c)));
         }
     }
 
@@ -231,11 +258,20 @@ impl App {
                 self.pane_outline(ui, rect, Active::Image);
                 return;
             };
-            let (w, h) = (s.meta.w as f32, s.meta.h as f32);
-            let mut view = if in_main { self.im } else { self.im_small };
+            // The pane's own pixels: this version's, which a crop, bin or rotate changes.
+            let at = self.layers.frame_info(which, &s);
+            let (w, h) = (at.w as f32, at.h as f32);
+            // Measuring and rulers are in the result's pixels: not on a version of another size.
+            let tools_here = same_frame(&at, &self.layers.frame_info(Which::Final, &s));
+            // The second half of a split across a size change follows the first.
+            let follower = if side == 1 && in_main { self.layers.split_view(self.im, &s) } else { None };
+            let mut view = follower.unwrap_or(if in_main { self.im } else { self.im_small });
             view.apply_fit(rect, w, h);
             let nm = crate::layers_ui::nm_of(&s);
-            let held = self.image_tools_input(ui, &resp, &ImagePane { rect, view: &view, w: s.meta.w, h: s.meta.h, nm_per_px: nm, main: in_main });
+            let pane = ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px: at.nm_per_px(), main: in_main };
+            let held = tools_here && self.image_tools_input(ui, &resp, &pane);
+            // On the selected layer's input: what it draws there (Crop's rectangle).
+            let held = held || (which == Which::Before && self.filter_input(ui, &resp, &pane));
             // The 4D view's scan image: a left click or drag picks patterns instead of panning.
             let scan = in_main && self.fourd.scan_pane;
             let held = held || (scan && self.fourd_scan_input(ui, &resp, rect, &view));
@@ -243,12 +279,14 @@ impl App {
             let spec = in_main && self.spec.image_pane;
             let held = held || (spec && self.spectrum_scan_input(ui, &resp, rect, &view));
             let scan = scan || spec;
-            view.input(ui, &resp, rect, !held && !scan);
-            view.apply_fit(rect, w, h);
-            if in_main {
-                self.im = view;
-            } else {
-                self.im_small = view;
+            if follower.is_none() {
+                view.input(ui, &resp, rect, !held && !scan);
+                view.apply_fit(rect, w, h);
+                if in_main {
+                    self.im = view;
+                } else {
+                    self.im_small = view;
+                }
             }
             let origin = view.origin(rect);
             let zoom = view.zoom;
@@ -282,6 +320,9 @@ impl App {
                 }
             };
             let nm_per_px = pixels.nm_per_px;
+            // A result of another size than this version's (the stack has changed since) isn't
+            // drawn: its quick preview, or "Working", shows until the new one comes.
+            let hide_base = hide_base || (s.meta.w, s.meta.h) != (at.w, at.h);
             // A frame past what the card holds is drawn on its own.
             let mut past = false;
             // How values become colours here, to pick the scale bar label's colour.
@@ -314,7 +355,12 @@ impl App {
                 self.primary_drawn = true;
                 pane::paint_part(ui, rect, slot, &s, u, overlay, primary, hide_base);
                 if nothing {
-                    let text = if self.layers.compare_note(which).is_some_and(|n| n.contains("stopped")) { "Stopped" } else { "Working…" };
+                    let note = self.layers.compare_note(which);
+                    let text = match note.as_deref() {
+                        Some(crate::layers_ui::NO_RESIDUAL) => "No residual: Before and After differ in size",
+                        Some(n) if n.contains("stopped") => "Stopped",
+                        _ => "Working…",
+                    };
                     ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), self.pal.text3);
                 }
             }
@@ -330,7 +376,7 @@ impl App {
                     let v = match self.layers.cmp.side(which) {
                         Some(_) if is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
                         Some(q) => q.value_at(x, y),
-                        None => Some(self.layers.value_at(x, y).unwrap_or(s.data[drawn * s.meta.w * s.meta.h + y * s.meta.w + x])),
+                        None => self.layers.value_at(x, y).or_else(|| if (s.meta.w, s.meta.h) == (at.w, at.h) { s.data.get(drawn * s.meta.w * s.meta.h + y * s.meta.w + x).copied() } else { None }),
                     };
                     if let Some(v) = v {
                         self.hover = Some((x, y, v));
@@ -339,9 +385,12 @@ impl App {
             }
             if which == Which::Before && in_main {
                 self.layer_view_draw(ui, rect, origin, zoom);
+                self.kept_draw(ui, rect, &at, origin, zoom);
             }
             let shown = (!hide_base).then_some(Shown { side, plane, pixels: &pixels });
-            self.image_tools_draw(ui, &ImagePane { rect, view: &view, w: s.meta.w, h: s.meta.h, nm_per_px, main: in_main }, shown);
+            if tools_here {
+                self.image_tools_draw(ui, &ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px, main: in_main }, shown);
+            }
             // Says so when the frame asked for is not on screen yet.
             if which == Which::Final {
                 let arriving = (drawn != want).then(|| {
@@ -360,7 +409,7 @@ impl App {
             }
             let light = |area: Rect| light_under(&pixels, origin, zoom, area, looks_like);
             // An image without a pixel size says so in the scale bar's place; a click sets one.
-            if let Some(r) = scale_bar(ui, rect, &s.meta.unit, s.meta.scale, zoom, &light) {
+            if let Some(r) = scale_bar(ui, rect, &at.unit, at.scale, zoom, &light) {
                 if ui.interact(r, ui.scope_id().with(("unknown scale", slot)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.measure.set_scale = true;
                 }
@@ -429,15 +478,17 @@ impl App {
                         ui.add(egui::Label::new(small(e.name.clone(), p.text)).truncate()).on_hover_text(e.name.clone());
                     });
                 }
-                if let Some(s) = self.shown.as_ref().filter(|s| sel.as_ref().is_some_and(|e| e.key == s.key)) {
-                    ui.label(small(format!("{} × {} px", s.meta.w, s.meta.h), p.text2));
-                    let pixel = s.meta.scale.map_or("not calibrated".to_string(), |sc| format!("{} per pixel", fmt_len(sc, &s.meta.unit)));
+                // The result's size and pixel size, which a crop, bin or rotate changes.
+                let at = self.shown.as_ref().map(|s| self.layers.frame_info(Which::Final, s));
+                if let (Some(_), Some(at)) = (self.shown.as_ref().filter(|s| sel.as_ref().is_some_and(|e| e.key == s.key)), &at) {
+                    ui.label(small(format!("{} × {} px", at.w, at.h), p.text2));
+                    let pixel = at.scale.map_or("not calibrated".to_string(), |sc| format!("{} per pixel", fmt_len(sc, &at.unit)));
                     ui.label(small(pixel, p.text2));
                 }
-                if let (Some(s), Some((x, y, v))) = (&self.shown, self.hover) {
+                if let (Some(at), Some((x, y, v))) = (&at, self.hover) {
                     let mut t = format!("x {x}  y {y}");
-                    if let Some(sc) = s.meta.scale {
-                        t += &format!("   {} , {}", fmt_len(x as f64 * sc, &s.meta.unit), fmt_len(y as f64 * sc, &s.meta.unit));
+                    if let Some(sc) = at.scale {
+                        t += &format!("   {} , {}", fmt_len(x as f64 * sc, &at.unit), fmt_len(y as f64 * sc, &at.unit));
                     }
                     t += &format!("   value {}", crate::measure_ui::number(v as f64));
                     ui.label(small(t, p.text));
@@ -487,6 +538,11 @@ impl App {
             }
         }
     }
+}
+
+/// Two versions of the image are in the same pixels: the same size and pixel size.
+pub(crate) fn same_frame(a: &fsb_engine::layers::ImageInfo, b: &fsb_engine::layers::ImageInfo) -> bool {
+    (a.w, a.h, a.scale) == (b.w, b.h, b.scale)
 }
 
 /// The narrowest either side of the FFT-and-image divider may get, as a share of the width.

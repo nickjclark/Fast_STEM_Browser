@@ -113,7 +113,7 @@ impl App {
             clip.text(Pos2::new(r.left() + 28.0, r.top() + 11.0), egui::Align2::LEFT_CENTER, l.filter.name(), egui::FontId::proportional(12.5), if l.on { p.text } else { p.text3 });
             let (sub, col) = match self.layers.errors.get(&l.id) {
                 Some(e) => (e.clone(), p.warn),
-                None => (l.filter.summary(&l.params, info), p.text3),
+                None => (l.filter.summary(&l.params, &self.layers.layer_input(k, l.id, info)), p.text3),
             };
             let clip = painter.with_clip_rect(Rect::from_min_max(Pos2::new(r.left() + 28.0, r.top()), Pos2::new(r.right() - 4.0, r.bottom())));
             clip.text(Pos2::new(r.left() + 28.0, r.bottom() - 11.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), col);

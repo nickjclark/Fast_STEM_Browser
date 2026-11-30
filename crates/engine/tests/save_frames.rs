@@ -389,3 +389,25 @@ fn a_compressed_velox_series_is_read_a_part_at_a_time() {
     assert_eq!(back, (0..frames).flat_map(want).collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_processed_save_is_at_the_result_s_size_and_pixel_size() {
+    use fsb_engine::layers::geometry::{Bin, Crop};
+    let d = folder("sizes");
+    let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
+    write_emd(&file, 3, false);
+    let mut r = request(&file, &out, 1, Format::Hspy, None);
+    // Crop to 6 x 4 at (1, 2), then bin 2 x 2: 3 x 2 pixels twice the size.
+    let mut crop = Layer::new(Arc::new(Crop), &r.info);
+    crop.params = vec![Value::Num(1.0), Value::Num(2.0), Value::Num(6.0), Value::Num(4.0)];
+    r.layers = vec![crop, Layer::new(Arc::new(Bin), &r.info)];
+    r.pixel_size = Some(0.1);
+    run(&r).unwrap();
+    let im = fsb_engine::reader::open(&out, 0).unwrap();
+    assert_eq!((im.w, im.h, im.frames), (3, 2, 3));
+    assert!(im.scale.is_some_and(|s| (s - 0.2).abs() < 1e-9), "{:?} {}", im.scale, im.unit);
+    let got = im.frames_range(2, 1).unwrap();
+    let mean = |x: usize, y: usize| (0..2).flat_map(|dy| (0..2).map(move |dx| pixel(2, 2 + 2 * y + dy, 1 + 2 * x + dx))).sum::<f32>() / 4.0;
+    assert_eq!(got, vec![mean(0, 0), mean(1, 0), mean(2, 0), mean(0, 1), mean(1, 1), mean(2, 1)]);
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -114,7 +114,7 @@ impl App {
                 (Some(e), _, _) => (e.clone(), p.warn),
                 (None, Some(t), _) => (t.to_string(), p.warn),
                 (None, None, Some((stage, f, took))) => (run_text(stage.as_deref(), f, took), p.text2),
-                (None, None, None) => (l.filter.summary(&l.params, info), p.text3),
+                (None, None, None) => (l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info)), p.text3),
             };
             clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), col);
             if row.clicked() {
@@ -218,7 +218,8 @@ impl App {
         let k = (src.id.0, src.id.1);
         let st = self.layers.stacks.get(&k)?;
         let l = &st.layers[st.index(id)?];
-        let info = src.info.clone();
+        // Its own input's size and pixel size: a crop, bin or rotate below it changes them.
+        let info = self.layers.layer_input(k, id, &src.info);
         Some(OpenLayer { k, id, filter: l.filter.clone(), defs: l.filter.params(&info), vals: l.params.clone(), info })
     }
 

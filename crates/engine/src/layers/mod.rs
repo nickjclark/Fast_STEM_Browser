@@ -31,6 +31,31 @@ pub fn infos(layers: &[Layer], src: &ImageInfo) -> Vec<ImageInfo> {
     out
 }
 
+/// A point at stack level `from` (the image after that many switched-on layers, as in [`infos`])
+/// at level `to`, through the layers between: forward or back.
+pub fn map_between(layers: &[Layer], src: &ImageInfo, from: usize, to: usize, p: [f64; 2]) -> [f64; 2] {
+    let on: Vec<&Layer> = layers.iter().filter(|l| l.on).collect();
+    let all = infos(layers, src);
+    let (from, to) = (from.min(on.len()), to.min(on.len()));
+    let mut q = p;
+    if from <= to {
+        for j in from..to {
+            q = on[j].filter.map_point(&on[j].params, &all[j], q, false);
+        }
+    } else {
+        for j in (to..from).rev() {
+            q = on[j].filter.map_point(&on[j].params, &all[j], q, true);
+        }
+    }
+    q
+}
+
+/// How many times larger a pixel is at the end of the stack than in its source (bin).
+pub fn pixel_growth(layers: &[Layer], src: &ImageInfo) -> f64 {
+    let one = ImageInfo { scale: Some(1.0), ..src.clone() };
+    infos(layers, &one).last().and_then(|i| i.scale).unwrap_or(1.0)
+}
+
 /// A size-changing layer's result, if it is the size it said. `check` only for those layers, and
 /// at full size: a reduced preview's size depends on rounding.
 pub(crate) fn sized(p: Plane, want: &ImageInfo, check: bool) -> Result<Plane, FilterError> {
@@ -117,28 +142,55 @@ pub fn spacing_of(g: &[[f64; 2]; 2]) -> Option<f64> {
     (g > 0.0 && g.is_finite()).then(|| 1.0 / g)
 }
 
-/// The value of `offer` in a stack of layers (see [`Offer`]).
-pub fn offered(layers: &[Layer], offer: Offer) -> Value {
+/// The value of `offer` in a stack of layers (see [`Offer`]) on an image `src`, for a layer
+/// working at stack level `at`: a lattice found below or above a bin or rotate is scaled and
+/// turned to that level's pixels.
+pub fn offered(layers: &[Layer], offer: Offer, src: &ImageInfo, at: usize) -> Value {
+    // The level a layer works at: the layers switched on below it.
+    let level = |i: usize| layers[..i].iter().filter(|l| l.on).count();
     match offer {
         Offer::Lattice => {
-            let g = layers.iter().find_map(|l| l.filter.lattices(&l.params).into_iter().next());
+            let g = layers.iter().enumerate().find_map(|(i, l)| l.filter.lattices(&l.params).into_iter().next().map(|g| lattice_between(layers, src, level(i), at, g)));
             Value::Weights(g.map_or(vec![], |g| vec![g[0][0], g[0][1], g[1][0], g[1][1]]))
         }
         Offer::Spacing => {
-            let d = layers.iter().filter(|l| l.on).find_map(|l| l.filter.lattices(&l.params).first().and_then(spacing_of));
+            let d = layers.iter().enumerate().filter(|(_, l)| l.on).find_map(|(i, l)| l.filter.lattices(&l.params).first().and_then(|g| spacing_of(&lattice_between(layers, src, level(i), at, *g))));
             Value::Num(d.unwrap_or(f64::NAN))
         }
     }
 }
 
-/// The settings the layers of a stack take from each other ([`Filter::links`]) that differ from
-/// what they hold now, as (layer's place, setting, value). A NaN counts as the same as a NaN.
-pub fn links_due(layers: &[Layer]) -> Vec<(usize, usize, Value)> {
+/// A lattice's reciprocal basis (cycles per pixel) at stack level `from`, in the pixels of level
+/// `to`: through the layers between, which a bin scales and a rotate turns. From how a pixel step
+/// maps ([`map_between`]): the basis goes by the inverse transpose of that map.
+pub fn lattice_between(layers: &[Layer], src: &ImageInfo, from: usize, to: usize, g: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    if from == to {
+        return g;
+    }
+    let all = infos(layers, src);
+    let i = &all[from.min(all.len() - 1)];
+    let c = [i.w as f64 / 2.0, i.h as f64 / 2.0];
+    let m = |p: [f64; 2]| map_between(layers, src, from, to, p);
+    let (p0, px, py) = (m(c), m([c[0] + 1.0, c[1]]), m([c[0], c[1] + 1.0]));
+    // The map of a pixel step: [[a, b], [c, d]], columns the steps along x and y.
+    let (a, b, cc, d) = (px[0] - p0[0], py[0] - p0[0], px[1] - p0[1], py[1] - p0[1]);
+    let det = a * d - b * cc;
+    if det.abs() < 1e-12 || !det.is_finite() {
+        return g;
+    }
+    g.map(|q| [(d * q[0] - cc * q[1]) / det, (-b * q[0] + a * q[1]) / det])
+}
+
+/// The settings the layers of a stack on an image `src` take from each other
+/// ([`Filter::links`]) that differ from what they hold now, as (layer's place, setting, value).
+/// A NaN counts as the same as a NaN.
+pub fn links_due(layers: &[Layer], src: &ImageInfo) -> Vec<(usize, usize, Value)> {
     let mut out = Vec::new();
     for (i, l) in layers.iter().enumerate() {
         for link in l.filter.links() {
             let Some(now) = l.params.get(link.setting) else { continue };
-            let want = offered(layers, link.takes);
+            let at = layers[..i].iter().filter(|l| l.on).count();
+            let want = offered(layers, link.takes, src, at);
             let same = match (now, &want) {
                 (Value::Num(a), Value::Num(b)) => a.to_bits() == b.to_bits(),
                 (a, b) => a == b,
@@ -619,6 +671,13 @@ pub trait Filter: Send + Sync {
         let d = whole(self.apply(input, v, cx)?, input.w, input.h)?;
         Ok(Plane::new(input.w, input.h, d))
     }
+    /// Where a point of its input lands in its output, or with `back` a point of its output in
+    /// its input: for a filter that changes the size. Points are in full-size pixels, pixel `i`
+    /// spanning `i` to `i + 1`. The window uses it to echo the pointer between Before and After
+    /// and to draw on the input what the output keeps.
+    fn map_point(&self, _v: &Params, _input: &ImageInfo, p: [f64; 2], _back: bool) -> [f64; 2] {
+        p
+    }
     /// Heading it is listed under in the menus.
     /// How many pixels setting `i` at `value` comes to, shown under its slider, where that isn't
     /// plain from the value (a length the filter rounds to whole pixels).
@@ -763,6 +822,9 @@ impl Registry {
         r.add(filters::ChannelMix);
         r.add(filters::Mask);
         r.add(filters::Blend);
+        r.add(geometry::Crop);
+        r.add(geometry::Bin);
+        r.add(geometry::Rotate);
         r
     }
     pub fn add(&mut self, f: impl Filter + 'static) {
@@ -894,11 +956,12 @@ mod tests {
 
     #[test]
     fn a_lattice_is_offered_to_the_layers_that_take_it() {
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
         let g = [[0.1, 0.0], [0.0, 0.05]];
         let mut st = vec![bragg_with(&[bragg::Object::spot([0.2, 0.2], true), bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]), layer("gpa"), layer("patch_pca")];
         // Switched off, a Bragg layer still gives Strain its spots, but not Patch-PCA its spacing.
         st[0].on = false;
-        let due = links_due(&st);
+        let due = links_due(&st, &info);
         assert_eq!(due.len(), 1);
         assert_eq!((due[0].0, due[0].1), (1, gpa::SPOTS));
         assert_eq!(due[0].2, Value::Weights(vec![0.1, 0.0, 0.0, 0.05]));
@@ -907,16 +970,41 @@ mod tests {
         }
         // Patch-PCA's hint is NaN and stays so: a NaN is the same as a NaN.
         assert!(st[2].params[pca_layer::LATTICE_HINT].num().is_nan());
-        assert!(links_due(&st).is_empty());
+        assert!(links_due(&st, &info).is_empty());
         st[0].on = true;
-        let due = links_due(&st);
+        let due = links_due(&st, &info);
         assert_eq!(due.len(), 1);
         assert_eq!((due[0].0, due[0].1, due[0].2.clone()), (2, pca_layer::LATTICE_HINT, Value::Num(10.0)));
         // No lattice: Strain's spots are emptied.
         st[0] = bragg_with(&[bragg::Object::spot([0.2, 0.2], true)]);
-        assert!(links_due(&st).iter().any(|d| d.0 == 1 && d.2 == Value::Weights(vec![])));
+        assert!(links_due(&st, &info).iter().any(|d| d.0 == 1 && d.2 == Value::Weights(vec![])));
         // Only the filters that ask take anything.
         assert!(Registry::builtin().filters.iter().filter(|f| !f.links().is_empty()).all(|f| ["gpa", "patch_pca"].contains(&f.id())));
+    }
+
+    #[test]
+    fn a_lattice_taken_past_a_bin_or_rotate_is_in_the_taker_s_pixels() {
+        let info = ImageInfo { w: 64, h: 48, ..Default::default() };
+        let g = [[0.1, 0.0], [0.0, 0.05]];
+        let bin = Layer::new(Arc::new(geometry::Bin), &info);
+        let mut rot = Layer::new(Arc::new(geometry::Rotate), &info);
+        rot.params[geometry::ANGLE] = Value::Num(90.0);
+        let st = vec![bragg_with(&[bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]), bin, rot, layer("gpa"), layer("patch_pca")];
+        let due = links_due(&st, &info);
+        let Value::Weights(spots) = due.iter().find(|d| d.0 == 3).unwrap().2.clone() else { panic!("no spots") };
+        // Twice the cycles per pixel after the bin; a quarter turn anticlockwise: x along -y
+        // turns to x, y to -x... as the image turns.
+        let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        assert!(close(&spots, &[0.0, -0.2, 0.1, 0.0]), "{spots:?}");
+        // Patch-PCA's spacing: the finest, 1 / 0.2 px.
+        let d = due.iter().find(|d| d.0 == 4).unwrap().2.num();
+        assert!((d - 5.0).abs() < 1e-9, "{d}");
+        // A point features at, in the input and the output, is one lattice step from another in
+        // both: the turned basis is the right one.
+        let p = map_between(&st, &info, 1, 3, [32.0 + 10.0, 24.0]);
+        let o = map_between(&st, &info, 1, 3, [32.0, 24.0]);
+        let step = [p[0] - o[0], p[1] - o[1]];
+        assert!((step[0] * spots[0] + step[1] * spots[1] - 1.0).abs() < 1e-9, "{step:?}");
     }
 
     #[test]

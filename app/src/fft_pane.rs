@@ -404,7 +404,8 @@ impl App {
                 jobs.push((key, w.index(), Work::Transform(Box::new(Request { pixels, area, window, padding, round }))));
             }
         }
-        if wanted.contains(&Which::Residual) {
+        // Across a crop, bin or rotate there is no residual, nor an FFT of one.
+        if wanted.contains(&Which::Residual) && !self.layers.cmp.no_residual {
             let of = |x: Which| keys.iter().find(|k| k.0 == x).map(|k| k.1);
             if let (Some(b), Some(a)) = (of(Which::Before), of(Which::After)) {
                 let key = hash_of((b, a, "difference"));
@@ -520,7 +521,8 @@ impl App {
         // A comparison's FFT with nothing to work from yet shows no old picture in its place.
         let waiting = which != Which::Final && !self.fft.has_target(which);
         let Some(m) = self.fft.shown_of(which).filter(|_| !waiting) else {
-            let text = if waiting { "Working…" } else { "" };
+            let none = which == Which::Residual && self.layers.cmp.no_residual;
+            let text = if none { "No residual: Before and After differ in size" } else if waiting { "Working…" } else { "" };
             ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), p.text3);
             self.pane_outline(ui, rect, Active::Fft);
             self.fft_menu(&resp, None, which);

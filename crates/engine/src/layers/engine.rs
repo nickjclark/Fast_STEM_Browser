@@ -74,6 +74,8 @@ pub struct CompareSide {
     /// Identifies these pixels at full resolution.
     pub key: u64,
     pub plane: Plane,
+    /// The whole image at this point of the stack, at full size: its size and pixel size.
+    pub info: ImageInfo,
     pub sorted: Vec<f32>,
     pub hist: Vec<u32>,
     pub hist_range: (f32, f32),
@@ -87,8 +89,8 @@ pub struct Compared {
     pub probe: Probe,
     pub before: CompareSide,
     pub after: CompareSide,
-    /// Before minus after.
-    pub residual: CompareSide,
+    /// Before minus after; none when a crop, bin or rotate between them changes the size.
+    pub residual: Option<CompareSide>,
 }
 
 /// A result ready to show.
@@ -103,9 +105,11 @@ pub struct Published {
     /// False for a preview.
     pub full: bool,
     pub plane: Plane,
-    /// Region of the image it covers: x0, y0, x1, y1 in image pixels.
+    /// The whole result at full size: its size and pixel size, which crop, bin and rotate change.
+    pub info: ImageInfo,
+    /// Region of the result it covers: x0, y0, x1, y1 in the result's pixels at full size.
     pub rect: [usize; 4],
-    /// Image pixels per pixel of `plane`.
+    /// Full-size pixels per pixel of `plane`.
     pub step: usize,
     /// Sorted sample of the values, for percentile contrast.
     pub sorted: Vec<f32>,
@@ -878,9 +882,16 @@ pub fn flat_top(lo: f32) -> f32 {
 }
 
 /// One version of the image for a comparison, with its statistics.
-fn compare_side(sh: &Shared, key: u64, plane: Plane, full: bool) -> CompareSide {
+fn compare_side(sh: &Shared, key: u64, plane: Plane, info: ImageInfo, full: bool) -> CompareSide {
     let k = side_stats(sh, &plane, full);
-    CompareSide { key, plane, sorted: k.sorted.clone(), hist: k.hist.clone(), hist_range: k.hist_range, small: k.small.clone() }
+    let info = own_size(info, &plane, full);
+    CompareSide { key, plane, info, sorted: k.sorted.clone(), hist: k.hist.clone(), hist_range: k.hist_range, small: k.small.clone() }
+}
+
+/// `info` with the size of a full-size `plane`, if a layer that should have changed the size
+/// failed and passed its input on. A preview's size depends on rounding.
+fn own_size(info: ImageInfo, plane: &Plane, full: bool) -> ImageInfo {
+    if full && (plane.w, plane.h) != (info.w, info.h) { ImageInfo { w: plane.w, h: plane.h, ..info } } else { info }
 }
 
 /// The image at the two points asked for, at this level. `trim` cuts a region's margin off:
@@ -896,20 +907,32 @@ fn compared(sh: &Arc<Shared>, req: &Arc<Req>, keys: &[u64], level: Level, trim: 
     let before = cut(eval(sh, req, keys, level, b, stop)?.plane);
     let after = cut(eval(sh, req, keys, level, a, stop)?.plane);
     stop.check()?;
-    let diff: Vec<f32> = before.data.par_iter().zip(after.data.par_iter()).map(|(x, y)| x - y).collect();
-    let residual = Plane::new(before.w, before.h, diff);
     let full = level == Level::Full;
-    Ok(Some(Compared {
-        probe,
-        residual: compare_side(sh, hash2(keys[b], (keys[a], "residual")), residual, full),
-        before: compare_side(sh, keys[b], before, full),
-        after: compare_side(sh, keys[a], after, full),
-    }))
+    let all = super::infos(&req.layers, &req.src.info);
+    let (bi, ai) = (all[b.min(all.len() - 1)].clone(), all[a.min(all.len() - 1)].clone());
+    // Only between two images of one size and pixel size: across a crop, bin or rotate the same
+    // pixel is not the same place.
+    let same = (bi.w, bi.h, bi.scale) == (ai.w, ai.h, ai.scale) && (before.w, before.h) == (after.w, after.h);
+    let residual = same.then(|| {
+        let diff: Vec<f32> = before.data.par_iter().zip(after.data.par_iter()).map(|(x, y)| x - y).collect();
+        compare_side(sh, hash2(keys[b], (keys[a], "residual")), Plane::new(before.w, before.h, diff), ai.clone(), full)
+    });
+    Ok(Some(Compared { probe, residual, before: compare_side(sh, keys[b], before, bi, full), after: compare_side(sh, keys[a], after, ai, full) }))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [usize; 4], step: usize, errors: Vec<(u64, String)>, gen_id: u64, compare: Option<Compared>) {
     let k = side_stats(sh, &plane, full);
+    // The result's own size and pixel size, and the whole of it in its own pixels. A region
+    // (never past a size change) is in the source's pixels, which are then the result's.
+    let whole = rect == [0, 0, req.src.plane.w, req.src.plane.h];
+    let info = if errors.iter().any(|e| e.1 == CRASHED) {
+        req.src.info.clone()
+    } else {
+        // A whole result as it came, if a layer that should have changed the size failed.
+        own_size(super::infos(&req.layers, &req.src.info).pop().unwrap_or_else(|| req.src.info.clone()), &plane, whole && step == 1)
+    };
+    let rect = if whole { [0, 0, info.w, info.h] } else { rect };
     let (sorted, hist, hist_range, small) = (k.sorted.clone(), k.hist.clone(), k.hist_range, k.small.clone());
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
@@ -925,7 +948,7 @@ fn publish(sh: &Shared, req: &Req, key: u64, full: bool, plane: Plane, rect: [us
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
-    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, rect, step, sorted, hist, hist_range, small, ms, errors, notes, compare });
+    *out = Some(Published { source: req.src.id, version: req.src.version, key, content: req.content, full, plane, info, rect, step, sorted, hist, hist_range, small, ms, errors, notes, compare });
     drop(out);
     (sh.wake)();
 }
@@ -1117,13 +1140,15 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<u64>) -> Resul
     Ok(())
 }
 
+const CRASHED: &str = "Filters crashed";
+
 /// After a crash outside any one layer: show the image without its layers, and say so, so that
 /// the view doesn't stay on "working".
 fn show_after_crash(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64) {
     sh.busy_full.store(false, Ordering::Relaxed);
     let (w, h) = (req.src.plane.w, req.src.plane.h);
     let keys = chain(req, &sh.slow.lock().unwrap());
-    let errors = req.layers.iter().find(|l| l.on).map(|l| (l.id, "Filters crashed".to_string())).into_iter().collect();
+    let errors = req.layers.iter().find(|l| l.on).map(|l| (l.id, CRASHED.to_string())).into_iter().collect();
     publish(sh, req, *keys.last().unwrap(), true, req.src.plane.clone(), [0, 0, w, h], 1, errors, gen_id, None);
 }
 

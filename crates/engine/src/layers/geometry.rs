@@ -1,12 +1,10 @@
 //! Crop, bin and rotate: filters that change the image's size, so every filter after them works on
 //! the new image (`Filter::output_info`). Positions and sizes are in pixels of the image they are
 //! given at full size; on a reduced preview they are divided by `Cx::step`.
-//!
-//! Not offered in the window yet: it still assumes the result is the original's size.
 
 use rayon::prelude::*;
 
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, ParamDef, Params, Plane, Unit, Value};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Unit, Value};
 
 /// Crop's settings.
 pub const LEFT: usize = 0;
@@ -37,6 +35,10 @@ impl Filter for Crop {
     }
     fn id(&self) -> &'static str {
         "crop"
+    }
+    /// The input with what it keeps drawn on it, beside the result.
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
     }
     fn name(&self) -> &'static str {
         "Crop"
@@ -69,6 +71,11 @@ impl Filter for Crop {
         let s = |v: usize| (v as f64 / k).round() as usize;
         let (x, y) = (s(x0).min(p.w.saturating_sub(1)), s(y0).min(p.h.saturating_sub(1)));
         Ok(cut(p, [x, y, s(cw).clamp(1, p.w - x), s(ch).clamp(1, p.h - y)]))
+    }
+    fn map_point(&self, v: &Params, input: &ImageInfo, p: [f64; 2], back: bool) -> [f64; 2] {
+        let [x0, y0, ..] = crop_rect(v, input.w, input.h);
+        let (x0, y0) = (x0 as f64, y0 as f64);
+        if back { [p[0] + x0, p[1] + y0] } else { [p[0] - x0, p[1] - y0] }
     }
 }
 
@@ -108,6 +115,10 @@ impl Filter for Bin {
     fn id(&self) -> &'static str {
         "bin"
     }
+    /// The input with what it keeps drawn on it, beside the result.
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Bin"
     }
@@ -130,6 +141,10 @@ impl Filter for Bin {
     fn apply_plane(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<Plane, FilterError> {
         cx.stop.check()?;
         Ok(bin(p, factor(v)))
+    }
+    fn map_point(&self, v: &Params, _: &ImageInfo, p: [f64; 2], back: bool) -> [f64; 2] {
+        let k = factor(v) as f64;
+        if back { [p[0] * k, p[1] * k] } else { [p[0] / k, p[1] / k] }
     }
 }
 
@@ -228,6 +243,10 @@ impl Filter for Rotate {
     fn id(&self) -> &'static str {
         "rotate"
     }
+    /// The input with what it keeps drawn on it, beside the result.
+    fn opens_on(&self) -> OpensOn {
+        OpensOn::Beside
+    }
     fn name(&self) -> &'static str {
         "Rotate"
     }
@@ -252,6 +271,20 @@ impl Filter for Rotate {
             return Err(FilterError::Msg("Image has NaN or infinite values".into()));
         }
         rotate(p, angle(v), cx)
+    }
+    fn map_point(&self, v: &Params, input: &ImageInfo, p: [f64; 2], back: bool) -> [f64; 2] {
+        let a = angle(v);
+        let (ow, oh) = inside(input.w, input.h, a);
+        let (s, c) = (a.to_radians().sin(), a.to_radians().cos());
+        let (ic, oc) = ([input.w as f64 / 2.0, input.h as f64 / 2.0], [ow as f64 / 2.0, oh as f64 / 2.0]);
+        if back {
+            // As `rotate` samples: the output point turned back into the input.
+            let (u, w) = (p[0] - oc[0], p[1] - oc[1]);
+            [ic[0] + u * c - w * s, ic[1] + u * s + w * c]
+        } else {
+            let (a, b) = (p[0] - ic[0], p[1] - ic[1]);
+            [oc[0] + a * c + b * s, oc[1] - a * s + b * c]
+        }
     }
 }
 
@@ -342,6 +375,30 @@ mod tests {
         let (ox, oy) = ((i % w) as f64 - (w as f64 - 1.0) / 2.0, (i / w) as f64 - (h as f64 - 1.0) / 2.0);
         assert!((ox - r * 30f64.to_radians().cos()).abs() < 1.0 && (oy + r * 30f64.to_radians().sin()).abs() < 1.0, "{ox} {oy}");
         assert!(out.data.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn points_map_through_each_and_back() {
+        let info = ImageInfo { w: 30, h: 20, ..Default::default() };
+        let crop = vec![Value::Num(4.0), Value::Num(3.0), Value::Num(10.0), Value::Num(8.0)];
+        assert_eq!(Crop.map_point(&crop, &info, [5.5, 3.5], false), [1.5, 0.5]);
+        assert_eq!(Bin.map_point(&vec![Value::Num(2.0)], &info, [5.0, 3.0], false), [2.5, 1.5]);
+        for (f, v) in [(&Crop as &dyn Filter, crop.clone()), (&Bin, vec![Value::Num(3.0)]), (&Rotate, vec![Value::Num(30.0)]), (&Rotate, vec![Value::Num(-90.0)])] {
+            let q = f.map_point(&v, &info, [7.25, 11.5], false);
+            let back = f.map_point(&v, &info, q, true);
+            assert!((back[0] - 7.25).abs() < 1e-9 && (back[1] - 11.5).abs() < 1e-9, "{} {back:?}", f.id());
+        }
+        // A quarter turn as the exact turn does it: input pixel (x, y) to (y, w - 1 - x).
+        let q = Rotate.map_point(&vec![Value::Num(90.0)], &info, [2.5, 7.5], false);
+        assert_eq!(q, [7.5, 30.0 - 2.5]);
+        let p = ramp(30, 20);
+        let out = run(&Rotate, &p, &vec![Value::Num(90.0)], &info, 1.0);
+        assert_eq!(out.data[(30 - 1 - 2) * out.w + 7], p.data[7 * 30 + 2]);
+        // The centre stays the centre at any angle.
+        assert_eq!(Rotate.map_point(&vec![Value::Num(17.0)], &info, [15.0, 10.0], false).map(|v| (v * 1e6).round() / 1e6), {
+            let (ow, oh) = inside(30, 20, 17.0);
+            [ow as f64 / 2.0, oh as f64 / 2.0]
+        });
     }
 
     #[test]

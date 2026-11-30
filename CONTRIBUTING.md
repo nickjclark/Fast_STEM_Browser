@@ -107,7 +107,7 @@ that use these options need `Start-Process -Wait`.
 | `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
 | `--bench out.json` | Run the timing script, save the results, quit |
 | `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
-| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`) |
+| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`, `crop`, `bin`, `rotate`) |
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |

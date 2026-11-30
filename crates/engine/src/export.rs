@@ -94,7 +94,8 @@ pub fn tiff_choices(c: &Capture, what: What) -> Vec<TiffChoice> {
             "float64" => 8,
             _ => 4,
         };
-        (c.info.w * c.info.h * c.total_frames.max(1) * per) as u64
+        let i = if what == What::Processed { crate::layers::infos(&c.layers, &c.info).pop().unwrap_or_else(|| c.info.clone()) } else { c.info.clone() };
+        (i.w * i.h * c.total_frames.max(1) * per) as u64
     };
     let integer = own.contains("int");
     // The frame shown, as it would be saved.
@@ -776,7 +777,7 @@ impl ProcessedFrames {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(ProcessedFrames { stream, stop, worker: Some(worker), w: r.info.w })
+        Ok(ProcessedFrames { stream, stop, worker: Some(worker), w: processed_info(r).0.w })
     }
 
     fn get(&self, f: usize) -> Result<Arc<Vec<f32>>, String> {
@@ -863,6 +864,22 @@ fn hand_calibrated(mut info: SourceInfo, nm: Option<f64>) -> SourceInfo {
     info
 }
 
+/// The processed image's size and pixel size, which crop, bin and rotate change, and how many
+/// times larger its pixels are than the file's.
+fn processed_info(r: &Request) -> (ImageInfo, f64) {
+    let out = crate::layers::infos(&r.layers, &r.info).pop().unwrap_or_else(|| r.info.clone());
+    (out, crate::layers::pixel_growth(&r.layers, &r.info))
+}
+
+/// `info` with pixels `k` times larger.
+fn grown(mut info: SourceInfo, k: f64) -> SourceInfo {
+    if k != 1.0 {
+        info.x.scale *= k;
+        info.y.scale *= k;
+    }
+    info
+}
+
 /// Save or export. Runs until done, failed or cancelled; call it on a background thread.
 pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outcome, String> {
     let src = match &r.made {
@@ -916,12 +933,18 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                     }
                     im.frames.max(1)
                 };
+                // At the result's size and pixel size.
+                let (out, k) = processed_info(r);
+                let (w, h, info) = (out.w, out.h, grown(src.clone(), k));
                 if picture {
                     let d = process_frames(r, r.frame..r.frame + 1, total, &stop_frames, &status, share)?;
-                    channels.push(Pixels { title: name.clone(), ty: PixelType::F32, frames: 1, h, w, bytes: bytemuck_bytes(&d), info: src.clone() });
+                    if d.len() != w * h {
+                        return Err(format!("The filters gave {} values for a {w} x {h} image", d.len()));
+                    }
+                    channels.push(Pixels { title: name.clone(), ty: PixelType::F32, frames: 1, h, w, bytes: bytemuck_bytes(&d), info });
                 } else {
                     stream = Some(ProcessedFrames::start(r, total, stop_frames.clone())?);
-                    channels.push(Pixels { title: name.clone(), ty: PixelType::F32, frames: total, h, w, bytes: Vec::new(), info: src.clone() });
+                    channels.push(Pixels { title: name.clone(), ty: PixelType::F32, frames: total, h, w, bytes: Vec::new(), info });
                 }
             }
             What::Original if r.made.is_some() => {

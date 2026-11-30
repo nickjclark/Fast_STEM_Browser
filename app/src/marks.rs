@@ -271,7 +271,7 @@ impl App {
         let mid = view.to_image(rect, rect.center());
         let Some(list) = self.marks.sets.get_mut(&image) else { return };
         let painter = ui.painter_at(rect);
-        let frame = &pixels.data[pixels.offset..pixels.offset + pixels.w * pixels.h];
+        let Some(frame) = pixels.frame() else { return };
         let step = pixels.step.max(1) as f64;
         for k in list.iter_mut() {
             let c = *k.at.get_or_insert([(mid.x as f64).clamp(0.0, iw as f64), (mid.y as f64).clamp(0.0, ih as f64)]);
