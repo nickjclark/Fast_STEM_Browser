@@ -57,3 +57,6 @@ desktop.ini
 .dropbox.attr
 *.swp
 *~
+
+# Working copies made by Claude Code helpers
+.claude/worktrees/
