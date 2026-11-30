@@ -779,6 +779,8 @@ impl LayerPanel {
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
         self.version += 1;
+        #[cfg(feature = "dev")]
+        crate::dev::trace::got(&p, self.version);
         let stats = Stats { sorted: Arc::new(p.sorted), hist: Arc::new(p.hist), hist_range: p.hist_range };
         if !p.full {
             self.preview = Some(Preview { plane: p.plane, rect: p.rect, step: p.step, version: self.version, stats });
@@ -1010,6 +1012,8 @@ impl App {
                 let probe = p.cmp.probe;
                 p.cmp.shared = p.shares_contrast((id.0, id.1));
                 p.engine.submit_compare(src.clone(), &layers, p.view, settled, probe);
+                #[cfg(feature = "dev")]
+                crate::dev::trace::sent(|| Engine::content_of(&src, &layers), settled);
                 p.waiting_full = true;
             }
             p.dirty = false;
@@ -1112,6 +1116,8 @@ impl App {
         if let Some(l) = p.pending.clone() {
             let lid = (l.key, l.channel);
             if self.gpu.on_gpu(lid) {
+                #[cfg(feature = "dev")]
+                crate::dev::trace::on_card(l.key);
                 p.full_stats = Some(Stats::of(&l));
                 p.full = Some(l);
                 p.pending = None;

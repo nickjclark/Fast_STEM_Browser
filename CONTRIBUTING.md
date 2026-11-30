@@ -102,22 +102,39 @@ that use these options need `Start-Process -Wait`.
 | `--columns 3` | Thumbnail columns in the grid, 1 to 4 |
 | `--size 1600x1000` | Window size |
 | `--cache DIR`, `--clear-cache` | Save thumbnails in this folder, and first delete the viewer's own thumbnails from it (other files are left alone). Without it they stay in memory unless saving is turned on in Settings |
-| `--uncached` | Read pixels with Windows' file cache bypassed, for timing |
+| `--uncached` | Read pixels with Windows' file cache bypassed, for timing (every format, TIFF included) |
 | `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
 | `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
-| `--bench out.json` | Run the timing script, save the results, quit |
+| `--bench out.json` | Run the timing script, save the results, quit. Its jump to an image not read ahead first drops that image from memory and the graphics card, so it is read cold even in a short folder (from the file cache unless `--uncached`) |
 | `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
 | `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`) |
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |
-| `--bench-layers out.json` | Drag a slider on every filter, then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit |
+| `--bench-layers out.json` | Drag a slider on every filter and time each result to the screen (below, "Timing"), then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit; ends with code 1 if a timing is missing or impossible |
 | `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
 | `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
 | `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
 
 ## Timing
+
+**From a slider to the screen.** `--bench-layers` drags the first slider of each filter for
+1.2 s (a new value every 16 ms, as a mouse moves it), then lets go on a value the drag never
+reached, with the results held forgotten, so the final result is worked out then. For each result
+it notes six moments (`app/src/dev/trace.rs`): T0 the slider moved or was let go, T1 the request
+went to the engine, T2 the engine published the result, T3 the window took it, T4 it was drawn
+(a preview when its texture is written; a full result when it is first drawn, after its copy to
+the graphics card, which is noted too), T5 the FFT pane showed its FFT. Each filter's
+`drag_<filter>.timing` gives the previews (`move_to_preview_drawn_ms`: T0 to T4) and the final
+result from letting go (`release_to_published_ms`, `_taken_ms`, `_on_card_ms`, `_drawn_ms`,
+`_fft_shown_ms`). The check waits for the final result and its FFT before the next filter. A
+filter without a slider is timed from adding it. Patch-PCA is run as its button runs it, timed
+to its first result and to its finished one. A filter that can't run (Noise2Void without a model,
+Strain without a lattice) says why. These fail the check (`timing_problems`, exit code 1): a final
+result only from the cache, or one that only passed its input through (a slow layer that hasn't
+run); one drawn sooner after it was first asked for than it took to work out, or under 1 ms after
+letting go; moments out of order; an FFT pane that never showed it.
 
 The timing programs, and the programs that check the engine on real files, are in
 `crates/devtools/src/bin/`, one per file; each says how to run it at the top. They are left out

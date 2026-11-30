@@ -133,6 +133,12 @@ impl Loader {
         self.sh.m.lock().unwrap().reading
     }
 
+    /// Drop every channel of this file from memory, so the next request reads it again (the
+    /// dev build's timing of an image not read ahead).
+    pub fn forget(&self, key: u64) {
+        self.sh.m.lock().unwrap().have.retain(|k, _| k.0 != key);
+    }
+
     /// Images currently held in memory.
     pub fn held(&self) -> Vec<(u64, usize)> {
         self.sh.m.lock().unwrap().have.keys().copied().collect()

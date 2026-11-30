@@ -3,6 +3,7 @@
 //! checks read the panel's own state.
 
 use super::*;
+use crate::dev::trace;
 use crate::stats_json;
 use serde_json::json;
 
@@ -12,9 +13,17 @@ impl App {
         let Some(mut sc) = self.layers.script.take() else { return };
         let done = self.run_script(&mut sc, ctx);
         if done {
+            // Impossible or missing timings fail the check: the file says why, and the program
+            // ends with code 1.
+            sc.res.insert("timing_ok".into(), sc.problems.is_empty().into());
+            sc.res.insert("timing_problems".into(), sc.problems.clone().into());
             let text = serde_json::to_string_pretty(&serde_json::Value::Object(sc.res.clone())).unwrap();
             let _ = std::fs::write(&sc.out, &text);
             println!("{text}");
+            if !sc.problems.is_empty() {
+                eprintln!("TIMING CHECK FAILED:\n  {}", sc.problems.join("\n  "));
+                std::process::exit(1);
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.layers.script = Some(sc);
@@ -58,29 +67,96 @@ impl App {
                 });
                 self.layers.selected = Some(st.add(l));
                 self.layers.dirty = true;
-                self.layers.dragging_slider = true;
+                // Without a slider, the layer is just added: nothing is dragged.
+                self.layers.dragging_slider = sc.param.is_some();
                 sc.frames.clear();
+                trace::take();
+                // Without a slider, adding the layer is what is timed.
+                trace::released();
+                sc.release = Instant::now();
+                sc.moved_at = sc.release;
                 sc.next(2);
             }
             2 => {
                 sc.frames.push(frame_ms);
                 let id = self.layers.selected.unwrap();
-                if let (Some((pi, min, max, log)), Some(st)) = (sc.param, self.layers.stacks.get_mut(&k)) {
+                // A slow sweep through the middle of the range, new value every frame. It is let
+                // go on a value the sweep never reached, so its full result can't have been worked
+                // out during a pause, and with the results held forgotten it isn't in the cache.
+                // The pointer moves the slider 60 times a second, as a mouse does.
+                let release = el > 1.2;
+                let t = if release { 0.85 } else { 0.5 + 0.2 * (el * 2.5).sin() };
+                let move_now = release || now >= sc.moved_at + std::time::Duration::from_millis(16);
+                if let (true, Some((pi, min, max, log)), Some(st)) = (move_now, sc.param, self.layers.stacks.get_mut(&k)) {
+                    sc.moved_at = now;
                     let i = st.index(id).unwrap();
-                    // A slow sweep through the middle of the range, new value every frame.
-                    let t = 0.5 + 0.2 * (el * 2.5).sin();
                     let v = if log { (min.ln() + t * (max.ln() - min.ln())).exp() } else { min + t * (max - min) };
                     let v = if matches!(st.layers[i].filter.params(&src.info)[pi].kind, Kind::Num { int: true, .. }) { v.round() } else { v };
                     st.layers[i].params[pi] = Value::Num(v);
                     self.layers.dirty = true;
-                    self.layers.dragging_slider = true;
+                    if !release {
+                        trace::moved();
+                    }
                 }
-                if el > 1.2 {
+                self.layers.dragging_slider = !release && sc.param.is_some();
+                if release {
                     let name = self.layers.reg.filters[sc.filter].id();
                     let fr: Vec<f64> = sc.frames.iter().skip(2).copied().collect();
                     sc.res.insert(format!("drag_{name}"), json!({"frame_ms": stats_json(&fr), "slider": sc.param.is_some()}));
-                    self.layers.dragging_slider = false;
                     self.layers.released = true;
+                    if sc.param.is_some() {
+                        self.layers.engine.forget_results();
+                        self.layers.dirty = true;
+                        trace::released();
+                        sc.release = Instant::now();
+                    }
+                    // A slow layer (Patch-PCA) runs only when asked: the check asks, as its button does.
+                    sc.slow = self.layers.reg.filters[sc.filter].slow();
+                    if sc.slow {
+                        self.layers.slow_want.insert(id);
+                    }
+                    sc.next(70);
+                }
+            }
+            70 => {
+                // Wait for the final result on screen, and its FFT when the pane is open.
+                let id = self.layers.selected.unwrap();
+                let name = self.layers.reg.filters[sc.filter].id();
+                let layers = self.layers.stacks[&k].layers.clone();
+                let content = Engine::content_of(&src, &layers);
+                let key = sc.slow.then(|| self.layers.engine.result_key(&src, &layers));
+                let complete = !sc.slow || self.layers.engine.slow_status(id).is_some_and(|s| s.complete);
+                let fft = self.fft.asked.as_ref().is_some_and(|a| !a.is_empty());
+                let image_key = |k: u64| k | RESULT_BIT;
+                // A slow layer's run that ended in an error (Noise2Void without a model).
+                let slow_error = if sc.slow { self.layers.engine.slow_detail(id).and_then(|d| d.2) } else { None };
+                let (done, errors) = trace::peek(|l| {
+                    let f = trace::final_of(l, content, image_key, key);
+                    let fft_ok = !fft || f.is_some_and(|(g, _)| l.fft_shown.iter().any(|d| d.0 == image_key(g.key)));
+                    (complete && f.is_some() && fft_ok, slow_error.is_some() || l.got.iter().any(|g| g.content == content && g.errors))
+                });
+                let limit = if sc.slow { 40.0 } else { 15.0 };
+                if done || errors || el > limit {
+                    let log = trace::take();
+                    let (mut v, mut problems) = trace::report(&log, sc.release, content, image_key, fft, key);
+                    if sc.slow {
+                        // A slow layer's first result (a preview), and its finished one.
+                        let after = |g: &&trace::Got| g.content == content && !g.passed_through && g.t3 >= sc.release;
+                        let first = log.got.iter().find(after).map(|g| g.t3.duration_since(sc.release).as_secs_f64() * 1e3);
+                        v["slow_first_result_taken_ms"] = first.into();
+                    }
+                    if errors && !done {
+                        // It could not run (Noise2Void without a model): nothing to time.
+                        v["could_not_run"] = slow_error.or_else(|| self.layers.errors.get(&id).cloned()).into();
+                        problems.clear();
+                    } else if !done {
+                        v["timed_out_after_s"] = limit.into();
+                    }
+                    eprintln!("{name}: done {done}, errors {errors}, {el:.2} s, {problems:?}");
+                    sc.problems.extend(problems.into_iter().map(|p| format!("{name}: {p}")));
+                    if let Some(d) = sc.res.get_mut(&format!("drag_{name}")) {
+                        d["timing"] = v;
+                    }
                     sc.filter += 1;
                     sc.next(1);
                 }
@@ -700,11 +776,20 @@ pub(crate) struct Script {
     pub(crate) value0: f64,
     pub(crate) value1: f64,
     pub(crate) res: serde_json::Map<String, serde_json::Value>,
+    /// T0 of letting the slider go, for the filter being timed.
+    pub(crate) release: Instant,
+    /// When the slider last moved.
+    pub(crate) moved_at: Instant,
+    /// The filter being timed is slow (runs only when asked).
+    pub(crate) slow: bool,
+    /// Impossible or missing timings: the check fails if there are any.
+    pub(crate) problems: Vec<String>,
 }
 
 impl Script {
     pub(crate) fn new(out: std::path::PathBuf) -> Self {
-        Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default() }
+        trace::start();
+        Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default(), release: Instant::now(), moved_at: Instant::now(), slow: false, problems: vec![] }
     }
     pub(crate) fn next(&mut self, s: u32) {
         self.step = s;
