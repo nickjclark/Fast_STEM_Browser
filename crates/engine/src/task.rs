@@ -207,6 +207,36 @@ impl<T> Drop for Task<T> {
     }
 }
 
+/// How a session's tasks tell the window they have ended (nothing, by default).
+#[derive(Clone)]
+pub struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl Default for Waker {
+    fn default() -> Self {
+        Waker(Arc::new(|| {}))
+    }
+}
+
+impl Waker {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Waker {
+        Waker(Arc::new(wake))
+    }
+
+    /// The wake, for a task to call.
+    pub fn get(&self) -> impl Fn() + Send + Sync + 'static {
+        let w = self.0.clone();
+        move || w()
+    }
+}
+
+/// One line in a list of work going on: how far (below 0: no fraction to show), what, and its
+/// Stop (none for work that stops by itself).
+pub struct Bar {
+    pub frac: f32,
+    pub what: String,
+    pub stop: Option<Arc<AtomicBool>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
