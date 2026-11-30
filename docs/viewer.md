@@ -54,6 +54,10 @@ Options:
 | `--help` | List the options, and quit |
 | `--version` | Print the version and the commit it was built from, and quit |
 
+On Windows the viewer draws through Vulkan when that offers a graphics card, and otherwise
+through DirectX 12 (setting up both took 0.2 s longer to start). Setting `WGPU_BACKEND=dx12`
+before starting it uses DirectX 12 instead.
+
 On Windows, started from a Command Prompt or PowerShell, the text comes after the next prompt,
 as the terminal doesn't wait for a windowed program. The test options (`--bench`, `--screenshot`
 and others) are only in a build made for developers: see "The dev build" in `CONTRIBUTING.md`.

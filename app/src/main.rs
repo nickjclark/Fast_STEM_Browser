@@ -1492,6 +1492,14 @@ fn attach_console() {
     }
 }
 
+/// Whether Vulkan offers a graphics card (not a software one): then it alone is set up.
+#[cfg(windows)]
+fn vulkan_card() -> bool {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    adapters.iter().any(|a| matches!(a.get_info().device_type, wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu))
+}
+
 /// Memory from mimalloc on Windows (see `fsb_engine::tune_memory`).
 #[cfg(windows)]
 #[global_allocator]
@@ -1541,6 +1549,15 @@ fn main() -> eframe::Result {
             d.required_limits.max_texture_array_layers = adapter.limits().max_texture_array_layers;
             d
         });
+    }
+    #[cfg(windows)]
+    if !(args.software || args.integrated) && std::env::var_os("WGPU_BACKEND").is_none() && vulkan_card() {
+        // Setting up DirectX 12 beside Vulkan took 0.2 s of every start, and Vulkan's card was
+        // the one chosen (Ryzen 9 7950X, RTX 4080 SUPER: the window and card ready in 0.49-0.62 s,
+        // with Vulkan alone 0.31-0.35 s, this check included).
+        if let egui_wgpu::WgpuSetup::CreateNew(c) = &mut opts.wgpu_options.wgpu_setup {
+            c.instance_descriptor.backends = wgpu::Backends::VULKAN;
+        }
     }
     if args.software || args.integrated {
         // Without the discrete graphics card: the processor's own graphics, or Windows' software
