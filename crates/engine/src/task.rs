@@ -224,6 +224,11 @@ mod tests {
         let w2 = woken.clone();
         let mut t = Task::spawn(move || { w2.fetch_add(1, Ordering::SeqCst); }, |_| 6 * 7);
         assert_eq!(wait(&mut t), Poll::Done(42));
+        // The wake comes just after the result is handed over: give it a moment.
+        let t0 = std::time::Instant::now();
+        while woken.load(Ordering::SeqCst) == 0 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(woken.load(Ordering::SeqCst), 1);
         // Given once.
         assert_eq!(t.poll(), Poll::Lost);

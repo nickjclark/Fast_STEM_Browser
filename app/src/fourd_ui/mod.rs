@@ -345,8 +345,8 @@ impl FourDUi {
 
 /// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts.
 pub(crate) fn is_4d(l: &Loaded) -> bool {
-    let ext = l.path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("mib" | "hdf5" | "h5" | "hspy")) && l.meta.channels == ["Sum"]
+    use fsb_engine::formats::{self, FourD};
+    formats::of(&l.path).is_some_and(|f| f.fourd() != FourD::No) && l.meta.channels == ["Sum"]
 }
 
 impl App {
