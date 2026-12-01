@@ -1,0 +1,363 @@
+//! Tests of working out a graph, on graphs a list of layers can't make.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::layers::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Value};
+
+/// Files held in memory: each file's outputs by name, every pixel of one value.
+struct Held(Vec<(u64, &'static str, usize, f32)>);
+
+impl Files for Held {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let image = |&(_, name, w, _): &(u64, &'static str, usize, f32)| {
+            let info = ImageInfo { w, h: w, scale: Some(1.0), unit: "nm".into(), ..Default::default() };
+            (OutputDef { key: name.into(), name: name.into(), kind: DataKind::Image }, Shape::Image { info, frames: 1, values: Values::counts() })
+        };
+        self.0.iter().filter(|f| f.0 == file.key).map(image).collect()
+    }
+    fn image(&self, file: &FileId, output: &str, _: usize) -> Result<Plane, String> {
+        let f = self.0.iter().find(|f| f.0 == file.key && f.1 == output).ok_or("no such image")?;
+        Ok(Plane::new(f.2, f.2, vec![f.3; f.2 * f.2]))
+    }
+}
+
+/// The outputs each run of a test box was asked for.
+type Log = Arc<Mutex<Vec<Vec<bool>>>>;
+
+/// A box for tests: each output is made pixel by pixel from the inputs' pixels and the first
+/// setting, by `each(output, pixels, setting)`.
+struct PerPixel {
+    inputs: &'static [&'static str],
+    outputs: &'static [&'static str],
+    main: Option<usize>,
+    each: fn(usize, &[f32], f32) -> f32,
+    fails: bool,
+    log: Log,
+}
+
+impl BoxDef for PerPixel {
+    fn id(&self) -> &'static str {
+        "per_pixel"
+    }
+    fn name(&self) -> &'static str {
+        "Per pixel"
+    }
+    fn group(&self) -> &'static str {
+        "Test"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        self.inputs.iter().map(|key| InputDef { key, name: key, kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }).collect()
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        self.outputs.iter().map(|key| OutputDef { key: key.to_string(), name: key.to_string(), kind: DataKind::Image }).collect()
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        let first = inputs.first().and_then(|w| w.first()).map_or(Shape::Unknown(DataKind::Image), |f| f.shape.clone());
+        vec![first; self.outputs.len()]
+    }
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        self.log.lock().unwrap().push(job.wanted.to_vec());
+        if self.fails {
+            return Err(FilterError::Msg("it is broken".into()));
+        }
+        let images: Vec<&Image> = job.inputs.iter().filter_map(|w| if let In::One(Data::Image(i)) = &w.first()?.data { Some(i) } else { None }).collect();
+        let first = images[0];
+        // Sums on pixels need images of one full size.
+        if images.iter().any(|i| (i.info.w, i.info.h) != (first.info.w, first.info.h) || (i.w, i.h) != (first.w, first.h)) {
+            return Err(FilterError::Msg("sizes differ".into()));
+        }
+        let by = job.v.first().map_or(0.0, |v| v.num()) as f32;
+        let make = |o: usize| {
+            let data: Vec<f32> = (0..first.w * first.h).map(|k| (self.each)(o, &images.iter().map(|i| i.data[k]).collect::<Vec<f32>>(), by)).collect();
+            Data::Image(Image { data: data.into(), ..first.clone() })
+        };
+        Ok(job.wanted.iter().enumerate().map(|(o, wanted)| wanted.then(|| make(o))).collect())
+    }
+    fn main_input(&self) -> Option<usize> {
+        self.main
+    }
+    fn reach(&self, _: &Params, _: &[Vec<Feed>]) -> Option<usize> {
+        Some(0)
+    }
+}
+
+/// A graph being built, with its files.
+struct Built {
+    graph: Graph,
+    files: Arc<dyn Files>,
+}
+
+impl Built {
+    /// One file box for each file number in `files`, in order.
+    fn new(files: Vec<(u64, &'static str, usize, f32)>) -> (Built, Vec<BoxId>) {
+        let mut keys: Vec<u64> = files.iter().map(|f| f.0).collect();
+        keys.dedup();
+        let mut graph = Graph::default();
+        let mut ids = Vec::new();
+        for key in keys {
+            let node = Node::new(What::File(FileSpec::Fixed(FileId { key, path: PathBuf::new(), version: 0 })), Vec::new());
+            ids.push(node.id);
+            graph.add(node);
+        }
+        (Built { graph, files: Arc::new(Held(files)) }, ids)
+    }
+
+    /// A box with its first setting, wired from `from`, input by input.
+    fn add(&mut self, def: PerPixel, by: f64, from: &[OutRef]) -> (BoxId, Log) {
+        let (log, inputs) = (def.log.clone(), def.inputs);
+        let node = Node::new(What::Box(Arc::new(def)), vec![Value::Num(by)]);
+        let id = node.id;
+        self.graph.add(node);
+        for (from, input) in from.iter().zip(inputs) {
+            self.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input }).unwrap();
+        }
+        (id, log)
+    }
+
+    /// Its input plus the setting.
+    fn plus(&mut self, by: f64, from: &OutRef) -> (BoxId, Log) {
+        self.add(PerPixel { inputs: &["image"], outputs: &["out"], main: Some(0), each: |_, x, by| x[0] + by, fails: false, log: Log::default() }, by, std::slice::from_ref(from))
+    }
+
+    /// Three images in, a + 10 b + 100 c out: a box that joins, with no main input.
+    fn mix(&mut self, from: &[OutRef; 3]) -> BoxId {
+        self.add(PerPixel { inputs: &["a", "b", "c"], outputs: &["out"], main: None, each: |_, x, _| x[0] + 10.0 * x[1] + 100.0 * x[2], fails: false, log: Log::default() }, 0.0, from).0
+    }
+
+    /// One picture of these asks, with the settings settled.
+    fn request(&self, asks: Vec<Asked>, on_screen: Option<OnScreen>) -> Request {
+        Request { graph: Arc::new(self.graph.clone()), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen }], small: Vec::new(), settled: true }
+    }
+}
+
+fn out(node: BoxId) -> OutRef {
+    OutRef::new(node, "out")
+}
+
+fn engine() -> Engine {
+    Engine::new(1 << 30, Box::new(|| {}))
+}
+
+/// The first results that `ok` takes.
+fn wait(e: &Engine, ok: impl Fn(&Results) -> bool) -> Results {
+    let t = Instant::now();
+    loop {
+        if let Some(r) = e.poll().filter(&ok) {
+            return r;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "timed out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Each of `n` asks is there, finished.
+fn all_full(n: usize) -> impl Fn(&Results) -> bool {
+    move |r| r.shown.len() == n && r.shown.iter().all(|s| s.full)
+}
+
+fn image(s: &Shown) -> &Image {
+    match &s.data {
+        Ok(Data::Image(i)) => i,
+        Ok(_) => panic!("not an image"),
+        Err(a) => panic!("absent: {a:?}"),
+    }
+}
+
+fn value(s: &Shown) -> f32 {
+    image(s).data[0]
+}
+
+fn absent(s: &Shown) -> Option<&Absent> {
+    s.data.as_ref().err()
+}
+
+#[test]
+fn two_branches_off_one_channel_come_at_the_same_level_and_part() {
+    let (mut b, files) = Built::new(vec![(1, "A", 2048, 10.0)]);
+    let channel = OutRef::new(files[0], "A");
+    let (one, two) = (b.plus(1.0, &channel).0, b.plus(2.0, &channel).0);
+    let e = engine();
+    // Zoomed in: the part on screen first, the same part of both.
+    let mut r = b.request(vec![Asked::Output(out(one)), Asked::Output(out(two))], Some(OnScreen { x0: 100.0, y0: 100.0, x1: 400.0, y1: 300.0 }));
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 2);
+    assert!(quick.shown.iter().all(|s| !s.full));
+    let (p, q) = (image(&quick.shown[0]), image(&quick.shown[1]));
+    assert_eq!((p.part, p.w, p.h), (q.part, q.w, q.h));
+    assert!(p.part.step == 1 && p.part.rect[0] <= 100 && p.part.rect[2] >= 400 && p.w < 2048, "{:?}", p.part);
+    assert_eq!((value(&quick.shown[0]), value(&quick.shown[1])), (11.0, 12.0));
+    let full = wait(&e, all_full(2));
+    assert_eq!((image(&full.shown[0]).w, value(&full.shown[0]), value(&full.shown[1])), (2048, 11.0, 12.0));
+    assert_eq!(full.content, quick.content);
+}
+
+#[test]
+fn a_box_joins_three_inputs() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0), (2, "B", 64, 20.0)]);
+    let (a, other) = (OutRef::new(files[0], "A"), OutRef::new(files[1], "B"));
+    let (plus, plus_log) = b.plus(1.0, &a);
+    let mix = b.mix(&[a.clone(), out(plus), other]);
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(out(mix))], None));
+    let r = wait(&e, all_full(1));
+    assert_eq!(value(&r.shown[0]), 10.0 + 10.0 * 11.0 + 100.0 * 20.0);
+    assert!(r.boxes.is_empty(), "{:?}", r.boxes);
+    assert_eq!(plus_log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn only_the_output_asked_for_is_worked_out() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0)]);
+    let two = PerPixel { inputs: &["image"], outputs: &["plus", "times"], main: Some(0), each: |o, x, by| if o == 0 { x[0] + by } else { x[0] * by }, fails: false, log: Log::default() };
+    let (id, log) = b.add(two, 3.0, &[OutRef::new(files[0], "A")]);
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(OutRef::new(id, "times"))], None));
+    assert_eq!(value(&wait(&e, all_full(1)).shown[0]), 30.0);
+    assert_eq!(*log.lock().unwrap(), vec![vec![false, true]]);
+    // Both asked for: one run makes the one that is missing.
+    e.submit(b.request(vec![Asked::Output(OutRef::new(id, "plus")), Asked::Output(OutRef::new(id, "times"))], None));
+    let r = wait(&e, all_full(2));
+    assert_eq!((value(&r.shown[0]), value(&r.shown[1])), (13.0, 30.0));
+    assert_eq!(*log.lock().unwrap(), vec![vec![false, true], vec![true, false]]);
+    // An output the box doesn't have.
+    e.submit(b.request(vec![Asked::Output(OutRef::new(id, "none"))], None));
+    assert_eq!(absent(&wait(&e, all_full(1)).shown[0]), Some(&Absent::NoInput { because: id }));
+}
+
+#[test]
+fn two_requests_share_what_is_kept() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0)]);
+    let (first, first_log) = b.plus(1.0, &OutRef::new(files[0], "A"));
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(out(first))], None));
+    let r = wait(&e, all_full(1));
+    assert!(!r.shown[0].cached);
+    // Another graph with the same box on the same file, and one more after it.
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0)]);
+    let (again, again_log) = b.plus(1.0, &OutRef::new(files[0], "A"));
+    let (second, second_log) = b.plus(5.0, &out(again));
+    e.submit(b.request(vec![Asked::Output(out(second)), Asked::Output(out(again))], None));
+    let r2 = wait(&e, all_full(2));
+    assert_eq!((value(&r2.shown[0]), value(&r2.shown[1])), (16.0, 11.0));
+    assert_eq!((first_log.lock().unwrap().len(), again_log.lock().unwrap().len(), second_log.lock().unwrap().len()), (1, 0, 1));
+    assert_eq!(r2.shown[1].key, r.shown[0].key, "the same result has the same name");
+    // Asked again: taken from what is kept, and nothing runs.
+    e.submit(b.request(vec![Asked::Output(out(second))], None));
+    assert!(wait(&e, all_full(1)).shown[0].cached);
+    assert_eq!(second_log.lock().unwrap().len(), 1);
+    // The part on screen is not part of what identifies a request; what is asked for is.
+    let content = |asks: Vec<Asked>, on_screen| content_of(b.request(asks, on_screen));
+    let view = Some(OnScreen { x0: 0.0, y0: 0.0, x1: 9.0, y1: 9.0 });
+    assert_eq!(content(vec![Asked::Output(out(second))], None), content(vec![Asked::Output(out(second))], view));
+    assert_ne!(content(vec![Asked::Output(out(second))], None), content(vec![Asked::Output(out(again))], None));
+}
+
+#[test]
+fn a_join_of_images_of_one_size_has_a_quick_result_and_of_two_sizes_fails() {
+    let (mut b, files) = Built::new(vec![(1, "A", 2048, 10.0), (1, "B", 2048, 20.0), (2, "C", 1024, 30.0)]);
+    let (a, same, smaller) = (OutRef::new(files[0], "A"), OutRef::new(files[0], "B"), OutRef::new(files[1], "C"));
+    let mix = b.mix(&[a.clone(), same.clone(), a.clone()]);
+    let e = engine();
+    // Zoomed out: the whole of it, reduced.
+    let mut r = b.request(vec![Asked::Output(out(mix))], None);
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let p = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && p.part.step >= 2 && p.w < 2048 && p.part.rect == [0, 0, 2048, 2048], "{:?}", p.part);
+    assert_eq!(value(&quick.shown[0]), 10.0 + 200.0 + 1000.0);
+    assert_eq!(image(&wait(&e, all_full(1)).shown[0]).w, 2048);
+    // Zoomed in, on another join so that nothing is kept: the part on screen at full size.
+    let mix = b.mix(&[same.clone(), a.clone(), a.clone()]);
+    let mut r = b.request(vec![Asked::Output(out(mix))], Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 }));
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let p = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && p.part.step == 1 && p.w < 2048 && p.part.rect[0] <= 500 && p.part.rect[2] >= 600, "{:?}", p.part);
+    wait(&e, all_full(1));
+    // Two sizes: never the part on screen, and the box says the sizes differ.
+    let mix = b.mix(&[a, same, smaller]);
+    let mut r = b.request(vec![Asked::Output(out(mix))], Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 }));
+    r.settled = false;
+    e.submit(r);
+    let r = wait(&e, all_full(1));
+    assert_eq!(absent(&r.shown[0]), Some(&Absent::Failed("sizes differ".into())));
+    assert_eq!(r.boxes, vec![BoxState { node: mix, error: Some("sizes differ".into()), note: None, passed: false }]);
+}
+
+#[test]
+fn a_box_that_fails_with_nothing_to_pass_on_is_absent_and_so_is_what_reads_it() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0)]);
+    let a = OutRef::new(files[0], "A");
+    let broken = PerPixel { inputs: &["image"], outputs: &["out"], main: None, each: |_, x, _| x[0], fails: true, log: Log::default() };
+    let (broken, broken_log) = b.add(broken, 0.0, std::slice::from_ref(&a));
+    let (reader, reader_log) = b.plus(1.0, &out(broken));
+    // One that fails with a main input passes it on; and a box with its input left without a wire.
+    // (Another setting, as a result is named by its box's kind and settings, which are all the
+    // test boxes differ by for the engine.)
+    let passes = PerPixel { inputs: &["image"], outputs: &["out"], main: Some(0), each: |_, x, _| x[0], fails: true, log: Log::default() };
+    let (passes, _) = b.add(passes, 1.0, std::slice::from_ref(&a));
+    let (unwired, _) = b.add(PerPixel { inputs: &["image"], outputs: &["out"], main: Some(0), each: |_, x, _| x[0], fails: false, log: Log::default() }, 0.0, &[]);
+    let e = engine();
+    let asks = vec![Asked::Output(out(broken)), Asked::Output(out(reader)), Asked::Output(out(passes)), Asked::Output(out(unwired))];
+    e.submit(b.request(asks.clone(), None));
+    let r = wait(&e, all_full(4));
+    assert_eq!(absent(&r.shown[0]), Some(&Absent::Failed("it is broken".into())));
+    assert_eq!(absent(&r.shown[1]), Some(&Absent::NoInput { because: broken }));
+    assert_eq!(value(&r.shown[2]), 10.0);
+    assert_eq!(absent(&r.shown[3]), Some(&Absent::NoInput { because: unwired }));
+    let state = |id: BoxId| r.boxes.iter().find(|s| s.node == id).cloned();
+    assert_eq!(state(broken), Some(BoxState { node: broken, error: Some("it is broken".into()), note: None, passed: false }));
+    assert_eq!(state(passes), Some(BoxState { node: passes, error: Some("it is broken".into()), note: None, passed: true }));
+    assert_eq!((state(reader), reader_log.lock().unwrap().len()), (None, 0));
+    // Asked again, the failure is remembered: the box is not run again.
+    e.submit(b.request(asks[..2].to_vec(), None));
+    wait(&e, all_full(2));
+    assert_eq!(broken_log.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_difference_is_the_first_minus_the_second_and_needs_one_size() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0), (2, "C", 32, 30.0)]);
+    let (a, smaller) = (OutRef::new(files[0], "A"), OutRef::new(files[1], "C"));
+    let (plus, _) = b.plus(3.0, &a);
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(out(plus)), Asked::Output(a.clone()), Asked::Difference(out(plus), a.clone()), Asked::Difference(a.clone(), smaller)], None));
+    let r = wait(&e, all_full(4));
+    assert_eq!((value(&r.shown[0]), value(&r.shown[1]), value(&r.shown[2])), (13.0, 10.0, 3.0));
+    assert!(r.shown[2].stats.is_some() && r.shown[2].key != r.shown[0].key);
+    assert_eq!(absent(&r.shown[3]), Some(&Absent::Failed("sizes differ".into())));
+    // What a filter removed is its input minus its result: nothing, of an image of one value.
+    let def = Boxes::builtin().get("gaussian").unwrap();
+    let node = Node::new(What::Box(def.clone()), def.params(&[]).into_iter().map(|d| d.default).collect());
+    let blur = node.id;
+    b.graph.add(node);
+    b.graph.connect(a, DataKind::Image, InRef { node: blur, input: FilterBox::IMAGE }).unwrap();
+    e.submit(b.request(vec![Asked::Output(OutRef::new(blur, REMOVED))], None));
+    assert!(value(&wait(&e, all_full(1)).shown[0]).abs() < 1e-3);
+    // The test box has none.
+    e.submit(b.request(vec![Asked::Output(OutRef::new(plus, REMOVED))], None));
+    assert_eq!(absent(&wait(&e, all_full(1)).shown[0]), Some(&Absent::NoInput { because: plus }));
+}
+
+#[test]
+fn a_small_picture_comes_last_and_fits_its_size() {
+    let (mut b, files) = Built::new(vec![(1, "A", 2048, 10.0)]);
+    let (plus, _) = b.plus(1.0, &OutRef::new(files[0], "A"));
+    let e = engine();
+    let mut r = b.request(vec![Asked::Output(out(plus))], None);
+    r.small = vec![(out(plus), 0, 96)];
+    e.submit(r);
+    let r = wait(&e, |r| !r.small.is_empty());
+    assert!(all_full(1)(&r), "the picture's full result comes first");
+    let (o, small) = &r.small[0];
+    assert!(*o == out(plus) && small.w <= 96 && small.w >= 48 && small.data[0] == 11.0, "{}", small.w);
+}

@@ -5,13 +5,19 @@
 //! methods; a [`Recipe`] is a graph with what is looked at in it. Every filter is a box through
 //! [`FilterBox`], and a list of layers becomes a line of boxes ([`Graph::add_chain`]).
 
+mod ask;
 mod data;
 mod def;
+mod eval;
+#[cfg(test)]
+mod eval_tests;
 #[allow(clippy::module_inception)]
 mod graph;
 #[cfg(test)]
 mod tests;
 
+pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunStatus, Shown, Stats};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Wired};
+pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, content_of};
 pub use graph::{BoxId, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire};

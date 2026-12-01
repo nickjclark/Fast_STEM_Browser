@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::data::{DataKind, Feed, Shape};
 use super::def::{BoxDef, FilterBox, InputDef, OutputDef};
-use crate::layers::{Layer, ParamDef, Params, Plane, Value};
+use crate::layers::{Layer, ParamDef, Params, Plane, hash_params};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoxId(pub u64);
@@ -119,6 +119,8 @@ pub struct Graph {
 pub enum Refused {
     Kind { from: DataKind, to: DataKind },
     Loop,
+    /// A box, an input or a wire that isn't in the graph.
+    Missing,
 }
 
 /// A Filters list: the boxes from `start` to an endpoint, each joined to the next by its main
@@ -168,22 +170,6 @@ const COPY_STEP: f32 = 140.0;
 /// A wire's settings as its input gives them to begin with.
 fn defaults(per_wire: &[ParamDef]) -> Params {
     per_wire.iter().map(|d| d.default.clone()).collect()
-}
-
-fn hash_params<H: Hasher>(v: &Params, s: &mut H) {
-    v.len().hash(s);
-    for x in v {
-        match x {
-            Value::Num(n) => (0u8, n.to_bits()).hash(s),
-            Value::Choice(c) => (1u8, *c).hash(s),
-            Value::Weights(w) => {
-                (2u8, w.len()).hash(s);
-                for n in w {
-                    n.to_bits().hash(s);
-                }
-            }
-        }
-    }
 }
 
 /// How one output was reached going back along the wires: the output it was reached from, and
@@ -343,11 +329,10 @@ impl Graph {
 
     /// Adds a wire from an output of kind `kind` (the caller knows it from `shapes`; the graph
     /// knows the input's own). Into an input that takes one, it replaces the wire there.
-    /// Nothing is done for a box or an input that isn't in the graph.
     pub fn connect(&mut self, from: OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
-        let Some(input) = self.input_of(to) else { return Ok(()) };
+        let Some(input) = self.input_of(to) else { return Err(Refused::Missing) };
         if self.node(from.node).is_none() {
-            return Ok(());
+            return Err(Refused::Missing);
         }
         if kind != input.kind {
             return Err(Refused::Kind { from: kind, to: input.kind });
@@ -429,10 +414,10 @@ impl Graph {
     }
 
     /// Puts a box on the `place`-th wire into an input: the wire goes into the box's main input
-    /// and leaves by its first output. Nothing is done if there is no such wire, or for a node
-    /// with no main input or whose number is in the graph already.
+    /// and leaves by its first output. Nothing is done for a node with no main input or whose
+    /// number is in the graph already.
     pub fn insert_on(&mut self, to: InRef, place: usize, node: Node) -> Result<(), Refused> {
-        let (Some(&at), Some(input)) = (self.places(to).get(place), self.input_of(to)) else { return Ok(()) };
+        let (Some(&at), Some(input)) = (self.places(to).get(place), self.input_of(to)) else { return Err(Refused::Missing) };
         let What::Box(def) = &node.what else { return Ok(()) };
         let inputs = def.inputs();
         let Some(main) = def.main_input().and_then(|m| inputs.get(m)) else { return Ok(()) };
@@ -699,6 +684,31 @@ impl Recipe {
     /// What the picture shows when that is not a channel's end, or None for a channel's end.
     pub fn show(&mut self, shown: Option<OutRef>) {
         self.shown = shown;
+    }
+
+    /// Moves a row of a list to another place in it ([`Graph::move_row`]). When the last row
+    /// changes, the channel's end and the picture move to the new last row with it.
+    pub fn move_row(&mut self, end: &OutRef, row: usize, to: usize) -> Vec<Wire> {
+        let before = self.graph.route(end);
+        let removed = self.graph.move_row(end, row, to);
+        let n = before.rows.len();
+        if row < n {
+            let mut order: Vec<&Row> = before.rows.iter().collect();
+            let moved = order.remove(row);
+            order.insert(to.min(n - 1), moved);
+            let new_end = OutRef { node: order[n - 1].node, output: order[n - 1].leaves_by.clone() };
+            // The rows are in the new order only if the move was made.
+            let made = self.graph.route(&new_end).rows.iter().map(|r| r.node).eq(order.iter().map(|r| r.node));
+            if made && new_end != *end {
+                for e in self.ends.iter_mut().filter(|e| e.out == *end) {
+                    e.out = new_end.clone();
+                }
+                if self.shown.as_ref() == Some(end) {
+                    self.shown = Some(new_end);
+                }
+            }
+        }
+        removed
     }
 
     /// Removes a box. An end or a picture on it moves to what the box read, or is dropped.
