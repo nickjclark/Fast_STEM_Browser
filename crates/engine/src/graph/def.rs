@@ -359,10 +359,12 @@ impl BoxDef for FilterBox {
             }
             // A slow filter hands over each result as it has it; the last is its result.
             let mut last = None;
+            let mut wrong = None;
             self.0.iterate_marked(&input, with, &cx, &mut |d, quality| {
-                if d.len() != input.w * input.h {
-                    return;
-                }
+                let d = match crate::layers::whole(d, input.w, input.h) {
+                    Ok(d) => d,
+                    Err(e) => return wrong = Some(e),
+                };
                 let result = Data::Image(self.image_of(Plane::new(input.w, input.h, d), image, with));
                 let mut now: Made = vec![None; outs.len()];
                 now[i] = Some(result.clone());
@@ -371,7 +373,8 @@ impl BoxDef for FilterBox {
             })?;
             match last {
                 Some(result) => made[i] = Some(result),
-                None => return Err(FilterError::Msg("it gave no result".into())),
+                // Only results that weren't a value for each pixel: the last one's fault is the reason.
+                None => return Err(wrong.unwrap_or_else(|| FilterError::Msg("it gave no result".into()))),
             }
         }
         Ok(made)

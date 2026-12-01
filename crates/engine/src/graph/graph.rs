@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::data::{DataKind, Feed, Shape};
-use super::def::{BoxDef, FilterBox, InputDef, OutputDef};
+use super::def::{BoxDef, FilterBox, Frames, InputDef, OutputDef};
 use crate::layers::{Layer, ParamDef, Params, Plane, hash_params};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -490,7 +490,8 @@ impl Graph {
     }
 
     /// What every output will be, from what the files are: the outputs of each node in turn, a
-    /// box's Removed last. A box switched off gives what its main input will be.
+    /// box's Removed last. A box switched off gives what its main input will be. How many frames
+    /// an image has is the file's, and follows the wires from there ([`Frames`]).
     pub fn shapes(&self, files: &dyn Files, following: Option<&FileId>) -> Vec<(OutRef, OutputDef, Shape)> {
         let mut done = HashMap::new();
         for n in &self.nodes {
@@ -527,7 +528,21 @@ impl Graph {
                 };
                 let mut out: Vec<(OutputDef, Shape)> = if node.on || def.main_input().is_none() {
                     let mut shapes = def.shapes(&node.v, &feeds).into_iter();
-                    outs.into_iter().map(|o| known(o, shapes.next())).collect()
+                    // How many frames the outputs of a box that works frame by frame have is
+                    // worked out here, not by the box: the most of what is wired into it, where a
+                    // single image serves every frame; or as many as it picks.
+                    let frames = match def.frames(&node.v, &feeds) {
+                        Frames::Each => feeds.iter().flatten().filter_map(|f| if let Shape::Image { frames, .. } = f.shape { Some(frames) } else { None }).max(),
+                        Frames::Picked { count, .. } => Some(count.max(1)),
+                        Frames::Series { .. } => None,
+                    };
+                    let counted = |(o, mut s): (OutputDef, Shape)| {
+                        if let (Shape::Image { frames: of, .. }, Some(n)) = (&mut s, frames) {
+                            *of = n;
+                        }
+                        (o, s)
+                    };
+                    outs.into_iter().map(|o| counted(known(o, shapes.next()))).collect()
                 } else {
                     let passed = def.main_input().and_then(|m| feeds.get(m)?.first()).map(|f| f.shape.clone());
                     outs.into_iter().map(|o| known(o, passed.clone())).collect()

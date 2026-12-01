@@ -11,8 +11,15 @@
 //! a box off and on is instant. What is kept has a size limit, and the results unused longest go
 //! first.
 //!
-//! Not here yet: boxes that run in the background ([`Runs::Background`]) and boxes that work on
-//! a whole series ([`Frames::Picked`], [`Frames::Series`]). An output of one is absent, with the
+//! A box that picks frames ([`Frames::Picked`]) is not run: its output is the frame it picks of
+//! what it reads, under that frame's name. A box that works on a whole series
+//! ([`Frames::Series`]) is given each image wired into it as its frames, each worked out when
+//! the box asks for it.
+//!
+//! [`work_out`] works out one output on the caller's thread, with the same walk.
+//!
+//! Not here yet: boxes that run in the background ([`Runs::Background`]), and a box that works on
+//! a whole series and runs on Run, in the background. An output of one is absent, with the
 //! reason.
 
 use std::collections::HashMap;
@@ -24,8 +31,8 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use super::ask::{Absent, Asked, BoxState, Picture, Request, Results, RunStatus, Shown, Stats};
-use super::data::{Data, Feed, Image, Part, Shape, Values};
-use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Wired};
+use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
+use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
 use crate::layers::engine::display_stats;
 use crate::layers::{Cancelled, Channels, FilterError, ImageInfo, NoChannels, Params, Plane, Quality, SlowReport, Stop, WeakData, dsp, guarded, hash_params};
@@ -95,6 +102,15 @@ fn derive(d: &Data, lv: Level) -> Data {
 fn own(d: Data) -> Data {
     match d {
         Data::Image(i) if !i.data.is_whole() => Data::Image(Image { data: i.data.to_vec().into(), ..i }),
+        d => d,
+    }
+}
+
+/// One frame of an image that has several, as a part of it and not a copy. Past its last frame,
+/// the last.
+fn framed(d: Data, k: usize) -> Data {
+    match d {
+        Data::Image(i) if i.frames > 1 => Data::Image(Image { data: i.frame(k.min(i.frames - 1)).data, frames: 1, ..i }),
         d => d,
     }
 }
@@ -177,6 +193,8 @@ struct Req {
     filed: HashMap<BoxId, (FileId, Vec<(OutputDef, Shape)>)>,
     /// What every output will be, worked out when first needed.
     shapes: OnceLock<Vec<(OutRef, OutputDef, Shape)>>,
+    /// How each box goes with frames, worked out when first needed.
+    kinds: OnceLock<HashMap<BoxId, Frames>>,
     following: Option<FileId>,
     /// What [`Results::content`] carries.
     content: u64,
@@ -199,7 +217,7 @@ impl Req {
                 filed.insert(n.id, (f, outs));
             }
         }
-        let mut req = Req { graph: r.graph, files: r.files, pictures: r.pictures, small: r.small, filed, shapes: OnceLock::new(), following: r.following, content: 0, work: 0, at: Instant::now() };
+        let mut req = Req { graph: r.graph, files: r.files, pictures: r.pictures, small: r.small, filed, shapes: OnceLock::new(), kinds: OnceLock::new(), following: r.following, content: 0, work: 0, at: Instant::now() };
         // Both from names as they are before anything has been run, so neither changes as a
         // box that runs on Run gets on.
         let (mut content, mut behind) = (Vec::new(), Vec::new());
@@ -304,6 +322,33 @@ impl Req {
         self.shapes().iter().find(|s| s.0 == *o).map(|s| &s.2)
     }
 
+    /// How a box goes with frames.
+    fn kind(&self, id: BoxId) -> Frames {
+        let all = || self.graph.nodes().iter().filter_map(|n| self.boxed(n.id)).map(|(node, def)| (node.id, def.frames(&node.v, &self.feeds(node, def, &|o| self.shape(o).cloned())))).collect();
+        self.kinds.get_or_init(all).get(&id).copied().unwrap_or(Frames::Each)
+    }
+
+    /// How many frames an output has: a file's own, the most of what is wired into a box that
+    /// works frame by frame, as many as a box picks, or what a box that works on a whole series
+    /// says. Worked out once, with the shapes.
+    fn frames_of(&self, o: &OutRef) -> usize {
+        match self.shape(o) {
+            Some(Shape::Image { frames, .. }) => (*frames).max(1),
+            _ => 1,
+        }
+    }
+
+    /// What a box that picks frames picks them from: what its main input reads, or its first.
+    fn picked_from(&self, node: &Node, def: &Arc<dyn BoxDef>) -> Option<OutRef> {
+        self.wired(node, def, def.main_input().unwrap_or(0))
+    }
+
+    /// The box an output is of, if every frame of the output is made in one run of it.
+    fn whole_run(&self, o: &OutRef) -> Option<(&Node, &Arc<dyn BoxDef>)> {
+        let (node, def) = self.boxed(o.node)?;
+        (self.passed(node, def).is_none() && o.output != REMOVED && self.kind(node.id) == Frames::Series { all_at_once: true }).then_some((node, def))
+    }
+
     /// A file's output: the file, what the output will be, and which frame of it `frame` is.
     fn file_output(&self, o: &OutRef, frame: usize) -> Option<(&FileId, &Shape, Option<usize>)> {
         let (file, outs) = self.filed.get(&o.node)?;
@@ -372,47 +417,100 @@ fn snapshot(jobs: &HashMap<BoxId, RunJob>) -> HashMap<BoxId, Ran> {
 /// wire's settings. A box that runs on Run adds its own number and its run's. A box switched off
 /// has the name of what its main input reads. A name at a level other than full size is made
 /// from the files' names at that level.
+///
+/// A frame is in a name only where it matters: through the names of the files' frames. A box
+/// that picks frames has the name of the frame it picks. A box that works on a whole series is
+/// named from every frame of what is wired into it, and a frame of its output adds the frame's
+/// number where the output has more than one.
 struct Names<'a> {
     req: &'a Req,
     frame: usize,
     /// How far the boxes that run on Run have got; None names things as before any run.
     runs: Option<&'a HashMap<BoxId, Ran>>,
-    /// Each box's name without its output or its run.
-    memo: HashMap<(BoxId, Level), u64>,
+    /// Boxes that run on Run are run to their end where they are met ([`work_out`]): their
+    /// results are named apart from those of any run in the background.
+    inline: bool,
+    /// Each box's name without its output or its run, on a frame or (None) on whole series.
+    memo: HashMap<(BoxId, Level, Option<usize>), u64>,
 }
 
 impl<'a> Names<'a> {
     fn new(req: &'a Req, frame: usize, runs: Option<&'a HashMap<BoxId, Ran>>) -> Self {
-        Names { req, frame, runs, memo: HashMap::new() }
+        Names { req, frame, runs, inline: false, memo: HashMap::new() }
     }
 
     fn name(&mut self, o: &OutRef, lv: Level) -> u64 {
+        self.name_at(o, lv, self.frame)
+    }
+
+    /// The name of one frame of an output.
+    fn name_at(&mut self, o: &OutRef, lv: Level, frame: usize) -> u64 {
         let req = self.req;
         let Some((node, def)) = req.boxed(o.node) else {
-            return match req.file_output(o, self.frame) {
+            return match req.file_output(o, frame) {
                 Some((file, _, frame)) => level_name(file_name(file, &o.output, frame), lv),
                 None => h(("nothing", o)),
             };
         };
         if let Some(main) = req.passed(node, def) {
-            return main.map_or_else(|| h(("nothing", o.node)), |from| self.name(&from, lv));
+            return main.map_or_else(|| h(("nothing", o.node)), |from| self.name_at(&from, lv, frame));
         }
         if o.output == REMOVED {
             return match req.removed(node, def) {
-                Some((Some(input), first)) => h((self.name(&input, lv), self.name(&first, lv), "removed")),
+                Some((Some(input), first)) => h((self.name_at(&input, lv, frame), self.name_at(&first, lv, frame), "removed")),
                 _ => h(("nothing", o)),
             };
         }
-        let mut k = self.base(node, def, lv);
-        if def.runs(&node.v) == Runs::OnRun {
-            k = h((k, node.id.0, self.run_of(node, def).map_or(0, |r| r.revision)));
+        match req.kind(node.id) {
+            Frames::Each => {
+                let k = self.base_at(node, def, lv, Some(frame));
+                h((self.with_run(k, node, def, Some(frame)), &o.output))
+            }
+            Frames::Picked { first, count } => match req.picked_from(node, def) {
+                Some(from) => self.name_at(&from, lv, first + frame.min(count.max(1) - 1)),
+                None => h(("nothing", o)),
+            },
+            Frames::Series { .. } => {
+                let run = self.run_name(node, def, o, lv);
+                let frames = req.frames_of(o);
+                if frames > 1 { h((run, frame.min(frames - 1))) } else { run }
+            }
         }
-        h((k, &o.output))
+    }
+
+    /// The name of an output of a box that works on a whole series, without the frame.
+    fn run_name(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef, lv: Level) -> u64 {
+        let k = self.base_at(node, def, lv, None);
+        h((self.with_run(k, node, def, None), &o.output))
+    }
+
+    /// The name a result is kept under: its own, or for a frame of an output whose frames are
+    /// all made in one run, the one name of that run.
+    fn stored(&mut self, o: &OutRef, lv: Level) -> u64 {
+        let req = self.req;
+        match req.whole_run(o) {
+            Some((node, def)) => self.run_name(node, def, o, lv),
+            None => self.name(o, lv),
+        }
+    }
+
+    /// A box's name with, for a box that runs on Run, its own number and its run's.
+    fn with_run(&mut self, k: u64, node: &Node, def: &Arc<dyn BoxDef>, frame: Option<usize>) -> u64 {
+        if def.runs(&node.v) != Runs::OnRun {
+            return k;
+        }
+        let revision = if self.inline { u64::MAX } else { frame.and_then(|f| self.run_at(node, def, f)).map_or(0, |r| r.revision) };
+        h((k, node.id.0, revision))
     }
 
     /// A box's name without its output or its run: its kind, settings and what is wired in.
     fn base(&mut self, node: &Node, def: &Arc<dyn BoxDef>, lv: Level) -> u64 {
-        if let Some(k) = self.memo.get(&(node.id, lv)) {
+        self.base_at(node, def, lv, Some(self.frame))
+    }
+
+    /// As [`Names::base`] on one frame, or with no frame on every frame of what is wired in.
+    fn base_at(&mut self, node: &Node, def: &Arc<dyn BoxDef>, lv: Level, frame: Option<usize>) -> u64 {
+        if let Some(k) = self.memo.get(&(node.id, lv, frame)) {
             return *k;
         }
         let mut s = DefaultHasher::new();
@@ -422,19 +520,36 @@ impl<'a> Names<'a> {
             let wires = self.req.graph.wires_into(InRef { node: node.id, input: input.key });
             (input.key, wires.len()).hash(&mut s);
             for w in wires {
-                self.name(&w.from, lv).hash(&mut s);
+                let from = match frame {
+                    Some(f) => self.name_at(&w.from, lv, f),
+                    None => self.series_name(&w.from, lv),
+                };
+                from.hash(&mut s);
                 hash_params(&w.v, &mut s);
             }
         }
         let k = s.finish();
-        self.memo.insert((node.id, lv), k);
+        self.memo.insert((node.id, lv, frame), k);
         k
+    }
+
+    /// The name of every frame of an output together.
+    fn series_name(&mut self, o: &OutRef, lv: Level) -> u64 {
+        let frames = self.req.frames_of(o);
+        if frames <= 1 {
+            return self.name_at(o, lv, 0);
+        }
+        h(("series", (0..frames).map(|k| self.name_at(o, lv, k)).collect::<Vec<u64>>()))
     }
 
     /// The run of a box that goes with its settings and what is wired into it now, if it has
     /// handed over anything.
     fn run_of(&mut self, node: &Node, def: &Arc<dyn BoxDef>) -> Option<Ran> {
-        let key = self.base(node, def, Level::Full);
+        self.run_at(node, def, self.frame)
+    }
+
+    fn run_at(&mut self, node: &Node, def: &Arc<dyn BoxDef>, frame: usize) -> Option<Ran> {
+        let key = self.base_at(node, def, Level::Full, Some(frame));
         self.runs?.get(&node.id).filter(|r| r.key == key).copied()
     }
 }
@@ -511,30 +626,64 @@ struct St {
     start: Vec<BoxId>,
 }
 
-struct Shared {
-    m: Mutex<St>,
-    cv: Condvar,
-    generation: Arc<AtomicU64>,
+/// What is kept between walks: results by name, why boxes failed, the runs of boxes that run on
+/// Run, and how far the box running now has got.
+struct Store {
     cache: Mutex<Cache>,
-    out: Mutex<Option<Results>>,
     /// Why a box could not run, and what a box said of its result, by the result's full-size name.
     errs: Mutex<HashMap<u64, String>>,
     notes: Mutex<HashMap<u64, String>>,
-    /// Why a box with nothing to pass on could not run, by its result's name at the level.
+    /// Why a box with nothing to pass on could not run, by its result's name at the level; and
+    /// why a run that makes every frame failed, by the run's name.
     failed: Mutex<HashMap<u64, String>>,
     jobs: Mutex<HashMap<BoxId, RunJob>>,
-    /// Progress of the box running at full size, 0 to 1000, and whether one is.
+    /// Progress of the box running at full size, 0 to 1000.
     progress: AtomicU32,
     /// Which of the boxes a pass runs is running (from 0), and how many it runs: the bar is for
     /// all of them, not each in turn from 0.
     stack_at: AtomicU32,
     stack_of: AtomicU32,
-    busy_full: AtomicBool,
     /// Seconds a megapixel each kind of box took at full size, from its runs so far, and when
     /// the one running now started and how long it should take: for a box that reports no
     /// progress of its own, which left the bar at 0 % until it finished.
     rates: Mutex<HashMap<&'static str, f64>>,
     timing: Mutex<Option<(Instant, Option<f64>)>>,
+}
+
+impl Store {
+    fn new(budget: usize) -> Store {
+        Store {
+            cache: Mutex::new(Cache { budget, ..Default::default() }),
+            errs: Mutex::new(HashMap::new()),
+            notes: Mutex::new(HashMap::new()),
+            failed: Mutex::new(HashMap::new()),
+            jobs: Mutex::new(HashMap::new()),
+            progress: AtomicU32::new(0),
+            stack_at: AtomicU32::new(0),
+            stack_of: AtomicU32::new(1),
+            rates: Mutex::new(HashMap::new()),
+            timing: Mutex::new(None),
+        }
+    }
+}
+
+/// Results kept for [`work_out`], up to a size: what one call works out, the next finds.
+pub struct Kept(Arc<Store>);
+
+impl Kept {
+    pub fn new(budget: usize) -> Kept {
+        Kept(Arc::new(Store::new(budget)))
+    }
+}
+
+struct Shared {
+    m: Mutex<St>,
+    cv: Condvar,
+    generation: Arc<AtomicU64>,
+    kept: Arc<Store>,
+    out: Mutex<Option<Results>>,
+    /// A box is running at full size: the bar shows.
+    busy_full: AtomicBool,
     pool: rayon::ThreadPool,
     wake: Box<dyn Fn() + Send + Sync>,
     /// The display statistics and shrunk copy last made for a few images (`stats_of`).
@@ -618,18 +767,9 @@ impl Engine {
             m: Mutex::new(St::default()),
             cv: Condvar::new(),
             generation: Arc::new(AtomicU64::new(0)),
-            cache: Mutex::new(Cache { budget, ..Default::default() }),
+            kept: Arc::new(Store::new(budget)),
             out: Mutex::new(None),
-            errs: Mutex::new(HashMap::new()),
-            notes: Mutex::new(HashMap::new()),
-            failed: Mutex::new(HashMap::new()),
-            jobs: Mutex::new(HashMap::new()),
-            progress: AtomicU32::new(0),
-            stack_at: AtomicU32::new(0),
-            stack_of: AtomicU32::new(1),
             busy_full: AtomicBool::new(false),
-            rates: Mutex::new(HashMap::new()),
-            timing: Mutex::new(None),
             pool,
             wake,
             sides: Mutex::new(Vec::new()),
@@ -688,14 +828,14 @@ impl Engine {
     /// As [`Engine::name_of`], for several outputs at once.
     pub fn names_of(&self, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, outs: &[OutRef], frame: usize) -> Vec<u64> {
         let req = Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: false });
-        let runs = snapshot(&self.sh.jobs.lock().unwrap());
+        let runs = snapshot(&self.sh.kept.jobs.lock().unwrap());
         let mut names = Names::new(&req, frame, Some(&runs));
         outs.iter().map(|o| names.name(o, Level::Full)).collect()
     }
 
     /// The result kept under a name, if it is still kept.
     pub fn kept(&self, name: u64) -> Option<Data> {
-        self.sh.cache.lock().unwrap().get(name)
+        self.sh.kept.cache.lock().unwrap().get(name)
     }
 
     /// Forget the request and abandon its work.
@@ -717,27 +857,27 @@ impl Engine {
 
     /// How far the full-size work has got, 0 to 1, while there is some.
     pub fn progress(&self) -> Option<f32> {
-        let of = self.sh.stack_of.load(Ordering::Relaxed).max(1) as f32;
-        let at = self.sh.stack_at.load(Ordering::Relaxed) as f32;
-        let timing = *self.sh.timing.lock().unwrap();
-        let this = guessed(self.sh.progress.load(Ordering::Relaxed) as f32 / 1000.0, timing.map(|(t, e)| (t.elapsed().as_secs_f64(), e)));
+        let of = self.sh.kept.stack_of.load(Ordering::Relaxed).max(1) as f32;
+        let at = self.sh.kept.stack_at.load(Ordering::Relaxed) as f32;
+        let timing = *self.sh.kept.timing.lock().unwrap();
+        let this = guessed(self.sh.kept.progress.load(Ordering::Relaxed) as f32 / 1000.0, timing.map(|(t, e)| (t.elapsed().as_secs_f64(), e)));
         self.sh.busy_full.load(Ordering::Relaxed).then(|| ((at + this) / of).min(1.0))
     }
 
     /// Bytes of results kept.
     pub fn cache_bytes(&self) -> usize {
-        self.sh.cache.lock().unwrap().bytes
+        self.sh.kept.cache.lock().unwrap().bytes
     }
 
     /// Forget every result kept, so the next ones are worked out again (for timing them).
     pub fn forget_results(&self) {
-        let mut c = self.sh.cache.lock().unwrap();
+        let mut c = self.sh.kept.cache.lock().unwrap();
         c.map.clear();
         c.bytes = 0;
     }
 
     pub fn cache_entries(&self) -> usize {
-        self.sh.cache.lock().unwrap().map.len()
+        self.sh.kept.cache.lock().unwrap().map.len()
     }
 
     /// Runs `work` on the engine's threads, at their low priority.
@@ -763,7 +903,7 @@ impl Engine {
 
     /// Stop a box's run. Its latest result stays in use.
     pub fn stop_run(&self, node: BoxId) {
-        if let Some(j) = self.sh.jobs.lock().unwrap().get(&node) {
+        if let Some(j) = self.sh.kept.jobs.lock().unwrap().get(&node) {
             j.stop.store(true, Ordering::Relaxed);
         }
     }
@@ -771,7 +911,7 @@ impl Engine {
     /// Stop the runs that have this output of this file behind them, on any frame. Their latest
     /// results stay in use if their boxes come back.
     pub fn stop_runs_of(&self, file: u64, output: &str) {
-        for j in self.sh.jobs.lock().unwrap().values() {
+        for j in self.sh.kept.jobs.lock().unwrap().values() {
             if j.home.iter().any(|(k, o, _)| *k == file && o == output) {
                 j.stop.store(true, Ordering::Relaxed);
             }
@@ -781,7 +921,7 @@ impl Engine {
     /// What a box's run is doing, how far it has got (0 to 1) and how long it has run, while it
     /// runs.
     pub fn run_stage(&self, node: BoxId) -> Option<(Option<String>, f32, Duration)> {
-        let jobs = self.sh.jobs.lock().unwrap();
+        let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node).filter(|j| j.running)?;
         let stage = j.stage.lock().unwrap().clone();
         Some((stage, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.started.elapsed()))
@@ -789,7 +929,7 @@ impl Engine {
 
     /// What a box's run found, how far it has got (0 to 1) and any error.
     pub fn run_detail(&self, node: BoxId) -> Option<(SlowReport, f32, Option<String>)> {
-        let jobs = self.sh.jobs.lock().unwrap();
+        let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node)?;
         let r = j.report.lock().unwrap().clone();
         Some((r, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.error.clone()))
@@ -797,12 +937,12 @@ impl Engine {
 
     /// A box that runs on Run is working, on any image.
     pub fn running(&self) -> bool {
-        self.sh.jobs.lock().unwrap().values().any(|j| j.running)
+        self.sh.kept.jobs.lock().unwrap().values().any(|j| j.running)
     }
 
     pub fn run_status(&self, node: BoxId) -> Option<RunStatus> {
         let req = self.sh.m.lock().unwrap().req.clone();
-        let jobs = self.sh.jobs.lock().unwrap();
+        let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node)?;
         let current = req.as_ref().is_some_and(|r| run_matches(r, node, j, &snapshot(&jobs)));
         Some(RunStatus { running: j.running, iterations: j.iterations, current, complete: !j.latest.is_empty() && j.complete })
@@ -812,7 +952,7 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.sh.generation.fetch_add(1, Ordering::Relaxed);
-        for j in self.sh.jobs.lock().unwrap().values() {
+        for j in self.sh.kept.jobs.lock().unwrap().values() {
             j.stop.store(true, Ordering::Relaxed);
         }
         self.sh.m.lock().unwrap().quit = true;
@@ -827,7 +967,7 @@ fn run_matches(req: &Req, id: BoxId, j: &RunJob, runs: &HashMap<BoxId, Ran>) -> 
 }
 
 /// A file's output at full size: kept from before, or read and kept.
-fn file_full(sh: &Shared, req: &Req, o: &OutRef, frame: usize) -> Got {
+fn file_full(sh: &Store, req: &Req, o: &OutRef, frame: usize) -> Got {
     let Some((file, shape, at)) = req.file_output(o, frame) else { return Err(Miss::Gone) };
     let name = file_name(file, &o.output, at);
     if let Some(d) = sh.cache.lock().unwrap().get(name) {
@@ -846,7 +986,7 @@ fn file_full(sh: &Shared, req: &Req, o: &OutRef, frame: usize) -> Got {
 /// The other channels of the file a box's image came from, read once and kept, at the level
 /// being worked out.
 struct FileChannels {
-    sh: Arc<Shared>,
+    sh: Arc<Store>,
     req: Arc<Req>,
     /// The file output the box's image came from.
     root: OutRef,
@@ -887,9 +1027,92 @@ impl Channels for FileChannels {
     }
 }
 
+/// What one wire brings to a box about to run: the data, or for a box that works on a whole
+/// series, an image as its frames.
+enum Brought<'a> {
+    One(Data),
+    Series(Feeder<'a>),
+}
+
+impl Brought<'_> {
+    /// As it is handed to the box.
+    fn handed(&self) -> In<'_> {
+        match self {
+            Brought::One(d) => In::One(d.clone()),
+            Brought::Series(f) => In::Series(f),
+        }
+    }
+}
+
+/// The frames of what one wire brings, each worked out when the box asks for it. Each call is a
+/// walk of its own, which shares with the others only what is kept, behind its locks, so a box
+/// may ask from several threads at once. No lock is held while a box runs. Two threads that ask
+/// for the same frame at the same moment both work it out, to the same result under the same
+/// name.
+struct Feeder<'a> {
+    sh: &'a Arc<Store>,
+    req: &'a Arc<Req>,
+    lv: Level,
+    stop: &'a Stop,
+    runs: &'a HashMap<BoxId, Ran>,
+    wanted: &'a [OutRef],
+    inline: bool,
+    told: Option<&'a Told>,
+    channels: Option<&'a dyn Channels>,
+    /// What the wire comes from, the box it goes to, and what it will be.
+    from: OutRef,
+    reader: BoxId,
+    shape: Shape,
+    /// Why a frame asked for wasn't there, the first time.
+    missed: Mutex<Option<Absent>>,
+}
+
+impl Series for Feeder<'_> {
+    fn frames(&self) -> usize {
+        match &self.shape {
+            Shape::Image { frames, .. } => (*frames).max(1),
+            _ => 1,
+        }
+    }
+    fn frame(&self, k: usize) -> Result<Image, FilterError> {
+        if self.told.is_some_and(|t| t.ended.load(Ordering::Relaxed)) {
+            return Err(FilterError::Cancelled);
+        }
+        let mut walk = Walk::new(self.sh, self.req, k, self.lv, self.stop, self.runs, self.wanted).now(self.inline, self.told, self.channels);
+        match walk.get(&self.from)? {
+            Ok(Data::Image(i)) => Ok(i),
+            Ok(_) => Err(FilterError::Msg("not an image".into())),
+            Err(m) => {
+                self.missed.lock().unwrap().get_or_insert(m.read_by(self.reader, self.from.node));
+                Err(FilterError::Msg("a frame wired in is missing".into()))
+            }
+        }
+    }
+}
+
+/// Who a walk for [`work_out`] tells of the first box that failed, with what it passed on, and
+/// whether the work ends there.
+struct Told {
+    first: Mutex<Option<(BoxId, String, Option<Data>)>>,
+    end_there: bool,
+    ended: AtomicBool,
+}
+
+impl Told {
+    /// Takes a box's failure, if it is the first. Cancelled if the work ends there.
+    fn fail(&self, node: BoxId, m: String, passed: Option<Data>) -> Result<(), Cancelled> {
+        self.first.lock().unwrap().get_or_insert((node, m, passed));
+        if self.end_there {
+            self.ended.store(true, Ordering::Relaxed);
+            return Err(Cancelled);
+        }
+        Ok(())
+    }
+}
+
 /// One walk back from what is wanted, at one level, through what is kept.
 struct Walk<'a> {
-    sh: &'a Arc<Shared>,
+    sh: &'a Arc<Store>,
     req: &'a Arc<Req>,
     frame: usize,
     lv: Level,
@@ -904,11 +1127,35 @@ struct Walk<'a> {
     ran: u32,
     /// What the walk has in hand, by name at its level.
     got: HashMap<u64, Got>,
+    /// Boxes that run on Run are run here, to their end, not looked up among the runs.
+    inline: bool,
+    /// The bar is not for this walk: it is for a frame a box asked for, or on the caller's thread.
+    quiet: bool,
+    /// Who is told of the first box that fails.
+    told: Option<&'a Told>,
+    /// The other channels of the file, where the caller holds them: a box is given these, not
+    /// the file's own read through the request's files.
+    channels: Option<&'a dyn Channels>,
 }
 
 impl<'a> Walk<'a> {
-    fn new(sh: &'a Arc<Shared>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
-        Walk { sh, req, frame, lv, stop, names: Names::new(req, frame, Some(runs)), runs, wanted, to_run: 0, ran: 0, got: HashMap::new() }
+    fn new(sh: &'a Arc<Store>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
+        Walk { sh, req, frame, lv, stop, names: Names::new(req, frame, Some(runs)), runs, wanted, to_run: 0, ran: 0, got: HashMap::new(), inline: false, quiet: false, told: None, channels: None }
+    }
+
+    /// The walk as one the bar is not for: for a frame a box asked for, or for [`work_out`].
+    fn now(mut self, inline: bool, told: Option<&'a Told>, channels: Option<&'a dyn Channels>) -> Self {
+        (self.inline, self.names.inline, self.quiet, self.told, self.channels) = (inline, inline, true, told, channels);
+        self
+    }
+
+    /// `work` done as on another frame.
+    fn at_frame<R>(&mut self, frame: usize, work: impl FnOnce(&mut Self) -> R) -> R {
+        let was = std::mem::replace(&mut self.frame, frame);
+        self.names.frame = frame;
+        let r = work(self);
+        (self.frame, self.names.frame) = (was, was);
+        r
     }
 
     fn get(&mut self, o: &OutRef) -> Result<Got, Cancelled> {
@@ -938,7 +1185,7 @@ impl<'a> Walk<'a> {
     }
 
     fn is_kept(&mut self, o: &OutRef) -> bool {
-        let (at, full) = (self.names.name(o, self.lv), self.names.name(o, Level::Full));
+        let (at, full) = (self.names.stored(o, self.lv), self.names.stored(o, Level::Full));
         let c = self.sh.cache.lock().unwrap();
         c.map.contains_key(&at) || c.map.contains_key(&full)
     }
@@ -965,8 +1212,25 @@ impl<'a> Walk<'a> {
             let Some(from) = main else { return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id }))) };
             return Ok(self.get(&from)?.map_err(|m| Miss::Absent(m.read_by(node.id, from.node))));
         }
+        let kind = if o.output == REMOVED { Frames::Each } else { req.kind(node.id) };
+        // It picks frames: the frame it picks of what it reads, and the box is not run.
+        if let Frames::Picked { first, count } = kind {
+            let Some(from) = req.picked_from(node, def) else { return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id }))) };
+            let frame = first + self.frame.min(count.max(1) - 1);
+            return Ok(self.at_frame(frame, |walk| walk.get(&from))?.map_err(|m| Miss::Absent(m.read_by(node.id, from.node))));
+        }
+        if kind == (Frames::Series { all_at_once: true }) {
+            return self.of_run(node, def, o, at);
+        }
         let full = self.names.name(o, Level::Full);
         if let Some(d) = self.kept(at, full) {
+            // Kept from a box that failed, it is the box's input passed on.
+            if let Some(told) = self.told {
+                let failed = self.sh.errs.lock().unwrap().get(&full).cloned();
+                if let Some(m) = failed {
+                    told.fail(node.id, m, Some(d.clone()))?;
+                }
+            }
             return Ok(Ok(d));
         }
         if let Some(m) = self.sh.failed.lock().unwrap().get(&at) {
@@ -975,11 +1239,69 @@ impl<'a> Walk<'a> {
         if o.output == REMOVED {
             return self.removed(node, def, at);
         }
+        self.run_box(node, def, o, at, kind)
+    }
+
+    /// Runs a box, or for one that runs on Run finds what its run has made.
+    fn run_box(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef, at: u64, kind: Frames) -> Result<Got, Cancelled> {
         match def.runs(&node.v) {
             Runs::WithRequest => self.work(node, def, o, at),
-            Runs::OnRun => self.ran(node, def, o, at),
+            Runs::OnRun if self.inline => self.work(node, def, o, at),
+            Runs::OnRun if kind == Frames::Each => self.ran(node, def, o, at),
+            Runs::OnRun => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
             Runs::Background => Ok(Err(Miss::Absent(Absent::Failed("Boxes that run in the background can't be run yet".into())))),
         }
+    }
+
+    /// One frame of an output of a box that makes every frame in one run. The run's result is
+    /// kept whole under one name, and a frame of it is a part of it, not a copy.
+    fn of_run(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
+        let k = self.frame.min(self.req.frames_of(o) - 1);
+        let (run_at, run_full) = (self.names.stored(o, self.lv), self.names.stored(o, Level::Full));
+        let kept = self.sh.cache.lock().unwrap().get(run_at);
+        if let Some(d) = kept {
+            return Ok(Ok(framed(d, k)));
+        }
+        if self.lv != Level::Full {
+            // From the run at full size: its frame brought to the level, an image of its own.
+            let (own, whole) = {
+                let mut c = self.sh.cache.lock().unwrap();
+                (c.get(at), c.get(run_full))
+            };
+            if let Some(d) = own {
+                return Ok(Ok(d));
+            }
+            if let Some(d) = whole {
+                let d = derive(&framed(d, k), self.lv);
+                self.sh.cache.lock().unwrap().put(at, d.clone());
+                return Ok(Ok(d));
+            }
+        }
+        // The run failed: every frame is what its main input brings, with the reason.
+        let failed = self.sh.failed.lock().unwrap().get(&run_at).cloned();
+        if let Some(m) = failed {
+            let full = self.names.name(o, Level::Full);
+            self.sh.errs.lock().unwrap().insert(full, m.clone());
+            return self.passes(node, def, m);
+        }
+        self.run_box(node, def, o, at, Frames::Series { all_at_once: true })
+    }
+
+    /// What a box that failed gives: what its main input brings, or nothing, with the reason.
+    fn passes(&mut self, node: &Node, def: &Arc<dyn BoxDef>, m: String) -> Result<Got, Cancelled> {
+        let from = def.main_input().and_then(|i| self.req.wired(node, def, i));
+        let got = match &from {
+            Some(from) => Some(self.get(from)?),
+            None => None,
+        };
+        if let Some(told) = self.told {
+            told.fail(node.id, m.clone(), got.as_ref().and_then(|g| g.as_ref().ok()).cloned())?;
+        }
+        Ok(match (got, from) {
+            (Some(Ok(d)), _) => Ok(d),
+            (Some(Err(miss)), Some(from)) => Err(Miss::Absent(miss.read_by(node.id, from.node))),
+            _ => Err(Miss::Absent(Absent::Failed(m))),
+        })
     }
 
     /// What a box removed: one of its inputs minus its first output.
@@ -1033,7 +1355,8 @@ impl<'a> Walk<'a> {
     }
 
     /// What each wire into each input of a box brings, or why the box has nothing to work on.
-    fn inputs(&mut self, node: &Node, def: &Arc<dyn BoxDef>) -> Result<Result<Vec<Vec<(Data, Params)>>, Absent>, Cancelled> {
+    /// With `series`, an image is brought as its frames, each worked out when the box asks.
+    fn inputs(&mut self, node: &Node, def: &Arc<dyn BoxDef>, series: bool) -> Result<Result<Vec<Vec<(Brought<'a>, Params)>>, Absent>, Cancelled> {
         let mut brought = Vec::new();
         for input in def.inputs() {
             let wires = self.req.graph.wires_into(InRef { node: node.id, input: input.key });
@@ -1042,8 +1365,21 @@ impl<'a> Walk<'a> {
             }
             let mut each = Vec::new();
             for w in wires {
+                if series && input.kind == DataKind::Image {
+                    // A run behind it that makes every frame at once is made first, here, once:
+                    // frames asked for from several threads at once would each start it.
+                    let mut behind = Vec::new();
+                    self.req.behind(&w.from, &mut behind);
+                    for o in behind.iter().rev().filter(|o| self.req.whole_run(o).is_some()) {
+                        let _ = self.get(o)?;
+                    }
+                    let shape = self.req.shape(&w.from).cloned().unwrap_or(Shape::Unknown(DataKind::Image));
+                    let feeder = Feeder { sh: self.sh, req: self.req, lv: self.lv, stop: self.stop, runs: self.runs, wanted: self.wanted, inline: self.inline, told: self.told, channels: self.channels, from: w.from.clone(), reader: node.id, shape, missed: Mutex::new(None) };
+                    each.push((Brought::Series(feeder), w.v.clone()));
+                    continue;
+                }
                 match self.get(&w.from)? {
-                    Ok(d) => each.push((d, w.v.clone())),
+                    Ok(d) => each.push((Brought::One(d), w.v.clone())),
                     Err(m) => return Ok(Err(m.read_by(node.id, w.from.node))),
                 }
             }
@@ -1053,50 +1389,88 @@ impl<'a> Walk<'a> {
     }
 
     /// The other channels of the file a box's image came from.
-    fn channels(&self, id: BoxId) -> Option<FileChannels> {
+    fn file_channels(&self, id: BoxId) -> Option<FileChannels> {
         Some(FileChannels { sh: self.sh.clone(), req: self.req.clone(), root: self.req.root(id)?, frame: self.frame, lv: self.lv })
     }
 
     /// Runs a box on what is wired into it. If it fails it passes its main input on, with the
     /// reason kept for it; with no main input its outputs are absent.
     fn work(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
-        let brought = match self.inputs(node, def)? {
+        let kind = self.req.kind(node.id);
+        let all_at_once = kind == Frames::Series { all_at_once: true };
+        let one_at_a_time = kind == Frames::Series { all_at_once: false };
+        let brought = match self.inputs(node, def, all_at_once || one_at_a_time)? {
             Ok(b) => b,
             Err(a) => return Ok(Err(Miss::Absent(a))),
         };
         self.stop.check()?;
-        let feeds: Vec<Vec<Feed>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Feed { shape: shape_of(d), v: v.clone() }).collect()).collect();
+        let fed = |b: &Brought| match b {
+            Brought::One(d) => shape_of(d),
+            Brought::Series(f) => f.shape.clone(),
+        };
+        let feeds: Vec<Vec<Feed>> = brought.iter().map(|wires| wires.iter().map(|(b, v)| Feed { shape: fed(b), v: v.clone() }).collect()).collect();
         let outs = def.outputs(&node.v, &feeds);
         let Some(asked) = outs.iter().position(|d| d.key == o.output) else { return Ok(Err(Miss::Gone)) };
-        if def.frames(&node.v, &feeds) != Frames::Each {
-            return Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run yet".into()))));
-        }
-        // The outputs to make: the one asked for, and any other that is wanted and not kept.
+        // The frame of its outputs asked of a box that makes one at a time.
+        let frames = self.req.frames_of(o);
+        let frame = if one_at_a_time { self.frame.min(frames - 1) } else { 0 };
+        // The outputs to make: the one asked for, and any other that is wanted and not kept. A
+        // box asked for one frame makes it of the outputs that have as many frames.
         let refs: Vec<OutRef> = outs.iter().map(|d| OutRef { node: node.id, output: d.key.clone() }).collect();
-        let wanted: Vec<bool> = refs.iter().enumerate().map(|(i, r)| i == asked || (self.wanted.contains(r) && !self.is_kept(r))).collect();
-        let named: Vec<(usize, u64, u64)> = refs.iter().enumerate().filter(|(i, _)| wanted[*i]).map(|(i, r)| (i, self.names.name(r, self.lv), self.names.name(r, Level::Full))).collect();
+        let wanted: Vec<bool> = refs.iter().enumerate().map(|(i, r)| i == asked || (self.wanted.contains(r) && !self.is_kept(r) && (!one_at_a_time || self.req.frames_of(r) == frames))).collect();
+        // Each with its name at this level, its name at full size, and the name it is kept under.
+        let named: Vec<(usize, u64, u64, u64)> = refs.iter().enumerate().filter(|(i, _)| wanted[*i]).map(|(i, r)| (i, self.names.name(r, self.lv), self.names.name(r, Level::Full), self.names.stored(r, self.lv))).collect();
+        let keep_at = named.iter().find(|n| n.0 == asked).map_or(at, |n| n.3);
         let full = self.lv == Level::Full;
-        self.sh.progress.store(0, Ordering::Relaxed);
-        if full {
+        let bar = full && !self.quiet;
+        let unseen = AtomicU32::new(0);
+        let progress = if self.quiet { &unseen } else { &self.sh.progress };
+        progress.store(0, Ordering::Relaxed);
+        if bar {
             self.sh.stack_at.store(self.ran, Ordering::Relaxed);
             self.sh.stack_of.store(self.to_run.max(1), Ordering::Relaxed);
         }
         self.ran += 1;
-        let main = def.main_input().and_then(|m| brought.get(m)?.first()).map(|w| w.0.clone());
-        let image_sizes: Vec<(usize, usize)> = brought.iter().flatten().filter_map(|(d, _)| if let Data::Image(i) = d { Some((i.info.w, i.info.h)) } else { None }).collect();
-        let megapixels = brought.iter().flatten().find_map(|(d, _)| if let Data::Image(i) = d { Some((i.w * i.h) as f64 / 1e6) } else { None }).unwrap_or(0.0);
+        let image_sizes: Vec<(usize, usize)> = feeds.iter().flatten().filter_map(|f| if let Shape::Image { info, .. } = &f.shape { Some((info.w, info.h)) } else { None }).collect();
+        let megapixels = brought.iter().flatten().find_map(|(b, _)| if let Brought::One(Data::Image(i)) = b { Some((i.w * i.h) as f64 / 1e6) } else { None }).unwrap_or(0.0);
         let started = Instant::now();
-        if full {
+        if bar {
             let expected = self.sh.rates.lock().unwrap().get(def.id()).map(|r| r * megapixels);
             *self.sh.timing.lock().unwrap() = Some((started, expected));
         }
         let note = Mutex::new(None);
+        let on_run = def.runs(&node.v) == Runs::OnRun;
         let result = {
-            let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Wired { data: In::One(d.clone()), v }).collect()).collect();
-            let channels = self.channels(node.id);
-            let channels: &dyn Channels = channels.as_ref().map_or(&NoChannels, |c| c);
-            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: if full { Pass::Full } else { Pass::Quick }, frame: 0, stop: self.stop, progress: &self.sh.progress, note: &note, slow: None, channels };
-            guarded(|| def.run(&job, &mut |_, _| {})).and_then(|made| {
+            let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(b, v)| Wired { data: b.handed(), v }).collect()).collect();
+            let of_file = if self.channels.is_none() { self.file_channels(node.id) } else { None };
+            let channels: &dyn Channels = match (self.channels, &of_file) {
+                (Some(c), _) => c,
+                (None, Some(c)) => c,
+                (None, None) => &NoChannels,
+            };
+            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: if full { Pass::Full } else { Pass::Quick }, frame, stop: self.stop, progress, note: &note, slow: None, channels };
+            // A box that runs on Run, run here to its end, counts by a finished result only: a
+            // quick one it handed over is never kept as its result.
+            let mut finished: Made = vec![None; outs.len()];
+            let mut handed = false;
+            let ran = guarded(|| {
+                def.run(&job, &mut |made, quality| {
+                    handed = true;
+                    if quality == Quality::Complete {
+                        for (slot, d) in finished.iter_mut().zip(made) {
+                            if d.is_some() {
+                                *slot = d;
+                            }
+                        }
+                    }
+                })
+            });
+            let ran = ran.and_then(|made| match (on_run && handed, finished[asked].is_some()) {
+                (false, _) => Ok(made),
+                (true, true) => Ok(finished),
+                (true, false) => Err(FilterError::Msg("it produced no final result".into())),
+            });
+            ran.and_then(|made| {
                 // A box that says its result is another size must give that size. Only at full
                 // size: a reduced copy's size depends on rounding.
                 let shapes = if full { def.shapes(&node.v, &feeds) } else { Vec::new() };
@@ -1107,13 +1481,20 @@ impl<'a> Walk<'a> {
                         }
                     }
                 }
+                for d in made.iter().flatten() {
+                    if let Data::Image(i) = d {
+                        if i.data.len() != i.w * i.h * i.frames {
+                            return Err(FilterError::Msg(format!("it gave {} values for {} frames of {} x {}", i.data.len(), i.frames, i.w, i.h)));
+                        }
+                    }
+                }
                 match made.get(asked) {
                     Some(Some(_)) => Ok(made),
                     _ => Err(FilterError::Msg("it gave no result".into())),
                 }
             })
         };
-        if full {
+        if bar {
             *self.sh.timing.lock().unwrap() = None;
             if result.is_ok() && megapixels > 0.0 {
                 let rate = started.elapsed().as_secs_f64() / megapixels;
@@ -1122,10 +1503,17 @@ impl<'a> Walk<'a> {
                 *r = 0.5 * *r + 0.5 * rate;
             }
         }
+        // A frame wired in wasn't there: the box has nothing to work on, as with any input.
+        if let Err(FilterError::Msg(_)) = &result {
+            let missed = brought.iter().flatten().find_map(|(b, _)| if let Brought::Series(f) = b { f.missed.lock().unwrap().clone() } else { None });
+            if let Some(absent) = missed {
+                return Ok(Err(Miss::Absent(absent)));
+            }
+        }
         match result {
             Ok(mut made) => {
                 let note = note.into_inner().unwrap();
-                for (_, _, full_name) in &named {
+                for (_, _, full_name, _) in &named {
                     self.sh.errs.lock().unwrap().remove(full_name);
                     if let Some(n) = &note {
                         self.sh.notes.lock().unwrap().insert(*full_name, n.clone());
@@ -1133,9 +1521,11 @@ impl<'a> Walk<'a> {
                 }
                 self.stop.check()?;
                 let mut result = Err(Miss::Gone);
-                for (i, at_i, _) in &named {
+                for (i, at_i, _, keep_i) in &named {
                     let Some(d) = made.get_mut(*i).and_then(Option::take) else { continue };
-                    self.sh.cache.lock().unwrap().put(*at_i, d.clone());
+                    self.sh.cache.lock().unwrap().put(*keep_i, d.clone());
+                    // Of every frame made in one run, the one asked for: a part of the run's result.
+                    let d = if all_at_once { framed(d, self.frame.min(self.req.frames_of(&refs[*i]) - 1)) } else { d };
                     if *i == asked {
                         result = Ok(d);
                     } else {
@@ -1146,25 +1536,31 @@ impl<'a> Walk<'a> {
             }
             Err(FilterError::Cancelled) => Err(Cancelled),
             Err(FilterError::Msg(m)) => {
-                for (_, _, full_name) in &named {
+                for (_, _, full_name, _) in &named {
                     self.sh.errs.lock().unwrap().insert(*full_name, m.clone());
                 }
                 self.stop.check()?;
-                match main {
-                    Some(d) => {
-                        for (i, at_i, _) in &named {
-                            self.sh.cache.lock().unwrap().put(*at_i, d.clone());
+                let passed = self.passes(node, def, m.clone())?;
+                match &passed {
+                    // Every frame of a run that failed is its main input's: nothing is kept in
+                    // the run's place but the reason.
+                    Ok(_) if all_at_once => {
+                        self.sh.failed.lock().unwrap().insert(keep_at, m);
+                    }
+                    Ok(d) => {
+                        for (i, at_i, _, keep_i) in &named {
+                            self.sh.cache.lock().unwrap().put(*keep_i, d.clone());
                             if *i != asked {
                                 self.got.insert(*at_i, Ok(d.clone()));
                             }
                         }
-                        Ok(Ok(d))
                     }
-                    None => {
-                        self.sh.failed.lock().unwrap().insert(at, m.clone());
-                        Ok(Err(Miss::Absent(Absent::Failed(m))))
+                    Err(Miss::Absent(Absent::Failed(_))) => {
+                        self.sh.failed.lock().unwrap().insert(keep_at, m);
                     }
+                    Err(_) => {}
                 }
+                Ok(passed)
             }
         }
     }
@@ -1175,6 +1571,13 @@ impl<'a> Walk<'a> {
         let Some((node, def)) = req.boxed(o.node) else { return };
         if let Some(main) = req.passed(node, def) {
             if let Some(from) = main {
+                self.count(&from, seen);
+            }
+            return;
+        }
+        // A box that picks frames is not run.
+        if let Frames::Picked { .. } = req.kind(node.id) {
+            if let Some(from) = req.picked_from(node, def) {
                 self.count(&from, seen);
             }
             return;
@@ -1198,9 +1601,11 @@ impl<'a> Walk<'a> {
             }
             seen.push(node.id);
         }
+        // The frames a box that works on a whole series asks for are worked out within its run.
+        let series = runs && matches!(req.kind(node.id), Frames::Series { .. });
         for (k, i) in def.inputs().iter().enumerate() {
             // A box that runs on Run is not run here: only its main input is looked at.
-            if runs || def.main_input() == Some(k) {
+            if (runs || def.main_input() == Some(k)) && !(series && i.kind == DataKind::Image) {
                 for w in req.graph.wires_into(InRef { node: node.id, input: i.key }) {
                     self.count(&w.from, seen);
                 }
@@ -1240,7 +1645,7 @@ impl<'a> Walk<'a> {
     fn waits(&mut self, outs: &[OutRef]) -> bool {
         self.boxes(outs).into_iter().any(|(node, def, its)| {
             def.full_only(&node.v) && its.iter().any(|o| {
-                let full = self.names.name(o, Level::Full);
+                let full = self.names.stored(o, Level::Full);
                 !self.sh.cache.lock().unwrap().map.contains_key(&full)
             })
         })
@@ -1258,6 +1663,11 @@ impl<'a> Walk<'a> {
         let Some((node, def)) = req.boxed(o.node) else { return Some(0) };
         if let Some(main) = req.passed(node, def) {
             return main.map_or(Some(0), |from| self.margin(&from));
+        }
+        if let Frames::Picked { .. } = req.kind(node.id) {
+            if o.output != REMOVED {
+                return req.picked_from(node, def).map_or(Some(0), |from| self.margin(&from));
+            }
         }
         if o.output == REMOVED {
             let (input, first) = req.removed(node, def)?;
@@ -1438,7 +1848,7 @@ fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv, margin, w
     };
     let full_level = lv == Level::Full;
     let keep = req.pictures.iter().map(|p| p.asks.len()).sum();
-    let mut walk = Walk::new(sh, req, p.frame, lv, stop, runs, &plan.all);
+    let mut walk = Walk::new(&sh.kept, req, p.frame, lv, stop, runs, &plan.all);
     let mut shown = Vec::new();
     for (ai, ask) in p.asks.iter().enumerate() {
         // Another branch than the first ask's, with a box that needs the full image: left out.
@@ -1519,7 +1929,7 @@ fn sync_runs(sh: &Shared, req: &Req) {
         here.extend(req.homes(&Plan::of(req, p).all, p.frame));
     }
     let on_these = |j: &RunJob| j.home.iter().any(|x| here.contains(x));
-    let mut jobs = sh.jobs.lock().unwrap();
+    let mut jobs = sh.kept.jobs.lock().unwrap();
     let runs = snapshot(&jobs);
     for (id, j) in jobs.iter() {
         if j.running && on_these(j) && !run_matches(req, *id, j, &runs) {
@@ -1548,11 +1958,11 @@ fn sync_runs(sh: &Shared, req: &Req) {
 /// thread of its own.
 fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result<(), Cancelled> {
     let Some((node, def)) = req.boxed(id) else { return Ok(()) };
-    if !node.on || def.runs(&node.v) != Runs::OnRun {
+    if !node.on || def.runs(&node.v) != Runs::OnRun || req.kind(id) != Frames::Each {
         return Ok(());
     }
     let frame = req.frame_of(id);
-    let runs = snapshot(&sh.jobs.lock().unwrap());
+    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
     // Every output of the box that anything asked for has behind it.
     let mut behind = Vec::new();
     for p in &req.pictures {
@@ -1561,8 +1971,9 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
     for (o, _, _) in &req.small {
         req.behind(o, &mut behind);
     }
-    let mut walk = Walk::new(sh, req, frame, Level::Full, stop, &runs, &behind);
-    let Ok(brought) = walk.inputs(node, def)? else { return Ok(()) };
+    let mut walk = Walk::new(&sh.kept, req, frame, Level::Full, stop, &runs, &behind);
+    let Ok(brought) = walk.inputs(node, def, false)? else { return Ok(()) };
+    let brought: Vec<Vec<(Data, Params)>> = brought.into_iter().map(|wires| wires.into_iter().filter_map(|(b, v)| if let Brought::One(d) = b { Some((d, v)) } else { None }).collect()).collect();
     let key = walk.names.base(node, def, Level::Full);
     let feeds: Vec<Vec<Feed>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Feed { shape: shape_of(d), v: v.clone() }).collect()).collect();
     let outs: Vec<String> = def.outputs(&node.v, &feeds).into_iter().map(|d| d.key).collect();
@@ -1580,10 +1991,10 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
         }
     }
     let home = req.homes(&home, frame);
-    let channels = walk.channels(id);
+    let channels = walk.file_channels(id);
     let flag = Arc::new(AtomicBool::new(false));
     let (report, progress, stage) = {
-        let mut jobs = sh.jobs.lock().unwrap();
+        let mut jobs = sh.kept.jobs.lock().unwrap();
         if let Some(old) = jobs.get(&id) {
             old.stop.store(true, Ordering::Relaxed);
         }
@@ -1618,7 +2029,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             let job = Job { inputs: &wired, v: &v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels };
             // What the box hands over, into its run: unless a newer run of the box has replaced it.
             let take = |made: Made, complete: bool, only_new: bool| {
-                if let Some(j) = sh2.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
                     let mut any = false;
                     for (k, d) in outs.iter().zip(made) {
                         let Some(d) = d else { continue };
@@ -1641,7 +2052,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             let res = guarded(|| sh2.pool.install(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
             // What it returns is its result, if that is not what it last handed over.
             let res = res.map(|made| take(made, true, true));
-            if let Some(j) = sh2.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+            if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
                 j.running = false;
                 // Stopped before it had anything to hand over is not an error.
                 if let (Err(FilterError::Msg(m)), false) = (res, st.stale() && j.latest.is_empty()) {
@@ -1666,9 +2077,9 @@ fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, 
         req.behind(o, &mut behind);
         let across = behind.iter().filter_map(|o| req.file_output(o, *frame)).filter_map(|f| if let Shape::Image { info, .. } = f.1 { Some(info.w.max(info.h)) } else { None }).max().unwrap_or(0);
         let k = across.div_ceil(px);
-        let reduced = k >= 2 && !Walk::new(sh, req, *frame, Level::Full, stop, runs, &behind).waits(&behind);
+        let reduced = k >= 2 && !Walk::new(&sh.kept, req, *frame, Level::Full, stop, runs, &behind).waits(&behind);
         let lv = if reduced { Level::Reduced(k as u32) } else { Level::Full };
-        let Ok(Data::Image(i)) = Walk::new(sh, req, *frame, lv, stop, runs, &behind).get(o)? else { continue };
+        let Ok(Data::Image(i)) = Walk::new(&sh.kept, req, *frame, lv, stop, runs, &behind).get(o)? else { continue };
         let k = i.w.max(i.h).div_ceil(px);
         let Data::Image(i) = (if k >= 2 { derive(&Data::Image(i), Level::Reduced(k as u32)) } else { own(Data::Image(i)) }) else { continue };
         made.push((o.clone(), i));
@@ -1688,7 +2099,7 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<BoxId>) -> Res
             return Err(Cancelled);
         }
     }
-    let runs = snapshot(&sh.jobs.lock().unwrap());
+    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
     let plans: Vec<Plan> = req.pictures.iter().map(|p| Plan::of(req, p)).collect();
     let mut sent = Sent::default();
     // The pictures still to work out at full size, and whether any had a quick result first.
@@ -1696,14 +2107,14 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<BoxId>) -> Res
     let mut quick = false;
     for (pi, plan) in plans.iter().enumerate() {
         let p = &req.pictures[pi];
-        let mut walk = Walk::new(sh, req, p.frame, Level::Full, &stop, &runs, &plan.all);
+        let mut walk = Walk::new(&sh.kept, req, p.frame, Level::Full, &stop, &runs, &plan.all);
         // Already worked out: show it at once.
         let lead = match p.asks.first() {
             Some(Asked::Output(o)) | Some(Asked::Difference(o, _)) => o,
             None => continue,
         };
-        let top = walk.names.name(lead, Level::Full);
-        if sh.cache.lock().unwrap().map.contains_key(&top) {
+        let top = walk.names.stored(lead, Level::Full);
+        if sh.kept.cache.lock().unwrap().map.contains_key(&top) {
             if let Some(part) = show(sh, req, pi, plan, (Level::Full, 0, (0, 0)), &runs, &stop, true)? {
                 sent.take(pi, plan, part);
                 publish(sh, req, &sent, gen_id);
@@ -1732,7 +2143,7 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<BoxId>) -> Res
         stop.check()?;
     }
     if !left.is_empty() {
-        sh.progress.store(0, Ordering::Relaxed);
+        sh.kept.progress.store(0, Ordering::Relaxed);
         for pi in left {
             sh.busy_full.store(true, Ordering::Relaxed);
             // A quick result from a box that runs on Run goes out as a quick one, however much
@@ -1756,7 +2167,7 @@ fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<BoxId>) -> Res
 /// that the view doesn't stay on "working".
 fn show_after_crash(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64) {
     sh.busy_full.store(false, Ordering::Relaxed);
-    let runs = snapshot(&sh.jobs.lock().unwrap());
+    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
     let mut sent = Sent::default();
     for (pi, p) in req.pictures.iter().enumerate() {
         let mut names = Names::new(req, p.frame, Some(&runs));
@@ -1795,6 +2206,51 @@ fn worker(sh: Arc<Shared>) {
         if std::panic::catch_unwind(work).is_err() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| show_after_crash(&sh, &req, gen_id)));
         }
+    }
+}
+
+/// How [`work_out`] goes about it.
+pub struct Now<'a> {
+    /// Boxes that run on Run are run, to their end. Otherwise they pass their main input on.
+    pub run_slow: bool,
+    /// End at the first box that fails: the result will not be used.
+    pub stop_at_failure: bool,
+    pub stop: &'a Stop,
+    /// The other channels of the file at the frame asked for, where the caller holds them.
+    /// Otherwise a box that reads them gets them through the files.
+    pub channels: Option<&'a dyn Channels>,
+}
+
+/// What [`work_out`] made.
+pub struct Worked {
+    /// The result's name: the one the engine in the background gives the same result, where no
+    /// box that runs on Run is behind it.
+    pub name: u64,
+    pub data: Result<Data, Absent>,
+    /// The first box that failed, with the reason. It passed its main input on.
+    pub failed: Option<(BoxId, String)>,
+}
+
+/// One frame of one output of a graph, worked out now, at full size, on the caller's thread: for
+/// saving, and for the frames of a video. Boxes are run, guarded against a crash and named as the
+/// engine in the background does it, by the same walk; there is no quick result first. What is
+/// worked out on the way stays in `kept`.
+pub fn work_out(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef, frame: usize, how: &Now) -> Result<Worked, Cancelled> {
+    let req = Arc::new(Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: true }));
+    let runs = HashMap::new();
+    let mut behind = Vec::new();
+    req.behind(out, &mut behind);
+    let told = Told { first: Mutex::new(None), end_there: how.stop_at_failure, ended: AtomicBool::new(false) };
+    let mut walk = Walk::new(&kept.0, &req, frame, Level::Full, how.stop, &runs, &behind).now(how.run_slow, Some(&told), how.channels);
+    let name = walk.names.name(out, Level::Full);
+    let got = walk.get(out);
+    drop(walk);
+    let first = told.first.lock().unwrap().take();
+    match (got, first) {
+        // Ended at the box that failed: what it would have passed on.
+        (Err(Cancelled), Some((node, m, passed))) if told.ended.load(Ordering::Relaxed) => Ok(Worked { name, data: passed.ok_or_else(|| Absent::Failed(m.clone())), failed: Some((node, m)) }),
+        (Err(c), _) => Err(c),
+        (Ok(got), first) => Ok(Worked { name, data: got.map_err(|m| m.asked(out.node)), failed: first.map(|(node, m, _)| (node, m)) }),
     }
 }
 
