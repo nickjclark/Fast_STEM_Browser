@@ -17,8 +17,7 @@ What changes for the user in each version. The newest is at the top.
   - Radial and angle profiles of the pattern shown (Profiles, at the pattern's top right), in mrad
     once the convergence angle is known, with Save CSV.
   - The pattern is measured in pixels until the convergence angle is known (from the microscope's
-    file, or typed in the Detectors or Phase menu); before, a stand-in of 20 mrad gave mrad that
-    meant nothing.
+    file, or typed in the Detectors or Phase menu).
 - Tick files with T or Ctrl+click; a ✓ switch shows only the ticked files.
 - File › Batch: the filters on every ticked file, each result saved in a folder. Each file's
   image is the one with the same name as the image shown (HAADF, say), else its first.
