@@ -457,16 +457,6 @@ impl App {
         self.ask_spot(image, m, click, along_arc.max(along_r).max(2.0));
     }
 
-    pub(crate) fn draw_marks_on_polar(&self, ui: &egui::Ui, pic: Rect, m: &FftImage, v: &PolarView) {
-        let Some(image) = self.marks_image() else { return };
-        let painter = ui.painter_at(pic);
-        let unit = unit_of(m);
-        for (f, colour) in self.marks.spots(image) {
-            let at = Pos2::new(v.x_of(pic, angle_deg(f)), v.y_of(pic, (f[0].hypot(f[1]) * unit).ln()));
-            painter.circle_stroke(at, 6.0, Stroke::new(1.5, colour));
-        }
-    }
-
     /// Display: Cartesian or log-polar, in the FFT's right-click menu.
     pub(crate) fn polar_choice(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;

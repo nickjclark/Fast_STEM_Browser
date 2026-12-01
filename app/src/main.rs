@@ -108,7 +108,7 @@ struct App {
     /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
     past_frame: Option<((u64, usize, usize), fsb_engine::layers::PlaneData)>,
     /// Spots marked on the FFT, per image.
-    marks: tools::marks::Marks,
+    marks: tools::marks::Spots,
     measure: tools::measure_ui::Measure,
     /// Pixel sizes set by hand, for this session.
     hand_scales: tools::measure_ui::HandScales,
@@ -246,7 +246,7 @@ impl App {
             primary_drawn: false,
             fft: picture::fft_pane::FftPane::new(&ctx_for_fft, args.threads),
             past_frame: None,
-            marks: tools::marks::Marks::new(),
+            marks: tools::marks::Spots::new(),
             measure: Default::default(),
             hand_scales: Default::default(),
             history: Default::default(),

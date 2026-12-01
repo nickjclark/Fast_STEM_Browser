@@ -15,7 +15,7 @@ use super::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::tools::overlays::ImagePane;
-use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, OnScreen, Place};
+use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, Place};
 use crate::tools::overlays::shapes::ShapeKind;
 
 #[derive(Default)]
@@ -117,16 +117,6 @@ impl App {
             }
         }
         true
-    }
-
-    /// The reference area on the image while Strain (GPA) is selected, and the one being drawn.
-    pub(crate) fn gpa_reference_draw(&self, ui: &egui::Ui, pane: &ImagePane) {
-        if !pane.main {
-            return;
-        }
-        let Some(marks) = self.gpa_reference_marks(pane.w, pane.h) else { return };
-        let to = OnScreen { point: &|p| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * pane.view.zoom as f64) as f32, pane: pane.rect };
-        scene::paint_on_screen(&ui.painter_at(pane.rect), &to, marks.all());
     }
 
     /// What Strain (GPA) draws over an image `w` by `h` pixels in the main area while it is the

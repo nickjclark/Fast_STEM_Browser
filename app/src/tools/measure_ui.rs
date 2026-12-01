@@ -24,12 +24,13 @@ use std::sync::Arc;
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 use fsb_engine::measure::{self, ProfileRequest, Scale};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::App;
 use crate::axis::{Spacing, tick_text, ticks};
 use crate::picture::compare::Part;
 use crate::picture::fft_pane::FftView;
+use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, OnScreen, Pen, Place, Radius, point};
 use crate::tools::overlays::shapes::{self, ShapeKind};
 use crate::tools::overlays::{ImagePane, Shown};
 
@@ -519,6 +520,116 @@ fn recip_value(tool: Tool, p: &[[f64; 2]], s: &Scale) -> String {
     }
 }
 
+/// One measurement as it is drawn.
+struct Drawn<'a> {
+    tool: Tool,
+    pts: &'a [[f64; 2]],
+    colour: Color32,
+    /// Profile: the width averaged across, in the units of `pts`.
+    width: usize,
+    /// Profile: the spans measured on its plot.
+    spans: &'a [[f64; 2]],
+    /// Its number and value.
+    label: &'a str,
+    /// Picked in the panel: drawn heavier.
+    chosen: bool,
+    /// A polygon still being clicked out.
+    open: bool,
+}
+
+/// What a measurement draws, in screen points: measuring works its shapes out on screen from
+/// one another. `to_scr` puts its points on screen and `zoom` is screen points per unit of them
+/// (for a profile's band). Its handles are for the screen only, and so are a profile's spans,
+/// which belong with the plot in the panel; the rest is kept for pictures.
+fn marks_of(out: &mut Marks, m: &Drawn, zoom: f32, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
+    let c = m.colour;
+    let width = if m.chosen { 2.2 } else { 1.6 };
+    let pen = Pen { width, colour: c, outline: Some((width + 2.0, Color32::from_black_alpha(160))) };
+    let q: Vec<Pos2> = m.pts.iter().map(|p| to_scr(*p)).collect();
+    let label_at;
+    match m.tool {
+        Tool::Distance | Tool::Profile => {
+            out.keep(Mark::Line { a: point(q[0]), b: point(q[1]), pen });
+            if m.tool == Tool::Profile && m.width > 1 {
+                // The band averaged across.
+                let d = q[1] - q[0];
+                let len = d.length().max(1e-3);
+                let n = Vec2::new(-d.y, d.x) / len * (m.width as f32 * zoom / 2.0);
+                for e in [n, -n] {
+                    out.keep(Mark::Line { a: point(q[0] + e), b: point(q[1] + e), pen: Pen::plain(1.0, c.gamma_multiply(0.6)) });
+                }
+            }
+            if m.tool == Tool::Profile {
+                spans_on_line(out, q[0], q[1], m.spans, c);
+            }
+            label_at = q[0].lerp(q[1], 0.5);
+        }
+        Tool::Angle => {
+            for k in [1, 2] {
+                out.keep(Mark::Line { a: point(q[0]), b: point(q[k]), pen });
+            }
+            // An arc at the corner.
+            let (a1, a2) = ((q[1] - q[0]).angle(), (q[2] - q[0]).angle());
+            let mut d = a2 - a1;
+            while d > std::f32::consts::PI {
+                d -= std::f32::consts::TAU;
+            }
+            while d < -std::f32::consts::PI {
+                d += std::f32::consts::TAU;
+            }
+            let r = 22.0f32.min((q[1] - q[0]).length() * 0.5).min((q[2] - q[0]).length() * 0.5).max(6.0);
+            let arc = (0..=16).map(|k| point(q[0] + Vec2::angled(a1 + d * k as f32 / 16.0) * r)).collect();
+            out.keep(Mark::Poly { pts: arc, closed: false, pen: Pen::plain(width, c) });
+            label_at = q[0] + Vec2::angled(a1 + d / 2.0) * (r + 14.0);
+        }
+        Tool::Region(k) => {
+            // As `shapes::draw` draws it with its handles, from where its points are on screen.
+            let on = |p: &[f64; 2]| point(to_scr(*p));
+            match k {
+                ShapeKind::Circle => out.add(true, scene::shape(k, &[on(&m.pts[0]), on(&m.pts[1])], c, width, m.open)),
+                _ => out.add(true, scene::shape(ShapeKind::Polygon, &shapes::outline(k, m.pts).iter().map(on).collect::<Vec<_>>(), c, width, m.open)),
+            }
+            out.add(false, shapes::handles(k, m.pts).iter().map(|h| Mark::Handle { between: [on(h), on(h)], colour: c }));
+            let b = shapes::bounds(k, m.pts);
+            label_at = to_scr([b[0], b[1]]) + Vec2::new(4.0, -10.0);
+        }
+    }
+    // A region has its own handles.
+    for h in q.iter().filter(|_| !matches!(m.tool, Tool::Region(_))) {
+        out.live(Mark::Dot { at: point(*h), radius: if m.chosen { 4.0 } else { 3.0 }, colour: c });
+    }
+    let frame = LabelBox { inset: [4.0, 1.5], grow: [8.0, 3.0], rounding: 3.0, shade: 170 };
+    out.keep(Mark::Label { at: point(label_at), text: m.label.to_string(), size: 12.0, colour: Color32::WHITE, place: Place::Right { by: 6.0 }, frame });
+}
+
+/// The measurements over a pane, in screen points: `to_scr` puts their points on screen, `zoom`
+/// is screen points per unit of their points, `side` the half of a split, `open` a polygon
+/// still being drawn.
+fn items_marks(list: &[Item], chosen: Option<usize>, open: Option<usize>, zoom: f32, s: &Scale, side: usize, to_scr: &dyn Fn([f64; 2]) -> Pos2) -> Marks {
+    let mut out = Marks::default();
+    for (n, it) in list.iter().enumerate() {
+        let label = format!("{}  {}", n + 1, it.value_on(s, side));
+        marks_of(&mut out, &Drawn { tool: it.tool, pts: &it.pts, colour: COLOURS[it.colour], width: it.width, spans: &it.spans, label: &label, chosen: chosen == Some(n), open: open == Some(n) }, zoom, to_scr);
+    }
+    out
+}
+
+/// The measurements of a picture, as `items_marks` gives them for the screen, with none chosen:
+/// `to_pane` puts their points on a pane the picture's size, `zoom` is its points per image pixel.
+pub(crate) fn shot_marks(shots: &[MeasureShot], zoom: f32, to_pane: &dyn Fn([f64; 2]) -> Pos2) -> Marks {
+    let mut out = Marks::default();
+    for m in shots {
+        let colour = Color32::from_rgb(m.colour[0], m.colour[1], m.colour[2]);
+        marks_of(&mut out, &Drawn { tool: m.tool, pts: &m.pts, colour, width: m.width, spans: &[], label: &m.label, chosen: false, open: false }, zoom, to_pane);
+    }
+    out
+}
+
+/// A ring on the line in the image where the pointer is on the plotted profile, at `q` on screen.
+fn pointer_ring(q: Pos2) -> Mark {
+    Mark::Circle { centre: point(q), radius: Radius::Points(6.0), pen: Pen { width: 1.6, colour: Color32::WHITE, outline: Some((3.0, Color32::from_black_alpha(170))) } }
+}
+
 impl App {
     fn measure_image(&self) -> Option<(u64, usize)> {
         let e = self.sel_entry()?;
@@ -563,7 +674,7 @@ impl App {
         let Some(list) = self.measure.sets.get(&(image, ON_PATTERN)) else { return };
         let chosen = self.measure.chosen.filter(|_| self.measure_key() == Some((image, ON_PATTERN)));
         let s = self.fourd_pattern_scale();
-        Self::draw_items(ui, rect, list, chosen, None, zoom, &s, 0, to_scr);
+        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen::points(rect), items_marks(list, chosen, None, zoom, &s, 0, to_scr).all());
     }
 
     /// The measurements in the main area.
@@ -1006,32 +1117,30 @@ impl App {
         }
     }
 
-    /// The measurements over the image. The first main pane works out profiles and statistics
-    /// from its own pixels.
-    pub(crate) fn measure_draw(&mut self, ui: &egui::Ui, pane: &ImagePane, shown: Option<&Shown>) {
-        let Some(image) = self.measure_image() else { return };
+    /// What the measurements draw over the image, in screen points. The first main pane works
+    /// out profiles and statistics from its own pixels.
+    pub(crate) fn measure_marks(&mut self, ctx: &egui::Context, pane: &ImagePane, shown: Option<&Shown>) -> Marks {
+        let Some(image) = self.measure_image() else { return Marks::default() };
         let s = scale_of(pane.nm_per_px);
         // The chosen one is picked out only where measuring happens.
         let here = self.measure_key() == Some((image, ON_IMAGE));
-        let Some(list) = self.measure.sets.get_mut(&(image, ON_IMAGE)) else { return };
+        let Some(list) = self.measure.sets.get_mut(&(image, ON_IMAGE)) else { return Marks::default() };
         let side = shown.map_or(0, |sh| sh.side);
         if let Some(sh) = shown.filter(|sh| sh.side < 2) {
             for (i, it) in list.iter_mut().enumerate() {
-                ask(&mut self.measure.asked, ((image, ON_IMAGE), i, sh.side), it, sh.plane, sh.pixels, &s, ui.ctx());
+                ask(&mut self.measure.asked, ((image, ON_IMAGE), i, sh.side), it, sh.plane, sh.pixels, &s, ctx);
             }
             self.measure.scale = Some(s.clone());
         }
         let to_scr = |p: [f64; 2]| pane.view.to_screen(pane.rect, Vec2::new(p[0] as f32, p[1] as f32));
         let chosen = self.measure.chosen.filter(|_| here);
-        Self::draw_items(ui, pane.rect, list, chosen, self.measure.open_poly.filter(|_| here), pane.view.zoom, &s, side, &to_scr);
+        let mut out = items_marks(list, chosen, self.measure.open_poly.filter(|_| here), pane.view.zoom, &s, side, &to_scr);
         // Where the pointer is on the plotted profile.
         if let (Some(t), Some(it)) = (self.measure.hover, self.measure.plotted.filter(|_| here).and_then(|i| list.get(i)).filter(|it| it.tool == Tool::Profile)) {
             let p = [it.pts[0][0] + (it.pts[1][0] - it.pts[0][0]) * t, it.pts[0][1] + (it.pts[1][1] - it.pts[0][1]) * t];
-            let q = to_scr(p);
-            let painter = ui.painter_at(pane.rect);
-            painter.circle_stroke(q, 6.0, Stroke::new(3.0, Color32::from_black_alpha(170)));
-            painter.circle_stroke(q, 6.0, Stroke::new(1.6, Color32::WHITE));
+            out.live(pointer_ring(to_scr(p)));
         }
+        out
     }
 
     /// The FFT's measurements, over the FFT in the main area.
@@ -1042,78 +1151,7 @@ impl App {
         let to_scr = |c: [f64; 2]| v.to_screen(rect, [c[0] * unit, c[1] * unit]);
         let chosen = self.measure.chosen.filter(|_| self.measure_key() == Some((image, ON_FFT)));
         let s = if unit != 1.0 { Scale::square(1.0 / unit, "nm") } else { Scale::pixels() };
-        Self::draw_items(ui, rect, list, chosen, None, 1.0, &s, 0, &to_scr);
-    }
-
-    /// Measurements drawn over a pane: `to_scr` puts their points on screen, `zoom` is screen
-    /// points per unit of their points (for a profile's band), `side` the half of a split, `open`
-    /// a polygon still being drawn.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_items(ui: &egui::Ui, rect: Rect, list: &[Item], chosen: Option<usize>, open: Option<usize>, zoom: f32, s: &Scale, side: usize, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
-        let painter = ui.painter_at(rect);
-        let font = egui::FontId::proportional(12.0);
-        for (n, it) in list.iter().enumerate() {
-            let c = COLOURS[it.colour];
-            let chosen = chosen == Some(n);
-
-            let stroke = Stroke::new(if chosen { 2.2 } else { 1.6 }, c);
-            let halo = Stroke::new(stroke.width + 2.0, Color32::from_black_alpha(160));
-            let q: Vec<Pos2> = it.pts.iter().map(|p| to_scr(*p)).collect();
-            let label_at;
-            match it.tool {
-                Tool::Distance | Tool::Profile => {
-                    painter.line_segment([q[0], q[1]], halo);
-                    painter.line_segment([q[0], q[1]], stroke);
-                    if it.tool == Tool::Profile && it.width > 1 {
-                        // The band averaged across.
-                        let d = q[1] - q[0];
-                        let len = d.length().max(1e-3);
-                        let n = Vec2::new(-d.y, d.x) / len * (it.width as f32 * zoom / 2.0);
-                        for e in [n, -n] {
-                            painter.line_segment([q[0] + e, q[1] + e], Stroke::new(1.0, c.gamma_multiply(0.6)));
-                        }
-                    }
-                    if it.tool == Tool::Profile {
-                        draw_spans_on_line(&painter, q[0], q[1], &it.spans, c);
-                    }
-                    label_at = q[0].lerp(q[1], 0.5);
-                }
-                Tool::Angle => {
-                    for k in [1, 2] {
-                        painter.line_segment([q[0], q[k]], halo);
-                        painter.line_segment([q[0], q[k]], stroke);
-                    }
-                    // An arc at the corner.
-                    let (a1, a2) = ((q[1] - q[0]).angle(), (q[2] - q[0]).angle());
-                    let mut d = a2 - a1;
-                    while d > std::f32::consts::PI {
-                        d -= std::f32::consts::TAU;
-                    }
-                    while d < -std::f32::consts::PI {
-                        d += std::f32::consts::TAU;
-                    }
-                    let r = 22.0f32.min((q[1] - q[0]).length() * 0.5).min((q[2] - q[0]).length() * 0.5).max(6.0);
-                    let arc: Vec<Pos2> = (0..=16).map(|k| q[0] + Vec2::angled(a1 + d * k as f32 / 16.0) * r).collect();
-                    painter.add(egui::Shape::line(arc, stroke));
-                    label_at = q[0] + Vec2::angled(a1 + d / 2.0) * (r + 14.0);
-                }
-                Tool::Region(k) => {
-                    shapes::draw(&painter, k, &it.pts, to_scr, c, stroke.width, open == Some(n), true);
-                    let b = shapes::bounds(k, &it.pts);
-                    label_at = to_scr([b[0], b[1]]) + Vec2::new(4.0, -10.0);
-                }
-            }
-            // A region draws its own handles.
-            for h in q.iter().filter(|_| !matches!(it.tool, Tool::Region(_))) {
-                painter.circle_filled(*h, if chosen { 4.0 } else { 3.0 }, c);
-                painter.circle_stroke(*h, if chosen { 4.0 } else { 3.0 }, Stroke::new(1.0, Color32::BLACK));
-            }
-            let text = format!("{}  {}", n + 1, it.value_on(s, side));
-            let g = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
-            let br = Rect::from_min_size(label_at + Vec2::new(6.0, -g.size().y / 2.0), g.size() + Vec2::new(8.0, 3.0));
-            painter.rect_filled(br, 3.0, Color32::from_black_alpha(170));
-            painter.galley(br.min + Vec2::new(4.0, 1.5), g, c);
-        }
+        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen::points(rect), items_marks(list, chosen, None, 1.0, &s, 0, &to_scr).all());
     }
 
     /// The measurements panel under the image: a row per measurement, and the chosen profile.
@@ -1379,9 +1417,9 @@ fn span_letter(k: usize) -> char {
     (b'a' + (k % 26) as u8) as char
 }
 
-/// A profile's spans on its line in the image, from `a` to `b`: the stretch drawn wide, a tick
-/// across the line at each end, and the span's letter.
-fn draw_spans_on_line(painter: &egui::Painter, a: Pos2, b: Pos2, spans: &[[f64; 2]], c: Color32) {
+/// A profile's spans on its line in the image, from `a` to `b` on screen: the stretch drawn wide,
+/// a tick across the line at each end, and the span's letter. For the screen only.
+fn spans_on_line(out: &mut Marks, a: Pos2, b: Pos2, spans: &[[f64; 2]], c: Color32) {
     let d = b - a;
     let len = d.length();
     if len < 1.0 {
@@ -1390,13 +1428,12 @@ fn draw_spans_on_line(painter: &egui::Painter, a: Pos2, b: Pos2, spans: &[[f64; 
     let n = Vec2::new(-d.y, d.x) / len * 6.0;
     for (k, sp) in spans.iter().enumerate() {
         let (p0, p1) = (a + d * sp[0] as f32, a + d * sp[1] as f32);
-        painter.line_segment([p0, p1], Stroke::new(6.0, c.gamma_multiply(0.45)));
+        out.live(Mark::Line { a: point(p0), b: point(p1), pen: Pen::plain(6.0, c.gamma_multiply(0.45)) });
         for q in [p0, p1] {
-            painter.line_segment([q - n, q + n], Stroke::new(3.2, Color32::from_black_alpha(170)));
-            painter.line_segment([q - n, q + n], Stroke::new(1.6, c));
+            out.live(Mark::Line { a: point(q - n), b: point(q + n), pen: Pen { width: 1.6, colour: c, outline: Some((3.2, Color32::from_black_alpha(170))) } });
         }
         let at = p0.lerp(p1, 0.5) + n * 2.0;
-        painter.text(at, egui::Align2::CENTER_CENTER, span_letter(k).to_string(), egui::FontId::proportional(12.0), c);
+        out.live(Mark::Text { at: point(at), anchor: Align2::CENTER_CENTER, text: span_letter(k).to_string(), size: 12.0, colour: c });
     }
 }
 
@@ -1708,5 +1745,159 @@ mod tests {
         assert_eq!(line.value(&Scale::square(0.2, "nm")), "|g| 2.500 /nm  ·  d 400.0 pm  ·  126.9°");
         let px = Item { pts: vec![[0.0, 0.0], [0.1, 0.0]], ..line.clone() };
         assert_eq!(px.value(&Scale::pixels()), "|g| 0.100 /px  ·  d 10.00 px  ·  0.0°");
+    }
+
+    /// The measurements as they were drawn by hand, before they were a list of marks.
+    #[allow(clippy::too_many_arguments)]
+    fn items_by_hand(painter: &egui::Painter, list: &[Item], chosen: Option<usize>, open: Option<usize>, zoom: f32, s: &Scale, side: usize, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
+        let font = egui::FontId::proportional(12.0);
+        for (n, it) in list.iter().enumerate() {
+            let c = COLOURS[it.colour];
+            let chosen = chosen == Some(n);
+
+            let stroke = Stroke::new(if chosen { 2.2 } else { 1.6 }, c);
+            let halo = Stroke::new(stroke.width + 2.0, Color32::from_black_alpha(160));
+            let q: Vec<Pos2> = it.pts.iter().map(|p| to_scr(*p)).collect();
+            let label_at;
+            match it.tool {
+                Tool::Distance | Tool::Profile => {
+                    painter.line_segment([q[0], q[1]], halo);
+                    painter.line_segment([q[0], q[1]], stroke);
+                    if it.tool == Tool::Profile && it.width > 1 {
+                        let d = q[1] - q[0];
+                        let len = d.length().max(1e-3);
+                        let n = Vec2::new(-d.y, d.x) / len * (it.width as f32 * zoom / 2.0);
+                        for e in [n, -n] {
+                            painter.line_segment([q[0] + e, q[1] + e], Stroke::new(1.0, c.gamma_multiply(0.6)));
+                        }
+                    }
+                    if it.tool == Tool::Profile {
+                        spans_by_hand(painter, q[0], q[1], &it.spans, c);
+                    }
+                    label_at = q[0].lerp(q[1], 0.5);
+                }
+                Tool::Angle => {
+                    for k in [1, 2] {
+                        painter.line_segment([q[0], q[k]], halo);
+                        painter.line_segment([q[0], q[k]], stroke);
+                    }
+                    let (a1, a2) = ((q[1] - q[0]).angle(), (q[2] - q[0]).angle());
+                    let mut d = a2 - a1;
+                    while d > std::f32::consts::PI {
+                        d -= std::f32::consts::TAU;
+                    }
+                    while d < -std::f32::consts::PI {
+                        d += std::f32::consts::TAU;
+                    }
+                    let r = 22.0f32.min((q[1] - q[0]).length() * 0.5).min((q[2] - q[0]).length() * 0.5).max(6.0);
+                    let arc: Vec<Pos2> = (0..=16).map(|k| q[0] + Vec2::angled(a1 + d * k as f32 / 16.0) * r).collect();
+                    painter.add(egui::Shape::line(arc, stroke));
+                    label_at = q[0] + Vec2::angled(a1 + d / 2.0) * (r + 14.0);
+                }
+                Tool::Region(k) => {
+                    shapes::draw(painter, k, &it.pts, to_scr, c, stroke.width, open == Some(n), true);
+                    let b = shapes::bounds(k, &it.pts);
+                    label_at = to_scr([b[0], b[1]]) + Vec2::new(4.0, -10.0);
+                }
+            }
+            for h in q.iter().filter(|_| !matches!(it.tool, Tool::Region(_))) {
+                painter.circle_filled(*h, if chosen { 4.0 } else { 3.0 }, c);
+                painter.circle_stroke(*h, if chosen { 4.0 } else { 3.0 }, Stroke::new(1.0, Color32::BLACK));
+            }
+            let text = format!("{}  {}", n + 1, it.value_on(s, side));
+            let g = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+            let br = Rect::from_min_size(label_at + Vec2::new(6.0, -g.size().y / 2.0), g.size() + Vec2::new(8.0, 3.0));
+            painter.rect_filled(br, 3.0, Color32::from_black_alpha(170));
+            painter.galley(br.min + Vec2::new(4.0, 1.5), g, c);
+        }
+    }
+
+    fn spans_by_hand(painter: &egui::Painter, a: Pos2, b: Pos2, spans: &[[f64; 2]], c: Color32) {
+        let d = b - a;
+        let len = d.length();
+        if len < 1.0 {
+            return;
+        }
+        let n = Vec2::new(-d.y, d.x) / len * 6.0;
+        for (k, sp) in spans.iter().enumerate() {
+            let (p0, p1) = (a + d * sp[0] as f32, a + d * sp[1] as f32);
+            painter.line_segment([p0, p1], Stroke::new(6.0, c.gamma_multiply(0.45)));
+            for q in [p0, p1] {
+                painter.line_segment([q - n, q + n], Stroke::new(3.2, Color32::from_black_alpha(170)));
+                painter.line_segment([q - n, q + n], Stroke::new(1.6, c));
+            }
+            let at = p0.lerp(p1, 0.5) + n * 2.0;
+            painter.text(at, egui::Align2::CENTER_CENTER, span_letter(k).to_string(), egui::FontId::proportional(12.0), c);
+        }
+    }
+
+    /// A label's text is laid out in white, so the colour its galley would fall back on is never
+    /// used: by hand that was the measurement's colour, and the painter gives the text's.
+    fn fallback_aside(mut shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+        for s in &mut shapes {
+            if let egui::Shape::Text(t) = s {
+                t.fallback_color = Color32::PLACEHOLDER;
+            }
+        }
+        shapes
+    }
+
+    #[test]
+    fn the_marks_are_painted_as_measurements_were_drawn_by_hand() {
+        use crate::tools::overlays::scene::tests::handed;
+        let item = |tool: Tool, pts: Vec<[f64; 2]>, colour: usize| Item { tool, pts, colour, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
+        let mut list = vec![
+            item(Tool::Distance, vec![[20.3, 31.7], [140.9, 77.2]], 0),
+            item(Tool::Profile, vec![[150.1, 20.4], [60.6, 120.8]], 1),
+            item(Tool::Profile, vec![[30.0, 90.5], [31.0, 15.25]], 2),
+            item(Tool::Angle, vec![[80.2, 60.1], [120.7, 40.3], [70.9, 110.6]], 3),
+            item(Tool::Angle, vec![[40.2, 40.1], [44.7, 41.3], [10.9, 20.6]], 4),
+            item(Tool::Region(ShapeKind::Rect), vec![[25.5, 30.25], [90.75, 71.0]], 5),
+            item(Tool::Region(ShapeKind::Circle), vec![[100.3, 80.9], [121.6, 91.2]], 0),
+            item(Tool::Region(ShapeKind::Polygon), vec![[15.1, 12.2], [95.3, 22.4], [45.5, 83.6], [20.7, 60.8]], 1),
+            item(Tool::Region(ShapeKind::Polygon), vec![[110.1, 12.2], [135.3, 22.4], [125.5, 43.6]], 2),
+        ];
+        // A band, and spans on the plot of each profile.
+        list[1].width = 7;
+        list[1].spans = vec![[0.1, 0.35], [0.5, 0.92]];
+        list[2].spans = vec![[0.25, 0.75]];
+        let views = [(2.37f32, [3.3f32, 4.1f32]), (0.81, [-20.7, 11.9])];
+        for (zoom, from) in views {
+            for (chosen, open, side) in [(None, None, 0), (Some(1), Some(8), 0), (Some(3), None, 1), (Some(6), None, 0)] {
+                for s in [Scale::pixels(), Scale::square(0.0123, "nm")] {
+                    let to_scr = |pane: Rect, p: [f64; 2]| pane.min + Vec2::new((p[0] as f32 - from[0]) * zoom, (p[1] as f32 - from[1]) * zoom);
+                    let old = handed(|painter, pane| items_by_hand(painter, &list, chosen, open, zoom, &s, side, &|p| to_scr(pane, p)));
+                    let new = handed(|painter, pane| scene::paint_on_screen(painter, &OnScreen::points(pane), items_marks(&list, chosen, open, zoom, &s, side, &|p| to_scr(pane, p)).all()));
+                    // The distance, the two profiles, the two angles, then the four regions.
+                    assert_eq!(old.len(), 8 + 22 + 14 + 2 * 13 + 12 + 8 + 12 + 10);
+                    assert_eq!(fallback_aside(new), fallback_aside(old), "zoom {zoom}, chosen {chosen:?}, open {open:?}");
+                }
+            }
+        }
+        // Where the pointer is on the plotted profile.
+        let q = Pos2::new(120.3, 77.7);
+        let old = handed(|painter, _| {
+            painter.circle_stroke(q, 6.0, Stroke::new(3.0, Color32::from_black_alpha(170)));
+            painter.circle_stroke(q, 6.0, Stroke::new(1.6, Color32::WHITE));
+        });
+        assert_eq!(handed(|painter, pane| scene::paint_on_screen(painter, &OnScreen::points(pane), &[pointer_ring(q)])), old);
+    }
+
+    #[test]
+    fn a_picture_has_measurements_without_their_handles_or_spans() {
+        let mut line = Item { tool: Tool::Profile, pts: vec![[0.0, 0.0], [30.0, 40.0]], colour: 0, width: 1, result: None, other: None, fft: false, spans: vec![[0.2, 0.6]] };
+        let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
+        let marks = items_marks(std::slice::from_ref(&line), None, None, 1.0, &Scale::pixels(), 0, &to_scr);
+        // The line and its label are kept; the span's stretch, two ticks and letter and the two
+        // handles are not.
+        assert_eq!((marks.all().len(), marks.kept().len()), (1 + 4 + 2 + 1, 2));
+        line.tool = Tool::Region(ShapeKind::Rect);
+        let marks = items_marks(&[line], None, None, 1.0, &Scale::pixels(), 0, &to_scr);
+        assert_eq!((marks.all().len(), marks.kept().len()), (1 + 4 + 1, 2));
+        // A picture's own list gives the same marks as the screen's, none chosen.
+        let shot = MeasureShot { tool: Tool::Distance, pts: vec![[20.0, 100.0], [180.0, 100.0]], colour: [255, 210, 60], label: "1  160.0 px · 0.0°".into(), width: 1 };
+        let item = Item { tool: Tool::Distance, pts: shot.pts.clone(), colour: 0, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
+        let screen = items_marks(&[item], None, None, 2.0, &Scale::pixels(), 0, &to_scr);
+        assert_eq!(shot_marks(&[shot], 2.0, &to_scr).kept()[0], screen.kept()[0]);
     }
 }

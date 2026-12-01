@@ -10,7 +10,8 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect};
 
 use crate::App;
 use crate::picture::display::Slot;
-use crate::tools::overlays::shapes::{self, ShapeKind};
+use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, Place};
+use crate::tools::overlays::shapes::ShapeKind;
 use crate::picture::pane::PanZoom;
 
 /// Smallest side of the region, in pixels.
@@ -186,39 +187,40 @@ impl App {
         true
     }
 
-    /// The square or disc on the image, with its size beside it.
-    pub(crate) fn draw_region(&self, ui: &egui::Ui, rect: Rect, view: &PanZoom, w: usize, h: usize, nm_per_px: Option<f64>) {
+    /// The square or disc over an image `w` by `h` pixels, with its handles and its size above
+    /// it, in image pixels. `None` while the region is off.
+    pub(crate) fn region_marks(&self, w: usize, h: usize, nm_per_px: Option<f64>) -> Option<Marks> {
         if !self.region.on {
-            return;
+            return None;
         }
-        let a = self.region.area(w, h, nm_per_px);
-        let r = on_screen(view, rect, a);
-        let painter = ui.painter_at(rect);
         let colour = crate::filters::layer_views::contrast_colour(self.disp.shown(Slot::Image));
-        let to_scr = |p: [f64; 2]| view.to_screen(rect, egui::vec2(p[0] as f32, p[1] as f32));
-        let (x0, y0, x1, y1) = (a.x0 as f64, a.y0 as f64, (a.x0 + a.w) as f64, (a.y0 + a.h) as f64);
-        if self.region.round {
-            let c = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
-            shapes::draw(&painter, ShapeKind::Circle, &[c, [x1, c[1]]], &to_scr, colour, 1.4, false, false);
-            // The grips are the square's edges, where they touch the disc.
-            let edge = shapes::outline_colour(colour);
-            for q in [r.center_top(), r.center_bottom(), r.left_center(), r.right_center()] {
-                let h = Rect::from_center_size(q, egui::vec2(6.0, 6.0));
-                painter.rect_filled(h.expand(1.0), 1.0, edge);
-                painter.rect_filled(h, 1.0, colour);
-            }
-        } else {
-            shapes::draw(&painter, ShapeKind::Rect, &[[x0, y0], [x1, y1]], &to_scr, colour, 1.4, false, true);
-        }
-        let mut text = if self.region.round { format!("{} px", a.w) } else { format!("{} x {} px", a.w, a.h) };
-        if let Some(nm) = nm_per_px {
-            text += &format!("  ·  {}", fmt_len(a.w as f64 * nm, "nm"));
-        }
-        let g = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), Color32::WHITE);
-        let at = Pos2::new(r.left().max(rect.left() + 2.0), (r.top() - g.size().y - 5.0).max(rect.top() + 2.0));
-        painter.rect_filled(Rect::from_min_size(at, g.size() + egui::vec2(6.0, 3.0)), 2.0, Color32::from_black_alpha(170));
-        painter.galley(at + egui::vec2(3.0, 1.0), g, Color32::WHITE);
+        Some(marks_of(self.region.area(w, h, nm_per_px), self.region.round, colour, nm_per_px))
     }
+}
+
+/// What the region draws, in image pixels. All of it is kept for pictures.
+fn marks_of(a: Area, round: bool, colour: Color32, nm_per_px: Option<f64>) -> Marks {
+    let (x0, y0, x1, y1) = (a.x0 as f64, a.y0 as f64, (a.x0 + a.w) as f64, (a.y0 + a.h) as f64);
+    let mut out = Marks::default();
+    if round {
+        let c = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+        out.add(true, scene::shape(ShapeKind::Circle, &[c, [x1, c[1]]], colour, 1.4, false));
+        // The grips are the square's edges, where they touch the disc.
+        for between in [[[x0, y0], [x1, y0]], [[x0, y1], [x1, y1]], [[x0, y0], [x0, y1]], [[x1, y0], [x1, y1]]] {
+            out.keep(Mark::Handle { between, colour });
+        }
+    } else {
+        let corners = [[x0, y0], [x1, y1]];
+        out.add(true, scene::shape(ShapeKind::Rect, &corners, colour, 1.4, false));
+        out.add(true, scene::handles(ShapeKind::Rect, &corners, colour));
+    }
+    let mut text = if round { format!("{} px", a.w) } else { format!("{} x {} px", a.w, a.h) };
+    if let Some(nm) = nm_per_px {
+        text += &format!("  ·  {}", fmt_len(a.w as f64 * nm, "nm"));
+    }
+    let frame = LabelBox { inset: [3.0, 1.0], grow: [6.0, 3.0], rounding: 2.0, shade: 170 };
+    out.keep(Mark::Label { at: [x0, y0], text, size: 11.5, colour: Color32::WHITE, place: Place::Above { gap: 5.0, margin: 2.0 }, frame });
+    out
 }
 
 #[cfg(test)]
@@ -302,5 +304,56 @@ mod tests {
         assert_eq!(grip_at(r, Pos2::new(301.0, 200.0)), Some(Grip(1, 0)));
         assert_eq!(grip_at(r, Pos2::new(200.0, 200.0)), Some(Grip(0, 0)));
         assert_eq!(grip_at(r, Pos2::new(50.0, 200.0)), None);
+    }
+
+    /// The region as it was drawn by hand, before it was a list of marks.
+    fn by_hand(painter: &egui::Painter, rect: Rect, view: &PanZoom, a: Area, round: bool, colour: Color32, nm_per_px: Option<f64>) {
+        use crate::tools::overlays::shapes;
+        let r = on_screen(view, rect, a);
+        let to_scr = |p: [f64; 2]| view.to_screen(rect, egui::vec2(p[0] as f32, p[1] as f32));
+        let (x0, y0, x1, y1) = (a.x0 as f64, a.y0 as f64, (a.x0 + a.w) as f64, (a.y0 + a.h) as f64);
+        if round {
+            let c = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+            shapes::draw(painter, ShapeKind::Circle, &[c, [x1, c[1]]], &to_scr, colour, 1.4, false, false);
+            let edge = shapes::outline_colour(colour);
+            for q in [r.center_top(), r.center_bottom(), r.left_center(), r.right_center()] {
+                let h = Rect::from_center_size(q, egui::vec2(6.0, 6.0));
+                painter.rect_filled(h.expand(1.0), 1.0, edge);
+                painter.rect_filled(h, 1.0, colour);
+            }
+        } else {
+            shapes::draw(painter, ShapeKind::Rect, &[[x0, y0], [x1, y1]], &to_scr, colour, 1.4, false, true);
+        }
+        let mut text = if round { format!("{} px", a.w) } else { format!("{} x {} px", a.w, a.h) };
+        if let Some(nm) = nm_per_px {
+            text += &format!("  ·  {}", fmt_len(a.w as f64 * nm, "nm"));
+        }
+        let g = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), Color32::WHITE);
+        let at = Pos2::new(r.left().max(rect.left() + 2.0), (r.top() - g.size().y - 5.0).max(rect.top() + 2.0));
+        painter.rect_filled(Rect::from_min_size(at, g.size() + egui::vec2(6.0, 3.0)), 2.0, Color32::from_black_alpha(170));
+        painter.galley(at + egui::vec2(3.0, 1.0), g, Color32::WHITE);
+    }
+
+    #[test]
+    fn the_marks_are_painted_as_the_region_was_drawn_by_hand() {
+        use crate::tools::overlays::scene::{OnScreen, paint_on_screen, tests::handed};
+        // Zoomed so that nothing lands on a whole point, and a square against the top-left corner.
+        let views = [PanZoom { zoom: 0.737, center: egui::vec2(301.3, 211.9), fit: false }, PanZoom { zoom: 3.3, center: egui::vec2(50.2, 35.4), fit: false }];
+        let areas = [Area { x0: 101, y0: 57, w: 333, h: 333 }, Area { x0: 0, y0: 0, w: 64, h: 64 }];
+        for view in views {
+            for a in areas {
+                for (round, nm) in [(false, None), (true, Some(0.0123)), (false, Some(0.2))] {
+                    for colour in [Color32::from_rgb(255, 230, 0), Color32::from_rgb(20, 20, 90)] {
+                        let old = handed(|painter, rect| by_hand(painter, rect, &view, a, round, colour, nm));
+                        let new = handed(|painter, rect| {
+                            let to = OnScreen { point: &|p| view.to_screen(rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * view.zoom as f64) as f32, pane: rect };
+                            paint_on_screen(painter, &to, marks_of(a, round, colour, nm).all());
+                        });
+                        assert_eq!(old.len(), if round { 4 + 8 + 2 } else { 2 + 8 + 2 });
+                        assert_eq!(new, old, "zoom {}, {a:?}, round {round}", view.zoom);
+                    }
+                }
+            }
+        }
     }
 }
