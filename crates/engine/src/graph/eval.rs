@@ -551,26 +551,38 @@ struct SideStats {
     stats: Stats,
 }
 
-/// How many images' statistics are kept, at least: a comparison's three sides and the result
-/// shown.
+/// How many images' statistics are kept, at least, of quick results and of full ones: a
+/// comparison's three sides and the result shown.
 const SIDES_KEPT: usize = 4;
 
-/// Statistics for an image: kept from before, or made and kept. `keep` is how many are kept.
-fn stats_of(sh: &Shared, i: &Image, full: bool, keep: usize) -> Stats {
+/// Statistics for an image: kept from before, or made and kept. `keep` is how many are kept of
+/// quick results and of full ones, each counted apart and the latest used first: a picture's
+/// quick results are still held when its full ones are made, and must not push out the full
+/// statistics of a side that hasn't changed.
+fn stats_of(sides: &Mutex<Vec<Arc<SideStats>>>, i: &Image, full: bool, keep: usize) -> Arc<SideStats> {
+    let latest = |kept: &mut Vec<Arc<SideStats>>, k: Arc<SideStats>| {
+        kept.insert(0, k);
+        let (mut fulls, mut quicks) = (0, 0);
+        kept.retain(|k| {
+            let n = if k.full { &mut fulls } else { &mut quicks };
+            *n += 1;
+            *n <= keep.max(SIDES_KEPT)
+        });
+    };
     {
-        let mut kept = sh.sides.lock().unwrap();
+        let mut kept = sides.lock().unwrap();
         kept.retain(|k| k.data.alive());
-        if let Some(k) = kept.iter().find(|k| k.full == full && k.data.is(&i.data)) {
-            return k.stats.clone();
+        if let Some(at) = kept.iter().position(|k| k.full == full && k.data.is(&i.data)) {
+            let k = kept.remove(at);
+            latest(&mut kept, k.clone());
+            return k;
         }
     }
     let (sorted, hist, hist_range) = display_stats(&i.data, if full { 1 << 18 } else { 1 << 16 });
     let small = if full { crate::loader::shrink4(&i.data, i.w, i.h, 1) } else { (Vec::new(), (0, 0)) };
     let k = Arc::new(SideStats { data: i.data.downgrade(), full, stats: Stats { sorted, hist, hist_range, small } });
-    let mut kept = sh.sides.lock().unwrap();
-    kept.insert(0, k.clone());
-    kept.truncate(keep.max(SIDES_KEPT));
-    k.stats.clone()
+    latest(&mut sides.lock().unwrap(), k.clone());
+    k
 }
 
 /// Works out what is asked of a graph on threads of its own.
@@ -1388,10 +1400,17 @@ fn preview_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Optio
     (Some(Level::Reduced(k)), 0, (w, h))
 }
 
+/// One thing ready to show, with its statistics as they are kept: they are copied once, into the
+/// results that go out.
+struct Ready {
+    shown: Shown,
+    stats: Option<Arc<SideStats>>,
+}
+
 /// One picture's asks worked out at a level, ready to show, with how its boxes stand. None for a
 /// part on screen that is all margin. `from_cache`: the picture's first ask was kept already.
 #[allow(clippy::too_many_arguments)]
-fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv, margin, whole): (Level, usize, (usize, usize)), runs: &HashMap<BoxId, Ran>, stop: &Stop, from_cache: bool) -> Result<Option<(Vec<Shown>, Vec<BoxState>)>, Cancelled> {
+fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv, margin, whole): (Level, usize, (usize, usize)), runs: &HashMap<BoxId, Ran>, stop: &Stop, from_cache: bool) -> Result<Option<(Vec<Ready>, Vec<BoxState>)>, Cancelled> {
     let p = &req.pictures[pi];
     // The margin of a part on screen is cut off: its pixels did not see all their neighbours.
     // x, y, width and height within the part.
@@ -1444,13 +1463,13 @@ fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv, margin, w
         // The first ask has its full statistics only when it is finished: a box's quick results
         // come one after another, and each would cost a shrunk copy.
         let stats = match &data {
-            Ok(Data::Image(i)) => Some(stats_of(sh, i, if ai == 0 { full } else { full_level }, keep)),
+            Ok(Data::Image(i)) => Some(stats_of(&sh.sides, i, if ai == 0 { full } else { full_level }, keep)),
             _ => None,
         };
         // The first ask is what the window keeps as an image of its own: a result no box changed
         // is a frame of the file's series, copied here, off the window's thread.
         let data = if ai == 0 { data.map(own) } else { data };
-        shown.push(Shown { picture: pi, ask: ai, key, full, data, stats, cached: from_cache, work_ms: if from_cache { 0.0 } else { work.as_secs_f64() * 1e3 } });
+        shown.push(Ready { shown: Shown { picture: pi, ask: ai, key, full, data, stats: None, cached: from_cache, work_ms: if from_cache { 0.0 } else { work.as_secs_f64() * 1e3 } }, stats });
     }
     let boxes = walk.states(&plan.all);
     Ok(Some((shown, boxes)))
@@ -1459,17 +1478,17 @@ fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv, margin, w
 /// What has gone out for a request so far: the latest for each ask, and how each box stands.
 #[derive(Default)]
 struct Sent {
-    shown: Vec<Shown>,
+    shown: Vec<Ready>,
     boxes: Vec<BoxState>,
     small: Vec<(OutRef, Image)>,
 }
 
 impl Sent {
     /// Takes one picture's part in, in place of what it had before.
-    fn take(&mut self, pi: usize, plan: &Plan, (shown, boxes): (Vec<Shown>, Vec<BoxState>)) {
-        self.shown.retain(|s| s.picture != pi || !shown.iter().any(|n| n.ask == s.ask));
+    fn take(&mut self, pi: usize, plan: &Plan, (shown, boxes): (Vec<Ready>, Vec<BoxState>)) {
+        self.shown.retain(|s| s.shown.picture != pi || !shown.iter().any(|n| n.shown.ask == s.shown.ask));
         self.shown.extend(shown);
-        self.shown.sort_by_key(|s| (s.picture, s.ask));
+        self.shown.sort_by_key(|s| (s.shown.picture, s.shown.ask));
         self.boxes.retain(|b| !plan.all.iter().any(|o| o.node == b.node));
         self.boxes.extend(boxes);
     }
@@ -1480,7 +1499,8 @@ fn publish(sh: &Shared, req: &Req, sent: &Sent, gen_id: u64) {
         return;
     }
     let ms = req.at.elapsed().as_secs_f64() * 1e3;
-    let results = Results { content: req.content, shown: sent.shown.clone(), small: sent.small.clone(), boxes: sent.boxes.clone(), ms, at: Instant::now() };
+    let shown = sent.shown.iter().map(|r| Shown { stats: r.stats.as_ref().map(|k| k.stats.clone()), ..r.shown.clone() }).collect();
+    let results = Results { content: req.content, shown, small: sent.small.clone(), boxes: sent.boxes.clone(), ms, at: Instant::now() };
     // Checked again where it is written: new settings clear `out` after changing the generation.
     let mut out = sh.out.lock().unwrap();
     if sh.generation.load(Ordering::Relaxed) != gen_id {
@@ -1745,7 +1765,7 @@ fn show_after_crash(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64) {
                 Asked::Output(o) => names.name(o, Level::Full),
                 Asked::Difference(a, b) => h((names.name(a, Level::Full), names.name(b, Level::Full), "difference")),
             };
-            sent.shown.push(Shown { picture: pi, ask: ai, key, full: true, data: Err(Absent::Failed(CRASHED.into())), stats: None, cached: false, work_ms: 0.0 });
+            sent.shown.push(Ready { shown: Shown { picture: pi, ask: ai, key, full: true, data: Err(Absent::Failed(CRASHED.into())), stats: None, cached: false, work_ms: 0.0 }, stats: None });
         }
     }
     publish(sh, req, &sent, gen_id);
@@ -1775,6 +1795,42 @@ fn worker(sh: Arc<Shared>) {
         if std::panic::catch_unwind(work).is_err() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| show_after_crash(&sh, &req, gen_id)));
         }
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    fn image(v: f32) -> Image {
+        Image { data: vec![v; 16].into(), w: 4, h: 4, frames: 1, part: Part::whole(4, 4, 1), info: Arc::new(ImageInfo::default()), values: Values::counts() }
+    }
+
+    #[test]
+    fn quick_results_still_held_do_not_push_out_a_side_s_full_statistics() {
+        let sides = Mutex::new(Vec::new());
+        // A comparison's unchanged side at full size, then a new result's four quick images,
+        // all still held, then its full ones.
+        let before = image(1.0);
+        let first = stats_of(&sides, &before, true, 4);
+        let quick: Vec<Image> = (0..4).map(|k| image(10.0 + k as f32)).collect();
+        for i in &quick {
+            stats_of(&sides, i, false, 4);
+        }
+        let full: Vec<Image> = (0..3).map(|k| image(20.0 + k as f32)).collect();
+        stats_of(&sides, &full[0], true, 4);
+        assert!(Arc::ptr_eq(&first, &stats_of(&sides, &before, true, 4)), "the unchanged side's statistics were made again");
+        // Used each time, it stays however many others come and go.
+        for round in 0..6 {
+            let new = image(30.0 + round as f32);
+            stats_of(&sides, &new, true, 4);
+            assert!(Arc::ptr_eq(&first, &stats_of(&sides, &before, true, 4)));
+            stats_of(&sides, &full[round % 3], true, 4);
+        }
+        // Statistics of an image that is gone are let go.
+        drop(quick);
+        stats_of(&sides, &before, true, 4);
+        assert!(sides.lock().unwrap().iter().all(|k| k.full));
     }
 }
 
