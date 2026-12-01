@@ -363,17 +363,17 @@ impl App {
         let view = &v["view"];
         let flag = |k: &str| view[k].as_bool();
         if !self.args.list {
-            self.grid = flag("grid").unwrap_or(self.grid);
+            self.browser.grid = flag("grid").unwrap_or(self.browser.grid);
         }
         if self.args.columns.is_none() {
-            self.grid_cols = view["columns"].as_u64().map_or(self.grid_cols, |n| (n as usize).clamp(1, crate::browse::browser::MAX_COLUMNS));
+            self.browser.grid_cols = view["columns"].as_u64().map_or(self.browser.grid_cols, |n| (n as usize).clamp(1, crate::browse::browser::MAX_COLUMNS));
         }
         // "newest_first" from before the Sort choice (30 Nov).
-        self.sort = view["sort"].as_str().and_then(crate::browse::browser::Sort::from_key)
+        self.browser.sort = view["sort"].as_str().and_then(crate::browse::browser::Sort::from_key)
             .or_else(|| flag("newest_first").filter(|n| *n).map(|_| crate::browse::browser::Sort::Newest))
-            .unwrap_or(self.sort);
+            .unwrap_or(self.browser.sort);
         if !self.args.recursive {
-            self.recursive = flag("subfolders").unwrap_or(self.recursive);
+            self.browser.recursive = flag("subfolders").unwrap_or(self.browser.recursive);
         }
         self.show_side = flag("side_bar").unwrap_or(self.show_side);
         self.col.open = flag("right_column").unwrap_or(self.col.open);
@@ -470,10 +470,10 @@ impl App {
             "layers": self.layers.saved_json(),
             "folder_looks": looks,
             "view": {
-                "grid": self.grid,
-                "columns": self.grid_cols,
-                "sort": self.sort.key(),
-                "subfolders": self.recursive,
+                "grid": self.browser.grid,
+                "columns": self.browser.grid_cols,
+                "sort": self.browser.sort.key(),
+                "subfolders": self.browser.recursive,
                 "side_bar": self.show_side,
                 "right_column": self.column_setting(),
                 "colormap": self.disp.image.cmap.key(),

@@ -77,9 +77,9 @@ impl App {
         e.summary = None;
         e.problem = None;
         if e.folder.is_none() {
-            e.folder = self.folder.clone();
+            e.folder = self.browser.folder.clone();
         }
-        e.source = if self.ticked.is_empty() { Source::Frames } else { Source::Ticked };
+        e.source = if self.browser.ticked.is_empty() { Source::Frames } else { Source::Ticked };
         // The trainer says which card it runs on, for the estimate.
         if let Err(err) = self.n2v.session(ctx) {
             self.n2v.each.problem = Some(err);
