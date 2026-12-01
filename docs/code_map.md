@@ -16,6 +16,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | **A menu command or keyboard shortcut** | `commands.rs`: add it to `Command`, and the compiler asks for its label, when it can run and what it does. Shortcuts are in `SHORTCUTS` |
 | The tools bar | `tools/mod.rs`, `tools_bar` |
 | The status line and the main image area | `picture/main_view.rs`, `status_bar` and `main_area` |
+| An image in its pane, step by step: what stands in for an image not read yet, this version's size with its pan and zoom, the pointer, which pixels to draw, the picture, the value under the pointer, the note about a frame not on screen yet, the right-click menu | `picture/main_view.rs`, `image_in`: one line per step |
 | The 4D and spectrum views' frame in the main area: which one is on (`side_view`), the view's pane beside the image, each pane's buttons, the work going on, the components' strip (`side_by_side`) | `picture/side_view.rs`; each view's own panes and buttons in `fourd/` and `spectrum/mod.rs` |
 | Components drawn the same way everywhere: the scree plot (Patch-PCA, spectra) and the strip of components to pick from (4D, spectra) | `components.rs` |
 | The file browser: folder bar, grid, list | `browse/browser.rs`; going to folders, Back and Forward in `browse/nav.rs` |
