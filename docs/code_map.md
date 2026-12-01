@@ -33,6 +33,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Strain (GPA)'s reference area, drawn on the image | `filters/gpa_ui.rs` |
 | What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `filters/layer_tools.rs`, plots in `filters/tool_plots.rs` |
 | The settings bar under the main view, and a layer row's main settings | `filters/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `filters/mod.rs` |
+| The control for each kind of setting: a number (`num_control`), a number or Auto (`auto_control`), options (`choice_control`, `flags_control`), a typed number (`typed_control`), a level of the stack (`level_control`), channel weights (`weights_control`), two lengths on one slider (`range_control`), a filter's plot (`response_plot`). Each is given the setting, its value and the image's facts, not the window, and returns what was done to it (`Touched`) | `filters/mod.rs`, under "a setting's controls"; what the window adds to them in `setting_control` and `slider_drawn` there |
 | The stack as nodes (Filters panel, Nodes) | `filters/nodes.rs` (`layer_nodes`, `wires`) |
 | Comparison views (Before, After, Residual, splits) | `picture/compare.rs` |
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`picture/pane.rs`); never pick a number |

@@ -13,6 +13,7 @@ use fsb_engine::layers::{ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use super::tool_plots;
+use super::Touched;
 use crate::App;
 use crate::picture::compare::ViewMode;
 use crate::picture::display::Slot;
@@ -321,7 +322,7 @@ impl App {
         });
         if let Some(pick) = picked {
             pick.apply(&mut o.vals);
-            self.apply_settings(&o, (true, false, true));
+            self.apply_settings(&o, Touched::SET);
         }
     }
 }

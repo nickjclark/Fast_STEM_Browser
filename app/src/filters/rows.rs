@@ -7,7 +7,7 @@ use std::sync::Arc;
 use fsb_engine::layers::{Filter, ImageInfo, Kind, ParamDef, Params};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
-use super::{ORIGINAL, Show, draw_eye};
+use super::{ORIGINAL, Show, Touched, draw_eye};
 use crate::routing::click_row;
 use crate::App;
 
@@ -237,17 +237,17 @@ impl App {
             ui.label(RichText::new(o.filter.name()).size(12.5).strong().color(p.text));
             ui.add_space(4.0);
             // After a run, the components first: what is tuned most then.
-            let (bc, bd, br) = self.component_row(ui, &mut o).unwrap_or_default();
-            let (c, d, r) = self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Bar);
-            let (ec, ed, er) = self.layer_tool_extras(ui, &mut o);
-            (c || ec || bc, d || ed || bd, r || er || br)
+            let mut t = self.component_row(ui, &mut o).unwrap_or_default();
+            t |= self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Bar);
+            t |= self.layer_tool_extras(ui, &mut o);
+            t
         });
         self.apply_settings(&o, out.inner);
     }
 
     /// Keep settings changed in the row or the bar.
-    pub(super) fn apply_settings(&mut self, o: &OpenLayer, (changed, dragging, released): (bool, bool, bool)) {
-        if changed {
+    pub(super) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
+        if t.changed {
             if let Some(st) = self.layers.stacks.get_mut(&o.k) {
                 if let Some(j) = st.index(o.id) {
                     st.layers[j].params = o.vals.clone();
@@ -255,8 +255,8 @@ impl App {
                 }
             }
         }
-        self.layers.dragging_slider |= dragging;
-        self.layers.released |= released;
+        self.layers.dragging_slider |= t.dragging;
+        self.layers.released |= t.released;
     }
 }
 

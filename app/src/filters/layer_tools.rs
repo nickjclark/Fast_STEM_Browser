@@ -14,6 +14,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 use super::filter_ui;
 use super::rows::OpenLayer;
 use super::tool_plots;
+use super::Touched;
 use crate::App;
 use crate::picture::compare::ViewMode;
 use crate::picture::fft_pane::{FftView, unit_of};
@@ -227,10 +228,9 @@ impl App {
     /// In the settings bar, under the settings: Bragg's spot list, the mask switch, and what the
     /// tool measured. Returns true if a setting changed.
     /// Returns whether the settings changed, are being dragged, or were let go.
-    pub(crate) fn layer_tool_extras(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> (bool, bool, bool) {
+    pub(crate) fn layer_tool_extras(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> Touched {
         let p = self.pal;
         let mut edited = false;
-        let mut dragging = false;
         if let Some(rows) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.rows) {
             edited |= rows(self, ui, o);
         }
@@ -245,19 +245,16 @@ impl App {
             ui.add_space(6.0);
             if ui.button(RichText::new(label).size(12.0)).clicked() {
                 self.add_layer_above(o.id);
-                return (false, false, false);
+                return Touched::default();
             }
         }
-        let mut released = edited;
+        let mut t = Touched { changed: edited, dragging: false, released: edited };
         if let Some(name) = o.filter.details_tab() {
             ui.add_space(8.0);
             ui.label(RichText::new(name).size(12.0).color(p.text2).strong());
-            let (c, d, r) = self.tool_details(ui, o);
-            edited |= c;
-            dragging |= d;
-            released |= r;
+            t |= self.tool_details(ui, o);
         }
-        (edited, dragging, released)
+        t
     }
 
     /// A variance plot from the last run, and the components as the first group of the tool's
@@ -270,7 +267,7 @@ impl App {
     /// The component bar, at the top of the settings bar: the variance plot with its handle and
     /// the components beside it. Returns whether the settings changed, are being dragged, or were
     /// let go; nothing if there is no run to show.
-    pub(crate) fn component_row(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> Option<(bool, bool, bool)> {
+    pub(crate) fn component_row(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> Option<Touched> {
         let p = self.pal;
         let source = self.layers.source.as_ref().map(|s| s.id);
         let shown = self.layers.extras.data.clone().filter(|d| d.key.layer == o.id && Some(d.key.source) == source)?;
@@ -307,12 +304,12 @@ impl App {
             None => {}
         }
         // A click is let go at once; the handle only when its drag ends.
-        Some((changed, bar.dragging, bar.released || (changed && !bar.dragging)))
+        Some(Touched { changed, dragging: bar.dragging, released: bar.released || (changed && !bar.dragging) })
     }
 
     /// What the tool measured. Returns whether the settings changed, are being dragged (the
     /// component handle), or were let go.
-    fn tool_details(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> (bool, bool, bool) {
+    fn tool_details(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> Touched {
         let p = self.pal;
         let source = self.layers.source.as_ref().map(|s| s.id);
         let shown = self.layers.extras.data.clone().filter(|d| d.key.layer == o.id && Some(d.key.source) == source);
@@ -323,7 +320,7 @@ impl App {
                 "Working…"
             };
             ui.label(RichText::new(text).size(11.5).color(p.text3));
-            return (false, false, false);
+            return Touched::default();
         };
         if !self.layers.extras.data_current {
             ui.label(RichText::new("Updating…").size(10.5).color(p.text3));
@@ -362,9 +359,9 @@ impl App {
             Some(pick) => {
                 pick.apply(&mut o.vals);
                 // A click is let go at once; the handle only when the drag ends.
-                (true, dragging, released || !dragging)
+                Touched { changed: true, dragging, released: released || !dragging }
             }
-            None => (false, dragging, released),
+            None => Touched { changed: false, dragging, released },
         }
     }
 

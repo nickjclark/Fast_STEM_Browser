@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 
 use super::filter_ui::FilterUi;
 use super::rows::OpenLayer;
+use super::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::tools::overlays::ImagePane;
@@ -110,7 +111,7 @@ impl App {
                 if (a[0] - b[0]).abs() >= 4.0 && (a[1] - b[1]).abs() >= 4.0 {
                     g.armed = false;
                     o.vals[REFERENCE] = Value::Weights(fractions(a, b, pane.w, pane.h).to_vec());
-                    self.apply_settings(&o, (true, false, true));
+                    self.apply_settings(&o, Touched::SET);
                 }
             }
         }
