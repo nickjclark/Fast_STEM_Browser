@@ -552,7 +552,8 @@ def run_export(out, t):
             want = lut_inf[base]
         elif "viridis" in name:
             x = expected_float(src_dm)
-            idx = np.floor(np.power(x, 0.7) * 255.0 + 0.5).astype(np.uint8)
+            # In float32, as the program and the screen work it out.
+            idx = np.floor(np.power(x.astype(np.float32), np.float32(0.7)) * np.float32(255.0) + np.float32(0.5)).astype(np.uint8)
             want = lut_vir[idx]
         elif "range" in name:
             lo, hi = doc["contrast_range"]
@@ -615,8 +616,7 @@ def expected_float(values, low=0.1, high=99.9):
     s = np.sort(s[np.isfinite(s)])
     at = lambda p: s[int(math.floor((len(s) - 1) * (p / 100.0) + 0.5))]
     lo, hi = at(low), at(high)
-    span = float(np.float32(hi) - np.float32(lo))
-    t = (values.astype(np.float32) - np.float32(lo)).astype(np.float64) / span
+    t = (values.astype(np.float32) - np.float32(lo)) / (np.float32(hi) - np.float32(lo))
     return np.clip(np.nan_to_num(t, nan=0.0), 0.0, 1.0)
 
 

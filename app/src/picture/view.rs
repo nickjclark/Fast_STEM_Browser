@@ -13,7 +13,7 @@ use fsb_engine::loader::Loaded;
 use eframe::egui_wgpu::{self, wgpu};
 
 mod shader;
-pub use shader::{MODE_DIVERGING, MODE_LOG, MODE_PLAIN, SHADER, Uniforms};
+pub use shader::{SHADER, Uniforms};
 
 /// Places for pictures drawn in one frame, each with its own drawing numbers.
 pub const SLOTS: usize = 6;
@@ -23,16 +23,6 @@ pub const SLOTS: usize = 6;
 /// (key, channel) for every ordinary image.
 pub fn gpu_id(l: &Loaded) -> (u64, usize) {
     (l.key ^ l.version.wrapping_mul(0x9E37_79B9_7F4A_7C15), l.channel)
-}
-
-/// Which entry of the 511-entry diverging map a value gets. The shader does the same sum. Zero is
-/// always entry 255, the exact middle.
-#[cfg(test)]
-pub fn diverging_index(v: f32, limit: f32, gamma: f32) -> usize {
-    let s = (v / limit.max(1e-30)).clamp(-1.0, 1.0);
-    let m = s.signum() * s.abs().powf(gamma);
-    let m = if s == 0.0 { 0.0 } else { m };
-    ((m + 1.0) * 255.0).round() as usize
 }
 
 /// When an image was first drawn: (key, channel, time, ms its GPU copy took).
@@ -714,20 +704,6 @@ impl egui_wgpu::CallbackTrait for Paint {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zero_is_the_exact_middle_of_the_diverging_map() {
-        assert_eq!(fsb_engine::Colormap::ICEBURN.len(), 511);
-        for gamma in [0.3, 0.5, 1.0, 2.0] {
-            assert_eq!(diverging_index(0.0, 3.0, gamma), 255);
-            // Equal and opposite values land equally far either side.
-            for v in [0.01, 0.4, 1.7, 3.0, 9.0] {
-                assert_eq!(255 - diverging_index(-v, 3.0, gamma) as i32, diverging_index(v, 3.0, gamma) as i32 - 255);
-            }
-            assert_eq!(diverging_index(3.0, 3.0, gamma), 510);
-            assert_eq!(diverging_index(-3.0, 3.0, gamma), 0);
-        }
-    }
 
     #[test]
     fn frames_that_fit_follow_the_card_s_limits() {

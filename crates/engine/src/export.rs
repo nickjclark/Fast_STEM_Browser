@@ -150,13 +150,25 @@ pub enum What {
 /// How a picture (PNG or clipboard) looks.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
-    pub colormap: Colormap,
-    pub lo: f32,
-    pub hi: f32,
-    pub gamma: f32,
+    /// Its colours: the map, the limits, gamma, and plain, log or about zero, as on screen.
+    pub look: fsb_colormaps::Look,
     pub scale_bar: bool,
-    /// Use these percentiles of the data instead of `lo` and `hi`.
+    /// Use these percentiles of the data instead of the look's limits.
     pub percentiles: Option<(f64, f64)>,
+}
+
+impl Look {
+    /// A plain look with its limits at these percentiles of the data.
+    pub fn at_percentiles(map: Colormap, gamma: f32, low: f64, high: f64, scale_bar: bool) -> Look {
+        Look { look: fsb_colormaps::Look { map, lo: 0.0, hi: 0.0, gamma, mode: fsb_colormaps::Mode::Plain }, scale_bar, percentiles: Some((low, high)) }
+    }
+
+    /// What the picture is drawn with.
+    pub(crate) fn options(&self, scale_bar: Option<ScaleBar>) -> RenderOptions {
+        let l = self.look;
+        let contrast = self.percentiles.map_or(Contrast::Range { min: l.lo, max: l.hi }, |(low, high)| Contrast::Percentile { low, high });
+        RenderOptions { colormap: l.map, contrast, gamma: l.gamma, mode: l.mode, scale_bar, frame: 0 }
+    }
 }
 
 /// Everything needed to save, copied from the window so it can keep working.
@@ -209,12 +221,13 @@ pub struct Capture {
     pub total_frames: usize,
     /// The layers' result was on screen.
     pub shows_processed: bool,
-    /// Colour map, contrast limits on screen and gamma.
-    pub colormap: Colormap,
-    pub lo: f32,
-    pub hi: f32,
-    pub gamma: f32,
-    /// The contrast limits as percentiles, for saving what was not on screen.
+    /// How the image on screen is coloured: the map, the limits, gamma, and plain, log or about
+    /// zero.
+    pub look: fsb_colormaps::Look,
+    /// For saving what was not on screen (the original while the result shows, or the other way
+    /// round): the image's own map, gamma and scale, plain or log. Its limits are `percentiles`
+    /// of the data saved.
+    pub unseen: fsb_colormaps::Look,
     pub percentiles: (f64, f64),
     pub threads: usize,
     /// See [`Request::made`].
@@ -232,7 +245,7 @@ impl Capture {
         // The contrast on screen if that is what is saved, otherwise the same percentiles of
         // the data being saved.
         let on_screen = self.shows_processed == processed;
-        let (lo, hi) = if on_screen { (self.lo, self.hi) } else { (0.0, 0.0) };
+        let look = if on_screen { self.look } else { self.unseen };
         Request {
             path,
             if_exists,
@@ -248,7 +261,7 @@ impl Capture {
             data: self.data.clone(),
             layers: if processed { self.layers.clone() } else { Vec::new() },
             finished: if processed { self.finished.clone() } else { Vec::new() },
-            look: Look { colormap: self.colormap, lo, hi, gamma: self.gamma, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
+            look: Look { look, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
             threads: self.threads,
             made: self.made.clone(),
             pixel_size: self.pixel_size,
@@ -280,7 +293,7 @@ impl Capture {
                 }
                 if out != now {
                     q.finished = Vec::new();
-                    q.look = Look { lo: 0.0, hi: 0.0, percentiles: Some(self.percentiles), ..q.look };
+                    q.look = Look { look: self.unseen, percentiles: Some(self.percentiles), ..q.look };
                 }
                 q
             })
@@ -1013,9 +1026,8 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 Ok(Outcome { path: Some(p), bytes, ..Default::default() })
             }
             Format::Png | Format::Clipboard => {
-                let l = r.look;
-                let scale_bar = (l.scale_bar && !src.x.unit.is_empty()).then_some(ScaleBar { corner: Corner::default(), colour: BarColour::default(), length: None });
-                let opt = RenderOptions { colormap: l.colormap, contrast: l.percentiles.map_or(Contrast::Range { min: l.lo, max: l.hi }, |(low, high)| Contrast::Percentile { low, high }), gamma: l.gamma as f64, scale_bar, frame: 0 };
+                let scale_bar = (r.look.scale_bar && !src.x.unit.is_empty()).then_some(ScaleBar { corner: Corner::default(), colour: BarColour::default(), length: None });
+                let opt = r.look.options(scale_bar);
                 if r.format == Format::Clipboard {
                     let image = render::clipboard_image(&signals[0], &opt).map_err(err)?;
                     return Ok(Outcome { image: Some(image), ..Default::default() });
@@ -1082,10 +1094,8 @@ mod tests {
             finished: vec![None; 4],
             total_frames: 4,
             shows_processed: true,
-            colormap: Colormap::INFERNO,
-            lo: 1.0,
-            hi: 2.0,
-            gamma: 1.0,
+            look: fsb_colormaps::Look::plain(Colormap::INFERNO, 1.0, 2.0),
+            unseen: fsb_colormaps::Look::plain(Colormap::INFERNO, 0.0, 0.0),
             percentiles: (1.0, 99.0),
             threads: 2,
             made: None,
@@ -1190,10 +1200,8 @@ mod tests {
             finished: vec![None; 3],
             total_frames: 3,
             shows_processed: true,
-            colormap: Colormap::GREY,
-            lo: 0.0,
-            hi: 1.0,
-            gamma: 1.0,
+            look: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 1.0),
+            unseen: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 0.0),
             percentiles: (1.0, 99.0),
             threads: 1,
             made: None,
@@ -1292,7 +1300,7 @@ mod tests {
         assert_eq!(outputs, [0, 1, 2, bragg::OUTPUT_REST]);
         // The output on screen keeps the frames already made and the contrast; the others start
         // afresh, with the same percentiles.
-        assert!(rs[0].finished.iter().all(|f| f.is_some()) && rs[0].look.lo == 1.0);
+        assert!(rs[0].finished.iter().all(|f| f.is_some()) && rs[0].look.look.lo == 1.0);
         assert!(rs[1..].iter().all(|r| r.finished.is_empty() && r.look.percentiles == Some((1.0, 99.0))));
         // The chosen file was new; the others are never refused part way.
         assert_eq!(rs[0].if_exists, IfExists::Refuse);
@@ -1301,6 +1309,21 @@ mod tests {
         c.layers[1].on = false;
         assert_eq!(c.each_output(Format::Hspy, PathBuf::from("o.hspy"), IfExists::Replace, false).len(), 1);
         assert_eq!(outputs_of(&c.layers), None);
+    }
+
+    #[test]
+    fn what_is_on_screen_is_saved_as_it_looks_and_anything_else_in_the_image_s_own_map() {
+        use fsb_colormaps::{Look, Mode};
+        let mut c = capture("a.dm4", 1, 0, 0);
+        // A signed result on screen, the image itself on a log scale.
+        c.look = Look { map: Colormap::ICEBURN, lo: -2.0, hi: 2.0, gamma: 0.5, mode: Mode::Diverging };
+        c.unseen = Look { map: Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 0.8, mode: Mode::Log };
+        let shown = c.request(Format::Png, What::Processed, false, PathBuf::from("o.png"), IfExists::Refuse, true);
+        assert!(shown.look.look == c.look && shown.look.percentiles.is_none());
+        let other = c.request(Format::Png, What::Original, false, PathBuf::from("o.png"), IfExists::Refuse, true);
+        assert!(other.look.look == c.unseen && other.look.percentiles == Some((1.0, 99.0)));
+        let opt = other.look.options(None);
+        assert!(opt.mode == Mode::Log && opt.gamma == 0.8 && opt.contrast == Contrast::Percentile { low: 1.0, high: 99.0 });
     }
 
     #[test]

@@ -8,13 +8,15 @@ use crate::model::{Signal, to_f32};
 use crate::safe::{IfExists, write_atomic};
 use crate::{Job, SaveError, Stage};
 
-pub use fsb_colormaps::Colormap;
+pub use fsb_colormaps::{Colormap, Look, Mode};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Contrast {
-    /// These values map to black and white.
+    /// The limits as the screen has them: these values map to black and white; on a log scale
+    /// they are log10 of those; about zero, `max` is the limit either side.
     Range { min: f32, max: f32 },
-    /// Percentiles of the frame, such as 0.1 and 99.9.
+    /// Percentiles of the frame, such as 0.1 and 99.9: its black and white. About zero, the
+    /// larger of the two sizes is the limit either side.
     Percentile { low: f64, high: f64 },
 }
 
@@ -55,7 +57,9 @@ pub struct RenderOptions {
     pub colormap: Colormap,
     pub contrast: Contrast,
     /// Brightness curve: 1 is linear.
-    pub gamma: f64,
+    pub gamma: f32,
+    /// Plain, on a log scale, or about zero in a diverging map, as on screen.
+    pub mode: Mode,
     pub scale_bar: Option<ScaleBar>,
     /// Which frame of a series.
     pub frame: usize,
@@ -63,7 +67,33 @@ pub struct RenderOptions {
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        RenderOptions { colormap: Colormap::GREY, contrast: Contrast::default(), gamma: 1.0, scale_bar: None, frame: 0 }
+        RenderOptions { colormap: Colormap::GREY, contrast: Contrast::default(), gamma: 1.0, mode: Mode::Plain, scale_bar: None, frame: 0 }
+    }
+}
+
+impl RenderOptions {
+    /// How a frame with these values is coloured: its limits found, if they are percentiles, as
+    /// the screen finds them. The colours are then the screen's (`fsb_colormaps::Look`).
+    pub fn look(&self, values: &[f32]) -> Result<Look, SaveError> {
+        if !(self.gamma > 0.0) {
+            return Err(SaveError::Invalid("Gamma must be above zero".into()));
+        }
+        let (lo, hi) = match self.contrast {
+            Contrast::Range { min, max } => (min, max),
+            Contrast::Percentile { low, high } => {
+                let (a, b) = percentiles(values, low, high)?;
+                match self.mode {
+                    Mode::Plain => (a, b),
+                    Mode::Log => Look::log_limits(a, b),
+                    Mode::Diverging => {
+                        let m = a.abs().max(b.abs());
+                        let m = if m > 0.0 { m } else { 1.0 };
+                        (-m, m)
+                    }
+                }
+            }
+        };
+        Ok(Look { map: self.colormap, lo, hi, gamma: self.gamma, mode: self.mode })
     }
 }
 
@@ -144,27 +174,9 @@ pub fn render(s: &Signal, opt: &RenderOptions) -> Result<RgbaImage, SaveError> {
     to_f32(s.pixel_type, &raw, &mut values);
     drop(raw);
 
-    let (lo, hi) = match opt.contrast {
-        Contrast::Range { min, max } => (min, max),
-        Contrast::Percentile { low, high } => percentiles(&values, low, high)?,
-    };
-    if !(opt.gamma > 0.0) {
-        return Err(SaveError::Invalid("Gamma must be above zero".into()));
-    }
-    let lut = opt.colormap.lut();
-    let last = (lut.len() - 1) as f64;
-    let span = (hi - lo) as f64;
+    let look = opt.look(&values)?;
     let mut rgba = vec![255u8; w * h * 4];
-    for (p, &v) in rgba.chunks_exact_mut(4).zip(&values) {
-        // A maximum below the minimum inverts the map.
-        let mut t = if span != 0.0 { (v - lo) as f64 / span } else { 0.0 };
-        t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-        if opt.gamma != 1.0 {
-            t = t.powf(opt.gamma);
-        }
-        let c = lut[(t * last).round() as usize];
-        p[..3].copy_from_slice(&c);
-    }
+    look.rgba_into(&values, &mut rgba);
     let mut im = RgbaImage { width: w, height: h, rgba };
     if let Some(bar) = opt.scale_bar {
         let x = &s.axes[s.axes.len() - 1];
@@ -388,6 +400,40 @@ mod tests {
         assert_eq!(length_label(0.5, "µm"), "500 nm");
         assert_eq!(length_label(5.0, "Å"), "5 Å");
         assert_eq!(length_label(0.2, "1/nm"), "0.2 1/nm");
+    }
+
+    #[test]
+    fn percentiles_become_limits_as_on_screen() {
+        // -200 to 800.
+        let values: Vec<f32> = (0..=1000).map(|i| i as f32 - 200.0).collect();
+        let o = RenderOptions { contrast: Contrast::Percentile { low: 0.0, high: 100.0 }, ..Default::default() };
+        let l = o.look(&values).unwrap();
+        assert_eq!((l.lo, l.hi, l.mode), (-200.0, 800.0, Mode::Plain));
+        // A log scale: log10 of them, as the screen takes it.
+        let l = RenderOptions { mode: Mode::Log, ..o }.look(&values).unwrap();
+        assert_eq!((l.lo, l.hi), Look::log_limits(-200.0, 800.0));
+        // About zero: the larger size either side.
+        let l = RenderOptions { mode: Mode::Diverging, ..o }.look(&values).unwrap();
+        assert_eq!((l.lo, l.hi), (-800.0, 800.0));
+        // Limits given are used as they are.
+        let l = RenderOptions { contrast: Contrast::Range { min: 2.0, max: 3.0 }, mode: Mode::Log, gamma: 0.5, ..o }.look(&values).unwrap();
+        assert_eq!((l.lo, l.hi, l.gamma), (2.0, 3.0, 0.5));
+        assert!(RenderOptions { gamma: 0.0, ..o }.look(&values).is_err());
+    }
+
+    #[test]
+    fn a_picture_has_the_screen_s_colours() {
+        let values: Vec<f32> = (0..64).map(|i| i as f32 * 0.37 - 3.0).chain([f32::NAN]).collect();
+        let s = Signal::image("t", 5, 13, &values);
+        for (colormap, mode) in [(Colormap::INFERNO, Mode::Plain), (Colormap::INFERNO, Mode::Log), (Colormap::ICEBURN, Mode::Diverging)] {
+            let o = RenderOptions { colormap, mode, gamma: 0.7, contrast: Contrast::Range { min: 0.5, max: 12.0 }, ..Default::default() };
+            let im = render(&s, &o).unwrap();
+            let look = Look { map: colormap, lo: 0.5, hi: 12.0, gamma: 0.7, mode };
+            for (p, v) in im.rgba.chunks_exact(4).zip(&values) {
+                let c = look.rgb(*v);
+                assert_eq!(p, [c[0], c[1], c[2], 255], "{mode:?} at {v}");
+            }
+        }
     }
 
     /// Count the black and white pixels in a box.

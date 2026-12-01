@@ -1,5 +1,9 @@
 //! The image shader and the numbers it is drawn with. It uses nothing else from the window,
 //! so `fsb_devtools`' draw_speed builds this file too.
+//!
+//! Pictures coloured on the processor (saved PNGs, the clipboard, the window's own pictures) do
+//! the sums at the end of `fs` in `fsb_colormaps::Look::index` (`crates/colormaps/src/look.rs`).
+//! Change one and the other must change with it.
 
 pub const SHADER: &str = r#"
 struct U {
@@ -21,7 +25,7 @@ struct U {
     interp: u32,         // 1: interpolate when magnified (reduced previews)
     kmax: u32,           // most samples across a screen pixel when zoomed out
     ppsy: f32,           // image pixels per physical screen pixel, down
-    mode: u32,           // 0: plain, 1: diverging about zero (hi is the limit), 2: log10 first
+    mode: u32,           // 0: plain, 1: diverging about zero (hi is the limit), 2: log10 first (`fsb_colormaps::Mode`)
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d_array<f32>;   // one layer per tile per frame
@@ -99,8 +103,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (n == 0.0) { discard; }
         v = acc / n;
     }
+    // From here on, the same sums as `Look::index` in crates/colormaps/src/look.rs.
     if (u.mode == 1u) {
-        // Diverging: zero is always the middle entry of the map. See `diverging_index`.
+        // Diverging: zero is always the middle entry of the map.
         let s = clamp(v / max(u.hi, 1e-30), -1.0, 1.0);
         let m = sign(s) * pow(abs(s), u.gamma);
         let d = textureLoad(lut, vec2<i32>(i32(round((m + 1.0) * 255.0)), i32(u.cmap)), 0);
@@ -142,12 +147,6 @@ pub struct Uniforms {
     pub kmax: u32,
     /// Image pixels per physical screen pixel, down. Differs from `pps` only on stretched plots.
     pub ppsy: f32,
+    /// Plain, diverging or log: `fsb_colormaps::Mode` as a number.
     pub mode: u32,
 }
-
-/// Plain colour mapping between `lo` and `hi`.
-pub const MODE_PLAIN: u32 = 0;
-/// Diverging about zero, with `hi` as the limit either side.
-pub const MODE_DIVERGING: u32 = 1;
-/// As plain, on log10 of the value.
-pub const MODE_LOG: u32 = 2;

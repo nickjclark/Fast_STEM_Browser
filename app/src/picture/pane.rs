@@ -115,28 +115,19 @@ pub fn zoomed(zoom: f32, by: f32) -> f32 {
     (zoom * by).clamp(0.02f32.min(zoom), 64.0f32.max(zoom))
 }
 
-/// How one picture is coloured.
-#[derive(Clone, Copy, Debug)]
-pub struct Colouring {
-    pub lo: f32,
-    pub hi: f32,
-    pub gamma: f32,
-    /// Row of the colour-map texture.
-    pub cmap: u32,
-    pub mode: u32,
-}
-
-/// The drawing numbers of `image` with its top-left corner at `origin`, in screen points.
+/// The drawing numbers of `image` with its top-left corner at `origin`, in screen points, coloured
+/// as `c` says.
 #[allow(clippy::too_many_arguments)]
-pub fn uniforms(gpu: &Gpu, image: &Loaded, frame: usize, origin: Pos2, zoom: [f32; 2], ppp: f32, c: Colouring, kmax: u32) -> Uniforms {
+pub fn uniforms(gpu: &Gpu, image: &Loaded, frame: usize, origin: Pos2, zoom: [f32; 2], ppp: f32, c: fsb_engine::Look, kmax: u32) -> Uniforms {
     let (ts, ntx, nty, nf) = gpu.tiling(image.meta.w, image.meta.h, image.nframes);
+    let (cmap, mode) = c.gpu();
     Uniforms {
         origin: [origin.x * ppp, origin.y * ppp],
         pps: 1.0 / (zoom[0] * ppp),
         lo: c.lo,
         hi: c.hi,
         gamma: c.gamma,
-        cmap: c.cmap,
+        cmap,
         w: image.meta.w as u32,
         h: image.meta.h as u32,
         ts,
@@ -149,7 +140,7 @@ pub fn uniforms(gpu: &Gpu, image: &Loaded, frame: usize, origin: Pos2, zoom: [f3
         smooth: 0,
         kmax,
         ppsy: 1.0 / (zoom[1] * ppp),
-        mode: c.mode,
+        mode,
     }
 }
 

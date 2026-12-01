@@ -56,3 +56,5 @@ What changes for the user in each version. The newest is at the top.
   changed.
 - Fixed: the folder chosen in Batch, or in Noise2Void's Each on its own, could appear only once
   the mouse moved.
+- Fixed: a PNG, a video or a Batch picture saved while the display was on a log scale came out on
+  a linear one, and Strain's strains and rotation in the image's colour map instead of their own.

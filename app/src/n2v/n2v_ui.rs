@@ -220,10 +220,11 @@ fn shrink(ctx: &egui::Context, w: usize, h: usize) -> usize {
 /// before the live result reaches that part.
 #[allow(clippy::too_many_arguments)]
 fn picture_part(v: &[f32], under: Option<&[f32]>, w: usize, r: [usize; 4], f: usize, lo: f32, hi: f32, map: fsb_engine::Colormap) -> ([usize; 2], egui::ColorImage) {
-    let n = map.len();
-    let lut: Vec<Color32> = (0..n).map(|i| map.rgb(i)).map(|c| Color32::from_rgb(c[0], c[1], c[2])).collect();
-    let g = (n - 1) as f32 / (hi - lo).max(1e-30);
-    let colour = |x: f32| lut[((x - lo) * g).clamp(0.0, (n - 1) as f32) as usize];
+    let look = fsb_engine::Look::plain(map, lo, hi);
+    let colour = |x: f32| {
+        let c = look.rgb(x);
+        Color32::from_rgb(c[0], c[1], c[2])
+    };
     let (x0, y0) = (r[0] / f, r[1] / f);
     let (pw, ph) = ((r[0] + r[2]).div_ceil(f) - x0, (r[1] + r[3]).div_ceil(f) - y0);
     let mut pixels = vec![Color32::BLACK; pw * ph];

@@ -1,10 +1,13 @@
 //! Every colour map in the program: the window, the GPU table, PNG files and the clipboard all read
-//! them from here.
+//! them from here. How a value picks its colour from a map is here too, in `look.rs`.
 //!
 //! The colours are in `tables.bin`, written by `scripts/make_colormaps.py` from CMasher and
 //! matplotlib. Their licences are in `THIRD_PARTY_NOTICES.md` at the top of the project.
 
+mod look;
 mod tables;
+
+pub use look::{Look, Mode};
 
 use tables::{DATA, ENTRIES, GROUPS};
 

@@ -536,17 +536,8 @@ pub(super) fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim:
             pat.iter().map(|v| (v - lo) / span).collect()
         }
     };
-    // Black to white through the map, as a table: the same steps as the histogram's strip.
-    const STEPS: usize = 1024;
-    let lut: Vec<Color32> = (0..STEPS)
-        .map(|i| {
-            let f = (i as f32 / (STEPS - 1) as f32).powf(lim.gamma.max(0.01));
-            let c = map.rgb((f * (map.len() - 1) as f32).round() as usize);
-            Color32::from_rgb(c[0], c[1], c[2])
-        })
-        .collect();
-    let span = lim.hi - lim.lo;
-    let span = if span >= 0.0 { span.max(1e-6) } else { span.min(-1e-6) };
+    // Black to white through the map, as an image is coloured.
+    let look = fsb_engine::Look { map, lo: lim.lo, hi: lim.hi, gamma: lim.gamma.max(0.01), mode: fsb_engine::Mode::Plain };
     let mut hist = vec![0u32; PATTERN_BARS];
     let pixels = t
         .iter()
@@ -554,9 +545,8 @@ pub(super) fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim:
             if x.is_finite() {
                 hist[((x.clamp(0.0, 1.0) * PATTERN_BARS as f32) as usize).min(PATTERN_BARS - 1)] += 1;
             }
-            let f = (x - lim.lo) / span;
-            let f = if f.is_nan() { 0.0 } else { f.clamp(0.0, 1.0) };
-            lut[(f * (STEPS - 1) as f32) as usize]
+            let c = look.rgb(*x);
+            Color32::from_rgb(c[0], c[1], c[2])
         })
         .collect();
     (egui::ColorImage::new([det[1], det[0]], pixels), hist)
@@ -566,13 +556,14 @@ pub(super) fn pattern_picture(pat: &[f32], det: [usize; 2], spread: Spread, lim:
 /// signed (PCA) one, zero in the middle grey.
 pub(super) fn component_picture(pat: &[f32], det: [usize; 2], signed: bool) -> egui::ColorImage {
     let (lo, hi) = pat.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
-    let gray: Vec<u8> = if signed {
+    let grey = fsb_engine::Colormap::GREY;
+    let look = if signed {
         let m = lo.abs().max(hi.abs()).max(1e-30);
-        pat.iter().map(|v| (128.0 + v / m * 127.0).clamp(0.0, 255.0) as u8).collect()
+        fsb_engine::Look::plain(grey, -m, m)
     } else {
-        let span = (hi - lo).max(1e-30);
-        pat.iter().map(|v| ((v - lo) / span * 255.0).clamp(0.0, 255.0) as u8).collect()
+        fsb_engine::Look::plain(grey, lo, hi)
     };
+    let gray: Vec<u8> = pat.iter().map(|v| look.rgb(*v)[0]).collect();
     egui::ColorImage::from_gray([det[1], det[0]], &gray)
 }
 
