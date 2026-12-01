@@ -9,12 +9,13 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use super::engine::display_stats;
-use super::{Cancelled, Channels, Cx, FilterError, ImageInfo, Layer, Plane, Quality, Stop};
+use super::{Cancelled, Channels, ImageInfo, Layer, Plane, Stop};
+use crate::graph::{self, Absent, Data, DataKind, FileId, FileSpec, Files, Graph, Image, Kept, Now, OutRef, OutputDef, Shape, Values, What};
 
 /// Other channels of the file, read once.
 pub type ChannelStore = Arc<Mutex<HashMap<usize, Arc<(usize, usize, usize, Vec<f32>)>>>>;
@@ -413,56 +414,60 @@ pub fn process_frame(src: &VideoSource, layers: &[Layer], f: usize, store: &Chan
     process_plane(input, &src.info, layers, &chans, stop, run_slow, false)
 }
 
+/// One image as a file with one channel, for a list of layers run as a line of boxes.
+struct OneImage {
+    plane: Plane,
+    info: ImageInfo,
+}
+
+impl Files for OneImage {
+    fn outputs(&self, _: &FileId) -> Vec<(OutputDef, Shape)> {
+        vec![(OutputDef { key: "0".into(), name: "0".into(), kind: DataKind::Image }, Shape::Image { info: self.info.clone(), frames: 1, values: Values::counts() })]
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Ok(self.plane.clone())
+    }
+}
+
 /// One image through every enabled layer, as [`process_frame`]. With `stop_at_failure` the work
 /// ends at the first layer that fails, since the result will not be used. The result is the size
 /// [`super::infos`] gives after the last layer.
 pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &dyn Channels, stop: &Stop, run_slow: bool, stop_at_failure: bool) -> Result<(Arc<Vec<f32>>, Option<LayerFailure>), Cancelled> {
-    let infos = super::infos(layers, info);
-    let mut cur = input;
-    let progress = AtomicU32::new(0);
-    let mut error: Option<LayerFailure> = None;
-    // The image at each level so far: before any layer, then after each layer switched on. A
-    // layer may read one further down (see `Filter::second_input`).
-    let mut levels: Vec<Plane> = vec![cur.clone()];
-    for l in layers.iter().filter(|l| l.on) {
-        if !run_slow && l.filter.slow() {
-            levels.push(cur.clone());
-            continue;
+    // The list as a line of boxes: the image as a file's one channel, then a box for each layer.
+    let (mut graph, file) = Graph::of_file(FileSpec::Fixed(FileId { key: 0, path: PathBuf::new(), version: 0 }));
+    let end = graph.add_chain(OutRef::new(file, "0"), layers);
+    let files: Arc<dyn Files> = Arc::new(OneImage { plane: input.clone(), info: info.clone() });
+    let (result, failure) = process_output(&Arc::new(graph), &files, None, &end, 0, Some(chans), stop, run_slow, stop_at_failure)?;
+    Ok(match result {
+        Ok(image) => (image.data.to_arc(), failure),
+        Err(absent) => {
+            let message = if let Absent::Failed(m) = absent { m } else { "no result".into() };
+            (input.data.to_arc(), failure.or(Some(LayerFailure { layer: "Filters".into(), message })))
         }
-        stop.check()?;
-        let note = Mutex::new(None);
-        let here = levels.len() - 1;
-        let second = l.filter.second_input(&l.params).filter(|j| *j < here).map(|j| &levels[j]);
-        let cx = Cx { info: &infos[here], step: 1.0, stop, channels: chans, progress: &progress, note: &note, slow: None, second };
-        let result = if l.filter.slow() {
-            let mut last = None;
-            // Only a complete result counts; a quick one is never kept as this frame's result.
-            super::guarded(|| {
-                l.filter.iterate_marked(&cur, &l.params, &cx, &mut |d, q| {
-                    if q == Quality::Complete {
-                        last = Some(d);
-                    }
-                })
-            })
-            .and_then(|_| last.ok_or_else(|| FilterError::Msg("it produced no final result".into())))
-            .and_then(|d| super::whole(d, cur.w, cur.h))
-            .map(|d| Plane::new(cur.w, cur.h, d))
-        } else {
-            super::guarded(|| l.filter.apply_plane(&cur, &l.params, &cx))
-        };
-        match result.and_then(|p| super::sized(p, &infos[here + 1], l.filter.output_info(&l.params, &infos[here]).is_some())) {
-            Ok(p) => cur = p,
-            Err(FilterError::Cancelled) => return Err(Cancelled),
-            Err(FilterError::Msg(message)) => {
-                error.get_or_insert(LayerFailure { layer: l.filter.name().to_string(), message });
-                if stop_at_failure {
-                    break;
-                }
-            }
-        }
-        levels.push(cur.clone());
-    }
-    Ok((cur.data.to_arc(), error))
+    })
+}
+
+/// One frame of one output of a graph, as [`process_plane`] and [`process_frame`] for a list:
+/// worked out now, on this thread, at full size. A box that fails passes its main input on, and
+/// the first failure is returned. Boxes that run on Run run only if `run_slow` is set, and with
+/// `stop_at_failure` the work ends at the first box that fails. `chans` are the file's other
+/// channels at this frame where the caller holds them; without them a box that reads them gets
+/// them through `files`. Nothing is kept between calls.
+#[allow(clippy::too_many_arguments)]
+pub fn process_output(graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef, frame: usize, chans: Option<&dyn Channels>, stop: &Stop, run_slow: bool, stop_at_failure: bool) -> Result<(Result<Image, Absent>, Option<LayerFailure>), Cancelled> {
+    let how = Now { run_slow, stop_at_failure, stop, channels: chans };
+    let worked = graph::work_out(&Kept::new(usize::MAX), graph, files, following, out, frame, &how)?;
+    let name = |id| match graph.node(id).map(|n| &n.what) {
+        Some(What::Box(def)) => def.name().to_string(),
+        _ => String::new(),
+    };
+    let failure = worked.failed.map(|(id, message)| LayerFailure { layer: name(id), message });
+    let image = match worked.data {
+        Ok(Data::Image(image)) => Ok(image),
+        Ok(_) => Err(Absent::Failed("not an image".into())),
+        Err(absent) => Err(absent),
+    };
+    Ok((image, failure))
 }
 
 fn worker(sh: Arc<Shared>) {
