@@ -176,7 +176,7 @@ impl LayerPanel {
 
     /// For a change: the channel's output, with the file's recipe, the channel's key and its
     /// list made if they weren't there. A channel whose name isn't known is keyed by its place.
-    fn open_list(&mut self, k: (u64, usize)) -> OutRef {
+    fn open_list(&mut self, k: (u64, usize)) -> Option<OutRef> {
         let keys = self.keys.entry(k.0).or_default();
         if keys.len() <= k.1 {
             let mut names = keys.clone();
@@ -184,17 +184,15 @@ impl LayerPanel {
             *keys = channel_keys(&names);
         }
         let r = self.recipes.entry(k.0).or_insert_with(new_recipe);
-        let file = file_box(r).unwrap_or_else(|| {
-            let node = Node::new(What::File(FileSpec::Follow), Vec::new());
-            let id = node.id;
-            r.edit(|g| g.add(node));
-            id
-        });
-        let channel = OutRef::new(file, &keys[k.1]);
+        if file_box(r).is_none() {
+            r.edit(|g| g.add(Node::new(What::File(FileSpec::Follow), Vec::new())));
+        }
+        let channel = self.channel_out(k)?;
+        let r = self.recipes.get_mut(&k.0)?;
         if r.end_of(&channel).is_none() {
             r.set_end(channel.clone(), channel.clone());
         }
-        channel
+        Some(channel)
     }
 
     /// The list of a file's channel, or None if it has none. Read from the file's recipe the
@@ -217,7 +215,7 @@ impl LayerPanel {
     /// A change to a channel's list, made to the graph. Each row's "With", "Apply to" or "Patches
     /// from" keeps its number through the change, as it did when the list was kept as a list.
     fn change_list(&mut self, k: (u64, usize), change: impl FnOnce(&mut Recipe, &OutRef)) {
-        let channel = self.open_list(k);
+        let Some(channel) = self.open_list(k) else { return };
         let Some(r) = self.recipes.get_mut(&k.0) else { return };
         // The number each wire stands for now, into its box's settings: that is what is kept.
         for l in list_of(r, &channel).unwrap_or_default() {
