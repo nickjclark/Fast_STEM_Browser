@@ -33,7 +33,7 @@ pub(crate) const MIN_GAP: f32 = 4.0;
 /// Below this the wave is barely present under the ruler, so its lines are drawn fainter.
 pub(crate) const CLEAR: f64 = 0.04;
 
-pub struct Mark {
+pub struct Spot {
     /// Cycles per image pixel, as the one of the mirror pair whose angle from the horizontal is
     /// between 0 and 180 degrees, so that the arrow agrees with the angle in its label.
     pub f: [f64; 2],
@@ -53,8 +53,8 @@ pub struct MarkShot {
 }
 
 #[derive(Default)]
-pub struct Marks {
-    sets: HashMap<(u64, usize), Vec<Mark>>,
+pub struct Spots {
+    sets: HashMap<(u64, usize), Vec<Spot>>,
     /// Draw rulers on the image (on by default).
     pub rulers: bool,
     /// Draw each mark's lines across the whole image.
@@ -66,12 +66,12 @@ pub struct Marks {
     next_click: u64,
 }
 
-impl Marks {
+impl Spots {
     pub fn new() -> Self {
-        Marks { rulers: true, ..Default::default() }
+        Spots { rulers: true, ..Default::default() }
     }
 
-    pub fn of(&self, image: (u64, usize)) -> &[Mark] {
+    pub fn of(&self, image: (u64, usize)) -> &[Spot] {
         self.sets.get(&image).map_or(&[], |v| v.as_slice())
     }
 
@@ -95,7 +95,7 @@ impl Marks {
         let v = self.sets.entry(image).or_default();
         // The first colour not in use.
         let colour = (0..COLOURS.len()).find(|c| !v.iter().any(|m| m.colour == *c)).unwrap_or(v.len() % COLOURS.len());
-        v.push(Mark { f, colour, at: None, found: [None, None] });
+        v.push(Spot { f, colour, at: None, found: [None, None] });
     }
 }
 
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn marks_use_a_colour_each_and_free_it_when_removed() {
-        let mut m = Marks::new();
+        let mut m = Spots::new();
         let id = (1, 0);
         m.add(id, [0.1, 0.0]);
         m.add(id, [0.2, 0.05]);
