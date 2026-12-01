@@ -24,6 +24,7 @@ pub mod export;
 pub mod fft;
 pub mod formats;
 pub mod fourd;
+pub mod graph;
 pub mod lattice;
 pub mod layers;
 pub mod listing;
