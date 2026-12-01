@@ -1,10 +1,12 @@
 //! A filter that crashes shows as that layer's error, and the background threads carry on.
 
+mod list_engine;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::engine::{Engine, Published, Source};
+use list_engine::{Engine, Published, Source};
 use fsb_engine::layers::video::{Video, VideoSource};
 use fsb_engine::layers::*;
 

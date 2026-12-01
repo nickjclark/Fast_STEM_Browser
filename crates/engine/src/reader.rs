@@ -786,7 +786,7 @@ fn buffer(size: Option<usize>, room: Option<u64>) -> Result<Vec<u8>, String> {
 /// Which frame of another channel goes with frame `f` of this one. A single image goes with every
 /// frame. A shorter series has no frame for this moment, and using its last one would mix
 /// different times, so that is an error.
-pub(crate) fn channel_frame(frames: usize, f: usize) -> Result<usize, String> {
+pub fn channel_frame(frames: usize, f: usize) -> Result<usize, String> {
     match frames.max(1) {
         1 => Ok(0),
         n if f < n => Ok(f),

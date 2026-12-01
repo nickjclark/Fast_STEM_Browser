@@ -1,11 +1,13 @@
 //! Channel mix on a series: the other channel's frame must be the same moment in time. A channel
 //! with fewer frames is reported, as Save does. A single-frame channel goes with every frame.
 
+mod list_engine;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::engine::{Engine, Published, Source};
+use list_engine::{Engine, Published, Source};
 use fsb_engine::layers::video::{ChannelStore, VideoSource, process_frame};
 use fsb_engine::layers::*;
 use rust_hdf5::H5File;

@@ -1,11 +1,13 @@
 //! Behaviour of the layer engine, with small test-only filters.
 
+mod list_engine;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::engine::{Engine, Published, Source, ViewHint};
+use list_engine::{Engine, Published, Source, ViewHint};
 use fsb_engine::layers::*;
 
 /// Adds its setting to every pixel and counts how often it ran.

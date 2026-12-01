@@ -66,10 +66,10 @@ pub(crate) mod args {
 }
 
 pub(crate) mod trace {
-    use fsb_engine::layers::engine::Published;
+    use crate::filters::asking::Arrived;
 
     pub(crate) fn sent(_: impl FnOnce() -> u64, _: bool) {}
-    pub(crate) fn got(_: &Published, _: u64) {}
+    pub(crate) fn got(_: &Arrived, _: u64) {}
     pub(crate) fn preview_drawn(_: u64) {}
     pub(crate) fn on_card(_: u64) {}
     pub(crate) fn image_drawn(_: u64) {}

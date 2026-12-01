@@ -9,6 +9,7 @@
 //!   the components up to the one clicked.
 
 use fsb_engine::{Colormap, ResultId};
+use fsb_engine::graph::BoxId;
 use fsb_engine::layers::{ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
@@ -313,7 +314,7 @@ impl App {
         let mut picked = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(14.0)), |ui| {
             egui::ScrollArea::vertical().id_salt("components view").auto_shrink([false, false]).show(ui, |ui| {
-                if let Some((report, _, _)) = self.layers.engine.slow_detail(o.id) {
+                if let Some((report, _, _)) = self.layers.engine.run_detail(BoxId(o.id)) {
                     if !report.scree.is_empty() {
                         if let Some(n) = crate::components::scree_plot(ui, &p, &report.scree, report.used, report.suggested, Vec2::new(ui.available_width(), 84.0)) {
                             picked = Some(tool_plots::TilePick::Keep(n));
@@ -331,7 +332,7 @@ impl App {
                 }
                 let kept = {
                     let chosen = o.vals.get(pca_layer::COMPONENTS_PARAM).map_or(f64::NAN, |v| v.num());
-                    if chosen.is_nan() { self.layers.engine.slow_detail(o.id).map_or(0, |d| d.0.used) } else { chosen as usize }
+                    if chosen.is_nan() { self.layers.engine.run_detail(BoxId(o.id)).map_or(0, |d| d.0.used) } else { chosen as usize }
                 };
                 for (g, tex) in shown.data.tiles.iter().zip(&shown.tiles) {
                     if let Some(n) = tool_plots::tile_group_sized(ui, &p, g, tex, kept, 220.0) {
