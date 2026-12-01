@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rayon::prelude::*;
+
 use super::*;
-use crate::layers::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Value};
+use crate::layers::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Stop, Value};
 
 /// Files held in memory: each file's outputs by name, every pixel of one value.
 struct Held(Vec<(u64, &'static str, usize, f32)>);
@@ -360,4 +362,282 @@ fn a_small_picture_comes_last_and_fits_its_size() {
     assert!(all_full(1)(&r), "the picture's full result comes first");
     let (o, small) = &r.small[0];
     assert!(*o == out(plus) && small.w <= 96 && small.w >= 48 && small.data[0] == 11.0, "{}", small.w);
+}
+
+const SIDE: usize = 4;
+
+/// A pixel of a series held by [`Movies`]: the file's own value, 100 for each frame before it,
+/// and its place in the frame.
+fn pixel(base: f32, frame: usize, at: usize) -> f32 {
+    base + 100.0 * frame as f32 + at as f32
+}
+
+/// One frame of a series held by [`Movies`].
+fn frame_of(base: f32, frame: usize) -> Vec<f32> {
+    (0..SIDE * SIDE).map(|at| pixel(base, frame, at)).collect()
+}
+
+/// Series held in memory: each file's one output by name, how many frames it has and its value.
+struct Movies(Vec<(u64, &'static str, usize, f32)>);
+
+impl Files for Movies {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let image = |&(_, name, frames, _): &(u64, &'static str, usize, f32)| {
+            let info = ImageInfo { w: SIDE, h: SIDE, scale: Some(1.0), unit: "nm".into(), ..Default::default() };
+            (OutputDef { key: name.into(), name: name.into(), kind: DataKind::Image }, Shape::Image { info, frames, values: Values::counts() })
+        };
+        self.0.iter().filter(|f| f.0 == file.key).map(image).collect()
+    }
+    fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<Plane, String> {
+        let f = self.0.iter().find(|f| f.0 == file.key && f.1 == output).ok_or("no such image")?;
+        assert!(frame < f.2, "frame {frame} asked of a file with {}", f.2);
+        Ok(Plane::new(SIDE, SIDE, frame_of(f.3, frame)))
+    }
+}
+
+/// A graph with a file box for each series, and each one's output.
+fn movies(files: Vec<(u64, &'static str, usize, f32)>) -> (Built, Vec<OutRef>) {
+    let mut graph = Graph::default();
+    let mut outs = Vec::new();
+    for f in &files {
+        let node = Node::new(What::File(FileSpec::Fixed(FileId { key: f.0, path: PathBuf::new(), version: 0 })), Vec::new());
+        outs.push(OutRef::new(node.id, f.1));
+        graph.add(node);
+    }
+    (Built { graph, files: Arc::new(Movies(files)) }, outs)
+}
+
+/// The `Job::frame` of each run of a [`Framed`] box.
+type FrameLog = Arc<Mutex<Vec<usize>>>;
+
+/// A box for tests that goes with frames in a way no filter does. Picking frames, it is never
+/// run. Given whole series and making every frame in one run, it gives the sum of the frames
+/// (first setting 0) or every frame doubled. Making one frame at a time, it gives the frame
+/// asked for plus 1000.
+struct Framed {
+    how: Frames,
+    log: FrameLog,
+}
+
+impl BoxDef for Framed {
+    fn id(&self) -> &'static str {
+        "framed"
+    }
+    fn name(&self) -> &'static str {
+        "Framed"
+    }
+    fn group(&self) -> &'static str {
+        "Test"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: "image", name: "image", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: "out".into(), name: "out".into(), kind: DataKind::Image }]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        let Some(Shape::Image { info, frames, values }) = inputs.first().and_then(|w| w.first()).map(|f| f.shape.clone()) else { return vec![Shape::Unknown(DataKind::Image)] };
+        let sum = self.how == Frames::Series { all_at_once: true } && v[0].num() == 0.0;
+        vec![Shape::Image { info, frames: if sum { 1 } else { frames }, values }]
+    }
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        self.log.lock().unwrap().push(job.frame);
+        let In::Series(series) = &job.inputs[0][0].data else { return Err(FilterError::Msg("not given a series".into())) };
+        let made = match self.how {
+            Frames::Series { all_at_once: true } => {
+                // Every frame asked for at once, from several threads.
+                let frames: Vec<Image> = (0..series.frames()).into_par_iter().map(|k| series.frame(k)).collect::<Result<_, _>>()?;
+                let first = &frames[0];
+                let data: Vec<f32> = if job.v[0].num() == 0.0 {
+                    (0..first.w * first.h).map(|at| frames.iter().map(|f| f.data[at]).sum()).collect()
+                } else {
+                    frames.iter().flat_map(|f| f.data.iter().map(|x| 2.0 * x)).collect()
+                };
+                Image { frames: data.len() / (first.w * first.h), data: data.into(), ..first.clone() }
+            }
+            Frames::Series { all_at_once: false } => {
+                let frame = series.frame(job.frame)?;
+                let data: Vec<f32> = frame.data.iter().map(|x| x + 1000.0).collect();
+                Image { data: data.into(), ..frame }
+            }
+            _ => panic!("a box that picks frames was run"),
+        };
+        Ok(vec![Some(Data::Image(made))])
+    }
+    fn frames(&self, _: &Params, _: &[Vec<Feed>]) -> Frames {
+        self.how
+    }
+}
+
+impl Built {
+    fn framed(&mut self, how: Frames, by: f64, from: &OutRef) -> (BoxId, FrameLog) {
+        let log = FrameLog::default();
+        let node = Node::new(What::Box(Arc::new(Framed { how, log: log.clone() })), vec![Value::Num(by)]);
+        let id = node.id;
+        self.graph.add(node);
+        self.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input: "image" }).unwrap();
+        (id, log)
+    }
+
+    /// Two images in, a + 10 b out.
+    fn join(&mut self, a: &OutRef, b: &OutRef) -> (BoxId, Log) {
+        self.add(PerPixel { inputs: &["a", "b"], outputs: &["out"], main: None, each: |_, x, _| x[0] + 10.0 * x[1], fails: false, log: Log::default() }, 0.0, &[a.clone(), b.clone()])
+    }
+}
+
+/// One output on one frame, finished.
+fn shown_at(e: &Engine, b: &Built, o: &OutRef, frame: usize) -> Shown {
+    let mut r = b.request(vec![Asked::Output(o.clone())], None);
+    r.pictures[0].frame = frame;
+    e.submit(r);
+    wait(e, all_full(1)).shown.remove(0)
+}
+
+#[test]
+fn a_filter_after_a_box_that_picks_frames_works_on_the_frames_picked() {
+    let (mut b, files) = movies(vec![(1, "A", 8, 10.0)]);
+    let (pick, pick_log) = b.framed(Frames::Picked { first: 3, count: 3 }, 0.0, &files[0]);
+    let (plus, plus_log) = b.plus(1.0, &out(pick));
+    let e = engine();
+    let graph = Arc::new(b.graph.clone());
+    let mut keys = Vec::new();
+    for k in 0..3 {
+        let s = shown_at(&e, &b, &out(plus), k);
+        assert_eq!((image(&s).data.to_vec(), image(&s).frames), (frame_of(11.0, 3 + k), 1), "frame {k}");
+        keys.push(s.key);
+        // The frame picked is the file's, under the file's name.
+        assert_eq!(e.name_of(&graph, &b.files, None, &out(pick), k), e.name_of(&graph, &b.files, None, &files[0], 3 + k));
+    }
+    assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+    // It has three frames: asked for a later one, it stays on its last.
+    let s = shown_at(&e, &b, &out(plus), 7);
+    assert_eq!((image(&s).data.to_vec(), s.key), (frame_of(11.0, 5), keys[2]));
+    assert_eq!((pick_log.lock().unwrap().len(), plus_log.lock().unwrap().len()), (0, 3));
+    // Three frames of the file and three results: nothing is kept twice.
+    assert_eq!(e.cache_entries(), 6);
+}
+
+#[test]
+fn one_frame_picked_is_one_image_whatever_frame_is_asked() {
+    let (mut b, files) = movies(vec![(1, "A", 8, 10.0)]);
+    let (pick, _) = b.framed(Frames::Picked { first: 4, count: 1 }, 0.0, &files[0]);
+    let (plus, plus_log) = b.plus(1.0, &out(pick));
+    let e = engine();
+    let (first, later) = (shown_at(&e, &b, &out(plus), 0), shown_at(&e, &b, &out(plus), 6));
+    assert_eq!(image(&first).data.to_vec(), frame_of(11.0, 4));
+    assert_eq!((image(&later).data.to_vec(), later.key), (frame_of(11.0, 4), first.key));
+    assert_eq!(plus_log.lock().unwrap().len(), 1);
+    let graph = Arc::new(b.graph.clone());
+    let name = |o: &OutRef, k: usize| e.name_of(&graph, &b.files, None, o, k);
+    assert_eq!((name(&out(pick), 0), name(&out(pick), 6)), (name(&files[0], 4), name(&files[0], 4)));
+}
+
+#[test]
+fn a_sum_of_frames_after_a_filter_is_made_once_from_every_frame() {
+    let (mut b, files) = movies(vec![(1, "A", 5, 10.0)]);
+    let (plus, plus_log) = b.plus(1.0, &files[0]);
+    let (sum, sum_log) = b.framed(Frames::Series { all_at_once: true }, 0.0, &out(plus));
+    let by_hand: Vec<f32> = (0..SIDE * SIDE).map(|at| (0..5).map(|k| pixel(11.0, k, at)).sum()).collect();
+    let e = engine();
+    let first = shown_at(&e, &b, &out(sum), 0);
+    assert_eq!(image(&first).data.to_vec(), by_hand);
+    assert_eq!((plus_log.lock().unwrap().len(), sum_log.lock().unwrap().len()), (5, 1));
+    // Asked again on another frame: the same image under the same name, and nothing is run.
+    let again = shown_at(&e, &b, &out(sum), 3);
+    assert_eq!((image(&again).data.to_vec(), again.key, again.cached), (by_hand, first.key, true));
+    assert_eq!((plus_log.lock().unwrap().len(), sum_log.lock().unwrap().len()), (5, 1));
+}
+
+#[test]
+fn a_box_that_makes_one_frame_at_a_time_is_asked_for_the_frame_wanted() {
+    let (mut b, files) = movies(vec![(1, "A", 4, 10.0)]);
+    let (lag, log) = b.framed(Frames::Series { all_at_once: false }, 0.0, &files[0]);
+    let e = engine();
+    let two = shown_at(&e, &b, &out(lag), 2);
+    assert_eq!(image(&two).data.to_vec(), frame_of(1010.0, 2));
+    // Past its last frame, its last. A frame made already is not made again.
+    let last = shown_at(&e, &b, &out(lag), 9);
+    assert_eq!(image(&last).data.to_vec(), frame_of(1010.0, 3));
+    let again = shown_at(&e, &b, &out(lag), 2);
+    assert_eq!((again.key, again.cached), (two.key, true));
+    assert_ne!(two.key, last.key);
+    assert_eq!(*log.lock().unwrap(), vec![2, 3]);
+}
+
+#[test]
+fn a_single_image_serves_every_frame_and_a_shorter_series_stays_on_its_last() {
+    let (mut b, files) = movies(vec![(1, "A", 4, 10.0), (2, "B", 1, 5.0), (3, "C", 2, 7.0)]);
+    let (single, single_log) = b.join(&files[0], &files[1]);
+    let (shorter, _) = b.join(&files[0], &files[2]);
+    let (single_first, _) = b.join(&files[1], &files[0]);
+    let joined = |x: (f32, usize), y: (f32, usize)| -> Vec<f32> { (0..SIDE * SIDE).map(|at| pixel(x.0, x.1, at) + 10.0 * pixel(y.0, y.1, at)).collect() };
+    let e = engine();
+    for k in 0..4 {
+        assert_eq!(image(&shown_at(&e, &b, &out(single), k)).data.to_vec(), joined((10.0, k), (5.0, 0)), "frame {k}");
+        assert_eq!(image(&shown_at(&e, &b, &out(shorter), k)).data.to_vec(), joined((10.0, k), (7.0, k.min(1))), "frame {k}");
+        assert_eq!(image(&shown_at(&e, &b, &out(single_first), k)).data.to_vec(), joined((5.0, 0), (10.0, k)), "frame {k}");
+    }
+    assert_eq!(single_log.lock().unwrap().len(), 4);
+    // Each has as many frames as the longest series wired in, whichever input that is on.
+    let shapes = b.graph.shapes(&*b.files, None);
+    let frames = |o: OutRef| shapes.iter().find(|s| s.0 == o).map(|s| if let Shape::Image { frames, .. } = s.2 { frames } else { 0 });
+    assert_eq!((frames(out(single)), frames(out(shorter)), frames(out(single_first))), (Some(4), Some(4), Some(4)));
+}
+
+#[test]
+fn a_box_given_a_series_with_a_frame_missing_is_absent_for_that_reason() {
+    let (mut b, files) = movies(vec![(1, "A", 3, 10.0)]);
+    let (broken, _) = b.add(PerPixel { inputs: &["image"], outputs: &["out"], main: None, each: |_, x, _| x[0], fails: true, log: Log::default() }, 0.0, &[files[0].clone()]);
+    let (sum, _) = b.framed(Frames::Series { all_at_once: true }, 0.0, &out(broken));
+    let e = engine();
+    assert_eq!(absent(&shown_at(&e, &b, &out(sum), 0)), Some(&Absent::NoInput { because: broken }));
+}
+
+#[test]
+fn an_output_worked_out_on_the_calling_thread_is_the_same_bytes_under_the_same_name() {
+    let (mut b, files) = movies(vec![(1, "A", 6, 10.0)]);
+    let (plus, _) = b.plus(1.0, &files[0]);
+    let (doubled, log) = b.framed(Frames::Series { all_at_once: true }, 1.0, &out(plus));
+    let (after, _) = b.plus(3.0, &out(doubled));
+    let e = engine();
+    let graph = Arc::new(b.graph.clone());
+    let stop = Stop::never();
+    let how = Now { run_slow: true, stop_at_failure: true, stop: &stop, channels: None };
+    let kept = Kept::new(1 << 30);
+    let now = |o: OutRef, k: usize| {
+        let worked = work_out(&kept, &graph, &b.files, None, &o, k, &how).unwrap();
+        assert!(worked.failed.is_none());
+        match worked.data {
+            Ok(Data::Image(i)) => (i, worked.name),
+            _ => panic!("absent"),
+        }
+    };
+    for k in [4, 1] {
+        let by_hand: Vec<f32> = frame_of(11.0, k).iter().map(|x| 2.0 * x + 3.0).collect();
+        let shown = shown_at(&e, &b, &out(after), k);
+        let (image_now, name) = now(out(after), k);
+        assert_eq!((image(&shown).data.to_vec(), shown.key), (by_hand.clone(), name), "frame {k}");
+        assert_eq!(image_now.data.to_vec(), by_hand, "frame {k}");
+    }
+    // Every frame was made in one run each way, and a frame of the run is a part of it.
+    assert_eq!(log.lock().unwrap().len(), 2);
+    let (two, five) = (now(out(doubled), 2).0, now(out(doubled), 5).0);
+    assert!(Arc::ptr_eq(two.data.buffer().0, five.data.buffer().0) && !two.data.is_whole());
+    assert_eq!((two.frames, five.data.to_vec()), (1, frame_of(11.0, 5).iter().map(|x| 2.0 * x).collect::<Vec<f32>>()));
+    assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_run_of_every_frame_behind_a_box_that_asks_from_several_threads_is_made_once() {
+    let (mut b, files) = movies(vec![(1, "A", 6, 10.0)]);
+    let (doubled, doubled_log) = b.framed(Frames::Series { all_at_once: true }, 1.0, &files[0]);
+    let (plus, plus_log) = b.plus(1.0, &out(doubled));
+    let (sum, _) = b.framed(Frames::Series { all_at_once: true }, 0.0, &out(plus));
+    let by_hand: Vec<f32> = (0..SIDE * SIDE).map(|at| (0..6).map(|k| 2.0 * pixel(10.0, k, at) + 1.0).sum()).collect();
+    let e = engine();
+    assert_eq!(image(&shown_at(&e, &b, &out(sum), 0)).data.to_vec(), by_hand);
+    assert_eq!((doubled_log.lock().unwrap().len(), plus_log.lock().unwrap().len()), (1, 6));
 }

@@ -56,14 +56,6 @@ pub fn pixel_growth(layers: &[Layer], src: &ImageInfo) -> f64 {
     infos(layers, &one).last().and_then(|i| i.scale).unwrap_or(1.0)
 }
 
-/// A size-changing layer's result, if it is the size it said. `check` only for those layers, and
-/// at full size: a reduced preview's size depends on rounding.
-pub(crate) fn sized(p: Plane, want: &ImageInfo, check: bool) -> Result<Plane, FilterError> {
-    if check && (p.w, p.h) != (want.w, want.h) {
-        return Err(FilterError::Msg(format!("it gave a {} x {} image, not {} x {}", p.w, p.h, want.w, want.h)));
-    }
-    Ok(p)
-}
 pub mod fft_view;
 pub mod filters;
 pub mod geometry;
