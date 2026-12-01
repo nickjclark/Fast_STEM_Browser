@@ -58,6 +58,8 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Remembered settings and the Settings window | `prefs.rs` |
 | The layers kept with the remembered settings | `filters/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
+| Help › About, Help › Copy diagnostics, and the message when the program stops on an error | `about.rs` |
+| The program's name and the name of its settings folder | `identity.rs` |
 | Scripted checks, benchmark and screenshots | `dev/`, with the checks that read a part's own state beside it: `filters/scripts.rs`, `tools/measure_ui/scripts.rs`, `out/save_ui/scripts.rs`, `fourd/bench.rs`. Built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given. The window reaches them through the hooks in `dev/mod.rs` (the `dev` field of `App`, `dev_frame_start` and `dev_frame_end` in `ui`); `dev/off.rs` stands in without the feature. The moments from a slider to the screen (T0 to T5) are noted by `dev/trace.rs`, from one line each in `filters/mod.rs`, `picture/view.rs` and `picture/fft_pane.rs`; the places of controls by `dev/places.rs`, through `LayerPanel::note_rect` |
 
 **Rules:**
