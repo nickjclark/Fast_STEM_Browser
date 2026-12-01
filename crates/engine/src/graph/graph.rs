@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::data::{DataKind, Feed, Shape};
 use super::def::{BoxDef, FilterBox, Frames, InputDef, OutputDef};
@@ -104,6 +105,25 @@ pub trait Files: Send + Sync {
     fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<Plane, String>;
 }
 
+/// The keys of a file's channels, from their names in order: what a file box's outputs are known
+/// by. A channel with no name is "Channel 1", "Channel 2" by its place; a name a channel before
+/// it has gets " 2", " 3" after it. Names that already differ stay as they are, and a channel's
+/// key doesn't depend on the channels after it.
+pub fn channel_keys(names: &[String]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::with_capacity(names.len());
+    for (i, name) in names.iter().enumerate() {
+        let base = if name.is_empty() { format!("Channel {}", i + 1) } else { name.clone() };
+        let mut key = base.clone();
+        let mut n = 1;
+        while keys.contains(&key) {
+            n += 1;
+            key = format!("{base} {n}");
+        }
+        keys.push(key);
+    }
+    keys
+}
+
 /// Boxes and the wires between them. Changed only through its methods, which keep to: one wire
 /// into an input unless it takes many, no loops, kinds that match when the wire is made. A wire
 /// can outlive its output (a lattice deleted in Bragg, a channel missing from the next file): it
@@ -154,7 +174,12 @@ pub struct Recipe {
     /// The outputs each file box had when the recipe was last fitted to its file, in order: how
     /// a channel's place is known when the next file has none of its name.
     fitted: Vec<(BoxId, Vec<String>)>,
+    /// See [`Recipe::stamp`].
+    stamp: u64,
 }
+
+/// The next number for [`Recipe::stamp`]. A recipe with nothing in it has 0.
+static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct End {
@@ -670,13 +695,25 @@ impl Graph {
 impl Recipe {
     /// A graph with nothing looked at in it yet.
     pub fn new(graph: Graph) -> Recipe {
-        Recipe { graph, ..Default::default() }
+        let mut r = Recipe { graph, ..Default::default() };
+        r.touch();
+        r
     }
     pub fn graph(&self) -> &Graph {
         &self.graph
     }
+    /// A number that every change to the recipe replaces with one no recipe has had. Two recipes
+    /// with the same number are the same, one a `clone` of the other, so what was read from a
+    /// recipe (a channel's list) stands for as long as the number does.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+    fn touch(&mut self) {
+        self.stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
+    }
     /// Every other change to the graph goes through here.
     pub fn edit<R>(&mut self, change: impl FnOnce(&mut Graph) -> R) -> R {
+        self.touch();
         change(&mut self.graph)
     }
     pub fn ends(&self) -> &[End] {
@@ -688,6 +725,7 @@ impl Recipe {
     }
     /// Sets where a channel's list ends.
     pub fn set_end(&mut self, channel: OutRef, out: OutRef) {
+        self.touch();
         match self.ends.iter_mut().find(|e| e.channel == channel) {
             Some(e) => e.out = out,
             None => self.ends.push(End { channel, out }),
@@ -698,12 +736,14 @@ impl Recipe {
     }
     /// What the picture shows when that is not a channel's end, or None for a channel's end.
     pub fn show(&mut self, shown: Option<OutRef>) {
+        self.touch();
         self.shown = shown;
     }
 
     /// Moves a row of a list to another place in it ([`Graph::move_row`]). When the last row
     /// changes, the channel's end and the picture move to the new last row with it.
     pub fn move_row(&mut self, end: &OutRef, row: usize, to: usize) -> Vec<Wire> {
+        self.touch();
         let before = self.graph.route(end);
         let removed = self.graph.move_row(end, row, to);
         let n = before.rows.len();
@@ -728,6 +768,7 @@ impl Recipe {
 
     /// Removes a box. An end or a picture on it moves to what the box read, or is dropped.
     pub fn remove(&mut self, node: BoxId) {
+        self.touch();
         let g = &self.graph;
         self.ends = self.ends.iter().filter_map(|e| Some(End { channel: g.without(node, &e.channel)?, out: g.without(node, &e.out)? })).collect();
         self.shown = self.shown.take().and_then(|o| g.without(node, &o));
@@ -748,6 +789,7 @@ impl Recipe {
             ends: self.ends.iter().map(|e| End { channel: out(&e.channel), out: out(&e.out) }).collect(),
             shown: self.shown.as_ref().map(out),
             fitted: self.fitted.iter().map(|f| (id(f.0), f.1.clone())).collect(),
+            stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -806,6 +848,7 @@ impl Recipe {
     /// is fitted to its first file too. Two ends brought to one channel: the one there by name
     /// stays. A file whose outputs aren't known yet changes nothing.
     pub fn refit(&mut self, files: &dyn Files, following: Option<&FileId>) -> Vec<Wire> {
+        self.touch();
         let mut broken = Vec::new();
         let boxes: Vec<(BoxId, FileSpec)> = self.graph.nodes.iter().filter_map(|n| if let What::File(f) = &n.what { Some((n.id, f.clone())) } else { None }).collect();
         for (id, spec) in boxes {

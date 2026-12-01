@@ -817,3 +817,41 @@ fn a_recipe_is_fitted_to_the_next_file_by_name_then_by_place() {
     assert!(r.refit(&files, Some(&file(3))).is_empty());
     assert_eq!(on(&r), ("DF2".to_string(), "DF4".to_string()));
 }
+
+#[test]
+fn every_change_to_a_recipe_gives_it_a_new_stamp() {
+    let (mut r, [ch1, _], layers) = recipe();
+    let mut seen = vec![Recipe::default().stamp(), r.stamp()];
+    // A copy made with `clone` is the same recipe; one with new numbers is another.
+    assert_eq!(r.clone().stamp(), r.stamp());
+    seen.push(r.copied().stamp());
+    let mut changed = |r: &mut Recipe, change: &dyn Fn(&mut Recipe)| {
+        change(r);
+        assert!(!seen.contains(&r.stamp()), "a change kept a stamp already used");
+        seen.push(r.stamp());
+    };
+    let end = r.end_of(&ch1).unwrap().clone();
+    changed(&mut r, &|r| r.edit(|g| g.set_on(BoxId(layers[0].id), false)));
+    changed(&mut r, &|r| drop(r.move_row(&end, 0, 1)));
+    changed(&mut r, &|r| r.show(Some(ch1.clone())));
+    changed(&mut r, &|r| r.set_end(ch1.clone(), ch1.clone()));
+    changed(&mut r, &|r| r.remove(BoxId(layers[1].id)));
+    changed(&mut r, &|r| drop(r.copy_route(&ch1, ch1.clone())));
+    changed(&mut r, &|r| drop(r.refit(&Named(vec![(1, vec!["HAADF", "BF"])]), Some(&file(1)))));
+    // Reading changes nothing.
+    let was = r.stamp();
+    let _ = (r.graph().route(&ch1), r.fingerprint(), r.ends().len(), r.shown());
+    assert_eq!(r.stamp(), was);
+}
+
+#[test]
+fn a_file_s_channels_are_keyed_by_name_with_no_two_the_same() {
+    let keys = |names: &[&str]| channel_keys(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(keys(&["HAADF", "BF", "DF4"]), ["HAADF", "BF", "DF4"]);
+    assert_eq!(keys(&["", "", ""]), ["Channel 1", "Channel 2", "Channel 3"]);
+    assert_eq!(keys(&["Fe", "Fe", "O", "Fe"]), ["Fe", "Fe 2", "O", "Fe 3"]);
+    // A name made for one channel isn't given to another, and keys given stay when more follow.
+    assert_eq!(keys(&["Channel 2", ""]), ["Channel 2", "Channel 2 2"]);
+    assert_eq!(keys(&["Fe", "Fe 2", "", "Fe"])[..2], keys(&["Fe", "Fe 2"])[..]);
+    assert_eq!(keys(&keys(&["Fe", "Fe", ""]).iter().map(|k| k.as_str()).collect::<Vec<_>>()), keys(&["Fe", "Fe", ""]));
+}
