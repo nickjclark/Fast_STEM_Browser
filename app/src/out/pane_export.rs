@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fsb_engine::layers::fft_view::{Area, FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
-use fsb_engine::{Colormap, fmt_len, nice_scalebar};
+use fsb_engine::{Colormap, Look, Mode, fmt_len, nice_scalebar};
 use eframe::egui::{Pos2, Rect, vec2};
 use fsb_save::IfExists;
 use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
@@ -19,7 +19,6 @@ use crate::picture::fft_pane::{FftView, unit_of};
 use crate::tools::marks::{CLEAR, LINE_HALF, LINES, MIN_GAP, MarkShot};
 use crate::tools::measure_ui::{MeasureShot, Tool};
 use crate::picture::polar_view::{PolarView, nice_ticks, picture_size, tick_text};
-use crate::picture::view::{MODE_DIVERGING, MODE_LOG, MODE_PLAIN};
 
 /// Longer side of a picture of the FFT alone, as in the Python app.
 const LONG_SIDE: usize = 1400;
@@ -43,36 +42,6 @@ pub enum Wanted {
     CopyAll,
     /// The image in the main area as on screen, with its scale bar, alone: for a slide.
     CopyImage,
-}
-
-/// How values become colours: the same sums as the image shader in `picture/view.rs`.
-#[derive(Clone, Copy, Debug)]
-pub struct Colours {
-    pub lo: f32,
-    pub hi: f32,
-    pub gamma: f32,
-    pub map: Colormap,
-    pub mode: u32,
-}
-
-impl Colours {
-    /// Which entry of the map a value gets.
-    fn index(&self, v: f32) -> usize {
-        if self.mode == MODE_DIVERGING {
-            let s = (v / self.hi.max(1e-30)).clamp(-1.0, 1.0);
-            let s = if s.is_nan() { 0.0 } else { s };
-            let m = s.signum() * s.abs().powf(self.gamma);
-            let m = if s == 0.0 { 0.0 } else { m };
-            return ((m + 1.0) * 255.0).round() as usize;
-        }
-        let v = if self.mode == MODE_LOG { v.max(1e-30).log10() } else { v };
-        // `hi` below `lo` inverts the map, as on screen.
-        let span = self.hi - self.lo;
-        let span = if span >= 0.0 { span.max(1e-30) } else { span.min(-1e-30) };
-        let t = ((v - self.lo) / span).clamp(0.0, 1.0);
-        let t = if t.is_nan() { 0.0 } else { t.powf(self.gamma) };
-        (t * 255.0 + 0.5) as usize
-    }
 }
 
 /// Where the output's pixels fall in a picture: pixel `i` is centred on `x0 + (i + 0.5) * dx`.
@@ -124,18 +93,15 @@ fn sample(d: &[f32], w: usize, h: usize, p: &Placing, i: usize, j: usize, smooth
 }
 
 /// A picture coloured and placed, on black where it doesn't reach.
-fn paint(d: &[f32], w: usize, h: usize, p: &Placing, smooth: bool, c: &Colours, out_w: usize, out_h: usize) -> RgbaImage {
-    let map = c.map.lut();
-    let last = map.len() - 1;
+fn paint(d: &[f32], w: usize, h: usize, p: &Placing, smooth: bool, c: &Look, out_w: usize, out_h: usize) -> RgbaImage {
     let mut rgba = vec![255u8; out_w * out_h * 4];
     let rows = out_h.div_ceil(THREADS).max(1);
     std::thread::scope(|s| {
         for (k, part) in rgba.chunks_mut(rows * out_w * 4).enumerate() {
-            let map = &map;
             s.spawn(move || {
                 for (r, row) in part.chunks_exact_mut(out_w * 4).enumerate() {
                     for (i, o) in row.chunks_exact_mut(4).enumerate() {
-                        let colour = sample(d, w, h, p, i, k * rows + r, smooth).map_or([0, 0, 0], |v| map[c.index(v).min(last)]);
+                        let colour = sample(d, w, h, p, i, k * rows + r, smooth).map_or([0, 0, 0], |v| c.rgb(v));
                         o[..3].copy_from_slice(&colour);
                     }
                 }
@@ -313,7 +279,7 @@ pub struct ImagePanel {
     pub crop: [f64; 4],
     /// Screen points per image pixel.
     pub zoom: f64,
-    pub colours: Colours,
+    pub colours: Look,
     pub scale: Option<(f64, String)>,
     pub nm_per_px: Option<f64>,
     pub marks: Vec<MarkShot>,
@@ -328,7 +294,7 @@ pub struct FftPanel {
     pub view: FftView,
     /// The pane's size on screen, in points.
     pub pane: [f32; 2],
-    pub colours: Colours,
+    pub colours: Look,
     pub marks: Vec<MarkShot>,
 }
 
@@ -337,7 +303,7 @@ pub struct PolarPanel {
     pub polar: Arc<Polar>,
     pub view: PolarView,
     pub pane: [f32; 2],
-    pub colours: Colours,
+    pub colours: Look,
     pub marks: Vec<MarkShot>,
 }
 
@@ -542,26 +508,25 @@ fn short_number(v: f64) -> String {
 
 /// The colours from black point to white point as a strip at the right edge, its two ends
 /// labelled with their values.
-fn colour_bar(c: &mut Canvas, col: &Colours, scale: f64) {
+fn colour_bar(c: &mut Canvas, col: &Look, scale: f64) {
     let (w, h) = (c.im.width as f64, c.im.height as f64);
     let (bw, bh, margin, edge) = ((14.0 * scale).max(6.0), (h * 0.4).round(), 20.0 * scale, (1.5 * scale).max(1.0));
     let (x0, y0) = (w - margin - bw, ((h - bh) / 2.0).round());
     // The value at a fraction `t` up the bar, as the picture's colouring takes it.
     let value = |t: f64| -> f64 {
         let (lo, hi) = (col.lo as f64, col.hi as f64);
-        if col.mode == MODE_DIVERGING {
+        if col.mode == Mode::Diverging {
             hi * (2.0 * t - 1.0)
-        } else if col.mode == MODE_LOG {
+        } else if col.mode == Mode::Log {
             10f64.powf(lo + t * (hi - lo))
         } else {
             lo + t * (hi - lo)
         }
     };
-    let lut = col.map.lut();
     c.rect(x0 - edge, y0 - edge, x0 + bw + edge, y0 + bh + edge, [255, 255, 255], 1.0);
     for r in 0..bh as usize {
         let t = 1.0 - (r as f64 + 0.5) / bh;
-        let k = lut[col.index(value(t) as f32).min(lut.len() - 1)];
+        let k = col.rgb(value(t) as f32);
         c.rect(x0, y0 + r as f64, x0 + bw, y0 + r as f64 + 1.0, k, 1.0);
     }
     let size = text_scale(scale);
@@ -925,7 +890,7 @@ pub(crate) struct Limits {
     pub lo: f32,
     pub hi: f32,
     pub gamma: f32,
-    pub mode: u32,
+    pub mode: Mode,
     pub slot: Slot,
     /// A map of its own that takes the place of the slot's (Strain's outputs), leaving the
     /// slot's map as the user chose it.
@@ -939,13 +904,13 @@ impl App {
         let l = look.limits();
         if signed {
             let limit = levels.limit * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::FftResidual, map: None }
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::FftResidual, map: None }
         } else if look.log {
             let s = levels.log_max - levels.log_min;
-            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: MODE_LOG, slot: Slot::Fft, map: None }
+            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: Mode::Log, slot: Slot::Fft, map: None }
         } else {
             let s = levels.max - levels.min;
-            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: MODE_PLAIN, slot: Slot::Fft, map: None }
+            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: Mode::Plain, slot: Slot::Fft, map: None }
         }
     }
 
@@ -954,33 +919,32 @@ impl App {
         let look = self.disp.image;
         if which == Which::Residual {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual, map: None }
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: None }
         } else if let fsb_engine::layers::Shading::Signed(map) = self.layers.shading_for(which) {
             // A signed result (Strain's strains and rotation): centred on zero in its own map, with
             // the residual's limit and gamma.
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: MODE_DIVERGING, slot: Slot::ImageResidual, map: Some(map) }
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: Some(map) }
         } else {
             let (lo, hi) = (d.percentile(look.lo_pct as f64), d.percentile(look.hi_pct as f64));
             if look.log {
                 // log10 of the values; anything at or below a ten-thousandth of the brighter end
                 // is black.
-                let floor = lo.abs().max(hi.abs()) * 1e-4;
-                let lg = |v: f32| v.max(floor).max(f32::MIN_POSITIVE).log10();
-                Limits { lo: lg(lo), hi: lg(hi), gamma: look.gamma, mode: MODE_LOG, slot: Slot::Image, map: None }
+                let (lo, hi) = Look::log_limits(lo, hi);
+                Limits { lo, hi, gamma: look.gamma, mode: Mode::Log, slot: Slot::Image, map: None }
             } else {
-                Limits { lo, hi, gamma: look.gamma, mode: MODE_PLAIN, slot: Slot::Image, map: None }
+                Limits { lo, hi, gamma: look.gamma, mode: Mode::Plain, slot: Slot::Image, map: None }
             }
         }
     }
 
     /// The colouring export draws with.
-    fn colours(&self, l: Limits) -> Colours {
-        Colours { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.disp.map(l.slot)), mode: l.mode }
+    pub(crate) fn colours(&self, l: Limits) -> Look {
+        Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.disp.map(l.slot)), mode: l.mode }
     }
 
     /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
-    fn fft_colours(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Colours {
+    fn fft_colours(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Look {
         self.colours(self.fft_limits(levels, signed))
     }
 
@@ -1147,35 +1111,8 @@ mod tests {
         Arc::new(compute(&Request { pixels, area: None, window: Window::Hann, padding: Padding::Double, round: false }, &Stop::never()).unwrap())
     }
 
-    fn grey(lo: f32, hi: f32) -> Colours {
-        Colours { lo, hi, gamma: 1.0, map: Colormap::GREY, mode: MODE_PLAIN }
-    }
-
-    #[test]
-    fn colours_are_worked_out_as_in_the_shader() {
-        let c = grey(2.0, 4.0);
-        assert_eq!((c.index(1.0), c.index(2.0), c.index(3.0), c.index(4.0), c.index(9.0)), (0, 0, 128, 255, 255));
-        let g = Colours { gamma: 0.5, ..c };
-        assert_eq!(g.index(2.5), (0.25f32.powf(0.5) * 255.0 + 0.5) as usize);
-        // Log: decades between the limits.
-        let l = Colours { lo: 0.0, hi: 2.0, gamma: 1.0, map: Colormap::GREY, mode: MODE_LOG };
-        assert_eq!((l.index(1.0), l.index(10.0), l.index(100.0)), (0, 128, 255));
-        // Black above white: inverted, as on screen.
-        let inv = grey(4.0, 2.0);
-        assert_eq!((inv.index(1.0), inv.index(2.0), inv.index(3.0), inv.index(4.0), inv.index(9.0)), (255, 255, 128, 0, 0));
-    }
-
-    #[test]
-    fn a_residual_has_zero_on_the_middle_of_its_map_whatever_the_gamma() {
-        for gamma in [0.3, 0.5, 1.0, 2.0] {
-            let c = Colours { lo: -3.0, hi: 3.0, gamma, map: Colormap::ICEBURN, mode: MODE_DIVERGING };
-            assert_eq!(c.index(0.0), 255);
-            assert_eq!(c.index(3.0), 510);
-            assert_eq!(c.index(-3.0), 0);
-            assert_eq!(c.index(f32::NAN), 255);
-            assert_eq!(255 - c.index(-1.2) as i32, c.index(1.2) as i32 - 255);
-            assert_eq!(c.index(1.2), crate::picture::view::diverging_index(1.2, 3.0, gamma));
-        }
+    fn grey(lo: f32, hi: f32) -> Look {
+        Look::plain(Colormap::GREY, lo, hi)
     }
 
     #[test]
@@ -1190,7 +1127,7 @@ mod tests {
         assert_eq!((w, h), (1000, 800));
         let (at, per_out, corner) = fft_placing(&m, &view, pane, w);
         // Picture and marks agree: the brightest pixel away from the centre is the spot.
-        let c = Colours { lo: m.levels.min, hi: m.levels.max, gamma: 1.0, map: Colormap::GREY, mode: MODE_PLAIN };
+        let c = Look::plain(Colormap::GREY, m.levels.min, m.levels.max);
         let im = paint(&m.picture.data, m.picture.meta.w, m.picture.meta.h, &at, true, &c, w, h);
         let want = spot_on_output([f[0] * unit, f[1] * unit], corner, per_out);
         let mirror = spot_on_output([-f[0] * unit, -f[1] * unit], corner, per_out);

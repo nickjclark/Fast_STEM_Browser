@@ -599,7 +599,7 @@ impl App {
         let zoom = (m.df * m.reduce as f64 * unit / k) as f32;
         let origin = v.to_screen(rect, { let f = m.freq_at([0.0, 0.0]); [f[0] * unit, f[1] * unit] });
         let l = self.fft_limits(levels, m.signed);
-        let c = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: self.disp.shown(l.slot).gpu_row(), mode: l.mode };
+        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.shown(l.slot), mode: l.mode };
         let mut u = pane::uniforms(&self.gpu, &m.picture, 0, origin, [zoom, zoom], ppp, c, if self.args.software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, rect, slot, &m.picture, u, None, false);

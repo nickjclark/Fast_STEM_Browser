@@ -278,7 +278,7 @@ impl App {
         let before = if shared { self.fft.current_before().and_then(|b| b.polar()) } else { None };
         let levels = before.map_or(polar.levels, |b| b.levels);
         let l = self.fft_limits(levels, polar.signed);
-        let c = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: self.disp.shown(l.slot).gpu_row(), mode: l.mode };
+        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.shown(l.slot), mode: l.mode };
         let mut u = pane::uniforms(&self.gpu, &polar.picture, 0, origin, [zx, zy], ppp, c, if self.args.software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, pic, slot, &polar.picture, u, None, false);

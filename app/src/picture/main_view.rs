@@ -302,8 +302,8 @@ impl App {
                 let d = self.layers.stats_for(which, &s);
                 let l = self.image_limits(&d, which);
                 let shown_map = l.map.unwrap_or_else(|| self.disp.shown(l.slot));
-                let colouring = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: shown_map.gpu_row(), mode: l.mode };
-                looks_like = (colouring.lo, colouring.hi, colouring.gamma, shown_map);
+                let colouring = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: shown_map, mode: l.mode };
+                looks_like = colouring;
                 let u = pane::uniforms(&self.gpu, &s, draw_frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
                 let overlay = match self.layers.cmp.side(which) {
                     // The file's own image is already exact on any frame.
@@ -565,10 +565,8 @@ pub(crate) fn reciprocal_text(g: [f64; 2], calibrated: bool) -> String {
 
 /// A scale bar at the bottom left of `rect`.
 /// Whether the image is light under `area` (screen points), as it is coloured on screen: the mean
-/// luminance of a grid of samples, through the contrast, gamma and colour map in `look`.
-fn light_under(pixels: &fsb_engine::layers::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: (f32, f32, f32, fsb_engine::Colormap)) -> bool {
-    let (lo, hi, gamma, map) = look;
-    let n = map.len().max(1);
+/// luminance of a grid of samples, each in the colour `look` gives it.
+fn light_under(pixels: &fsb_engine::layers::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: fsb_engine::Look) -> bool {
     let (mut sum, mut count) = (0.0f32, 0usize);
     for j in 0..4 {
         for i in 0..8 {
@@ -585,8 +583,7 @@ fn light_under(pixels: &fsb_engine::layers::fft_view::Pixels, origin: Pos2, zoom
             if !val.is_finite() {
                 continue;
             }
-            let t = if hi > lo { ((val - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
-            let c = map.rgb(((t.powf(gamma.max(1e-3)) * (n - 1) as f32).round() as usize).min(n - 1));
+            let c = look.rgb(val);
             sum += (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) / 255.0;
             count += 1;
         }
