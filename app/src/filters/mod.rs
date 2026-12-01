@@ -6,8 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use fsb_engine::graph::Recipe;
-use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Profile, Published, SlowStatus, Source, ViewHint};
+use fsb_engine::graph::{BoxId, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::filters::{show_len, show_period};
 use fsb_engine::layers::video::{self, Video, VideoSource};
@@ -15,11 +14,12 @@ use fsb_engine::layers::{self, Filter, ImageInfo, Kind, Layer, LayerView, OpensO
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::picture::compare::{Compare, ViewMode, Which, probe_for_level, side_note};
+use crate::picture::compare::{Compare, Probe, ViewMode, Which, probe_for_level, side_note};
 use crate::routing::{ArrowsOn, nudged};
 use crate::style::Pal;
 use crate::{App, Args, picture::view};
 
+pub(crate) mod asking;
 pub(crate) mod follow;
 mod bragg_ui;
 pub(crate) mod filter_ui;
@@ -34,6 +34,8 @@ pub(crate) mod scripts;
 pub(crate) mod tool_plots;
 mod layer_tools;
 pub(crate) mod layer_views;
+
+use asking::{Arrived, Asking, Profile, Profiles, Sent, Source};
 
 /// Which of a layer's settings to draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,7 +142,14 @@ impl Stats {
 }
 
 pub struct LayerPanel {
+    /// Works out what is asked of a file's recipe, in the background.
     pub engine: Engine,
+    /// What is asked about the image on screen, as last made (`asking.rs`).
+    asking: RefCell<Option<Arc<Asking>>>,
+    /// The latest requests sent, newest first: results are read by the request they answer.
+    sent: Vec<Arc<Sent>>,
+    /// The radial FFT of a row's input, for its plot.
+    profiles: Arc<Profiles>,
     pub reg: Registry,
     /// One recipe per file, by file key: the file's box, and each channel's filters as a line of
     /// boxes from it. Read and changed through the functions in `recipes.rs`.
@@ -182,7 +191,7 @@ pub struct LayerPanel {
     nudging: bool,
     /// Each Patch-PCA filter's left-out list as last taken from a refit (`refit_left_out`).
     left_out_taken: HashMap<u64, Vec<usize>>,
-    view: Option<ViewHint>,
+    view: Option<OnScreen>,
     errors: HashMap<u64, String>,
     notes: HashMap<u64, String>,
     waiting_full: bool,
@@ -241,6 +250,9 @@ impl LayerPanel {
             follow: follow::Follow::new(),
             nodes: false,
             engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
+            asking: RefCell::new(None),
+            sent: Vec::new(),
+            profiles: Arc::default(),
             reg: Registry::builtin(),
             recipes: HashMap::new(),
             kept: RefCell::new(HashMap::new()),
@@ -357,7 +369,7 @@ impl LayerPanel {
     }
 
     /// Which two points of this image's stack the selection and view ask to compare.
-    fn wanted_probe(&self, file: (u64, usize)) -> Option<fsb_engine::layers::engine::Probe> {
+    fn wanted_probe(&self, file: (u64, usize)) -> Option<Probe> {
         let st = self.stack(file)?;
         let sel = self.selection();
         let on: Vec<bool> = st.layers.iter().map(|l| l.on).collect();
@@ -695,7 +707,7 @@ impl LayerPanel {
     /// A slow layer is working: its progress is redrawn a few times a second (nothing else wakes
     /// the window while it works, so its line under the row moved only when the mouse did).
     pub fn slow_running(&self) -> bool {
-        self.engine.slow_running()
+        self.engine.running()
     }
 
     pub fn needs_repaint(&self) -> bool {
@@ -711,9 +723,9 @@ impl LayerPanel {
             return false;
         }
         let waiting = slow.iter().any(|l| {
-            self.slow_want.contains(&l.id) || (self.slow_frame.get(&l.id) == Some(&src.id.2) && !self.engine.slow_status(l.id).is_some_and(|x| x.current && !x.running))
+            self.slow_want.contains(&l.id) || (self.slow_frame.get(&l.id) == Some(&src.id.2) && !self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running))
         });
-        waiting || self.full.as_ref().is_none_or(|f| f.key != self.engine.result_key(src, &st.layers) | RESULT_BIT)
+        waiting || self.full.as_ref().is_none_or(|f| self.result_key(src).is_none_or(|key| f.key != key | RESULT_BIT))
     }
 
     /// Nothing is on its way: what is on screen is the final result.
@@ -756,12 +768,12 @@ impl LayerPanel {
             // A slow layer must have finished on this image for the result to include it.
             let slow_done = self.active_stack().is_none_or(|st| {
                 st.layers.iter().filter(|l| l.on && l.filter.slow()).all(|l| {
-                    self.engine.slow_status(l.id).is_some_and(|x| x.current && !x.running && x.complete) && self.engine.slow_detail(l.id).is_some_and(|d| d.2.is_none())
+                    self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running && x.complete) && self.engine.run_detail(BoxId(l.id)).is_some_and(|d| d.2.is_none())
                 })
             });
             // Only if what is on screen is the result of the stack as it is now.
             let exact = match (self.active_stack(), &self.source, &self.full) {
-                (Some(st), Some(src), Some(f)) => f.key == self.engine.result_key(src, &st.layers) | RESULT_BIT,
+                (Some(_), Some(src), Some(f)) => self.result_key(src).is_some_and(|key| f.key == key | RESULT_BIT),
                 _ => false,
             };
             if slow_done && exact && self.errors.is_empty() {
@@ -828,7 +840,7 @@ impl LayerPanel {
     /// What the first of the lowest `upto` layers with something to say about its slow run says.
     fn slow_note_upto(&self, upto: usize) -> Option<String> {
         let st = self.active_stack()?;
-        st.layers.iter().filter(|l| l.on).take(upto).filter(|l| l.filter.slow()).find_map(|l| slow_note(l.filter.name(), self.engine.slow_status(l.id), self.slow_want.contains(&l.id)))
+        st.layers.iter().filter(|l| l.on).take(upto).filter(|l| l.filter.slow()).find_map(|l| slow_note(l.filter.name(), self.engine.run_status(BoxId(l.id)), self.slow_want.contains(&l.id)))
     }
 
     /// What a comparison's label should add for this version: that it is waiting, is a quick
@@ -877,18 +889,19 @@ impl LayerPanel {
         self.waiting_full = false;
     }
 
-    fn take(&mut self, mut p: Published, template: &Arc<Loaded>) {
-        if let Some(c) = p.compare.take() {
+    /// Takes in a request's results: the list's result, what its rows said, and a comparison.
+    fn take(&mut self, mut p: Arrived, template: &Arc<Loaded>) {
+        if let Some((probe, sides)) = p.compare.take() {
             let frame = p.source.2;
             // The whole image is each version's own, whatever its size.
             let region = (p.rect != [0, 0, p.info.w, p.info.h]).then_some(p.rect);
-            self.cmp.take(c, p.full, region, p.step, template, frame, RESULT_BIT);
+            self.cmp.take(probe, sides, p.full, region, p.step, template, frame, RESULT_BIT);
         }
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
         self.version += 1;
         crate::dev::trace::got(&p, self.version);
-        let stats = Stats { sorted: Arc::new(p.sorted), hist: Arc::new(p.hist), hist_range: p.hist_range };
+        let stats = Stats { sorted: Arc::new(p.stats.sorted), hist: Arc::new(p.stats.hist), hist_range: p.stats.hist_range };
         if !p.full {
             self.preview = Some(Preview { plane: p.plane, rect: p.rect, step: p.step, version: self.version, stats });
             return;
@@ -900,7 +913,7 @@ impl LayerPanel {
             self.pending = None;
             return;
         }
-        let (small, small_wh) = std::mem::take(&mut p.small);
+        let (small, small_wh) = p.stats.small;
         // The result's own size and pixel size: a crop, bin or rotate changes them.
         let meta = crate::picture::compare::result_meta(template, &p.info);
         let l = Loaded {
@@ -950,7 +963,7 @@ impl App {
         // here, on the window's thread (7 ms at 4096 x 4096).
         let plane = if s.nframes == 1 { Plane { w, h, data: s.data.clone().into() } } else { Plane::frame_of(s.data.clone(), w, h, f) };
         let info = ImageInfo::of(s);
-        Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone() })
+        Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone(), frames: s.meta.frames.max(s.nframes) })
     }
 
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
@@ -992,12 +1005,12 @@ impl App {
                 let own = |lists: &HashMap<(u64, usize), Stack>| lists.get(&to).map(|st| st.layers.iter().map(|l| l.id).collect::<Vec<u64>>());
                 let had = own(&lists);
                 let engine = &p.engine;
-                p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.slow_status(l).is_some());
+                p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.run_status(BoxId(l)).is_some());
                 if own(&lists) != had {
                     p.replace_list(to, lists.remove(&to).map_or_else(Vec::new, |st| st.layers));
                 }
                 for l in p.follow.take_leaving() {
-                    p.engine.stop_slow(l);
+                    p.engine.stop_run(BoxId(l));
                 }
                 let carried = self.layers.current_layers(id.0, id.1);
                 self.history.window_layers((id.0, id.1), carried);
@@ -1127,15 +1140,14 @@ impl App {
                 p.clear_results();
                 p.engine.clear();
                 // No row is left with a Stop button for it.
-                p.engine.stop_slow_of((id.0, id.1));
+                p.stop_slow_of((id.0, id.1));
             } else {
                 let settled = !p.dragging_slider;
-                let layers = p.list((id.0, id.1)).layers.clone();
-                let probe = p.cmp.probe;
                 p.cmp.shared = p.shares_contrast((id.0, id.1));
-                p.engine.submit_compare(src.clone(), &layers, p.view, settled, probe);
-                crate::dev::trace::sent(|| Engine::content_of(&src, &layers), settled);
-                p.waiting_full = true;
+                if let Some(content) = p.ask(&src, settled) {
+                    crate::dev::trace::sent(|| content, settled);
+                    p.waiting_full = true;
+                }
             }
             p.dirty = false;
             p.released = false;
@@ -1143,14 +1155,15 @@ impl App {
         // A video with layers is processed whole in the background. While a layer's slider is
         // being dragged only the current frame is live; the run restarts when the drag stops.
         let has_slow = stack.iter().any(|l| l.on && l.filter.slow());
+        // What a request for this image's rows as they are now is identified by.
+        let content = if active > 0 { p.asking(&src).map(|a| a.plain) } else { None };
         if !passing && !p.dragging_slider && !(has_slow && p.whole == Some(video::stack_key((id.0, id.1), &stack))) {
             // Keep a slow layer's result in step with its settings and the layers below it, on
             // the frame it was run on. It never starts by itself on another frame.
-            let content = Engine::content_of(&src, &stack);
             // Slow layers that came with this image's copy start once it has stayed on screen.
             let now = Instant::now();
             let engine = &p.engine;
-            for l in p.follow.slow_due((id.0, id.1), &stack, now, &|l| engine.slow_status(l).is_some_and(|x| x.complete)) {
+            for l in p.follow.slow_due((id.0, id.1), &stack, now, &|l| engine.run_status(BoxId(l)).is_some_and(|x| x.complete)) {
                 p.slow_want.insert(l);
             }
             if let Some(wait) = p.follow.slow_wait(&stack, now) {
@@ -1158,9 +1171,10 @@ impl App {
             }
             for l in stack.iter().filter(|l| l.on && l.filter.slow()) {
                 let want = p.slow_want.remove(&l.id);
+                let Some(content) = content else { continue };
                 let follow = p.slow_frame.get(&l.id) == Some(&f) && p.slow_issued.get(&l.id) != Some(&content);
                 if want || follow {
-                    p.engine.run_slow(l.id);
+                    p.engine.run(BoxId(l.id));
                     p.slow_issued.insert(l.id, content);
                     p.slow_frame.insert(l.id, f);
                 }
@@ -1202,7 +1216,7 @@ impl App {
         if let Some(st) = p.stack((id.0, id.1)) {
             for l in st.layers.iter() {
                 let Some(setting) = l.filter.renumbers().filter(|s| *s < l.params.len()) else { continue };
-                let report = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone());
+                let report = p.engine.run_detail(BoxId(l.id)).and_then(|d| d.0.left_out.clone());
                 if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &l.params[setting].numbers()) {
                     let v = Value::Weights(out.iter().map(|n| *n as f64).collect());
                     self.history.window_set((id.0, id.1), l.id, setting, &v);
@@ -1211,12 +1225,12 @@ impl App {
                 }
             }
         }
-        while let Some(r) = p.engine.poll() {
+        while let Some(r) = p.answer() {
             if r.source == id && r.version == s.version && active > 0 {
                 // The window has just computed this frame: the background run needn't.
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
-                    if r.errors.is_empty() && r.content == Engine::content_of(&src, &stack) {
-                        let st = video::FrameStats { sorted: Arc::new(r.sorted.clone()), hist: Arc::new(r.hist.clone()), hist_range: r.hist_range };
+                    if r.errors.is_empty() && Some(r.content) == content {
+                        let st = video::FrameStats { sorted: Arc::new(r.stats.sorted.clone()), hist: Arc::new(r.stats.hist.clone()), hist_range: r.stats.hist_range };
                         p.video.offer(key, f, r.plane.data.to_arc(), st);
                     }
                 }
@@ -1264,7 +1278,7 @@ impl App {
     /// The view moved: previews should cover what is now on screen.
     pub(crate) fn layers_view_changed(&mut self, s: &Arc<Loaded>, rect: Rect, origin: Pos2, zoom: f32) {
         let z = zoom.max(1e-6);
-        let v = ViewHint {
+        let v = OnScreen {
             x0: ((rect.left() - origin.x) / z).max(0.0),
             y0: ((rect.top() - origin.y) / z).max(0.0),
             x1: ((rect.right() - origin.x) / z).min(s.meta.w as f32),
@@ -1453,7 +1467,7 @@ impl App {
                     let w = (ui.available_width() * 0.5).min(BAR_PLOT);
                     ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(w);
-                        t |= self.layer_plot(ui, k, info, id, filter, defs, vals, show);
+                        t |= self.layer_plot(ui, info, id, filter, defs, vals, show);
                     });
                     ui.add_space(16.0);
                 }
@@ -1467,7 +1481,7 @@ impl App {
             });
         } else {
             if side {
-                t |= self.layer_plot(ui, k, info, id, filter, defs, vals, show);
+                t |= self.layer_plot(ui, info, id, filter, defs, vals, show);
             }
             t |= self.layer_settings(ui, k, info, id, filter, defs, vals, show, &showing);
         }
@@ -1495,13 +1509,12 @@ impl App {
     /// The plot of a filter that has one (`response_plot`), over the radial FFT of this layer's
     /// input, which the engine works out.
     #[allow(clippy::too_many_arguments)]
-    fn layer_plot(&self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show) -> Touched {
+    fn layer_plot(&self, ui: &mut egui::Ui, info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show) -> Touched {
         let Some(plot) = filter.plot(vals, info) else { return Touched::default() };
         // Shorter in a row, where the settings follow under it.
         let h = if show == Show::Main { 84.0 } else { 124.0 };
         let Some(src) = self.layers.source.clone() else { return Touched::default() };
-        let layers = self.layers.list(k).layers.clone();
-        let profile = if self.layers.source_stale { self.layers.engine.last_profile() } else { self.layers.engine.profile_for(&src, &layers, id) };
+        let profile = if self.layers.source_stale { self.layers.last_profile() } else { self.layers.profile_for(&src, id) };
         response_plot(ui, &self.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| self.layers.note_rect(format_args!("cut{pi}"), hit))
     }
 
@@ -1602,7 +1615,7 @@ impl App {
             Kind::Num { min, max, log, int, .. } | Kind::Auto { min, max, log, int, .. } => {
                 let mut v = o.vals[pi].num();
                 if v.is_nan() {
-                    let found = self.layers.engine.slow_detail(o.id).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1));
+                    let found = self.layers.engine.run_detail(BoxId(o.id)).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1));
                     let Some(f) = found else { return };
                     v = f;
                 }
@@ -1624,7 +1637,7 @@ impl LayerPanel {
     fn auto_found(&self, id: u64, pi: usize) -> Option<f64> {
         let source = self.source.as_ref().map(|x| x.id);
         let live = self.extras.shown_for(id, source).and_then(|d| d.data.values.iter().find(|q| q.0 == pi).map(|q| q.1));
-        live.or_else(|| self.engine.slow_detail(id).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1)))
+        live.or_else(|| self.engine.run_detail(BoxId(id)).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1)))
     }
 
     /// The levels below layer `id`, bottom first: the image itself, then the result of each
@@ -1648,8 +1661,8 @@ impl LayerPanel {
     #[allow(clippy::too_many_arguments)]
     fn slow_controls(&mut self, ui: &mut egui::Ui, p: &Pal, frames: usize, frame: usize, k: (u64, usize), id: u64, name: &str, vals: &mut Params, with_run: bool) -> Touched {
         let (mut changed, mut released) = (false, false);
-        let status = self.engine.slow_status(id);
-        let detail = self.engine.slow_detail(id);
+        let status = self.engine.run_status(BoxId(id));
+        let detail = self.engine.run_detail(BoxId(id));
         let layers = self.list(k).layers.clone();
         let stack_key = video::stack_key(k, &layers);
         let whole = self.whole == Some(stack_key);
@@ -1661,7 +1674,7 @@ impl LayerPanel {
             let fraction = detail.as_ref().map_or(0.0, |d| d.1);
             ui.horizontal(|ui| {
                 if ui.small_button("Stop").clicked() {
-                    self.engine.stop_slow(id);
+                    self.engine.stop_run(BoxId(id));
                 }
                 ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(name).size(10.0)));
             });
@@ -1678,7 +1691,7 @@ impl LayerPanel {
             ui.horizontal(|ui| {
                 if !whole {
                     if ui.small_button(format!("Run on all {frames} frames")).clicked() {
-                        self.engine.stop_slow(id);
+                        self.engine.stop_run(BoxId(id));
                         self.whole = Some(stack_key);
                         self.dirty = true;
                     }
@@ -2062,7 +2075,7 @@ fn response_plot(ui: &mut egui::Ui, p: &Pal, plot: &Plot, profile: Option<&Profi
 
 /// What to say about a slow layer's result on this frame. A layer without one passes its input
 /// through, which would otherwise look as if it had removed nothing.
-fn slow_note(name: &str, status: Option<SlowStatus>, wanted: bool) -> Option<String> {
+fn slow_note(name: &str, status: Option<RunStatus>, wanted: bool) -> Option<String> {
     match status {
         Some(x) if x.current && x.running && x.iterations == 0 => Some(format!("{name}: running")),
         Some(x) if x.current && x.running && !x.complete => Some(format!("{name}: preview, running")),
@@ -2122,14 +2135,16 @@ pub(crate) fn add_label(f: &dyn Filter) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, refit_left_out, slow_note};
+    use super::{LayerPanel, RunStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, refit_left_out, slow_note};
     use std::collections::HashMap;
     use crate::picture::compare::ViewMode;
 
     mod sizes {
         use super::super::{LayerPanel, Which};
         use fsb_engine::layers::ImageInfo;
-        use fsb_engine::layers::engine::{Probe, Published, Source};
+        use super::super::asking::{Arrived, Sent, Source, arrived};
+        use crate::picture::compare::Probe;
+        use fsb_engine::graph::{Data, Image, Part, Results, Shown, Stats, Values};
         use fsb_engine::layers::geometry::{Bin, Crop};
         use fsb_engine::layers::{Filter, Layer, Plane, Value};
         use fsb_engine::loader::Loaded;
@@ -2141,7 +2156,7 @@ mod tests {
             let data: Vec<f32> = (0..48).map(|v| v as f32).collect();
             let raw = Arc::new(Loaded { key, channel: 0, path: Default::default(), meta, data: Arc::new(data.clone()), nframes: 1, small: Vec::new(), small_wh: (0, 0), complete: true, shown_now: false, sorted: Vec::new(), hist: Vec::new(), hist_range: (0.0, 1.0), read_ms: 0.0, stats_ms: 0.0, version: 0 });
             let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
-            p.source = Some(Arc::new(Source { id: (key, 0, 0), version: 0, info: ImageInfo::of(&raw), plane: Plane::new(8, 6, data), path: Default::default() }));
+            p.source = Some(Arc::new(Source { id: (key, 0, 0), version: 0, info: ImageInfo::of(&raw), plane: Plane::new(8, 6, data), path: Default::default(), frames: 1 }));
             (p, raw)
         }
 
@@ -2154,12 +2169,16 @@ mod tests {
             p.add_row((key, 0), l)
         }
 
-        /// The engine's full result of a stack, as it hands it over.
-        fn result(p: &LayerPanel, plane: Plane) -> Published {
+        /// The engine's full result of a stack as it hands it over, read as the panel reads it.
+        fn result(p: &LayerPanel, plane: Plane) -> Arrived {
             let src = p.source.clone().unwrap();
             let st = p.list((src.id.0, 0));
             let info = fsb_engine::layers::infos(&st.layers, &src.info).pop().unwrap();
-            Published { source: src.id, version: 0, key: 77, content: 0, full: true, rect: [0, 0, info.w, info.h], info, plane, step: 1, sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)), ms: 0.0, at: std::time::Instant::now(), cached: false, work_ms: 0.0, passed_through: false, errors: Vec::new(), notes: Vec::new(), compare: None }
+            let image = Image { data: plane.data, w: plane.w, h: plane.h, frames: 1, part: Part::whole(plane.w, plane.h, 1), info: Arc::new(info), values: Values::counts() };
+            let stats = Stats { sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
+            let shown = Shown { picture: 0, ask: 0, key: 77, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 };
+            let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes: Vec::new(), ms: 0.0, at: std::time::Instant::now() };
+            arrived(&Sent { content: 0, plain: 0, src, stack: st, probe: None }, results).unwrap()
         }
 
         #[test]
@@ -2263,7 +2282,7 @@ mod tests {
 
     #[test]
     fn a_slow_layer_without_a_final_result_is_named() {
-        let st = |running, iterations, current, complete| Some(SlowStatus { running, iterations, current, complete });
+        let st = |running, iterations, current, complete| Some(RunStatus { running, iterations, current, complete });
         assert_eq!(slow_note("PCA", None, false).unwrap(), "PCA: not run");
         assert_eq!(slow_note("PCA", None, true), None);
         assert_eq!(slow_note("PCA", st(true, 0, true, false), false).unwrap(), "PCA: running");

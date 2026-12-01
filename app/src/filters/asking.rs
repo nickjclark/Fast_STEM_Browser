@@ -1,0 +1,468 @@
+//! What the Filters panel asks of the engine for the image on screen, and what comes back.
+//!
+//! A request is the file's own recipe (its graph as it is), the file as the one the browser is
+//! on, and one picture: what the main view shows. That is the end of the channel's list and,
+//! with a comparison, the list's two points being compared and their difference. The engine's
+//! results are read here into what the panel puts on screen.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, DataKind, FileId, Files, Graph, Image, OnScreen, OutRef, OutputDef, Picture, Request, Results, Shape, Shown, Values};
+use fsb_engine::layers::engine::display_stats;
+use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack};
+
+use super::LayerPanel;
+use crate::picture::compare::{Came, Probe};
+
+/// The image the filters work on: the frame on screen of one channel of a file.
+#[derive(Clone)]
+pub(crate) struct Source {
+    /// File key, channel, frame.
+    pub id: (u64, usize, usize),
+    /// What else the image depends on, 0 for a file's own pixels: a pixel size set by hand, or a
+    /// 4D-STEM file's detector. Results follow it; the frame stays the frame.
+    pub version: u64,
+    pub info: ImageInfo,
+    pub plane: Plane,
+    /// The file, to read its other channels.
+    pub path: PathBuf,
+    /// How many frames the channel has.
+    pub frames: usize,
+}
+
+/// The file on screen, as the engine reads it: the channel and frame the window holds are handed
+/// over as they are, and anything else of the file is read from it. A channel's key is the one
+/// the file's recipe knows it by.
+struct Held {
+    src: Arc<Source>,
+    keys: Vec<String>,
+}
+
+impl Files for Held {
+    fn outputs(&self, _: &FileId) -> Vec<(OutputDef, Shape)> {
+        let src = &self.src;
+        let name = |ch: usize, key: &String| src.info.channels.get(ch).unwrap_or(key).clone();
+        self.keys.iter().enumerate().map(|(ch, key)| (OutputDef { key: key.clone(), name: name(ch, key), kind: DataKind::Image }, Shape::Image { info: src.info.clone(), frames: src.frames, values: Values::counts() })).collect()
+    }
+    fn image(&self, _: &FileId, output: &str, frame: usize) -> Result<Plane, String> {
+        let src = &self.src;
+        let ch = self.keys.iter().position(|k| k == output).ok_or_else(|| format!("no channel {output}"))?;
+        if (ch, frame) == (src.id.1, src.id.2) {
+            return Ok(src.plane.clone());
+        }
+        let im = fsb_engine::reader::open(&src.path, ch)?;
+        let data = im.frames_range(fsb_engine::reader::channel_frame(im.frames, frame)?, 1)?;
+        Ok(Plane::new(im.w, im.h, data))
+    }
+}
+
+/// What is asked about the image on screen. Made again when the file's recipe or the image
+/// changes; the graph is copied only when the recipe has changed.
+pub(super) struct Asking {
+    /// The recipe's stamp, the image and how many channel keys its file had when this was made.
+    stamp: u64,
+    src: Arc<Source>,
+    keys: usize,
+    graph: Arc<Graph>,
+    files: Arc<dyn Files>,
+    file: FileId,
+    /// The image after each switched-on row of the channel's list, the file's own first.
+    points: Vec<OutRef>,
+    /// What a request for the list's end alone is identified by: the image and its switched-on
+    /// rows, whatever is compared.
+    pub plain: u64,
+}
+
+impl Asking {
+    /// A request for the list's result and, with `probe`, the image at its two points and their
+    /// difference.
+    fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<Probe>) -> Request {
+        let n = self.points.len() - 1;
+        let mut asks = vec![Asked::Output(self.points[n].clone())];
+        if let Some(p) = probe {
+            let (before, after) = (&self.points[p.before.min(n)], &self.points[p.after.min(n)]);
+            asks.extend([Asked::Output(before.clone()), Asked::Output(after.clone()), Asked::Difference(before.clone(), after.clone())]);
+        }
+        Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures: vec![Picture { asks, frame: self.src.id.2, on_screen }], small: Vec::new(), settled }
+    }
+
+    /// Where the row with this number is among the switched-on rows: its input is the point
+    /// there, and its output the next.
+    fn row(&self, layer: u64) -> Option<usize> {
+        self.points[1..].iter().position(|o| o.node == BoxId(layer))
+    }
+}
+
+/// A request sent, kept to read its results by.
+pub(super) struct Sent {
+    /// What its results carry (`Results::content`).
+    pub(super) content: u64,
+    /// [`Asking::plain`] when it was sent.
+    pub(super) plain: u64,
+    pub(super) src: Arc<Source>,
+    /// The channel's list then.
+    pub(super) stack: Arc<Stack>,
+    pub(super) probe: Option<Probe>,
+}
+
+/// How many requests are kept: those not yet answered differ only in what they compare.
+const SENT_KEPT: usize = 8;
+
+/// A request's results as the panel takes them: the list's result with what its rows said, and
+/// the versions of a comparison.
+pub(crate) struct Arrived {
+    /// The image it belongs to, and its version.
+    pub source: (u64, usize, usize),
+    pub version: u64,
+    /// Identifies the pixels at full size (same value = same pixels).
+    pub key: u64,
+    /// Identifies the request: the image and its switched-on rows.
+    pub content: u64,
+    /// False for a quick result.
+    pub full: bool,
+    pub plane: Plane,
+    /// The whole result at full size: its size and pixel size, which crop, bin and rotate change.
+    pub info: ImageInfo,
+    /// Region of the result it covers: x0, y0, x1, y1 in the result's pixels at full size.
+    pub rect: [usize; 4],
+    /// Full-size pixels per pixel of `plane`.
+    pub step: usize,
+    /// For the contrast, and a full result's 4 x 4 shrunk copy.
+    pub stats: graph::Stats,
+    /// When the engine handed it over.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub at: Instant,
+    /// Taken from what the engine kept, not worked out; and the time spent working it out.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub cached: bool,
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub work_ms: f64,
+    /// A slow row has no result for these settings yet, so it passed its input through: this is
+    /// not that row's result.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub passed_through: bool,
+    /// Rows that could not run (they pass their input through), with the reason.
+    pub errors: Vec<(u64, String)>,
+    /// What rows say about this result.
+    pub notes: Vec<(u64, String)>,
+    /// With a comparison: Before, After and their difference.
+    pub compare: Option<(Probe, [Option<Came>; 3])>,
+}
+
+/// `info` with the size of a full-size image `i`, if a row that should have changed the size
+/// failed and passed its input on. A quick result's size depends on rounding.
+fn own_size(info: ImageInfo, i: &Image, full: bool) -> ImageInfo {
+    if full && (i.w, i.h) != (info.w, info.h) { ImageInfo { w: i.w, h: i.h, ..info } } else { info }
+}
+
+/// The engine's results for a request, as the panel takes them. The first thing shown is the
+/// list's result, and with a comparison the next three are its two points and their difference.
+/// None when the list's result isn't there yet.
+pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
+    let src = &sent.src;
+    let mut shown: [Option<Shown>; 4] = Default::default();
+    for s in r.shown {
+        if let Some(place) = shown.get_mut(s.ask).filter(|_| s.picture == 0) {
+            *place = Some(s);
+        }
+    }
+    let [lead, before, after, residual] = shown;
+    let lead = lead?;
+    let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
+    let on: Vec<&Layer> = sent.stack.layers.iter().filter(|l| l.on).collect();
+    let infos = layers::infos(&sent.stack.layers, &src.info);
+    // Whether an image is a whole one at full size, not a region of it: a region is only worked
+    // on where no row changes the size, and is then smaller than the file's image.
+    let resized = infos.iter().any(|i| (i.w, i.h, i.scale) != (src.info.w, src.info.h, src.info.scale));
+    let at_full = |i: &Image| i.part.step == 1 && (resized || (i.w, i.h) == (src.plane.w, src.plane.h));
+    let state = |l: &Layer| r.boxes.iter().find(|b| b.node == BoxId(l.id));
+    let passed_through = on.iter().any(|l| l.filter.slow() && state(l).is_some_and(|b| b.passed));
+    let notes = on.iter().filter_map(|l| state(l)?.note.clone().map(|m| (l.id, m))).collect();
+    let of = |plane: Plane, info: ImageInfo, rect: [usize; 4], step: usize, stats: graph::Stats, errors: Vec<(u64, String)>, compare| Arrived {
+        source: src.id,
+        version: src.version,
+        key,
+        content: sent.plain,
+        full,
+        plane,
+        info,
+        rect,
+        step,
+        stats,
+        at: r.at,
+        cached,
+        work_ms,
+        passed_through,
+        errors,
+        notes,
+        compare,
+    };
+    let i = match lead.data {
+        Ok(Data::Image(i)) => i,
+        // After a crash outside any one row: the image without its filters, and the reason.
+        Err(Absent::Failed(m)) if m == graph::CRASHED => {
+            let plane = src.plane.clone().owned();
+            let (sorted, hist, hist_range) = display_stats(&plane.data, 1 << 18);
+            let stats = graph::Stats { sorted, hist, hist_range, small: fsb_engine::loader::shrink4(&plane.data, plane.w, plane.h, 1) };
+            let errors = on.first().map(|l| (l.id, m)).into_iter().collect();
+            return Some(of(plane, src.info.clone(), [0, 0, src.info.w, src.info.h], 1, stats, errors, None));
+        }
+        _ => return None,
+    };
+    // A version of a comparison is an image with its statistics.
+    let side = |s: Option<Shown>, info: &ImageInfo| {
+        let s = s?;
+        let (Ok(Data::Image(i)), Some(_)) = (&s.data, &s.stats) else { return None };
+        Some(Came { info: own_size(info.clone(), i, at_full(i)), shown: s })
+    };
+    let compare = sent.probe.and_then(|probe| {
+        let (b, a) = (probe.before.min(on.len()), probe.after.min(on.len()));
+        Some((probe, [Some(side(before, &infos[b])?), Some(side(after, &infos[a])?), side(residual, &infos[a])]))
+    });
+    // The result's own size and pixel size, and the whole of it in its own pixels. A region is
+    // in the file's pixels, which are then the result's.
+    let info = own_size(infos.last().cloned().unwrap_or_else(|| src.info.clone()), &i, at_full(&i));
+    let whole = i.part.step != 1 || at_full(&i);
+    let rect = if whole { [0, 0, info.w, info.h] } else { i.part.rect };
+    let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).collect();
+    Some(of(i.frame(0), info, rect, i.part.step, lead.stats?, errors, compare))
+}
+
+/// Rotationally averaged power spectrum of a row's input.
+pub(crate) struct Profile {
+    /// Identifies the input it was made from.
+    pub key: u64,
+    /// Spatial frequency, cycles per pixel.
+    pub freq: Vec<f32>,
+    /// log10 of the mean power.
+    pub power: Vec<f32>,
+}
+
+/// The latest radial FFT, and whether one is being worked out.
+#[derive(Default)]
+pub(super) struct Profiles {
+    latest: Mutex<Option<Arc<Profile>>>,
+    busy: AtomicBool,
+}
+
+impl LayerPanel {
+    /// What to ask about this image, or None if its channel has no list.
+    pub(super) fn asking(&self, src: &Arc<Source>) -> Option<Arc<Asking>> {
+        let k = (src.id.0, src.id.1);
+        let r = self.recipes.get(&k.0)?;
+        let keys = self.channel_keys(k.0);
+        let last = self.asking.borrow().clone();
+        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len()) {
+            return Some(a.clone());
+        }
+        let points = self.points(k)?;
+        // The graph is copied when the recipe has changed, not when only the image has.
+        let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
+        let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
+        let files: Arc<dyn Files> = Arc::new(Held { src: src.clone(), keys: keys.to_vec() });
+        let mut a = Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: 0 };
+        a.plain = graph::content_of(a.request(None, false, None));
+        let a = Arc::new(a);
+        *self.asking.borrow_mut() = Some(a.clone());
+        Some(a)
+    }
+
+    /// Asks the engine for this image's list and, with a comparison on, its two points and their
+    /// difference. `settled`: the settings have stopped changing, so the full-size result can
+    /// start at once. Gives what identifies the request without its comparison; None, and
+    /// nothing is asked, if the channel has no list.
+    pub(super) fn ask(&mut self, src: &Arc<Source>, settled: bool) -> Option<u64> {
+        let a = self.asking(src)?;
+        let probe = self.cmp.probe;
+        let content = self.engine.submit(a.request(self.view, settled, probe));
+        self.sent.retain(|s| s.content != content);
+        self.sent.insert(0, Arc::new(Sent { content, plain: a.plain, src: src.clone(), stack: self.list((src.id.0, src.id.1)), probe }));
+        self.sent.truncate(SENT_KEPT);
+        Some(a.plain)
+    }
+
+    /// The engine's newest results since the last call, if they answer a request still kept and
+    /// its list's result is there.
+    pub(super) fn answer(&self) -> Option<Arrived> {
+        let r = self.engine.poll()?;
+        let sent = self.sent.iter().find(|s| s.content == r.content)?;
+        arrived(sent, r)
+    }
+
+    /// The key a full-size result of this image's list carries right now, counting how far its
+    /// slow rows have got.
+    pub(super) fn result_key(&self, src: &Arc<Source>) -> Option<u64> {
+        let a = self.asking(src)?;
+        Some(self.engine.name_of(&a.graph, &a.files, Some(&a.file), a.points.last()?, src.id.2))
+    }
+
+    /// The image at a point of the list, if the engine still keeps it: the file's own at 0.
+    fn held(&self, src: &Source, at: usize, key: u64) -> Option<Plane> {
+        if at == 0 {
+            return Some(src.plane.clone());
+        }
+        match self.engine.kept(key)? {
+            Data::Image(i) => Some(i.frame(0)),
+            _ => None,
+        }
+    }
+
+    /// A row's input and, if it has been worked out at full size, its output. None if the row is
+    /// switched off or its input isn't there yet.
+    pub(super) fn layer_planes(&self, src: &Arc<Source>, layer: u64) -> Option<(Plane, Option<Plane>)> {
+        let a = self.asking(src)?;
+        let i = a.row(layer)?;
+        let keys = self.engine.names_of(&a.graph, &a.files, Some(&a.file), &a.points[i..i + 2], src.id.2);
+        let input = self.held(src, i, keys[0])?;
+        Some((input, self.held(src, i + 1, keys[1])))
+    }
+
+    /// The radial FFT of a row's input, for its plot. Gives the latest one straight away and, if
+    /// the input has changed, works out the new one in the background.
+    pub(super) fn profile_for(&self, src: &Arc<Source>, layer: u64) -> Option<Arc<Profile>> {
+        let have = self.last_profile();
+        let Some((a, i)) = self.asking(src).and_then(|a| a.row(layer).map(|i| (a, i))) else { return have };
+        let key = self.engine.name_of(&a.graph, &a.files, Some(&a.file), &a.points[i], src.id.2);
+        if have.as_ref().is_none_or(|p| p.key != key) {
+            if let Some(plane) = self.held(src, i, key) {
+                if !self.profiles.busy.swap(true, Ordering::AcqRel) {
+                    let (profiles, woken) = (self.profiles.clone(), self.engine.waker());
+                    self.engine.spawn(move || {
+                        let (freq, power) = layers::spectral::radial_power(&plane.data, plane.w, plane.h);
+                        *profiles.latest.lock().unwrap() = Some(Arc::new(Profile { key, freq, power }));
+                        profiles.busy.store(false, Ordering::Release);
+                        woken();
+                    });
+                }
+            }
+        }
+        have
+    }
+
+    /// The radial FFT most recently worked out.
+    pub(super) fn last_profile(&self) -> Option<Arc<Profile>> {
+        self.profiles.latest.lock().unwrap().clone()
+    }
+
+    /// Stop the slow rows running on any frame of this file's channel. Their latest results stay
+    /// in use if the rows come back.
+    pub(super) fn stop_slow_of(&self, k: (u64, usize)) {
+        if let Some(key) = self.channel_keys(k.0).get(k.1) {
+            self.engine.stop_runs_of(k.0, key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fsb_engine::layers::video::process_plane;
+    use fsb_engine::layers::{NoChannels, Stop, Value};
+    use std::time::Duration;
+
+    const W: usize = 64;
+    const H: usize = 48;
+
+    fn source(frame: usize) -> Arc<Source> {
+        let data: Vec<f32> = (0..W * H).map(|i| ((i % W) as f32 * 0.37).sin() * 40.0 + ((i / W) * (frame + 1)) as f32 + (i % 7) as f32).collect();
+        let info = ImageInfo { w: W, h: H, scale: Some(0.1), unit: "nm".into(), channels: vec!["HAADF".into(), "BF".into()], ..Default::default() };
+        Arc::new(Source { id: (1, 1, frame), version: 0, info, plane: Plane::new(W, H, data), path: PathBuf::new(), frames: 3 })
+    }
+
+    /// The list run as a line of boxes on the image, with no engine.
+    fn by_list(src: &Source, layers: &[Layer]) -> Vec<f32> {
+        process_plane(src.plane.clone(), &src.info, layers, &NoChannels, &Stop::never(), false, true).unwrap().0.to_vec()
+    }
+
+    fn pixels(c: &Option<Came>) -> Vec<f32> {
+        match &c.as_ref().unwrap().shown.data {
+            Ok(Data::Image(i)) => i.frame(0).data.to_vec(),
+            _ => panic!("not an image"),
+        }
+    }
+
+    /// The full-size results of what was last asked.
+    fn full(p: &LayerPanel) -> Arrived {
+        let t = Instant::now();
+        loop {
+            if let Some(r) = p.answer().filter(|r| r.full) {
+                return r;
+            }
+            assert!(t.elapsed() < Duration::from_secs(30), "no full result");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_file_s_recipe_asked_as_it_is_gives_what_its_channel_s_list_gives() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(2);
+        let k = (src.id.0, src.id.1);
+        p.know_channels(k.0, &src.info.channels);
+        assert!(p.asking(&src).is_none() && p.ask(&src, true).is_none(), "a channel with no list has nothing to ask");
+        // Gaussian, Median switched off, Sobel, and a Blend with Gaussian's result.
+        let layer = |id: &str| Layer::new(p.reg.get(id).unwrap(), &src.info);
+        let (gaussian, mut median, sobel, mut blend) = (layer("gaussian"), layer("median"), layer("sobel"), layer("blend"));
+        median.on = false;
+        blend.params[0] = Value::Choice(1);
+        let layers = vec![gaussian, median, sobel, blend];
+        // Another channel of the file has a list of its own in the same recipe.
+        p.add_row((k.0, 0), layer("median"));
+        for l in &layers {
+            p.add_row(k, l.clone());
+        }
+        // The list's result alone.
+        let content = p.ask(&src, true).unwrap();
+        let r = full(&p);
+        assert_eq!((r.source, r.version, r.content, r.step, r.rect), (src.id, 0, content, 1, [0, 0, W, H]));
+        assert_eq!(r.plane.data.to_vec(), by_list(&src, &layers));
+        assert!(r.errors.is_empty() && r.compare.is_none());
+        assert_eq!(p.result_key(&src), Some(r.key));
+        // With a comparison: after one switched-on row and after all three, and their difference.
+        let probe = Probe { before: 1, after: 3 };
+        p.cmp.set_probe(Some(probe));
+        assert_eq!(p.ask(&src, true), Some(content), "what is compared is not part of what identifies the rows");
+        let r = full(&p);
+        let (came, sides) = r.compare.unwrap();
+        let (before, after) = (by_list(&src, &layers[..1]), by_list(&src, &layers));
+        assert_eq!((came, r.plane.data.to_vec()), (probe, after.clone()));
+        assert_eq!(pixels(&sides[0]), before);
+        assert_eq!(pixels(&sides[1]), after);
+        assert_eq!(pixels(&sides[2]), before.iter().zip(&after).map(|(b, a)| b - a).collect::<Vec<f32>>());
+        // A row's input and output are those: Sobel reads what Gaussian made.
+        let (input, output) = p.layer_planes(&src, layers[2].id).unwrap();
+        assert_eq!(input.data.to_vec(), before);
+        assert_eq!(output.unwrap().data.to_vec(), by_list(&src, &layers[..3]));
+        assert!(p.layer_planes(&src, layers[1].id).is_none(), "a row switched off has none");
+        let (first, _) = p.layer_planes(&src, layers[0].id).unwrap();
+        assert_eq!(first.data.to_vec(), src.plane.data.to_vec());
+    }
+
+    #[test]
+    fn the_graph_is_copied_when_the_recipe_changes_and_not_when_the_image_does() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(0);
+        let k = (src.id.0, src.id.1);
+        p.know_channels(k.0, &src.info.channels);
+        let id = p.add_row(k, Layer::new(p.reg.get("gaussian").unwrap(), &src.info));
+        let first = p.asking(&src).unwrap();
+        assert!(Arc::ptr_eq(&first, &p.asking(&src).unwrap()), "asked again with nothing changed, it is the same one");
+        // Another frame: the same graph, another request.
+        let next = source(1);
+        let moved = p.asking(&next).unwrap();
+        assert!(Arc::ptr_eq(&first.graph, &moved.graph));
+        assert_ne!(first.plain, moved.plain);
+        // A setting changed: the graph as it is now.
+        p.set_param(k, id, 0, Value::Num(3.0));
+        let changed = p.asking(&next).unwrap();
+        assert!(!Arc::ptr_eq(&moved.graph, &changed.graph));
+        assert_ne!(moved.plain, changed.plain);
+        // A row switched off: the list's result is asked where the last switched-on row leaves.
+        assert_eq!(changed.points.len(), 2);
+        p.switch_row(k, id, false);
+        assert_eq!(p.asking(&next).unwrap().points.len(), 1);
+    }
+}

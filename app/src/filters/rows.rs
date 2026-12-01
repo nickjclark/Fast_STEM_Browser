@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use fsb_engine::graph::BoxId;
 use fsb_engine::layers::{Filter, ImageInfo, Kind, ParamDef, Params};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
@@ -79,13 +80,13 @@ impl App {
             // A slow layer's Run or Stop, and its progress.
             let mut right = del.left() - 3.0;
             if l.filter.slow() {
-                let status = self.layers.engine.slow_status(*id);
+                let status = self.layers.engine.run_status(BoxId(*id));
                 let running = status.is_some_and(|x| x.running && x.current);
                 let b = Rect::from_min_max(Pos2::new(right - 40.0, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
                 let button = egui::Button::new(RichText::new(if running { "Stop" } else { "Run" }).size(11.0));
                 if ui.put(b, button).clicked() {
                     if running {
-                        self.layers.engine.stop_slow(*id);
+                        self.layers.engine.stop_run(BoxId(*id));
                     } else {
                         self.layers.slow_issued.remove(id);
                         self.layers.slow_want.insert(*id);
@@ -95,7 +96,7 @@ impl App {
                 if running {
                     // Moving while it runs: it redrew only when the mouse moved.
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-                    let fraction = self.layers.engine.slow_detail(*id).map_or(0.0, |x| x.1);
+                    let fraction = self.layers.engine.run_detail(BoxId(*id)).map_or(0.0, |x| x.1);
                     let y = rect.bottom() - 1.0;
                     ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(2.0, p.line2));
                     ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.left() + rect.width() * fraction, y)], Stroke::new(2.0, p.accent));
@@ -107,9 +108,9 @@ impl App {
             let name = clip.layout_no_wrap(l.filter.name().to_string(), egui::FontId::proportional(12.5), if l.on { p.text } else { p.text3 });
             let name_w = name.size().x;
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
-            let has_run = l.filter.slow() && self.layers.engine.slow_status(*id).is_some();
+            let has_run = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some();
             let arrival = self.layers.follow.row_note(&l, has_run, self.layers.slow_want.contains(id));
-            let running = l.filter.slow().then(|| self.layers.engine.slow_stage(*id)).flatten();
+            let running = l.filter.slow().then(|| self.layers.engine.run_stage(BoxId(*id))).flatten();
             let (sub, col) = match (self.layers.errors.get(id), arrival, running) {
                 (Some(e), _, _) => (e.clone(), p.warn),
                 (None, Some(t), _) => (t.to_string(), p.warn),

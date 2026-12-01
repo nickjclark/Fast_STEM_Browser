@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use fsb_engine::layers::engine::Published;
+use crate::filters::asking::Arrived;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static LOG: Mutex<Log> = Mutex::new(Log::new());
@@ -112,7 +112,7 @@ pub(crate) fn sent(content: impl FnOnce() -> u64, settled: bool) {
 }
 
 /// T2 and T3: the window took a result.
-pub(crate) fn got(p: &Published, version: u64) {
+pub(crate) fn got(p: &Arrived, version: u64) {
     with(|l| {
         let g = Got { content: p.content, key: p.key, full: p.full, cached: p.cached, passed_through: p.passed_through, errors: !p.errors.is_empty(), work_ms: p.work_ms, version, t2: p.at, t3: Instant::now() };
         l.got.push(g);

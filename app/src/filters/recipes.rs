@@ -174,6 +174,23 @@ impl LayerPanel {
         Some(OutRef::new(file_box(self.recipes.get(&k.0)?)?, key))
     }
 
+    /// A file's channel keys in its recipe, in the channels' order.
+    pub(super) fn channel_keys(&self, file: u64) -> &[String] {
+        self.keys.get(&file).map_or(&[], |keys| keys.as_slice())
+    }
+
+    /// The image after each switched-on row of a channel's list, the file's own first: where the
+    /// list's result and the two sides of a comparison are asked for. None if the channel has no
+    /// list.
+    pub(super) fn points(&self, k: (u64, usize)) -> Option<Vec<OutRef>> {
+        let channel = self.channel_out(k)?;
+        let r = self.recipes.get(&k.0)?;
+        let g = r.graph();
+        let rows = g.route(r.end_of(&channel)?).rows;
+        let on = rows.into_iter().filter(|row| g.node(row.node).is_some_and(|n| n.on)).map(|row| OutRef { node: row.node, output: row.leaves_by });
+        Some(std::iter::once(channel).chain(on).collect())
+    }
+
     /// For a change: the channel's output, with the file's recipe, the channel's key and its
     /// list made if they weren't there. A channel whose name isn't known is keyed by its place.
     fn open_list(&mut self, k: (u64, usize)) -> Option<OutRef> {

@@ -121,14 +121,13 @@ impl App {
                 // Wait for the final result on screen, and its FFT when the pane is open.
                 let id = self.layers.selected.unwrap();
                 let name = self.layers.reg.filters[sc.filter].id();
-                let layers = self.layers.list(k).layers.clone();
-                let content = Engine::content_of(&src, &layers);
-                let key = sc.slow.then(|| self.layers.engine.result_key(&src, &layers));
-                let complete = !sc.slow || self.layers.engine.slow_status(id).is_some_and(|s| s.complete);
+                let content = self.layers.asking(&src).map_or(0, |a| a.plain);
+                let key = sc.slow.then(|| self.layers.result_key(&src)).flatten();
+                let complete = !sc.slow || self.layers.engine.run_status(BoxId(id)).is_some_and(|s| s.complete);
                 let fft = self.fft.asked.as_ref().is_some_and(|a| !a.is_empty());
                 let image_key = |k: u64| k | RESULT_BIT;
                 // A slow layer's run that ended in an error (Noise2Void without a model).
-                let slow_error = if sc.slow { self.layers.engine.slow_detail(id).and_then(|d| d.2) } else { None };
+                let slow_error = if sc.slow { self.layers.engine.run_detail(BoxId(id)).and_then(|d| d.2) } else { None };
                 let (done, errors) = trace::peek(|l| {
                     let f = trace::final_of(l, content, image_key, key);
                     let fft_ok = !fft || f.is_some_and(|(g, _)| l.fft_shown.iter().any(|d| d.0 == image_key(g.key)));
@@ -278,7 +277,7 @@ impl App {
             }
             18 if sc.events.is_empty() && el > 0.6 => {
                 let v = self.layers.list(k).layers[0].params[2].num();
-                let profile = self.layers.engine.profile_for(&src, &self.layers.list(k).layers, self.layers.list(k).layers[0].id).is_some_and(|q| !q.power.is_empty());
+                let profile = self.layers.profile_for(&src, self.layers.list(k).layers[0].id).is_some_and(|q| !q.power.is_empty());
                 sc.res.insert("fft_plot_cutoff_drag".into(), json!({"period_before": sc.value0, "period_after": v, "ok": v > sc.value0, "radial_fft_drawn": profile, "full_result_after_release": self.layers.settled()}));
                 // The band's slider: its upper handle dragged right, past the end of the track. The
                 // sections above the filters are folded, as a user would, so that it is in view.
@@ -655,8 +654,8 @@ impl App {
             }
             47 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let done = self.layers.engine.slow_status(id).is_some_and(|x| x.complete && !x.running);
-                let scree = self.layers.engine.slow_detail(id).map_or(0, |d| d.0.scree.len());
+                let done = self.layers.engine.run_status(BoxId(id)).is_some_and(|x| x.complete && !x.running);
+                let scree = self.layers.engine.run_detail(BoxId(id)).map_or(0, |d| d.0.scree.len());
                 let plot = places::get("component_plot");
                 if let (true, Some(r)) = (done && scree > 4 && el > 0.5, plot) {
                     // The handle dragged to three components.
@@ -1022,8 +1021,8 @@ impl App {
         let Some(src) = self.layers.source.clone() else { return el > 25.0 };
         let k = (src.id.0, src.id.1);
         let Some(id) = self.layers.stack(k).and_then(|x| x.layers.iter().find(|l| l.filter.slow()).map(|l| l.id)) else { return el > 25.0 };
-        let status = self.layers.engine.slow_status(id);
-        let detail = self.layers.engine.slow_detail(id);
+        let status = self.layers.engine.run_status(BoxId(id));
+        let detail = self.layers.engine.run_detail(BoxId(id));
         let frames = s.nframes;
         match b.step {
             0 => {
@@ -1081,11 +1080,11 @@ impl App {
                 }
             }
             3 if el > 0.6 => {
-                let st = self.layers.engine.slow_status(id);
+                let st = self.layers.engine.run_status(BoxId(id));
                 b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.frame)}));
                 // The button: run on the whole video.
                 let layers = self.layers.list(k).layers.clone();
-                self.layers.engine.stop_slow(id);
+                self.layers.engine.stop_run(BoxId(id));
                 self.layers.whole = Some(video::stack_key(k, &layers));
                 self.layers.dirty = true;
                 b.t = Instant::now();

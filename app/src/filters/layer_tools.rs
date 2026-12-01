@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use fsb_engine::graph::BoxId;
 use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, WeakData, pca_layer};
 use fsb_engine::task::{Poll, Task};
@@ -145,8 +146,7 @@ impl App {
         let planes = if self.layers.source_stale {
             None
         } else {
-            let layers = self.layers.stack(o.k).map(|s| s.layers.clone()).unwrap_or_default();
-            self.layers.engine.layer_planes(&src, &layers, o.id)
+            self.layers.layer_planes(&src, o.id)
         };
         if let Some(step) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.step) {
             step(self, ctx, planes.as_ref().map(|x| &x.0));
@@ -157,7 +157,7 @@ impl App {
     /// Collect the tool's data, and ask for it again if what it depends on has changed. It is
     /// worked out on a thread of its own.
     fn update_data(&mut self, ctx: &egui::Context, o: &OpenLayer, source: (u64, usize, usize), planes: Option<&(Plane, Option<Plane>)>) {
-        let running = o.filter.slow() && self.layers.engine.slow_status(o.id).is_some_and(|s| s.running);
+        let running = o.filter.slow() && self.layers.engine.run_status(BoxId(o.id)).is_some_and(|s| s.running);
         let tool = &mut self.layers.extras;
         if let Some(j) = &mut tool.data_job {
             let ended = match j.work.poll() {
@@ -262,7 +262,7 @@ impl App {
     /// A variance plot from the last run, and the components as the first group of the tool's
     /// pictures: they go together in the component bar.
     fn has_component_bar(&self, id: u64, shown: &ShownData) -> bool {
-        let scree = self.layers.engine.slow_detail(id).is_some_and(|d| !d.0.scree.is_empty());
+        let scree = self.layers.engine.run_detail(BoxId(id)).is_some_and(|d| !d.0.scree.is_empty());
         scree && shown.data.tiles.first().is_some_and(|g| g.tiles.first().is_some_and(|t| t.keep.is_some()))
     }
 
@@ -276,7 +276,7 @@ impl App {
         if !self.has_component_bar(o.id, &shown) {
             return None;
         }
-        let (report, _, _) = self.layers.engine.slow_detail(o.id)?;
+        let (report, _, _) = self.layers.engine.run_detail(BoxId(o.id))?;
         let chosen = o.vals.get(pca_layer::COMPONENTS_PARAM).map_or(f64::NAN, |v| v.num());
         let kept = if chosen.is_nan() { report.used } else { chosen as usize };
         let g = shown.data.tiles.first();
@@ -330,7 +330,7 @@ impl App {
         // A click on a component works as a click on the plot.
         let kept = {
             let chosen = o.vals.get(pca_layer::COMPONENTS_PARAM).map_or(f64::NAN, |v| v.num());
-            if chosen.is_nan() { self.layers.engine.slow_detail(o.id).map_or(0, |d| d.0.used) } else { chosen as usize }
+            if chosen.is_nan() { self.layers.engine.run_detail(BoxId(o.id)).map_or(0, |d| d.0.used) } else { chosen as usize }
         };
         let mut picked = None;
         if let Some(m) = &shown.data.marks {
