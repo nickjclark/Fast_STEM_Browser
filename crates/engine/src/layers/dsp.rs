@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 use realfft::num_complex::Complex;
-use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use realfft::{ComplexToReal, RealToComplex};
 
 use super::{Cancelled, Stop};
 
@@ -998,14 +998,13 @@ struct DctBuf {
 
 impl Dct {
     fn get(n: usize) -> Arc<Dct> {
-        type Plans = (RealFftPlanner<f32>, HashMap<usize, Arc<Dct>>);
-        static PLANS: OnceLock<Mutex<Plans>> = OnceLock::new();
-        let mut g = PLANS.get_or_init(|| Mutex::new((RealFftPlanner::new(), HashMap::new()))).lock().unwrap();
-        if let Some(d) = g.1.get(&n) {
+        static KEPT: OnceLock<Mutex<HashMap<usize, Arc<Dct>>>> = OnceLock::new();
+        let mut g = KEPT.get_or_init(Default::default).lock().unwrap();
+        if let Some(d) = g.get(&n) {
             return d.clone();
         }
-        let r2c = g.0.plan_fft_forward(n);
-        let c2r = g.0.plan_fft_inverse(n);
+        let plans = crate::fft::real_plan(n);
+        let (r2c, c2r) = (plans.r2c.clone(), plans.c2r.clone());
         let tw = (0..=n / 2)
             .map(|k| {
                 let a = -std::f64::consts::PI * k as f64 / (2.0 * n as f64);
@@ -1013,7 +1012,7 @@ impl Dct {
             })
             .collect();
         let d = Arc::new(Dct { n, r2c, c2r, tw });
-        g.1.insert(n, d.clone());
+        g.insert(n, d.clone());
         d
     }
 
