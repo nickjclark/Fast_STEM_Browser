@@ -42,6 +42,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`picture/pane.rs`); never pick a number |
 | **A tool used with the mouse on the image or the FFT** | `tools/overlays.rs`: one line in each list it needs. Rulers and spot marks are in `tools/marks.rs`, the FFT region in `tools/region.rs` |
 | Rectangles, circles and polygons for every region tool (measuring, the FFT region), Bragg's apertures, boxes and polygons, and Strain's reference area | `tools/overlays/shapes.rs` |
+| What a tool draws over an image or an FFT, as a list of marks (`Mark`, `Marks`): one painter for the screen, `paint_on_screen`, and one for copied and exported pictures, `paint_on_canvas` in `out/pane_export.rs`. A tool gives its marks from a function (`bragg_marks`, `fft_mask_marks`, `gpa_reference_marks`), which the picture's panel asks too. Bragg, the FFT filter's mask and Strain's reference area are drawn this way; measuring, rulers, spot marks and the FFT region are not yet, and have their own drawing in both places | `tools/overlays/scene.rs` |
 | Measuring and its panel under the image, Set scale | `tools/measure_ui.rs` |
 | Round numbers and their labels on a plot's axes (a tool's charts, the line profile, the 4D pattern's profiles) | `axis.rs` |
 | Undo and Redo, each image its own history | `history.rs` |

@@ -846,6 +846,10 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
 
 - They show what the pane shows: its view, colour map, min, max, gamma, Normal or Log, Cartesian
   or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
+- What the selected filter draws is in them too: the FFT peak mask's apertures and moiré crosses
+  (not the removed apertures, which are crossed through on screen), the FFT filter's darkened
+  parts and rings unless hidden, and Strain (GPA)'s reference area. A log-polar FFT has none of
+  these, as on screen.
 - **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
   the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
 - **Copy image** copies the image in the main area alone, as on screen, with its scale bar: for a
