@@ -374,6 +374,35 @@ pub(crate) fn is_4d(l: &Loaded) -> bool {
 }
 
 impl App {
+    /// Nothing is being read, prepared or made for the 4D view, at the held size or again at
+    /// full size, and the image is the one chosen (for `--screenshot`).
+    #[cfg(feature = "dev")]
+    pub(crate) fn fourd_settled(&self) -> bool {
+        let f = &self.fourd;
+        let Some(s) = self.shown.as_ref().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key)) else { return true };
+        if !f.shows(s) {
+            // A 4D file just shown is opened on the next frame.
+            return !is_4d(s);
+        }
+        if !f.s.settled() || f.image_job.is_some() || f.com_job.is_some() || f.int_job.is_some() || f.pick_job.is_some() || f.early_job.is_some() || f.full_job.iter().any(|j| j.is_some()) {
+            return false;
+        }
+        // Nothing held: the file couldn't be read, and says so.
+        if f.s.held.is_none() {
+            return true;
+        }
+        let (image, field) = match f.s.source {
+            Source::Detector => (f.made.as_ref().is_some_and(|(i, _)| *i == f.active), true),
+            Source::Com(_) | Source::Dpc(_) => (f.com_shown.is_some(), true),
+            Source::Component(c) => (f.shown_comp == Some(c), false),
+            Source::Ssb => (f.s.ssb_shown, false),
+        };
+        // Beside a binned copy, the image and a rectangle's sum are made again at full size.
+        let made = |i: usize| f.full_want[i].as_ref().is_some_and(|(k, _)| f.full_done[i].as_ref().is_some_and(|(d, _)| d == k));
+        let several = f.pick.is_some_and(|r| r[2].saturating_sub(r[0]) * r[3].saturating_sub(r[1]) > 1);
+        image && (f.s.twin().is_none() || ((!field || made(0)) && (!several || made(1))))
+    }
+
     /// Once a frame: start reading a newly shown 4D file, take in what was read and made in the
     /// background (`Session::step`), and keep the scan image in step with the chosen detector.
     pub(crate) fn fourd_step(&mut self, ctx: &egui::Context) {

@@ -24,6 +24,8 @@ pub(crate) struct DevArgs {
     pub(crate) save_to: Option<PathBuf>,
     pub(crate) save_original: bool,
     pub(crate) save_all: bool,
+    /// Frames drawn as fast as they are made, not at the screen's rate.
+    pub(crate) unpaced: bool,
 }
 
 impl DevArgs {
@@ -83,11 +85,12 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--save-to" => d.save_to = path(),
         "--save-original" => d.save_original = true,
         "--save-all" => d.save_all = true,
+        "--unpaced" => d.unpaced = true,
         _ => return Ok(None),
     }
     let takes_value = !matches!(
         opt,
-        "--recursive" | "--list" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--save-original" | "--save-all"
+        "--recursive" | "--list" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--save-original" | "--save-all" | "--unpaced"
     );
     Ok(Some(usize::from(takes_value)))
 }

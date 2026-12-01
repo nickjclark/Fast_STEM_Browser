@@ -746,6 +746,18 @@ impl LayerPanel {
     pub(crate) fn tool_busy(&self) -> bool {
         self.extras.bragg.job.is_some() || self.extras.data_job.is_some()
     }
+
+    /// The filters have run on every frame of the series `s` that they keep, where they run on
+    /// the whole of it (for `--screenshot`).
+    pub(crate) fn video_settled(&self, s: &Loaded) -> bool {
+        let Some(src) = self.source.as_ref().filter(|x| (x.id.0, x.id.1) == (s.key, s.channel)) else { return true };
+        let file = (src.id.0, src.id.1);
+        let Some(st) = self.stacks.get(&file).filter(|st| st.active() > 0) else { return self.video_key.is_none() };
+        if s.nframes < 2 || !s.complete || !self.runs_as_video(file, &st.layers) {
+            return true;
+        }
+        self.video_key == Some(video::stack_key(file, &st.layers)) && self.video.status().is_some_and(|x| x.finished)
+    }
 }
 
 pub(crate) fn click_events(p: Pos2) -> Vec<Vec<egui::Event>> {
