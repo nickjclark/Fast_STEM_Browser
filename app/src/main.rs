@@ -40,10 +40,9 @@ mod spectrum;
 mod style;
 mod tools;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,7 +53,7 @@ use fsb_engine::thumb::{Cache, ThumbMeta};
 use fsb_engine::{Colormap, fmt_len};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions};
 use eframe::egui_wgpu::{self, wgpu};
-use browse::nav::{ListReq, ListRes, Place};
+use browse::nav::ListRes;
 use routing::{Action, Arrow, ArrowsOn, clicked_area, route, step_selection};
 use args::{Args, parse_args, strip_unc};
 use style::Pal;
@@ -120,80 +119,18 @@ struct App {
     pal: Pal,
     args: Args,
     ctx: egui::Context,
-    sched: Scheduler,
     loader: Loader,
     uploaded: picture::view::Uploaded,
     gpu: picture::view::Gpu,
-    list_tx: Sender<ListReq>,
-    list_rx: Receiver<ListRes>,
 
-    // browser
-    folder: Option<PathBuf>,
-    path_text: String,
-    recursive: bool,
-    files: Vec<Arc<Entry>>,
-    order: Vec<usize>,
-    /// Subfolders of the open folder, and those the filter lets through.
-    all_dirs: Vec<PathBuf>,
-    dirs: Vec<PathBuf>,
-    /// The subfolder picked out with a click (Enter opens it).
-    sel_dir: Option<PathBuf>,
-    back: Vec<Place>,
-    forward: Vec<Place>,
-    /// Where a move still being listed started from, and the place to restore when it arrives.
-    from: Option<Place>,
-    restore: Option<Place>,
-    /// Number of the latest folder request; older answers are ignored.
-    open_gen: u64,
-    loading: bool,
-    list_error: Option<String>,
-    /// The folder shown can't be read just now: the listing stays, and it is tried again.
-    list_warning: Option<String>,
-    picking: Option<fsb_engine::task::Task<Option<PathBuf>>>,
-    /// Rows on screen (folders and images), the scroll position, and one to go back to.
-    view_rows: std::ops::Range<usize>,
-    scroll_y: f32,
-    restore_scroll: Option<f32>,
-    /// The folder being opened is the one remembered from last time: if it has gone, say nothing.
-    quiet_open: bool,
+    /// The file browser: the folder open, its files, their small pictures and the selection.
+    browser: browse::Browser,
     prefs: prefs::Prefs,
-    filter: String,
-    /// The browser's metadata filter: the value a file must have.
-    meta_want: Option<browse::meta_filter::Want>,
-    /// What each file's thumbnail read, kept when its picture is dropped, for the metadata filter.
-    metas: HashMap<u64, ThumbMeta>,
-    /// A file's metadata arrived while the metadata filter is on: list again.
-    metas_new: bool,
-    sort: browse::browser::Sort,
-    /// Files ticked in the browser, for Batch: for the session only, nothing is written.
-    ticked: std::collections::HashSet<PathBuf>,
-    /// The browser shows only the ticked files.
-    only_ticked: bool,
     batch: out::batch::Batch,
     figure: out::figure::Figure,
     video_out: out::video_out::VideoOut,
-    tiles: HashMap<u64, Tile>,
-    grid: bool,
-    /// Thumbnail size in points, worked out from the browser's width and `grid_cols`.
-    tile_px: f32,
-    /// Thumbnail columns in the grid, 1 to 4.
-    grid_cols: usize,
-    visible: std::ops::Range<usize>,
-    want_sig: (usize, usize, u64),
-    list_gen: u64,
-    scroll_to: Option<f32>,
-    /// A scroll position the browser is gliding to, in the same units as `scroll_to`.
-    glide_to: Option<f32>,
-    cols: usize,
-    stats: ThumbStats,
-    list_ms: f64,
-    open_at: Option<Instant>,
 
     // selection and view
-    sel: Option<usize>,
-    /// The file on screen while the name or metadata filter hides it, and the place in `order`
-    /// where it would be: it stays shown, and the arrow keys go on from that place.
-    held: Option<(Arc<Entry>, usize)>,
     channel: usize,
     shown: Option<Arc<Loaded>>,
     pending: Option<(u64, usize, Instant, bool)>,
@@ -247,8 +184,6 @@ struct App {
     show_notices: bool,
     about_icon: Option<egui::TextureHandle>,
     gpu_info: String,
-    focus_path: bool,
-    editing_path: bool,
 
     // timing
     t_main: Instant,
@@ -265,10 +200,6 @@ struct App {
     dev: dev::Dev,
     /// The window's title as last set: the selected file's name, then the program's.
     title: String,
-    inbox: Vec<fsb_engine::sched::ThumbResult>,
-    atlas: browse::atlas::Atlas,
-    /// Scroll speed of the browser (points per second, smoothed) and the last offset seen.
-    scroll_v: f32,
     /// Series: frame shown, playing, frames per second (0 = one per screen refresh), clock.
     frame: usize,
     playing: bool,
@@ -277,8 +208,6 @@ struct App {
     frames_played: u64,
     /// ms spent this frame in: background results, menu+status, side bar, inspector+image, scheduling.
     parts: [f64; 5],
-    last_scroll: Option<(f32, Instant)>,
-    scroll_sel_later: bool,
     layers: filters::LayerPanel,
     /// An Up or Down key being held on a video.
     hold: Option<FrameHold>,
@@ -362,70 +291,23 @@ impl App {
         // Images read ahead go straight on to the GPU from the loading thread.
         let g = gpu.clone();
         loader.set_hook(Box::new(move |l| g.offer(l)));
-        let c3 = ctx.clone();
-        let (list_tx, list_rx) = browse::nav::spawn_lister(move || c3.request_repaint());
 
         let pal = if args.light { style::LIGHT } else { style::DARK };
         style::apply(&ctx, &pal);
-        let atlas_tex = browse::atlas::Atlas::new(&ctx);
+        let browser = browse::Browser::new(&ctx, &args, sched);
         let layer_panel = filters::LayerPanel::new(&ctx, &args);
         let ctx_for_fft = ctx.clone();
         let mut app = App {
             pal,
             ctx,
-            sched,
             loader,
             uploaded,
             gpu,
-            list_tx,
-            list_rx,
-            folder: None,
-            path_text: String::new(),
-            recursive: args.recursive,
-            files: vec![],
-            order: vec![],
-            all_dirs: vec![],
-            dirs: vec![],
-            sel_dir: None,
-            back: vec![],
-            forward: vec![],
-            from: None,
-            restore: None,
-            open_gen: 0,
-            loading: false,
-            list_error: None,
-            list_warning: None,
-            picking: None,
-            view_rows: 0..0,
-            scroll_y: 0.0,
-            restore_scroll: None,
-            quiet_open: false,
+            browser,
             prefs,
-            filter: String::new(),
-            meta_want: None,
-            metas: HashMap::new(),
-            metas_new: false,
-            sort: browse::browser::Sort::default(),
-            ticked: Default::default(),
-            only_ticked: false,
             batch: Default::default(),
             figure: Default::default(),
             video_out: Default::default(),
-            tiles: HashMap::new(),
-            grid: !args.list,
-            tile_px: 124.0,
-            grid_cols: args.columns.unwrap_or(2).clamp(1, browse::browser::MAX_COLUMNS),
-            visible: 0..0,
-            want_sig: (usize::MAX, 0, 0),
-            list_gen: 0,
-            scroll_to: None,
-            glide_to: None,
-            cols: 1,
-            stats: ThumbStats::default(),
-            list_ms: 0.0,
-            open_at: None,
-            sel: None,
-            held: None,
             channel: 0,
             shown: None,
             pending: None,
@@ -459,8 +341,6 @@ impl App {
             show_notices: false,
             about_icon: None,
             gpu_info: String::new(),
-            focus_path: false,
-            editing_path: false,
             t_main,
             t_window_gpu_ms: 0.0,
             frames: 0,
@@ -471,17 +351,12 @@ impl App {
             ui_ms: VecDeque::new(),
             dev: dev::Dev::new(&args.dev),
             title: String::new(),
-            inbox: Vec::new(),
-            atlas: atlas_tex,
-            scroll_v: 0.0,
             frame: 0,
             playing: false,
             fps: 30.0,
             play_clock: 0.0,
             frames_played: 0,
             parts: [0.0; 5],
-            last_scroll: None,
-            scroll_sel_later: false,
             layers: layer_panel,
             hold: None,
             arrows: ArrowsOn::Images,
@@ -495,63 +370,63 @@ impl App {
             app.load(p, None);
         } else if let Some(p) = app.saved_place() {
             app.load(p, None);
-            app.quiet_open = true;
+            app.browser.quiet_open = true;
         }
         app
     }
 
     fn set_files(&mut self, l: Listing, keep_sel: bool) {
         let sel_key = self.sel_entry().map(|e| e.path.clone());
-        self.files = l.files;
-        self.all_dirs = l.dirs;
-        self.list_gen += 1;
-        self.visible = 0..0;
-        self.view_rows = 0..0;
+        self.browser.files = l.files;
+        self.browser.all_dirs = l.dirs;
+        self.browser.list_gen += 1;
+        self.browser.visible = 0..0;
+        self.browser.view_rows = 0..0;
         self.reorder();
-        self.sel = None;
-        self.held = None;
+        self.browser.sel = None;
+        self.browser.held = None;
         if keep_sel {
             if let Some(p) = sel_key {
-                self.sel = self.order.iter().position(|&i| self.files[i].path == p);
-                if self.sel.is_none() {
+                self.browser.sel = self.browser.order.iter().position(|&i| self.browser.files[i].path == p);
+                if self.browser.sel.is_none() {
                     self.hold_hidden(|e| e.path == p);
                 }
             }
         }
         // Drop pictures of files no longer listed (their keys changed or they are gone).
-        let keys: HashSet<u64> = self.files.iter().map(|e| e.key).collect();
-        self.tiles.retain(|k, _| keys.contains(k));
-        self.metas.retain(|k, _| keys.contains(k));
+        let keys: HashSet<u64> = self.browser.files.iter().map(|e| e.key).collect();
+        self.browser.tiles.retain(|k, _| keys.contains(k));
+        self.browser.metas.retain(|k, _| keys.contains(k));
     }
 
     fn reorder(&mut self) {
-        let f = self.filter.to_lowercase();
-        let want = self.meta_want.as_ref();
-        let mut o: Vec<usize> = (0..self.files.len())
-            .filter(|&i| f.is_empty() || self.files[i].name.to_lowercase().contains(&f))
-            .filter(|&i| want.is_none_or(|w| browse::meta_filter::matches(w, self.metas.get(&self.files[i].key))))
-            .filter(|&i| !self.only_ticked || self.ticked.contains(&self.files[i].path))
+        let f = self.browser.filter.to_lowercase();
+        let want = self.browser.meta_want.as_ref();
+        let mut o: Vec<usize> = (0..self.browser.files.len())
+            .filter(|&i| f.is_empty() || self.browser.files[i].name.to_lowercase().contains(&f))
+            .filter(|&i| want.is_none_or(|w| browse::meta_filter::matches(w, self.browser.metas.get(&self.browser.files[i].key))))
+            .filter(|&i| !self.browser.only_ticked || self.browser.ticked.contains(&self.browser.files[i].path))
             .collect();
-        match self.sort {
+        match self.browser.sort {
             browse::browser::Sort::Name => {}
             // Ties keep the folder's order.
-            browse::browser::Sort::Time => o.sort_by_key(|&i| (self.files[i].mtime, i)),
-            browse::browser::Sort::Newest => o.sort_by(|&a, &b| (self.files[b].mtime, a).cmp(&(self.files[a].mtime, b))),
+            browse::browser::Sort::Time => o.sort_by_key(|&i| (self.browser.files[i].mtime, i)),
+            browse::browser::Sort::Newest => o.sort_by(|&a, &b| (self.browser.files[b].mtime, a).cmp(&(self.browser.files[a].mtime, b))),
         }
-        self.order = o;
-        self.dirs = self.all_dirs.iter().filter(|d| f.is_empty() || browse::nav::dir_name(d).to_lowercase().contains(&f)).cloned().collect();
-        self.list_gen += 1;
+        self.browser.order = o;
+        self.browser.dirs = self.browser.all_dirs.iter().filter(|d| f.is_empty() || browse::nav::dir_name(d).to_lowercase().contains(&f)).cloned().collect();
+        self.browser.list_gen += 1;
     }
 
     /// Tick or untick a file. Showing only ticked files, an unticked one stays on screen until the
     /// next move.
     pub(crate) fn toggle_tick(&mut self, path: PathBuf) {
-        if !self.ticked.remove(&path) {
-            self.ticked.insert(path);
+        if !self.browser.ticked.remove(&path) {
+            self.browser.ticked.insert(path);
         }
-        if self.only_ticked {
-            if self.ticked.is_empty() {
-                self.only_ticked = false;
+        if self.browser.only_ticked {
+            if self.browser.ticked.is_empty() {
+                self.browser.only_ticked = false;
             }
             self.reorder_keeping_selection();
         }
@@ -562,9 +437,9 @@ impl App {
     fn reorder_keeping_selection(&mut self) {
         let key = self.sel_entry().map(|e| e.key);
         self.reorder();
-        self.sel = key.and_then(|k| self.order.iter().position(|&i| self.files[i].key == k));
-        self.held = None;
-        if let (Some(k), None) = (key, self.sel) {
+        self.browser.sel = key.and_then(|k| self.browser.order.iter().position(|&i| self.browser.files[i].key == k));
+        self.browser.held = None;
+        if let (Some(k), None) = (key, self.browser.sel) {
             self.hold_hidden(|e| e.key == k);
         }
     }
@@ -572,10 +447,10 @@ impl App {
     /// Keep the file `is` picks (in the folder but not listed) as the one on screen, with the place
     /// in the list where it would be.
     fn hold_hidden(&mut self, is: impl Fn(&Entry) -> bool) {
-        let Some(fi) = self.files.iter().position(|e| is(e)) else { return };
-        let mtimes: Vec<u64> = self.files.iter().map(|e| e.mtime).collect();
-        let at = place_in(&self.order, &mtimes, fi, self.sort);
-        self.held = Some((self.files[fi].clone(), at));
+        let Some(fi) = self.browser.files.iter().position(|e| is(e)) else { return };
+        let mtimes: Vec<u64> = self.browser.files.iter().map(|e| e.mtime).collect();
+        let at = place_in(&self.browser.order, &mtimes, fi, self.browser.sort);
+        self.browser.held = Some((self.browser.files[fi].clone(), at));
     }
 
     /// Show `l` in place of the image shown. A large one left (a series of up to 2 GB, often no
@@ -611,25 +486,25 @@ impl App {
     }
 
     fn sel_entry(&self) -> Option<&Arc<Entry>> {
-        self.sel.and_then(|s| self.order.get(s)).map(|&i| &self.files[i]).or(self.held.as_ref().map(|h| &h.0))
+        self.browser.sel.and_then(|s| self.browser.order.get(s)).map(|&i| &self.browser.files[i]).or(self.browser.held.as_ref().map(|h| &h.0))
     }
 
     fn entry_at(&self, pos: usize) -> Option<&Arc<Entry>> {
-        self.order.get(pos).map(|&i| &self.files[i])
+        self.browser.order.get(pos).map(|&i| &self.browser.files[i])
     }
 
     /// Select the file at `pos` in the browser and start showing it.
     fn select(&mut self, pos: usize) {
-        if self.order.is_empty() {
+        if self.browser.order.is_empty() {
             return;
         }
-        let pos = pos.min(self.order.len() - 1);
-        let forward = self.sel.is_none_or(|s| pos >= s);
-        let same_file = self.sel == Some(pos);
+        let pos = pos.min(self.browser.order.len() - 1);
+        let forward = self.browser.sel.is_none_or(|s| pos >= s);
+        let same_file = self.browser.sel == Some(pos);
         self.gpu.refused.store(false, Ordering::Relaxed);
-        self.sel = Some(pos);
-        self.held = None;
-        self.sel_dir = None;
+        self.browser.sel = Some(pos);
+        self.browser.held = None;
+        self.browser.sel_dir = None;
         if !same_file {
             let key = self.entry_at(pos).map(|e| e.key);
             self.channel = channel_on_select(self.shown.as_ref().map(|s| (s.key, s.channel)), key);
@@ -646,9 +521,9 @@ impl App {
     }
 
     fn request_loads(&mut self, forward: bool) {
-        let listed: Vec<&Arc<Entry>> = self.order.iter().map(|&i| &self.files[i]).collect();
-        let held = self.held.as_ref().map(|(e, at)| (e, *at));
-        self.loader.want(reads_wanted(&listed, self.sel, held, self.channel, forward));
+        let listed: Vec<&Arc<Entry>> = self.browser.order.iter().map(|&i| &self.browser.files[i]).collect();
+        let held = self.browser.held.as_ref().map(|(e, at)| (e, *at));
+        self.loader.want(reads_wanted(&listed, self.browser.sel, held, self.channel, forward));
     }
 
     /// Bring the selection into view: gliding, when it moves on by itself or by a key.
@@ -657,18 +532,18 @@ impl App {
     }
 
     fn scroll_to_sel_by(&mut self, glide: bool) {
-        let Some(s) = self.sel else { return };
-        let cols = if self.grid { self.cols.max(1) } else { 1 };
+        let Some(s) = self.browser.sel else { return };
+        let cols = if self.browser.grid { self.browser.cols.max(1) } else { 1 };
         // Subfolders fill the first rows.
-        let extra = self.dirs.len().div_ceil(cols);
+        let extra = self.browser.dirs.len().div_ceil(cols);
         let row = extra + s / cols;
-        if self.view_rows.is_empty() {
+        if self.browser.view_rows.is_empty() {
             // Nothing drawn yet for this listing (columns unknown): scroll once it is laid out.
-            self.scroll_sel_later = true;
+            self.browser.scroll_sel_later = true;
             return;
         }
-        let first = self.view_rows.start;
-        let last = self.view_rows.end.saturating_sub(1);
+        let first = self.browser.view_rows.start;
+        let last = self.browser.view_rows.end.saturating_sub(1);
         // Only scroll when the selection would leave the screen; keep a row of margin.
         if row <= first || row >= last {
             let rh = self.row_h();
@@ -676,10 +551,10 @@ impl App {
             let top = if s < cols && extra < rows_vis { 0 } else if row <= first { row } else { (row + 2).saturating_sub(rows_vis) };
             let y = top as f32 * rh;
             if glide {
-                self.glide_to = Some(y);
+                self.browser.glide_to = Some(y);
             } else {
-                self.scroll_to = Some(y);
-                self.glide_to = None;
+                self.browser.scroll_to = Some(y);
+                self.browser.glide_to = None;
             }
         }
     }
@@ -768,27 +643,27 @@ impl App {
 
     /// Moving fast enough that full-size thumbnails would not be seen anyway.
     fn flinging(&self) -> bool {
-        self.scroll_v.abs() > 2500.0
+        self.browser.scroll_v.abs() > 2500.0
     }
 
     /// Track scroll speed from the scroll offset each frame.
     fn note_scroll(&mut self, y: f32) {
         let now = Instant::now();
-        if let Some((y0, t0)) = self.last_scroll {
+        if let Some((y0, t0)) = self.browser.last_scroll {
             let dt = (now - t0).as_secs_f32().max(1e-4);
             let v = (y - y0) / dt;
             // Smooth over about 50 ms; drop to zero quickly when it stops.
             let a = (dt / 0.05).min(1.0);
-            self.scroll_v = if (y - y0).abs() < 0.5 { self.scroll_v * (1.0 - a) } else { self.scroll_v + a * (v - self.scroll_v) };
+            self.browser.scroll_v = if (y - y0).abs() < 0.5 { self.browser.scroll_v * (1.0 - a) } else { self.browser.scroll_v + a * (v - self.browser.scroll_v) };
         }
-        self.last_scroll = Some((y, now));
-        if self.scroll_v.abs() > 50.0 {
+        self.browser.last_scroll = Some((y, now));
+        if self.browser.scroll_v.abs() > 50.0 {
             self.ctx.request_repaint(); // keep measuring until it has settled
         }
     }
 
     fn row_h(&self) -> f32 {
-        if self.grid { self.tile_px + 26.0 } else { 34.0 }
+        if self.browser.grid { self.browser.tile_px + 26.0 } else { 34.0 }
     }
 
     // ------------------------------------------------------------ per-frame work
@@ -808,35 +683,35 @@ impl App {
     /// Folder listings that have arrived: the folder asked for, a change in it, or whether it can
     /// be reached. Answers to an older request are dropped.
     fn take_listings(&mut self) {
-        while let Ok(r) = self.list_rx.try_recv() {
+        while let Ok(r) = self.browser.list_rx.try_recv() {
             match r {
                 ListRes::Opened { generation, dir, listing, ms, file } => {
-                    if generation == self.open_gen {
+                    if generation == self.browser.open_gen {
                         self.on_opened(dir, listing, ms, file);
                     }
                 }
                 ListRes::Failed { generation, path, message } => {
-                    if generation == self.open_gen {
+                    if generation == self.browser.open_gen {
                         self.on_failed(path, message);
                     }
                 }
                 ListRes::Unreachable { generation, message } => {
-                    if generation == self.open_gen {
-                        self.list_warning = Some(format!("{message}: folder unreachable, retrying"));
+                    if generation == self.browser.open_gen {
+                        self.browser.list_warning = Some(format!("{message}: folder unreachable, retrying"));
                     }
                 }
                 ListRes::Reachable { generation } => {
-                    if generation == self.open_gen {
-                        self.list_warning = None;
+                    if generation == self.browser.open_gen {
+                        self.browser.list_warning = None;
                     }
                 }
                 ListRes::Changed { generation, listing: l } => {
-                    if generation == self.open_gen {
-                        let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.sort == browse::browser::Sort::Newest);
+                    if generation == self.browser.open_gen {
+                        let was_newest = self.browser.sel.is_some() && self.browser.sel == newest_pos(self.browser.order.len(), self.browser.sort == browse::browser::Sort::Newest);
                         let key = self.sel_entry().map(|e| e.key);
                         self.set_files(l, true);
                         let key_now = self.sel_entry().map(|e| e.key);
-                        match after_change(was_newest, self.order.len(), self.sort == browse::browser::Sort::Newest, key, key_now) {
+                        match after_change(was_newest, self.browser.order.len(), self.browser.sort == browse::browser::Sort::Newest, key, key_now) {
                             AfterChange::Follow(pos) => self.select(pos),
                             AfterChange::ReadAgain => self.request_loads(true),
                             AfterChange::Nothing => {}
@@ -852,45 +727,45 @@ impl App {
     /// and not at all while the list is flung. Returns when this frame's allowance began, which
     /// `tile_textures` goes on counting from.
     fn take_thumbnails(&mut self) -> Instant {
-        while let Ok(r) = self.sched.rx.try_recv() {
-            self.inbox.push(r);
+        while let Ok(r) = self.browser.sched.rx.try_recv() {
+            self.browser.inbox.push(r);
         }
         let t0 = Instant::now();
         let mut minis = 0;
-        while let Some(r) = self.inbox.pop() {
+        while let Some(r) = self.browser.inbox.pop() {
             match r.result {
                 Ok((t, meta)) => {
                     if r.from_cache {
-                        self.stats.cache_hits += 1;
-                        self.stats.ms_cache += r.ms;
+                        self.browser.stats.cache_hits += 1;
+                        self.browser.stats.ms_cache += r.ms;
                     } else if r.stage == Stage::Rough {
-                        self.stats.rough += 1;
-                        self.stats.ms_rough += r.ms;
+                        self.browser.stats.rough += 1;
+                        self.browser.stats.ms_rough += r.ms;
                     } else {
-                        self.stats.full += 1;
-                        self.stats.ms_full += r.ms;
+                        self.browser.stats.full += 1;
+                        self.browser.stats.ms_full += r.ms;
                     }
-                    if self.atlas.stage(r.key).is_none_or(|s| s < r.stage) {
-                        self.atlas.put(r.key, &t, r.stage);
+                    if self.browser.atlas.stage(r.key).is_none_or(|s| s < r.stage) {
+                        self.browser.atlas.put(r.key, &t, r.stage);
                         minis += 1;
                     }
-                    let tile = self.tiles.entry(r.key).or_insert(Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: r.stage, meta: None, err: None });
+                    let tile = self.browser.tiles.entry(r.key).or_insert(Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: r.stage, meta: None, err: None });
                     if tile.take(r.stage, Arc::new(t), meta.clone()) {
                         // A file that arrives not matching drops out of the list.
-                        self.metas_new |= self.meta_want.as_ref().is_some_and(|w| !browse::meta_filter::matches(w, Some(&meta)));
-                        self.metas.insert(r.key, meta);
+                        self.browser.metas_new |= self.browser.meta_want.as_ref().is_some_and(|w| !browse::meta_filter::matches(w, Some(&meta)));
+                        self.browser.metas.insert(r.key, meta);
                     }
                 }
                 Err(e) => {
-                    self.stats.failed += 1;
-                    self.tiles.insert(r.key, Tile { tex: None, tex_stage: Stage::Final, grey: None, stage: Stage::Final, meta: None, err: Some(e) });
+                    self.browser.stats.failed += 1;
+                    self.browser.tiles.insert(r.key, Tile { tex: None, tex_stage: Stage::Final, grey: None, stage: Stage::Final, meta: None, err: Some(e) });
                 }
             }
             if minis >= 256 || t0.elapsed().as_secs_f64() > 0.002 {
                 break;
             }
         }
-        if std::mem::take(&mut self.metas_new) {
+        if std::mem::take(&mut self.browser.metas_new) {
             self.reorder_keeping_selection();
         }
         t0
@@ -901,9 +776,9 @@ impl App {
     fn tile_textures(&mut self, t0: Instant) {
         if !self.flinging() {
             let mut n = 0;
-            for q in self.visible.clone() {
+            for q in self.browser.visible.clone() {
                 let Some(key) = self.entry_at(q).map(|e| e.key) else { continue };
-                let Some(tile) = self.tiles.get_mut(&key) else { continue };
+                let Some(tile) = self.browser.tiles.get_mut(&key) else { continue };
                 let Some(g) = tile.grey.clone() else { continue };
                 if tile.tex.is_some() && tile.tex_stage >= tile.stage {
                     continue;
@@ -921,7 +796,7 @@ impl App {
                 }
             }
         }
-        if !self.inbox.is_empty() {
+        if !self.browser.inbox.is_empty() {
             self.ctx.request_repaint();
         }
     }
@@ -1004,21 +879,21 @@ impl App {
     /// Tell the scheduler what is on screen, and drop far-away thumbnails if there are many.
     fn update_wanted(&mut self) {
         let fling = self.flinging();
-        let sig = (self.visible.start, self.visible.end, self.list_gen ^ (fling as u64) << 63);
-        if sig == self.want_sig {
+        let sig = (self.browser.visible.start, self.browser.visible.end, self.browser.list_gen ^ (fling as u64) << 63);
+        if sig == self.browser.want_sig {
             return;
         }
-        self.want_sig = sig;
-        let n = self.order.len();
-        let vis: Vec<Arc<Entry>> = self.visible.clone().filter_map(|p| self.entry_at(p).cloned()).collect();
-        let span = self.visible.len().max(20);
+        self.browser.want_sig = sig;
+        let n = self.browser.order.len();
+        let vis: Vec<Arc<Entry>> = self.browser.visible.clone().filter_map(|p| self.entry_at(p).cloned()).collect();
+        let span = self.browser.visible.len().max(20);
         // Look further ahead the faster the list moves: one second of travel, in the
         // direction of travel first.
-        let per_s = (self.scroll_v.abs() / self.row_h().max(1.0)) as usize * self.cols.max(1);
+        let per_s = (self.browser.scroll_v.abs() / self.row_h().max(1.0)) as usize * self.browser.cols.max(1);
         let reach = (2 * span).max(per_s).min(600);
-        let ahead: Vec<usize> = (self.visible.end..(self.visible.end + reach).min(n)).collect();
-        let behind: Vec<usize> = (self.visible.start.saturating_sub(reach)..self.visible.start).rev().collect();
-        let (first, second) = if self.scroll_v < 0.0 { (behind, ahead) } else { (ahead, behind) };
+        let ahead: Vec<usize> = (self.browser.visible.end..(self.browser.visible.end + reach).min(n)).collect();
+        let behind: Vec<usize> = (self.browser.visible.start.saturating_sub(reach)..self.browser.visible.start).rev().collect();
+        let (first, second) = if self.browser.scroll_v < 0.0 { (behind, ahead) } else { (ahead, behind) };
         let near: Vec<Arc<Entry>> = first.iter().chain(second.iter().take(span)).filter_map(|&p| self.entry_at(p).cloned()).collect();
         // Rough pictures (for the small fling previews) of everything within 1500 files,
         // nearest first.
@@ -1026,39 +901,39 @@ impl App {
         // `visible` is only brought up to date while the browser is drawn, so after the list
         // shrinks with the browser folded it can lie past the end: nothing is taken for granted.
         for d in 1..=1500usize {
-            let a = self.visible.end + d;
+            let a = self.browser.visible.end + d;
             if let Some(e) = (a < n).then(|| self.entry_at(a)).flatten() {
                 rest.push(e.clone());
             }
-            if let Some(e) = self.visible.start.checked_sub(d).and_then(|b| self.entry_at(b)) {
+            if let Some(e) = self.browser.visible.start.checked_sub(d).and_then(|b| self.entry_at(b)) {
                 rest.push(e.clone());
             }
-            if a >= n && self.visible.start < d {
+            if a >= n && self.browser.visible.start < d {
                 break;
             }
         }
-        if self.tiles.len() > MAX_TEXTURES {
+        if self.browser.tiles.len() > MAX_TEXTURES {
             let keep: HashSet<u64> = vis.iter().chain(near.iter()).map(|e| e.key).collect();
-            let drop: Vec<u64> = self.tiles.iter().filter(|(k, t)| t.err.is_none() && !keep.contains(k)).map(|(k, _)| *k).collect();
+            let drop: Vec<u64> = self.browser.tiles.iter().filter(|(k, t)| t.err.is_none() && !keep.contains(k)).map(|(k, _)| *k).collect();
             for k in drop {
                 // The small picture stays in the atlas.
-                self.tiles.remove(&k);
+                self.browser.tiles.remove(&k);
             }
         }
         // On screen but its picture was dropped earlier: make it again (from the disk cache).
         for e in &vis {
-            if !e.online && !self.tiles.contains_key(&e.key) {
-                self.sched.forget(e.key);
+            if !e.online && !self.browser.tiles.contains_key(&e.key) {
+                self.browser.sched.forget(e.key);
             }
         }
         if fling {
             // Flung: full-quality pictures would not be seen; only make missing small ones.
-            let atlas = &self.atlas;
+            let atlas = &self.browser.atlas;
             let vis: Vec<Arc<Entry>> = vis.into_iter().filter(|e| atlas.uv(e.key).is_none()).collect();
             let near: Vec<Arc<Entry>> = near.into_iter().filter(|e| atlas.uv(e.key).is_none()).collect();
-            self.sched.want(vis, near, rest, false);
+            self.browser.sched.want(vis, near, rest, false);
         } else {
-            self.sched.want(vis, near, rest, true);
+            self.browser.sched.want(vis, near, rest, true);
         }
     }
 
@@ -1088,8 +963,8 @@ impl App {
             self.layers.deselect();
             self.arrows = ArrowsOn::Images;
         }
-        let n = self.order.len();
-        let cols = if self.grid { self.cols.max(1) } else { 1 };
+        let n = self.browser.order.len();
+        let cols = if self.browser.grid { self.browser.cols.max(1) } else { 1 };
         let on = self.arrows_now();
         // On a video, Up and Down step through its frames, while the arrows are on the images.
         let video = self.shown.clone().filter(|s| s.meta.frames > 1 && self.sel_entry().is_some_and(|e| e.key == s.key));
@@ -1121,11 +996,11 @@ impl App {
         if n > 0 {
             // A file the filter hides sits between two listed ones: forward from the one before
             // its place, back from the one after.
-            let (fwd, back) = match &self.held {
+            let (fwd, back) = match &self.browser.held {
                 Some((_, at)) => (*at as isize - 1, *at as isize),
-                None => (self.sel.unwrap_or(0) as isize, self.sel.unwrap_or(0) as isize),
+                None => (self.browser.sel.unwrap_or(0) as isize, self.browser.sel.unwrap_or(0) as isize),
             };
-            let page = self.visible.len().max(1) as isize;
+            let page = self.browser.visible.len().max(1) as isize;
             let target = match action {
                 Action::NextImage => Some(fwd + 1),
                 Action::PrevImage => Some(back - 1),
@@ -1137,8 +1012,8 @@ impl App {
                 _ if pu => Some(back - page),
                 _ => None,
             };
-            if let Some(t) = target.and_then(|t| move_target(t, n, self.held.is_some())) {
-                if Some(t) != self.sel || self.held.is_some() {
+            if let Some(t) = target.and_then(|t| move_target(t, n, self.browser.held.is_some())) {
+                if Some(t) != self.browser.sel || self.browser.held.is_some() {
                     self.select(t);
                 }
             }

@@ -256,7 +256,7 @@ impl App {
         let shown = self.shown.clone().filter(|s| s.key == e.key && s.channel == self.channel);
         let Some(s) = shown else {
             // Not read yet: show the thumbnail at once, sharpen when the image arrives.
-            if let Some(tex) = self.tiles.get(&e.key).and_then(|t| t.tex.as_ref()) {
+            if let Some(tex) = self.browser.tiles.get(&e.key).and_then(|t| t.tex.as_ref()) {
                 let [tw, th] = tex.size();
                 let sc = (rect.width() / tw as f32).min(rect.height() / th as f32);
                 let r2 = Rect::from_center_size(rect.center(), egui::vec2(tw as f32 * sc, th as f32 * sc));

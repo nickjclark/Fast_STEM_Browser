@@ -1084,7 +1084,7 @@ impl App {
             use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
             // On a video, Up and Down change the frame, not the image.
             let video = s.meta.frames > 1;
-            let (sel, n) = (self.sel.unwrap_or(0), self.order.len());
+            let (sel, n) = (self.browser.sel.unwrap_or(0), self.browser.order.len());
             ctx.input(|i| ((i.key_down(ArrowRight) || (!video && i.key_down(ArrowDown))) && sel + 1 < n) || ((i.key_down(ArrowLeft) || (!video && i.key_down(ArrowUp))) && sel > 0))
         };
         let passing = self.layers.follow.passing(Instant::now(), key_held);

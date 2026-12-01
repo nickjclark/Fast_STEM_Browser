@@ -188,12 +188,12 @@ impl App {
     /// picture is final.
     fn shot_waiting(&self) -> Vec<&'static str> {
         // Nothing to wait for: no folder open, or one with no images.
-        if self.sel.is_none() && !self.loading && self.order.is_empty() {
+        if self.browser.sel.is_none() && !self.browser.loading && self.browser.order.is_empty() {
             return Vec::new();
         }
-        let vis_ready = !self.view_rows.is_empty()
-            && self.visible.clone().all(|q| {
-                self.order.get(q).map(|&i| &self.files[i]).is_some_and(|e| e.online || self.tiles.get(&e.key).is_some_and(|t| t.err.is_some() || (t.tex.is_some() && t.tex_stage == Stage::Final)))
+        let vis_ready = !self.browser.view_rows.is_empty()
+            && self.browser.visible.clone().all(|q| {
+                self.browser.order.get(q).map(|&i| &self.browser.files[i]).is_some_and(|e| e.online || self.browser.tiles.get(&e.key).is_some_and(|t| t.err.is_some() || (t.tex.is_some() && t.tex_stage == Stage::Final)))
             });
         // The selected file's image on screen: a series with every frame read and on the
         // graphics card, and its filters run on all of them.
@@ -206,7 +206,7 @@ impl App {
         });
         [
             (vis_ready, "the thumbnails"),
-            (self.pending.is_none() && !self.order.is_empty(), "the image"),
+            (self.pending.is_none() && !self.browser.order.is_empty(), "the image"),
             (shown.is_none_or(|s| s.complete), "the series' frames to be read"),
             (shown.is_none_or(on_card), "the copy to the graphics card"),
             (self.layers.settled() && !self.layers.tool_busy(), "the filters"),
@@ -361,7 +361,7 @@ impl App {
         let mut fin = 0;
         let mut full = 0;
         let mut n = 0;
-        for q in self.visible.clone() {
+        for q in self.browser.visible.clone() {
             let Some(e) = self.entry_at(q) else { continue };
             n += 1;
             if e.online {
@@ -370,10 +370,10 @@ impl App {
                 full += 1;
                 continue;
             }
-            let t = self.tiles.get(&e.key);
+            let t = self.browser.tiles.get(&e.key);
             let err = t.is_some_and(|t| t.err.is_some());
             let tex = t.is_some_and(|t| t.tex.is_some());
-            if err || tex || self.atlas.uv(e.key).is_some() {
+            if err || tex || self.browser.atlas.uv(e.key).is_some() {
                 any += 1;
             }
             if err || tex {
@@ -409,10 +409,10 @@ impl App {
                     b.res.insert("startup_first_frame_ms".into(), f.into());
                     b.res.insert("startup_window_and_gpu_ready_ms".into(), self.t_window_gpu_ms.into());
                 }
-                if !self.order.is_empty() && !self.visible.is_empty() {
-                    b.res.insert("files".into(), self.order.len().into());
-                    b.res.insert("open_to_listed_ms".into(), self.open_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3).into());
-                    let t_open = self.open_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3);
+                if !self.browser.order.is_empty() && !self.browser.visible.is_empty() {
+                    b.res.insert("files".into(), self.browser.order.len().into());
+                    b.res.insert("open_to_listed_ms".into(), self.browser.open_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3).into());
+                    let t_open = self.browser.open_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3);
                     next(&mut b, Step::Cold);
                     b.res.insert("cold_open_offset_ms".into(), t_open.into());
                 }
@@ -427,13 +427,13 @@ impl App {
                     if b.step == Step::Cold {
                         // Second pass: forget every picture in memory; the disk cache stays.
                         // Forget the on-screen pictures only, so the background pass is not redone.
-                        for q in self.visible.clone() {
+                        for q in self.browser.visible.clone() {
                             if let Some(k) = self.entry_at(q).map(|e| e.key) {
-                                self.tiles.remove(&k);
-                                self.sched.forget(k);
+                                self.browser.tiles.remove(&k);
+                                self.browser.sched.forget(k);
                             }
                         }
-                        self.want_sig = (usize::MAX, 0, 0);
+                        self.browser.want_sig = (usize::MAX, 0, 0);
                         next(&mut b, Step::Warm);
                     } else {
                         next(&mut b, Step::Minis);
@@ -445,12 +445,12 @@ impl App {
             }
             Step::Minis => {
                 // Wait until every readable file has a small picture (ready for flinging).
-                let missing = self.order.iter().filter(|&&i| {
-                    let e = &self.files[i];
-                    !e.online && self.atlas.uv(e.key).is_none() && !self.tiles.get(&e.key).is_some_and(|t| t.err.is_some())
+                let missing = self.browser.order.iter().filter(|&&i| {
+                    let e = &self.browser.files[i];
+                    !e.online && self.browser.atlas.uv(e.key).is_none() && !self.browser.tiles.get(&e.key).is_some_and(|t| t.err.is_some())
                 }).count();
                 if missing == 0 || el > 20_000.0 {
-                    let since_open = self.open_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3);
+                    let since_open = self.browser.open_at.map_or(0.0, |t| (now - t).as_secs_f64() * 1e3);
                     b.res.insert("all_small_pictures_ready_ms_after_open".into(), serde_json::json!({"ms": since_open, "missing": missing}));
                     next(&mut b, Step::Scroll);
                     b.scroll_y = Some(0.0);
@@ -475,15 +475,15 @@ impl App {
                         "tiles_with_picture_fraction": if tiles > 0 { shown as f64 / tiles as f64 } else { 0.0 },
                         "tiles_with_full_size_picture_fraction": if tiles > 0 { full_n as f64 / tiles as f64 } else { 0.0 },
                         "ui_parts_ms": (["results", "menu_status", "side_bar", "inspector_image", "scheduling"].iter().enumerate().map(|(i, n)| (n.to_string(), stats_json(&b.parts_log.iter().map(|p| p[i]).collect::<Vec<_>>()))).collect::<serde_json::Map<_, _>>()),
-                        "mode": if self.grid { "grid" } else { "list" }, "tile_points": self.tile_px,
+                        "mode": if self.browser.grid { "grid" } else { "list" }, "tile_points": self.browser.tile_px,
                     }));
                     b.scroll_y = Some(0.0);
                     next(&mut b, Step::Settle);
                     // Jump to the middle of the folder, first forgetting it: in a short folder the
                     // read-ahead holds it already, and the jump would not be cold.
                     let n_before = self.dev.switches.len();
-                    let to = self.order.len() / 2;
-                    if Some(to) != self.sel {
+                    let to = self.browser.order.len() / 2;
+                    if Some(to) != self.browser.sel {
                         if let Some(k) = self.entry_at(to).map(|e| e.key) {
                             self.loader.forget(k);
                             self.gpu.forget(k);
@@ -508,12 +508,12 @@ impl App {
                 let paced = b.step == Step::FlickPaced;
                 let (gap, count) = if paced { (400, 20usize) } else { (33, 40usize) };
                 if now >= b.next_at {
-                    let len = self.order.len();
+                    let len = self.browser.order.len();
                     if b.i == 0 {
-                        let s = self.sel.unwrap_or(0);
+                        let s = self.browser.sel.unwrap_or(0);
                         b.dir = if len.saturating_sub(1).saturating_sub(s) >= s { 1 } else { -1 };
                     }
-                    let to = self.sel.and_then(|s| s.checked_add_signed(b.dir)).filter(|t| *t < len);
+                    let to = self.browser.sel.and_then(|s| s.checked_add_signed(b.dir)).filter(|t| *t < len);
                     if b.i < count && to.is_some() {
                         self.select(to.unwrap());
                         b.i += 1;
@@ -591,14 +591,14 @@ impl App {
                 }
             }
             Step::Done => {
-                let st = self.stats;
+                let st = self.browser.stats;
                 b.res.insert("thumb_jobs".into(), serde_json::json!({
                     "cache_hits": st.cache_hits, "rough": st.rough, "full": st.full, "failed": st.failed,
                     "ms_per_cache_hit": st.ms_cache / st.cache_hits.max(1) as f64,
                     "ms_per_rough": st.ms_rough / st.rough.max(1) as f64, "ms_per_full": st.ms_full / st.full.max(1) as f64,
                 }));
-                b.res.insert("folder".into(), self.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).into());
-                b.res.insert("recursive".into(), self.recursive.into());
+                b.res.insert("folder".into(), self.browser.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).into());
+                b.res.insert("recursive".into(), self.browser.recursive.into());
                 let ws = ctx.content_rect();
                 b.res.insert("window_points".into(), format!("{:.0}x{:.0} at {:.2} px/pt", ws.width(), ws.height(), ctx.pixels_per_point()).into());
                 let s = serde_json::to_string_pretty(&serde_json::Value::Object(b.res.clone())).unwrap();

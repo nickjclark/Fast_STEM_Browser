@@ -175,7 +175,7 @@ pub(crate) fn take_picked(picking: &mut Option<Task<Option<PathBuf>>>, folder: &
 impl App {
     /// The ticked files in the browser's order.
     pub(crate) fn ticked_files(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = self.files.iter().map(|e| e.path.clone()).filter(|p| self.ticked.contains(p)).collect();
+        let mut v: Vec<PathBuf> = self.browser.files.iter().map(|e| e.path.clone()).filter(|p| self.browser.ticked.contains(p)).collect();
         v.dedup();
         v
     }
@@ -183,7 +183,7 @@ impl App {
     pub(crate) fn open_batch(&mut self) {
         self.batch.show = true;
         if self.batch.folder.is_none() {
-            self.batch.folder = self.folder.clone();
+            self.batch.folder = self.browser.folder.clone();
         }
     }
 
