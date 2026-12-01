@@ -2,50 +2,55 @@
 
 ## The window (`app/src/`)
 
+One folder per panel: `browse/` (the file browser and the Info section), `picture/` (the image
+area, the FFT pane and the Display section), `filters/`, `tools/` (the tools bar and the tools used
+with the mouse), `out/` (saving and exporting), `fourd/`, `spectrum/` and `n2v/`. The files at the
+top are the window itself and what several panels share; `dev/` is the dev build's checks.
+
 | To change... | Look in |
 |---|---|
 | **Where a panel goes, its size, or whether it can be resized or folded** | `layout.rs`: one line or block per panel |
 | The order of work in each frame | `main.rs`, the `ui` function |
 | The menu bar's contents | `main.rs`, `menu_bar`: one line per item |
 | **A menu command or keyboard shortcut** | `commands.rs`: add it to `Command`, and the compiler asks for its label, when it can run and what it does. Shortcuts are in `SHORTCUTS` |
-| The tools bar | `tools.rs`, `tools_bar` |
-| The status line and the main image area | `main_view.rs`, `status_bar` and `main_area` |
-| The 4D and spectrum views' frame in the main area: which one is on (`side_view`), the view's pane beside the image, each pane's buttons, the work going on, the components' strip (`side_by_side`) | `side_view.rs`; each view's own panes and buttons in `fourd_ui/` and `spectrum_ui.rs` |
+| The tools bar | `tools/mod.rs`, `tools_bar` |
+| The status line and the main image area | `picture/main_view.rs`, `status_bar` and `main_area` |
+| The 4D and spectrum views' frame in the main area: which one is on (`side_view`), the view's pane beside the image, each pane's buttons, the work going on, the components' strip (`side_by_side`) | `picture/side_view.rs`; each view's own panes and buttons in `fourd/` and `spectrum/mod.rs` |
 | Components drawn the same way everywhere: the scree plot (Patch-PCA, spectra) and the strip of components to pick from (4D, spectra) | `components.rs` |
-| The file browser: folder bar, grid, list | `browser.rs`; going to folders, Back and Forward in `nav.rs` |
-| The browser's metadata filter | `meta_filter.rs` |
-| The 64 px tiles drawn while the browser is flung | `atlas.rs` |
+| The file browser: folder bar, grid, list | `browse/browser.rs`; going to folders, Back and Forward in `browse/nav.rs` |
+| The browser's metadata filter | `browse/meta_filter.rs` |
+| The 64 px tiles drawn while the browser is flung | `browse/atlas.rs` |
 | The right column's sections, their headers, the FFT's drag handle, and the strips along the window's edges | `column.rs` |
-| The Info section, and reading facts from files in the background (one opening of each file, `fsb_engine::metadata::about`) | `info.rs` |
-| The FFT pane, and the log-polar view | `fft_pane.rs`, `polar_view.rs` |
-| The strip of radial and angle profiles under the FFT and under a 4D pattern (`strip_parts`, `strip_input`, `strip_draw`) | `polar_view.rs` |
-| The filters panel | `layers_ui.rs` and `layers_ui/` |
-| Filters › Keep filters when changing image | `layers_ui/follow.rs` |
-| A selected filter's own views (Patch-PCA's Peaks, Components and Component maps; Bragg's Outputs; Strain's Maps) | `layers_ui/layer_views.rs` |
-| The window's own code for particular filters (Bragg's apertures and list, Strain's reference area, the view Noise2Void is added from): one entry each, written in the filter's own file | `layers_ui/filter_ui.rs` |
-| Bragg apertures on the FFT, and their list in the settings bar | `layers_ui/bragg_ui.rs` |
-| Strain (GPA)'s reference area, drawn on the image | `layers_ui/gpa_ui.rs` |
-| What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `layers_ui/layer_tools.rs`, plots in `layers_ui/tool_plots.rs` |
-| The settings bar under the main view, and a layer row's main settings | `layers_ui/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `layers_ui.rs` |
-| The stack as nodes (Filters panel, Nodes) | `layers_ui/nodes.rs` (`layer_nodes`, `wires`) |
-| Comparison views (Before, After, Residual, splits) | `compare.rs` |
-| A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`pane.rs`); never pick a number |
-| **A tool used with the mouse on the image or the FFT** | `overlays.rs`: one line in each list it needs. Rulers and spot marks are in `marks.rs`, the FFT region in `region.rs` |
-| Rectangles, circles and polygons for every region tool (measuring, the FFT region), Bragg's apertures, boxes and polygons, and Strain's reference area | `overlays/shapes.rs` |
-| Measuring and its panel under the image, Set scale | `measure_ui.rs` |
+| The Info section, and reading facts from files in the background (one opening of each file, `fsb_engine::metadata::about`) | `browse/info.rs` |
+| The FFT pane, and the log-polar view | `picture/fft_pane.rs`, `picture/polar_view.rs` |
+| The strip of radial and angle profiles under the FFT and under a 4D pattern (`strip_parts`, `strip_input`, `strip_draw`) | `picture/polar_view.rs` |
+| The filters panel | `filters/mod.rs` and the rest of `filters/` |
+| Filters › Keep filters when changing image | `filters/follow.rs` |
+| A selected filter's own views (Patch-PCA's Peaks, Components and Component maps; Bragg's Outputs; Strain's Maps) | `filters/layer_views.rs` |
+| The window's own code for particular filters (Bragg's apertures and list, Strain's reference area, the view Noise2Void is added from): one entry each, written in the filter's own file | `filters/filter_ui.rs` |
+| Bragg apertures on the FFT, and their list in the settings bar | `filters/bragg_ui.rs` |
+| Strain (GPA)'s reference area, drawn on the image | `filters/gpa_ui.rs` |
+| What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `filters/layer_tools.rs`, plots in `filters/tool_plots.rs` |
+| The settings bar under the main view, and a layer row's main settings | `filters/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `filters/mod.rs` |
+| The stack as nodes (Filters panel, Nodes) | `filters/nodes.rs` (`layer_nodes`, `wires`) |
+| Comparison views (Before, After, Residual, splits) | `picture/compare.rs` |
+| A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`picture/pane.rs`); never pick a number |
+| **A tool used with the mouse on the image or the FFT** | `tools/overlays.rs`: one line in each list it needs. Rulers and spot marks are in `tools/marks.rs`, the FFT region in `tools/region.rs` |
+| Rectangles, circles and polygons for every region tool (measuring, the FFT region), Bragg's apertures, boxes and polygons, and Strain's reference area | `tools/overlays/shapes.rs` |
+| Measuring and its panel under the image, Set scale | `tools/measure_ui.rs` |
 | Round numbers and their labels on a plot's axes (a tool's charts, the line profile, the 4D pattern's profiles) | `axis.rs` |
 | Undo and Redo, each image its own history | `history.rs` |
-| Tables saved as CSV | `csv_out.rs` |
+| Tables saved as CSV | `out/csv_out.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
-| Colour, gamma and limits, and the Display section | `display.rs`, colour map picker in `cmap_picker.rs` |
-| The GPU image view and its shader | `view.rs`; the shader and its numbers in `view/shader.rs`, which `draw_speed` builds too |
+| Colour, gamma and limits, and the Display section | `picture/display.rs`, colour map picker in `picture/cmap_picker.rs` |
+| The GPU image view and its shader | `picture/view.rs`; the shader and its numbers in `picture/view/shader.rs`, which `draw_speed` builds too |
 | Colours, spacing and fonts | `style.rs` |
-| Saving and exporting | `save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `pane_export.rs`; File › Export video in `video_out.rs`, File › Export figure in `figure.rs` |
+| Saving and exporting | `out/save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `out/pane_export.rs`; File › Export video in `out/video_out.rs`, File › Export figure in `out/figure.rs` |
 | What the windows that work in the background share: the system's file dialogs (`ask`, `ask_then`) and the progress bar with Cancel (`progress_row`) | `jobs.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
-| The layers kept with the remembered settings | `layers_ui/saved.rs` |
+| The layers kept with the remembered settings | `filters/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
-| Scripted checks, benchmark and screenshots | `dev/`, with the checks that read a part's own state beside it: `layers_ui/scripts.rs`, `measure_ui/scripts.rs`, `save_ui/scripts.rs`, `fourd_ui/bench.rs`. Built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given. The window reaches them through the hooks in `dev/mod.rs` (the `dev` field of `App`, `dev_frame_start` and `dev_frame_end` in `ui`); `dev/off.rs` stands in without the feature. The moments from a slider to the screen (T0 to T5) are noted by `dev/trace.rs`, from one line each in `layers_ui.rs`, `view.rs` and `fft_pane.rs`; the places of controls by `dev/places.rs`, through `LayerPanel::note_rect` |
+| Scripted checks, benchmark and screenshots | `dev/`, with the checks that read a part's own state beside it: `filters/scripts.rs`, `tools/measure_ui/scripts.rs`, `out/save_ui/scripts.rs`, `fourd/bench.rs`. Built only with the `dev` feature (CONTRIBUTING.md, "The dev build"), and nothing there runs unless its option is given. The window reaches them through the hooks in `dev/mod.rs` (the `dev` field of `App`, `dev_frame_start` and `dev_frame_end` in `ui`); `dev/off.rs` stands in without the feature. The moments from a slider to the screen (T0 to T5) are noted by `dev/trace.rs`, from one line each in `filters/mod.rs`, `picture/view.rs` and `picture/fft_pane.rs`; the places of controls by `dev/places.rs`, through `LayerPanel::note_rect` |
 
 **Rules:**
 - A panel's drawing function draws into the space it is given. It never creates a panel:
@@ -55,7 +60,7 @@
 - Tools have no shared frame. Each tool's own view is designed for that tool.
 - Never check a filter's id in shared code. What differs between filters is a `Filter` method in
   the engine (the view a layer opens on, links between layers, carrying to another image), or
-  window code in the filter's own file with an entry in `layers_ui/filter_ui.rs`.
+  window code in the filter's own file with an entry in `filters/filter_ui.rs`.
 - Don't copy a frame of a series on the window's thread: hand it on as `Plane::frame_of`.
 - Work the window waits for runs as a `Task` (`engine/src/task.rs`), and a file dialog through
   `jobs::ask`, so the window is woken when the answer comes. Threads that serve many requests
@@ -76,7 +81,7 @@
 | Memory checks; thread priority | `engine/src/lib.rs` (`memory_room`, `background_priority`) |
 | Running the filter stack in the background | `engine/src/layers/engine.rs`; whole videos in `layers/video.rs` |
 | The image a filter works on (`Plane`): its pixels (`PlaneData`) are a buffer of their own or one frame of a series where it lies, never copied on the window's thread. A cache keyed on an image keeps `PlaneData::downgrade`, which tells frames of one series apart | `engine/src/layers/mod.rs` |
-| Filters that change the size (Crop, Bin, Rotate) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info`, points carried through them (`Filter::map_point`, `map_between`) in `layers/mod.rs`; the result's size on `Published::info`; tests in `engine/tests/sizes.rs`. In the window: each pane's size and pixel size (`frame_info`), a split's right half following the left (`split_view`), what a crop keeps drawn on its input (`kept_outline`) in `app/src/layers_ui.rs`; Crop's rectangle drawn with the mouse in `layers_ui/crop_ui.rs` |
+| Filters that change the size (Crop, Bin, Rotate) | `engine/src/layers/geometry.rs`; each layer's input size and pixel size, `layers::infos` and `Filter::output_info`, points carried through them (`Filter::map_point`, `map_between`) in `layers/mod.rs`; the result's size on `Published::info`; tests in `engine/tests/sizes.rs`. In the window: each pane's size and pixel size (`frame_info`), a split's right half following the left (`split_view`), what a crop keeps drawn on its input (`kept_outline`) in `app/src/filters/mod.rs`; Crop's rectangle drawn with the mouse in `filters/crop_ui.rs` |
 | The FFT shown beside the image | `engine/src/layers/fft_view.rs` |
 | Patch-PCA's peak search and automatic peak distance | `engine/src/columns.rs` |
 | **A new file format** | `engine/src/formats.rs`: one entry in `FORMATS` (its extensions, how to open it, its metadata reader, 4D or spectrum images, what a save carries); see CONTRIBUTING.md, "Adding a file format" |
@@ -91,15 +96,15 @@
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
-| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd_ui/mod.rs`); detector shapes, the ready-made BF, ABF, ADF and HAADF (`Preset`) and what a press grabs (`detectors.rs`); the pattern pane, its menu and its profiles (`pattern.rs`, `fourd_profiles`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' pictures, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd_ui/` |
+| 4D-STEM in the window: the image shown and what it follows (`fourd_step` in `fourd/mod.rs`); detector shapes, the ready-made BF, ABF, ADF and HAADF (`Preset`) and what a press grabs (`detectors.rs`); the pattern pane, its menu and its profiles (`pattern.rs`, `fourd_profiles`); picks on the scan image (`scan.rs`); the 4D menus (`menus.rs`); the work going on, the components' pictures, the panes' buttons (`bar.rs`); results made again at full size once still (`full.rs`, `full_result`) | `app/src/fourd/` |
 | 4D-STEM's data apart from the window: reading the file, the held data in its versions (as read, after the 4D filters, rebuilt, full size), hot pixels, centring and binning, PCA, NMF, SSB and the probe guess, and which results go stale when the data changes. The window calls `Session::step` each frame; tested without a window | `engine/src/fourd/session.rs` |
-| Noise2Void: the view (training, live image, presets, models, the buttons at its foot; Train on the ticked files, Apply to ticked) | `app/src/n2v_ui.rs` |
-| Noise2Void: Each on its own, the window that trains on each ticked file (or each frame of a series) in turn and saves each result | `app/src/n2v_each.rs`; the work itself in `engine/src/n2v/queue.rs` |
-| Spectrum images in the window: the image shown (`spectrum_step`), the spectrum pane and its energy window (`spectrum_plot`), picks on the image, the components' pictures, the panes' buttons and the menus | `app/src/spectrum_ui.rs` |
+| Noise2Void: the view (training, live image, presets, models, the buttons at its foot; Train on the ticked files, Apply to ticked) | `app/src/n2v/n2v_ui.rs` |
+| Noise2Void: Each on its own, the window that trains on each ticked file (or each frame of a series) in turn and saves each result | `app/src/n2v/n2v_each.rs`; the work itself in `engine/src/n2v/queue.rs` |
+| Spectrum images in the window: the image shown (`spectrum_step`), the spectrum pane and its energy window (`spectrum_plot`), picks on the image, the components' pictures, the panes' buttons and the menus | `app/src/spectrum/mod.rs` |
 | Spectrum images' data apart from the window: the file's list, the cube read and the one rebuilt from components, summed spectra, the energy table, the energy window's image, PCA and NMF, and which results go stale. The window calls `Session::step` each frame; tested without a window | `engine/src/spectrum/session.rs` |
-| Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v_addon_ui.rs` |
+| Noise2Void: the add-on in the window (download, install, remove) | `app/src/n2v/n2v_addon_ui.rs` |
 | Noise2Void: settings and presets, the client that runs the trainer (and checks its protocol), the filter, the queue over many files and the frames read from a ticked set (`queue.rs`), the add-on's download | `engine/src/n2v/` (`mod.rs`, `client.rs`, `filter.rs`, `queue.rs`, `addon.rs`); a stand-in trainer for tests in `stand_in.rs`, used by `engine/tests/n2v.rs` and the app's tests; the add-on in `engine/tests/n2v_addon.rs` |
-| File › Batch: the filters on every ticked file; its per-file save, which Noise2Void's Each on its own uses too (`save_file`) | `app/src/batch.rs` |
+| File › Batch: the filters on every ticked file; its per-file save, which Noise2Void's Each on its own uses too (`save_file`) | `app/src/out/batch.rs` |
 | Noise2Void: the trainer program (libtorch), outside the workspace | `crates/n2v_train/` |
 | PCA; how many cores a product of a given size gets (`par_for`, `thin_q`, `tsqr`, used by the 4D PCA and NMF too) | `pca/`; `pca/src/par.rs` |
 | Apple's Accelerate for the big matrix products on a Mac (Patch-PCA, spectrum-image PCA, 4D PCA and NMF on the processor); faer elsewhere | `pca/src/decomp.rs` (`use_accel`, `mod accelerate`, used by `engine/src/fourd/reduce.rs` too) |

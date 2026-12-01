@@ -1,5 +1,5 @@
 //! Along the panes: the work going on, the components' strip, and each pane's own buttons, which
-//! `side_view.rs` lays out.
+//! `picture/side_view.rs` lays out.
 
 use eframe::egui::{self, Rect};
 use fsb_engine::fourd::reduce::Method;

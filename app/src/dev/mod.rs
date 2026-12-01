@@ -5,8 +5,8 @@
 //! The window reaches the dev code only through these hooks: the `dev` field of `App`, the
 //! `dev_input`, `dev_frame_start` and `dev_frame_end` calls, `window_options`, `note_rect` and
 //! `trace`. The checks that read a part of the window's own state are kept beside that part, each
-//! behind one `cfg` line: `layers_ui/scripts.rs`, `measure_ui/scripts.rs`, `save_ui/scripts.rs`
-//! and `fourd_ui/bench.rs`, and the readers `spectrum_settled` and `Gpu::forget`. Without the
+//! behind one `cfg` line: `filters/scripts.rs`, `tools/measure_ui/scripts.rs`,
+//! `out/save_ui/scripts.rs` and `fourd/bench.rs`, and the readers `spectrum_settled` and `Gpu::forget`. Without the
 //! feature, `off.rs` stands in for this module: the same hooks, doing nothing.
 
 use super::*;

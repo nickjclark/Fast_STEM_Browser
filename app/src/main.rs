@@ -13,16 +13,11 @@
 
 mod about;
 mod args;
-mod atlas;
 mod axis;
-mod batch;
-mod browser;
-mod cmap_picker;
+mod browse;
 mod column;
 mod commands;
-mod compare;
 mod components;
-mod csv_out;
 // The test and timing runs (the `dev` feature); in the program people download, the same hooks
 // doing nothing.
 #[cfg(feature = "dev")]
@@ -30,38 +25,29 @@ mod dev;
 #[cfg(not(feature = "dev"))]
 #[path = "dev/off.rs"]
 mod dev;
-mod display;
-mod fft_pane;
-mod figure;
-mod fourd_ui;
-mod spectrum_ui;
+mod filters;
+mod fourd;
 mod history;
 mod identity;
-mod info;
 mod jobs;
-mod layers_ui;
 mod layout;
-mod main_view;
-mod marks;
-mod measure_ui;
-mod meta_filter;
-mod n2v_addon_ui;
-mod n2v_each;
-mod n2v_ui;
-mod nav;
-mod overlays;
-mod pane;
-mod pane_export;
-mod polar_view;
+mod n2v;
+mod out;
+mod picture;
 mod prefs;
-mod region;
 mod routing;
-mod save_ui;
-mod side_view;
+mod spectrum;
 mod style;
 mod tools;
-mod video_out;
-mod view;
+
+use browse::{atlas, browser, info, meta_filter, nav};
+use filters as layers_ui;
+use fourd as fourd_ui;
+use n2v::{n2v_addon_ui, n2v_each, n2v_ui};
+use out::{batch, csv_out, figure, pane_export, save_ui, video_out};
+use picture::{cmap_picker, compare, display, fft_pane, main_view, pane, polar_view, side_view, view};
+use spectrum as spectrum_ui;
+use tools::{marks, measure_ui, overlays, region};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;

@@ -1,7 +1,7 @@
 //! The file browser: its folder bar, grid and list.
 
 use std::path::PathBuf;
-use super::*;
+use crate::*;
 
 /// The most thumbnail columns the browser offers.
 pub(crate) const MAX_COLUMNS: usize = 4;

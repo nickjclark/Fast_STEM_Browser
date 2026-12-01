@@ -33,7 +33,7 @@
 //!
 //! Files: `detectors.rs` (shapes, what a press grabs), `pattern.rs` (the pattern pane and its
 //! menu), `scan.rs` (picking on the scan image), `menus.rs` (the 4D menus), `bar.rs` (the work
-//! going on, the components' strip, the panes' buttons, laid out by `side_view.rs`), `full.rs` (results made again at full
+//! going on, the components' strip, the panes' buttons, laid out by `picture/side_view.rs`), `full.rs` (results made again at full
 //! size), `bench.rs` (`--bench-4d`, dev build).
 
 use std::sync::Arc;

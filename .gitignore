@@ -23,6 +23,8 @@ build-share/
 *.png
 !assets/icon/*.png
 out/
+# The window's saving and exporting code is in a folder of that name.
+!/app/src/out/
 
 # Notes kept in Dropbox only, never on GitHub: the to-do list, plans, designs, reviews,
 # experiments and timings. CLAUDE.md is the guide for Claude and lives beside them.

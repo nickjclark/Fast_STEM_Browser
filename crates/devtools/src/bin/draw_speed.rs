@@ -7,7 +7,7 @@ use std::time::Instant;
 use eframe::egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 
-#[path = "../../../../app/src/view/shader.rs"]
+#[path = "../../../../app/src/picture/view/shader.rs"]
 #[allow(dead_code)]
 mod view;
 

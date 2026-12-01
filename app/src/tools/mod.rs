@@ -1,5 +1,9 @@
 //! The tools bar above the image. Left: how the image is shown (Fit, 1:1, FFT region, channel).
 //! Middle: the comparison views, while a layer is selected. Right: the menus of filters to add.
+//!
+//! Beside this file, the tools used with the mouse on the image and the FFT: where they plug in
+//! (`overlays.rs`), measuring (`measure_ui.rs`), rulers and spot marks (`marks.rs`) and the FFT
+//! region (`region.rs`).
 
 use std::sync::Arc;
 
@@ -9,6 +13,11 @@ use eframe::egui::{self, Align, Layout, Pos2, Rect, RichText, UiBuilder};
 use crate::App;
 use crate::compare::ViewMode;
 use crate::routing::ArrowsOn;
+
+pub(crate) mod marks;
+pub(crate) mod measure_ui;
+pub(crate) mod overlays;
+pub(crate) mod region;
 
 /// A shorter name for a filter group, for the bar.
 fn short_group(group: &str) -> &str {

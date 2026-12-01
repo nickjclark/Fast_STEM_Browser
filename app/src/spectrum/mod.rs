@@ -16,7 +16,7 @@
 //!
 //! The data side (the file's list, the cube read and the one rebuilt, sums, windows, PCA and NMF,
 //! and what goes stale) is `fsb_engine::spectrum::session`; this file draws it and takes the input,
-//! in the frame `side_view.rs` lays out.
+//! in the frame `picture/side_view.rs` lays out.
 
 use std::sync::Arc;
 

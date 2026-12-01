@@ -45,7 +45,7 @@ pub enum Wanted {
     CopyImage,
 }
 
-/// How values become colours: the same sums as the image shader in `view.rs`.
+/// How values become colours: the same sums as the image shader in `picture/view.rs`.
 #[derive(Clone, Copy, Debug)]
 pub struct Colours {
     pub lo: f32,
@@ -619,7 +619,7 @@ pub fn write_rgb_tiff(path: &Path, if_exists: IfExists, im: &RgbaImage) -> Resul
     Ok((done, size))
 }
 
-/// The measurements, as `measure_draw` in `measure_ui.rs` draws them on screen.
+/// The measurements, as `measure_draw` in `tools/measure_ui.rs` draws them on screen.
 fn draw_measures(c: &mut Canvas, p: &ImagePanel, out_per_px: f64, scale: f64) {
     let at = |q: [f64; 2]| [(q[0] - p.crop[0]) * out_per_px, (q[1] - p.crop[1]) * out_per_px];
     let width = (1.6 * scale).max(1.0);
@@ -722,7 +722,7 @@ fn along(c: [f64; 2], u: [f64; 2], t: f64, s: f64) -> [f64; 2] {
     [c[0] + u[0] * t - u[1] * s, c[1] + u[1] * t + u[0] * s]
 }
 
-/// Each mark's ruler, as `draw_rulers` in `marks.rs` draws it on screen.
+/// Each mark's ruler, as `draw_rulers` in `tools/marks.rs` draws it on screen.
 fn draw_rulers(c: &mut Canvas, p: &ImagePanel, frame: &[f32], out_per_px: f64, scale: f64) {
     let step = p.step.max(1) as f64;
     let to_out = |q: [f64; 2]| [(q[0] - p.crop[0]) * out_per_px, (q[1] - p.crop[1]) * out_per_px];
