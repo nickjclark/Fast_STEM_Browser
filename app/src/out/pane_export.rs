@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fsb_engine::layers::fft_view::{Area, FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
-use fsb_engine::{Colormap, Look, Mode, fmt_len, nice_scalebar};
+use fsb_engine::{Look, Mode, fmt_len, nice_scalebar};
 use eframe::egui::{Pos2, Rect, vec2};
 use fsb_save::IfExists;
 use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
@@ -1097,6 +1097,7 @@ pub fn order_panels(main: &[Part], small: Part) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fsb_engine::Colormap;
     use fsb_engine::layers::Stop;
     use fsb_engine::layers::fft_view::{Padding, Pixels, Request, Window, compute};
 
