@@ -1,11 +1,13 @@
 //! Layers that change the image's size (crop, bin, rotate): every layer after one works on the
 //! new size and pixel size, in the engine and frame by frame. Test-only filters.
 
+mod list_engine;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::engine::{Engine, Probe, Published, Source};
+use list_engine::{Engine, Probe, Published, Source};
 use fsb_engine::layers::video::process_plane;
 use fsb_engine::layers::*;
 

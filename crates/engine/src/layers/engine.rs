@@ -475,7 +475,7 @@ fn published(sent: &Sent, r: Results) -> Option<Published> {
 }
 
 /// Sorted sample and histogram of the values, for the contrast limits and the display.
-pub(crate) fn display_stats(data: &[f32], max: usize) -> (Vec<f32>, Vec<u32>, (f32, f32)) {
+pub fn display_stats(data: &[f32], max: usize) -> (Vec<f32>, Vec<u32>, (f32, f32)) {
     let step = (data.len() / max.max(1)).max(1);
     let mut sorted: Vec<f32> = data.iter().step_by(step).copied().filter(|v| v.is_finite()).collect();
     sorted.par_sort_unstable_by(f32::total_cmp);
