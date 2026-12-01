@@ -51,6 +51,60 @@ pub(crate) fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
     p
 }
 
+/// The f64 plans, forward only: the two places that use them transform one series at a time.
+struct Plans64 {
+    real: RealFftPlanner<f64>,
+    complex: FftPlanner<f64>,
+    r2c: HashMap<usize, Arc<dyn RealToComplex<f64>>>,
+    forward: HashMap<usize, Arc<dyn Fft<f64>>>,
+}
+
+/// Most f64 plans kept. A line profile can have any length, and a plan holds a table as long as
+/// its series, so past this many the plans are dropped and made again as they are asked for.
+const F64_KEPT: usize = 32;
+
+impl Plans64 {
+    fn new() -> Self {
+        Plans64 { real: RealFftPlanner::new(), complex: FftPlanner::new(), r2c: HashMap::new(), forward: HashMap::new() }
+    }
+
+    fn kept() -> std::sync::MutexGuard<'static, Plans64> {
+        static P: OnceLock<Mutex<Plans64>> = OnceLock::new();
+        P.get_or_init(|| Mutex::new(Plans64::new())).lock().unwrap()
+    }
+
+    /// Before a plan is added.
+    fn make_room(&mut self) {
+        if self.r2c.len() + self.forward.len() >= F64_KEPT {
+            *self = Plans64::new();
+        }
+    }
+}
+
+/// The forward plan for real f64 runs of `n`.
+pub(crate) fn real_plan_f64(n: usize) -> Arc<dyn RealToComplex<f64>> {
+    let mut g = Plans64::kept();
+    if let Some(p) = g.r2c.get(&n) {
+        return p.clone();
+    }
+    g.make_room();
+    let p = g.real.plan_fft_forward(n);
+    g.r2c.insert(n, p.clone());
+    p
+}
+
+/// The forward plan for complex f64 runs of `n`.
+pub(crate) fn complex_plan_f64(n: usize) -> Arc<dyn Fft<f64>> {
+    let mut g = Plans64::kept();
+    if let Some(p) = g.forward.get(&n) {
+        return p.clone();
+    }
+    g.make_room();
+    let p = g.complex.plan_fft_forward(n);
+    g.forward.insert(n, p.clone());
+    p
+}
+
 // ---------------------------------------------------------------- threads
 
 /// Most threads a 2-D FFT runs on. Its stages wait on memory, and on a 16-core Ryzen 9950X more
@@ -290,6 +344,12 @@ mod tests {
         assert!(Arc::ptr_eq(&real_plan(40), &real_plan(40)));
         assert!(Arc::ptr_eq(&complex_plan(40, true), &complex_plan(40, true)));
         assert!(!Arc::ptr_eq(&complex_plan(40, true), &complex_plan(40, false)));
+        // The f64 plans are kept too, but only so many: any number of lengths can be asked for.
+        for n in 16..16 + 3 * F64_KEPT {
+            assert_eq!((real_plan_f64(2 * n).len(), complex_plan_f64(n).len()), (2 * n, n));
+        }
+        let kept = Plans64::kept();
+        assert!(kept.r2c.len() + kept.forward.len() <= F64_KEPT);
     }
 
     #[test]

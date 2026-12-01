@@ -13,11 +13,11 @@
 //!   fast, irregular part is removed.
 
 use rayon::prelude::*;
-use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
 use super::dsp::{Res, reflect, transpose};
 use super::{Cancelled, Stop};
+use crate::fft;
 
 /// Lines on each side in the running median of the line brightness.
 const TREND_HALF: usize = 20;
@@ -94,7 +94,7 @@ pub fn split_periodic(series: &[f32]) -> (Vec<f32>, Vec<f32>) {
         return (vec![0.0; n], series.to_vec());
     }
     let nfft = (2 * n).next_power_of_two();
-    let plan = RealFftPlanner::<f64>::new().plan_fft_forward(nfft);
+    let plan = fft::real_plan_f64(nfft);
     let hann: Vec<f64> = (0..n).map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * (i as f64 + 0.5) / n as f64).cos()).collect();
     let mut input = vec![0f64; nfft];
     let mut spec = vec![Complex::new(0f64, 0f64); nfft / 2 + 1];
@@ -185,7 +185,7 @@ fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
 /// The largest shift that can be told apart from the next repeat of the pattern along the
 /// lines: under half the strongest period, and at most `MAX_SHIFT`.
 pub(crate) fn usable_lag(src: &[f32], w: usize, h: usize, max: usize) -> usize {
-    let plan = RealFftPlanner::<f32>::new().plan_fft_forward(w);
+    let plan = fft::real_plan(w).r2c.clone();
     let mut spec = vec![Complex::new(0f32, 0f32); w / 2 + 1];
     let mut scratch = vec![Complex::new(0f32, 0f32); plan.get_scratch_len()];
     let mut line = vec![0f32; w];
