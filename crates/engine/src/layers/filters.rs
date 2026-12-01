@@ -1128,6 +1128,10 @@ pub struct Despike {
     prepared: Kept<dsp::DespikePrep>,
 }
 
+/// Images up to this many pixels have Despike's preparation run to its end whatever arrives
+/// meanwhile: a reduced preview is about a megapixel.
+const PREPARE_THROUGH: usize = 2_000_000;
+
 impl Filter for Despike {
     fn main_settings(&self) -> &'static [usize] {
         &[0, 1]
@@ -1163,7 +1167,13 @@ impl Filter for Despike {
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Out {
         let (r, shape) = (v[1].num() as usize, Shape::from_choice(v[2].choice()));
         let key = (r as u64) << 8 | v[2].choice() as u64;
-        Ok(match self.prepared.get_for(p, key, 8 * p.data.len() as u64, || Ok(dsp::despike_prepare(&p.data, p.w, p.h, r, shape, cx.stop)?))? {
+        // A preview's preparation is short (about 20 ms at a megapixel) and every later move of
+        // Threshold reuses it. A slider move comes every 16 ms, so one that a newer move could
+        // stop never finished during a drag. Up to this size it runs to its end and is kept,
+        // even when its own result is no longer wanted.
+        let never = Stop::never();
+        let stop = if p.data.len() <= PREPARE_THROUGH { &never } else { cx.stop };
+        Ok(match self.prepared.get_for(p, key, 8 * p.data.len() as u64, || Ok(dsp::despike_prepare(&p.data, p.w, p.h, r, shape, stop)?))? {
             Some(d) => dsp::despike_with(&d, &p.data, v[0].num()),
             None => dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), r, shape, cx.stop)?,
         })
@@ -1850,6 +1860,22 @@ mod tests {
         }
         // One kept for each radius, the last two.
         assert_eq!((lw.moments.len(), ds.prepared.len()), (2, 2));
+    }
+
+    #[test]
+    fn despikes_preparation_for_a_preview_is_kept_though_a_newer_move_has_arrived() {
+        let p = noise(11);
+        let info = ImageInfo { w: p.w, h: p.h, ..Default::default() };
+        // A request already overtaken, as every one is during a drag faster than the preparation.
+        let (overtaken, progress, note) = (Stop::flag(Arc::new(AtomicBool::new(true))), AtomicU32::new(0), Mutex::new(None));
+        assert!(overtaken.stale());
+        let cx = Cx { info: &info, step: 1.0, stop: &overtaken, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let ds = Despike::default();
+        let v: Params = ds.params(&info).into_iter().map(|d| d.default).collect();
+        assert_eq!(ds.apply(&p, &v, &cx).unwrap(), dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), 1, Shape::Square, &Stop::never()).unwrap());
+        assert_eq!(ds.prepared.len(), 1);
+        // The plain function, which keeps nothing, still stops.
+        assert!(dsp::despike_shaped(&p.data, p.w, p.h, v[0].num(), 1, Shape::Square, &overtaken).is_err());
     }
 
     fn mains_params(info: &ImageInfo) -> Params {
