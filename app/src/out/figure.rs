@@ -8,8 +8,8 @@ use fsb_engine::task::{Poll, Task};
 use fsb_save::IfExists;
 
 use crate::App;
-use crate::compare::Part;
-use crate::pane_export::{self, BarChoice, FigureLook, Panel};
+use crate::picture::compare::Part;
+use crate::out::pane_export::{self, BarChoice, FigureLook, Panel};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Out {
@@ -144,7 +144,7 @@ impl App {
                     // The system's dialog has already asked about replacing.
                     Some((path, Out::Png)) => pane_export::write_png(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
                     Some((path, Out::Tiff)) => pane_export::write_rgb_tiff(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
-                    None => crate::save_ui::set_clipboard(im.width, im.height, im.rgba).map(|_| "Copied".into()),
+                    None => crate::out::save_ui::set_clipboard(im.width, im.height, im.rgba).map(|_| "Copied".into()),
                 }
             })
         };

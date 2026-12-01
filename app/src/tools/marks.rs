@@ -8,8 +8,8 @@ use fsb_engine::layers::fft_view::{FftImage, Fringes, Pixels, angle_between, ang
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::App;
-use crate::fft_pane::{FftView, unit_of};
-use crate::pane::PanZoom;
+use crate::picture::fft_pane::{FftView, unit_of};
+use crate::picture::pane::PanZoom;
 
 /// One colour per mark, so that several can be told apart.
 const COLOURS: [Color32; 6] = [

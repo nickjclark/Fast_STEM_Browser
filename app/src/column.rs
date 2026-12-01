@@ -6,8 +6,8 @@
 use eframe::egui::{self, Align2, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, UiBuilder, vec2};
 
 use crate::App;
-use crate::compare::{Part, ViewMode};
-use crate::display::Active;
+use crate::picture::compare::{Part, ViewMode};
+use crate::picture::display::Active;
 use crate::routing::ArrowsOn;
 use crate::style::Pal;
 

@@ -14,7 +14,7 @@ use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, RichText};
 use fsb_save::IfExists;
 
-use crate::pane_export::{self, Panel, Wanted};
+use crate::out::pane_export::{self, Panel, Wanted};
 use crate::App;
 
 // `--save-to` (dev build).

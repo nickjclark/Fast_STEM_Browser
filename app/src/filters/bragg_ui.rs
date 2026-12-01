@@ -28,9 +28,9 @@ use super::filter_ui::FilterUi;
 use super::layer_views::contrast_colours;
 use super::rows::OpenLayer;
 use crate::App;
-use crate::display::Slot;
-use crate::fft_pane::{FftView, unit_of};
-use crate::overlays::shapes::{self, ShapeKind, outline_colour};
+use crate::picture::display::Slot;
+use crate::picture::fft_pane::{FftView, unit_of};
+use crate::tools::overlays::shapes::{self, ShapeKind, outline_colour};
 
 /// How far from a click to look for the spot it means, in screen points.
 const SNAP_REACH: f32 = 10.0;
@@ -867,7 +867,7 @@ impl App {
                          if second { x.order.to_string() } else { String::new() }, if x.keep { "keep".into() } else { "remove".into() }]
                 }).collect();
                 let (s1, s2) = (format!("spacing 1 ({unit})"), format!("spacing 2 ({unit})"));
-                let text = crate::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "keep or remove"], &rows);
+                let text = crate::out::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "keep or remove"], &rows);
                 self.save_csv("lattices", text);
             }
             if ui.add_enabled(!list.is_empty(), egui::Button::new(small("Clear".into()))).clicked() {

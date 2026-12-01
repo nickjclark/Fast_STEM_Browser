@@ -9,9 +9,9 @@ use fsb_engine::layers::fft_view::Area;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect};
 
 use crate::App;
-use crate::display::Slot;
-use crate::overlays::shapes::{self, ShapeKind};
-use crate::pane::PanZoom;
+use crate::picture::display::Slot;
+use crate::tools::overlays::shapes::{self, ShapeKind};
+use crate::picture::pane::PanZoom;
 
 /// Smallest side of the region, in pixels.
 pub const SMALLEST: usize = 32;
@@ -194,7 +194,7 @@ impl App {
         let a = self.region.area(w, h, nm_per_px);
         let r = on_screen(view, rect, a);
         let painter = ui.painter_at(rect);
-        let colour = crate::layers_ui::layer_views::contrast_colour(self.disp.shown(Slot::Image));
+        let colour = crate::filters::layer_views::contrast_colour(self.disp.shown(Slot::Image));
         let to_scr = |p: [f64; 2]| view.to_screen(rect, egui::vec2(p[0] as f32, p[1] as f32));
         let (x0, y0, x1, y1) = (a.x0 as f64, a.y0 as f64, (a.x0 + a.w) as f64, (a.y0 + a.h) as f64);
         if self.region.round {

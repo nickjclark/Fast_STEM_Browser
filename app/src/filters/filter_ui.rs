@@ -25,14 +25,14 @@ pub(crate) struct FilterUi {
     pub open_view: Option<fn(&mut App)>,
     /// A press or drag on its input (Before) while it is selected: true if it took it, so that
     /// the image doesn't pan (Crop's rectangle).
-    pub input: Option<fn(&mut App, &egui::Ui, &egui::Response, &crate::overlays::ImagePane) -> bool>,
+    pub input: Option<fn(&mut App, &egui::Ui, &egui::Response, &crate::tools::overlays::ImagePane) -> bool>,
 }
 
 impl FilterUi {
     pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, open_view: None, input: None };
 }
 
-const ALL: &[FilterUi] = &[super::bragg_ui::FILTER_UI, super::gpa_ui::FILTER_UI, crate::n2v_ui::FILTER_UI, super::crop_ui::FILTER_UI];
+const ALL: &[FilterUi] = &[super::bragg_ui::FILTER_UI, super::gpa_ui::FILTER_UI, crate::n2v::n2v_ui::FILTER_UI, super::crop_ui::FILTER_UI];
 
 /// Every filter's window extras.
 pub(crate) fn all() -> &'static [FilterUi] {
@@ -41,7 +41,7 @@ pub(crate) fn all() -> &'static [FilterUi] {
 
 impl App {
     /// A press or drag on the selected layer's input, for a filter that takes one there.
-    pub(crate) fn filter_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &crate::overlays::ImagePane) -> bool {
+    pub(crate) fn filter_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &crate::tools::overlays::ImagePane) -> bool {
         let Some(o) = self.open_layer() else { return false };
         match of(o.filter.as_ref()).and_then(|x| x.input) {
             Some(take) => take(self, ui, resp, pane),

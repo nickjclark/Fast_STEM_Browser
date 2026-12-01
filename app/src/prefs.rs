@@ -366,11 +366,11 @@ impl App {
             self.grid = flag("grid").unwrap_or(self.grid);
         }
         if self.args.columns.is_none() {
-            self.grid_cols = view["columns"].as_u64().map_or(self.grid_cols, |n| (n as usize).clamp(1, crate::browser::MAX_COLUMNS));
+            self.grid_cols = view["columns"].as_u64().map_or(self.grid_cols, |n| (n as usize).clamp(1, crate::browse::browser::MAX_COLUMNS));
         }
         // "newest_first" from before the Sort choice (30 Nov).
-        self.sort = view["sort"].as_str().and_then(crate::browser::Sort::from_key)
-            .or_else(|| flag("newest_first").filter(|n| *n).map(|_| crate::browser::Sort::Newest))
+        self.sort = view["sort"].as_str().and_then(crate::browse::browser::Sort::from_key)
+            .or_else(|| flag("newest_first").filter(|n| *n).map(|_| crate::browse::browser::Sort::Newest))
             .unwrap_or(self.sort);
         if !self.args.recursive {
             self.recursive = flag("subfolders").unwrap_or(self.recursive);

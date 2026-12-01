@@ -4,7 +4,7 @@
 use eframe::egui::{Color32, Pos2};
 use fsb_engine::fourd::{self, Detector};
 
-use crate::overlays::shapes::{self, ShapeKind};
+use crate::tools::overlays::shapes::{self, ShapeKind};
 
 /// Detector colours, in order.
 pub(super) const COLOURS: [Color32; 6] = [

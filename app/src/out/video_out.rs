@@ -260,7 +260,7 @@ impl App {
     fn start_video(&mut self, mut r: Request, o: VideoOptions, path: PathBuf) {
         let (path, if_exists) = confirmed_path(path, o.format);
         // The file being viewed is never written over.
-        if crate::save_ui::same_file(&path, &r.file) {
+        if crate::out::save_ui::same_file(&path, &r.file) {
             self.video_out.note = Some("That is the file being viewed: save under another name".into());
             return;
         }

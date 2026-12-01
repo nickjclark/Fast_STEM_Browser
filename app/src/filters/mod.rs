@@ -13,10 +13,10 @@ use fsb_engine::layers::{self, Filter, ImageInfo, Kind, Layer, LayerView, OpensO
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::compare::{Compare, ViewMode, Which, probe_for_level, side_note};
+use crate::picture::compare::{Compare, ViewMode, Which, probe_for_level, side_note};
 use crate::routing::{ArrowsOn, nudged};
 use crate::style::Pal;
-use crate::{App, Args, view};
+use crate::{App, Args, picture::view};
 
 pub(crate) mod follow;
 mod bragg_ui;
@@ -369,7 +369,7 @@ impl LayerPanel {
 
     /// The statistics a picture of this version takes its contrast from.
     pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>) -> Stats {
-        let own = |s: Option<&crate::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
+        let own = |s: Option<&crate::picture::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
         // Until a side's result comes, the image's own, from `raw_stats` (copying its 1 MB sample
         // each time cost about 3 MB a frame in a comparison).
         let found = match w {
@@ -456,10 +456,10 @@ impl LayerPanel {
     /// The view of the second half of a split, when Before and After are of different sizes or
     /// pixel sizes: `first`, the first half's, moved to the same place through the layers
     /// between and zoomed to the same scale on screen. `None` when both are in the same pixels.
-    pub fn split_view(&self, first: crate::pane::PanZoom, raw: &Loaded) -> Option<crate::pane::PanZoom> {
+    pub fn split_view(&self, first: crate::picture::pane::PanZoom, raw: &Loaded) -> Option<crate::picture::pane::PanZoom> {
         let p = self.cmp.probe?;
         let (a, b) = (self.frame_info(Which::Before, raw), self.frame_info(Which::After, raw));
-        if crate::main_view::same_frame(&a, &b) {
+        if crate::picture::main_view::same_frame(&a, &b) {
             return None;
         }
         let st = self.active_stack()?;
@@ -469,7 +469,7 @@ impl LayerPanel {
         let one = layers::infos(&st.layers, &ImageInfo { scale: Some(1.0), ..src });
         let size = |l: usize| one[l.min(one.len() - 1)].scale.unwrap_or(1.0);
         let grow = (size(p.after) / size(p.before)) as f32;
-        Some(crate::pane::PanZoom { zoom: first.zoom * grow, center: Vec2::new(c[0] as f32, c[1] as f32), fit: first.fit })
+        Some(crate::picture::pane::PanZoom { zoom: first.zoom * grow, center: Vec2::new(c[0] as f32, c[1] as f32), fit: first.fit })
     }
 
     /// A point of Before at the same place of After, or with `back` the other way, through the
@@ -490,7 +490,7 @@ impl LayerPanel {
         let st = self.stacks.get(&k)?;
         let l = &st.layers[st.index(id)?];
         let input = self.layer_input(k, id, &src.info);
-        if !l.on || !crate::main_view::same_frame(&input, at) {
+        if !l.on || !crate::picture::main_view::same_frame(&input, at) {
             return None;
         }
         let out = l.filter.output_info(&l.params, &input)?;
@@ -636,7 +636,7 @@ impl LayerPanel {
                 return (f.key, Pixels { data: f.data.clone(), offset: 0, w: f.meta.w, h: f.meta.h, step: 1, nm_per_px: nm_of(f) });
             }
         }
-        crate::compare::raw_pixels(raw, frame, nm_of(raw))
+        crate::picture::compare::raw_pixels(raw, frame, nm_of(raw))
     }
 
     /// The real value under the pointer in what is on screen.
@@ -867,7 +867,7 @@ impl LayerPanel {
         }
         let (small, small_wh) = std::mem::take(&mut p.small);
         // The result's own size and pixel size: a crop, bin or rotate changes them.
-        let meta = crate::compare::result_meta(template, &p.info);
+        let meta = crate::picture::compare::result_meta(template, &p.info);
         let l = Loaded {
             key,
             channel: 0,
@@ -1999,7 +1999,7 @@ pub(crate) fn add_label(f: &dyn Filter) -> String {
 mod tests {
     use super::{LayerPanel, SlowStatus, frame_copy_avoidable, opens_on, reduced_for_gpu, refit_left_out, slow_note};
     use std::collections::HashMap;
-    use crate::compare::ViewMode;
+    use crate::picture::compare::ViewMode;
 
     mod sizes {
         use super::super::{LayerPanel, Which};
@@ -2077,7 +2077,7 @@ mod tests {
             assert_eq!(((b.w, b.h), (a.w, a.h)), ((8, 6), (4, 3)));
             assert_eq!(p.frame_info(Which::Residual, &raw).w, 4);
             // The After half follows the Before half: the same place, its pixels shown twice as large.
-            let first = crate::pane::PanZoom { zoom: 2.0, center: eframe::egui::vec2(4.0, 2.0), fit: false };
+            let first = crate::picture::pane::PanZoom { zoom: 2.0, center: eframe::egui::vec2(4.0, 2.0), fit: false };
             let v = p.split_view(first, &raw).unwrap();
             assert_eq!((v.zoom, v.center, v.fit), (4.0, eframe::egui::vec2(2.0, 1.0), false));
             assert_eq!(p.map_split([4.0, 2.0], &raw, false), Some([2.0, 1.0]));

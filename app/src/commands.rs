@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Key, Modifiers, RichText};
 
-use crate::{App, save_ui, style};
+use crate::{App, out::save_ui, style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Command {

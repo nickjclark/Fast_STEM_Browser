@@ -7,7 +7,7 @@ use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use eframe::egui_wgpu;
 
-use crate::view::{self, Gpu, Overlay, Paint, Uniforms};
+use crate::picture::view::{self, Gpu, Overlay, Paint, Uniforms};
 
 /// Pan and zoom of an image. One of these can be shared by several panes.
 #[derive(Clone, Copy, Debug)]

@@ -49,8 +49,8 @@ use fsb_engine::task::{Poll, Task};
 use fsb_engine::ResultId;
 
 use crate::{App, drop_later};
-use crate::overlays::shapes::ShapeKind;
-use crate::pane::PanZoom;
+use crate::tools::overlays::shapes::ShapeKind;
+use crate::picture::pane::PanZoom;
 
 mod bar;
 #[cfg(feature = "dev")]

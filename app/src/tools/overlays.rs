@@ -11,11 +11,11 @@ use fsb_engine::layers::fft_view::{FftImage, Pixels};
 use eframe::egui::{self, Pos2, Rect};
 
 use crate::App;
-use crate::fft_pane::FftView;
+use crate::picture::fft_pane::FftView;
 
 pub(crate) mod shapes;
-use crate::pane::PanZoom;
-use crate::polar_view::PolarView;
+use crate::picture::pane::PanZoom;
+use crate::picture::polar_view::PolarView;
 
 /// An image pane, as a tool on it sees it.
 pub(crate) struct ImagePane<'a> {

@@ -14,8 +14,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use super::tool_plots;
 use crate::App;
-use crate::compare::ViewMode;
-use crate::display::Slot;
+use crate::picture::compare::ViewMode;
+use crate::picture::display::Slot;
 
 /// Below this radius on screen, in points, peaks are drawn as dots instead of rings.
 const RING_SMALLEST: f32 = 2.5;

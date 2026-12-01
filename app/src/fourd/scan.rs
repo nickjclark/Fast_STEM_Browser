@@ -3,7 +3,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::App;
-use crate::pane::PanZoom;
+use crate::picture::pane::PanZoom;
 
 impl App {
     /// On the scan image (`rect`, pan and zoom `view`): a click picks that position, whose pattern

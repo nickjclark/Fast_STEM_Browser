@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::layers_ui::filter_ui::FilterUi;
+use crate::filters::filter_ui::FilterUi;
 use fsb_engine::layers::ImageInfo;
 use fsb_engine::layers::tool_data::{Chart, Series};
 use fsb_engine::loader::Loaded;
@@ -24,8 +24,8 @@ use rayon::prelude::*;
 use serde_json::Value as Json;
 
 use crate::App;
-use crate::display::Slot;
-use crate::pane::PanZoom;
+use crate::picture::display::Slot;
+use crate::picture::pane::PanZoom;
 
 const PANEL_W: f32 = 310.0;
 /// Above this many pixels only the part on screen is updated while training.
@@ -84,7 +84,7 @@ pub(crate) struct N2vUi {
     train_on: TrainOn,
     /// Use as filter was pressed as Apply to ticked: Batch opens once the filter is added.
     then_batch: bool,
-    pub(crate) each: crate::n2v_each::Each,
+    pub(crate) each: crate::n2v::n2v_each::Each,
     pub(crate) session: Option<Arc<Session>>,
     /// Why training can't start, from the last try.
     problem: Option<String>,
@@ -123,13 +123,13 @@ pub(crate) struct N2vUi {
     /// Set when the trainers are ended: a loaded model's preview stops waiting.
     cancel: Arc<AtomicBool>,
     message: Option<(String, bool)>,
-    pub(crate) addon: crate::n2v_addon_ui::AddonUi,
+    pub(crate) addon: crate::n2v::n2v_addon_ui::AddonUi,
 }
 
 impl Default for N2vUi {
     fn default() -> Self {
         let mine = presets_file().and_then(|p| n2v::read_presets(&p).ok()).unwrap_or_default();
-        crate::n2v_addon_ui::load_pointer();
+        crate::n2v::n2v_addon_ui::load_pointer();
         N2vUi {
             open: false,
             settings: Settings::default(),
@@ -493,7 +493,7 @@ impl App {
                 u.dragging_split = false;
             }
         } else {
-            // Wheel, pinch and two-finger pan as everywhere (`pane::gesture`).
+            // Wheel, pinch and two-finger pan as everywhere (`picture::pane::gesture`).
             u.pz.input(ui, &resp, rect, true);
         }
         if resp.hover_pos().is_some_and(|q| (q.x - split_x).abs() < 8.0) || u.dragging_split {
@@ -749,7 +749,7 @@ impl App {
         if let Some(st) = state {
             if !st.losses.is_empty() {
                 ui.add_space(6.0);
-                crate::layers_ui::tool_plots::chart(ui, &p, &loss_chart(st));
+                crate::filters::tool_plots::chart(ui, &p, &loss_chart(st));
                 let mut facts = Vec::new();
                 if let Some(l) = st.heldout.last() {
                     facts.push(format!("held-out {:.4}", l.1));

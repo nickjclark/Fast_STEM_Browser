@@ -14,7 +14,7 @@ use fsb_engine::task::{Cx, Poll, Task};
 use fsb_save::IfExists;
 
 use crate::App;
-use crate::save_ui::Kind;
+use crate::out::save_ui::Kind;
 
 /// How a run went: files tried of all, and those that failed, with why.
 struct Ran {
@@ -115,7 +115,7 @@ fn run(plan: Plan, cx: &Cx) -> Ran {
         let carry = |to: &ImageInfo| {
             let mut layers = Vec::new();
             for src in &plan.layers {
-                let (layer, cant) = crate::layers_ui::follow::carried_layer(src, &plan.from, to, false);
+                let (layer, cant) = crate::filters::follow::carried_layer(src, &plan.from, to, false);
                 if cant && src.on {
                     return Err(format!("{} can't run on it", src.filter.name()));
                 }

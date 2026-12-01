@@ -28,7 +28,7 @@ use fsb_engine::spectrum::{self as sp, LossKind};
 
 use crate::App;
 use crate::axis::{self, Spacing};
-use crate::pane::PanZoom;
+use crate::picture::pane::PanZoom;
 
 /// What a drag on the spectrum is doing: making a window from an energy, moving the window (by
 /// the energy grabbed), or moving one edge.
@@ -92,7 +92,7 @@ fn cells(a: Vec2, b: Vec2, nx: usize, ny: usize) -> sp::Rect {
 
 /// Whether a loaded image is a file's that holds spectrum images.
 pub(crate) fn has_spectra(l: &Loaded) -> bool {
-    !l.meta.spectra.is_empty() && !crate::fourd_ui::is_4d(l)
+    !l.meta.spectra.is_empty() && !crate::fourd::is_4d(l)
 }
 
 impl App {

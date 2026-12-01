@@ -1,7 +1,7 @@
 //! The frame the 4D and spectrum views share in the main area: the view's own pane on the left
 //! (the diffraction pattern, the spectrum), the image on the right, each pane's buttons at its
 //! top right, the divider between them, the work going on, and the components in a strip under
-//! both. Each view draws its own panes, buttons and picks (`fourd_ui`, `spectrum_ui`); this lays
+//! both. Each view draws its own panes, buttons and picks (`fourd`, `spectrum`); this lays
 //! them out and says which view is on.
 
 use std::sync::atomic::Ordering;
@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 use fsb_engine::task::Bar;
 
 use crate::App;
-use crate::compare::{Part, Which};
+use crate::picture::compare::{Part, Which};
 use crate::style::Pal;
 
 /// A view that takes the main area beside the image: a file's 4D-STEM data, or its spectrum image.
@@ -58,7 +58,7 @@ impl App {
         };
         let strip = if comps { STRIP_H } else { 0.0 };
         let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
-        let mid = crate::main_view::beside_mid(panes, self.beside_split);
+        let mid = crate::picture::main_view::beside_mid(panes, self.beside_split);
         let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
         let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
         match view {

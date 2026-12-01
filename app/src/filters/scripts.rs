@@ -346,11 +346,11 @@ impl App {
                 self.layers.stacks.entry(k).or_default().layers.clear();
                 self.layers.deselect();
                 self.layers.dirty = true;
-                self.measure.tool = Some(crate::measure_ui::Tool::Distance);
+                self.measure.tool = Some(crate::tools::measure_ui::Tool::Distance);
                 sc.next(22);
             }
             22 if el > 0.4 => {
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 sc.value0 = self.im.zoom as f64;
                 sc.events = drag_events(r.center() - Vec2::new(100.0, 0.0), r.center() + Vec2::new(100.0, 0.0), 10);
                 sc.next(23);
@@ -360,7 +360,7 @@ impl App {
                 let got = list.first().map(|(_, p)| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]));
                 // 200 points of drag at this zoom; the drag starts a little after the press.
                 let want = 200.0 / sc.value0;
-                let ok = list.len() == 1 && list[0].0 == crate::measure_ui::Tool::Distance && got.is_some_and(|g| (g - want).abs() < 0.1 * want);
+                let ok = list.len() == 1 && list[0].0 == crate::tools::measure_ui::Tool::Distance && got.is_some_and(|g| (g - want).abs() < 0.1 * want);
                 sc.res.insert("measure_distance_drag".into(), json!({"measurements": list.len(), "length_px": got, "expected_px": want, "ok": ok}));
                 sc.events = vec![vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }], vec![]];
                 sc.next(24);
@@ -369,8 +369,8 @@ impl App {
                 let left = self.measure_list().len();
                 sc.res.insert("measure_delete_key".into(), json!({"left": left, "ok": left == 0}));
                 // Angle: the first arm dragged, then a click for the second.
-                self.measure.tool = Some(crate::measure_ui::Tool::Angle);
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                self.measure.tool = Some(crate::tools::measure_ui::Tool::Angle);
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 let mut ev = drag_events(r.center(), r.center() + Vec2::new(120.0, 0.0), 8);
                 ev.pop();
                 ev.extend(click_events_stay(r.center() + Vec2::new(0.0, -120.0)));
@@ -379,22 +379,22 @@ impl App {
             }
             25 if sc.events.is_empty() && el > 0.3 => {
                 let list = self.measure_list();
-                let angle = list.first().filter(|(t, p)| *t == crate::measure_ui::Tool::Angle && p.len() == 3).and_then(|(_, p)| fsb_engine::measure::angle_at(p[0], p[1], p[2], &fsb_engine::measure::Scale::pixels()));
+                let angle = list.first().filter(|(t, p)| *t == crate::tools::measure_ui::Tool::Angle && p.len() == 3).and_then(|(_, p)| fsb_engine::measure::angle_at(p[0], p[1], p[2], &fsb_engine::measure::Scale::pixels()));
                 sc.res.insert("measure_angle".into(), json!({"measurements": list.len(), "angle_deg": angle, "ok": list.len() == 1 && angle.is_some_and(|a| (a - 90.0).abs() < 5.0)}));
                 // A line profile dragged slowly: the panel under the image keeps its height.
-                self.measure.tool = Some(crate::measure_ui::Tool::Profile);
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                self.measure.tool = Some(crate::tools::measure_ui::Tool::Profile);
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 sc.value0 = places::get("measure_panel").map_or(0.0, |r| r.height() as f64);
                 sc.events = drag_events(r.center() + Vec2::new(-150.0, 60.0), r.center() + Vec2::new(150.0, 60.0), 60);
                 sc.next(36);
             }
             36 if sc.events.is_empty() && el > 0.3 => {
                 let h = places::get("measure_panel").map_or(0.0, |r| r.height() as f64);
-                let profiles = self.measure_list().iter().filter(|m| m.0 == crate::measure_ui::Tool::Profile).count();
+                let profiles = self.measure_list().iter().filter(|m| m.0 == crate::tools::measure_ui::Tool::Profile).count();
                 sc.res.insert("measure_panel_keeps_height".into(), json!({"before": sc.value0, "after": h, "profiles": profiles, "ok": profiles == 1 && sc.value0 > 0.0 && (h - sc.value0).abs() < 2.0}));
                 // Right-click on the profile's line: its menu, then Delete.
                 sc.value0 = self.measure_list().len() as f64;
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 let at = r.center() + Vec2::new(20.0, 60.0);
                 let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
                 sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
@@ -421,23 +421,23 @@ impl App {
                 // Distance on the FFT, swapped into the main area.
                 sc.value1 = self.measure_list().len() as f64;
                 self.swap_views();
-                self.measure.tool = Some(crate::measure_ui::Tool::Distance);
+                self.measure.tool = Some(crate::tools::measure_ui::Tool::Distance);
                 sc.next(40);
             }
             40 if el > 0.8 => {
-                let Some(&(part, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Fft(_))) else {
+                let Some(&(part, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))) else {
                     sc.res.insert("measure_on_fft".into(), json!({"ok": false, "why": "no FFT in the main area"}));
                     self.swap_views();
                     self.measure.tool = None;
                     sc.next(26);
                     return false;
                 };
-                let crate::compare::Part::Fft(w) = part else { return false };
+                let crate::picture::compare::Part::Fft(w) = part else { return false };
                 // The picture, above the profiles' strip.
-                let r = crate::fft_pane::picture_and_strip(r, true).0;
+                let r = crate::picture::fft_pane::picture_and_strip(r, true).0;
                 // The drag's length in cycles per pixel, as FFT measurements are kept: the view's
                 // units (1/nm when calibrated) a point, over those units in a cycle per pixel.
-                sc.value0 = self.fft.shown_of(w).map_or(0.0, |m| self.fft.view_of(&m).per_point(r) * 150.0 / crate::fft_pane::unit_of(&m));
+                sc.value0 = self.fft.shown_of(w).map_or(0.0, |m| self.fft.view_of(&m).per_point(r) * 150.0 / crate::picture::fft_pane::unit_of(&m));
                 sc.events = drag_events(r.center() + Vec2::new(-75.0, 40.0), r.center() + Vec2::new(75.0, 40.0), 10);
                 sc.next(41);
             }
@@ -465,14 +465,14 @@ impl App {
                 sc.next(43);
             }
             43 if sc.events.is_empty() && el > 0.3 => {
-                let small = self.drawn.iter().find(|d| !d.2 && matches!(d.0, crate::compare::Part::Fft(_))).map(|d| d.1);
-                let m = self.fft.shown_of(crate::compare::Which::Final);
+                let small = self.drawn.iter().find(|d| !d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))).map(|d| d.1);
+                let m = self.fft.shown_of(crate::picture::compare::Which::Final);
                 let (Some(rect), Some(m)) = (small, m) else {
                     sc.res.insert("fft_zoom_buttons".into(), json!({"ok": false, "why": "no FFT in the small pane"}));
                     sc.next(26);
                     return false;
                 };
-                let unit = crate::fft_pane::unit_of(&m);
+                let unit = crate::picture::fft_pane::unit_of(&m);
                 let fit = self.fft.view_of(&m).span / (m.nyquist() * unit);
                 sc.value0 = fit;
                 sc.value1 = rect.width().min(rect.height()) as f64;
@@ -481,10 +481,10 @@ impl App {
                 sc.next(44);
             }
             44 if sc.events.is_empty() && el > 0.3 => {
-                let Some(m) = self.fft.shown_of(crate::compare::Which::Final) else { return false };
+                let Some(m) = self.fft.shown_of(crate::picture::compare::Which::Final) else { return false };
                 let ppp = self.ctx.pixels_per_point() as f64;
                 let v = self.fft.view_of(&m);
-                let per_sample = m.df * crate::fft_pane::unit_of(&m) * ppp;
+                let per_sample = m.df * crate::picture::fft_pane::unit_of(&m) * ppp;
                 let actual = v.span / (sc.value1 / 2.0) / per_sample;
                 let ok = (sc.value0 - 1.0).abs() < 1e-9 && (actual - 1.0).abs() < 0.02;
                 sc.res.insert("fft_zoom_buttons".into(), json!({"fit_span_over_nyquist": sc.value0, "one_to_one_points_per_sample": actual, "ok": ok}));
@@ -492,20 +492,20 @@ impl App {
             }
             60 if el > 0.3 => {
                 // Region statistics with each shape, drawn with the pointer.
-                use crate::measure_ui::Tool;
-                use crate::overlays::shapes::ShapeKind;
+                use crate::tools::measure_ui::Tool;
+                use crate::tools::overlays::shapes::ShapeKind;
                 self.measure_clear_for_script();
                 self.measure.tool = Some(Tool::Region(ShapeKind::Rect));
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let c = r.center();
                 sc.events = drag_events(c + Vec2::new(-200.0, -150.0), c + Vec2::new(-60.0, -50.0), 8);
                 sc.next(61);
             }
             61 if sc.events.is_empty() && el > 0.3 => {
-                use crate::measure_ui::Tool;
-                use crate::overlays::shapes::ShapeKind;
+                use crate::tools::measure_ui::Tool;
+                use crate::tools::overlays::shapes::ShapeKind;
                 self.measure.tool = Some(Tool::Region(ShapeKind::Circle));
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let c = r.center();
                 // From the centre out to the rim.
                 sc.events = drag_events(c + Vec2::new(110.0, -100.0), c + Vec2::new(180.0, -100.0), 8);
@@ -514,10 +514,10 @@ impl App {
             62..=65 if sc.events.is_empty() && el > 0.5 => {
                 // A triangle clicked out corner by corner, closed on its first corner. The clicks are
                 // spaced out so that none counts as a double-click.
-                use crate::measure_ui::Tool;
-                use crate::overlays::shapes::ShapeKind;
+                use crate::tools::measure_ui::Tool;
+                use crate::tools::overlays::shapes::ShapeKind;
                 self.measure.tool = Some(Tool::Region(ShapeKind::Polygon));
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let c = r.center();
                 let corners = [Vec2::new(-200.0, 40.0), Vec2::new(-60.0, 40.0), Vec2::new(-200.0, 140.0), Vec2::new(-200.0, 40.0)];
                 sc.events = click_events_stay(c + corners[(sc.step - 62) as usize]);
@@ -525,7 +525,7 @@ impl App {
                 sc.next(next);
             }
             66 if sc.events.is_empty() && el > 0.5 => {
-                use crate::overlays::shapes::{self, ShapeKind};
+                use crate::tools::overlays::shapes::{self, ShapeKind};
                 let regions = self.measure_region_counts();
                 let of = |k: ShapeKind| regions.iter().find(|x| x.0 == k).cloned();
                 // The rectangle gives the pixel size of the picture the statistics read.
@@ -544,7 +544,7 @@ impl App {
                 sc.res.insert("shape_regions".into(), json!({"regions": regions.len(), "image_px_per_counted_px": per, "circle_count_over_area": rc, "polygon_count_over_area": rp, "polygon_corners": poly_corners, "ok": ok}));
                 // Drag the rectangle's far corner further out.
                 self.measure.tool = None;
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let Some((_, pts, _)) = rect else { sc.next(26); return false };
                 let to_scr = |q: [f64; 2]| self.im.to_screen(r, Vec2::new(q[0] as f32, q[1] as f32));
                 let corner = to_scr(pts[1]);
@@ -553,13 +553,13 @@ impl App {
                 sc.next(67);
             }
             67 if sc.events.is_empty() && el > 0.3 => {
-                use crate::overlays::shapes::ShapeKind;
+                use crate::tools::overlays::shapes::ShapeKind;
                 let regions = self.measure_region_counts();
                 let width = regions.iter().find(|x| x.0 == ShapeKind::Rect).map(|x| (x.1[1][0] - x.1[0][0]).abs());
                 let grew = width.is_some_and(|w| w > sc.value0 * 1.05);
                 sc.res.insert("shape_handle".into(), json!({"width_before": sc.value0, "width_after": width, "ok": grew}));
                 // Right-click inside the circle, then Delete.
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let at = r.center() + Vec2::new(110.0, -100.0);
                 let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
                 sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
@@ -577,7 +577,7 @@ impl App {
                 sc.next(69);
             }
             69 if sc.events.is_empty() && el > 0.3 => {
-                use crate::overlays::shapes::ShapeKind;
+                use crate::tools::overlays::shapes::ShapeKind;
                 let regions = self.measure_region_counts();
                 let circle_left = regions.iter().any(|x| x.0 == ShapeKind::Circle);
                 sc.res.insert("shape_delete".into(), json!({"before": sc.value0, "after": regions.len(), "ok": regions.len() as f64 == sc.value0 - 1.0 && !circle_left}));

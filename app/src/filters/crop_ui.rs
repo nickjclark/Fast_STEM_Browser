@@ -7,7 +7,7 @@ use eframe::egui::{self, Pos2};
 
 use super::filter_ui::FilterUi;
 use crate::App;
-use crate::overlays::ImagePane;
+use crate::tools::overlays::ImagePane;
 
 pub(super) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(App::crop_input), ..FilterUi::NONE };
 

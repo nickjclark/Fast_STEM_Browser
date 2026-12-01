@@ -6,10 +6,10 @@ use std::sync::Arc;
 use fsb_engine::layers::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::compare::Which;
-use crate::display::Active;
-use crate::fft_pane::{FftHover, unit_of};
-use crate::{App, pane};
+use crate::picture::compare::Which;
+use crate::picture::display::Active;
+use crate::picture::fft_pane::{FftHover, unit_of};
+use crate::{App, picture::pane};
 
 /// Width of the radial profile and height of the angle profile, with their axis labels.
 const RADIAL_W: f32 = 118.0;
@@ -302,7 +302,7 @@ impl App {
 
     fn polar_caption(&self, ui: &egui::Ui, pic: Rect, m: &FftImage, out_of_date: bool) {
         let what = if m.whole { "whole image".to_string() } else { format!("region {} × {} px", m.area.w, m.area.h) };
-        let tail = if out_of_date { crate::fft_pane::OUT_OF_DATE } else { "" };
+        let tail = if out_of_date { crate::picture::fft_pane::OUT_OF_DATE } else { "" };
         let painter = ui.painter_at(pic);
         let g = painter.layout_no_wrap(format!("FFT log-polar  ·  {what}{tail}"), egui::FontId::proportional(11.0), Color32::WHITE);
         let r = Rect::from_min_size(pic.min + egui::vec2(6.0, 6.0), g.size() + egui::vec2(8.0, 4.0));
@@ -422,7 +422,7 @@ impl App {
                 vec!["radial".into(), g.to_string(), (1.0 / g).to_string(), q.to_string()]
             })).collect();
             rows.extend(c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| vec!["angle".into(), Polar::angle_of_column(i).to_string(), String::new(), q.to_string()])));
-            let text = crate::csv_out::csv(&["profile", &format!("|g| ({per}) or angle (degrees)"), &format!("spacing ({len})"), "mean magnitude"], &rows);
+            let text = crate::out::csv_out::csv(&["profile", &format!("|g| ({per}) or angle (degrees)"), &format!("spacing ({len})"), "mean magnitude"], &rows);
             self.save_csv("fft_profiles", text);
             return;
         }

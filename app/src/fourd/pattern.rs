@@ -14,15 +14,15 @@ use super::full::{FullKey, FullOut};
 use super::scan::outline;
 use super::{PICKED, PatternFrom};
 use crate::App;
-use crate::display::{FftLimits, Slot};
-use crate::overlays::shapes::{self, ShapeKind, outline_colour};
-use crate::polar_view::{linear_ticks, strip_draw, strip_input, strip_parts};
+use crate::picture::display::{FftLimits, Slot};
+use crate::tools::overlays::shapes::{self, ShapeKind, outline_colour};
+use crate::picture::polar_view::{linear_ticks, strip_draw, strip_input, strip_parts};
 
 impl App {
     /// The pattern pane, in `rect`: the pattern, the detectors on it, and their dragging.
     pub(crate) fn fourd_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) {
         // The profiles in a strip under it, when asked for and there is room.
-        let (rect, strip) = if self.fourd.profiles && self.fourd.s.held.is_some() { crate::fft_pane::picture_and_strip(rect, true) } else { (rect, None) };
+        let (rect, strip) = if self.fourd.profiles && self.fourd.s.held.is_some() { crate::picture::fft_pane::picture_and_strip(rect, true) } else { (rect, None) };
         if let Some(s) = strip {
             self.fourd_profiles(ui, s);
         }
@@ -348,7 +348,7 @@ impl App {
         if input.save {
             let mut rows: Vec<Vec<String>> = radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| vec!["radial".into(), (polar.radius_of(j) * unit).to_string(), q.to_string()])).collect();
             rows.extend(angle.iter().enumerate().filter_map(|(a, x)| x.map(|q| vec!["angle".into(), PatternPolar::angle_of(a).to_string(), q.to_string()])));
-            let text = crate::csv_out::csv(&["profile", &format!("radius ({unit_name}) or angle (degrees)"), "mean"], &rows);
+            let text = crate::out::csv_out::csv(&["profile", &format!("radius ({unit_name}) or angle (degrees)"), "mean"], &rows);
             self.save_csv("pattern_profiles", text);
             return;
         }
@@ -460,7 +460,7 @@ impl App {
     pub(crate) fn pattern_display(&mut self, ui: &mut egui::Ui, full: bool, with_map: bool) {
         let p = self.pal;
         if with_map {
-            crate::cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Pattern);
+            crate::picture::cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Pattern);
             ui.add_space(4.0);
         }
         if full {
@@ -475,9 +475,9 @@ impl App {
         }
         if !self.fourd.pat_hist.is_empty() {
             let l = self.disp.pattern.limits();
-            let strip = crate::display::Strip { map: self.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::display::even };
+            let strip = crate::picture::display::Strip { map: self.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::picture::display::even };
             let id = if self.disp.pattern.log { "pattern log" } else { "pattern" };
-            let e = crate::display::histogram(ui, &p, id, &self.fourd.pat_hist, [l.lo, l.hi], Some(strip));
+            let e = crate::picture::display::histogram(ui, &p, id, &self.fourd.pat_hist, [l.lo, l.hi], Some(strip));
             let t = self.disp.pattern.limits_mut();
             if e.reset {
                 (t.lo, t.hi) = (0.0, 1.0);
@@ -491,7 +491,7 @@ impl App {
         let t = self.disp.pattern.limits_mut();
         let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
         ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
-        crate::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
+        crate::picture::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
     }
 }
 

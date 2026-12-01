@@ -13,8 +13,8 @@ use fsb_engine::n2v::{self, Settings};
 use fsb_engine::task::{Cx, Poll, Task};
 
 use crate::App;
-use crate::batch::{self, SaveTo};
-use crate::save_ui::Kind;
+use crate::out::batch::{self, SaveTo};
+use crate::out::save_ui::Kind;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Source {
@@ -150,23 +150,23 @@ impl App {
                     }
                     if let Some(per) = st.per_step {
                         let left = (steps.saturating_sub(st.step) as f64 + (total - i - 1) as f64 * steps as f64) * per + 2.0 * (total - i - 1) as f64;
-                        text.push_str(&format!(" · {} left", crate::n2v_ui::secs(left)));
+                        text.push_str(&format!(" · {} left", crate::n2v::n2v_ui::secs(left)));
                     }
                 }
                 let within = state.as_ref().filter(|st| st.training && st.steps > 0).map_or(0.0, |st| st.step as f32 / st.steps as f32);
                 crate::jobs::progress_row(ui, t, (i as f32 + within) / total.max(1) as f32, RichText::new(text).size(11.0));
             } else {
                 // Before Start: how long it should take here, from earlier runs.
-                let est = state.as_ref().and_then(|st| crate::n2v_ui::estimate(&self.n2v.times, st.device.as_deref()?, st.precision.as_deref(), &settings));
+                let est = state.as_ref().and_then(|st| crate::n2v::n2v_ui::estimate(&self.n2v.times, st.device.as_deref()?, st.precision.as_deref(), &settings));
                 if runs > 0 {
                     let text = match est {
-                        Some(t) => format!("About {} ({} × {})", crate::n2v_ui::secs(t * runs as f64), runs, crate::n2v_ui::secs(t)),
+                        Some(t) => format!("About {} ({} × {})", crate::n2v::n2v_ui::secs(t * runs as f64), runs, crate::n2v::n2v_ui::secs(t)),
                         None => "No estimate yet: train once in the view first".into(),
                     };
                     ui.label(RichText::new(text).size(11.0).color(p.text2));
                 }
                 if let Some(sum) = &e.summary {
-                    let mins = crate::n2v_ui::secs(sum.seconds);
+                    let mins = crate::n2v::n2v_ui::secs(sum.seconds);
                     let head = if sum.cancelled { format!("Cancelled: saved {} of {} in {mins}", sum.saved.len(), sum.total) } else { format!("Saved {} of {} in {mins}", sum.saved.len(), sum.total) };
                     ui.label(head);
                     for (n, why) in &sum.failed {

@@ -6,8 +6,8 @@ use fsb_engine::{Colormap, Family};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
 use crate::App;
-use crate::cmap_picker;
-use crate::compare::{Part, ViewMode, Which};
+use crate::picture::cmap_picker;
+use crate::picture::compare::{Part, ViewMode, Which};
 use crate::style::Pal;
 
 /// Which kind of view was last pressed in.
@@ -377,7 +377,7 @@ impl App {
         } else {
             self.layers.cmp.side(Which::Residual).and_then(|s| {
                 let q = s.preview.as_ref().map(|x| &x.stats).or(s.stats.as_ref())?;
-                Some(((*q.hist).clone(), crate::compare::residual_limit(&q.sorted), q.hist_range))
+                Some(((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
             })
         };
         let look = if fft { &mut self.disp.fft.residual } else { &mut self.disp.image.residual };

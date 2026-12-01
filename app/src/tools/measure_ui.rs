@@ -28,10 +28,10 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::App;
 use crate::axis::{Spacing, tick_text, ticks};
-use crate::compare::Part;
-use crate::fft_pane::FftView;
-use crate::overlays::shapes::{self, ShapeKind};
-use crate::overlays::{ImagePane, Shown};
+use crate::picture::compare::Part;
+use crate::picture::fft_pane::FftView;
+use crate::tools::overlays::shapes::{self, ShapeKind};
+use crate::tools::overlays::{ImagePane, Shown};
 
 // `--measure-demo` and what the scripted check of the layers reads (dev build).
 #[cfg(feature = "dev")]
@@ -1131,7 +1131,7 @@ impl App {
         let mut copy: Option<String> = None;
         let tool = self.measure.tool;
         // In Split image both halves are measured: Before on the left, After on the right.
-        let split = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == crate::compare::ViewMode::SplitImage;
+        let split = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == crate::picture::compare::ViewMode::SplitImage;
         let mut clear = false;
         let mut table: Option<(&'static str, String)> = None;
         if let Some(t) = (image.1 == ON_IMAGE).then(|| self.lattice_line(image.0 .0, &s)).flatten() {
@@ -1150,7 +1150,7 @@ impl App {
                 let rows: Vec<Vec<String>> = self.measure.sets.get(&image).map_or(vec![], |l| {
                     l.iter().enumerate().flat_map(|(n, it)| it.quantities(&s).into_iter().map(move |(what, v, unit)| vec![(n + 1).to_string(), it.tool.name().to_string(), what.to_string(), v.to_string(), unit])).collect()
                 });
-                table = Some(("measurements", crate::csv_out::csv(&["number", "tool", "quantity", "value", "unit"], &rows)));
+                table = Some(("measurements", crate::out::csv_out::csv(&["number", "tool", "quantity", "value", "unit"], &rows)));
             }
         });
         if let Some((what, text)) = table.take() {
@@ -1250,7 +1250,7 @@ impl App {
                         }
                         if ui.small_button("Save CSV…").clicked() {
                             let rows: Vec<Vec<String>> = prof.position.iter().zip(&prof.value).map(|(x, v)| vec![x.to_string(), v.to_string()]).collect();
-                            table = Some(("profile", crate::csv_out::csv(&[&format!("distance ({})", prof.unit), "value"], &rows)));
+                            table = Some(("profile", crate::out::csv_out::csv(&[&format!("distance ({})", prof.unit), "value"], &rows)));
                         }
                     }
                     if !list[i].spans.is_empty() && ui.small_button("Clear spans").clicked() {

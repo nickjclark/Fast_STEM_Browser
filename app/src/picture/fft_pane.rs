@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use fsb_engine::layers::fft_view::{Area, FftImage, FftWorker, Job, Levels, Padding, Pixels, Request, Window, Work, open_span};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
-use crate::compare::{Part, Which};
-use crate::display::Active;
-use crate::overlays::shapes::ShapeKind;
-use crate::pane_export::Wanted;
-use crate::{App, pane};
+use crate::picture::compare::{Part, Which};
+use crate::picture::display::Active;
+use crate::tools::overlays::shapes::ShapeKind;
+use crate::out::pane_export::Wanted;
+use crate::{App, picture::pane};
 
 /// After the file or frame changes, wait this long before working out its FFT, so that a key
 /// held down never queues work.
@@ -51,8 +51,8 @@ impl FftView {
 /// An FFT pane's picture, and the strip under it for its profiles: in the main area, when it is
 /// tall enough for both.
 pub(crate) fn picture_and_strip(rect: Rect, in_main: bool) -> (Rect, Option<Rect>) {
-    if in_main && rect.height() > 3.0 * crate::polar_view::UNDER_H {
-        let cut = rect.bottom() - crate::polar_view::UNDER_H;
+    if in_main && rect.height() > 3.0 * crate::picture::polar_view::UNDER_H {
+        let cut = rect.bottom() - crate::picture::polar_view::UNDER_H;
         (Rect::from_min_max(rect.min, egui::pos2(rect.right(), cut)), Some(Rect::from_min_max(egui::pos2(rect.left(), cut), rect.max)))
     } else {
         (rect, None)
@@ -111,7 +111,7 @@ pub struct FftPane {
     views: [Option<FftView>; 2],
     pub hover: Option<FftHover>,
     /// The log-polar display.
-    pub polar: crate::polar_view::PolarState,
+    pub polar: crate::picture::polar_view::PolarState,
     /// Log-polar pictures already sent to the GPU.
     polar_sent: Vec<u64>,
     /// A zoom asked for from the tools bar or the Image menu, for the FFT in the main area.
@@ -319,7 +319,7 @@ impl App {
         // What is on screen first.
         plain.sort_by_key(|w| (!wanted.contains(w), w.index()));
         plain.dedup();
-        let nm = crate::layers_ui::nm_of(s);
+        let nm = crate::filters::nm_of(s);
         // A comparison's version with no pixels yet has no FFT: the original must not stand in.
         let sources = plain
             .into_iter()
@@ -776,9 +776,9 @@ impl App {
             let from_mark = |x: f32| if log { x } else { x.powf(1.0 / HIST_POWER) };
             let id = if log { "fft log" } else { "fft" };
             // The normal histogram is spaced by a power of the value; the log one evenly.
-            let value: fn(f32) -> f32 = if log { crate::display::even } else { |x| x.max(0.0).powf(1.0 / HIST_POWER) };
-            let strip = crate::display::Strip { map: self.disp.shown(crate::display::Slot::Fft), gamma: l.gamma, value };
-            let e = crate::display::histogram(ui, &p, id, &m.hist[log as usize], [to_mark(l.lo), to_mark(l.hi)], Some(strip));
+            let value: fn(f32) -> f32 = if log { crate::picture::display::even } else { |x| x.max(0.0).powf(1.0 / HIST_POWER) };
+            let strip = crate::picture::display::Strip { map: self.disp.shown(crate::picture::display::Slot::Fft), gamma: l.gamma, value };
+            let e = crate::picture::display::histogram(ui, &p, id, &m.hist[log as usize], [to_mark(l.lo), to_mark(l.hi)], Some(strip));
             let t = self.disp.fft.limits_mut();
             if e.reset {
                 (t.lo, t.hi) = (0.0, 1.0);
@@ -792,7 +792,7 @@ impl App {
         let t = self.disp.fft.limits_mut();
         let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
         ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
-        crate::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
+        crate::picture::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
     }
 }
 

@@ -11,7 +11,7 @@ use fsb_engine::layers::{Filter, ViewKind};
 use eframe::egui::{self, Align, Layout, Pos2, Rect, RichText, UiBuilder};
 
 use crate::App;
-use crate::compare::ViewMode;
+use crate::picture::compare::ViewMode;
 use crate::routing::ArrowsOn;
 
 pub(crate) mod marks;
@@ -57,7 +57,7 @@ impl App {
                     let r = ui.small_button("Reset");
                     self.layers.note_rect("fft_reset", r.rect);
                     if r.clicked() {
-                        self.fft.zoom_to = Some(crate::fft_pane::FftZoom::Open);
+                        self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Open);
                     }
                 }
                 if fft {
@@ -78,7 +78,7 @@ impl App {
         let right = ui
             .scope_builder(row(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if self.spec.off && self.shown.as_ref().is_some_and(|s| crate::spectrum_ui::has_spectra(s)) && ui.button("Spectrum").on_hover_text("Show the spectrum image").clicked() {
+                if self.spec.off && self.shown.as_ref().is_some_and(|s| crate::spectrum::has_spectra(s)) && ui.button("Spectrum").on_hover_text("Show the spectrum image").clicked() {
                     self.spec.off = false;
                 }
                 if self.spectrum_on() {
@@ -152,7 +152,7 @@ impl App {
     /// Fit: the image, or the FFT when it is in the main area.
     pub(crate) fn zoom_fit(&mut self) {
         if self.measure_on_fft() {
-            self.fft.zoom_to = Some(crate::fft_pane::FftZoom::Fit);
+            self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Fit);
         } else {
             self.im.fit = true;
         }
@@ -161,7 +161,7 @@ impl App {
     /// 1:1: one image pixel, or one FFT sample, to a pixel of the screen.
     pub(crate) fn zoom_actual(&mut self, ppp: f32) {
         if self.measure_on_fft() {
-            self.fft.zoom_to = Some(crate::fft_pane::FftZoom::Actual);
+            self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Actual);
         } else {
             self.im.actual_pixels(ppp);
         }
@@ -216,10 +216,10 @@ impl App {
                 continue;
             }
             // A filter added from a view of its own opens that view (Noise2Void, trained there).
-            let item = ui.button(crate::layers_ui::add_label(f.as_ref()));
+            let item = ui.button(crate::filters::add_label(f.as_ref()));
             self.layers.note_rect(format_args!("add_{}", f.id()), item.rect);
             if item.clicked() {
-                match crate::layers_ui::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
+                match crate::filters::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
                     Some(open) => open(self),
                     None => {
                         self.add_layer(f.clone());

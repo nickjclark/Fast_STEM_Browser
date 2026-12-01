@@ -40,15 +40,6 @@ mod spectrum;
 mod style;
 mod tools;
 
-use browse::{atlas, browser, info, meta_filter, nav};
-use filters as layers_ui;
-use fourd as fourd_ui;
-use n2v::{n2v_addon_ui, n2v_each, n2v_ui};
-use out::{batch, csv_out, figure, pane_export, save_ui, video_out};
-use picture::{cmap_picker, compare, display, fft_pane, main_view, pane, polar_view, side_view, view};
-use spectrum as spectrum_ui;
-use tools::{marks, measure_ui, overlays, region};
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -63,7 +54,7 @@ use fsb_engine::thumb::{Cache, ThumbMeta};
 use fsb_engine::{Colormap, fmt_len};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions};
 use eframe::egui_wgpu::{self, wgpu};
-use nav::{ListReq, ListRes, Place};
+use browse::nav::{ListReq, ListRes, Place};
 use routing::{Action, Arrow, ArrowsOn, clicked_area, route, step_selection};
 use args::{Args, parse_args, strip_unc};
 use style::Pal;
@@ -131,8 +122,8 @@ struct App {
     ctx: egui::Context,
     sched: Scheduler,
     loader: Loader,
-    uploaded: view::Uploaded,
-    gpu: view::Gpu,
+    uploaded: picture::view::Uploaded,
+    gpu: picture::view::Gpu,
     list_tx: Sender<ListReq>,
     list_rx: Receiver<ListRes>,
 
@@ -168,19 +159,19 @@ struct App {
     prefs: prefs::Prefs,
     filter: String,
     /// The browser's metadata filter: the value a file must have.
-    meta_want: Option<meta_filter::Want>,
+    meta_want: Option<browse::meta_filter::Want>,
     /// What each file's thumbnail read, kept when its picture is dropped, for the metadata filter.
     metas: HashMap<u64, ThumbMeta>,
     /// A file's metadata arrived while the metadata filter is on: list again.
     metas_new: bool,
-    sort: browser::Sort,
+    sort: browse::browser::Sort,
     /// Files ticked in the browser, for Batch: for the session only, nothing is written.
     ticked: std::collections::HashSet<PathBuf>,
     /// The browser shows only the ticked files.
     only_ticked: bool,
-    batch: batch::Batch,
-    figure: figure::Figure,
-    video_out: video_out::VideoOut,
+    batch: out::batch::Batch,
+    figure: out::figure::Figure,
+    video_out: out::video_out::VideoOut,
     tiles: HashMap<u64, Tile>,
     grid: bool,
     /// Thumbnail size in points, worked out from the browser's width and `grid_cols`.
@@ -210,35 +201,35 @@ struct App {
     pending_frames: u32,
     last_switch: Option<Switch>,
     /// Pan and zoom of the main image, and of the image when it is in the small pane.
-    im: pane::PanZoom,
-    im_small: pane::PanZoom,
+    im: picture::pane::PanZoom,
+    im_small: picture::pane::PanZoom,
     /// The FFT is in the main area and the image in the small pane.
     swapped: bool,
     /// Where the divider between the FFT and the image sits (Bragg), as a share of the width.
     beside_split: f32,
     /// The picture that also moves read-ahead along has been drawn this frame.
     primary_drawn: bool,
-    fft: fft_pane::FftPane,
+    fft: picture::fft_pane::FftPane,
     /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
     past_frame: Option<((u64, usize, usize), fsb_engine::layers::PlaneData)>,
     /// Spots marked on the FFT, per image.
-    marks: marks::Marks,
-    measure: measure_ui::Measure,
+    marks: tools::marks::Marks,
+    measure: tools::measure_ui::Measure,
     /// Pixel sizes set by hand, for this session.
-    hand_scales: measure_ui::HandScales,
+    hand_scales: tools::measure_ui::HandScales,
     /// Undo and Redo, per image.
     history: history::History,
     /// A table being saved as CSV.
-    csv_jobs: Vec<csv_out::CsvJob>,
+    csv_jobs: Vec<out::csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
-    fourd: fourd_ui::FourDUi,
-    spec: spectrum_ui::SpecUi,
-    n2v: n2v_ui::N2vUi,
+    fourd: fourd::FourDUi,
+    spec: spectrum::SpecUi,
+    n2v: n2v::n2v_ui::N2vUi,
     /// The square the FFT can be taken from.
-    region: region::Region,
+    region: tools::region::Region,
     /// Colour map, limits and gamma of images and of FFTs, and which is being edited.
-    disp: display::Display,
-    picker: cmap_picker::Picker,
+    disp: picture::display::Display,
+    picker: picture::cmap_picker::Picker,
     hover: Option<(usize, usize, f32)>,
 
     // panels
@@ -247,9 +238,9 @@ struct App {
     /// The right column's sections.
     col: column::Column,
     /// Which GPU drawing place each image pane has.
-    slots: pane::PaneSlots,
+    slots: picture::pane::PaneSlots,
     /// The Info section: what has been read from files, and the pins.
-    info: info::InfoState,
+    info: browse::info::InfoState,
     show_keys: bool,
     /// Help › About, its licences, and the graphics adapter it reports.
     show_about: bool,
@@ -275,7 +266,7 @@ struct App {
     /// The window's title as last set: the selected file's name, then the program's.
     title: String,
     inbox: Vec<fsb_engine::sched::ThumbResult>,
-    atlas: atlas::Atlas,
+    atlas: browse::atlas::Atlas,
     /// Scroll speed of the browser (points per second, smoothed) and the last offset seen.
     scroll_v: f32,
     /// Series: frame shown, playing, frames per second (0 = one per screen refresh), clock.
@@ -288,16 +279,16 @@ struct App {
     parts: [f64; 5],
     last_scroll: Option<(f32, Instant)>,
     scroll_sel_later: bool,
-    layers: layers_ui::LayerPanel,
+    layers: filters::LayerPanel,
     /// An Up or Down key being held on a video.
     hold: Option<FrameHold>,
     /// What the arrow keys act on: whatever was clicked last.
     arrows: ArrowsOn,
     /// Where each place the arrows can belong to is on screen this frame.
     arrow_areas: Vec<([f32; 4], ArrowsOn)>,
-    save: save_ui::SavePanel,
+    save: out::save_ui::SavePanel,
     /// What each pane drew this frame, and where, for pictures of the panes.
-    drawn: Vec<(compare::Part, egui::Rect, bool)>,
+    drawn: Vec<(picture::compare::Part, egui::Rect, bool)>,
 }
 
 /// Where the newest file is in the browser's order: last, unless sorted newest first.
@@ -361,7 +352,7 @@ const HOLD_FPS: f64 = 30.0;
 const HOLD_DELAY: Duration = Duration::from_millis(250);
 
 impl App {
-    fn new(ctx: egui::Context, args: Args, cache: Cache, thumbs_dir: PathBuf, uploaded: view::Uploaded, gpu: view::Gpu, t_main: Instant) -> Self {
+    fn new(ctx: egui::Context, args: Args, cache: Cache, thumbs_dir: PathBuf, uploaded: picture::view::Uploaded, gpu: picture::view::Gpu, t_main: Instant) -> Self {
         let threads = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2));
         let c1 = ctx.clone();
         let sched = Scheduler::new(threads, cache, Box::new(move || c1.request_repaint()));
@@ -372,12 +363,12 @@ impl App {
         let g = gpu.clone();
         loader.set_hook(Box::new(move |l| g.offer(l)));
         let c3 = ctx.clone();
-        let (list_tx, list_rx) = nav::spawn_lister(move || c3.request_repaint());
+        let (list_tx, list_rx) = browse::nav::spawn_lister(move || c3.request_repaint());
 
         let pal = if args.light { style::LIGHT } else { style::DARK };
         style::apply(&ctx, &pal);
-        let atlas_tex = atlas::Atlas::new(&ctx);
-        let layer_panel = layers_ui::LayerPanel::new(&ctx, &args);
+        let atlas_tex = browse::atlas::Atlas::new(&ctx);
+        let layer_panel = filters::LayerPanel::new(&ctx, &args);
         let ctx_for_fft = ctx.clone();
         let mut app = App {
             pal,
@@ -414,7 +405,7 @@ impl App {
             meta_want: None,
             metas: HashMap::new(),
             metas_new: false,
-            sort: browser::Sort::default(),
+            sort: browse::browser::Sort::default(),
             ticked: Default::default(),
             only_ticked: false,
             batch: Default::default(),
@@ -423,7 +414,7 @@ impl App {
             tiles: HashMap::new(),
             grid: !args.list,
             tile_px: 124.0,
-            grid_cols: args.columns.unwrap_or(2).clamp(1, browser::MAX_COLUMNS),
+            grid_cols: args.columns.unwrap_or(2).clamp(1, browse::browser::MAX_COLUMNS),
             visible: 0..0,
             want_sig: (usize::MAX, 0, 0),
             list_gen: 0,
@@ -440,14 +431,14 @@ impl App {
             pending: None,
             pending_frames: 0,
             last_switch: None,
-            im: pane::PanZoom::default(),
-            im_small: pane::PanZoom::default(),
+            im: picture::pane::PanZoom::default(),
+            im_small: picture::pane::PanZoom::default(),
             swapped: false,
             beside_split: 0.5,
             primary_drawn: false,
-            fft: fft_pane::FftPane::new(&ctx_for_fft, args.threads),
+            fft: picture::fft_pane::FftPane::new(&ctx_for_fft, args.threads),
             past_frame: None,
-            marks: marks::Marks::new(),
+            marks: tools::marks::Marks::new(),
             measure: Default::default(),
             hand_scales: Default::default(),
             history: Default::default(),
@@ -455,8 +446,8 @@ impl App {
             fourd: Default::default(),
             spec: Default::default(),
             n2v: Default::default(),
-            region: region::Region::default(),
-            disp: display::Display::new(args.cmap.unwrap_or(Colormap::TORCH)),
+            region: tools::region::Region::default(),
+            disp: picture::display::Display::new(args.cmap.unwrap_or(Colormap::TORCH)),
             picker: Default::default(),
             hover: None,
             show_side: true,
@@ -538,17 +529,17 @@ impl App {
         let want = self.meta_want.as_ref();
         let mut o: Vec<usize> = (0..self.files.len())
             .filter(|&i| f.is_empty() || self.files[i].name.to_lowercase().contains(&f))
-            .filter(|&i| want.is_none_or(|w| meta_filter::matches(w, self.metas.get(&self.files[i].key))))
+            .filter(|&i| want.is_none_or(|w| browse::meta_filter::matches(w, self.metas.get(&self.files[i].key))))
             .filter(|&i| !self.only_ticked || self.ticked.contains(&self.files[i].path))
             .collect();
         match self.sort {
-            browser::Sort::Name => {}
+            browse::browser::Sort::Name => {}
             // Ties keep the folder's order.
-            browser::Sort::Time => o.sort_by_key(|&i| (self.files[i].mtime, i)),
-            browser::Sort::Newest => o.sort_by(|&a, &b| (self.files[b].mtime, a).cmp(&(self.files[a].mtime, b))),
+            browse::browser::Sort::Time => o.sort_by_key(|&i| (self.files[i].mtime, i)),
+            browse::browser::Sort::Newest => o.sort_by(|&a, &b| (self.files[b].mtime, a).cmp(&(self.files[a].mtime, b))),
         }
         self.order = o;
-        self.dirs = self.all_dirs.iter().filter(|d| f.is_empty() || nav::dir_name(d).to_lowercase().contains(&f)).cloned().collect();
+        self.dirs = self.all_dirs.iter().filter(|d| f.is_empty() || browse::nav::dir_name(d).to_lowercase().contains(&f)).cloned().collect();
         self.list_gen += 1;
     }
 
@@ -725,7 +716,7 @@ impl App {
 
     /// False while this frame of the series on screen is still on its way to the GPU.
     fn frame_on_gpu(&self, f: usize) -> bool {
-        self.shown.as_ref().is_none_or(|s| self.gpu.drawn_frame(view::gpu_id(s), f) == f)
+        self.shown.as_ref().is_none_or(|s| self.gpu.drawn_frame(picture::view::gpu_id(s), f) == f)
     }
 
     /// Up and Down on a video: one frame per press; holding scrolls at a steady rate, waiting at
@@ -827,11 +818,11 @@ impl App {
                 }
                 ListRes::Changed { generation, listing: l } => {
                     if generation == self.open_gen {
-                        let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.sort == browser::Sort::Newest);
+                        let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.sort == browse::browser::Sort::Newest);
                         let key = self.sel_entry().map(|e| e.key);
                         self.set_files(l, true);
                         let key_now = self.sel_entry().map(|e| e.key);
-                        match after_change(was_newest, self.order.len(), self.sort == browser::Sort::Newest, key, key_now) {
+                        match after_change(was_newest, self.order.len(), self.sort == browse::browser::Sort::Newest, key, key_now) {
                             AfterChange::Follow(pos) => self.select(pos),
                             AfterChange::ReadAgain => self.request_loads(true),
                             AfterChange::Nothing => {}
@@ -868,7 +859,7 @@ impl App {
                     let tile = self.tiles.entry(r.key).or_insert(Tile { tex: None, tex_stage: Stage::Rough, grey: None, stage: r.stage, meta: None, err: None });
                     if tile.take(r.stage, Arc::new(t), meta.clone()) {
                         // A file that arrives not matching drops out of the list.
-                        self.metas_new |= self.meta_want.as_ref().is_some_and(|w| !meta_filter::matches(w, Some(&meta)));
+                        self.metas_new |= self.meta_want.as_ref().is_some_and(|w| !browse::meta_filter::matches(w, Some(&meta)));
                         self.metas.insert(r.key, meta);
                     }
                 }
@@ -914,7 +905,7 @@ impl App {
         if self.gpu.cache.lock().unwrap().len() > 8 || self.gpu.has_ready() {
             let mut keep: HashSet<(u64, usize)> = self.loader.held().into_iter().collect();
             if let Some(s) = &self.shown {
-                keep.insert(view::gpu_id(s));
+                keep.insert(picture::view::gpu_id(s));
             }
             keep.extend(self.layers.gpu_ids());
             keep.extend(self.fft.gpu_ids());
@@ -1193,11 +1184,11 @@ fn reads_wanted(listed: &[&Arc<Entry>], sel: Option<usize>, held: Option<(&Arc<E
 /// Where file `fi` of the folder (file times `mtimes`) would be in the listed `order`: how many
 /// listed files come before it. `order` is the folder's order, or by time either way with ties in
 /// the folder's order.
-fn place_in(order: &[usize], mtimes: &[u64], fi: usize, sort: browser::Sort) -> usize {
+fn place_in(order: &[usize], mtimes: &[u64], fi: usize, sort: browse::browser::Sort) -> usize {
     let before = |i: usize| match sort {
-        browser::Sort::Name => i < fi,
-        browser::Sort::Time => (mtimes[i], i) < (mtimes[fi], fi),
-        browser::Sort::Newest => (mtimes[i], fi) > (mtimes[fi], i),
+        browse::browser::Sort::Name => i < fi,
+        browse::browser::Sort::Time => (mtimes[i], i) < (mtimes[fi], fi),
+        browse::browser::Sort::Newest => (mtimes[i], fi) > (mtimes[fi], i),
     };
     order.iter().filter(|&&i| before(i)).count()
 }
@@ -1400,7 +1391,7 @@ impl eframe::App for App {
         // image drawn, the copies are moved along here.
         let busy = self.gpu.busy.load(Ordering::Relaxed);
         if busy && !self.primary_drawn {
-            pane::pump(&ctx);
+            picture::pane::pump(&ctx);
         }
         // Waiting for an image to be read needs no redraws: the reader wakes the window.
         let shown_pending = self.pending.is_some_and(|(k, ch, ..)| self.shown.as_ref().is_some_and(|s| s.key == k && s.channel == ch));
@@ -1528,8 +1519,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let t_wg = t_main.elapsed().as_secs_f64() * 1e3;
             let rs = cc.wgpu_render_state.as_ref().expect("wgpu renderer");
-            let up: view::Uploaded = Arc::new(Mutex::new(None));
-            let gpu = view::init(rs, up.clone());
+            let up: picture::view::Uploaded = Arc::new(Mutex::new(None));
+            let gpu = picture::view::init(rs, up.clone());
             style::fonts(&cc.egui_ctx);
             let mut app = App::new(cc.egui_ctx.clone(), args, cache, thumbs_dir, up, gpu, t_main);
             app.t_window_gpu_ms = t_wg;
@@ -1604,20 +1595,20 @@ mod tests {
         let mtimes = [10, 50, 30, 30, 20, 40];
         let order = [0, 2, 5];
         // Folder order: file 3 hidden comes after 0 and 2, so Right goes to 5 (place 2).
-        assert_eq!(place_in(&order, &mtimes, 3, browser::Sort::Name), 2);
-        assert_eq!(place_in(&order, &mtimes, 1, browser::Sort::Name), 1);
+        assert_eq!(place_in(&order, &mtimes, 3, browse::browser::Sort::Name), 2);
+        assert_eq!(place_in(&order, &mtimes, 1, browse::browser::Sort::Name), 1);
         // Newest first the list is 5 (40), 2 (30), 0 (10). File 3 (30) ties with 2 and comes after
         // it, file 1 (50) is first, file 4 (20) comes before 0.
         let newest = [5, 2, 0];
-        assert_eq!(place_in(&newest, &mtimes, 3, browser::Sort::Newest), 2);
-        assert_eq!(place_in(&newest, &mtimes, 1, browser::Sort::Newest), 0);
-        assert_eq!(place_in(&newest, &mtimes, 4, browser::Sort::Newest), 2);
+        assert_eq!(place_in(&newest, &mtimes, 3, browse::browser::Sort::Newest), 2);
+        assert_eq!(place_in(&newest, &mtimes, 1, browse::browser::Sort::Newest), 0);
+        assert_eq!(place_in(&newest, &mtimes, 4, browse::browser::Sort::Newest), 2);
         // By time, oldest first, the list is 0 (10), 2 (30), 5 (40). File 3 (30) ties with 2 and
         // comes after it, file 4 (20) between 0 and 2, file 1 (50) last.
         let by_time = [0, 2, 5];
-        assert_eq!(place_in(&by_time, &mtimes, 3, browser::Sort::Time), 2);
-        assert_eq!(place_in(&by_time, &mtimes, 4, browser::Sort::Time), 1);
-        assert_eq!(place_in(&by_time, &mtimes, 1, browser::Sort::Time), 3);
+        assert_eq!(place_in(&by_time, &mtimes, 3, browse::browser::Sort::Time), 2);
+        assert_eq!(place_in(&by_time, &mtimes, 4, browse::browser::Sort::Time), 1);
+        assert_eq!(place_in(&by_time, &mtimes, 1, browse::browser::Sort::Time), 3);
     }
 
     #[test]

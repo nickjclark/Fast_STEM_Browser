@@ -93,11 +93,11 @@ pub(crate) fn parse(v: &[String]) -> Result<Cli, String> {
                 }
                 return Err(format!("Unknown option {o}. See --help."));
             }
-            p => a.paths.push(nav::tidy(p.into())),
+            p => a.paths.push(browse::nav::tidy(p.into())),
         }
         i += 1;
     }
-    a.open = a.open.map(nav::tidy);
+    a.open = a.open.map(browse::nav::tidy);
     crate::dev::args::check(&a)?;
     Ok(Cli::Run(a))
 }

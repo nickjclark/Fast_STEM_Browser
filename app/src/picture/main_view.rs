@@ -6,13 +6,13 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense};
 
 use std::sync::Arc;
 
-use crate::compare::{self, Part, ViewMode, Which};
+use crate::picture::compare::{self, Part, ViewMode, Which};
 use fsb_engine::layers::ViewKind;
-use crate::display::Active;
-use crate::overlays::{ImagePane, Shown};
-use crate::side_view::SideView;
-use crate::view;
-use crate::{App, pane};
+use crate::picture::display::Active;
+use crate::tools::overlays::{ImagePane, Shown};
+use crate::picture::side_view::SideView;
+use crate::picture::view;
+use crate::{App, picture::pane};
 
 impl App {
     /// What to say in place of the selected file's image while it isn't on screen: kept online
@@ -236,7 +236,7 @@ impl App {
             let follower = if side == 1 && in_main { self.layers.split_view(self.im, &s) } else { None };
             let mut view = follower.unwrap_or(if in_main { self.im } else { self.im_small });
             view.apply_fit(rect, w, h);
-            let nm = crate::layers_ui::nm_of(&s);
+            let nm = crate::filters::nm_of(&s);
             let pane = ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px: at.nm_per_px(), main: in_main };
             let held = tools_here && self.image_tools_input(ui, &resp, &pane);
             // On the selected layer's input: what it draws there (Crop's rectangle).
@@ -328,7 +328,7 @@ impl App {
                 if nothing {
                     let note = self.layers.compare_note(which);
                     let text = match note.as_deref() {
-                        Some(crate::layers_ui::NO_RESIDUAL) => "No residual: Before and After differ in size",
+                        Some(crate::filters::NO_RESIDUAL) => "No residual: Before and After differ in size",
                         Some(n) if n.contains("stopped") => "Stopped",
                         _ => "Working…",
                     };
@@ -394,11 +394,11 @@ impl App {
                         ui.close();
                     }
                     if ui.button("Copy image").clicked() {
-                        self.save.ask(crate::pane_export::Wanted::CopyImage);
+                        self.save.ask(crate::out::pane_export::Wanted::CopyImage);
                         ui.close();
                     }
                     if ui.button("Copy all panels").clicked() {
-                        self.save.ask(crate::pane_export::Wanted::CopyAll);
+                        self.save.ask(crate::out::pane_export::Wanted::CopyAll);
                         ui.close();
                     }
                 });
@@ -461,7 +461,7 @@ impl App {
                     if let Some(sc) = at.scale {
                         t += &format!("   {} , {}", fmt_len(x as f64 * sc, &at.unit), fmt_len(y as f64 * sc, &at.unit));
                     }
-                    t += &format!("   value {}", crate::measure_ui::number(v as f64));
+                    t += &format!("   value {}", crate::tools::measure_ui::number(v as f64));
                     ui.label(small(t, p.text));
                 }
                 if let Some(h) = self.fft.hover {

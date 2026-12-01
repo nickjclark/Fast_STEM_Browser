@@ -18,9 +18,9 @@ pub(crate) mod args;
 pub(crate) mod places;
 pub(crate) mod trace;
 
-use crate::fourd_ui::bench::FourDBench;
-use crate::layers_ui::scripts::{PcaBench, Script, VideoBench};
-use crate::save_ui::scripts::SaveTest;
+use crate::fourd::bench::FourDBench;
+use crate::filters::scripts::{PcaBench, Script, VideoBench};
+use crate::out::save_ui::scripts::SaveTest;
 
 /// What the test and timing runs keep between frames: each is there only if its option was given.
 pub(crate) struct Dev {

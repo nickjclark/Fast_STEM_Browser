@@ -13,13 +13,13 @@ use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
 use fsb_save::render::{RgbaImage, round_length};
 
 use crate::App;
-use crate::compare::{self, Part, Which};
-use crate::display::Slot;
-use crate::fft_pane::{FftView, unit_of};
-use crate::marks::{CLEAR, LINE_HALF, LINES, MIN_GAP, MarkShot};
-use crate::measure_ui::{MeasureShot, Tool};
-use crate::polar_view::{PolarView, nice_ticks, picture_size, tick_text};
-use crate::view::{MODE_DIVERGING, MODE_LOG, MODE_PLAIN};
+use crate::picture::compare::{self, Part, Which};
+use crate::picture::display::Slot;
+use crate::picture::fft_pane::{FftView, unit_of};
+use crate::tools::marks::{CLEAR, LINE_HALF, LINES, MIN_GAP, MarkShot};
+use crate::tools::measure_ui::{MeasureShot, Tool};
+use crate::picture::polar_view::{PolarView, nice_ticks, picture_size, tick_text};
+use crate::picture::view::{MODE_DIVERGING, MODE_LOG, MODE_PLAIN};
 
 /// Longer side of a picture of the FFT alone, as in the Python app.
 const LONG_SIDE: usize = 1400;
@@ -669,11 +669,11 @@ fn draw_measures(c: &mut Canvas, p: &ImagePanel, out_per_px: f64, scale: f64) {
                 [q[0][0] + (r + 14.0 * scale) * mid.cos(), q[0][1] + (r + 14.0 * scale) * mid.sin()]
             }
             Tool::Region(k) => {
-                let ring: Vec<[f64; 2]> = crate::overlays::shapes::outline(k, &m.pts).iter().map(|v| at(*v)).collect();
+                let ring: Vec<[f64; 2]> = crate::tools::overlays::shapes::outline(k, &m.pts).iter().map(|v| at(*v)).collect();
                 for i in 0..ring.len() {
                     seg(c, ring[i], ring[(i + 1) % ring.len()]);
                 }
-                let b = crate::overlays::shapes::bounds(k, &m.pts);
+                let b = crate::tools::overlays::shapes::bounds(k, &m.pts);
                 let top = at([b[0], b[1]]);
                 [top[0], top[1] - 10.0 * scale]
             }
@@ -685,7 +685,7 @@ fn draw_measures(c: &mut Canvas, p: &ImagePanel, out_per_px: f64, scale: f64) {
 
 /// The FFT region, in the colour picked against the colour map, as on screen.
 fn draw_region(c: &mut Canvas, p: &ImagePanel, a: Area, round: bool, out_per_px: f64, scale: f64) {
-    let k = crate::layers_ui::layer_views::contrast_colour(p.colours.map);
+    let k = crate::filters::layer_views::contrast_colour(p.colours.map);
     let colour = [k.r(), k.g(), k.b()];
     let x0 = (a.x0 as f64 - p.crop[0]) * out_per_px;
     let y0 = (a.y0 as f64 - p.crop[1]) * out_per_px;
@@ -950,7 +950,7 @@ impl App {
     }
 
     /// The image's limits from its statistics, for the main area and export.
-    pub(crate) fn image_limits(&self, d: &crate::layers_ui::Stats, which: Which) -> Limits {
+    pub(crate) fn image_limits(&self, d: &crate::filters::Stats, which: Which) -> Limits {
         let look = self.disp.image;
         if which == Which::Residual {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
@@ -1011,7 +1011,7 @@ impl App {
             return Err(STILL_WORKING.to_string());
         }
         let frame = self.frame.min(raw.nframes.saturating_sub(1));
-        let nm = crate::layers_ui::nm_of(&raw);
+        let nm = crate::filters::nm_of(&raw);
         let (image, pixels) = match self.layers.cmp.side(which) {
             Some(_) if self.layers.cmp.is_source(which) => (raw.clone(), compare::raw_pixels(&raw, frame, nm).1),
             Some(q) => {
@@ -1041,7 +1041,7 @@ impl App {
             return Err("Image out of view".to_string());
         }
         // Measuring and rulers are in the result's pixels: not on a version of another size.
-        let tools = crate::main_view::same_frame(&at, &self.layers.frame_info(Which::Final, &raw));
+        let tools = crate::picture::main_view::same_frame(&at, &self.layers.frame_info(Which::Final, &raw));
         let marks = if self.marks.rulers && tools { self.marks_image().map_or_else(Vec::new, |i| self.marks.shots(i)) } else { Vec::new() };
         let region = self.region.on.then(|| (self.region.area(iw, ih, nm), self.region.round));
         let scale = at.scale.map(|s| (s, at.unit.clone()));
@@ -1174,7 +1174,7 @@ mod tests {
             assert_eq!(c.index(-3.0), 0);
             assert_eq!(c.index(f32::NAN), 255);
             assert_eq!(255 - c.index(-1.2) as i32, c.index(1.2) as i32 - 255);
-            assert_eq!(c.index(1.2), crate::view::diverging_index(1.2, 3.0, gamma));
+            assert_eq!(c.index(1.2), crate::picture::view::diverging_index(1.2, 3.0, gamma));
         }
     }
 

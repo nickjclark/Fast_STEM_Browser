@@ -10,7 +10,7 @@ use fsb_engine::layers::{Layer, Value};
 use eframe::egui;
 
 use crate::App;
-use crate::measure_ui::Item;
+use crate::tools::measure_ui::Item;
 
 /// The most steps kept for one image.
 const MOST: usize = 200;
@@ -105,7 +105,7 @@ fn print_of(layers: &[Layer], measures: &[(u8, &[Item])], scale: Option<(f64, bo
     for (on, items) in measures {
         on.hash(&mut h);
         for it in items.iter() {
-            crate::measure_ui::item_print(it, &mut h);
+            crate::tools::measure_ui::item_print(it, &mut h);
         }
     }
     scale.map(|(nm, rule)| (nm.to_bits(), rule)).hash(&mut h);

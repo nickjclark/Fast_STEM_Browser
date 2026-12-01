@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use crate::*;
+use super::{meta_filter, nav};
 
 /// The most thumbnail columns the browser offers.
 pub(crate) const MAX_COLUMNS: usize = 4;

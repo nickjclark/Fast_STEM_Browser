@@ -5,7 +5,7 @@
 use fsb_engine::Colormap;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2, vec2};
 
-use crate::display::{Display, Slot};
+use crate::picture::display::{Display, Slot};
 use crate::style::Pal;
 
 const ROW: f32 = 22.0;

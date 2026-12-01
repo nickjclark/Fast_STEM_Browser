@@ -12,9 +12,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 use super::filter_ui::FilterUi;
 use super::rows::OpenLayer;
 use crate::App;
-use crate::display::Slot;
-use crate::overlays::ImagePane;
-use crate::overlays::shapes::{self, ShapeKind};
+use crate::picture::display::Slot;
+use crate::tools::overlays::ImagePane;
+use crate::tools::overlays::shapes::{self, ShapeKind};
 
 #[derive(Default)]
 pub(crate) struct GpaUi {
@@ -130,7 +130,7 @@ impl App {
             (None, None) => return,
         };
         let painter = ui.painter_at(pane.rect);
-        let colour = crate::layers_ui::layer_views::contrast_colour(self.disp.shown(Slot::Image));
+        let colour = crate::filters::layer_views::contrast_colour(self.disp.shown(Slot::Image));
         let to_scr = |p: [f64; 2]| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32));
         shapes::draw(&painter, ShapeKind::Rect, &corners, &to_scr, colour, 1.4, false, false);
         let r = Rect::from_two_pos(to_scr(corners[0]), to_scr(corners[1]));

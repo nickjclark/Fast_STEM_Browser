@@ -15,8 +15,8 @@ use super::filter_ui;
 use super::rows::OpenLayer;
 use super::tool_plots;
 use crate::App;
-use crate::compare::ViewMode;
-use crate::fft_pane::{FftView, unit_of};
+use crate::picture::compare::ViewMode;
+use crate::picture::fft_pane::{FftView, unit_of};
 
 /// The colour of an FFT filter's cut-off rings.
 const SPOT_COLOUR: Color32 = Color32::from_rgb(255, 170, 40);

@@ -11,8 +11,8 @@ use fsb_engine::layers::engine::{CompareSide, Compared, Probe};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 
-use crate::layers_ui::Stats;
-use crate::view;
+use crate::filters::Stats;
+use crate::picture::view;
 
 /// The views on the bar, in order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
