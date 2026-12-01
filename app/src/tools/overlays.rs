@@ -13,6 +13,7 @@ use eframe::egui::{self, Pos2, Rect};
 use crate::App;
 use crate::picture::fft_pane::FftView;
 
+pub(crate) mod scene;
 pub(crate) mod shapes;
 use crate::picture::pane::PanZoom;
 use crate::picture::polar_view::PolarView;
