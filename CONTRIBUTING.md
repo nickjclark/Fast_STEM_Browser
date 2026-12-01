@@ -68,9 +68,10 @@ cargo test
 This builds and tests everything but `crates/devtools`. `cargo test --workspace` builds the
 timing and check programs there too. The MP4 tests need the `mp4` feature (Setup, above).
 
-Tests generate their own data. Two tests are marked `#[ignore]`: the real Noise2Void trainer
-(`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program) and the add-on's
-download (`crates/engine/tests/n2v_addon.rs`, about 200 MB). Run them with
+Tests generate their own data. Four tests are marked `#[ignore]`: two that run the real
+Noise2Void trainer (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program),
+the add-on's download (`crates/engine/tests/n2v_addon.rs`, about 200 MB) and a timing of video
+export (`crates/engine/tests/video_export.rs`). Run them with
 `cargo test -p fsb_engine -- --ignored`.
 
 The trainer is outside the workspace and has its own tests: see
