@@ -63,3 +63,5 @@ What changes for the user in each version. The newest is at the top.
 - Copied and exported pictures draw the FFT region, rulers, spot marks and measurements as the
   screen does: the same words (0.277 nm · 32°, not 0.277 nm, 32 deg), a measurement's label in
   white, and a circle's centre marked.
+- Fixed: Despike's picture follows the Threshold slider while it is dragged. It used to
+  update only once the slider was let go, on most drags.
