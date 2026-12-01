@@ -7,7 +7,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense};
 use std::sync::Arc;
 
 use crate::picture::compare::{self, Part, ViewMode, Which};
-use fsb_engine::layers::ViewKind;
+use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::layers::{ImageInfo, ViewKind};
+use fsb_engine::listing::Entry;
 use crate::picture::display::Active;
 use crate::tools::overlays::{ImagePane, Shown};
 use crate::picture::side_view::SideView;
@@ -199,210 +201,258 @@ impl App {
     /// `beside`: the image is the one in the 4D or spectrum view, beside the view's own pane.
     pub(crate) fn image_in(&mut self, ui: &mut egui::Ui, rect: Rect, in_main: bool, which: Which, slot: usize, side: usize, beside: Option<SideView>) {
         let sel = self.sel_entry().cloned();
-        {
-            let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-            if resp.is_pointer_button_down_on() {
-                self.disp.active = Active::Image;
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        if resp.is_pointer_button_down_on() {
+            self.disp.active = Active::Image;
+        }
+        let ppp = ui.ctx().pixels_per_point();
+        let Some(s) = self.image_placeholder(ui, rect, sel) else { return };
+        let mut v = self.version_view(&s, rect, in_main, which, side);
+        self.image_input(ui, &resp, rect, in_main, which, beside, &mut v);
+        let origin = v.view.origin(rect);
+        let zoom = v.view.zoom;
+        if which == Which::Final || in_main {
+            self.layers_view_changed(&s, rect, origin, zoom);
+        }
+        let frame_now = self.frame.min(s.nframes.saturating_sub(1));
+        let pick = self.pick_pixels(which, &s, frame_now, &v.at);
+        let painted = self.paint_version(ui, rect, slot, which, &s, &pick, origin, zoom, ppp);
+        // The frame really on screen.
+        let want = self.frame.min(pick.image.nframes.saturating_sub(1));
+        let held = self.gpu.frames_held(&pick.image);
+        let drawn = if painted.past { want } else { self.gpu.drawn_frame(view::gpu_id(&pick.image), want).min(held - 1) };
+        self.hover_value(&resp, which, &s, &pick, &v.at, origin, zoom, drawn);
+        if which == Which::Before && in_main {
+            self.layer_view_draw(ui, rect, origin, zoom);
+            self.kept_draw(ui, rect, &v.at, origin, zoom);
+        }
+        let shown = (!pick.hide_base).then_some(Shown { side, plane: pick.plane, pixels: &pick.pixels });
+        if v.tools_here {
+            self.image_tools_draw(ui, &ImagePane { rect, view: &v.view, w: v.at.w, h: v.at.h, nm_per_px: pick.pixels.nm_per_px, main: in_main }, shown);
+        }
+        // Says so when the frame asked for is not on screen yet.
+        if which == Which::Final {
+            self.frame_badge(ui, rect, want, held, drawn);
+        }
+        let light = |area: Rect| light_under(&pick.pixels, origin, zoom, area, painted.looks_like);
+        // An image without a pixel size says so in the scale bar's place; a click sets one.
+        if let Some(r) = scale_bar(ui, rect, &v.at.unit, v.at.scale, zoom, &light) {
+            if ui.interact(r, ui.scope_id().with(("unknown scale", slot)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.measure.set_scale = true;
             }
-            let ppp = ui.ctx().pixels_per_point();
-            let Some(e) = sel else {
-                self.empty_view(ui, rect);
-                self.pane_outline(ui, rect, Active::Image);
-                return;
-            };
-            let shown = self.shown.clone().filter(|s| s.key == e.key && s.channel == self.channel);
-            let Some(s) = shown else {
-                // Not read yet: show the thumbnail at once, sharpen when the image arrives.
-                if let Some(tex) = self.tiles.get(&e.key).and_then(|t| t.tex.as_ref()) {
-                    let [tw, th] = tex.size();
-                    let sc = (rect.width() / tw as f32).min(rect.height() / th as f32);
-                    let r2 = Rect::from_center_size(rect.center(), egui::vec2(tw as f32 * sc, th as f32 * sc));
-                    ui.painter().image(tex.id(), r2, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                }
-                let msg = self.not_shown_note(e.key, e.online);
-                let g = ui.painter().layout_no_wrap(msg, egui::FontId::proportional(12.0), Color32::WHITE);
-                let br = Rect::from_min_size(rect.right_bottom() - g.size() - egui::vec2(24.0, 20.0), g.size() + egui::vec2(12.0, 6.0));
-                ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(150));
-                ui.painter().galley(br.min + egui::vec2(6.0, 3.0), g, Color32::WHITE);
-                self.pane_outline(ui, rect, Active::Image);
-                return;
-            };
-            // The pane's own pixels: this version's, which a crop, bin or rotate changes.
-            let at = self.layers.frame_info(which, &s);
-            let (w, h) = (at.w as f32, at.h as f32);
-            // Measuring and rulers are in the result's pixels: not on a version of another size.
-            let tools_here = same_frame(&at, &self.layers.frame_info(Which::Final, &s));
-            // The second half of a split across a size change follows the first.
-            let follower = if side == 1 && in_main { self.layers.split_view(self.im, &s) } else { None };
-            let mut view = follower.unwrap_or(if in_main { self.im } else { self.im_small });
-            view.apply_fit(rect, w, h);
-            let nm = crate::filters::nm_of(&s);
-            let pane = ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px: at.nm_per_px(), main: in_main };
-            let held = tools_here && self.image_tools_input(ui, &resp, &pane);
-            // On the selected layer's input: what it draws there (Crop's rectangle).
-            let held = held || (which == Which::Before && self.filter_input(ui, &resp, &pane));
-            // The 4D view's scan image: a left click or drag picks patterns instead of panning. The
-            // spectrum view's image: the pointer gives its spectrum, a left drag sums.
-            let beside = beside.filter(|_| in_main);
-            let held = held
-                || beside.is_some_and(|v| match v {
-                    SideView::FourD => self.fourd_scan_input(ui, &resp, rect, &view),
-                    SideView::Spectrum => self.spectrum_scan_input(ui, &resp, rect, &view),
-                });
-            let scan = beside.is_some();
-            if follower.is_none() {
-                view.input(ui, &resp, rect, !held && !scan);
-                view.apply_fit(rect, w, h);
-                if in_main {
-                    self.im = view;
-                } else {
-                    self.im_small = view;
-                }
-            }
-            let origin = view.origin(rect);
-            let zoom = view.zoom;
-            if which == Which::Final || in_main {
-                self.layers_view_changed(&s, rect, origin, zoom);
-            }
-            let frame_now = self.frame.min(s.nframes.saturating_sub(1));
-            let raw = s.clone();
-            // What to draw. A version whose result hasn't arrived shows no picture: the file's image
-            // is still handed over, undrawn, so that GPU copies keep moving.
-            let is_source = self.layers.cmp.is_source(which);
-            let (s, draw_frame, plane, pixels, hide_base) = match self.layers.cmp.side(which) {
-                Some(_) if is_source => {
-                    let (plane, pixels) = compare::raw_pixels(&raw, frame_now, nm);
-                    (raw.clone(), frame_now, plane, pixels, false)
-                }
-                Some(q) => {
-                    let found = self.layers.cmp.pixels_of(which, &raw, frame_now, nm);
-                    let hide = q.full.is_none();
-                    let (plane, pixels) = found.unwrap_or_else(|| compare::raw_pixels(&raw, frame_now, nm));
-                    let (img, fr) = match &q.full {
-                        Some(f) if Arc::ptr_eq(f, &raw) => (f.clone(), q.frame),
-                        Some(f) => (f.clone(), 0),
-                        None => (raw.clone(), frame_now),
-                    };
-                    (img, fr, plane, pixels, hide)
-                }
-                None => {
-                    let (plane, pixels) = self.layers.final_pixels(&raw, frame_now);
-                    (self.layers.base_image(&raw), self.frame, plane, pixels, false)
-                }
-            };
-            let nm_per_px = pixels.nm_per_px;
-            // A result of another size than this version's (the stack has changed since) isn't
-            // drawn: its quick preview, or "Working", shows until the new one comes.
-            let hide_base = hide_base || (s.meta.w, s.meta.h) != (at.w, at.h);
-            // A frame past what the card holds is drawn on its own.
-            let mut past = false;
-            // How values become colours here, to pick the scale bar label's colour.
-            let looks_like;
-            {
-                let d = self.layers.stats_for(which, &s);
-                let l = self.image_limits(&d, which);
-                let shown_map = l.map.unwrap_or_else(|| self.disp.shown(l.slot));
-                let colouring = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: shown_map.gpu_row(), mode: l.mode };
-                looks_like = (colouring.lo, colouring.hi, colouring.gamma, shown_map);
-                let u = pane::uniforms(&self.gpu, &s, draw_frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
-                let overlay = match self.layers.cmp.side(which) {
-                    // The file's own image is already exact on any frame.
-                    Some(_) if is_source => None,
-                    Some(q) => q.overlay(&u, zoom * ppp),
-                    None => self.layers.overlay(&u, zoom * ppp),
-                };
-                // Nothing larger than the card allows is ever asked of it.
-                let overlay = overlay.filter(|o| self.gpu.fits(o.w, o.h));
-                let overlay = match overlay {
-                    None if !hide_base && Arc::ptr_eq(&s, &raw) => {
-                        let o = self.frame_past_gpu(&raw, draw_frame, &u);
-                        past = o.is_some();
-                        o
-                    }
-                    o => o,
-                };
-                let nothing = hide_base && overlay.is_none();
-                let primary = !self.primary_drawn;
-                self.primary_drawn = true;
-                pane::paint_part(ui, rect, slot, &s, u, overlay, primary, hide_base);
-                if nothing {
-                    let note = self.layers.compare_note(which);
-                    let text = match note.as_deref() {
-                        Some(crate::filters::NO_RESIDUAL) => "No residual: Before and After differ in size",
-                        Some(n) if n.contains("stopped") => "Stopped",
-                        _ => "Working…",
-                    };
-                    ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), self.pal.text3);
-                }
-            }
-            // The frame really on screen.
-            let want = self.frame.min(s.nframes.saturating_sub(1));
-            let held = self.gpu.frames_held(&s);
-            let drawn = if past { want } else { self.gpu.drawn_frame(view::gpu_id(&s), want).min(held - 1) };
-            // Pixel under the pointer.
-            if let Some(ptr) = resp.hover_pos() {
-                let q = (ptr - origin) / zoom;
-                if q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h {
-                    let (x, y) = (q.x as usize, q.y as usize);
-                    let v = match self.layers.cmp.side(which) {
-                        Some(_) if is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
-                        Some(q) => q.value_at(x, y),
-                        None => self.layers.value_at(x, y).or_else(|| if (s.meta.w, s.meta.h) == (at.w, at.h) { s.data.get(drawn * s.meta.w * s.meta.h + y * s.meta.w + x).copied() } else { None }),
-                    };
-                    if let Some(v) = v {
-                        self.hover = Some((x, y, v));
-                    }
-                }
-            }
-            if which == Which::Before && in_main {
-                self.layer_view_draw(ui, rect, origin, zoom);
-                self.kept_draw(ui, rect, &at, origin, zoom);
-            }
-            let shown = (!hide_base).then_some(Shown { side, plane, pixels: &pixels });
-            if tools_here {
-                self.image_tools_draw(ui, &ImagePane { rect, view: &view, w: at.w, h: at.h, nm_per_px, main: in_main }, shown);
-            }
-            // Says so when the frame asked for is not on screen yet.
-            if which == Which::Final {
-                let arriving = (drawn != want).then(|| {
-                    if want >= held {
-                        format!("Frame {} too large for the graphics card  ·  showing {}", want + 1, drawn + 1)
-                    } else {
-                        format!("Frame {} loading  ·  showing {}", want + 1, drawn + 1)
-                    }
-                });
-                if let Some(t) = self.layers.video_badge(self.frame).or(arriving) {
-                    let g = ui.painter().layout_no_wrap(t, egui::FontId::proportional(12.0), Color32::WHITE);
-                    let br = Rect::from_min_size(Pos2::new(rect.right() - g.size().x - 24.0, rect.top() + 10.0), g.size() + egui::vec2(12.0, 6.0));
-                    ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(180));
-                    ui.painter().galley(br.min + egui::vec2(6.0, 3.0), g, Color32::WHITE);
-                }
-            }
-            let light = |area: Rect| light_under(&pixels, origin, zoom, area, looks_like);
-            // An image without a pixel size says so in the scale bar's place; a click sets one.
-            if let Some(r) = scale_bar(ui, rect, &at.unit, at.scale, zoom, &light) {
-                if ui.interact(r, ui.scope_id().with(("unknown scale", slot)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.measure.set_scale = true;
-                }
-            }
+        }
+        self.pane_outline(ui, rect, Active::Image);
+        self.image_menu(&resp);
+    }
+
+    /// What stands in for the image when there is none to draw: nothing selected, or the selected
+    /// file not read yet. Returns the image when there is one.
+    fn image_placeholder(&mut self, ui: &mut egui::Ui, rect: Rect, sel: Option<Arc<Entry>>) -> Option<Arc<Loaded>> {
+        let Some(e) = sel else {
+            self.empty_view(ui, rect);
             self.pane_outline(ui, rect, Active::Image);
-            // A right-click a measuring tool used doesn't open the image's menu.
-            if !self.measure.took_right {
-                resp.context_menu(|ui| {
-                    if ui.button("Swap with the FFT").clicked() {
-                        self.swap_views();
-                        ui.close();
-                    }
-                    if ui.button("Copy image").clicked() {
-                        self.save.ask(crate::out::pane_export::Wanted::CopyImage);
-                        ui.close();
-                    }
-                    if ui.button("Copy all panels").clicked() {
-                        self.save.ask(crate::out::pane_export::Wanted::CopyAll);
-                        ui.close();
-                    }
-                });
+            return None;
+        };
+        let shown = self.shown.clone().filter(|s| s.key == e.key && s.channel == self.channel);
+        let Some(s) = shown else {
+            // Not read yet: show the thumbnail at once, sharpen when the image arrives.
+            if let Some(tex) = self.tiles.get(&e.key).and_then(|t| t.tex.as_ref()) {
+                let [tw, th] = tex.size();
+                let sc = (rect.width() / tw as f32).min(rect.height() / th as f32);
+                let r2 = Rect::from_center_size(rect.center(), egui::vec2(tw as f32 * sc, th as f32 * sc));
+                ui.painter().image(tex.id(), r2, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
+            let msg = self.not_shown_note(e.key, e.online);
+            let g = ui.painter().layout_no_wrap(msg, egui::FontId::proportional(12.0), Color32::WHITE);
+            let br = Rect::from_min_size(rect.right_bottom() - g.size() - egui::vec2(24.0, 20.0), g.size() + egui::vec2(12.0, 6.0));
+            ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(150));
+            ui.painter().galley(br.min + egui::vec2(6.0, 3.0), g, Color32::WHITE);
+            self.pane_outline(ui, rect, Active::Image);
+            return None;
+        };
+        Some(s)
+    }
+
+    /// One version of the image in its pane: its own size, whether the tools apply to it, and
+    /// its pan and zoom, fitted to `rect`.
+    fn version_view(&self, s: &Arc<Loaded>, rect: Rect, in_main: bool, which: Which, side: usize) -> VersionView {
+        // The pane's own pixels: this version's, which a crop, bin or rotate changes.
+        let at = self.layers.frame_info(which, s);
+        let (w, h) = (at.w as f32, at.h as f32);
+        // Measuring and rulers are in the result's pixels: not on a version of another size.
+        let tools_here = same_frame(&at, &self.layers.frame_info(Which::Final, s));
+        // The second half of a split across a size change follows the first.
+        let follower = if side == 1 && in_main { self.layers.split_view(self.im, s) } else { None };
+        let mut view = follower.unwrap_or(if in_main { self.im } else { self.im_small });
+        view.apply_fit(rect, w, h);
+        VersionView { at, tools_here, follower: follower.is_some(), view }
+    }
+
+    /// The pointer on the image: the tools take it first, then what the selected layer draws on
+    /// its input, then the 4D or spectrum view's picks. Panning and zooming get what they leave,
+    /// and the pane's pan and zoom are kept.
+    #[allow(clippy::too_many_arguments)]
+    fn image_input(&mut self, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect, in_main: bool, which: Which, beside: Option<SideView>, v: &mut VersionView) {
+        let (w, h) = (v.at.w as f32, v.at.h as f32);
+        let pane = ImagePane { rect, view: &v.view, w: v.at.w, h: v.at.h, nm_per_px: v.at.nm_per_px(), main: in_main };
+        let held = v.tools_here && self.image_tools_input(ui, resp, &pane);
+        // On the selected layer's input: what it draws there (Crop's rectangle).
+        let held = held || (which == Which::Before && self.filter_input(ui, resp, &pane));
+        // The 4D view's scan image: a left click or drag picks patterns instead of panning. The
+        // spectrum view's image: the pointer gives its spectrum, a left drag sums.
+        let beside = beside.filter(|_| in_main);
+        let held = held
+            || beside.is_some_and(|b| match b {
+                SideView::FourD => self.fourd_scan_input(ui, resp, rect, &v.view),
+                SideView::Spectrum => self.spectrum_scan_input(ui, resp, rect, &v.view),
+            });
+        let scan = beside.is_some();
+        if !v.follower {
+            v.view.input(ui, resp, rect, !held && !scan);
+            v.view.apply_fit(rect, w, h);
+            if in_main {
+                self.im = v.view;
+            } else {
+                self.im_small = v.view;
+            }
+        }
+    }
+
+    /// What to draw. A version whose result hasn't arrived shows no picture: the file's image
+    /// is still handed over, undrawn, so that GPU copies keep moving. `at`: this version's size.
+    fn pick_pixels(&self, which: Which, raw: &Arc<Loaded>, frame_now: usize, at: &ImageInfo) -> Picked {
+        let nm = crate::filters::nm_of(raw);
+        let is_source = self.layers.cmp.is_source(which);
+        let (image, frame, plane, pixels, hide_base) = match self.layers.cmp.side(which) {
+            Some(_) if is_source => {
+                let (plane, pixels) = compare::raw_pixels(raw, frame_now, nm);
+                (raw.clone(), frame_now, plane, pixels, false)
+            }
+            Some(q) => {
+                let found = self.layers.cmp.pixels_of(which, raw, frame_now, nm);
+                let hide = q.full.is_none();
+                let (plane, pixels) = found.unwrap_or_else(|| compare::raw_pixels(raw, frame_now, nm));
+                let (img, fr) = match &q.full {
+                    Some(f) if Arc::ptr_eq(f, raw) => (f.clone(), q.frame),
+                    Some(f) => (f.clone(), 0),
+                    None => (raw.clone(), frame_now),
+                };
+                (img, fr, plane, pixels, hide)
+            }
+            None => {
+                let (plane, pixels) = self.layers.final_pixels(raw, frame_now);
+                (self.layers.base_image(raw), self.frame, plane, pixels, false)
+            }
+        };
+        // A result of another size than this version's (the stack has changed since) isn't
+        // drawn: its quick preview, or "Working", shows until the new one comes.
+        let hide_base = hide_base || (image.meta.w, image.meta.h) != (at.w, at.h);
+        Picked { image, frame, plane, pixels, hide_base, is_source }
+    }
+
+    /// The picture: what `pick_pixels` chose, in this pane's colours, with the quick preview or
+    /// a frame the graphics card doesn't hold drawn over it, or a note where there is nothing yet.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_version(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, raw: &Arc<Loaded>, pick: &Picked, origin: Pos2, zoom: f32, ppp: f32) -> Painted {
+        let (s, hide_base) = (&pick.image, pick.hide_base);
+        // A frame past what the card holds is drawn on its own.
+        let mut past = false;
+        let d = self.layers.stats_for(which, s);
+        let l = self.image_limits(&d, which);
+        let shown_map = l.map.unwrap_or_else(|| self.disp.shown(l.slot));
+        let colouring = pane::Colouring { lo: l.lo, hi: l.hi, gamma: l.gamma, cmap: shown_map.gpu_row(), mode: l.mode };
+        // How values become colours here, to pick the scale bar label's colour.
+        let looks_like = (colouring.lo, colouring.hi, colouring.gamma, shown_map);
+        let u = pane::uniforms(&self.gpu, s, pick.frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
+        let overlay = match self.layers.cmp.side(which) {
+            // The file's own image is already exact on any frame.
+            Some(_) if pick.is_source => None,
+            Some(q) => q.overlay(&u, zoom * ppp),
+            None => self.layers.overlay(&u, zoom * ppp),
+        };
+        // Nothing larger than the card allows is ever asked of it.
+        let overlay = overlay.filter(|o| self.gpu.fits(o.w, o.h));
+        let overlay = match overlay {
+            None if !hide_base && Arc::ptr_eq(s, raw) => {
+                let o = self.frame_past_gpu(raw, pick.frame, &u);
+                past = o.is_some();
+                o
+            }
+            o => o,
+        };
+        let nothing = hide_base && overlay.is_none();
+        let primary = !self.primary_drawn;
+        self.primary_drawn = true;
+        pane::paint_part(ui, rect, slot, s, u, overlay, primary, hide_base);
+        if nothing {
+            let note = self.layers.compare_note(which);
+            let text = match note.as_deref() {
+                Some(crate::filters::NO_RESIDUAL) => "No residual: Before and After differ in size",
+                Some(n) if n.contains("stopped") => "Stopped",
+                _ => "Working…",
+            };
+            ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), self.pal.text3);
+        }
+        Painted { past, looks_like }
+    }
+
+    /// Pixel under the pointer: its place and value, for the status line. `drawn`: the frame
+    /// really on screen.
+    #[allow(clippy::too_many_arguments)]
+    fn hover_value(&mut self, resp: &egui::Response, which: Which, raw: &Arc<Loaded>, pick: &Picked, at: &ImageInfo, origin: Pos2, zoom: f32, drawn: usize) {
+        let (s, w, h) = (&pick.image, at.w as f32, at.h as f32);
+        if let Some(ptr) = resp.hover_pos() {
+            let q = (ptr - origin) / zoom;
+            if q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h {
+                let (x, y) = (q.x as usize, q.y as usize);
+                let v = match self.layers.cmp.side(which) {
+                    Some(_) if pick.is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
+                    Some(q) => q.value_at(x, y),
+                    None => self.layers.value_at(x, y).or_else(|| if (s.meta.w, s.meta.h) == (at.w, at.h) { s.data.get(drawn * s.meta.w * s.meta.h + y * s.meta.w + x).copied() } else { None }),
+                };
+                if let Some(v) = v {
+                    self.hover = Some((x, y, v));
+                }
+            }
+        }
+    }
+
+    /// Says so when the frame asked for is not on screen yet. `want`: the frame asked for;
+    /// `held`: how many frames the graphics card holds; `drawn`: the one really on screen.
+    fn frame_badge(&self, ui: &egui::Ui, rect: Rect, want: usize, held: usize, drawn: usize) {
+        let arriving = (drawn != want).then(|| {
+            if want >= held {
+                format!("Frame {} too large for the graphics card  ·  showing {}", want + 1, drawn + 1)
+            } else {
+                format!("Frame {} loading  ·  showing {}", want + 1, drawn + 1)
+            }
+        });
+        if let Some(t) = self.layers.video_badge(self.frame).or(arriving) {
+            let g = ui.painter().layout_no_wrap(t, egui::FontId::proportional(12.0), Color32::WHITE);
+            let br = Rect::from_min_size(Pos2::new(rect.right() - g.size().x - 24.0, rect.top() + 10.0), g.size() + egui::vec2(12.0, 6.0));
+            ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(180));
+            ui.painter().galley(br.min + egui::vec2(6.0, 3.0), g, Color32::WHITE);
+        }
+    }
+
+    /// The image's right-click menu.
+    fn image_menu(&mut self, resp: &egui::Response) {
+        // A right-click a measuring tool used doesn't open the image's menu.
+        if !self.measure.took_right {
+            resp.context_menu(|ui| {
+                if ui.button("Swap with the FFT").clicked() {
+                    self.swap_views();
+                    ui.close();
+                }
+                if ui.button("Copy image").clicked() {
+                    self.save.ask(crate::out::pane_export::Wanted::CopyImage);
+                    ui.close();
+                }
+                if ui.button("Copy all panels").clicked() {
+                    self.save.ask(crate::out::pane_export::Wanted::CopyAll);
+                    ui.close();
+                }
+            });
         }
     }
 
@@ -509,6 +559,40 @@ impl App {
             }
         }
     }
+}
+
+/// One version of the image in its pane (`App::version_view`).
+struct VersionView {
+    /// The pane's own pixels: this version's, which a crop, bin or rotate changes.
+    at: ImageInfo,
+    /// The measuring tools and rulers apply here: this version is in the result's pixels.
+    tools_here: bool,
+    /// The second half of a split across a size change, which follows the first.
+    follower: bool,
+    /// Its pan and zoom, fitted to the pane.
+    view: pane::PanZoom,
+}
+
+/// What a pane draws of one version of the image (`App::pick_pixels`).
+struct Picked {
+    /// The image handed to the graphics card, and the frame of it to draw.
+    image: Arc<Loaded>,
+    frame: usize,
+    /// The pixels under the tools, and the number they are known by.
+    plane: u64,
+    pixels: Pixels,
+    /// The image itself is left undrawn: a preview over it, or a note, shows instead.
+    hide_base: bool,
+    /// This version is the file's own image.
+    is_source: bool,
+}
+
+/// What painting a version found out, for what is drawn after it (`App::paint_version`).
+struct Painted {
+    /// A frame past what the graphics card holds was drawn on its own.
+    past: bool,
+    /// How values become colours here: the limits, gamma and colour map.
+    looks_like: (f32, f32, f32, fsb_engine::Colormap),
 }
 
 /// Two versions of the image are in the same pixels: the same size and pixel size.

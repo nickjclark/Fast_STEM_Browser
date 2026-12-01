@@ -11,10 +11,12 @@ top are the window itself and what several panels share; `dev/` is the dev build
 |---|---|
 | **Where a panel goes, its size, or whether it can be resized or folded** | `layout.rs`: one line or block per panel |
 | The order of work in each frame | `main.rs`, the `ui` function |
+| What is taken from the background each frame: folder listings, thumbnails and their textures, the image to show, the timing of a switch | `main.rs`, `poll_background`: one line per step |
 | The menu bar's contents | `main.rs`, `menu_bar`: one line per item |
 | **A menu command or keyboard shortcut** | `commands.rs`: add it to `Command`, and the compiler asks for its label, when it can run and what it does. Shortcuts are in `SHORTCUTS` |
 | The tools bar | `tools/mod.rs`, `tools_bar` |
 | The status line and the main image area | `picture/main_view.rs`, `status_bar` and `main_area` |
+| An image in its pane, step by step: what stands in for an image not read yet, this version's size with its pan and zoom, the pointer, which pixels to draw, the picture, the value under the pointer, the note about a frame not on screen yet, the right-click menu | `picture/main_view.rs`, `image_in`: one line per step |
 | The 4D and spectrum views' frame in the main area: which one is on (`side_view`), the view's pane beside the image, each pane's buttons, the work going on, the components' strip (`side_by_side`) | `picture/side_view.rs`; each view's own panes and buttons in `fourd/` and `spectrum/mod.rs` |
 | Components drawn the same way everywhere: the scree plot (Patch-PCA, spectra) and the strip of components to pick from (4D, spectra) | `components.rs` |
 | The file browser: folder bar, grid, list | `browse/browser.rs`; going to folders, Back and Forward in `browse/nav.rs` |
@@ -32,6 +34,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Strain (GPA)'s reference area, drawn on the image | `filters/gpa_ui.rs` |
 | What a selected layer adds outside its settings: the mask on the FFT, what a tool measured in the settings bar | `filters/layer_tools.rs`, plots in `filters/tool_plots.rs` |
 | The settings bar under the main view, and a layer row's main settings | `filters/rows.rs` (`settings_bar`, `open_row`); the settings themselves are drawn by `layer_controls` in `filters/mod.rs` |
+| The control for each kind of setting: a number (`num_control`), a number or Auto (`auto_control`), options (`choice_control`, `flags_control`), a typed number (`typed_control`), a level of the stack (`level_control`), channel weights (`weights_control`), two lengths on one slider (`range_control`), a filter's plot (`response_plot`). Each is given the setting, its value and the image's facts, not the window, and returns what was done to it (`Touched`) | `filters/mod.rs`, under "a setting's controls"; what the window adds to them in `setting_control` and `slider_drawn` there |
 | The stack as nodes (Filters panel, Nodes) | `filters/nodes.rs` (`layer_nodes`, `wires`) |
 | Comparison views (Before, After, Residual, splits) | `picture/compare.rs` |
 | A new image pane | Ask `self.slots.slot("its name")` for its GPU drawing place (`picture/pane.rs`); never pick a number |

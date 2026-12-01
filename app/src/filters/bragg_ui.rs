@@ -27,6 +27,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 use super::filter_ui::FilterUi;
 use super::layer_views::contrast_colours;
 use super::rows::OpenLayer;
+use super::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
@@ -428,7 +429,7 @@ impl App {
             list.push(obj);
             b.tool = Tool::Spot;
             o.vals[OBJECTS] = bragg::to_value(&list);
-            self.apply_settings(&o, (true, false, true));
+            self.apply_settings(&o, Touched::SET);
         }
     }
 
@@ -493,7 +494,7 @@ impl App {
                     list.push(Object::boxed(a, b, true));
                     o.vals[OBJECTS] = bragg::to_value(&list);
                     self.layers.extras.bragg.tool = Tool::Spot;
-                    self.apply_settings(&o, (true, false, true));
+                    self.apply_settings(&o, Touched::SET);
                 }
             }
             return true;
@@ -540,7 +541,7 @@ impl App {
                         o.vals[OBJECTS] = bragg::to_value(&list);
                     }
                 }
-                self.apply_settings(&o, (true, !ended, ended));
+                self.apply_settings(&o, Touched { changed: true, dragging: !ended, released: ended });
             }
             if ended {
                 self.layers.extras.bragg.grab = None;
@@ -558,7 +559,7 @@ impl App {
                 let mut list = list.clone();
                 list.remove(h.obj);
                 o.vals[OBJECTS] = bragg::to_value(&list);
-                self.apply_settings(&o, (true, false, true));
+                self.apply_settings(&o, Touched::SET);
                 self.layers.extras.bragg.took_right = true;
                 return true;
             }
@@ -578,7 +579,7 @@ impl App {
                     list.push(obj);
                     o.vals[OBJECTS] = bragg::to_value(&list);
                     self.layers.extras.bragg.tool = Tool::Spot;
-                    self.apply_settings(&o, (true, false, true));
+                    self.apply_settings(&o, Touched::SET);
                 }
             }
             return true;

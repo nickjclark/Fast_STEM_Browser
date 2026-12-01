@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Published, SlowStatus, Source, ViewHint};
+use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Profile, Published, SlowStatus, Source, ViewHint};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::filters::{show_len, show_period};
 use fsb_engine::layers::video::{self, Video, VideoSource};
@@ -41,6 +41,28 @@ pub(crate) enum Show {
     Main,
     /// The rest, in the settings bar under the main view, side by side.
     Bar,
+}
+
+/// What was done to a setting this frame: its value changed, it is being dragged, or it was let
+/// go (a click is let go at once). Every control returns one, and `|=` adds them up.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Touched {
+    pub changed: bool,
+    pub dragging: bool,
+    pub released: bool,
+}
+
+impl Touched {
+    /// A value set in one go, as by a click: changed and let go.
+    pub(crate) const SET: Touched = Touched { changed: true, dragging: false, released: true };
+}
+
+impl std::ops::BitOrAssign for Touched {
+    fn bitor_assign(&mut self, o: Touched) {
+        self.changed |= o.changed;
+        self.dragging |= o.dragging;
+        self.released |= o.released;
+    }
 }
 
 /// Width of each setting in the settings bar.
@@ -1383,95 +1405,11 @@ impl App {
         }
     }
 
-    /// The image's radial FFT with the filter's response over it, and draggable cut-offs.
-    #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
-    fn response_plot(&mut self, ui: &mut egui::Ui, plot: &Plot, id: u64, k: (u64, usize), info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, height: f32) -> (bool, bool, bool) {
-        let p = self.pal;
-        let (mut changed, mut dragging, mut released) = (false, false, false);
-        let Some(src) = self.layers.source.clone() else { return (false, false, false) };
-        let layers = self.layers.stacks[&k].layers.clone();
-        let profile = if self.layers.source_stale { self.layers.engine.last_profile() } else { self.layers.engine.profile_for(&src, &layers, id) };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-        let area = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - 16.0));
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(area, 3.0, p.bgv);
-        let (fmin, fmax) = (1.0 / info.w.max(info.h).max(4) as f64, 0.5f64);
-        let span = (fmax / fmin).ln();
-        let to_x = |f: f64| area.left() + area.width() * ((f / fmin).ln() / span) as f32;
-        let to_f = |x: f32| (fmin * (((x - area.left()) / area.width()) as f64 * span).exp()).clamp(fmin, fmax);
-        // Dark where the filter removes.
-        let columns = 120;
-        for c in 0..columns {
-            let (x0, x1) = (area.left() + area.width() * c as f32 / columns as f32, area.left() + area.width() * (c + 1) as f32 / columns as f32);
-            let g = (plot.response)(to_f((x0 + x1) / 2.0));
-            let a = ((1.0 - g) * 150.0) as u8;
-            if a > 0 {
-                painter.rect_filled(Rect::from_min_max(Pos2::new(x0, area.top()), Pos2::new(x1 + 0.5, area.bottom())), 0.0, Color32::from_black_alpha(a));
-            }
-        }
-        if let Some(pr) = profile.as_ref().filter(|q| !q.power.is_empty()) {
-            let (lo, hi) = pr.power.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-            let h = (hi - lo).max(1e-3);
-            let pts: Vec<Pos2> = pr.freq.iter().zip(&pr.power).filter(|(f, _)| **f as f64 >= fmin).map(|(f, v)| Pos2::new(to_x(*f as f64), area.bottom() - 2.0 - (v - lo) / h * (area.height() - 4.0))).collect();
-            painter.add(egui::Shape::line(pts, Stroke::new(1.0, p.text2)));
-        }
-        let curve: Vec<Pos2> = (0..=160)
-            .map(|i| {
-                let x = area.left() + area.width() * i as f32 / 160.0;
-                Pos2::new(x, area.bottom() - 2.0 - (plot.response)(to_f(x)) as f32 * (area.height() - 4.0))
-            })
-            .collect();
-        painter.add(egui::Shape::line(curve, Stroke::new(1.6, p.accent)));
-        // Frequency axis.
-        let (scale, unit) = match info.nm_per_px() {
-            Some(nm) => (1.0 / nm, "/nm"),
-            None => (1.0, "/px"),
-        };
-        let (a, b) = ((fmin * scale).log10().ceil() as i32, (fmax * scale).log10().floor() as i32);
-        for e in a..=b {
-            let v = 10f64.powi(e);
-            let x = to_x(v / scale);
-            painter.line_segment([Pos2::new(x, area.bottom()), Pos2::new(x, area.bottom() + 3.0)], Stroke::new(1.0, p.text3));
-            let t = if e >= 0 { format!("{v:.0}") } else { format!("{v}") };
-            painter.text(Pos2::new(x, area.bottom() + 4.0), egui::Align2::CENTER_TOP, t, egui::FontId::proportional(10.0), p.text3);
-        }
-        painter.text(Pos2::new(area.right(), area.bottom() + 4.0), egui::Align2::RIGHT_TOP, unit, egui::FontId::proportional(10.0), p.text3);
-        // Cut-offs: drag them.
-        let px = info.px_len();
-        for &pi in &plot.cutoffs {
-            let Kind::Num { min, max, .. } = defs[pi].kind else { continue };
-            let f = px / vals[pi].num();
-            let x = to_x(f);
-            let hit = Rect::from_center_size(Pos2::new(x, area.center().y), egui::vec2(12.0, area.height()));
-            let r = ui.interact(hit, ui.scope_id().with(("cutoff", id, pi)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(defs[pi].label);
-            self.layers.note_rect(format_args!("cut{pi}"), hit);
-            let strong = r.hovered() || r.dragged();
-            painter.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(if strong { 2.0 } else { 1.2 }, p.accent));
-            painter.circle_filled(Pos2::new(x, area.top() + 5.0), if strong { 4.5 } else { 3.5 }, p.accent);
-            if r.dragged() {
-                if let Some(q) = r.interact_pointer_pos() {
-                    vals[pi] = Value::Num((px / to_f(q.x)).clamp(min, max));
-                    changed = true;
-                }
-                dragging = true;
-            }
-            released |= r.drag_stopped();
-        }
-        if let Some(q) = resp.hover_pos().filter(|q| area.contains(*q)) {
-            let f = to_f(q.x);
-            let text = format!("{}  ·  keeps {:.0} %", show_period(px / f, info), (plot.response)(f) * 100.0);
-            painter.text(area.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(10.5), p.text);
-        }
-        (changed, dragging, released)
-    }
-
     /// A layer's settings. Returns whether they changed, are being dragged, or were released.
     #[allow(clippy::too_many_arguments)]
-    fn layer_controls(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show) -> (bool, bool, bool) {
+    fn layer_controls(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show) -> Touched {
         let p = self.pal;
-        let (mut changed, mut dragging, mut released) = (false, false, false);
-        let main = filter.main_settings();
+        let mut t = Touched::default();
         let bar = show == Show::Bar;
         // The plot, then the settings. In the bar they sit side by side. A filter with its plot in
         // its row (the FFT filter) has it there, over its settings.
@@ -1479,247 +1417,13 @@ impl App {
         let side = filter.plot(vals, info).is_some() && if in_row { show == Show::Main } else { show != Show::Main };
         // Which settings show now, for the pairs drawn as one slider with two handles.
         let showing: Vec<bool> = defs.iter().map(|d| d.show_if.is_none_or(|(c, allowed)| allowed.contains(&vals[c].choice()))).collect();
-        let pairs = filter.range_pairs();
-        let mut all = |ui: &mut egui::Ui, with_plot: bool| {
-            if with_plot {
-                if let Some(plot) = filter.plot(vals, info) {
-                    // Shorter in a row, where the settings follow under it.
-                    let h = if show == Show::Main { 84.0 } else { 124.0 };
-                    let (c, d, r) = self.response_plot(ui, &plot, id, k, info, defs, vals, h);
-                    changed |= c;
-                    dragging |= d;
-                    released |= r;
-                }
-                return;
-            }
-            for (pi, d) in defs.iter().enumerate() {
-                let wanted = match show {
-                    Show::All => true,
-                    Show::Main => main.contains(&pi),
-                    Show::Bar => !main.contains(&pi),
-                };
-                if !wanted {
-                    continue;
-                }
-                if let Some((c, allowed)) = d.show_if {
-                    if !allowed.contains(&vals[c].choice()) {
-                        continue;
-                    }
-                }
-                // Two settings of a pair, both showing: one slider with two handles, drawn at the
-                // first of them.
-                if pairs.iter().any(|&(a, b)| b == pi && showing[a]) {
-                    continue;
-                }
-                if let Some(&(a, b)) = pairs.iter().find(|&&(a, b)| a == pi && showing[b]) {
-                    let mut pair = |ui: &mut egui::Ui| self.range_control(ui, id, info, defs, vals, a, b);
-                    let (c, d2, r) = if bar {
-                        ui.allocate_ui_with_layout(egui::vec2(BAR_CELL, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(BAR_CELL);
-                            pair(ui)
-                        })
-                        .inner
-                    } else {
-                        pair(ui)
-                    };
-                    changed |= c;
-                    dragging |= d2;
-                    released |= r;
-                    continue;
-                }
-                // In the bar each setting has a cell of its own, side by side.
-                let mut one = |ui: &mut egui::Ui| match &d.kind {
-                    Kind::Num { min, max, log, int, unit } => {
-                        let mut v = vals[pi].num();
-                        let text = match unit {
-                            Unit::Length => show_len(v, info),
-                            Unit::Period => show_period(v, info),
-                            Unit::Px if *int => format!("{v:.0} px"),
-                            Unit::Px => format!("{v:.1} px"),
-                            Unit::None if *int => format!("{v:.0}"),
-                            Unit::None => format!("{v:.2}"),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(text).size(12.0));
-                            });
-                        });
-                        ui.spacing_mut().slider_width = ui.available_width() - 2.0;
-                        let mut s = egui::Slider::new(&mut v, *min..=*max).show_value(false).logarithmic(*log);
-                        if *int {
-                            s = s.integer();
-                        }
-                        let r = ui.add(s);
-                        self.slider_for_arrows(ui, r.rect, id, pi);
-                        self.layers.note_rect(format_args!("slider{pi}"), r.rect);
-                        self.open_followed_view(id, filter, pi, &r);
-                        dragging |= r.dragged();
-                        released |= r.drag_stopped();
-                        if r.changed() {
-                            vals[pi] = Value::Num(v);
-                            changed = true;
-                        }
-                    }
-                    Kind::Auto { min, max, log, int, unit } => {
-                        let is_auto = vals[pi].num().is_nan();
-                        // What Auto chose: worked out at once by the tool if it can (Patch-PCA's
-                        // peak settings), otherwise reported by the last run.
-                        let source = self.layers.source.as_ref().map(|x| x.id);
-                        let live = self.layers.extras.shown_for(id, source).and_then(|d| d.data.values.iter().find(|q| q.0 == pi).map(|q| q.1));
-                        let found = live.or_else(|| self.layers.engine.slow_detail(id).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1)));
-                        let mut v = if is_auto { found.unwrap_or(if *log { (min * max).sqrt() } else { (min + max) / 2.0 }) } else { vals[pi].num() };
-                        let text = match (is_auto && found.is_none(), unit, *int) {
-                            (true, ..) => "…".to_string(),
-                            (_, Unit::Length, _) => show_len(v, info),
-                            (_, Unit::Period, _) => show_period(v, info),
-                            (_, Unit::Px, true) => format!("{v:.0} px"),
-                            (_, Unit::Px, false) => format!("{v:.1} px"),
-                            (_, _, true) => format!("{v:.0}"),
-                            _ => format!("{v:.2}"),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.selectable_label(is_auto, RichText::new("Auto").size(11.0)).clicked() {
-                                    vals[pi] = if is_auto { Value::Num(v) } else { Value::Num(f64::NAN) };
-                                    changed = true;
-                                    released = true;
-                                }
-                                ui.label(RichText::new(text).size(12.0).color(if is_auto { p.text2 } else { p.text }));
-                            });
-                        });
-                        ui.spacing_mut().slider_width = ui.available_width() - 2.0;
-                        let mut s = egui::Slider::new(&mut v, *min..=*max).show_value(false).logarithmic(*log);
-                        if *int {
-                            s = s.integer();
-                        }
-                        let r = ui.add(s);
-                        self.slider_for_arrows(ui, r.rect, id, pi);
-                        self.layers.note_rect(format_args!("slider{pi}"), r.rect);
-                        self.open_followed_view(id, filter, pi, &r);
-                        dragging |= r.dragged();
-                        released |= r.drag_stopped();
-                        // Only the user's hand ends Auto: a slider rounding its value doesn't.
-                        if r.changed() && (r.dragged() || r.drag_started() || r.clicked()) {
-                            vals[pi] = Value::Num(v);
-                            changed = true;
-                        }
-                        if let Some(n) = filter.in_pixels(pi, if is_auto && found.is_none() { f64::NAN } else { v }, info) {
-                            ui.label(RichText::new(format!("{n} px")).size(11.0).color(p.text3));
-                        }
-                    }
-                    Kind::Choice(opts) => {
-                        if !d.label.is_empty() {
-                            ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-                            let cur = vals[pi].choice();
-                            for (o, name) in opts.iter().enumerate() {
-                                if ui.selectable_label(cur == o, *name).clicked() && cur != o {
-                                    vals[pi] = Value::Choice(o);
-                                    changed = true;
-                                    released = true;
-                                }
-                            }
-                        });
-                    }
-                    Kind::Flags(opts) => {
-                        ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-                            let cur = vals[pi].choice();
-                            for (o, name) in opts.iter().enumerate() {
-                                let on = cur >> o & 1 == 1;
-                                if ui.selectable_label(on, *name).clicked() {
-                                    vals[pi] = Value::Choice(cur ^ (1 << o));
-                                    changed = true;
-                                    released = true;
-                                }
-                            }
-                        });
-                    }
-                    Kind::Typed { min, max, suffix } => {
-                        let mut v = vals[pi].num();
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let r = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).suffix(*suffix).speed(0.1).max_decimals(3));
-                                if r.changed() {
-                                    vals[pi] = Value::Num(v);
-                                    changed = true;
-                                    released |= !r.dragged();
-                                }
-                                dragging |= r.dragged();
-                                released |= r.drag_stopped();
-                            });
-                        });
-                    }
-                    Kind::Points => {}
-                    Kind::Level => {
-                        // The levels below this layer, bottom first: the image itself, then the
-                        // result of each layer switched on. The last is this layer's own input.
-                        let mut names = vec!["Original".to_string()];
-                        if let Some(st) = self.layers.stacks.get(&k) {
-                            for l in st.layers.iter().take_while(|l| l.id != id).filter(|l| l.on) {
-                                names.push(format!("After {}", l.filter.name()));
-                            }
-                        }
-                        let last = names.len() - 1;
-                        if last > 0 {
-                            names[last] += " (this filter's input)";
-                        }
-                        let cur = vals[pi].choice().min(last);
-                        ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                        let mut pick = cur;
-                        egui::ComboBox::from_id_salt(("level", id, pi)).width(ui.available_width() - 4.0).selected_text(names[cur].as_str()).show_ui(ui, |ui| {
-                            for (j, n) in names.iter().enumerate() {
-                                ui.selectable_value(&mut pick, j, n.as_str());
-                            }
-                        });
-                        if pick != cur {
-                            vals[pi] = Value::Choice(pick);
-                            changed = true;
-                            released = true;
-                        }
-                    }
-                    Kind::Weights => {
-                        let Value::Weights(ws) = &mut vals[pi] else { return };
-                        ui.label(RichText::new(d.label).size(12.0).color(p.text2));
-                        for (c, w) in ws.iter_mut().enumerate() {
-                            let name = info.channels.get(c).cloned().unwrap_or_else(|| format!("Channel {}", c + 1));
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(name).size(12.0).color(p.text2));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("{w:.2}")).size(12.0));
-                                });
-                            });
-                            ui.spacing_mut().slider_width = ui.available_width() - 2.0;
-                            let r = ui.add(egui::Slider::new(w, -2.0..=2.0).show_value(false));
-                            dragging |= r.dragged();
-                            released |= r.drag_stopped();
-                            changed |= r.changed();
-                        }
-                    }
-                };
-                if bar {
-                    ui.allocate_ui_with_layout(egui::vec2(BAR_CELL, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_width(BAR_CELL);
-                        one(ui)
-                    });
-                } else {
-                    one(ui);
-                }
-            }
-        };
         if bar {
             ui.horizontal_top(|ui| {
                 if side {
                     let w = (ui.available_width() * 0.5).min(BAR_PLOT);
                     ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(w);
-                        all(ui, true)
+                        t |= self.layer_plot(ui, k, info, id, filter, defs, vals, show);
                     });
                     ui.add_space(16.0);
                 }
@@ -1727,15 +1431,15 @@ impl App {
                     // Cells side by side, tops in line, wrapping onto a new row when full.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(20.0, 10.0);
-                        all(ui, false)
+                        t |= self.layer_settings(ui, k, info, id, filter, defs, vals, show, &showing);
                     });
                 });
             });
         } else {
             if side {
-                all(ui, true);
+                t |= self.layer_plot(ui, k, info, id, filter, defs, vals, show);
             }
-            all(ui, false);
+            t |= self.layer_settings(ui, k, info, id, filter, defs, vals, show, &showing);
         }
         // With no settings bar, its switch for the drawing over the FFT is in the row.
         if in_row && show == Show::Main && filter.fft_overlay() {
@@ -1745,9 +1449,9 @@ impl App {
             }
         }
         if filter.slow() && show != Show::Main {
-            let (c, r) = self.slow_controls(ui, k, id, &filter.name().to_string(), vals, show == Show::All);
-            changed |= c;
-            released |= r;
+            let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
+            let frame = self.frame.min(frames.saturating_sub(1));
+            t |= self.layers.slow_controls(ui, &p, frames, frame, k, id, &filter.name().to_string(), vals, show == Show::All);
         }
         if show != Show::Bar {
             if let Some(n) = self.layers.notes.get(&id).filter(|_| !self.layers.errors.contains_key(&id)) {
@@ -1755,71 +1459,88 @@ impl App {
                 ui.label(RichText::new(n.as_str()).size(11.5).color(p.text2));
             }
         }
-        (changed, dragging, released)
+        t
     }
 
-    /// Two settings, a smaller and a larger length, as one slider with two handles: the FFT
-    /// filter's band. A handle is dragged, or a click on the track moves the nearer one; the two
-    /// never cross. Returns whether they changed, are being dragged, or were let go.
+    /// The plot of a filter that has one (`response_plot`), over the radial FFT of this layer's
+    /// input, which the engine works out.
     #[allow(clippy::too_many_arguments)]
-    fn range_control(&mut self, ui: &mut egui::Ui, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, a: usize, b: usize) -> (bool, bool, bool) {
+    fn layer_plot(&self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show) -> Touched {
+        let Some(plot) = filter.plot(vals, info) else { return Touched::default() };
+        // Shorter in a row, where the settings follow under it.
+        let h = if show == Show::Main { 84.0 } else { 124.0 };
+        let Some(src) = self.layers.source.clone() else { return Touched::default() };
+        let layers = self.layers.stacks[&k].layers.clone();
+        let profile = if self.layers.source_stale { self.layers.engine.last_profile() } else { self.layers.engine.profile_for(&src, &layers, id) };
+        response_plot(ui, &self.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| self.layers.note_rect(format_args!("cut{pi}"), hit))
+    }
+
+    /// The settings `show` asks for, each drawn by its kind. `showing`: which settings show now.
+    #[allow(clippy::too_many_arguments)]
+    fn layer_settings(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show, showing: &[bool]) -> Touched {
         let p = self.pal;
-        let (Kind::Num { min, max, log, .. }, Kind::Num { .. }) = (&defs[a].kind, &defs[b].kind) else { return (false, false, false) };
-        let (min, max, log) = (*min, *max, *log);
-        let (mut lo, mut hi) = (vals[a].num().min(vals[b].num()), vals[a].num().max(vals[b].num()));
-        let short = |v: f64| match defs[a].kind {
-            Kind::Num { unit: Unit::Period, .. } => show_period(v, info).split(" · ").next().unwrap_or("").to_string(),
-            Kind::Num { unit: Unit::Length, .. } => show_len(v, info),
-            _ => format!("{v:.2}"),
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Kept").size(12.0).color(p.text2));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} – {}", short(lo), short(hi))).size(12.0));
-            });
-        });
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 2.0, 20.0), Sense::click_and_drag());
-        self.layers.note_rect(format_args!("range{a}"), rect);
-        let track = rect.shrink2(egui::vec2(7.0, 0.0));
-        let to_t = |v: f64| if log { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min) };
-        let from_t = |t: f64| if log { min * (max / min).powf(t) } else { min + t * (max - min) };
-        let x_of = |v: f64| track.left() + track.width() * to_t(v).clamp(0.0, 1.0) as f32;
-        let v_at = |x: f32| from_t((((x - track.left()) / track.width().max(1.0)) as f64).clamp(0.0, 1.0));
-        // Which handle the drag holds: the nearer one where it began.
-        let held_id = ui.make_persistent_id(("range handle", id, a));
-        let nearer_hi = |x: f32| (x - x_of(hi)).abs() < (x - x_of(lo)).abs() || (x_of(hi) - x_of(lo)).abs() < 1.0 && x > x_of(hi);
-        if resp.drag_started() {
-            if let Some(q) = ui.input(|i| i.pointer.press_origin()) {
-                ui.data_mut(|d| d.insert_temp(held_id, nearer_hi(q.x)));
+        let mut t = Touched::default();
+        let main = filter.main_settings();
+        let bar = show == Show::Bar;
+        let pairs = filter.range_pairs();
+        for (pi, d) in defs.iter().enumerate() {
+            let wanted = match show {
+                Show::All => true,
+                Show::Main => main.contains(&pi),
+                Show::Bar => !main.contains(&pi),
+            };
+            if !wanted {
+                continue;
             }
-        }
-        let gap = |v: f64| if log { v * 1.02 } else { v + (max - min) * 0.01 };
-        let ungap = |v: f64| if log { v / 1.02 } else { v - (max - min) * 0.01 };
-        let mut moved = false;
-        if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-            let upper = if resp.clicked() { nearer_hi(q.x) } else { ui.data(|d| d.get_temp(held_id)).unwrap_or(false) };
-            let v = v_at(q.x);
-            if upper {
-                hi = v.max(gap(lo)).min(max);
-            } else {
-                lo = v.min(ungap(hi)).max(min);
+            if let Some((c, allowed)) = d.show_if {
+                if !allowed.contains(&vals[c].choice()) {
+                    continue;
+                }
             }
-            moved = true;
+            // Two settings of a pair, both showing: one slider with two handles, drawn at the
+            // first of them.
+            if pairs.iter().any(|&(a, b)| b == pi && showing[a]) {
+                continue;
+            }
+            if let Some(&(a, b)) = pairs.iter().find(|&&(a, b)| a == pi && showing[b]) {
+                t |= in_cell(ui, bar, |ui| range_control(ui, &p, id, info, defs, vals, a, b, &mut |r| self.layers.note_rect(format_args!("range{a}"), r)));
+                continue;
+            }
+            // In the bar each setting has a cell of its own, side by side.
+            t |= in_cell(ui, bar, |ui| self.setting_control(ui, k, info, id, filter, pi, d, &mut vals[pi]));
         }
-        let painter = ui.painter_at(rect.expand(2.0));
-        let y = rect.center().y;
-        painter.line_segment([egui::pos2(track.left(), y), egui::pos2(track.right(), y)], Stroke::new(3.0, p.line2));
-        painter.line_segment([egui::pos2(x_of(lo), y), egui::pos2(x_of(hi), y)], Stroke::new(3.0, p.accent));
-        for v in [lo, hi] {
-            painter.circle_filled(egui::pos2(x_of(v), y), 6.0, p.text);
-            painter.circle_stroke(egui::pos2(x_of(v), y), 6.0, Stroke::new(1.5, p.accent));
+        t
+    }
+
+    /// One setting's control, by its kind, given what only the window knows: what happens to a
+    /// slider once drawn, the value Auto chose, the levels under the layer.
+    #[allow(clippy::too_many_arguments)]
+    fn setting_control(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, pi: usize, d: &ParamDef, val: &mut Value) -> Touched {
+        let p = self.pal;
+        match &d.kind {
+            Kind::Num { .. } => num_control(ui, &p, d, val, info, &mut |ui, r| self.slider_drawn(ui, r, id, filter, pi)),
+            Kind::Auto { .. } => {
+                let found = self.layers.auto_found(id, pi);
+                auto_control(ui, &p, d, val, info, found, &|v| filter.in_pixels(pi, v, info), &mut |ui, r| self.slider_drawn(ui, r, id, filter, pi))
+            }
+            Kind::Choice(_) => choice_control(ui, &p, d, val),
+            Kind::Flags(_) => flags_control(ui, &p, d, val),
+            Kind::Typed { .. } => typed_control(ui, &p, d, val),
+            Kind::Points => Touched::default(),
+            Kind::Level => {
+                let names = self.layers.level_names(k, id);
+                level_control(ui, &p, d, val, &names, ("level", id, pi))
+            }
+            Kind::Weights => weights_control(ui, &p, d, val, info),
         }
-        let changed = moved && (lo != vals[a].num() || hi != vals[b].num());
-        if changed {
-            vals[a] = Value::Num(lo);
-            vals[b] = Value::Num(hi);
-        }
-        (changed, resp.dragged(), resp.drag_stopped() || resp.clicked())
+    }
+
+    /// A setting's slider, just drawn: the arrow keys can belong to it, its place is noted for
+    /// the scripted checks, and starting to drag it opens the view that follows it.
+    fn slider_drawn(&mut self, ui: &egui::Ui, r: &egui::Response, id: u64, filter: &Arc<dyn Filter>, pi: usize) {
+        self.slider_for_arrows(ui, r.rect, id, pi);
+        self.layers.note_rect(format_args!("slider{pi}"), r.rect);
+        self.open_followed_view(id, filter, pi, r);
     }
 
     /// Starting to drag a setting one of the selected layer's own views follows puts that view on
@@ -1863,20 +1584,45 @@ impl App {
             }
             _ => return,
         };
-        self.apply_settings(&o, (true, false, true));
+        self.apply_settings(&o, Touched::SET);
+    }
+}
+
+impl LayerPanel {
+    /// What Auto chose for setting `pi` of layer `id`: worked out at once by the tool if it can
+    /// (Patch-PCA's peak settings), otherwise reported by the last run.
+    fn auto_found(&self, id: u64, pi: usize) -> Option<f64> {
+        let source = self.source.as_ref().map(|x| x.id);
+        let live = self.extras.shown_for(id, source).and_then(|d| d.data.values.iter().find(|q| q.0 == pi).map(|q| q.1));
+        live.or_else(|| self.engine.slow_detail(id).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1)))
+    }
+
+    /// The levels below layer `id`, bottom first: the image itself, then the result of each
+    /// layer switched on. The last is this layer's own input.
+    fn level_names(&self, k: (u64, usize), id: u64) -> Vec<String> {
+        let mut names = vec!["Original".to_string()];
+        if let Some(st) = self.stacks.get(&k) {
+            for l in st.layers.iter().take_while(|l| l.id != id).filter(|l| l.on) {
+                names.push(format!("After {}", l.filter.name()));
+            }
+        }
+        let last = names.len() - 1;
+        if last > 0 {
+            names[last] += " (this filter's input)";
+        }
+        names
     }
 
     /// Run and Stop for a slow layer, its progress, the scree plot and the peaks overlay.
-    fn slow_controls(&mut self, ui: &mut egui::Ui, k: (u64, usize), id: u64, name: &str, vals: &mut Params, with_run: bool) -> (bool, bool) {
-        let p = self.pal;
+    /// `frames`: how many frames the image has; `frame`: the one on screen.
+    #[allow(clippy::too_many_arguments)]
+    fn slow_controls(&mut self, ui: &mut egui::Ui, p: &Pal, frames: usize, frame: usize, k: (u64, usize), id: u64, name: &str, vals: &mut Params, with_run: bool) -> Touched {
         let (mut changed, mut released) = (false, false);
-        let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
-        let frame = self.frame.min(frames.saturating_sub(1));
-        let status = self.layers.engine.slow_status(id);
-        let detail = self.layers.engine.slow_detail(id);
-        let layers = self.layers.stacks[&k].layers.clone();
+        let status = self.engine.slow_status(id);
+        let detail = self.engine.slow_detail(id);
+        let layers = self.stacks[&k].layers.clone();
         let stack_key = video::stack_key(k, &layers);
-        let whole = self.layers.whole == Some(stack_key);
+        let whole = self.whole == Some(stack_key);
         ui.add_space(3.0);
         let running = status.as_ref().is_some_and(|x| x.running && x.current);
         if !with_run {
@@ -1885,7 +1631,7 @@ impl App {
             let fraction = detail.as_ref().map_or(0.0, |d| d.1);
             ui.horizontal(|ui| {
                 if ui.small_button("Stop").clicked() {
-                    self.layers.engine.stop_slow(id);
+                    self.engine.stop_slow(id);
                 }
                 ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(name).size(10.0)));
             });
@@ -1893,8 +1639,8 @@ impl App {
             ui.horizontal(|ui| {
                 let label = if frames > 1 { format!("Run on frame {}", frame + 1) } else { "Run".to_string() };
                 if ui.small_button(label).clicked() {
-                    self.layers.slow_issued.remove(&id);
-                    self.layers.slow_want.insert(id);
+                    self.slow_issued.remove(&id);
+                    self.slow_want.insert(id);
                 }
             });
         }
@@ -1902,14 +1648,14 @@ impl App {
             ui.horizontal(|ui| {
                 if !whole {
                     if ui.small_button(format!("Run on all {frames} frames")).clicked() {
-                        self.layers.engine.stop_slow(id);
-                        self.layers.whole = Some(stack_key);
-                        self.layers.dirty = true;
+                        self.engine.stop_slow(id);
+                        self.whole = Some(stack_key);
+                        self.dirty = true;
                     }
-                } else if self.layers.video.status().is_some_and(|x| !x.finished) {
-                    let paused = self.layers.video.is_paused();
+                } else if self.video.status().is_some_and(|x| !x.finished) {
+                    let paused = self.video.is_paused();
                     if ui.small_button(if paused { "Resume" } else { "Stop" }).clicked() {
-                        self.layers.video.set_paused(!paused);
+                        self.video.set_paused(!paused);
                     }
                 }
             });
@@ -1924,15 +1670,364 @@ impl App {
             }
             // In the settings bar (no Run here) it goes beside the components instead.
             if !report.scree.is_empty() && with_run {
-                if let Some(n) = crate::components::scree_plot(ui, &p, &report.scree, report.used, report.suggested, Vec2::new(ui.available_width(), 84.0)) {
+                if let Some(n) = crate::components::scree_plot(ui, p, &report.scree, report.used, report.suggested, Vec2::new(ui.available_width(), 84.0)) {
                     vals[pca_layer::COMPONENTS_PARAM] = Value::Num(n as f64);
                     changed = true;
                     released = true;
                 }
             }
         }
-        (changed, released)
+        Touched { changed, dragging: false, released }
     }
+}
+
+// ---------------------------------------------------------------- a setting's controls
+//
+// One function for each kind of setting. Each is given the setting, its value, the colours and,
+// where it shows lengths or channel names, the image's facts; anything else it needs is passed in.
+// None of them knows the window or the list of layers.
+
+/// In the bar each setting has a cell of its own, side by side.
+fn in_cell<R>(ui: &mut egui::Ui, bar: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if bar {
+        ui.allocate_ui_with_layout(egui::vec2(BAR_CELL, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(BAR_CELL);
+            add(ui)
+        })
+        .inner
+    } else {
+        add(ui)
+    }
+}
+
+/// A number as its setting shows it: a length or a period in the image's unit, pixels, or plain.
+fn value_text(v: f64, unit: Unit, int: bool, info: &ImageInfo) -> String {
+    match unit {
+        Unit::Length => show_len(v, info),
+        Unit::Period => show_period(v, info),
+        Unit::Px if int => format!("{v:.0} px"),
+        Unit::Px => format!("{v:.1} px"),
+        Unit::None if int => format!("{v:.0}"),
+        Unit::None => format!("{v:.2}"),
+    }
+}
+
+/// What a Number and an Auto share: the label, with `right` at the other end of its row (the
+/// value; Auto's button too), and the slider under it. `drawn` is called with the slider as soon
+/// as it is drawn, before anything that follows it. Returns the slider's response.
+fn slider_row(ui: &mut egui::Ui, p: &Pal, label: &str, v: &mut f64, (min, max, log, int): (f64, f64, bool, bool), right: impl FnOnce(&mut egui::Ui), drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.0).color(p.text2));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+    });
+    ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+    let mut s = egui::Slider::new(v, min..=max).show_value(false).logarithmic(log);
+    if int {
+        s = s.integer();
+    }
+    let r = ui.add(s);
+    drawn(ui, &r);
+    r
+}
+
+/// A number: its label and value, and a slider.
+fn num_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo, drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> Touched {
+    let Kind::Num { min, max, log, int, unit } = &d.kind else { return Touched::default() };
+    let mut t = Touched::default();
+    let mut v = val.num();
+    let text = value_text(v, *unit, *int, info);
+    let right = |ui: &mut egui::Ui| {
+        ui.label(RichText::new(text).size(12.0));
+    };
+    let r = slider_row(ui, p, d.label, &mut v, (*min, *max, *log, *int), right, drawn);
+    t.dragging |= r.dragged();
+    t.released |= r.drag_stopped();
+    if r.changed() {
+        *val = Value::Num(v);
+        t.changed = true;
+    }
+    t
+}
+
+/// A number or Auto (stored as NaN): as a number, with a button for Auto. `found`: what Auto
+/// chose, once that is known. `in_pixels`: how many pixels a value comes to, for the settings
+/// that say so under their slider.
+#[allow(clippy::too_many_arguments)]
+fn auto_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo, found: Option<f64>, in_pixels: &dyn Fn(f64) -> Option<usize>, drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> Touched {
+    let Kind::Auto { min, max, log, int, unit } = &d.kind else { return Touched::default() };
+    let mut t = Touched::default();
+    let is_auto = val.num().is_nan();
+    let mut v = if is_auto { found.unwrap_or(if *log { (min * max).sqrt() } else { (min + max) / 2.0 }) } else { val.num() };
+    let text = if is_auto && found.is_none() { "…".to_string() } else { value_text(v, *unit, *int, info) };
+    let shown = v;
+    let right = |ui: &mut egui::Ui| {
+        if ui.selectable_label(is_auto, RichText::new("Auto").size(11.0)).clicked() {
+            *val = if is_auto { Value::Num(shown) } else { Value::Num(f64::NAN) };
+            t.changed = true;
+            t.released = true;
+        }
+        ui.label(RichText::new(text).size(12.0).color(if is_auto { p.text2 } else { p.text }));
+    };
+    let r = slider_row(ui, p, d.label, &mut v, (*min, *max, *log, *int), right, drawn);
+    t.dragging |= r.dragged();
+    t.released |= r.drag_stopped();
+    // Only the user's hand ends Auto: a slider rounding its value doesn't.
+    if r.changed() && (r.dragged() || r.drag_started() || r.clicked()) {
+        *val = Value::Num(v);
+        t.changed = true;
+    }
+    if let Some(n) = in_pixels(if is_auto && found.is_none() { f64::NAN } else { v }) {
+        ui.label(RichText::new(format!("{n} px")).size(11.0).color(p.text3));
+    }
+    t
+}
+
+/// One of a few options, as buttons in a row.
+fn choice_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value) -> Touched {
+    let Kind::Choice(opts) = &d.kind else { return Touched::default() };
+    let mut t = Touched::default();
+    if !d.label.is_empty() {
+        ui.label(RichText::new(d.label).size(12.0).color(p.text2));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+        let cur = val.choice();
+        for (o, name) in opts.iter().enumerate() {
+            if ui.selectable_label(cur == o, *name).clicked() && cur != o {
+                *val = Value::Choice(o);
+                t.changed = true;
+                t.released = true;
+            }
+        }
+    });
+    t
+}
+
+/// Options that can be on together, as buttons in a row.
+fn flags_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value) -> Touched {
+    let Kind::Flags(opts) = &d.kind else { return Touched::default() };
+    let mut t = Touched::default();
+    ui.label(RichText::new(d.label).size(12.0).color(p.text2));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+        let cur = val.choice();
+        for (o, name) in opts.iter().enumerate() {
+            let on = cur >> o & 1 == 1;
+            if ui.selectable_label(on, *name).clicked() {
+                *val = Value::Choice(cur ^ (1 << o));
+                t.changed = true;
+                t.released = true;
+            }
+        }
+    });
+    t
+}
+
+/// A number to type, or to drag.
+fn typed_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value) -> Touched {
+    let Kind::Typed { min, max, suffix } = &d.kind else { return Touched::default() };
+    let mut t = Touched::default();
+    let mut v = val.num();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(d.label).size(12.0).color(p.text2));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.add(egui::DragValue::new(&mut v).range(*min..=*max).suffix(*suffix).speed(0.1).max_decimals(3));
+            if r.changed() {
+                *val = Value::Num(v);
+                t.changed = true;
+                t.released |= !r.dragged();
+            }
+            t.dragging |= r.dragged();
+            t.released |= r.drag_stopped();
+        });
+    });
+    t
+}
+
+/// A level of the stack below the layer, picked from a list. `names`: the levels, bottom first
+/// (`LayerPanel::level_names`). `salt` tells this list from any other on screen.
+fn level_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, names: &[String], salt: impl egui::AsIdSalt) -> Touched {
+    let mut t = Touched::default();
+    let Some(last) = names.len().checked_sub(1) else { return t };
+    let cur = val.choice().min(last);
+    ui.label(RichText::new(d.label).size(12.0).color(p.text2));
+    let mut pick = cur;
+    egui::ComboBox::from_id_salt(salt).width(ui.available_width() - 4.0).selected_text(names[cur].as_str()).show_ui(ui, |ui| {
+        for (j, n) in names.iter().enumerate() {
+            ui.selectable_value(&mut pick, j, n.as_str());
+        }
+    });
+    if pick != cur {
+        *val = Value::Choice(pick);
+        t.changed = true;
+        t.released = true;
+    }
+    t
+}
+
+/// One weight for each channel of the file, each with a slider.
+fn weights_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo) -> Touched {
+    let mut t = Touched::default();
+    let Value::Weights(ws) = val else { return t };
+    ui.label(RichText::new(d.label).size(12.0).color(p.text2));
+    for (c, w) in ws.iter_mut().enumerate() {
+        let name = info.channels.get(c).cloned().unwrap_or_else(|| format!("Channel {}", c + 1));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).size(12.0).color(p.text2));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("{w:.2}")).size(12.0));
+            });
+        });
+        ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+        let r = ui.add(egui::Slider::new(w, -2.0..=2.0).show_value(false));
+        t.dragging |= r.dragged();
+        t.released |= r.drag_stopped();
+        t.changed |= r.changed();
+    }
+    t
+}
+
+/// Two settings, a smaller and a larger length, as one slider with two handles: the FFT
+/// filter's band. A handle is dragged, or a click on the track moves the nearer one; the two
+/// never cross. `drawn` is told where the slider is. Returns whether they changed, are being
+/// dragged, or were let go.
+#[allow(clippy::too_many_arguments)]
+fn range_control(ui: &mut egui::Ui, p: &Pal, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, a: usize, b: usize, drawn: &mut dyn FnMut(Rect)) -> Touched {
+    let (Kind::Num { min, max, log, .. }, Kind::Num { .. }) = (&defs[a].kind, &defs[b].kind) else { return Touched::default() };
+    let (min, max, log) = (*min, *max, *log);
+    let (mut lo, mut hi) = (vals[a].num().min(vals[b].num()), vals[a].num().max(vals[b].num()));
+    let short = |v: f64| match defs[a].kind {
+        Kind::Num { unit: Unit::Period, .. } => show_period(v, info).split(" · ").next().unwrap_or("").to_string(),
+        Kind::Num { unit: Unit::Length, .. } => show_len(v, info),
+        _ => format!("{v:.2}"),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Kept").size(12.0).color(p.text2));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("{} – {}", short(lo), short(hi))).size(12.0));
+        });
+    });
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 2.0, 20.0), Sense::click_and_drag());
+    drawn(rect);
+    let track = rect.shrink2(egui::vec2(7.0, 0.0));
+    let to_t = |v: f64| if log { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min) };
+    let from_t = |t: f64| if log { min * (max / min).powf(t) } else { min + t * (max - min) };
+    let x_of = |v: f64| track.left() + track.width() * to_t(v).clamp(0.0, 1.0) as f32;
+    let v_at = |x: f32| from_t((((x - track.left()) / track.width().max(1.0)) as f64).clamp(0.0, 1.0));
+    // Which handle the drag holds: the nearer one where it began.
+    let held_id = ui.make_persistent_id(("range handle", id, a));
+    let nearer_hi = |x: f32| (x - x_of(hi)).abs() < (x - x_of(lo)).abs() || (x_of(hi) - x_of(lo)).abs() < 1.0 && x > x_of(hi);
+    if resp.drag_started() {
+        if let Some(q) = ui.input(|i| i.pointer.press_origin()) {
+            ui.data_mut(|d| d.insert_temp(held_id, nearer_hi(q.x)));
+        }
+    }
+    let gap = |v: f64| if log { v * 1.02 } else { v + (max - min) * 0.01 };
+    let ungap = |v: f64| if log { v / 1.02 } else { v - (max - min) * 0.01 };
+    let mut moved = false;
+    if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+        let upper = if resp.clicked() { nearer_hi(q.x) } else { ui.data(|d| d.get_temp(held_id)).unwrap_or(false) };
+        let v = v_at(q.x);
+        if upper {
+            hi = v.max(gap(lo)).min(max);
+        } else {
+            lo = v.min(ungap(hi)).max(min);
+        }
+        moved = true;
+    }
+    let painter = ui.painter_at(rect.expand(2.0));
+    let y = rect.center().y;
+    painter.line_segment([egui::pos2(track.left(), y), egui::pos2(track.right(), y)], Stroke::new(3.0, p.line2));
+    painter.line_segment([egui::pos2(x_of(lo), y), egui::pos2(x_of(hi), y)], Stroke::new(3.0, p.accent));
+    for v in [lo, hi] {
+        painter.circle_filled(egui::pos2(x_of(v), y), 6.0, p.text);
+        painter.circle_stroke(egui::pos2(x_of(v), y), 6.0, Stroke::new(1.5, p.accent));
+    }
+    let changed = moved && (lo != vals[a].num() || hi != vals[b].num());
+    if changed {
+        vals[a] = Value::Num(lo);
+        vals[b] = Value::Num(hi);
+    }
+    Touched { changed, dragging: resp.dragged(), released: resp.drag_stopped() || resp.clicked() }
+}
+
+/// The image's radial FFT with the filter's response over it, and draggable cut-offs.
+/// `profile`: the radial FFT, once there is one. `drawn` is told where each cut-off's handle is.
+#[allow(clippy::too_many_arguments)]
+fn response_plot(ui: &mut egui::Ui, p: &Pal, plot: &Plot, profile: Option<&Profile>, id: u64, info: &ImageInfo, defs: &[ParamDef], vals: &mut Params, height: f32, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
+    let mut touched = Touched::default();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    let area = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - 16.0));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(area, 3.0, p.bgv);
+    let (fmin, fmax) = (1.0 / info.w.max(info.h).max(4) as f64, 0.5f64);
+    let span = (fmax / fmin).ln();
+    let to_x = |f: f64| area.left() + area.width() * ((f / fmin).ln() / span) as f32;
+    let to_f = |x: f32| (fmin * (((x - area.left()) / area.width()) as f64 * span).exp()).clamp(fmin, fmax);
+    // Dark where the filter removes.
+    let columns = 120;
+    for c in 0..columns {
+        let (x0, x1) = (area.left() + area.width() * c as f32 / columns as f32, area.left() + area.width() * (c + 1) as f32 / columns as f32);
+        let g = (plot.response)(to_f((x0 + x1) / 2.0));
+        let a = ((1.0 - g) * 150.0) as u8;
+        if a > 0 {
+            painter.rect_filled(Rect::from_min_max(Pos2::new(x0, area.top()), Pos2::new(x1 + 0.5, area.bottom())), 0.0, Color32::from_black_alpha(a));
+        }
+    }
+    if let Some(pr) = profile.filter(|q| !q.power.is_empty()) {
+        let (lo, hi) = pr.power.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        let h = (hi - lo).max(1e-3);
+        let pts: Vec<Pos2> = pr.freq.iter().zip(&pr.power).filter(|(f, _)| **f as f64 >= fmin).map(|(f, v)| Pos2::new(to_x(*f as f64), area.bottom() - 2.0 - (v - lo) / h * (area.height() - 4.0))).collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(1.0, p.text2)));
+    }
+    let curve: Vec<Pos2> = (0..=160)
+        .map(|i| {
+            let x = area.left() + area.width() * i as f32 / 160.0;
+            Pos2::new(x, area.bottom() - 2.0 - (plot.response)(to_f(x)) as f32 * (area.height() - 4.0))
+        })
+        .collect();
+    painter.add(egui::Shape::line(curve, Stroke::new(1.6, p.accent)));
+    // Frequency axis.
+    let (scale, unit) = match info.nm_per_px() {
+        Some(nm) => (1.0 / nm, "/nm"),
+        None => (1.0, "/px"),
+    };
+    let (a, b) = ((fmin * scale).log10().ceil() as i32, (fmax * scale).log10().floor() as i32);
+    for e in a..=b {
+        let v = 10f64.powi(e);
+        let x = to_x(v / scale);
+        painter.line_segment([Pos2::new(x, area.bottom()), Pos2::new(x, area.bottom() + 3.0)], Stroke::new(1.0, p.text3));
+        let t = if e >= 0 { format!("{v:.0}") } else { format!("{v}") };
+        painter.text(Pos2::new(x, area.bottom() + 4.0), egui::Align2::CENTER_TOP, t, egui::FontId::proportional(10.0), p.text3);
+    }
+    painter.text(Pos2::new(area.right(), area.bottom() + 4.0), egui::Align2::RIGHT_TOP, unit, egui::FontId::proportional(10.0), p.text3);
+    // Cut-offs: drag them.
+    let px = info.px_len();
+    for &pi in &plot.cutoffs {
+        let Kind::Num { min, max, .. } = defs[pi].kind else { continue };
+        let f = px / vals[pi].num();
+        let x = to_x(f);
+        let hit = Rect::from_center_size(Pos2::new(x, area.center().y), egui::vec2(12.0, area.height()));
+        let r = ui.interact(hit, ui.scope_id().with(("cutoff", id, pi)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text(defs[pi].label);
+        drawn(pi, hit);
+        let strong = r.hovered() || r.dragged();
+        painter.line_segment([Pos2::new(x, area.top()), Pos2::new(x, area.bottom())], Stroke::new(if strong { 2.0 } else { 1.2 }, p.accent));
+        painter.circle_filled(Pos2::new(x, area.top() + 5.0), if strong { 4.5 } else { 3.5 }, p.accent);
+        if r.dragged() {
+            if let Some(q) = r.interact_pointer_pos() {
+                vals[pi] = Value::Num((px / to_f(q.x)).clamp(min, max));
+                touched.changed = true;
+            }
+            touched.dragging = true;
+        }
+        touched.released |= r.drag_stopped();
+    }
+    if let Some(q) = resp.hover_pos().filter(|q| area.contains(*q)) {
+        let f = to_f(q.x);
+        let text = format!("{}  ·  keeps {:.0} %", show_period(px / f, info), (plot.response)(f) * 100.0);
+        painter.text(area.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(10.5), p.text);
+    }
+    touched
 }
 
 /// What to say about a slow layer's result on this frame. A layer without one passes its input

@@ -793,7 +793,21 @@ impl App {
 
     // ------------------------------------------------------------ per-frame work
 
+    /// What has arrived from the background since the last frame. The order matters: thumbnails
+    /// share one time allowance with their textures, and the image is shown before its switch
+    /// is timed.
     fn poll_background(&mut self) {
+        self.take_listings();
+        let t0 = self.take_thumbnails();
+        self.tile_textures(t0);
+        self.trim_gpu_copies();
+        self.take_shown_image();
+        self.time_switch();
+    }
+
+    /// Folder listings that have arrived: the folder asked for, a change in it, or whether it can
+    /// be reached. Answers to an older request are dropped.
+    fn take_listings(&mut self) {
         while let Ok(r) = self.list_rx.try_recv() {
             match r {
                 ListRes::Opened { generation, dir, listing, ms, file } => {
@@ -831,9 +845,13 @@ impl App {
                 }
             }
         }
-        // Thumbnails arrive as grey pixels. Every one updates the file's small picture in the
-        // atlas (cheap); full-size textures are made only for files on screen, a few per frame,
-        // and not at all while the list is flung.
+    }
+
+    /// Thumbnails arrive as grey pixels. Every one updates the file's small picture in the
+    /// atlas (cheap); full-size textures are made only for files on screen, a few per frame,
+    /// and not at all while the list is flung. Returns when this frame's allowance began, which
+    /// `tile_textures` goes on counting from.
+    fn take_thumbnails(&mut self) -> Instant {
         while let Ok(r) = self.sched.rx.try_recv() {
             self.inbox.push(r);
         }
@@ -875,7 +893,12 @@ impl App {
         if std::mem::take(&mut self.metas_new) {
             self.reorder_keeping_selection();
         }
-        // Full-size textures for on-screen tiles that need one.
+        t0
+    }
+
+    /// Full-size textures for on-screen tiles that need one, within what is left of the
+    /// allowance that began at `t0`. Thumbnails still waiting ask for another frame.
+    fn tile_textures(&mut self, t0: Instant) {
         if !self.flinging() {
             let mut n = 0;
             for q in self.visible.clone() {
@@ -901,7 +924,10 @@ impl App {
         if !self.inbox.is_empty() {
             self.ctx.request_repaint();
         }
-        // GPU copies: keep the ones the loader still holds (read-ahead) and the one shown.
+    }
+
+    /// GPU copies: keep the ones the loader still holds (read-ahead) and the one shown.
+    fn trim_gpu_copies(&mut self) {
         if self.gpu.cache.lock().unwrap().len() > 8 || self.gpu.has_ready() {
             let mut keep: HashSet<(u64, usize)> = self.loader.held().into_iter().collect();
             if let Some(s) = &self.shown {
@@ -911,7 +937,10 @@ impl App {
             keep.extend(self.fft.gpu_ids());
             self.gpu.retain(&keep);
         }
-        // Main image: show it as soon as the loader has it.
+    }
+
+    /// Main image: show it as soon as the loader has it.
+    fn take_shown_image(&mut self) {
         if let Some(e) = self.sel_entry().cloned() {
             let ch = self.channel;
             if self.shown.as_ref().is_none_or(|s| s.key != e.key || s.channel != ch) {
@@ -934,7 +963,10 @@ impl App {
                 }
             }
         }
-        // Image switch timing: from the key press to the frame that drew the new image.
+    }
+
+    /// Image switch timing: from the key press to the frame that drew the new image.
+    fn time_switch(&mut self) {
         if let Some((k, ch, t0, pre)) = self.pending {
             let up = *self.uploaded.lock().unwrap();
             if let Some((uk, uch, tu, ums)) = up {

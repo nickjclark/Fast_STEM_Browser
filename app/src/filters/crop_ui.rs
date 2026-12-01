@@ -6,6 +6,7 @@ use fsb_engine::layers::geometry::{HEIGHT, LEFT, TOP, WIDTH};
 use eframe::egui::{self, Pos2};
 
 use super::filter_ui::FilterUi;
+use super::Touched;
 use crate::App;
 use crate::tools::overlays::ImagePane;
 
@@ -45,7 +46,7 @@ impl App {
                 o.vals[i] = Value::Num(v as f64);
             }
             // A quick preview while drawing, the full result once let go.
-            self.apply_settings(&o, (true, !ended, ended));
+            self.apply_settings(&o, Touched { changed: true, dragging: !ended, released: ended });
         }
         if ended {
             ui.ctx().data_mut(|d| d.remove::<[f32; 2]>(id));
