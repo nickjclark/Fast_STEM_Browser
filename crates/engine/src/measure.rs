@@ -431,7 +431,7 @@ pub fn strongest_repeat(prof: &Profile) -> Option<(f64, f64)> {
     let mean = v.iter().sum::<f64>() / n as f64;
     let mut w: Vec<rustfft::num_complex::Complex<f64>> =
         v.iter().enumerate().map(|(i, x)| rustfft::num_complex::Complex::new((x - mean) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos()), 0.0)).collect();
-    rustfft::FftPlanner::new().plan_fft_forward(n).process(&mut w);
+    crate::fft::complex_plan_f64(n).process(&mut w);
     let p: Vec<f64> = (0..=top + 1).map(|k| if k >= 2 { w[k].norm_sqr() } else { 0.0 }).collect();
     let k = (2..=top).max_by(|a, b| p[*a].total_cmp(&p[*b]))?;
     if p[k] <= 0.0 {

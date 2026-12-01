@@ -15,6 +15,7 @@ use rayon::prelude::*;
 
 use super::dsp::Res;
 use super::{Stop, spectral};
+use crate::fft;
 use crate::loader::Loaded;
 use crate::thumb::ThumbMeta;
 
@@ -429,7 +430,7 @@ fn magnitude(src: &[f32], bw: usize, bh: usize, n: usize, window: Window, round:
             }
         });
     }
-    let sp = spectral::rfft2_padded(&c, bw, bh, n, stop)?;
+    let sp = fft::rfft2_padded(&c, bw, bh, n, stop)?;
     drop(c);
     stop.check()?;
     Ok(centred(&sp.data, n))
@@ -442,7 +443,7 @@ const CENTRE_BLOCK: usize = 32;
 /// The magnitude of a real transform with zero frequency moved to the middle. `data` is as
 /// `rfft2_padded` leaves it: one row per x frequency from 0 to n / 2, each holding every y
 /// frequency. Negative x frequencies are the mirror images of positive ones.
-fn centred(data: &[spectral::C], n: usize) -> Vec<f32> {
+fn centred(data: &[fft::C], n: usize) -> Vec<f32> {
     let half = (n / 2) as isize;
     let mut out = vec![0f32; n * n];
     out.par_chunks_mut(CENTRE_BLOCK * n).enumerate().for_each(|(b, block)| {
@@ -1103,7 +1104,7 @@ mod tests {
         // Any n: also one that isn't a multiple of the block.
         for n in [8usize, 40, 2048] {
             let nx = n / 2 + 1;
-            let data: Vec<spectral::C> = (0..nx * n).map(|i| spectral::C::new((i % 97) as f32, (i % 31) as f32 - 15.0)).collect();
+            let data: Vec<fft::C> = (0..nx * n).map(|i| fft::C::new((i % 97) as f32, (i % 31) as f32 - 15.0)).collect();
             let t = Instant::now();
             let blocks = centred(&data, n);
             let fast = t.elapsed();

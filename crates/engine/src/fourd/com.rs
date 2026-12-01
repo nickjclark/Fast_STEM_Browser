@@ -10,10 +10,10 @@
 //! Fourier space.
 
 use rayon::prelude::*;
-use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use super::{Detector, Held};
+use crate::fft;
 use crate::task::Stop;
 
 /// The CoM of each pattern, in full pattern pixels from the mean CoM over the scan, and the counts.
@@ -181,9 +181,9 @@ pub fn integrate(x: &[f32], y: &[f32], scan: [usize; 2]) -> Vec<f32> {
     };
     let mut fx = mirror(x, true, false);
     let mut fy = mirror(y, false, true);
-    let mut planner = FftPlanner::<f32>::new();
-    fft2(&mut planner, &mut fx, h2, w2, false);
-    fft2(&mut planner, &mut fy, h2, w2, false);
+    let never = Stop::never();
+    fft::fft2(&mut fx, w2, h2, false, &never).expect("never stopped");
+    fft::fft2(&mut fy, w2, h2, false, &never).expect("never stopped");
     let freq = |i: usize, n: usize| (if i <= n / 2 { i as f32 } else { i as f32 - n as f32 }) / n as f32;
     let mut phi = vec![Complex::new(0.0, 0.0); h2 * w2];
     for r in 0..h2 {
@@ -198,27 +198,9 @@ pub fn integrate(x: &[f32], y: &[f32], scan: [usize; 2]) -> Vec<f32> {
             }
         }
     }
-    fft2(&mut planner, &mut phi, h2, w2, true);
+    fft::fft2(&mut phi, w2, h2, true, &never).expect("never stopped");
     let scale = 1.0 / (h2 * w2) as f32;
     (0..h * w).map(|i| phi[(i / w) * w2 + i % w].re * scale).collect()
-}
-
-/// A 2-D FFT in place, rows then columns.
-fn fft2(planner: &mut FftPlanner<f32>, d: &mut [Complex<f32>], h: usize, w: usize, inverse: bool) {
-    let (row, col) = if inverse { (planner.plan_fft_inverse(w), planner.plan_fft_inverse(h)) } else { (planner.plan_fft_forward(w), planner.plan_fft_forward(h)) };
-    d.par_chunks_mut(w).for_each(|r| row.process(r));
-    let mut t = vec![Complex::new(0.0, 0.0); h * w];
-    for r in 0..h {
-        for c in 0..w {
-            t[c * h + r] = d[r * w + c];
-        }
-    }
-    t.par_chunks_mut(h).for_each(|c| col.process(c));
-    for r in 0..h {
-        for c in 0..w {
-            d[r * w + c] = t[c * h + r];
-        }
-    }
 }
 
 #[cfg(test)]
