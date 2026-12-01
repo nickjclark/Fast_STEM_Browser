@@ -63,7 +63,8 @@ impl App {
         }
         let to = OnScreen { point: &|p| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * pane.view.zoom as f64) as f32, pane: pane.rect };
         scene::paint_on_screen(&painter, &to, marks.all());
-        self.measure_draw(ui, pane, shown.as_ref());
+        // Measuring gives its marks in screen points.
+        scene::paint_on_screen(&painter, &OnScreen::points(pane.rect), self.measure_marks(ui.ctx(), pane, shown.as_ref()).all());
     }
 
     /// A click on the FFT at `q`. `find_in` is the FFT that spots are looked for in. Bragg's

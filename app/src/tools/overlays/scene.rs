@@ -4,6 +4,11 @@
 //! Points are in the picture's own coordinates: image pixels, or cycles per image pixel on an
 //! FFT. Widths, text sizes and lengths given in points are screen points, which a picture
 //! multiplies by its own scale.
+//!
+//! Measuring works its shapes out on screen from one another (an arc at a corner, a band beside
+//! a line, a label halfway along), so it gives its marks in screen points instead (`point`,
+//! `OnScreen::points`). A picture asks it for them as a pane of the picture's size, at as many
+//! output pixels to the point as its scale.
 
 use std::sync::Arc;
 
@@ -11,13 +16,13 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind
 
 use super::shapes::{self, ShapeKind, outline_colour};
 
-/// How a line is drawn. `outline` is the width of the black or white line under it
-/// (`outline_colour`), for a line that must show on any picture.
+/// How a line is drawn. `outline` is the width and colour of the line under it, for a line that
+/// must show on any picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pen {
     pub width: f32,
     pub colour: Color32,
-    pub outline: Option<f32>,
+    pub outline: Option<(f32, Color32)>,
 }
 
 impl Pen {
@@ -27,7 +32,13 @@ impl Pen {
 
     /// With the thin outline every region's shape has: a point either side.
     pub fn outlined(width: f32, colour: Color32) -> Self {
-        Pen { width, colour, outline: Some(width + 2.0) }
+        Pen::over(width, colour, width + 2.0)
+    }
+
+    /// Over a black or white line this wide, whichever stands out against the colour
+    /// (`outline_colour`).
+    pub fn over(width: f32, colour: Color32, outline: f32) -> Self {
+        Pen { width, colour, outline: Some((outline, outline_colour(colour))) }
     }
 
     fn stroke(&self) -> Stroke {
@@ -35,7 +46,7 @@ impl Pen {
     }
 
     fn under(&self) -> Option<Stroke> {
-        self.outline.map(|w| Stroke::new(w, outline_colour(self.colour)))
+        self.outline.map(|(w, c)| Stroke::new(w, c))
     }
 }
 
@@ -58,6 +69,9 @@ pub enum Place {
     Above { gap: f32, margin: f32 },
     /// Up and to the right: the text starts `by` points right of the point and ends `by` above.
     UpRight { by: f32 },
+    /// To the right: the box starts `by` points right of the point, its top half the text's
+    /// height above it.
+    Right { by: f32 },
     /// Past the point, `by` points further along the line that comes to it from `from`: beyond an
     /// arrow's head. Where that line runs leftwards or upwards the box is on the other side of
     /// that place, its text's far edge `back` points beyond it.
@@ -99,8 +113,6 @@ pub enum Mark {
     Poly { pts: Vec<[f64; 2]>, closed: bool, pen: Pen },
     /// A cross on a point, each arm `arm` points long: upright, or diagonal.
     Cross { at: [f64; 2], arm: f32, diagonal: bool, pen: Pen },
-    // No tool gives bare text yet.
-    #[allow(dead_code)]
     Text { at: [f64; 2], anchor: Align2, text: String, size: f32, colour: Color32 },
     /// Text on a dark rounded box.
     Label { at: [f64; 2], text: String, size: f32, colour: Color32, place: Place, frame: LabelBox },
@@ -114,6 +126,8 @@ pub enum Mark {
     Arrow { a: [f64; 2], b: [f64; 2], head: [f32; 2], pen: Pen },
     /// Lines of text, each in its colour, on one dark box in a corner of the pane.
     List { lines: Vec<(String, Color32)>, size: f32, corner: Corner },
+    /// A round handle: a filled dot `radius` points across its half, with a thin black rim.
+    Dot { at: [f64; 2], radius: f32, colour: Color32 },
 }
 
 /// What a tool draws, in the order it draws it. Each mark is either kept, so it goes into
@@ -173,6 +187,26 @@ pub fn shape(kind: ShapeKind, pts: &[[f64; 2]], colour: Color32, width: f32, ope
 /// The shape's handles, as `shapes::draw` draws them.
 pub fn handles(kind: ShapeKind, pts: &[[f64; 2]], colour: Color32) -> Vec<Mark> {
     shapes::handles(kind, pts).into_iter().map(|h| Mark::Handle { between: [h, h], colour }).collect()
+}
+
+/// A place on screen, for a mark given in screen points.
+pub fn point(q: Pos2) -> [f64; 2] {
+    [q.x as f64, q.y as f64]
+}
+
+fn as_it_is(p: [f64; 2]) -> Pos2 {
+    Pos2::new(p[0] as f32, p[1] as f32)
+}
+
+fn length_as_it_is(u: f64) -> f32 {
+    u as f32
+}
+
+impl OnScreen<'static> {
+    /// For marks given in screen points.
+    pub fn points(pane: Rect) -> Self {
+        OnScreen { point: &as_it_is, length: &length_as_it_is, pane }
+    }
 }
 
 /// How a pane puts its picture on screen.
@@ -250,6 +284,10 @@ pub fn paint_on_screen(painter: &egui::Painter, to: &OnScreen, marks: &[Mark]) {
                         let text_at = p + egui::vec2(by, -by - g.size().y);
                         (text_at - inset, text_at)
                     }
+                    Place::Right { by } => {
+                        let corner = p + egui::vec2(by, -g.size().y / 2.0);
+                        (corner, corner + inset)
+                    }
                     Place::Ahead { from, by, back } => {
                         let dir = (p - pt(from)).normalized();
                         let corner = p + dir * by + egui::vec2(if dir.x < 0.0 { -g.size().x - back[0] } else { 0.0 }, if dir.y < 0.0 { -g.size().y - back[1] } else { 0.0 });
@@ -277,6 +315,10 @@ pub fn paint_on_screen(painter: &egui::Painter, to: &OnScreen, marks: &[Mark]) {
                     }
                     painter.line_segment(q, pen.stroke());
                 }
+            }
+            Mark::Dot { at, radius, colour } => {
+                painter.circle_filled(pt(*at), *radius, *colour);
+                painter.circle_stroke(pt(*at), *radius, Stroke::new(1.0, Color32::BLACK));
             }
             Mark::List { lines, size, corner } => {
                 let font = FontId::proportional(*size);
@@ -369,8 +411,8 @@ pub(crate) mod tests {
             Mark::Circle { centre: b, radius: Radius::Points(6.0), pen: Pen::plain(1.4, Color32::WHITE) },
             Mark::Rect { a: b, b: a, pen: Pen::plain(1.0, faint) },
             Mark::Cross { at: a, arm: 4.0, diagonal: false, pen: Pen::plain(1.0, RED) },
-            Mark::Cross { at: b, arm: 4.0, diagonal: false, pen: Pen { width: 1.4, colour: RED, outline: Some(3.0) } },
-            Mark::Cross { at: a, arm: 9.5, diagonal: true, pen: Pen { width: 1.2, colour: RED, outline: Some(2.4) } },
+            Mark::Cross { at: b, arm: 4.0, diagonal: false, pen: Pen::over(1.4, RED, 3.0) },
+            Mark::Cross { at: a, arm: 9.5, diagonal: true, pen: Pen::over(1.2, RED, 2.4) },
             Mark::Line { a, b, pen: Pen::outlined(1.6, RED) },
             Mark::Text { at: b, anchor: Align2::LEFT_BOTTOM, text: "12 px".into(), size: 12.0, colour: RED },
             Mark::Picture { a, b, image: Pic { texture: egui::TextureId::Managed(0), size: [1, 1], rgba: Arc::new(vec![0, 0, 0, 255]) } },

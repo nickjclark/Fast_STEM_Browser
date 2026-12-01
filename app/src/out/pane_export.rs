@@ -16,7 +16,7 @@ use crate::App;
 use crate::picture::compare::{self, Part, Which};
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
-use crate::tools::measure_ui::{MeasureShot, Tool};
+use crate::tools::measure_ui::{MeasureShot, shot_marks};
 use crate::tools::overlays::scene::{Corner, Mark, Pen, Place, Radius};
 use crate::tools::overlays::shapes::outline_colour;
 use crate::picture::polar_view::{PolarView, nice_ticks, picture_size, tick_text};
@@ -177,6 +177,17 @@ impl Canvas<'_> {
         }
     }
 
+    fn disc(&mut self, centre: [f64; 2], r: f64, c: [u8; 3], alpha: f64) {
+        let (x0, x1) = ((centre[0] - r - 1.0).floor() as isize, (centre[0] + r + 1.0).ceil() as isize);
+        let (y0, y1) = ((centre[1] - r - 1.0).floor() as isize, (centre[1] + r + 1.0).ceil() as isize);
+        for y in y0.max(0)..y1.min(self.im.height as isize) {
+            for x in x0.max(0)..x1.min(self.im.width as isize) {
+                let distance = (x as f64 + 0.5 - centre[0]).hypot(y as f64 + 0.5 - centre[1]);
+                self.blend(x, y, c, (r + 0.5 - distance).clamp(0.0, 1.0) * alpha);
+            }
+        }
+    }
+
     fn text(&mut self, x: f64, y: f64, size: usize, text: &str, c: [u8; 3]) {
         for (i, ch) in text.chars().enumerate() {
             let gx = x + (i * (GLYPH_W + 1) * size) as f64;
@@ -254,15 +265,15 @@ fn solid(c: Color32) -> ([u8; 3], f64) {
     ([r, g, b], a as f64 / 255.0)
 }
 
-/// Lines through the points with a pen, over its outline: black or white as on screen, and as
-/// many pixels wider than the line as it is points wider on screen.
+/// Lines through the points with a pen, over its outline: in its colour on screen, and as many
+/// pixels wider than the line as it is points wider on screen.
 fn pen_lines(c: &mut Canvas, pen: &Pen, scale: f64, pts: &[[f64; 2]], closed: bool) {
     let n = pts.len();
     let count = if closed { n } else { n.saturating_sub(1) };
     let width = (pen.width as f64 * scale).max(1.0);
-    if let Some(o) = pen.outline {
+    if let Some((o, under)) = pen.outline {
         for i in 0..count {
-            c.line(pts[i], pts[(i + 1) % n], width + (o - pen.width) as f64, solid(outline_colour(pen.colour)).0, OUTLINE);
+            c.line(pts[i], pts[(i + 1) % n], width + (o - pen.width) as f64, solid(under).0, OUTLINE);
         }
     }
     let (colour, alpha) = solid(pen.colour);
@@ -289,8 +300,8 @@ fn paint_on_canvas(c: &mut Canvas, to_out: &dyn Fn([f64; 2]) -> [f64; 2], scale:
                     Radius::To(rim) => apart(at, to_out(*rim)),
                 };
                 let width = (pen.width as f64 * scale).max(1.0);
-                if let Some(o) = pen.outline {
-                    c.ring(at, r, width + (o - pen.width) as f64, solid(outline_colour(pen.colour)).0, OUTLINE);
+                if let Some((o, under)) = pen.outline {
+                    c.ring(at, r, width + (o - pen.width) as f64, solid(under).0, OUTLINE);
                 }
                 let (colour, alpha) = solid(pen.colour);
                 c.ring(at, r, width, colour, alpha);
@@ -328,6 +339,7 @@ fn paint_on_canvas(c: &mut Canvas, to_out: &dyn Fn([f64; 2]) -> [f64; 2], scale:
                         (p[0].max(edge), (p[1] - clear - th - 2.0 * pad).max(edge))
                     }
                     Place::UpRight { by } => (p[0] + by as f64 * scale - pad, p[1] - by as f64 * scale - th - pad),
+                    Place::Right { by } => (p[0] + by as f64 * scale, p[1] - th / 2.0),
                     Place::Ahead { from, by, back } => {
                         let o = to_out(from);
                         let len = apart(o, p).max(1e-6);
@@ -366,6 +378,12 @@ fn paint_on_canvas(c: &mut Canvas, to_out: &dyn Fn([f64; 2]) -> [f64; 2], scale:
                 for (i, (t, colour)) in lines.iter().enumerate() {
                     c.text(x + 5.0 * scale, y + 3.0 * scale + i as f64 * line_h, size, t, solid(*colour).0);
                 }
+            }
+            Mark::Dot { at, radius, colour } => {
+                let (p, r) = (to_out(*at), *radius as f64 * scale);
+                let (rgb, alpha) = solid(*colour);
+                c.disc(p, r, rgb, alpha);
+                c.ring(p, r, scale.max(1.0), [0, 0, 0], 1.0);
             }
             Mark::Handle { between, colour } => {
                 let (p, q) = (to_out(between[0]), to_out(between[1]));
@@ -640,7 +658,11 @@ fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> Rgb
     let scale = overlay_scale(w, h);
     let mut c = Canvas { im: &mut im };
     paint_on_canvas(&mut c, &|q| [(q[0] - p.crop[0]) * out_per_px, (q[1] - p.crop[1]) * out_per_px], scale, &p.overlay);
-    draw_measures(&mut c, p, out_per_px, scale);
+    // Measuring gives its marks in screen points: the picture is a pane of its own size, `scale`
+    // output pixels to the point.
+    let per_point = out_per_px / scale;
+    let measures = shot_marks(&p.measures, per_point as f32, &|q| Pos2::new(((q[0] - p.crop[0]) * per_point) as f32, ((q[1] - p.crop[1]) * per_point) as f32));
+    paint_on_canvas(&mut c, &|q| [q[0] * scale, q[1] * scale], scale, &measures.kept());
     let tscale = scale * look.text;
     if let Some((sc, unit)) = &p.scale {
         let bar = match look.bar {
@@ -762,70 +784,6 @@ pub fn write_rgb_tiff(path: &Path, if_exists: IfExists, im: &RgbaImage) -> Resul
     .map_err(|e| e.to_string())?;
     let size = std::fs::metadata(&done).map_or(0, |m| m.len());
     Ok((done, size))
-}
-
-/// The measurements, as `measure_draw` in `tools/measure_ui.rs` draws them on screen.
-fn draw_measures(c: &mut Canvas, p: &ImagePanel, out_per_px: f64, scale: f64) {
-    let at = |q: [f64; 2]| [(q[0] - p.crop[0]) * out_per_px, (q[1] - p.crop[1]) * out_per_px];
-    let width = (1.6 * scale).max(1.0);
-    let size = text_scale(scale);
-    for m in &p.measures {
-        let q: Vec<[f64; 2]> = m.pts.iter().map(|v| at(*v)).collect();
-        let seg = |c: &mut Canvas, a: [f64; 2], b: [f64; 2]| {
-            c.line(a, b, width + 2.0, [0, 0, 0], 0.6);
-            c.line(a, b, width, m.colour, 1.0);
-        };
-        let label_at = match m.tool {
-            Tool::Distance | Tool::Profile => {
-                seg(c, q[0], q[1]);
-                let (dx, dy) = (q[1][0] - q[0][0], q[1][1] - q[0][1]);
-                let len = dx.hypot(dy);
-                if m.tool == Tool::Profile && m.width > 1 && len > 0.0 {
-                    // The band averaged across.
-                    let half = m.width as f64 * out_per_px / 2.0;
-                    let n = [-dy / len * half, dx / len * half];
-                    for s in [1.0, -1.0] {
-                        c.line([q[0][0] + s * n[0], q[0][1] + s * n[1]], [q[1][0] + s * n[0], q[1][1] + s * n[1]], (0.8 * scale).max(1.0), m.colour, 0.6);
-                    }
-                }
-                [(q[0][0] + q[1][0]) / 2.0, (q[0][1] + q[1][1]) / 2.0]
-            }
-            Tool::Angle => {
-                seg(c, q[0], q[1]);
-                seg(c, q[0], q[2]);
-                let (a1, a2) = ((q[1][1] - q[0][1]).atan2(q[1][0] - q[0][0]), (q[2][1] - q[0][1]).atan2(q[2][0] - q[0][0]));
-                let mut d = a2 - a1;
-                while d > std::f64::consts::PI {
-                    d -= std::f64::consts::TAU;
-                }
-                while d < -std::f64::consts::PI {
-                    d += std::f64::consts::TAU;
-                }
-                let len = |v: [f64; 2]| (v[0] - q[0][0]).hypot(v[1] - q[0][1]);
-                let r = (22.0 * scale).min(len(q[1]) * 0.5).min(len(q[2]) * 0.5).max(6.0);
-                let arc: Vec<[f64; 2]> = (0..=16).map(|k| {
-                    let t = a1 + d * k as f64 / 16.0;
-                    [q[0][0] + r * t.cos(), q[0][1] + r * t.sin()]
-                }).collect();
-                for w in arc.windows(2) {
-                    c.line(w[0], w[1], width, m.colour, 1.0);
-                }
-                let mid = a1 + d / 2.0;
-                [q[0][0] + (r + 14.0 * scale) * mid.cos(), q[0][1] + (r + 14.0 * scale) * mid.sin()]
-            }
-            Tool::Region(k) => {
-                let ring: Vec<[f64; 2]> = crate::tools::overlays::shapes::outline(k, &m.pts).iter().map(|v| at(*v)).collect();
-                for i in 0..ring.len() {
-                    seg(c, ring[i], ring[(i + 1) % ring.len()]);
-                }
-                let b = crate::tools::overlays::shapes::bounds(k, &m.pts);
-                let top = at([b[0], b[1]]);
-                [top[0], top[1] - 10.0 * scale]
-            }
-        };
-        let (_, th) = text_size(&m.label, size);
-        c.label(label_at[0] + 6.0 * scale, label_at[1] - th / 2.0, size, &m.label, m.colour);
-    }
 }
 
 // ---------------------------------------------------------------- FFT
@@ -1148,6 +1106,7 @@ mod tests {
     use fsb_engine::Colormap;
     use fsb_engine::layers::Stop;
     use fsb_engine::layers::fft_view::{Padding, Pixels, Request, Window, compute};
+    use crate::tools::measure_ui::Tool;
     use crate::tools::overlays::scene::{self, LabelBox, Pic};
     use crate::tools::overlays::shapes::ShapeKind;
 
@@ -1426,11 +1385,13 @@ mod tests {
             Mark::Rect { a, b, pen: Pen::plain(1.0, RED.gamma_multiply(0.45)) },
             Mark::Poly { pts: vec![a, b, [20.0, 60.0]], closed: false, pen: Pen::outlined(1.4, RED) },
             Mark::Circle { centre: a, radius: Radius::Points(6.0), pen: Pen::plain(1.4, RED) },
-            Mark::Cross { at: b, arm: 6.0, diagonal: true, pen: Pen { width: 1.2, colour: RED, outline: Some(2.4) } },
+            Mark::Cross { at: b, arm: 6.0, diagonal: true, pen: Pen::over(1.2, RED, 2.4) },
             Mark::Text { at: b, anchor: eframe::egui::Align2::RIGHT_BOTTOM, text: "12 px".into(), size: 12.0, colour: RED },
             Mark::Label { at: a, text: "0.21 nm".into(), size: 11.5, colour: Color32::WHITE, place: Place::UpRight { by: 12.0 }, frame },
             Mark::Handle { between: [a, b], colour: RED },
             Mark::Arrow { a, b, head: [8.0, 4.0], pen: Pen::plain(1.5, RED) },
+            Mark::Dot { at: b, radius: 3.0, colour: RED },
+            Mark::Label { at: b, text: "1  2 nm".into(), size: 12.0, colour: Color32::WHITE, place: Place::Right { by: 6.0 }, frame },
             Mark::Label { at: a, text: "0.21 nm".into(), size: 12.0, colour: RED, place: Place::Ahead { from: b, by: 6.0, back: [4.0, 2.0] }, frame },
         ];
         for m in marks {

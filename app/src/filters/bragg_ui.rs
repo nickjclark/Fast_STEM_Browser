@@ -654,7 +654,7 @@ impl App {
             }
             if !kept {
                 // Removed: crossed through.
-                out.live(Mark::Cross { at, arm: k, diagonal: true, pen: Pen { width: 1.2, colour: c, outline: Some(2.4) } });
+                out.live(Mark::Cross { at, arm: k, diagonal: true, pen: Pen::over(1.2, c, 2.4) });
             }
         }
         // The moiré of the first two lattices, in the next colour: small crosses.
@@ -668,7 +668,7 @@ impl App {
                         continue;
                     }
                     let q = [hh as f64 * mg[0][0] + k as f64 * mg[1][0], hh as f64 * mg[0][1] + k as f64 * mg[1][1]];
-                    out.keep(Mark::Cross { at: q, arm: 4.0, diagonal: false, pen: Pen { width: 1.4, colour: c, outline: Some(3.0) } });
+                    out.keep(Mark::Cross { at: q, arm: 4.0, diagonal: false, pen: Pen::over(1.4, c, 3.0) });
                 }
             }
         }
