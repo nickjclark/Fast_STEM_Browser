@@ -60,3 +60,6 @@ What changes for the user in each version. The newest is at the top.
   a linear one, and Strain's strains and rotation in the image's colour map instead of their own.
 - Fixed: the FFT peak mask's apertures, the FFT filter's mask and rings, and Strain (GPA)'s
   reference area were missing from copied and exported pictures.
+- Copied and exported pictures draw the FFT region, rulers, spot marks and measurements as the
+  screen does: the same words (0.277 nm · 32°, not 0.277 nm, 32 deg), a measurement's label in
+  white, and a circle's centre marked.

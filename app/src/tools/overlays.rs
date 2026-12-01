@@ -1,6 +1,7 @@
 //! Where tools used with the mouse on the image or the FFT plug in: today the rulers, the FFT
 //! region, the FFT spot marks and Strain (GPA)'s reference area. To add a tool, write it in its own file and add one line to each
-//! list below that it needs. Earlier lines get the mouse first.
+//! list below that it needs. Earlier lines get the mouse first. A tool gives what it draws as a
+//! list of marks (`scene.rs`), which the lists here paint and a picture of the pane asks for too.
 //!
 //! The same code draws the main area, the small pane and both halves of a split, so a tool that
 //! keeps something per pane must key it by `side`.
