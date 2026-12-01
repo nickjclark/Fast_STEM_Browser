@@ -638,7 +638,7 @@ impl Engine {
         let content = req.content;
         let mut st = self.sh.m.lock().unwrap();
         // With the same work behind it: whether what is asked for changed, or the part on screen.
-        let same = st.req.as_ref().filter(|old| old.work == req.work).map(|old| (old.content != req.content, old.pictures != req.pictures));
+        let same = st.req.as_ref().filter(|old| old.work == req.work).map(|old| (old.content != req.content, old.pictures.iter().map(|p| p.on_screen).ne(req.pictures.iter().map(|p| p.on_screen))));
         match same {
             Some((asks, moved)) => {
                 if asks || moved {
