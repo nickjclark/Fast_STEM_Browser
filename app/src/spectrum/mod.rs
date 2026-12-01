@@ -442,7 +442,8 @@ impl App {
                 .enumerate()
                 .map(|(k, m)| {
                     let (lo, hi) = m.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
-                    let g: Vec<u8> = m.iter().map(|&v| (((v - lo) / (hi - lo).max(1e-30)) * 255.0) as u8).collect();
+                    let look = fsb_engine::Look::plain(fsb_engine::Colormap::GREY, lo, hi);
+                    let g: Vec<u8> = m.iter().map(|&v| look.rgb(v)[0]).collect();
                     let img = egui::ColorImage::from_gray([c.rect.w, c.rect.h], &g);
                     ctx.load_texture(format!("spectrum comp {k}"), img, egui::TextureOptions::LINEAR)
                 })

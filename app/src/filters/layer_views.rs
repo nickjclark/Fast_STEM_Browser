@@ -221,13 +221,13 @@ impl App {
                 let w = &maps.weights[c];
                 let top = w.iter().fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
                 let map = self.disp.shown(Slot::ImageResidual);
-                let lut = map.lut();
+                // Zero in the middle of the map, the largest weight at one end.
+                let look = fsb_engine::Look { map, lo: -top, hi: top, gamma: 1.0, mode: fsb_engine::Mode::Diverging };
                 painter.rect_filled(rect, 0.0, Color32::from_black_alpha(120));
                 let r = (maps.dot * zoom).min(30.0);
                 let inside: Vec<(Pos2, f32)> = maps.centres.iter().zip(w).map(|(p, v)| (at(*p), *v)).filter(|(q, _)| rect.expand(20.0).contains(*q)).collect();
                 let colour_of = |v: f32| {
-                    let t = (0.5 + 0.5 * v / top).clamp(0.0, 1.0);
-                    let k = lut[(t * (lut.len() - 1) as f32).round() as usize];
+                    let k = look.rgb(v);
                     Color32::from_rgb(k[0], k[1], k[2])
                 };
                 if r < RING_SMALLEST {

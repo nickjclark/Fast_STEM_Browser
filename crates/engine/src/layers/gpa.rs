@@ -368,16 +368,16 @@ impl Filter for Gpa {
         }
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
         let m = maps(&small, sw, sh, g, v[MASK].num(), axes, reference(v), stop)?;
-        let lut = fsb_colormaps::Colormap::ICEBURN.lut();
         let mut tiles = Vec::new();
         for o in 0..7 {
             let data: Vec<f32> = m.iter().map(|q| shown_value(o, q[o])).collect();
             let lim = limit_of(data.iter().copied());
+            let look = fsb_colormaps::Look { map: fsb_colormaps::Colormap::ICEBURN, lo: -lim, hi: lim, gamma: 1.0, mode: fsb_colormaps::Mode::Diverging };
             let rgba = data
                 .iter()
                 .flat_map(|x| {
-                    let t = if x.is_finite() { ((x / lim + 1.0) * 0.5).clamp(0.0, 1.0) } else { 0.5 };
-                    let [r, gg, b] = lut[(t * (lut.len() - 1) as f32).round() as usize];
+                    // Where there is no value, the middle of the map.
+                    let [r, gg, b] = look.rgb(if x.is_finite() { *x } else { 0.0 });
                     [r, gg, b, 255]
                 })
                 .collect();
