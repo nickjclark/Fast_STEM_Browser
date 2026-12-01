@@ -29,6 +29,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | The FFT pane, and the log-polar view | `picture/fft_pane.rs`, `picture/polar_view.rs` |
 | The strip of radial and angle profiles under the FFT and under a 4D pattern (`strip_parts`, `strip_input`, `strip_draw`) | `picture/polar_view.rs` |
 | The filters panel | `filters/mod.rs` and the rest of `filters/` |
+| What the filters panel keeps: one graph for each file (a `Recipe`: the file's box, and each channel's filters as a line of boxes from that channel's output). A channel's list read from it, and kept until the recipe changes (`stack`, `list`); each change to a list made to the graph (`add_row`, `insert_row`, `remove_row`, `move_row`, `switch_row`, `set_params`, `set_param`, `clear_rows`, `replace_list`); a channel's number to its key in the graph (`channel_out`) | `filters/recipes.rs` |
 | Filters › Keep filters when changing image | `filters/follow.rs` |
 | A selected filter's own views (Patch-PCA's Peaks, Components and Component maps; Bragg's Outputs; Strain's Maps) | `filters/layer_views.rs` |
 | The window's own code for particular filters (Bragg's apertures and list, Strain's reference area, the view Noise2Void is added from): one entry each, written in the filter's own file | `filters/filter_ui.rs` |

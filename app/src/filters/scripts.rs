@@ -53,8 +53,7 @@ impl App {
                     sc.filter += 1;
                     return false;
                 }
-                let st = self.layers.stacks.entry(k).or_default();
-                st.layers.clear();
+                self.layers.clear_rows(k);
                 let l = Layer::new(f.clone(), &src.info);
                 // Drag the first slider visible with the default settings.
                 let defs = f.params(&src.info);
@@ -65,7 +64,7 @@ impl App {
                         _ => None,
                     }
                 });
-                self.layers.selected = Some(st.add(l));
+                self.layers.selected = Some(self.layers.add_row(k, l));
                 self.layers.dirty = true;
                 // Without a slider, the layer is just added: nothing is dragged.
                 self.layers.dragging_slider = sc.param.is_some();
@@ -87,12 +86,12 @@ impl App {
                 let release = el > 1.2;
                 let t = if release { 0.85 } else { 0.5 + 0.2 * (el * 2.5).sin() };
                 let move_now = release || now >= sc.moved_at + std::time::Duration::from_millis(16);
-                if let (true, Some((pi, min, max, log)), Some(st)) = (move_now, sc.param, self.layers.stacks.get_mut(&k)) {
+                if let (true, Some((pi, min, max, log)), Some(st)) = (move_now, sc.param, self.layers.stack(k)) {
                     sc.moved_at = now;
                     let i = st.index(id).unwrap();
                     let v = if log { (min.ln() + t * (max.ln() - min.ln())).exp() } else { min + t * (max - min) };
                     let v = if matches!(st.layers[i].filter.params(&src.info)[pi].kind, Kind::Num { int: true, .. }) { v.round() } else { v };
-                    st.layers[i].params[pi] = Value::Num(v);
+                    self.layers.set_param(k, id, pi, Value::Num(v));
                     self.layers.dirty = true;
                     if !release {
                         trace::moved();
@@ -122,7 +121,7 @@ impl App {
                 // Wait for the final result on screen, and its FFT when the pane is open.
                 let id = self.layers.selected.unwrap();
                 let name = self.layers.reg.filters[sc.filter].id();
-                let layers = self.layers.stacks[&k].layers.clone();
+                let layers = self.layers.list(k).layers.clone();
                 let content = Engine::content_of(&src, &layers);
                 let key = sc.slow.then(|| self.layers.engine.result_key(&src, &layers));
                 let complete = !sc.slow || self.layers.engine.slow_status(id).is_some_and(|s| s.complete);
@@ -163,11 +162,10 @@ impl App {
             }
             3 => {
                 // Real pointer input on the real controls: a stack of three layers.
-                let st = self.layers.stacks.entry(k).or_default();
-                st.layers.clear();
+                self.layers.clear_rows(k);
                 for n in ["gaussian", "median", "flatten"] {
                     let l = Layer::new(self.layers.reg.get(n).unwrap(), &src.info);
-                    self.layers.selected = Some(st.add(l));
+                    self.layers.selected = Some(self.layers.add_row(k, l));
                 }
                 self.layers.dirty = true;
                 sc.next(4);
@@ -181,7 +179,7 @@ impl App {
                 sc.next(5);
             }
             5 if sc.events.is_empty() && el > 0.5 => {
-                let names: Vec<&str> = self.layers.stacks[&k].layers.iter().map(|l| l.filter.id()).collect();
+                let names: Vec<&str> = self.layers.list(k).layers.iter().map(|l| l.filter.id()).collect();
                 sc.res.insert("reorder_top_row_to_bottom".into(), json!({"order_first_applied_first": names, "ok": names == ["flatten", "gaussian", "median"]}));
                 let e = places::at("eye0").center();
                 sc.events = click_events(e);
@@ -189,19 +187,19 @@ impl App {
             }
             6 if sc.events.is_empty() && el > 0.3 => {
                 // The eye of the top row (last applied, now "median") switched it off.
-                let off: Vec<&str> = self.layers.stacks[&k].layers.iter().filter(|l| !l.on).map(|l| l.filter.id()).collect();
+                let off: Vec<&str> = self.layers.list(k).layers.iter().filter(|l| !l.on).map(|l| l.filter.id()).collect();
                 sc.res.insert("eye_click".into(), json!({"switched_off": off, "ok": off == ["median"]}));
                 let e = places::at("del0").center();
                 sc.events = click_events(e);
                 sc.next(7);
             }
             7 if sc.events.is_empty() && el > 0.3 => {
-                let names: Vec<&str> = self.layers.stacks[&k].layers.iter().map(|l| l.filter.id()).collect();
+                let names: Vec<&str> = self.layers.list(k).layers.iter().map(|l| l.filter.id()).collect();
                 sc.res.insert("delete_click".into(), json!({"left": names, "ok": names == ["flatten", "gaussian"]}));
                 // Select the Gaussian (now the top row) and drag its slider with the pointer.
-                let id = self.layers.stacks[&k].layers[1].id;
+                let id = self.layers.list(k).layers[1].id;
                 self.layers.selected = Some(id);
-                sc.value0 = self.layers.stacks[&k].layers[1].params[0].num();
+                sc.value0 = self.layers.list(k).layers[1].params[0].num();
                 sc.next(8);
             }
             8 if el > 0.3 => {
@@ -210,12 +208,12 @@ impl App {
                 sc.next(9);
             }
             9 if sc.events.is_empty() && el > 0.8 => {
-                let v = self.layers.stacks[&k].layers[1].params[0].num();
+                let v = self.layers.list(k).layers[1].params[0].num();
                 let full = self.layers.settled();
                 sc.res.insert("slider_drag_with_pointer".into(), json!({"sigma_before": sc.value0, "sigma_after": v, "ok": v != sc.value0, "full_result_after_release": full}));
                 let group = self.layers.reg.grouped().into_iter().find(|g| g.1.iter().any(|f| f.id() == "sobel")).map(|g| g.0);
                 let a = group.and_then(|g| places::get(&format!("menu_{g}"))).unwrap_or_else(|| places::at("add")).center();
-                sc.value0 = self.layers.stacks[&k].layers.len() as f64;
+                sc.value0 = self.layers.list(k).layers.len() as f64;
                 sc.events = click_events_stay(a);
                 sc.next(10);
             }
@@ -230,7 +228,7 @@ impl App {
                 sc.next(11);
             }
             11 if sc.events.is_empty() && el > 0.3 => {
-                let st = &self.layers.stacks[&k];
+                let st = self.layers.list(k);
                 let top = st.layers.last().map(|l| l.filter.id());
                 sc.res.insert("add_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("sobel")}));
                 sc.events = click_events(places::at("view_Before").center());
@@ -240,7 +238,7 @@ impl App {
                 sc.res.insert("before_button".into(), json!({"ok": self.layers.cmp.mode == ViewMode::Before}));
                 self.layers.cmp.mode = ViewMode::After;
                 places::forget_if(|n| n.starts_with("add_"));
-                sc.value0 = self.layers.stacks[&k].layers.len() as f64;
+                sc.value0 = self.layers.list(k).layers.len() as f64;
                 sc.events = click_events_stay(places::at("filters_menu").center());
                 sc.next(14);
             }
@@ -254,18 +252,17 @@ impl App {
                 sc.next(15);
             }
             15 if sc.events.is_empty() && el > 0.3 => {
-                let st = &self.layers.stacks[&k];
+                let st = self.layers.list(k);
                 let top = st.layers.last().map(|l| l.filter.id());
                 sc.res.insert("filters_menu".into(), json!({"top_layer": top, "ok": st.layers.len() as f64 == sc.value0 + 1.0 && top == Some("fourier_noise")}));
                 sc.next(16);
             }
             16 => {
                 // The FFT filter: drag a cut-off line on its plot.
-                let st = self.layers.stacks.entry(k).or_default();
-                st.layers.clear();
+                self.layers.clear_rows(k);
                 let l = Layer::new(self.layers.reg.get("fft").unwrap(), &src.info);
                 sc.value0 = l.params[2].num();
-                self.layers.selected = Some(st.add(l));
+                self.layers.selected = Some(self.layers.add_row(k, l));
                 places::forget("cut2");
                 self.layers.dirty = true;
                 sc.next(17);
@@ -280,8 +277,8 @@ impl App {
                 sc.next(18);
             }
             18 if sc.events.is_empty() && el > 0.6 => {
-                let v = self.layers.stacks[&k].layers[0].params[2].num();
-                let profile = self.layers.engine.profile_for(&src, &self.layers.stacks[&k].layers, self.layers.stacks[&k].layers[0].id).is_some_and(|q| !q.power.is_empty());
+                let v = self.layers.list(k).layers[0].params[2].num();
+                let profile = self.layers.engine.profile_for(&src, &self.layers.list(k).layers, self.layers.list(k).layers[0].id).is_some_and(|q| !q.power.is_empty());
                 sc.res.insert("fft_plot_cutoff_drag".into(), json!({"period_before": sc.value0, "period_after": v, "ok": v > sc.value0, "radial_fft_drawn": profile, "full_result_after_release": self.layers.settled()}));
                 // The band's slider: its upper handle dragged right, past the end of the track. The
                 // sections above the filters are folded, as a user would, so that it is in view.
@@ -296,7 +293,7 @@ impl App {
                     sc.next(19);
                     return false;
                 };
-                let p = &self.layers.stacks[&k].layers[0].params;
+                let p = self.layers.list(k).layers[0].params.clone();
                 sc.value0 = p[2].num();
                 sc.value1 = p[3].num();
                 let track = r.shrink2(Vec2::new(7.0, 0.0));
@@ -304,13 +301,13 @@ impl App {
                     Kind::Num { min, max, .. } => ((v / min).ln() / (max / min).ln()) as f32,
                     _ => 0.5,
                 };
-                let defs = self.layers.stacks[&k].layers[0].filter.params(&src.info);
+                let defs = self.layers.list(k).layers[0].filter.params(&src.info);
                 let hx = track.left() + track.width() * to_t(sc.value1, &defs[3]);
                 sc.events = drag_events(Pos2::new(hx, r.center().y), Pos2::new(r.right() + 60.0, r.center().y), 12);
                 sc.next(50);
             }
             50 if sc.events.is_empty() && el > 0.6 => {
-                let l = &self.layers.stacks[&k].layers[0];
+                let l = self.layers.list(k).layers[0].clone();
                 let (lo, hi) = (l.params[2].num(), l.params[3].num());
                 let max = match l.filter.params(&src.info)[3].kind {
                     Kind::Num { max, .. } => max,
@@ -325,11 +322,10 @@ impl App {
             }
             19 => {
                 // The mains layer reports what it measured.
-                let st = self.layers.stacks.entry(k).or_default();
-                st.layers.clear();
+                self.layers.clear_rows(k);
                 self.layers.notes.clear();
                 let l = Layer::new(self.layers.reg.get("mains").unwrap(), &src.info);
-                self.layers.selected = Some(st.add(l));
+                self.layers.selected = Some(self.layers.add_row(k, l));
                 self.layers.dirty = true;
                 sc.next(20);
             }
@@ -343,7 +339,7 @@ impl App {
             }
             21 => {
                 // Measuring with the pointer: Distance, dragged across the middle of the image.
-                self.layers.stacks.entry(k).or_default().layers.clear();
+                self.layers.clear_rows(k);
                 self.layers.deselect();
                 self.layers.dirty = true;
                 self.measure.tool = Some(crate::tools::measure_ui::Tool::Distance);
@@ -587,10 +583,9 @@ impl App {
             26 => {
                 // Patch-PCA: the Peaks view, and the peaks following Peak distance as its slider
                 // is dragged, without a run.
-                let st = self.layers.stacks.entry(k).or_default();
-                st.layers.clear();
+                self.layers.clear_rows(k);
                 let l = Layer::new(self.layers.reg.get("patch_pca").unwrap(), &src.info);
-                let id = st.add(l);
+                let id = self.layers.add_row(k, l);
                 self.layers.set_selection(vec![id]);
                 places::forget_if(|n| n.starts_with("view_") || n.starts_with("slider"));
                 self.layers.dirty = true;
@@ -624,7 +619,7 @@ impl App {
             }
             29 if sc.events.is_empty() && el > 1.0 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let st = &self.layers.stacks[&k];
+                let st = self.layers.list(k);
                 let distance = st.layers[st.index(id).unwrap()].params[1].num();
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| (m.points.len(), m.text.clone())));
                 let opened = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
@@ -679,7 +674,7 @@ impl App {
             }
             48 if sc.events.is_empty() && el > 0.5 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let st = &self.layers.stacks[&k];
+                let st = self.layers.list(k);
                 let kept = st.layers[st.index(id).unwrap()].params[fsb_engine::layers::pca_layer::COMPONENTS_PARAM].num();
                 let plot = places::get("component_plot").map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
                 sc.res.insert("component_handle".into(), json!({"kept_after_drag": kept, "plot": plot, "ok": kept == 3.0}));
@@ -752,7 +747,7 @@ impl LayerPanel {
     pub(crate) fn video_settled(&self, s: &Loaded) -> bool {
         let Some(src) = self.source.as_ref().filter(|x| (x.id.0, x.id.1) == (s.key, s.channel)) else { return true };
         let file = (src.id.0, src.id.1);
-        let Some(st) = self.stacks.get(&file).filter(|st| st.active() > 0) else { return self.video_key.is_none() };
+        let Some(st) = self.stack(file).filter(|st| st.active() > 0) else { return self.video_key.is_none() };
         if s.nframes < 2 || !s.complete || !self.runs_as_video(file, &st.layers) {
             return true;
         }
@@ -880,7 +875,7 @@ impl App {
             0 => {
                 let st = self.layers.video_key.and_then(|_| self.layers.video.status());
                 if let Some(st) = st.filter(|x| x.finished && x.ms.is_some()) {
-                    b.res.insert("video".into(), json!({"frames": st.total, "size": format!("{} x {}", s.meta.w, s.meta.h), "layers": self.layers.source.as_ref().and_then(|x| self.layers.stacks.get(&(x.id.0, x.id.1))).map(|x| x.layers.iter().map(|l| l.filter.id()).collect::<Vec<_>>())}));
+                    b.res.insert("video".into(), json!({"frames": st.total, "size": format!("{} x {}", s.meta.w, s.meta.h), "layers": self.layers.source.as_ref().and_then(|x| self.layers.stack((x.id.0, x.id.1))).map(|x| x.layers.iter().map(|l| l.filter.id()).collect::<Vec<_>>())}));
                     b.res.insert("whole_video_ms".into(), st.ms.into());
                     b.res.insert("memory_mb".into(), (st.bytes as f64 / (1u64 << 20) as f64).into());
                     b.res.insert("memory_limit_gb".into(), (st.budget as f64 / (1u64 << 30) as f64).into());
@@ -935,11 +930,11 @@ impl App {
             5 if el > 0.2 => {
                 // Change the stack, then jump to a frame that isn't ready.
                 let k = self.layers.source.as_ref().map(|x| (x.id.0, x.id.1));
-                if let Some(st) = k.and_then(|k| self.layers.stacks.get_mut(&k)) {
-                    if let Some(l) = st.layers.last_mut() {
+                if let Some((k, st)) = k.and_then(|k| Some((k, self.layers.stack(k)?))) {
+                    if let Some(l) = st.layers.last() {
                         let defs = l.filter.params(&ImageInfo::of(&s));
                         if let Some(i) = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. })) {
-                            l.params[i] = Value::Num(l.params[i].num() * 1.07);
+                            self.layers.set_param(k, l.id, i, Value::Num(l.params[i].num() * 1.07));
                         }
                     }
                 }
@@ -1026,7 +1021,7 @@ impl App {
         let Some(s) = self.shown.clone().filter(|s| s.complete) else { return el > 25.0 };
         let Some(src) = self.layers.source.clone() else { return el > 25.0 };
         let k = (src.id.0, src.id.1);
-        let Some(id) = self.layers.stacks.get(&k).and_then(|x| x.layers.iter().find(|l| l.filter.slow()).map(|l| l.id)) else { return el > 25.0 };
+        let Some(id) = self.layers.stack(k).and_then(|x| x.layers.iter().find(|l| l.filter.slow()).map(|l| l.id)) else { return el > 25.0 };
         let status = self.layers.engine.slow_status(id);
         let detail = self.layers.engine.slow_detail(id);
         let frames = s.nframes;
@@ -1059,9 +1054,7 @@ impl App {
                     b.res.insert("automatic".into(), json!({"text": d.text, "values": d.values, "scree_points": d.scree.len(), "peaks": d.peaks.len()}));
                     // Choose another number of components, as a click on the plot does.
                     let n = if d.used > 3 { d.used - 2 } else { d.used + 2 };
-                    let st = self.layers.stacks.get_mut(&k).unwrap();
-                    let i = st.index(id).unwrap();
-                    st.layers[i].params[pca_layer::COMPONENTS_PARAM] = Value::Num(n as f64);
+                    self.layers.set_param(k, id, pca_layer::COMPONENTS_PARAM, Value::Num(n as f64));
                     self.layers.dirty = true;
                     b.done = n;
                     b.t = Instant::now();
@@ -1091,7 +1084,7 @@ impl App {
                 let st = self.layers.engine.slow_status(id);
                 b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.frame)}));
                 // The button: run on the whole video.
-                let layers = self.layers.stacks[&k].layers.clone();
+                let layers = self.layers.list(k).layers.clone();
                 self.layers.engine.stop_slow(id);
                 self.layers.whole = Some(video::stack_key(k, &layers));
                 self.layers.dirty = true;

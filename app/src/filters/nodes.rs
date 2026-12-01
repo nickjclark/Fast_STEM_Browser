@@ -47,7 +47,7 @@ fn arrow(painter: &egui::Painter, tip: Pos2, dir: Vec2, stroke: Stroke) {
 impl App {
     pub(super) fn layer_nodes(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
-        let Some(st) = self.layers.stacks.get(&k) else { return };
+        let Some(st) = self.layers.stack(k) else { return };
         let layers: Vec<Layer> = st.layers.clone();
         let n = layers.len();
         let ids: Vec<u64> = layers.iter().rev().map(|l| l.id).collect();
@@ -135,11 +135,11 @@ impl App {
             self.layers.set_selection(if selected { Vec::new() } else { vec![ORIGINAL] });
         }
         if let Some((id, on)) = toggled {
-            self.layers.stacks.get_mut(&k).unwrap().set_on(id, on);
+            self.layers.switch_row(k, id, on);
             self.layers.dirty = true;
         }
         if let Some(id) = deleted {
-            self.layers.stacks.get_mut(&k).unwrap().remove(id);
+            self.layers.remove_row(k, id);
             let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
             self.layers.set_selection(left);
             self.layers.dirty = true;

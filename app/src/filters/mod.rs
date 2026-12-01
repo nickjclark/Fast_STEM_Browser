@@ -1,10 +1,12 @@
 //! The Layers section of the inspector, and what connects it to the image view. The stack and
 //! all image work live in `fsb_engine::layers`; this file only draws controls and shows results.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use fsb_engine::graph::Recipe;
 use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Profile, Published, SlowStatus, Source, ViewHint};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::filters::{show_len, show_period};
@@ -24,6 +26,7 @@ pub(crate) mod filter_ui;
 mod crop_ui;
 mod gpa_ui;
 mod nodes;
+mod recipes;
 mod rows;
 pub(crate) mod saved;
 #[cfg(feature = "dev")]
@@ -139,8 +142,15 @@ impl Stats {
 pub struct LayerPanel {
     pub engine: Engine,
     pub reg: Registry,
-    /// One stack per image: (file key, channel).
-    stacks: HashMap<(u64, usize), Stack>,
+    /// One recipe per file, by file key: the file's box, and each channel's filters as a line of
+    /// boxes from it. Read and changed through the functions in `recipes.rs`.
+    recipes: HashMap<u64, Recipe>,
+    /// Each channel's list as last read from its file's recipe.
+    kept: RefCell<HashMap<(u64, usize), recipes::Kept>>,
+    /// Each file's channel keys in its recipe, in the channels' order.
+    keys: HashMap<u64, Vec<String>>,
+    /// The list of a channel that has none.
+    no_rows: Arc<Stack>,
     /// The one selected layer, whose row is open.
     selected: Option<u64>,
     /// The layers selected when there are several. Their settings aren't shown.
@@ -232,7 +242,10 @@ impl LayerPanel {
             nodes: false,
             engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
             reg: Registry::builtin(),
-            stacks: HashMap::new(),
+            recipes: HashMap::new(),
+            kept: RefCell::new(HashMap::new()),
+            keys: HashMap::new(),
+            no_rows: Arc::default(),
             selected: None,
             several: Vec::new(),
             anchor: None,
@@ -323,8 +336,8 @@ impl LayerPanel {
             self.several.clear();
             // A layer just selected opens on the view that suits it.
             if changed {
-                if let Some(l) = self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == *one)) {
-                    self.cmp.mode = opens_on(l.filter.as_ref());
+                if let Some(mode) = self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref()))) {
+                    self.cmp.mode = mode;
                 }
             }
         } else {
@@ -345,7 +358,7 @@ impl LayerPanel {
 
     /// Which two points of this image's stack the selection and view ask to compare.
     fn wanted_probe(&self, file: (u64, usize)) -> Option<fsb_engine::layers::engine::Probe> {
-        let st = self.stacks.get(&file)?;
+        let st = self.stack(file)?;
         let sel = self.selection();
         let on: Vec<bool> = st.layers.iter().map(|l| l.on).collect();
         let selected: Vec<bool> = st.layers.iter().map(|l| sel.contains(&l.id)).collect();
@@ -368,13 +381,13 @@ impl LayerPanel {
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
         let Some(id) = self.selected else { return false };
-        self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == id)).is_some_and(|l| l.on && l.filter.fft_beside())
+        self.active_stack().is_some_and(|st| st.layers.iter().any(|l| l.id == id && l.on && l.filter.fft_beside()))
     }
 
     /// The views of the one selected layer's own.
     pub fn layer_views(&self) -> &'static [LayerView] {
         let Some(id) = self.selected else { return &[] };
-        self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == id)).map_or(&[], |l| l.filter.views())
+        self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == id).map(|l| l.filter.views())).unwrap_or(&[])
     }
 
     /// Every view on the bar for the current selection, in order.
@@ -386,7 +399,7 @@ impl LayerPanel {
     /// Before and After share a contrast unless a selected layer's output is another quantity.
     fn shares_contrast(&self, file: (u64, usize)) -> bool {
         let sel = self.selection();
-        self.stacks.get(&file).is_none_or(|st| !st.layers.iter().any(|l| l.on && sel.contains(&l.id) && l.filter.output_is_other_quantity(&l.params)))
+        self.stack(file).is_none_or(|st| !st.layers.iter().any(|l| l.on && sel.contains(&l.id) && l.filter.output_is_other_quantity(&l.params)))
     }
 
     /// The statistics a picture of this version takes its contrast from.
@@ -435,9 +448,9 @@ impl LayerPanel {
         layer.map_or(none, |l| l.filter.shading(&l.params))
     }
 
-    fn active_stack(&self) -> Option<&Stack> {
+    fn active_stack(&self) -> Option<Arc<Stack>> {
         let s = self.source.as_ref()?;
-        self.stacks.get(&(s.id.0, s.id.1))
+        self.stack((s.id.0, s.id.1))
     }
 
     /// Results that must stay on the GPU.
@@ -469,7 +482,7 @@ impl LayerPanel {
     /// The image a layer of image `k` works on, at full size: `src`, or the result of a crop, bin
     /// or rotate below it.
     pub(crate) fn layer_input(&self, k: (u64, usize), id: u64, src: &ImageInfo) -> ImageInfo {
-        let Some(st) = self.stacks.get(&k) else { return src.clone() };
+        let Some(st) = self.stack(k) else { return src.clone() };
         let Some(i) = st.index(id) else { return src.clone() };
         let below = st.layers[..i].iter().filter(|l| l.on).count();
         layers::infos(&st.layers, src).swap_remove(below)
@@ -509,7 +522,7 @@ impl LayerPanel {
         let src = self.source.as_ref()?;
         let k = (src.id.0, src.id.1);
         let id = self.selected?;
-        let st = self.stacks.get(&k)?;
+        let st = self.stack(k)?;
         let l = &st.layers[st.index(id)?];
         let input = self.layer_input(k, id, &src.info);
         if !l.on || !crate::picture::main_view::same_frame(&input, at) {
@@ -721,7 +734,7 @@ impl LayerPanel {
     /// Put back an image's filters, as the undo history had them.
     pub(crate) fn set_layers(&mut self, image: (u64, usize), layers: Vec<Layer>) {
         let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
-        self.stacks.entry(image).or_default().layers = layers;
+        self.replace_list(image, layers);
         // A selection of a filter no longer there goes.
         if self.selection().iter().any(|id| *id != ORIGINAL && !ids.contains(id)) {
             self.deselect();
@@ -730,7 +743,7 @@ impl LayerPanel {
     }
 
     pub fn current_layers(&self, key: u64, channel: usize) -> Vec<Layer> {
-        self.stacks.get(&(key, channel)).map_or_else(Vec::new, |s| s.layers.clone())
+        self.stack((key, channel)).map_or_else(Vec::new, |s| s.layers.clone())
     }
 
     /// Frames already processed with the present stack, so that saving doesn't repeat them.
@@ -966,16 +979,31 @@ impl App {
             let same_image = self.layers.source.as_ref().is_some_and(|x| (x.id.0, x.id.1) == (id.0, id.1));
             if !same_image {
                 let p = &mut self.layers;
+                let to = (id.0, id.1);
+                p.know_channels(to.0, &s.meta.channels);
+                // Keep filters works on lists: it is given the one it copies from and this
+                // image's own, and a copy it makes is put in this image's recipe.
+                let mut lists: HashMap<(u64, usize), Stack> = HashMap::new();
+                for im in p.follow.last_image().into_iter().chain([to]) {
+                    if let Some(st) = p.stack(im) {
+                        lists.insert(im, (*st).clone());
+                    }
+                }
+                let own = |lists: &HashMap<(u64, usize), Stack>| lists.get(&to).map(|st| st.layers.iter().map(|l| l.id).collect::<Vec<u64>>());
+                let had = own(&lists);
                 let engine = &p.engine;
-                p.follow.arrive(&mut p.stacks, (id.0, id.1), &ImageInfo::of(&s), Instant::now(), &|l| engine.slow_status(l).is_some());
+                p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.slow_status(l).is_some());
+                if own(&lists) != had {
+                    p.replace_list(to, lists.remove(&to).map_or_else(Vec::new, |st| st.layers));
+                }
                 for l in p.follow.take_leaving() {
                     p.engine.stop_slow(l);
                 }
                 let carried = self.layers.current_layers(id.0, id.1);
                 self.history.window_layers((id.0, id.1), carried);
             }
-            let active = self.layers.stacks.get(&(id.0, id.1)).map_or(0, |x| x.active());
-            let runs_whole = self.layers.stacks.get(&(id.0, id.1)).is_some_and(|x| self.layers.runs_as_video((id.0, id.1), &x.layers));
+            let active = self.layers.stack((id.0, id.1)).map_or(0, |x| x.active());
+            let runs_whole = self.layers.stack((id.0, id.1)).is_some_and(|x| self.layers.runs_as_video((id.0, id.1), &x.layers));
             // A comparison needs this frame's pixels.
             let comparing = self.layers.cmp.probe.is_some() && !self.playing;
             if same_image && !comparing && frame_copy_avoidable(active, s.complete, self.layers.dragging_slider, runs_whole) {
@@ -1005,7 +1033,7 @@ impl App {
         if !self.layers.start_with.is_empty() {
             let names = std::mem::take(&mut self.layers.start_with);
             let info = self.layers.source.as_ref().unwrap().info.clone();
-            let st = self.layers.stacks.entry((id.0, id.1)).or_default();
+            self.layers.begin_list((id.0, id.1));
             for n in names {
                 let Some((fl, set)) = self.layers.reg.by_name(&n) else {
                     eprintln!("No filter called {n}");
@@ -1016,7 +1044,7 @@ impl App {
                 for (i, v) in set {
                     layer.params[i] = v;
                 }
-                let lid = st.add(layer);
+                let lid = self.layers.add_row((id.0, id.1), layer);
                 self.layers.selected = Some(lid);
                 if slow {
                     self.layers.slow_want.insert(lid);
@@ -1027,15 +1055,15 @@ impl App {
         // Layers saved last time go back on their image, if it is the first one on screen.
         if let Some(w) = self.layers.waiting.take() {
             let src = self.layers.source.clone().unwrap();
-            let fresh = self.layers.stacks.get(&(id.0, id.1)).is_none_or(|st| st.layers.is_empty());
+            let fresh = self.layers.stack((id.0, id.1)).is_none_or(|st| st.layers.is_empty());
             if fresh && src.path == w.file {
                 if let Some(list) = saved::layers_from(&w.raw, &self.layers.reg, &src.info) {
-                    let st = self.layers.stacks.entry((id.0, id.1)).or_default();
+                    self.layers.begin_list((id.0, id.1));
                     for l in list {
                         if l.on && l.filter.slow() {
                             self.layers.slow_want.insert(l.id);
                         }
-                        st.add(l);
+                        self.layers.add_row((id.0, id.1), l);
                     }
                     self.layers.dirty = true;
                 }
@@ -1090,8 +1118,8 @@ impl App {
         let passing = self.layers.follow.passing(Instant::now(), key_held);
         let p = &mut self.layers;
         let src = p.source.clone().unwrap();
-        let active = p.stacks.get(&(id.0, id.1)).map_or(0, |x| x.active());
-        let stack: Vec<Layer> = if active > 0 { p.stacks[&(id.0, id.1)].layers.clone() } else { Vec::new() };
+        let active = p.stack((id.0, id.1)).map_or(0, |x| x.active());
+        let stack: Vec<Layer> = if active > 0 { p.list((id.0, id.1)).layers.clone() } else { Vec::new() };
         if passing && active > 0 {
             ctx.request_repaint_after(follow::QUIET);
         } else if p.dirty || p.released {
@@ -1102,7 +1130,7 @@ impl App {
                 p.engine.stop_slow_of((id.0, id.1));
             } else {
                 let settled = !p.dragging_slider;
-                let layers = p.stacks[&(id.0, id.1)].layers.clone();
+                let layers = p.list((id.0, id.1)).layers.clone();
                 let probe = p.cmp.probe;
                 p.cmp.shared = p.shares_contrast((id.0, id.1));
                 p.engine.submit_compare(src.clone(), &layers, p.view, settled, probe);
@@ -1160,25 +1188,25 @@ impl App {
         }
         // Settings layers take from others in the stack (a Bragg lattice gives Strain (GPA) its
         // two spots and Patch-PCA its automatic peak distance).
-        if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
+        if let Some(st) = p.stack((id.0, id.1)) {
             for (i, setting, want) in layers::links_due(&st.layers, &src.info) {
-                let l = &mut st.layers[i];
+                let l = &st.layers[i];
                 self.history.window_set((id.0, id.1), l.id, setting, &want);
-                l.params[setting] = want;
+                p.set_param((id.0, id.1), l.id, setting, want);
                 p.dirty = true;
             }
         }
         // A new fit of a slow layer may renumber a setting (Patch-PCA's components, and with
         // them the list left out): it follows what the fit found, once; a change made after that
         // stands.
-        if let Some(st) = p.stacks.get_mut(&(id.0, id.1)) {
-            for l in st.layers.iter_mut() {
+        if let Some(st) = p.stack((id.0, id.1)) {
+            for l in st.layers.iter() {
                 let Some(setting) = l.filter.renumbers().filter(|s| *s < l.params.len()) else { continue };
                 let report = p.engine.slow_detail(l.id).and_then(|d| d.0.left_out.clone());
                 if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &l.params[setting].numbers()) {
                     let v = Value::Weights(out.iter().map(|n| *n as f64).collect());
                     self.history.window_set((id.0, id.1), l.id, setting, &v);
-                    l.params[setting] = v;
+                    p.set_param((id.0, id.1), l.id, setting, v);
                     p.dirty = true;
                 }
             }
@@ -1207,7 +1235,7 @@ impl App {
         p.cmp.step(&self.gpu);
         // Measurements are in the result's pixels: a crop, bin or rotate added, changed or
         // switched off moves them, so they go.
-        let fin = layers::infos(p.stacks.get(&(id.0, id.1)).map_or(&[][..], |st| &st.layers), &src.info).pop().unwrap_or_else(|| src.info.clone());
+        let fin = layers::infos(&p.list((id.0, id.1)).layers, &src.info).pop().unwrap_or_else(|| src.info.clone());
         let now = (fin.w, fin.h, fin.scale);
         if p.result_frames.insert((id.0, id.1), now).is_some_and(|was| was != now) {
             self.measure_restore((id.0, id.1), Vec::new());
@@ -1311,11 +1339,11 @@ impl App {
     /// image to add it to.
     pub(crate) fn add_layer(&mut self, f: Arc<dyn Filter>) -> bool {
         let Some(src) = self.layers.source.clone() else { return false };
-        let st = self.layers.stacks.entry((src.id.0, src.id.1)).or_default();
+        let k = (src.id.0, src.id.1);
         let slow = f.slow();
         // On the image at the top of the stack, which a crop, bin or rotate may have changed.
-        let top = layers::infos(&st.layers, &src.info).pop().unwrap_or_else(|| src.info.clone());
-        let id = st.add(Layer::new(f, &top));
+        let top = layers::infos(&self.layers.list(k).layers, &src.info).pop().unwrap_or_else(|| src.info.clone());
+        let id = self.layers.add_row(k, Layer::new(f, &top));
         self.layers.set_selection(vec![id]);
         self.layers.before = false;
         self.layers.dirty = true;
@@ -1332,7 +1360,7 @@ impl App {
     /// run it. False if there is no image.
     pub(crate) fn use_model_filter(&mut self, f: Arc<dyn Filter>, set: &[(usize, Value)]) -> bool {
         let Some(src) = self.layers.source.clone() else { return false };
-        let st = self.layers.stacks.entry((src.id.0, src.id.1)).or_default();
+        let k = (src.id.0, src.id.1);
         let mut layer = Layer::new(f, &src.info);
         for (i, v) in set {
             if let Some(p) = layer.params.get_mut(*i) {
@@ -1340,10 +1368,12 @@ impl App {
             }
         }
         let id = layer.id;
-        match st.layers.iter().position(|l| l.filter.id() == layer.filter.id()) {
-            Some(i) => st.layers[i] = layer,
-            None => st.layers.insert(0, layer),
+        let st = self.layers.list(k);
+        let same = st.layers.iter().position(|l| l.filter.id() == layer.filter.id());
+        if let Some(i) = same {
+            self.layers.remove_row(k, st.layers[i].id);
         }
+        self.layers.insert_row(k, layer, same.unwrap_or(0));
         self.layers.set_selection(vec![id]);
         self.layers.before = false;
         self.layers.dirty = true;
@@ -1355,12 +1385,12 @@ impl App {
     /// view of its own (Patch-PCA's Peaks), if it has one.
     pub(crate) fn add_layer_above(&mut self, below: u64) {
         let Some(src) = self.layers.source.clone() else { return };
-        let Some(st) = self.layers.stacks.get_mut(&(src.id.0, src.id.1)) else { return };
+        let k = (src.id.0, src.id.1);
+        let Some(st) = self.layers.stack(k) else { return };
         let Some(i) = st.index(below) else { return };
         let f = st.layers[i].filter.clone();
         let input = layers::infos(&st.layers, &src.info).swap_remove(st.layers[..=i].iter().filter(|l| l.on).count());
-        let id = st.add(Layer::new(f.clone(), &input));
-        st.move_to(id, i + 1);
+        let id = self.layers.insert_row(k, Layer::new(f.clone(), &input), i + 1);
         self.layers.set_selection(vec![id]);
         self.layers.before = false;
         self.layers.dirty = true;
@@ -1470,7 +1500,7 @@ impl App {
         // Shorter in a row, where the settings follow under it.
         let h = if show == Show::Main { 84.0 } else { 124.0 };
         let Some(src) = self.layers.source.clone() else { return Touched::default() };
-        let layers = self.layers.stacks[&k].layers.clone();
+        let layers = self.layers.list(k).layers.clone();
         let profile = if self.layers.source_stale { self.layers.engine.last_profile() } else { self.layers.engine.profile_for(&src, &layers, id) };
         response_plot(ui, &self.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| self.layers.note_rect(format_args!("cut{pi}"), hit))
     }
@@ -1601,7 +1631,7 @@ impl LayerPanel {
     /// layer switched on. The last is this layer's own input.
     fn level_names(&self, k: (u64, usize), id: u64) -> Vec<String> {
         let mut names = vec!["Original".to_string()];
-        if let Some(st) = self.stacks.get(&k) {
+        if let Some(st) = self.stack(k) {
             for l in st.layers.iter().take_while(|l| l.id != id).filter(|l| l.on) {
                 names.push(format!("After {}", l.filter.name()));
             }
@@ -1620,7 +1650,7 @@ impl LayerPanel {
         let (mut changed, mut released) = (false, false);
         let status = self.engine.slow_status(id);
         let detail = self.engine.slow_detail(id);
-        let layers = self.stacks[&k].layers.clone();
+        let layers = self.list(k).layers.clone();
         let stack_key = video::stack_key(k, &layers);
         let whole = self.whole == Some(stack_key);
         ui.add_space(3.0);
@@ -2121,13 +2151,13 @@ mod tests {
             if let Some(v) = params {
                 l.params = v;
             }
-            p.stacks.entry((key, 0)).or_default().add(l)
+            p.add_row((key, 0), l)
         }
 
         /// The engine's full result of a stack, as it hands it over.
         fn result(p: &LayerPanel, plane: Plane) -> Published {
             let src = p.source.clone().unwrap();
-            let st = &p.stacks[&(src.id.0, 0)];
+            let st = p.list((src.id.0, 0));
             let info = fsb_engine::layers::infos(&st.layers, &src.info).pop().unwrap();
             Published { source: src.id, version: 0, key: 77, content: 0, full: true, rect: [0, 0, info.w, info.h], info, plane, step: 1, sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)), ms: 0.0, at: std::time::Instant::now(), cached: false, work_ms: 0.0, passed_through: false, errors: Vec::new(), notes: Vec::new(), compare: None }
         }
@@ -2159,7 +2189,7 @@ mod tests {
             assert_eq!(p.layer_input((1, 0), above, &src).w, 4);
             assert_eq!(p.layer_input((1, 0), bin, &src).w, 8);
             // A series with it is worked out frame by frame as shown, not as a whole video.
-            let layers = p.stacks[&(1, 0)].layers.clone();
+            let layers = p.list((1, 0)).layers.clone();
             assert!(!p.runs_as_video((1, 0), &layers));
         }
 

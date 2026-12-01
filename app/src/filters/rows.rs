@@ -28,7 +28,7 @@ fn run_text(stage: Option<&str>, fraction: f32, took: std::time::Duration) -> St
 impl App {
     pub(super) fn layer_rows(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
-        let ids = self.layers.stacks.get(&k).map_or_else(Vec::new, |s| s.layers.iter().rev().map(|l| l.id).collect::<Vec<_>>());
+        let ids = self.layers.stack(k).map_or_else(Vec::new, |s| s.layers.iter().rev().map(|l| l.id).collect::<Vec<_>>());
         ui.spacing_mut().item_spacing.y = 2.0;
         if ids.is_empty() {
             self.original_row(ui, info);
@@ -38,7 +38,7 @@ impl App {
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
         let (mut toggled, mut deleted, mut chosen) = (None, None, None);
         for (d, id) in ids.iter().enumerate() {
-            let st = &self.layers.stacks[&k];
+            let st = self.layers.list(k);
             let l = st.layers[st.index(*id).unwrap()].clone();
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
             rows.push(rect);
@@ -143,7 +143,7 @@ impl App {
                     let cur = ids.iter().position(|x| *x == id).unwrap_or(0);
                     let to_disp = if slot > cur { slot - 1 } else { slot };
                     if to_disp != cur {
-                        self.layers.stacks.get_mut(&k).unwrap().move_to(id, n - 1 - to_disp);
+                        self.layers.move_row(k, id, n - 1 - to_disp);
                         self.layers.dirty = true;
                     }
                     self.layers.drag_row = None;
@@ -154,11 +154,11 @@ impl App {
             }
         }
         if let Some((id, on)) = toggled {
-            self.layers.stacks.get_mut(&k).unwrap().set_on(id, on);
+            self.layers.switch_row(k, id, on);
             self.layers.dirty = true;
         }
         if let Some(id) = deleted {
-            self.layers.stacks.get_mut(&k).unwrap().remove(id);
+            self.layers.remove_row(k, id);
             let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
             self.layers.set_selection(left);
             self.layers.dirty = true;
@@ -216,7 +216,7 @@ impl App {
         let id = self.layers.selected?;
         let src = self.layers.source.as_ref()?;
         let k = (src.id.0, src.id.1);
-        let st = self.layers.stacks.get(&k)?;
+        let st = self.layers.stack(k)?;
         let l = &st.layers[st.index(id)?];
         // Its own input's size and pixel size: a crop, bin or rotate below it changes them.
         let info = self.layers.layer_input(k, id, &src.info);
@@ -248,11 +248,9 @@ impl App {
     /// Keep settings changed in the row or the bar.
     pub(super) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
         if t.changed {
-            if let Some(st) = self.layers.stacks.get_mut(&o.k) {
-                if let Some(j) = st.index(o.id) {
-                    st.layers[j].params = o.vals.clone();
-                    self.layers.dirty = true;
-                }
+            if self.layers.stack(o.k).is_some_and(|st| st.index(o.id).is_some()) {
+                self.layers.set_params(o.k, o.id, o.vals.clone());
+                self.layers.dirty = true;
             }
         }
         self.layers.dragging_slider |= t.dragging;

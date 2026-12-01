@@ -145,7 +145,7 @@ impl App {
         let planes = if self.layers.source_stale {
             None
         } else {
-            let layers = self.layers.stacks.get(&o.k).map(|s| s.layers.clone()).unwrap_or_default();
+            let layers = self.layers.stack(o.k).map(|s| s.layers.clone()).unwrap_or_default();
             self.layers.engine.layer_planes(&src, &layers, o.id)
         };
         if let Some(step) = filter_ui::of(o.filter.as_ref()).and_then(|x| x.step) {
