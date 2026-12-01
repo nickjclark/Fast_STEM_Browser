@@ -11,6 +11,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 |---|---|
 | **Where a panel goes, its size, or whether it can be resized or folded** | `layout.rs`: one line or block per panel |
 | The order of work in each frame | `main.rs`, the `ui` function |
+| What is taken from the background each frame: folder listings, thumbnails and their textures, the image to show, the timing of a switch | `main.rs`, `poll_background`: one line per step |
 | The menu bar's contents | `main.rs`, `menu_bar`: one line per item |
 | **A menu command or keyboard shortcut** | `commands.rs`: add it to `Command`, and the compiler asks for its label, when it can run and what it does. Shortcuts are in `SHORTCUTS` |
 | The tools bar | `tools/mod.rs`, `tools_bar` |
