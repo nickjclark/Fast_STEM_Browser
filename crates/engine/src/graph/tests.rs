@@ -153,9 +153,9 @@ fn a_wire_is_refused_for_its_kind_or_for_making_a_loop_and_the_graph_stays_as_it
     assert_eq!(g.connect(result(b), DataKind::Image, image_of(a)), Err(Refused::Loop));
     assert_eq!(g.connect(result(a), DataKind::Image, image_of(a)), Err(Refused::Loop));
     assert_eq!((wires(&g), g.fingerprint_of(&result(b))), before);
-    // Nothing is done for an input or a box that isn't there.
-    assert_eq!(g.connect(result(a), DataKind::Image, second_of(b)), Ok(()));
-    assert_eq!(g.connect(result(BoxId::fresh()), DataKind::Image, image_of(b)), Ok(()));
+    // An input or a box that isn't there.
+    assert_eq!(g.connect(result(a), DataKind::Image, second_of(b)), Err(Refused::Missing));
+    assert_eq!(g.connect(result(BoxId::fresh()), DataKind::Image, image_of(b)), Err(Refused::Missing));
     assert_eq!(wires(&g), before.0);
 }
 
@@ -304,8 +304,8 @@ fn a_box_is_put_on_a_wire() {
     let before = wires(&g);
     let odd = Node::new(What::Box(Arc::new(Join { spectrum_through: true })), Vec::new());
     assert_eq!(g.insert_on(image_of(id(1)), 0, odd), Err(Refused::Kind { from: DataKind::Image, to: DataKind::Spectrum }));
-    // Nothing is done where there is no wire, or for a box that has no main input.
-    assert_eq!(g.insert_on(image_of(id(1)), 3, boxed("sobel")), Ok(()));
+    // Where there is no wire, it is refused; nothing is done for a box that has no main input.
+    assert_eq!(g.insert_on(image_of(id(1)), 3, boxed("sobel")), Err(Refused::Missing));
     assert_eq!(g.insert_on(image_of(id(1)), 0, join()), Ok(()));
     assert_eq!((wires(&g), g.nodes().len()), (before, 4));
     // On a wire into an input that takes many, the wire keeps its place and settings.
@@ -690,6 +690,26 @@ fn recipe() -> (Recipe, [OutRef; 2], Vec<Layer>) {
     r.set_end(channels[0].clone(), a);
     r.set_end(channels[1].clone(), b);
     (r, channels, layers)
+}
+
+#[test]
+fn moving_a_recipe_s_last_row_moves_the_channel_s_end_and_the_picture_with_it() {
+    let (mut r, channels, layers) = recipe();
+    let id = |i: usize| BoxId(layers[i].id);
+    let end = r.end_of(&channels[0]).unwrap().clone();
+    r.show(Some(end.clone()));
+    // A row moved within the list: the end stays.
+    assert!(r.move_row(&end, 0, 1).is_empty());
+    assert_eq!((r.end_of(&channels[0]), rows(r.graph(), &end)), (Some(&end), vec![id(1), id(0), id(2)]));
+    // The last row moved down: the end and the picture are the new last row's.
+    r.move_row(&end, 2, 0);
+    let new_end = result(id(0));
+    assert_eq!((r.end_of(&channels[0]), r.shown()), (Some(&new_end), Some(&new_end)));
+    assert_eq!(rows(r.graph(), &new_end), vec![id(2), id(1), id(0)]);
+    // The other channel's end is where it was, and a move that isn't made changes nothing.
+    assert_eq!(r.end_of(&channels[1]), Some(&result(id(3))));
+    assert!(r.move_row(&new_end, 9, 0).is_empty());
+    assert_eq!(r.end_of(&channels[0]), Some(&new_end));
 }
 
 #[test]

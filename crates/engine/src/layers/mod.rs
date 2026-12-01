@@ -402,12 +402,13 @@ impl Value {
             _ => Vec::new(),
         }
     }
-    fn hash_into<H: Hasher>(&self, s: &mut H) {
+    /// The value into a hash, by its bits: Auto is NaN, which is equal to nothing, itself included.
+    pub(crate) fn hash_into<H: Hasher>(&self, s: &mut H) {
         match self {
             Value::Num(v) => (0u8, v.to_bits()).hash(s),
             Value::Choice(v) => (1u8, *v).hash(s),
             Value::Weights(w) => {
-                2u8.hash(s);
+                (2u8, w.len()).hash(s);
                 for v in w {
                     v.to_bits().hash(s);
                 }
@@ -417,6 +418,15 @@ impl Value {
 }
 
 pub type Params = Vec<Value>;
+
+/// Settings into a hash: the one way a layer's settings, a result's name and a graph's
+/// fingerprint take them.
+pub(crate) fn hash_params<H: Hasher>(v: &Params, s: &mut H) {
+    v.len().hash(s);
+    for x in v {
+        x.hash_into(s);
+    }
+}
 
 /// How a number is shown and what it means.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -861,9 +871,7 @@ impl Layer {
     }
     pub(crate) fn hash_settings<H: Hasher>(&self, s: &mut H) {
         self.filter.id().hash(s);
-        for v in &self.params {
-            v.hash_into(s);
-        }
+        hash_params(&self.params, s);
     }
 }
 
