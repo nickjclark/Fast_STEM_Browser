@@ -14,6 +14,7 @@ use super::*;
 use std::fmt::Display;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use fsb_engine::sched::Stage;
 
 pub(crate) mod args;
 pub(crate) mod places;

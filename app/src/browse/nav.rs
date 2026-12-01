@@ -269,7 +269,7 @@ impl App {
         // Another folder's files and image go at once: they stayed on screen, and could be
         // opened, until the new listing arrived.
         if another_folder(self.browser.folder.as_deref(), &path) {
-            self.set_files(Listing { files: vec![], dirs: vec![] }, false);
+            self.browser.set_files(Listing { files: vec![], dirs: vec![] }, false);
             self.clear_shown();
         }
         self.browser.open_gen += 1;
@@ -370,7 +370,7 @@ impl App {
         self.settle_history(&dir);
         self.browser.path_text = dir.to_string_lossy().into_owned();
         self.browser.folder = Some(dir);
-        self.set_files(l, false);
+        self.browser.set_files(l, false);
         let place = self.browser.restore.take();
         let keep_dir = self.browser.sel_dir.take();
         let want = place.as_ref().and_then(|pl| pl.file.clone()).or_else(|| file.clone());
@@ -378,7 +378,7 @@ impl App {
         if pos.is_none() && file.is_some() && !self.browser.filter.is_empty() {
             // The file asked for is hidden by the filter.
             self.browser.filter.clear();
-            self.reorder();
+            self.browser.reorder();
             pos = want.as_deref().and_then(|w| self.find_file(w));
         }
         let named = self.args.select_name.take().and_then(|n| self.browser.order.iter().position(|&i| self.browser.files[i].name == n));
@@ -417,7 +417,7 @@ impl App {
         self.browser.scroll_y = 0.0;
         self.browser.restore_scroll = None;
         self.browser.list_error = Some(message);
-        self.set_files(Listing { files: vec![], dirs: vec![] }, false);
+        self.browser.set_files(Listing { files: vec![], dirs: vec![] }, false);
         self.clear_shown();
     }
 

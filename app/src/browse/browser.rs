@@ -99,7 +99,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.selectable_label(false, if self.browser.grid { "List" } else { "Grid" }).clicked() {
                     self.browser.grid = !self.browser.grid;
-                    self.scroll_to_sel_by(false);
+                    self.browser.scroll_to_sel_by(false);
                 }
             });
         });
@@ -113,7 +113,7 @@ impl App {
                 let r = ui.selectable_label(self.browser.only_ticked, format!("✓ {}", self.browser.ticked.len())).on_hover_text("Only the ticked files");
                 if r.clicked() {
                     self.browser.only_ticked = !self.browser.only_ticked;
-                    self.reorder_keeping_selection();
+                    self.browser.reorder_keeping_selection();
                 }
             }
             let was = self.browser.sort;
@@ -123,7 +123,7 @@ impl App {
                 }
             });
             if self.browser.sort != was {
-                self.reorder_keeping_selection();
+                self.browser.reorder_keeping_selection();
             }
             let mut rec = self.browser.recursive;
             if ui.checkbox(&mut rec, "Subfolders").changed() {
@@ -133,7 +133,7 @@ impl App {
             self.meta_menu(ui);
             let r = ui.add(egui::TextEdit::singleline(&mut self.browser.filter).hint_text("Filter").desired_width(ui.available_width()));
             if r.changed() {
-                self.reorder_keeping_selection();
+                self.browser.reorder_keeping_selection();
             }
         });
         if self.browser.grid {
@@ -179,7 +179,7 @@ impl App {
         self.layers.note_rect("meta_filter", r.response.rect);
         if let Some(w) = pick {
             self.browser.meta_want = w;
-            self.reorder_keeping_selection();
+            self.browser.reorder_keeping_selection();
         }
     }
 
@@ -200,10 +200,10 @@ impl App {
             self.browser.glide_to = None;
         }
         if let Some(y) = self.browser.scroll_to.take() {
-            sa = sa.vertical_scroll_offset(y * rh / self.row_h());
+            sa = sa.vertical_scroll_offset(y * rh / self.browser.row_h());
             self.browser.glide_to = None;
         } else if let Some(y) = self.browser.glide_to {
-            let (next, arrived) = crate::glide_step(self.browser.scroll_y, y * rh / self.row_h(), ui.input(|i| i.stable_dt));
+            let (next, arrived) = super::glide_step(self.browser.scroll_y, y * rh / self.browser.row_h(), ui.input(|i| i.stable_dt));
             sa = sa.vertical_scroll_offset(next);
             asked = Some(next);
             if arrived {
@@ -233,14 +233,14 @@ impl App {
         self.browser.visible = out.inner.0;
         self.browser.view_rows = out.inner.1;
         self.browser.scroll_y = out.state.clamped_offset().y;
-        self.note_scroll(self.browser.scroll_y);
+        self.browser.note_scroll(&self.ctx, self.browser.scroll_y);
         if asked.is_some_and(|a| (a - self.browser.scroll_y).abs() > 0.5) {
             // The list can't scroll that far: stop rather than keep trying.
             self.browser.glide_to = None;
         }
         self.dev.scrolled((out.content_size.y - out.inner_rect.height()).max(0.0), out.state.clamped_offset().y);
         if let Some(t) = clicks.tick {
-            self.toggle_tick(t);
+            self.browser.toggle_tick(t);
         }
         if let Some(c) = clicks.file {
             self.layers.deselect();

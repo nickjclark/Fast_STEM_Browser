@@ -226,14 +226,14 @@ impl App {
             Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
             Command::Tick => {
                 if let Some(p) = self.sel_entry().map(|e| e.path.clone()) {
-                    self.toggle_tick(p);
+                    self.browser.toggle_tick(p);
                 }
             }
             Command::Batch => self.open_batch(),
             Command::UntickAll => {
                 self.browser.ticked.clear();
                 self.browser.only_ticked = false;
-                self.reorder_keeping_selection();
+                self.browser.reorder_keeping_selection();
             }
             Command::KeyboardShortcuts => self.show_keys = true,
             Command::CopyDiagnostics => ctx.copy_text(self.diagnostics()),
