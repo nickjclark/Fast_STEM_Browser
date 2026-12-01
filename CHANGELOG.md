@@ -58,3 +58,5 @@ What changes for the user in each version. The newest is at the top.
   the mouse moved.
 - Fixed: a PNG, a video or a Batch picture saved while the display was on a log scale came out on
   a linear one, and Strain's strains and rotation in the image's colour map instead of their own.
+- Fixed: the FFT peak mask's apertures, the FFT filter's mask and rings, and Strain (GPA)'s
+  reference area were missing from copied and exported pictures.

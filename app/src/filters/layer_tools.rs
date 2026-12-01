@@ -9,7 +9,7 @@ use std::sync::Arc;
 use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, WeakData, pca_layer};
 use fsb_engine::task::{Poll, Task};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
+use eframe::egui::{self, Color32, Rect, RichText};
 
 use super::filter_ui;
 use super::rows::OpenLayer;
@@ -18,6 +18,7 @@ use super::Touched;
 use crate::App;
 use crate::picture::compare::ViewMode;
 use crate::picture::fft_pane::{FftView, unit_of};
+use crate::tools::overlays::scene::{self, Mark, Marks, OnScreen, Pen, Pic, Radius};
 
 /// The colour of an FFT filter's cut-off rings.
 const SPOT_COLOUR: Color32 = Color32::from_rgb(255, 170, 40);
@@ -63,7 +64,8 @@ pub(crate) struct ShownData {
     key: DataKey,
     pub(crate) data: ToolData,
     pub(crate) tiles: Vec<Vec<egui::TextureHandle>>,
-    mask: Option<egui::TextureHandle>,
+    /// The FFT mask as a texture, and its pixels for pictures of the FFT.
+    mask: Option<(egui::TextureHandle, Arc<Vec<u8>>)>,
 }
 
 pub(super) struct DataJob {
@@ -170,7 +172,7 @@ impl App {
                         let options = egui::TextureOptions { magnification: egui::TextureFilter::Nearest, minification: egui::TextureFilter::Linear, ..Default::default() };
                         let tiles = m.tiles.iter().map(|g| g.iter().map(|(size, rgba)| ctx.load_texture("tool tile", egui::ColorImage::from_rgba_unmultiplied(*size, rgba), options)).collect()).collect();
                         let side = tool_plots::MASK_SIDE;
-                        let mask = m.mask.as_ref().map(|rgba| ctx.load_texture("tool mask", egui::ColorImage::from_rgba_unmultiplied([side, side], rgba), egui::TextureOptions::LINEAR));
+                        let mask = m.mask.map(|rgba| (ctx.load_texture("tool mask", egui::ColorImage::from_rgba_unmultiplied([side, side], &rgba), egui::TextureOptions::LINEAR), Arc::new(rgba)));
                         tool.data = Some(Arc::new(ShownData { key: j.key, data: m.data, tiles, mask }));
                     }
                     // Stopped by something else. Asking again for the same thing won't help, so
@@ -367,23 +369,31 @@ impl App {
 
     /// Over an FFT: the selected layer's mask and cut-offs, or its Bragg apertures.
     pub(crate) fn layer_tools_fft_draw(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, v: &FftView) {
-        let Some(o) = self.open_layer() else { return };
-        let painter = ui.painter_at(rect);
-        let unit = unit_of(m);
-        if o.filter.fft_overlay() && !self.layers.extras.hide_mask {
-            let shown = self.layers.extras.data.as_ref().filter(|d| d.key.layer == o.id);
-            if let Some((tex, mask)) = shown.and_then(|d| Some((d.mask.as_ref()?, d.data.fft_mask.as_ref()?))) {
-                // The mask covers half a cycle per pixel either side of zero.
-                let half = 0.5 * unit;
-                let r = Rect::from_min_max(v.to_screen(rect, [-half, -half]), v.to_screen(rect, [half, half]));
-                painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                let centre = v.to_screen(rect, [0.0, 0.0]);
-                for f in &mask.rings {
-                    painter.circle_stroke(centre, (f * unit / v.per_point(rect)) as f32, Stroke::new(1.2, SPOT_COLOUR));
-                }
-            }
+        if let Some(marks) = self.fft_mask_marks() {
+            let unit = unit_of(m);
+            let to = OnScreen { point: &|p| v.to_screen(rect, [p[0] * unit, p[1] * unit]), length: &|u| (u * unit / v.per_point(rect)) as f32, pane: rect };
+            scene::paint_on_screen(&ui.painter_at(rect), &to, marks.all());
         }
         self.bragg_draw_fft(ui, rect, m, v);
+    }
+
+    /// The selected layer's mask over an FFT and its cut-offs as rings, in cycles per image
+    /// pixel, unless the mask is hidden. All of it is kept for pictures.
+    pub(crate) fn fft_mask_marks(&self) -> Option<Marks> {
+        let o = self.open_layer()?;
+        if !o.filter.fft_overlay() || self.layers.extras.hide_mask {
+            return None;
+        }
+        let shown = self.layers.extras.data.as_ref().filter(|d| d.key.layer == o.id)?;
+        let ((texture, rgba), mask) = (shown.mask.as_ref()?, shown.data.fft_mask.as_ref()?);
+        let mut out = Marks::default();
+        // The mask covers half a cycle per pixel either side of zero.
+        let image = Pic { texture: texture.id(), size: [tool_plots::MASK_SIDE; 2], rgba: rgba.clone() };
+        out.keep(Mark::Picture { a: [-0.5, -0.5], b: [0.5, 0.5], image });
+        for f in &mask.rings {
+            out.keep(Mark::Circle { centre: [0.0, 0.0], radius: Radius::Units(*f), pen: Pen::plain(1.2, SPOT_COLOUR) });
+        }
+        Some(out)
     }
 }
 

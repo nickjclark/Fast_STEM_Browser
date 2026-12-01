@@ -7,7 +7,7 @@
 
 use fsb_engine::layers::Value;
 use fsb_engine::layers::gpa::REFERENCE;
-use eframe::egui::{self, Color32, Pos2, Rect, RichText};
+use eframe::egui::{self, Color32, Pos2, RichText};
 
 use super::filter_ui::FilterUi;
 use super::rows::OpenLayer;
@@ -15,7 +15,8 @@ use super::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::tools::overlays::ImagePane;
-use crate::tools::overlays::shapes::{self, ShapeKind};
+use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, OnScreen, Place};
+use crate::tools::overlays::shapes::ShapeKind;
 
 #[derive(Default)]
 pub(crate) struct GpaUi {
@@ -123,22 +124,30 @@ impl App {
         if !pane.main {
             return;
         }
-        let Some(o) = self.gpa_open() else { return };
-        let (w, h) = (pane.w as f64, pane.h as f64);
-        let corners = match (self.layers.extras.gpa.drawing, area_of(&o.vals)) {
-            (Some((a, b)), _) => [a, b],
-            (None, Some(r)) => [[r[0] * w, r[1] * h], [r[2] * w, r[3] * h]],
-            (None, None) => return,
+        let Some(marks) = self.gpa_reference_marks(pane.w, pane.h) else { return };
+        let to = OnScreen { point: &|p| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * pane.view.zoom as f64) as f32, pane: pane.rect };
+        scene::paint_on_screen(&ui.painter_at(pane.rect), &to, marks.all());
+    }
+
+    /// What Strain (GPA) draws over an image `w` by `h` pixels in the main area while it is the
+    /// selected layer, in image pixels. The reference area set is kept for pictures; the one
+    /// being drawn is not.
+    pub(crate) fn gpa_reference_marks(&self, w: usize, h: usize) -> Option<Marks> {
+        let o = self.gpa_open()?;
+        let (w, h) = (w as f64, h as f64);
+        let (corners, kept) = match (self.layers.extras.gpa.drawing, area_of(&o.vals)) {
+            (Some((a, b)), _) => ([a, b], false),
+            (None, Some(r)) => ([[r[0] * w, r[1] * h], [r[2] * w, r[3] * h]], true),
+            (None, None) => return None,
         };
-        let painter = ui.painter_at(pane.rect);
         let colour = crate::filters::layer_views::contrast_colour(self.disp.shown(Slot::Image));
-        let to_scr = |p: [f64; 2]| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32));
-        shapes::draw(&painter, ShapeKind::Rect, &corners, &to_scr, colour, 1.4, false, false);
-        let r = Rect::from_two_pos(to_scr(corners[0]), to_scr(corners[1]));
-        let g = painter.layout_no_wrap("Reference".into(), egui::FontId::proportional(11.5), Color32::WHITE);
-        let at = Pos2::new(r.left().max(pane.rect.left() + 2.0), (r.top() - g.size().y - 5.0).max(pane.rect.top() + 2.0));
-        painter.rect_filled(Rect::from_min_size(at, g.size() + egui::vec2(6.0, 3.0)), 2.0, Color32::from_black_alpha(170));
-        painter.galley(at + egui::vec2(3.0, 1.0), g, Color32::WHITE);
+        let mut out = Marks::default();
+        out.add(kept, scene::shape(ShapeKind::Rect, &corners, colour, 1.4, false));
+        // Its name, over the top-left corner.
+        let at = [corners[0][0].min(corners[1][0]), corners[0][1].min(corners[1][1])];
+        let frame = LabelBox { inset: [3.0, 1.0], grow: [6.0, 3.0], rounding: 2.0, shade: 170 };
+        out.add(kept, [Mark::Label { at, text: "Reference".into(), size: 11.5, colour: Color32::WHITE, place: Place::Above { gap: 5.0, margin: 2.0 }, frame }]);
+        Some(out)
     }
 }
 

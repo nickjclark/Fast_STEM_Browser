@@ -22,7 +22,7 @@ use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{ImageInfo, Plane, Stop, Value, WeakData};
 use fsb_engine::measure::Scale;
 use fsb_engine::task::{Poll, Task};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::filter_ui::FilterUi;
 use super::layer_views::contrast_colours;
@@ -31,7 +31,8 @@ use super::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
-use crate::tools::overlays::shapes::{self, ShapeKind, outline_colour};
+use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, OnScreen, Pen, Place, Radius};
+use crate::tools::overlays::shapes::{ShapeKind, outline_colour};
 
 /// How far from a click to look for the spot it means, in screen points.
 const SNAP_REACH: f32 = 10.0;
@@ -608,52 +609,52 @@ impl App {
     /// The apertures over an FFT, in each object's colour, and the moiré of the first two
     /// lattices.
     pub(crate) fn bragg_draw_fft(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, v: &FftView) {
-        let Some(o) = self.bragg_open() else { return };
-        let painter = ui.painter_at(rect);
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
+        let Some(marks) = self.bragg_marks(rect, m, v, pointer) else { return };
+        let f = Frame { rect, view: v, unit: unit_of(m) };
+        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen { point: &|p| f.to_screen(p), length: &|u| (u * f.per_freq()) as f32, pane: rect }, marks.all());
+    }
+
+    /// What Bragg draws over an FFT in the pane `rect`, in cycles per image pixel, while it is
+    /// the selected layer. Kept for pictures: the apertures that pass and the moiré's crosses.
+    /// `pointer` is where the pointer is over the pane.
+    pub(crate) fn bragg_marks(&self, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
+        let o = self.bragg_open()?;
+        let mut out = Marks::default();
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let list = bragg::objects(&o.vals[OBJECTS]);
         let colours = contrast_colours(self.disp.shown(Slot::Fft), list.len() + 1);
         let rs_all = radii(&list, &o.vals, &o.info);
         let soft = o.vals.get(bragg::SOFT).map_or(0.5, |s| s.num());
-        let to_scr = |p: [f64; 2]| f.to_screen(p);
+        let centre = |at: [f64; 2], c: Color32| Mark::Cross { at, arm: 4.0, diagonal: false, pen: Pen::plain(1.0, c) };
         for (obj, at, sign) in apertures(&list) {
             let c = colours[obj];
             let r = rs_all[obj];
+            // Removed apertures are on screen only.
+            let kept = list[obj].keep;
             let mut k = (r * f.per_freq()) as f32 * 0.7;
             if list[obj].shape == Shape::Box {
                 let h = list[obj].g[1];
                 let corners = |e: f64| [[at[0] - h[0] - e, at[1] - h[1] - e], [at[0] + h[0] + e, at[1] + h[1] + e]];
-                shapes::draw(&painter, ShapeKind::Rect, &corners(0.0), &to_scr, c, 1.4, false, false);
+                out.add(kept, scene::shape(ShapeKind::Rect, &corners(0.0), c, 1.4, false));
                 // The soft edge, and the centre it is moved by.
                 let [a, b] = corners(r * soft);
-                painter.rect_stroke(Rect::from_two_pos(f.to_screen(a), f.to_screen(b)), 0.0, Stroke::new(1.0, c.gamma_multiply(0.45)), StrokeKind::Middle);
-                let p = f.to_screen(at);
-                for (d0, d1) in [(egui::vec2(-4.0, 0.0), egui::vec2(4.0, 0.0)), (egui::vec2(0.0, -4.0), egui::vec2(0.0, 4.0))] {
-                    painter.line_segment([p + d0, p + d1], Stroke::new(1.0, c));
-                }
+                out.add(kept, [Mark::Rect { a, b, pen: Pen::plain(1.0, c.gamma_multiply(0.45)) }, centre(at, c)]);
                 k = ((h[0].min(h[1]) * f.per_freq()) as f32 * 0.7).max(4.0);
             } else if list[obj].shape == Shape::Polygon {
                 // Itself or its mirror, and the centre it is moved by.
                 let pts: Vec<[f64; 2]> = list[obj].pts.iter().map(|q| [sign * q[0], sign * q[1]]).collect();
-                shapes::draw(&painter, ShapeKind::Polygon, &pts, &to_scr, c, 1.4, false, false);
-                let p = f.to_screen(at);
-                for (d0, d1) in [(egui::vec2(-4.0, 0.0), egui::vec2(4.0, 0.0)), (egui::vec2(0.0, -4.0), egui::vec2(0.0, 4.0))] {
-                    painter.line_segment([p + d0, p + d1], Stroke::new(1.0, c));
-                }
+                out.add(kept, scene::shape(ShapeKind::Polygon, &pts, c, 1.4, false));
+                out.add(kept, [centre(at, c)]);
                 k = 6.0;
             } else {
-                shapes::draw(&painter, ShapeKind::Circle, &[at, [at[0] + r, at[1]]], &to_scr, c, 1.4, false, false);
+                out.add(kept, scene::shape(ShapeKind::Circle, &[at, [at[0] + r, at[1]]], c, 1.4, false));
                 // The soft edge: where the aperture has faded to nothing.
-                let rs = (r * (1.0 + soft) * f.per_freq()) as f32;
-                painter.circle_stroke(f.to_screen(at), rs, Stroke::new(1.0, c.gamma_multiply(0.45)));
+                out.add(kept, [Mark::Circle { centre: at, radius: Radius::Units(r * (1.0 + soft)), pen: Pen::plain(1.0, c.gamma_multiply(0.45)) }]);
             }
-            if !list[obj].keep {
+            if !kept {
                 // Removed: crossed through.
-                let p = f.to_screen(at);
-                for (a, b) in [(egui::vec2(-k, -k), egui::vec2(k, k)), (egui::vec2(-k, k), egui::vec2(k, -k))] {
-                    painter.line_segment([p + a, p + b], Stroke::new(2.4, outline_colour(c)));
-                    painter.line_segment([p + a, p + b], Stroke::new(1.2, c));
-                }
+                out.live(Mark::Cross { at, arm: k, diagonal: true, pen: Pen { width: 1.2, colour: c, outline: Some(2.4) } });
             }
         }
         // The moiré of the first two lattices, in the next colour: small crosses.
@@ -667,65 +668,58 @@ impl App {
                         continue;
                     }
                     let q = [hh as f64 * mg[0][0] + k as f64 * mg[1][0], hh as f64 * mg[0][1] + k as f64 * mg[1][1]];
-                    let p = f.to_screen(q);
-                    for (d0, d1) in [(egui::vec2(-4.0, 0.0), egui::vec2(4.0, 0.0)), (egui::vec2(0.0, -4.0), egui::vec2(0.0, 4.0))] {
-                        painter.line_segment([p + d0, p + d1], Stroke::new(3.0, outline_colour(c)));
-                        painter.line_segment([p + d0, p + d1], Stroke::new(1.4, c));
-                    }
+                    out.keep(Mark::Cross { at: q, arm: 4.0, diagonal: false, pen: Pen { width: 1.4, colour: c, outline: Some(3.0) } });
                 }
             }
         }
+        let white = |width: f32| Pen::plain(width, Color32::WHITE);
         // Rectangle: its first spot, waiting for the second.
         if let Some(a) = self.layers.extras.bragg.first {
-            painter.circle_stroke(f.to_screen(a), 6.0, Stroke::new(1.4, Color32::WHITE));
+            out.live(Mark::Circle { centre: a, radius: Radius::Points(6.0), pen: white(1.4) });
         }
         // Box: the one being drawn, and its mirror.
         if let Some((a, b)) = self.layers.extras.bragg.drawing {
             for s in [1.0, -1.0] {
                 let (a, b) = ([s * a[0], s * a[1]], [s * b[0], s * b[1]]);
-                shapes::draw(&painter, ShapeKind::Rect, &[a, b], &to_scr, Color32::WHITE, 1.4, false, false);
+                out.add(false, scene::shape(ShapeKind::Rect, &[a, b], Color32::WHITE, 1.4, false));
             }
         }
         // Polygon: the points so far and the pointer, and the mirror; the first point ringed once
         // a click on it would close the polygon.
         let poly = &self.layers.extras.bragg.poly;
         if !poly.is_empty() {
-            let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
             for s in [1.0, -1.0] {
                 let mut pts: Vec<[f64; 2]> = poly.iter().map(|q| [s * q[0], s * q[1]]).collect();
                 if let Some(q) = pointer {
                     let a = f.at(q);
                     pts.push([s * a[0], s * a[1]]);
                 }
-                shapes::draw(&painter, ShapeKind::Polygon, &pts, &to_scr, Color32::WHITE, 1.4, true, false);
+                out.add(false, scene::shape(ShapeKind::Polygon, &pts, Color32::WHITE, 1.4, true));
             }
             if pointer.is_some_and(|q| closes_polygon(poly, &f, q)) {
-                painter.circle_stroke(f.to_screen(poly[0]), HIT, Stroke::new(1.4, Color32::WHITE));
+                out.live(Mark::Circle { centre: poly[0], radius: Radius::Points(HIT), pen: white(1.4) });
             }
         }
         // Under the pointer: what a click would snap to, or the aperture and its spacing.
-        let Some(q) = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q)) else { return };
+        let Some(q) = pointer else { return Some(out) };
         let r = radius_freq_shared(&o.vals, &o.info);
         let label = match hit(&list, &f, &rs_all, q) {
             Some(h) => {
                 let (d, ang) = spacing_and_angle(h.at);
-                Some((f.to_screen(h.at), format!("{}  {:.1}°", spacing_text(d, &o.info), ang)))
+                Some((h.at, format!("{}  {:.1}°", spacing_text(d, &o.info), ang)))
             }
             None => self.layers.extras.bragg.map.as_ref().and_then(|(_, map)| {
                 let w = map.spot_width();
                 let rho = SNAP_REACH as f64 / (w[0].max(w[1]) * f.per_freq()).max(1e-9);
                 let p = map.snap(f.at(q), rho.max(1.0), CLICK_RATIO)?;
-                let at = f.to_screen(p.freq);
-                painter.circle_stroke(at, ((r * f.per_freq()) as f32).max(4.0), Stroke::new(1.0, Color32::WHITE));
-                Some((at, format!("{}  {:.1}°", spacing_text(p.d, &o.info), p.angle_deg)))
+                out.live(Mark::Circle { centre: p.freq, radius: Radius::Points(((r * f.per_freq()) as f32).max(4.0)), pen: white(1.0) });
+                Some((p.freq, format!("{}  {:.1}°", spacing_text(p.d, &o.info), p.angle_deg)))
             }),
         };
         if let Some((at, text)) = label {
-            let g = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), Color32::WHITE);
-            let pos = at + egui::vec2(12.0, -12.0 - g.size().y);
-            painter.rect_filled(Rect::from_min_size(pos - egui::vec2(3.0, 1.0), g.size() + egui::vec2(6.0, 2.0)), 3.0, Color32::from_black_alpha(160));
-            painter.galley(pos, g, Color32::WHITE);
+            out.live(Mark::Label { at, text, size: 11.5, colour: Color32::WHITE, place: Place::UpRight { by: 12.0 }, frame: LabelBox { inset: [3.0, 1.0], grow: [6.0, 2.0], rounding: 3.0, shade: 160 } });
         }
+        Some(out)
     }
 
     /// The settings bar: one row per object, then the tools. Returns true if the settings changed.
