@@ -58,6 +58,17 @@ pub enum Place {
     Above { gap: f32, margin: f32 },
     /// Up and to the right: the text starts `by` points right of the point and ends `by` above.
     UpRight { by: f32 },
+    /// Past the point, `by` points further along the line that comes to it from `from`: beyond an
+    /// arrow's head. Where that line runs leftwards or upwards the box is on the other side of
+    /// that place, its text's far edge `back` points beyond it.
+    Ahead { from: [f64; 2], by: f32, back: [f32; 2] },
+}
+
+/// A corner of the pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Corner {
+    BottomLeft,
+    TopRight,
 }
 
 /// A label's dark box on screen: how far the text is in from its corner, how much larger than
@@ -81,8 +92,6 @@ pub struct Pic {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
-    // No tool gives a line yet.
-    #[allow(dead_code)]
     Line { a: [f64; 2], b: [f64; 2], pen: Pen },
     Circle { centre: [f64; 2], radius: Radius, pen: Pen },
     /// An upright rectangle's edge, between two opposite corners.
@@ -100,6 +109,11 @@ pub enum Mark {
     /// A small square to drag by, halfway between two points (the same point twice puts it
     /// there): 6 points across, with a thin edge.
     Handle { between: [[f64; 2]; 2], colour: Color32 },
+    /// A line with an arrowhead at `b`: two barbs, each reaching `head[0]` points back along the
+    /// line and `head[1]` to its side.
+    Arrow { a: [f64; 2], b: [f64; 2], head: [f32; 2], pen: Pen },
+    /// Lines of text, each in its colour, on one dark box in a corner of the pane.
+    List { lines: Vec<(String, Color32)>, size: f32, corner: Corner },
 }
 
 /// What a tool draws, in the order it draws it. Each mark is either kept, so it goes into
@@ -236,6 +250,11 @@ pub fn paint_on_screen(painter: &egui::Painter, to: &OnScreen, marks: &[Mark]) {
                         let text_at = p + egui::vec2(by, -by - g.size().y);
                         (text_at - inset, text_at)
                     }
+                    Place::Ahead { from, by, back } => {
+                        let dir = (p - pt(from)).normalized();
+                        let corner = p + dir * by + egui::vec2(if dir.x < 0.0 { -g.size().x - back[0] } else { 0.0 }, if dir.y < 0.0 { -g.size().y - back[1] } else { 0.0 });
+                        (corner, corner + inset)
+                    }
                 };
                 painter.rect_filled(Rect::from_min_size(corner, g.size() + egui::vec2(frame.grow[0], frame.grow[1])), frame.rounding, Color32::from_black_alpha(frame.shade));
                 painter.galley(text_at, g, *colour);
@@ -247,6 +266,35 @@ pub fn paint_on_screen(painter: &egui::Painter, to: &OnScreen, marks: &[Mark]) {
                 let r = Rect::from_center_size(Rect::from_min_max(pt(between[0]), pt(between[1])).center(), egui::vec2(6.0, 6.0));
                 painter.rect_filled(r.expand(1.0), 1.0, outline_colour(*colour));
                 painter.rect_filled(r, 1.0, *colour);
+            }
+            Mark::Arrow { a, b, head, pen } => {
+                let (a, b) = (pt(*a), pt(*b));
+                let dir = (b - a).normalized();
+                let side = egui::vec2(-dir.y, dir.x);
+                for q in [[a, b], [b, b - dir * head[0] + side * head[1]], [b, b - dir * head[0] - side * head[1]]] {
+                    if let Some(s) = pen.under() {
+                        painter.line_segment(q, s);
+                    }
+                    painter.line_segment(q, pen.stroke());
+                }
+            }
+            Mark::List { lines, size, corner } => {
+                let font = FontId::proportional(*size);
+                let galleys: Vec<_> = lines.iter().map(|(t, c)| painter.layout_no_wrap(t.clone(), font.clone(), *c)).collect();
+                let width = galleys.iter().fold(0f32, |a, g| a.max(g.size().x));
+                let height: f32 = galleys.iter().map(|g| g.size().y).sum();
+                let min = match corner {
+                    Corner::BottomLeft => Pos2::new(to.pane.left() + 6.0, to.pane.bottom() - height - 12.0),
+                    Corner::TopRight => Pos2::new(to.pane.right() - width - 16.0, to.pane.top() + 6.0),
+                };
+                let r = Rect::from_min_size(min, egui::vec2(width + 10.0, height + 6.0));
+                painter.rect_filled(r, 3.0, Color32::from_black_alpha(170));
+                let mut y = r.top() + 3.0;
+                for g in galleys {
+                    let h = g.size().y;
+                    painter.galley(Pos2::new(r.left() + 5.0, y), g, Color32::WHITE);
+                    y += h;
+                }
             }
         }
     }

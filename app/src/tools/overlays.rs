@@ -7,11 +7,11 @@
 
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::{FftImage, Pixels};
+use fsb_engine::layers::fft_view::{FftImage, Pixels, angle_deg};
 use eframe::egui::{self, Pos2, Rect};
 
 use crate::App;
-use crate::picture::fft_pane::FftView;
+use crate::picture::fft_pane::{FftView, unit_of};
 
 pub(crate) mod scene;
 pub(crate) mod shapes;
@@ -57,12 +57,12 @@ impl App {
         marks.append(self.region_marks(pane.w, pane.h, pane.nm_per_px).unwrap_or_default());
         // Strain's reference area is in the main area only.
         marks.append(self.gpa_reference_marks(pane.w, pane.h).filter(|_| pane.main).unwrap_or_default());
-        let to = OnScreen { point: &|p| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * pane.view.zoom as f64) as f32, pane: pane.rect };
-        scene::paint_on_screen(&painter, &to, marks.all());
         // Rulers read the pixels under them, so they need this version's own.
         if let Some(s) = &shown {
-            self.draw_rulers(ui, pane.rect, pane.view, s.side, s.plane, s.pixels, pane.nm_per_px);
+            marks.append(self.ruler_marks(pane.rect, pane.view, s.pixels, pane.nm_per_px, Some((s.side, s.plane))));
         }
+        let to = OnScreen { point: &|p| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * pane.view.zoom as f64) as f32, pane: pane.rect };
+        scene::paint_on_screen(&painter, &to, marks.all());
         self.measure_draw(ui, pane, shown.as_ref());
     }
 
@@ -75,7 +75,9 @@ impl App {
     /// Drawn over the FFT.
     pub(crate) fn fft_tools_draw(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, v: &FftView) {
         self.layer_tools_fft_draw(ui, rect, m, v);
-        self.draw_marks_on_fft(ui, rect, m, v);
+        let unit = unit_of(m);
+        let to = OnScreen { point: &|p| v.to_screen(rect, [p[0] * unit, p[1] * unit]), length: &|u| (u * unit / v.per_point(rect)) as f32, pane: rect };
+        scene::paint_on_screen(&ui.painter_at(rect), &to, self.spot_marks(m.nm_per_px).all());
     }
 
     /// A click on the log-polar FFT.
@@ -85,6 +87,8 @@ impl App {
 
     /// Drawn over the log-polar FFT.
     pub(crate) fn polar_tools_draw(&self, ui: &egui::Ui, pic: Rect, m: &FftImage, v: &PolarView) {
-        self.draw_marks_on_polar(ui, pic, m, v);
+        let unit = unit_of(m);
+        let to = OnScreen { point: &|f| Pos2::new(v.x_of(pic, angle_deg(f)), v.y_of(pic, (f[0].hypot(f[1]) * unit).ln())), length: &|_| 0.0, pane: pic };
+        scene::paint_on_screen(&ui.painter_at(pic), &to, self.spot_marks_polar(m.nm_per_px, false).all());
     }
 }
