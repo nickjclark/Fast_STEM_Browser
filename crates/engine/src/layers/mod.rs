@@ -839,6 +839,12 @@ impl Registry {
 
 static NEXT_LAYER: AtomicU64 = AtomicU64::new(1);
 
+/// A number no layer has had: for a box of a graph that was never a layer, as a layer's number
+/// is its box's.
+pub(crate) fn fresh_id() -> u64 {
+    NEXT_LAYER.fetch_add(1, Ordering::Relaxed)
+}
+
 /// One filter in a stack, with its settings.
 #[derive(Clone)]
 pub struct Layer {
