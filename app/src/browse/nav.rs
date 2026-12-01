@@ -12,8 +12,11 @@ use fsb_engine::listing::{self, Listing, Watch};
 use fsb_engine::task::Poll;
 use eframe::egui::{self, Color32, Key, Modifiers, PointerButton, Rect, RichText, Sense, Stroke, StrokeKind};
 
+use super::{Browser, Event, Events};
+use crate::args::Args;
+use crate::dev::Dev;
+use crate::strip_unc;
 use crate::style::Pal;
-use crate::{App, strip_unc};
 
 const MAX_HISTORY: usize = 200;
 
@@ -253,247 +256,273 @@ pub(crate) struct Place {
     pub scroll: f32,
 }
 
-impl App {
+impl Browser {
     fn here(&self) -> Option<Place> {
-        if self.browser.loading {
-            if let Some(r) = &self.browser.restore {
+        if self.loading {
+            if let Some(r) = &self.restore {
                 return Some(r.clone());
             }
         }
-        let dir = self.browser.folder.clone()?;
-        Some(Place { dir, file: self.sel_entry().map(|e| e.path.clone()), scroll: self.browser.scroll_y })
+        let dir = self.folder.clone()?;
+        Some(Place { dir, file: self.sel_entry().map(|e| e.path.clone()), scroll: self.scroll_y })
     }
 
     /// Start listing a folder (or a file's folder). History is not touched.
-    pub(crate) fn load(&mut self, path: PathBuf, restore: Option<Place>) {
+    pub(crate) fn load(&mut self, path: PathBuf, restore: Option<Place>) -> Events {
+        let mut ev = Events::default();
         // Another folder's files and image go at once: they stayed on screen, and could be
         // opened, until the new listing arrived.
-        if another_folder(self.browser.folder.as_deref(), &path) {
-            self.browser.set_files(Listing { files: vec![], dirs: vec![] }, false);
-            self.clear_shown();
+        if another_folder(self.folder.as_deref(), &path) {
+            self.set_files(Listing { files: vec![], dirs: vec![] }, false);
+            ev.push(self.clear_shown());
         }
-        self.browser.open_gen += 1;
-        self.browser.restore = restore;
-        self.browser.quiet_open = false;
-        self.browser.loading = true;
-        self.browser.list_error = None;
-        self.browser.list_warning = None;
-        self.browser.sel_dir = None;
-        self.browser.path_text = path.to_string_lossy().into_owned();
-        self.browser.folder = Some(path.clone());
-        self.browser.open_at = Some(Instant::now());
-        let _ = self.browser.list_tx.send(ListReq::Open { generation: self.browser.open_gen, path, recursive: self.browser.recursive });
+        self.open_gen += 1;
+        self.restore = restore;
+        self.quiet_open = false;
+        self.loading = true;
+        self.list_error = None;
+        self.list_warning = None;
+        self.sel_dir = None;
+        self.path_text = path.to_string_lossy().into_owned();
+        self.folder = Some(path.clone());
+        self.open_at = Some(Instant::now());
+        let _ = self.list_tx.send(ListReq::Open { generation: self.open_gen, path, recursive: self.recursive });
+        ev
+    }
+
+    /// Start listing the folder remembered from last time: if it has gone, nothing is said.
+    pub(crate) fn load_quietly(&mut self, path: PathBuf) -> Events {
+        let ev = self.load(path, None);
+        self.quiet_open = true;
+        ev
     }
 
     /// Go to a folder or file, as a new step in the history.
-    pub(crate) fn go(&mut self, path: PathBuf) {
+    pub(crate) fn go(&mut self, path: PathBuf) -> Events {
         let path = tidy(path);
-        if !self.browser.loading && self.browser.list_error.is_none() && self.browser.folder.as_ref() == Some(&path) {
-            return;
+        if !self.loading && self.list_error.is_none() && self.folder.as_ref() == Some(&path) {
+            return Events::default();
         }
-        if self.browser.from.is_none() {
-            self.browser.from = self.here();
+        if self.from.is_none() {
+            self.from = self.here();
         }
-        self.load(path, None);
+        self.load(path, None)
     }
 
     /// List the same folder again, keeping the selection and scroll position.
-    pub(crate) fn reload(&mut self) {
-        if let Some(pl) = self.here() {
-            self.load(pl.dir.clone(), Some(pl));
+    pub(crate) fn reload(&mut self) -> Events {
+        match self.here() {
+            Some(pl) => self.load(pl.dir.clone(), Some(pl)),
+            None => Events::default(),
         }
     }
 
     pub(crate) fn can_up(&self) -> bool {
-        self.browser.folder.as_ref().and_then(|f| f.parent()).is_some_and(|q| !q.as_os_str().is_empty())
+        self.folder.as_ref().and_then(|f| f.parent()).is_some_and(|q| !q.as_os_str().is_empty())
     }
 
-    pub(crate) fn go_back(&mut self) {
-        if let Some(f) = self.browser.from.take() {
+    pub(crate) fn can_back(&self) -> bool {
+        !self.back.is_empty() || self.from.is_some()
+    }
+
+    pub(crate) fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    pub(crate) fn go_back(&mut self) -> Events {
+        if let Some(f) = self.from.take() {
             // A move still on its way is called off.
-            self.load(f.dir.clone(), Some(f));
-            return;
+            return self.load(f.dir.clone(), Some(f));
         }
-        let Some(to) = self.browser.back.pop() else { return };
+        let Some(to) = self.back.pop() else { return Events::default() };
         if let Some(h) = self.here() {
-            self.browser.forward.push(h);
+            self.forward.push(h);
         }
-        self.load(to.dir.clone(), Some(to));
+        self.load(to.dir.clone(), Some(to))
     }
 
-    pub(crate) fn go_forward(&mut self) {
-        let Some(to) = self.browser.forward.pop() else { return };
-        if let Some(h) = self.browser.from.take().or_else(|| self.here()) {
-            self.browser.back.push(h);
+    pub(crate) fn go_forward(&mut self) -> Events {
+        let Some(to) = self.forward.pop() else { return Events::default() };
+        if let Some(h) = self.from.take().or_else(|| self.here()) {
+            self.back.push(h);
         }
-        self.load(to.dir.clone(), Some(to));
+        self.load(to.dir.clone(), Some(to))
     }
 
     /// Up one folder, with the folder just left picked out.
-    pub(crate) fn go_up(&mut self) {
+    pub(crate) fn go_up(&mut self) -> Events {
         if !self.can_up() {
-            return;
+            return Events::default();
         }
-        let Some(cur) = self.browser.folder.clone() else { return };
-        let Some(parent) = cur.parent().map(Path::to_path_buf) else { return };
-        self.go(parent);
-        self.browser.sel_dir = Some(cur);
+        let Some(cur) = self.folder.clone() else { return Events::default() };
+        let Some(parent) = cur.parent().map(Path::to_path_buf) else { return Events::default() };
+        let ev = self.go(parent);
+        self.sel_dir = Some(cur);
+        ev
     }
 
     fn settle_history(&mut self, now_at: &Path) {
-        if let Some(from) = self.browser.from.take() {
+        if let Some(from) = self.from.take() {
             if from.dir != now_at {
-                self.browser.back.push(from);
-                if self.browser.back.len() > MAX_HISTORY {
-                    self.browser.back.remove(0);
+                self.back.push(from);
+                if self.back.len() > MAX_HISTORY {
+                    self.back.remove(0);
                 }
-                self.browser.forward.clear();
+                self.forward.clear();
             }
         }
     }
 
     fn find_file(&self, want: &Path) -> Option<usize> {
         let name = want.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.browser.order
+        self.order
             .iter()
-            .position(|&i| self.browser.files[i].path == want)
-            .or_else(|| self.browser.order.iter().position(|&i| self.browser.files[i].sub.is_empty() && self.browser.files[i].name.eq_ignore_ascii_case(&name)))
+            .position(|&i| self.files[i].path == want)
+            .or_else(|| self.order.iter().position(|&i| self.files[i].sub.is_empty() && self.files[i].name.eq_ignore_ascii_case(&name)))
     }
 
-    pub(crate) fn on_opened(&mut self, dir: PathBuf, l: Listing, ms: f64, file: Option<PathBuf>) {
-        self.browser.loading = false;
-        self.browser.list_error = None;
-        self.browser.list_ms = ms;
-        self.browser.restore_scroll = None;
-        self.browser.quiet_open = false;
-        self.note_opened(&dir);
+    /// A folder's listing has arrived. `args` holds the file to select in the first one opened.
+    pub(super) fn on_opened(&mut self, dir: PathBuf, l: Listing, ms: f64, file: Option<PathBuf>, args: &mut Args, dev: &mut Dev) -> Events {
+        let mut ev = Events::default();
+        self.loading = false;
+        self.list_error = None;
+        self.list_ms = ms;
+        self.restore_scroll = None;
+        self.quiet_open = false;
+        ev.push(Event::OpenedFolder(dir.clone()));
         self.settle_history(&dir);
-        self.browser.path_text = dir.to_string_lossy().into_owned();
-        self.browser.folder = Some(dir);
-        self.browser.set_files(l, false);
-        let place = self.browser.restore.take();
-        let keep_dir = self.browser.sel_dir.take();
+        self.path_text = dir.to_string_lossy().into_owned();
+        self.folder = Some(dir);
+        self.set_files(l, false);
+        let place = self.restore.take();
+        let keep_dir = self.sel_dir.take();
         let want = place.as_ref().and_then(|pl| pl.file.clone()).or_else(|| file.clone());
         let mut pos = want.as_deref().and_then(|w| self.find_file(w));
-        if pos.is_none() && file.is_some() && !self.browser.filter.is_empty() {
+        if pos.is_none() && file.is_some() && !self.filter.is_empty() {
             // The file asked for is hidden by the filter.
-            self.browser.filter.clear();
-            self.browser.reorder();
+            self.filter.clear();
+            self.reorder();
             pos = want.as_deref().and_then(|w| self.find_file(w));
         }
-        let named = self.args.select_name.take().and_then(|n| self.browser.order.iter().position(|&i| self.browser.files[i].name == n));
-        let first = pos.or(named).or(self.args.select.take()).unwrap_or(0);
-        self.browser.scroll_to = Some(0.0);
-        if self.browser.order.is_empty() {
-            self.clear_shown();
+        let named = args.select_name.take().and_then(|n| self.order.iter().position(|&i| self.files[i].name == n));
+        let first = pos.or(named).or(args.select.take()).unwrap_or(0);
+        self.scroll_to = Some(0.0);
+        if self.order.is_empty() {
+            ev.push(self.clear_shown());
         } else {
-            self.select(first);
+            ev.add(self.select(first));
             if first == 0 {
-                self.browser.scroll_sel_later = false;
+                self.scroll_sel_later = false;
             }
         }
         if let Some(pl) = place {
-            self.browser.restore_scroll = Some(pl.scroll);
-            self.browser.scroll_to = None;
-            self.browser.scroll_sel_later = false;
+            self.restore_scroll = Some(pl.scroll);
+            self.scroll_to = None;
+            self.scroll_sel_later = false;
         }
-        self.browser.sel_dir = keep_dir;
-        self.dev.listed(ms);
+        self.sel_dir = keep_dir;
+        dev.listed(ms);
+        ev
     }
 
-    pub(crate) fn on_failed(&mut self, path: PathBuf, message: String) {
-        self.browser.loading = false;
-        self.browser.restore = None;
-        if std::mem::take(&mut self.browser.quiet_open) {
+    /// The folder asked for can't be opened.
+    pub(super) fn on_failed(&mut self, path: PathBuf, message: String) -> Events {
+        let mut ev = Events::default();
+        self.loading = false;
+        self.restore = None;
+        if std::mem::take(&mut self.quiet_open) {
             // The folder remembered from last time has gone: start empty.
-            self.browser.from = None;
-            self.browser.folder = None;
-            self.browser.path_text.clear();
-            return;
+            self.from = None;
+            self.folder = None;
+            self.path_text.clear();
+            return ev;
         }
         self.settle_history(&path);
-        self.browser.path_text = path.to_string_lossy().into_owned();
-        self.browser.folder = Some(path);
-        self.browser.scroll_y = 0.0;
-        self.browser.restore_scroll = None;
-        self.browser.list_error = Some(message);
-        self.browser.set_files(Listing { files: vec![], dirs: vec![] }, false);
-        self.clear_shown();
+        self.path_text = path.to_string_lossy().into_owned();
+        self.folder = Some(path);
+        self.scroll_y = 0.0;
+        self.restore_scroll = None;
+        self.list_error = Some(message);
+        self.set_files(Listing { files: vec![], dirs: vec![] }, false);
+        ev.push(self.clear_shown());
+        ev
     }
 
-    fn clear_shown(&mut self) {
-        self.browser.sel = None;
-        self.browser.held = None;
-        self.shown = None;
-        self.pending = None;
-        self.playing = false;
-        self.loader.want(Vec::new());
+    /// Nothing is selected any more; the window drops the image.
+    fn clear_shown(&mut self) -> Event {
+        self.sel = None;
+        self.held = None;
+        Event::Cleared
     }
 
-    pub(crate) fn open_sel_dir(&mut self) {
-        if let Some(d) = self.browser.sel_dir.clone().filter(|d| self.browser.dirs.contains(d)) {
-            self.go(d);
+    pub(crate) fn open_sel_dir(&mut self) -> Events {
+        match self.sel_dir.clone().filter(|d| self.dirs.contains(d)) {
+            Some(d) => self.go(d),
+            None => Events::default(),
         }
     }
 
     /// The mouse's back and forward buttons, and Enter on a subfolder picked out. The keys for
     /// moving between folders are in `commands.rs`.
-    pub(crate) fn nav_keys(&mut self, ctx: &egui::Context) {
+    pub(crate) fn nav_keys(&mut self, ctx: &egui::Context) -> Events {
         let nothing_focused = ctx.memory(|m| m.focused()).is_none();
         let (back, forward, enter) = ctx.input_mut(|i| {
-            let enter = nothing_focused && self.browser.sel_dir.is_some() && i.consume_key(Modifiers::NONE, Key::Enter);
+            let enter = nothing_focused && self.sel_dir.is_some() && i.consume_key(Modifiers::NONE, Key::Enter);
             (i.pointer.button_pressed(PointerButton::Extra1), i.pointer.button_pressed(PointerButton::Extra2), enter)
         });
+        let mut ev = Events::default();
         if back {
-            self.go_back();
+            ev.add(self.go_back());
         }
         if forward {
-            self.go_forward();
+            ev.add(self.go_forward());
         }
         if enter {
-            self.open_sel_dir();
+            ev.add(self.open_sel_dir());
         }
+        ev
     }
 
     // ------------------------------------------------------------ dialogs and dropped files
 
     fn dialog(&self) -> rfd::AsyncFileDialog {
         let d = rfd::AsyncFileDialog::new();
-        match self.browser.folder.as_ref().filter(|_| self.browser.list_error.is_none()) {
+        match self.folder.as_ref().filter(|_| self.list_error.is_none()) {
             Some(f) => d.set_directory(f),
             None => d,
         }
     }
 
-    pub(crate) fn pick_folder(&mut self) {
-        if self.browser.picking.is_none() {
-            self.browser.picking = Some(crate::jobs::ask(&self.ctx, self.dialog().pick_folder()));
+    pub(crate) fn pick_folder(&mut self, ctx: &egui::Context) {
+        if self.picking.is_none() {
+            self.picking = Some(crate::jobs::ask(ctx, self.dialog().pick_folder()));
         }
     }
 
-    pub(crate) fn pick_file(&mut self) {
-        if self.browser.picking.is_none() {
+    pub(crate) fn pick_file(&mut self, ctx: &egui::Context) {
+        if self.picking.is_none() {
             let d = self.dialog().add_filter("Microscope images", &fsb_engine::formats::extensions()).add_filter("All files", &["*"]);
-            self.browser.picking = Some(crate::jobs::ask(&self.ctx, d.pick_file()));
+            self.picking = Some(crate::jobs::ask(ctx, d.pick_file()));
         }
     }
 
     /// Results of the open dialogs, and anything dropped on the window.
-    pub(crate) fn nav_step(&mut self, ctx: &egui::Context) {
-        if let Some(t) = &mut self.browser.picking {
+    pub(crate) fn nav_step(&mut self, ctx: &egui::Context) -> Events {
+        let mut ev = Events::default();
+        if let Some(t) = &mut self.picking {
             match t.poll() {
                 Poll::Running => {}
                 Poll::Done(picked) => {
-                    self.browser.picking = None;
+                    self.picking = None;
                     if let Some(p) = picked {
-                        self.go(p);
+                        ev.add(self.go(p));
                     }
                 }
-                Poll::Lost => self.browser.picking = None,
+                Poll::Lost => self.picking = None,
             }
         }
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
-            self.go(p);
+            ev.add(self.go(p));
         }
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let r = ctx.content_rect();
@@ -501,60 +530,63 @@ impl App {
             pt.rect_filled(r, 0.0, Color32::from_black_alpha(150));
             pt.text(r.center(), egui::Align2::CENTER_CENTER, "Drop to open", egui::FontId::proportional(24.0), Color32::WHITE);
         }
+        ev
     }
 
     // ------------------------------------------------------------ the top of the left panel
 
-    pub(crate) fn nav_buttons(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn nav_buttons(&mut self, ui: &mut egui::Ui) -> Events {
+        let mut ev = Events::default();
         let button = |ui: &mut egui::Ui, text: &str, on: bool, tip: &str| {
             ui.add_enabled(on, egui::Button::new(RichText::new(text).size(14.0)).min_size(egui::vec2(28.0, 22.0))).on_hover_text(tip).on_disabled_hover_text(tip).clicked()
         };
-        if button(ui, "←", !self.browser.back.is_empty() || self.browser.from.is_some(), &crate::style::keys("Back (Alt+Left or Backspace)")) {
-            self.go_back();
+        if button(ui, "←", self.can_back(), &crate::style::keys("Back (Alt+Left or Backspace)")) {
+            ev.add(self.go_back());
         }
-        if button(ui, "→", !self.browser.forward.is_empty(), &crate::style::keys("Forward (Alt+Right)")) {
-            self.go_forward();
+        if button(ui, "→", self.can_forward(), &crate::style::keys("Forward (Alt+Right)")) {
+            ev.add(self.go_forward());
         }
         if button(ui, "↑", self.can_up(), &crate::style::keys("Up one folder (Alt+Up)")) {
-            self.go_up();
+            ev.add(self.go_up());
         }
         if ui.add(egui::Button::new(RichText::new(if ui.available_width() < 150.0 { "Open" } else { "Open folder" }).size(12.5)).min_size(egui::vec2(0.0, 22.0))).clicked() {
-            self.pick_folder();
+            self.pick_folder(ui.ctx());
         }
+        ev
     }
 
     /// The path: click a part to go there; click the empty part (or Ctrl+L) to type or paste one.
-    pub(crate) fn path_bar(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        if self.browser.focus_path && !self.browser.editing_path {
-            self.browser.editing_path = true;
-            self.browser.path_text = self.browser.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    pub(crate) fn path_bar(&mut self, ui: &mut egui::Ui, p: Pal) -> Events {
+        let mut ev = Events::default();
+        if self.focus_path && !self.editing_path {
+            self.editing_path = true;
+            self.path_text = self.folder.as_ref().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         }
-        if self.browser.editing_path {
-            let r = ui.add_sized([ui.available_width(), 24.0], egui::TextEdit::singleline(&mut self.browser.path_text).hint_text("Path").clip_text(true));
-            if self.browser.focus_path {
+        if self.editing_path {
+            let r = ui.add_sized([ui.available_width(), 24.0], egui::TextEdit::singleline(&mut self.path_text).hint_text("Path").clip_text(true));
+            if self.focus_path {
                 r.request_focus();
-                self.browser.focus_path = false;
+                self.focus_path = false;
             }
             if r.lost_focus() {
-                self.browser.editing_path = false;
+                self.editing_path = false;
                 if ui.input(|i| i.key_pressed(Key::Enter)) {
-                    if let Some(q) = typed_path(&self.browser.path_text, self.browser.folder.as_ref()) {
-                        self.go(q);
+                    if let Some(q) = typed_path(&self.path_text, self.folder.as_ref()) {
+                        ev.add(self.go(q));
                     }
                 }
             }
-            return;
+            return ev;
         }
         let w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 4.0, p.bg3);
         if resp.clicked() {
-            self.browser.focus_path = true;
+            self.focus_path = true;
         }
-        let Some(folder) = self.browser.folder.clone() else {
+        let Some(folder) = self.folder.clone() else {
             ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "No folder open", egui::FontId::proportional(12.0), p.text3);
-            return;
+            return ev;
         };
         let parts = crumbs(&folder);
         let font = egui::FontId::proportional(12.0);
@@ -607,50 +639,51 @@ impl App {
             x = r.right();
         }
         if let Some(t) = target {
-            self.go(t);
+            ev.add(self.go(t));
         }
+        ev
     }
 
     /// Message in the left panel when there's nothing to list. True if one was shown.
-    pub(crate) fn list_message(&mut self, ui: &mut egui::Ui) -> bool {
-        let p = self.pal;
-        if let Some(w) = self.browser.list_warning.as_ref().filter(|_| self.browser.list_error.is_none()) {
+    pub(crate) fn list_message(&mut self, ui: &mut egui::Ui, p: Pal) -> bool {
+        if let Some(w) = self.list_warning.as_ref().filter(|_| self.list_error.is_none()) {
             ui.add(egui::Label::new(RichText::new(w).size(11.5).color(p.warn)).wrap());
         }
-        if self.browser.folder.is_none() {
+        if self.folder.is_none() {
             // The path above already says no folder is open.
-            self.browser.visible = 0..0;
-            self.browser.view_rows = 0..0;
+            self.visible = 0..0;
+            self.view_rows = 0..0;
             return true;
         }
-        let text = if let Some(e) = &self.browser.list_error {
+        let text = if let Some(e) = &self.list_error {
             Some((e.clone(), p.warn))
-        } else if self.browser.loading {
-            if self.browser.files.is_empty() && self.browser.dirs.is_empty() {
+        } else if self.loading {
+            if self.files.is_empty() && self.dirs.is_empty() {
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
                 Some(("Reading folder…".to_string(), p.text3))
             } else {
                 None
             }
-        } else if self.browser.order.is_empty() && self.browser.dirs.is_empty() {
-            let s = if self.browser.filter.is_empty() { "No images" } else { "No matches" };
+        } else if self.order.is_empty() && self.dirs.is_empty() {
+            let s = if self.filter.is_empty() { "No images" } else { "No matches" };
             Some((s.to_string(), p.text3))
         } else {
             None
         };
         let Some((t, c)) = text else { return false };
-        self.browser.visible = 0..0;
-        self.browser.view_rows = 0..0;
-        self.browser.scroll_y = 0.0;
+        self.visible = 0..0;
+        self.view_rows = 0..0;
+        self.scroll_y = 0.0;
         ui.add_space(16.0);
         ui.vertical_centered(|ui| ui.label(RichText::new(t).color(c)));
         true
     }
 
-    /// The main area when no image is selected: plain when no folder is open.
-    pub(crate) fn empty_view(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let p = self.pal;
-        if self.browser.folder.is_none() {
+    /// The main area when no image is selected: plain when no folder is open, with the folders
+    /// opened lately, `recent`.
+    pub(crate) fn empty_view(&mut self, ui: &mut egui::Ui, rect: Rect, p: Pal, recent: &[PathBuf]) -> Events {
+        let mut ev = Events::default();
+        if self.folder.is_none() {
             // Nothing open yet: what to do first, and the folders opened lately.
             let area = Rect::from_center_size(rect.center(), egui::vec2(rect.width().min(440.0), rect.height().min(360.0)));
             ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
@@ -659,11 +692,11 @@ impl App {
                 ui.label(RichText::new("Open a folder of images: EMD, DM3 and DM4, TIFF, HyperSpy, 4D-STEM").size(12.5).color(p.text2));
                 ui.add_space(14.0);
                 if ui.add(egui::Button::new(RichText::new("Open folder…").size(14.0).color(egui::Color32::WHITE)).fill(p.accent).min_size(egui::vec2(180.0, 32.0))).clicked() {
-                    self.pick_folder();
+                    self.pick_folder(ui.ctx());
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("or drop a folder or file on the window").size(11.5).color(p.text3));
-                let recent: Vec<PathBuf> = self.prefs.recent.iter().take(6).cloned().collect();
+                let recent: Vec<PathBuf> = recent.iter().take(6).cloned().collect();
                 if !recent.is_empty() {
                     ui.add_space(18.0);
                     ui.label(RichText::new("Recent").size(11.5).color(p.text3));
@@ -671,25 +704,26 @@ impl App {
                     for d in recent {
                         let name = d.file_name().map_or_else(|| d.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
                         if ui.link(RichText::new(name).size(12.5)).on_hover_text(d.to_string_lossy()).clicked() {
-                            self.go(d);
+                            ev.add(self.go(d));
                         }
                     }
                 }
             });
-            return;
+            return ev;
         }
-        let msg = match &self.browser.list_error {
+        let msg = match &self.list_error {
             Some(e) => e.clone(),
-            None if self.browser.loading => "Reading folder…".to_string(),
-            None if self.browser.order.is_empty() => "No images".to_string(),
+            None if self.loading => "Reading folder…".to_string(),
+            None if self.order.is_empty() => "No images".to_string(),
             None => "Choose an image".to_string(),
         };
-        let c = if self.browser.list_error.is_some() { p.warn } else { p.text3 };
+        let c = if self.list_error.is_some() { p.warn } else { p.text3 };
         ui.painter().text(rect.center() - egui::vec2(0.0, 10.0), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(14.0), c);
-        if let (Some(_), Some(f)) = (&self.browser.list_error, &self.browser.folder) {
+        if let (Some(_), Some(f)) = (&self.list_error, &self.folder) {
             let g = ui.painter().layout(f.to_string_lossy().into_owned(), egui::FontId::proportional(12.0), p.text3, (rect.width() - 40.0).max(80.0));
             ui.painter().galley(egui::pos2(rect.center().x - g.size().x / 2.0, rect.center().y + 6.0), g, p.text3);
         }
+        ev
     }
 }
 

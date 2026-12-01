@@ -192,9 +192,9 @@ impl App {
             Command::Save | Command::ExportTiff | Command::ExportPng => !self.save.busy() && self.shown_for_save().is_some(),
             Command::Fit | Command::ActualPixels | Command::ExportFigure => self.shown.is_some(),
             Command::NextChannel => self.shown.as_ref().is_some_and(|s| s.meta.channels.len() > 1),
-            Command::Back => !self.browser.back.is_empty() || self.browser.from.is_some(),
-            Command::Forward => !self.browser.forward.is_empty(),
-            Command::Up => self.can_up(),
+            Command::Back => self.browser.can_back(),
+            Command::Forward => self.browser.can_forward(),
+            Command::Up => self.browser.can_up(),
             Command::PlayPause | Command::PrevFrame | Command::NextFrame | Command::ExportVideo => self.video_frames().is_some(),
             Command::Undo => self.can_undo(false),
             Command::Redo => self.can_undo(true),
@@ -206,8 +206,8 @@ impl App {
             return;
         }
         match c {
-            Command::OpenFolder => self.pick_folder(),
-            Command::OpenFile => self.pick_file(),
+            Command::OpenFolder => self.browser.pick_folder(&self.ctx),
+            Command::OpenFile => self.browser.pick_file(&self.ctx),
             Command::TypePath => {
                 self.show_side = true;
                 self.browser.focus_path = true;

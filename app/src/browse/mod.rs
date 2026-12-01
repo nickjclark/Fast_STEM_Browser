@@ -1,5 +1,9 @@
-//! The file browser: its folder bar, grid and list, going to folders, the metadata filter, the
-//! small tiles drawn while it is flung, and the Info section.
+//! The file browser. `Browser` is here, with what it does without drawing: the files listed, the
+//! selection, scrolling and the thumbnails. Beside it: its folder bar, grid and list, going to
+//! folders, the metadata filter, the small tiles drawn while it is flung, and the Info section.
+//!
+//! The browser reads nothing of the window's. What it needs is handed to it (the palette, the egui
+//! context, the dev build's hooks), and what it wants done elsewhere it returns as `Events`.
 
 pub(crate) mod atlas;
 pub(crate) mod browser;
@@ -20,10 +24,13 @@ use fsb_engine::sched::{Scheduler, Stage, ThumbResult};
 use fsb_engine::thumb::ThumbMeta;
 
 use crate::args::Args;
+use crate::dev::Dev;
 use nav::{ListReq, ListRes, Place};
 
+/// The most files that keep a full-size thumbnail.
 const MAX_TEXTURES: usize = 1200;
 
+/// A file's thumbnail.
 pub(crate) struct Tile {
     /// Full-size texture (only for tiles that have been on screen), and the stage it shows.
     pub(crate) tex: Option<TextureHandle>,
@@ -64,49 +71,78 @@ pub(crate) struct ThumbStats {
     pub(crate) ms_cache: f64,
 }
 
+/// What the browser asks of the rest of the window, which does each in `App::browser_events`.
+pub(crate) enum Event {
+    /// A folder's listing has arrived and is shown.
+    OpenedFolder(PathBuf),
+    /// A file in the grid or the list was clicked.
+    FileClicked,
+    /// The selection moved to a file: forward in the list or back, or the same file again.
+    Selected { forward: bool, same_file: bool },
+    /// The selected file changed on disk: read it again.
+    ReadAgain,
+    /// No file is selected any more: the image goes.
+    Cleared,
+}
+
+/// The events of one call into the browser, in the order they happened.
+#[must_use]
+#[derive(Default)]
+pub(crate) struct Events(pub(crate) Vec<Event>);
+
+impl Events {
+    fn push(&mut self, e: Event) {
+        self.0.push(e);
+    }
+
+    fn add(&mut self, more: Events) {
+        self.0.extend(more.0);
+    }
+}
+
 /// The file browser: the folder open, its files as listed, their small pictures, which file is
 /// selected and where the list is scrolled to.
 pub(crate) struct Browser {
     /// Makes the thumbnails.
     pub(crate) sched: Scheduler,
     /// Folders to list, and their listings.
-    pub(crate) list_tx: Sender<ListReq>,
-    pub(crate) list_rx: Receiver<ListRes>,
+    list_tx: Sender<ListReq>,
+    list_rx: Receiver<ListRes>,
     pub(crate) folder: Option<PathBuf>,
-    pub(crate) path_text: String,
+    path_text: String,
     pub(crate) recursive: bool,
     pub(crate) files: Vec<Arc<Entry>>,
     pub(crate) order: Vec<usize>,
     /// Subfolders of the open folder, and those the filter lets through.
-    pub(crate) all_dirs: Vec<PathBuf>,
-    pub(crate) dirs: Vec<PathBuf>,
+    all_dirs: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
     /// The subfolder picked out with a click (Enter opens it).
-    pub(crate) sel_dir: Option<PathBuf>,
-    pub(crate) back: Vec<Place>,
-    pub(crate) forward: Vec<Place>,
+    sel_dir: Option<PathBuf>,
+    back: Vec<Place>,
+    forward: Vec<Place>,
     /// Where a move still being listed started from, and the place to restore when it arrives.
-    pub(crate) from: Option<Place>,
-    pub(crate) restore: Option<Place>,
+    from: Option<Place>,
+    restore: Option<Place>,
     /// Number of the latest folder request; older answers are ignored.
-    pub(crate) open_gen: u64,
+    open_gen: u64,
     pub(crate) loading: bool,
-    pub(crate) list_error: Option<String>,
+    list_error: Option<String>,
     /// The folder shown can't be read just now: the listing stays, and it is tried again.
-    pub(crate) list_warning: Option<String>,
-    pub(crate) picking: Option<fsb_engine::task::Task<Option<PathBuf>>>,
+    list_warning: Option<String>,
+    picking: Option<fsb_engine::task::Task<Option<PathBuf>>>,
     /// Rows on screen (folders and images), the scroll position, and one to go back to.
     pub(crate) view_rows: std::ops::Range<usize>,
-    pub(crate) scroll_y: f32,
-    pub(crate) restore_scroll: Option<f32>,
+    scroll_y: f32,
+    restore_scroll: Option<f32>,
     /// The folder being opened is the one remembered from last time: if it has gone, say nothing.
-    pub(crate) quiet_open: bool,
-    pub(crate) filter: String,
+    quiet_open: bool,
+    filter: String,
     /// The metadata filter: the value a file must have.
-    pub(crate) meta_want: Option<meta_filter::Want>,
+    meta_want: Option<meta_filter::Want>,
     /// What each file's thumbnail read, kept when its picture is dropped, for the metadata filter.
-    pub(crate) metas: HashMap<u64, ThumbMeta>,
+    metas: HashMap<u64, ThumbMeta>,
     /// A file's metadata arrived while the metadata filter is on: list again.
-    pub(crate) metas_new: bool,
+    metas_new: bool,
     pub(crate) sort: browser::Sort,
     /// Files ticked, for Batch: for the session only, nothing is written.
     pub(crate) ticked: HashSet<PathBuf>,
@@ -120,28 +156,28 @@ pub(crate) struct Browser {
     pub(crate) grid_cols: usize,
     pub(crate) visible: std::ops::Range<usize>,
     pub(crate) want_sig: (usize, usize, u64),
-    pub(crate) list_gen: u64,
-    pub(crate) scroll_to: Option<f32>,
+    list_gen: u64,
+    scroll_to: Option<f32>,
     /// A scroll position the list is gliding to, in the same units as `scroll_to`.
-    pub(crate) glide_to: Option<f32>,
+    glide_to: Option<f32>,
     pub(crate) cols: usize,
     pub(crate) stats: ThumbStats,
-    pub(crate) list_ms: f64,
+    list_ms: f64,
     pub(crate) open_at: Option<Instant>,
     pub(crate) sel: Option<usize>,
     /// The file on screen while the name or metadata filter hides it, and the place in `order`
     /// where it would be: it stays shown, and the arrow keys go on from that place.
     pub(crate) held: Option<(Arc<Entry>, usize)>,
     /// Thumbnails that have arrived and are still to be taken.
-    pub(crate) inbox: Vec<ThumbResult>,
+    inbox: Vec<ThumbResult>,
     pub(crate) atlas: atlas::Atlas,
     /// Scroll speed of the list (points per second, smoothed) and the last offset seen.
-    pub(crate) scroll_v: f32,
-    pub(crate) last_scroll: Option<(f32, Instant)>,
-    pub(crate) scroll_sel_later: bool,
+    scroll_v: f32,
+    last_scroll: Option<(f32, Instant)>,
+    scroll_sel_later: bool,
     /// The path is to be typed, and is being typed.
     pub(crate) focus_path: bool,
-    pub(crate) editing_path: bool,
+    editing_path: bool,
 }
 
 impl Browser {
@@ -206,7 +242,7 @@ impl Browser {
         }
     }
 
-    pub(crate) fn set_files(&mut self, l: Listing, keep_sel: bool) {
+    fn set_files(&mut self, l: Listing, keep_sel: bool) {
         let sel_key = self.sel_entry().map(|e| e.path.clone());
         self.files = l.files;
         self.all_dirs = l.dirs;
@@ -340,6 +376,50 @@ impl Browser {
 
     fn row_h(&self) -> f32 {
         if self.grid { self.tile_px + 26.0 } else { 34.0 }
+    }
+
+    /// The next folder listing that has arrived, if there is one: the folder asked for, a change
+    /// in it, or whether it can be reached. Answers to an older request are dropped. `args` holds
+    /// the file to select in the first folder opened.
+    pub(crate) fn take_listing(&mut self, args: &mut Args, dev: &mut Dev) -> Option<Events> {
+        let r = self.list_rx.try_recv().ok()?;
+        let mut ev = Events::default();
+        match r {
+            ListRes::Opened { generation, dir, listing, ms, file } => {
+                if generation == self.open_gen {
+                    ev.add(self.on_opened(dir, listing, ms, file, args, dev));
+                }
+            }
+            ListRes::Failed { generation, path, message } => {
+                if generation == self.open_gen {
+                    ev.add(self.on_failed(path, message));
+                }
+            }
+            ListRes::Unreachable { generation, message } => {
+                if generation == self.open_gen {
+                    self.list_warning = Some(format!("{message}: folder unreachable, retrying"));
+                }
+            }
+            ListRes::Reachable { generation } => {
+                if generation == self.open_gen {
+                    self.list_warning = None;
+                }
+            }
+            ListRes::Changed { generation, listing: l } => {
+                if generation == self.open_gen {
+                    let was_newest = self.sel.is_some() && self.sel == newest_pos(self.order.len(), self.sort == browser::Sort::Newest);
+                    let key = self.sel_entry().map(|e| e.key);
+                    self.set_files(l, true);
+                    let key_now = self.sel_entry().map(|e| e.key);
+                    match after_change(was_newest, self.order.len(), self.sort == browser::Sort::Newest, key, key_now) {
+                        AfterChange::Follow(pos) => ev.add(self.select(pos)),
+                        AfterChange::ReadAgain => ev.push(Event::ReadAgain),
+                        AfterChange::Nothing => {}
+                    }
+                }
+            }
+        }
+        Some(ev)
     }
 
     /// Thumbnails arrive as grey pixels. Every one updates the file's small picture in the
@@ -482,6 +562,23 @@ impl Browser {
         }
     }
 
+    /// Select the file at `pos` and bring it into view.
+    pub(crate) fn select(&mut self, pos: usize) -> Events {
+        let mut ev = Events::default();
+        if self.order.is_empty() {
+            return ev;
+        }
+        let pos = pos.min(self.order.len() - 1);
+        let forward = self.sel.is_none_or(|s| pos >= s);
+        let same_file = self.sel == Some(pos);
+        self.sel = Some(pos);
+        self.held = None;
+        self.sel_dir = None;
+        self.scroll_to_sel();
+        ev.push(Event::Selected { forward, same_file });
+        ev
+    }
+
     /// The file on screen: the selected one, or one the filter hides.
     pub(crate) fn sel_entry(&self) -> Option<&Arc<Entry>> {
         self.sel.and_then(|s| self.order.get(s)).map(|&i| &self.files[i]).or(self.held.as_ref().map(|h| &h.0))
@@ -496,6 +593,38 @@ impl Browser {
         let listed: Vec<&Arc<Entry>> = self.order.iter().map(|&i| &self.files[i]).collect();
         let held = self.held.as_ref().map(|(e, at)| (e, *at));
         reads_wanted(&listed, self.sel, held, channel, forward)
+    }
+}
+
+/// Where the newest file is in the browser's order: last, unless sorted newest first.
+fn newest_pos(n: usize, newest_first: bool) -> Option<usize> {
+    match (n, newest_first) {
+        (0, _) => None,
+        (_, true) => Some(0),
+        (n, false) => Some(n - 1),
+    }
+}
+
+/// What to do about the selection when the folder's contents change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterChange {
+    /// The newest file was selected: stay on the newest.
+    Follow(usize),
+    /// The selected file changed on disk: read it again.
+    ReadAgain,
+    Nothing,
+}
+
+/// Set aside (Nick, 29 Nov): moving the selection onto each new file as it arrives. It moved it
+/// whatever the user was doing on the image shown; work on live acquisitions is for a later
+/// branch, or another program. The selection now stays where the user put it.
+const FOLLOW_NEWEST: bool = false;
+
+fn after_change(was_newest: bool, n: usize, newest_first: bool, key: Option<u64>, key_now: Option<u64>) -> AfterChange {
+    match newest_pos(n, newest_first) {
+        Some(pos) if was_newest && FOLLOW_NEWEST => AfterChange::Follow(pos),
+        _ if key_now.is_some() && key_now != key => AfterChange::ReadAgain,
+        _ => AfterChange::Nothing,
     }
 }
 
@@ -631,5 +760,25 @@ mod tests {
         assert!(y > 900.0, "{y}");
         // It never overshoots.
         assert!(glide_step(990.0, 1000.0, 0.1).0 <= 1000.0);
+    }
+
+    #[test]
+    fn following_the_newest_file_respects_the_sort_order() {
+        assert_eq!(newest_pos(0, false), None);
+        assert_eq!(newest_pos(0, true), None);
+        assert_eq!(newest_pos(5, false), Some(4));
+        assert_eq!(newest_pos(5, true), Some(0));
+        // Set aside: a new file no longer takes the selection from the newest one.
+        assert_eq!(after_change(true, 6, false, Some(1), Some(1)), AfterChange::Nothing);
+        assert_eq!(after_change(true, 6, true, Some(1), Some(1)), AfterChange::Nothing);
+            // A selected file that changed is read again.
+        {
+            assert_eq!(after_change(false, 6, false, Some(1), Some(2)), AfterChange::ReadAgain);
+            assert_eq!(after_change(false, 6, false, Some(1), Some(1)), AfterChange::Nothing);
+            // The selected file has gone, or nothing was selected.
+            assert_eq!(after_change(false, 6, false, Some(1), None), AfterChange::Nothing);
+            assert_eq!(after_change(false, 6, false, None, None), AfterChange::Nothing);
+    
+        }
     }
 }

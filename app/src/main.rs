@@ -53,7 +53,6 @@ use fsb_engine::thumb::Cache;
 use fsb_engine::{Colormap, fmt_len};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
 use eframe::egui_wgpu::{self, wgpu};
-use browse::nav::ListRes;
 use routing::{Action, Arrow, ArrowsOn, clicked_area, route, step_selection};
 use args::{Args, parse_args, strip_unc};
 use style::Pal;
@@ -179,15 +178,6 @@ struct App {
     drawn: Vec<(picture::compare::Part, egui::Rect, bool)>,
 }
 
-/// Where the newest file is in the browser's order: last, unless sorted newest first.
-fn newest_pos(n: usize, newest_first: bool) -> Option<usize> {
-    match (n, newest_first) {
-        (0, _) => None,
-        (_, true) => Some(0),
-        (n, false) => Some(n - 1),
-    }
-}
-
 /// How soon playback looks again when the next frame isn't ready. A frame still being copied to
 /// the GPU is moments away. A frame being processed wakes the window when it is done, and one
 /// from a stopped or failed run may never come, so that case only needs a slow check.
@@ -201,29 +191,6 @@ fn channel_on_select(shown: Option<(u64, usize)>, key: Option<u64>) -> usize {
     match (shown, key) {
         (Some((k, channel)), Some(e)) if k == e => channel,
         _ => 0,
-    }
-}
-
-/// What to do about the selection when the folder's contents change.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum AfterChange {
-    /// The newest file was selected: stay on the newest.
-    Follow(usize),
-    /// The selected file changed on disk: read it again.
-    ReadAgain,
-    Nothing,
-}
-
-/// Set aside (Nick, 29 Nov): moving the selection onto each new file as it arrives. It moved it
-/// whatever the user was doing on the image shown; work on live acquisitions is for a later
-/// branch, or another program. The selection now stays where the user put it.
-const FOLLOW_NEWEST: bool = false;
-
-fn after_change(was_newest: bool, n: usize, newest_first: bool, key: Option<u64>, key_now: Option<u64>) -> AfterChange {
-    match newest_pos(n, newest_first) {
-        Some(pos) if was_newest && FOLLOW_NEWEST => AfterChange::Follow(pos),
-        _ if key_now.is_some() && key_now != key => AfterChange::ReadAgain,
-        _ => AfterChange::Nothing,
     }
 }
 
@@ -326,10 +293,11 @@ impl App {
         };
         app.apply_saved();
         if let Some(p) = app.args.open.clone().or_else(|| app.args.paths.first().cloned()) {
-            app.load(p, None);
+            let ev = app.browser.load(p, None);
+            app.browser_events(ev);
         } else if let Some(p) = app.saved_place() {
-            app.load(p, None);
-            app.browser.quiet_open = true;
+            let ev = app.browser.load_quietly(p);
+            app.browser_events(ev);
         }
         app
     }
@@ -370,27 +338,40 @@ impl App {
         self.browser.sel_entry()
     }
 
-    fn entry_at(&self, pos: usize) -> Option<&Arc<Entry>> {
-        self.browser.entry_at(pos)
+    /// What the browser asked of the rest of the window, done in the order it happened. Every
+    /// call into the browser that returns events hands them here at once.
+    fn browser_events(&mut self, events: browse::Events) {
+        use browse::Event;
+        for e in events.0 {
+            match e {
+                Event::OpenedFolder(dir) => self.note_opened(&dir),
+                Event::FileClicked => self.layers.deselect(),
+                Event::Selected { forward, same_file } => self.show_selected(forward, same_file),
+                Event::ReadAgain => self.request_loads(true),
+                Event::Cleared => {
+                    self.shown = None;
+                    self.pending = None;
+                    self.playing = false;
+                    self.loader.want(Vec::new());
+                }
+            }
+        }
     }
 
     /// Select the file at `pos` in the browser and start showing it.
     fn select(&mut self, pos: usize) {
-        if self.browser.order.is_empty() {
-            return;
-        }
-        let pos = pos.min(self.browser.order.len() - 1);
-        let forward = self.browser.sel.is_none_or(|s| pos >= s);
-        let same_file = self.browser.sel == Some(pos);
+        let ev = self.browser.select(pos);
+        self.browser_events(ev);
+    }
+
+    /// The selection moved to a file: start showing it, in the channel on screen if it is the
+    /// same file.
+    fn show_selected(&mut self, forward: bool, same_file: bool) {
         self.gpu.refused.store(false, Ordering::Relaxed);
-        self.browser.sel = Some(pos);
-        self.browser.held = None;
-        self.browser.sel_dir = None;
         if !same_file {
-            let key = self.entry_at(pos).map(|e| e.key);
+            let key = self.sel_entry().map(|e| e.key);
             self.channel = channel_on_select(self.shown.as_ref().map(|s| (s.key, s.channel)), key);
         }
-        self.browser.scroll_to_sel();
         self.request_loads(forward);
         // Time the switch (online-only files are never read, so there is nothing to time).
         self.pending = None;
@@ -399,6 +380,45 @@ impl App {
             let pre = self.loader.get(e.key, self.channel).is_some();
             self.pending = Some((e.key, self.channel, Instant::now(), pre));
         }
+    }
+
+    /// Go to a folder or file, as a new step in the history.
+    pub(crate) fn go(&mut self, path: PathBuf) {
+        let ev = self.browser.go(path);
+        self.browser_events(ev);
+    }
+
+    /// List the same folder again.
+    pub(crate) fn reload(&mut self) {
+        let ev = self.browser.reload();
+        self.browser_events(ev);
+    }
+
+    pub(crate) fn go_back(&mut self) {
+        let ev = self.browser.go_back();
+        self.browser_events(ev);
+    }
+
+    pub(crate) fn go_forward(&mut self) {
+        let ev = self.browser.go_forward();
+        self.browser_events(ev);
+    }
+
+    pub(crate) fn go_up(&mut self) {
+        let ev = self.browser.go_up();
+        self.browser_events(ev);
+    }
+
+    /// The browser's panel.
+    pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui) {
+        let ev = self.browser.side_bar(ui, self.pal, &mut self.dev);
+        self.browser_events(ev);
+    }
+
+    /// The main area when no image is selected.
+    pub(crate) fn empty_view(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let ev = self.browser.empty_view(ui, rect, self.pal, &self.prefs.recent);
+        self.browser_events(ev);
     }
 
     fn request_loads(&mut self, forward: bool) {
@@ -493,54 +513,15 @@ impl App {
     /// share one time allowance with their textures, and the image is shown before its switch
     /// is timed.
     fn poll_background(&mut self) {
-        self.take_listings();
+        // Folder listings, each one's events done before the next is taken.
+        while let Some(ev) = self.browser.take_listing(&mut self.args, &mut self.dev) {
+            self.browser_events(ev);
+        }
         let t0 = self.browser.take_thumbnails();
         self.browser.tile_textures(&self.ctx, t0);
         self.trim_gpu_copies();
         self.take_shown_image();
         self.time_switch();
-    }
-
-    /// Folder listings that have arrived: the folder asked for, a change in it, or whether it can
-    /// be reached. Answers to an older request are dropped.
-    fn take_listings(&mut self) {
-        while let Ok(r) = self.browser.list_rx.try_recv() {
-            match r {
-                ListRes::Opened { generation, dir, listing, ms, file } => {
-                    if generation == self.browser.open_gen {
-                        self.on_opened(dir, listing, ms, file);
-                    }
-                }
-                ListRes::Failed { generation, path, message } => {
-                    if generation == self.browser.open_gen {
-                        self.on_failed(path, message);
-                    }
-                }
-                ListRes::Unreachable { generation, message } => {
-                    if generation == self.browser.open_gen {
-                        self.browser.list_warning = Some(format!("{message}: folder unreachable, retrying"));
-                    }
-                }
-                ListRes::Reachable { generation } => {
-                    if generation == self.browser.open_gen {
-                        self.browser.list_warning = None;
-                    }
-                }
-                ListRes::Changed { generation, listing: l } => {
-                    if generation == self.browser.open_gen {
-                        let was_newest = self.browser.sel.is_some() && self.browser.sel == newest_pos(self.browser.order.len(), self.browser.sort == browse::browser::Sort::Newest);
-                        let key = self.sel_entry().map(|e| e.key);
-                        self.browser.set_files(l, true);
-                        let key_now = self.sel_entry().map(|e| e.key);
-                        match after_change(was_newest, self.browser.order.len(), self.browser.sort == browse::browser::Sort::Newest, key, key_now) {
-                            AfterChange::Follow(pos) => self.select(pos),
-                            AfterChange::ReadAgain => self.request_loads(true),
-                            AfterChange::Nothing => {}
-                        }
-                    }
-                }
-            }
-        }
     }
 
     /// GPU copies: keep the ones the loader still holds (read-ahead) and the one shown.
@@ -619,7 +600,8 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        self.nav_keys(ctx);
+        let ev = self.browser.nav_keys(ctx);
+        self.browser_events(ev);
         self.shortcut_keys(ctx);
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if ctx.text_edit_focused() {
@@ -887,7 +869,8 @@ impl eframe::App for App {
         self.poll_background();
         tick(0);
         self.keys(&ctx);
-        self.nav_step(&ctx);
+        let ev = self.browser.nav_step(&ctx);
+        self.browser_events(ev);
         self.fourd_step(&ctx);
         self.spectrum_step(&ctx);
         self.layers_step(&ctx);
@@ -1104,26 +1087,6 @@ mod tests {
         assert_eq!(cache_base("linux", env(all)), Some(PathBuf::from("/xdg")));
         assert_eq!(cache_base("linux", env(&[("HOME", "/home/a"), ("XDG_CACHE_HOME", "relative")])), Some(PathBuf::from("/home/a").join(".cache")));
         assert_eq!(cache_base("linux", env(&[])), None);
-    }
-
-    #[test]
-    fn following_the_newest_file_respects_the_sort_order() {
-        assert_eq!(newest_pos(0, false), None);
-        assert_eq!(newest_pos(0, true), None);
-        assert_eq!(newest_pos(5, false), Some(4));
-        assert_eq!(newest_pos(5, true), Some(0));
-        // Set aside: a new file no longer takes the selection from the newest one.
-        assert_eq!(after_change(true, 6, false, Some(1), Some(1)), AfterChange::Nothing);
-        assert_eq!(after_change(true, 6, true, Some(1), Some(1)), AfterChange::Nothing);
-            // A selected file that changed is read again.
-        {
-            assert_eq!(after_change(false, 6, false, Some(1), Some(2)), AfterChange::ReadAgain);
-            assert_eq!(after_change(false, 6, false, Some(1), Some(1)), AfterChange::Nothing);
-            // The selected file has gone, or nothing was selected.
-            assert_eq!(after_change(false, 6, false, Some(1), None), AfterChange::Nothing);
-            assert_eq!(after_change(false, 6, false, None, None), AfterChange::Nothing);
-    
-        }
     }
 
     #[test]

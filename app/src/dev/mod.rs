@@ -363,7 +363,7 @@ impl App {
         let mut full = 0;
         let mut n = 0;
         for q in self.browser.visible.clone() {
-            let Some(e) = self.entry_at(q) else { continue };
+            let Some(e) = self.browser.entry_at(q) else { continue };
             n += 1;
             if e.online {
                 any += 1;
@@ -429,7 +429,7 @@ impl App {
                         // Second pass: forget every picture in memory; the disk cache stays.
                         // Forget the on-screen pictures only, so the background pass is not redone.
                         for q in self.browser.visible.clone() {
-                            if let Some(k) = self.entry_at(q).map(|e| e.key) {
+                            if let Some(k) = self.browser.entry_at(q).map(|e| e.key) {
                                 self.browser.tiles.remove(&k);
                                 self.browser.sched.forget(k);
                             }
@@ -485,7 +485,7 @@ impl App {
                     let n_before = self.dev.switches.len();
                     let to = self.browser.order.len() / 2;
                     if Some(to) != self.browser.sel {
-                        if let Some(k) = self.entry_at(to).map(|e| e.key) {
+                        if let Some(k) = self.browser.entry_at(to).map(|e| e.key) {
                             self.loader.forget(k);
                             self.gpu.forget(k);
                         }
