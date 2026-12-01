@@ -66,8 +66,15 @@ fn maps_dots_key(maps: ResultId, component: usize, map: Colormap, view: &[u64]) 
 }
 
 /// A colour for marks that stands out against every colour of `map`: of a few strong colours,
-/// the one furthest (in OKLab) from the nearest colour of the map.
+/// the one furthest (in OKLab) from the nearest colour of the map. Worked out once for each map
+/// and direction, then kept: it is asked for every frame.
 pub(crate) fn contrast_colour(map: Colormap) -> Color32 {
+    static KEPT: std::sync::OnceLock<Vec<std::sync::OnceLock<Color32>>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(|| (0..Colormap::gpu_rows()).map(|_| std::sync::OnceLock::new()).collect());
+    *kept[map.gpu_row() as usize].get_or_init(|| find_contrast_colour(map))
+}
+
+fn find_contrast_colour(map: Colormap) -> Color32 {
     let lut = map.lut();
     let samples: Vec<[f32; 3]> = (0..32).map(|i| oklab(lut[i * (lut.len() - 1) / 31])).collect();
     let candidates = [[0u8, 255, 255], [255, 0, 255], [60, 255, 60], [255, 255, 0], [255, 60, 40], [40, 130, 255], [255, 255, 255]];
@@ -86,7 +93,21 @@ pub(crate) fn contrast_colour(map: Colormap) -> Color32 {
 /// and from the colours chosen before it. Chosen one at a time from a grid over the sRGB colours,
 /// kept light enough to read, so the first colours don't change when more are asked for. Draw
 /// each with a thin outline (`shapes::outline_colour`) for the contrast colour alone can't give.
+/// The longest list asked for of each map and direction is kept, and a shorter one is its start.
 pub(crate) fn contrast_colours(map: Colormap, n: usize) -> Vec<Color32> {
+    static KEPT: std::sync::Mutex<Vec<Vec<Color32>>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.is_empty() {
+        kept.resize(Colormap::gpu_rows() as usize, Vec::new());
+    }
+    let list = &mut kept[map.gpu_row() as usize];
+    if list.len() < n {
+        *list = find_contrast_colours(map, n);
+    }
+    list[..n].to_vec()
+}
+
+fn find_contrast_colours(map: Colormap, n: usize) -> Vec<Color32> {
     let lut = map.lut();
     let mut avoid: Vec<[f32; 3]> = (0..32).map(|i| oklab(lut[i * (lut.len() - 1) / 31])).collect();
     const STEPS: [u8; 5] = [0, 64, 128, 192, 255];
@@ -355,6 +376,18 @@ mod tests {
                     let d = ((q[i][0] - q[j][0]).powi(2) + (q[i][1] - q[j][1]).powi(2) + (q[i][2] - q[j][2]).powi(2)).sqrt();
                     assert!(d > 0.1, "{}: colours {i} and {j} are close ({d})", m.name());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn kept_contrast_colours_are_the_ones_worked_out() {
+        for m in Colormap::all().flat_map(|m| [m, m.with_reversed(true)]) {
+            // Asked for twice, and in a longer list after a shorter one and the other way round.
+            assert_eq!(contrast_colour(m), find_contrast_colour(m), "{}", m.key());
+            assert_eq!(contrast_colour(m), find_contrast_colour(m), "{}", m.key());
+            for n in [3, 1, 6, 0, 4] {
+                assert_eq!(contrast_colours(m, n), find_contrast_colours(m, n), "{} {n}", m.key());
             }
         }
     }
