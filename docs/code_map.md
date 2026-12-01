@@ -42,7 +42,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Undo and Redo, each image its own history | `history.rs` |
 | Tables saved as CSV | `out/csv_out.rs` |
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
-| Colour, gamma and limits, and the Display section | `picture/display.rs`, colour map picker in `picture/cmap_picker.rs` |
+| Colour, gamma and limits, and the Display section | `picture/display.rs`, colour map picker in `picture/cmap_picker.rs`; the limits and scale an image or an FFT is drawn with, for the screen, saving and export alike (`image_limits`, `fft_limits`), in `out/pane_export.rs` |
 | The GPU image view and its shader | `picture/view.rs`; the shader and its numbers in `picture/view/shader.rs`, which `draw_speed` builds too |
 | Colours, spacing and fonts | `style.rs` |
 | Saving and exporting | `out/save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `out/pane_export.rs`; File › Export video in `out/video_out.rs`, File › Export figure in `out/figure.rs` |
@@ -62,6 +62,8 @@ top are the window itself and what several panels share; `dev/` is the dev build
   the engine (the view a layer opens on, links between layers, carrying to another image), or
   window code in the filter's own file with an entry in `filters/filter_ui.rs`.
 - Don't copy a frame of a series on the window's thread: hand it on as `Plane::frame_of`.
+- A value is turned into a colour by `fsb_engine::Look` (or the shader), never by sums written
+  where the picture is made: then every picture matches the screen.
 - Work the window waits for runs as a `Task` (`engine/src/task.rs`), and a file dialog through
   `jobs::ask`, so the window is woken when the answer comes. Threads that serve many requests
   (folder listing, remembered settings, the clipboard) keep their own.
@@ -113,6 +115,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | A series as a video: the frames drawn as on screen and handed to a `Sink` per format (GIF, MP4, PNG frames), the GIF writer and its palette | `engine/src/export/series.rs`, `save/src/video.rs`; tests in `engine/tests/video_export.rs` |
 | MP4 (the `mp4` feature): RGB to YUV, x264 through a small C file, and the MP4 itself with its index first; finding and linking x264 | `save/src/mp4.rs`, `save/src/x264_shim.c`, `save/build.rs`; tests in `save/tests/mp4.rs` |
 | Colour maps: one table that the screen, PNG files and the clipboard all read, written by `scripts/make_colormaps.py` from the installed `cmasher` and `matplotlib`. A map's position is its permanent number, so new maps only go at the end | `colormaps/` |
+| How a value becomes a colour (`Look`: the map, the limits, gamma, and plain, log or about zero): on the graphics card for the image views, and the same sums on the processor for saved PNGs, videos, the clipboard and every picture the window makes itself (the 4D pattern, Noise2Void's live picture, component maps and pictures, Strain's maps) | The shader in `app/src/picture/view/shader.rs` and `colormaps/src/look.rs`, which must change together; `colormaps/tests/old_copies.rs` compares `Look` with the separate copies it replaced |
 | Programs that check or time the engine on real files, with no window (each file's first lines say how to run it; `cargo run --release -p fsb_devtools --bin <name>`) | `devtools/src/bin/`: reading `info`, `all_tags`, `meta_scan`, `dm_stack_cal`, `read_speed_check`, `big_image_check` (a large image's open, read and thumbnails); filters `layers_bench`, `layers_dump`, `fft_edges`, `fft_speed`, `mains_eval`, `scanline_eval`; lattices `columns_check`, `lattice_check`, `lattice_search_check`, `gpa_check`; 4D `fourd_check`, `fourd_reduce_check`, `fourd_ui_costs`, `ssb_check`, `fourd_full_check`, `packed_check`; saving `export_check`; spectra `spectrum_check` (and `verify/engine/spectrum_check.py`, which compares its output with HyperSpy), `spectrum_files_check` (EDS and DM; `verify/engine/spectrum_files_check.py` compares with RosettaSciIO and HyperSpy); PCA `pca_tool`; saving `roundtrip`; the graphics card's products `gpu_speed` |
 | Timing the window's drawing on the graphics card, and a filter on the card against the processor | `devtools/src/bin/`: `draw_speed`, `gpu_compare` |
 | Tests | Each crate's `tests/`; checks against the Python app, HyperSpy and other readers in `verify/` at the top of the project (one line each in its README) and `n2v_train/check/` |
