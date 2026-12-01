@@ -87,7 +87,7 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
         data: Arc::new(data),
         layers,
         finished: vec![None; held],
-        look: Look { colormap: fsb_engine::Colormap::GREY, lo: 0.0, hi: 1.0, gamma: 1.0, scale_bar: false, percentiles: None },
+        look: Look { look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0), scale_bar: false, percentiles: None },
         threads: 2,
         made: None,
         pixel_size: None,
@@ -263,10 +263,8 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         finished: vec![None],
         total_frames: 1,
         shows_processed: true,
-        colormap: fsb_engine::Colormap::GREY,
-        lo: 0.0,
-        hi: 1.0,
-        gamma: 1.0,
+        look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
+        unseen: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 0.0),
         percentiles: (1.0, 99.0),
         threads: 2,
         made: None,
@@ -303,7 +301,7 @@ fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
     let (lo, hi) = (100.0f32, 157.0f32);
     for m in [Colormap::GREY, Colormap::INFERNO, Colormap::TORCH, Colormap::TORCH.with_reversed(true), Colormap::from_key("ember_r").unwrap()] {
         let mut r = request(&file, &d.join("unused.png"), 1, Format::Clipboard, None);
-        r.look = Look { colormap: m, lo, hi, gamma: 1.0, scale_bar: false, percentiles: None };
+        r.look = Look { look: fsb_engine::Look::plain(m, lo, hi), scale_bar: false, percentiles: None };
         let im = run(&r).unwrap().image.expect("a picture for the clipboard");
         assert_eq!((im.width, im.height), (W, H));
         let row = &table[(m.gpu_row() * GPU_WIDTH * 4) as usize..][..(GPU_WIDTH * 4) as usize];
@@ -316,6 +314,41 @@ fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
             }
         }
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_saved_picture_follows_a_log_scale_and_a_signed_result_s_map() {
+    use fsb_engine::{Colormap, Mode};
+    let d = folder("modes");
+    let file = d.join("in.emd");
+    write_emd(&file, 1, false);
+    let picture = |look: fsb_engine::Look, percentiles: Option<(f64, f64)>| {
+        let mut r = request(&file, &d.join("unused.png"), 1, Format::Clipboard, None);
+        r.look = Look { look, scale_bar: false, percentiles };
+        run(&r).unwrap().image.expect("a picture for the clipboard")
+    };
+    // Every pixel in the colour the screen gives its value.
+    let same = |im: &fsb_save::render::RgbaImage, look: fsb_engine::Look, what: &str| {
+        for y in 0..H {
+            for x in 0..W {
+                assert_eq!(&im.rgba[(y * W + x) * 4..][..3], &look.rgb(pixel(0, y, x) + 100.0), "{what} at {x},{y}");
+            }
+        }
+    };
+    // A log scale on screen: the limits are log10 of black and white.
+    let log = fsb_engine::Look { map: Colormap::TORCH, lo: 2.0, hi: 2.2, gamma: 0.8, mode: Mode::Log };
+    let im = picture(log, None);
+    same(&im, log, "log");
+    let plain = picture(fsb_engine::Look { lo: 100.0, hi: 10f32.powf(2.2), mode: Mode::Plain, ..log }, None);
+    assert_ne!(im.rgba, plain.rgba, "a log picture is not the plain one");
+    // A signed result: about zero in its diverging map.
+    let signed = fsb_engine::Look { map: Colormap::ICEBURN, lo: -140.0, hi: 140.0, gamma: 1.0, mode: Mode::Diverging };
+    same(&picture(signed, None), signed, "about zero");
+    // Not on screen: the limits come from the data, on the log scale all the same.
+    let unseen = fsb_engine::Look { map: Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, mode: Mode::Log };
+    let (lo, hi) = fsb_engine::Look::log_limits(100.0, 157.0);
+    same(&picture(unseen, Some((0.0, 100.0))), fsb_engine::Look { lo, hi, ..unseen }, "log at percentiles");
     let _ = std::fs::remove_dir_all(&d);
 }
 

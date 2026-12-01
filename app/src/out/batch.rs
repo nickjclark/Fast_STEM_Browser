@@ -245,16 +245,10 @@ impl App {
         }
     }
 
-    /// How Batch saves pictures: the colour map and contrast on screen.
+    /// How Batch saves pictures: the image's colour map, gamma and scale (plain or log), with
+    /// each file's limits at the percentiles on screen.
     pub(crate) fn batch_look(&self) -> Look {
-        Look {
-            colormap: self.disp.image.cmap,
-            lo: 0.0,
-            hi: 0.0,
-            gamma: self.disp.image.gamma,
-            scale_bar: true,
-            percentiles: Some((self.disp.image.lo_pct as f64, self.disp.image.hi_pct as f64)),
-        }
+        Look { look: self.unseen_look(), scale_bar: true, percentiles: Some((self.disp.image.lo_pct as f64, self.disp.image.hi_pct as f64)) }
     }
 
     /// Threads for saving: half the processor's.
@@ -315,7 +309,7 @@ mod tests {
         files.push(dir.join("missing.tif"));
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
-        let look = Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
+        let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
         let plan = Plan { files, layers, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 } };
         let p = run_to_end(plan);
         assert_eq!((p.done, p.total), (3, 3));
@@ -363,7 +357,7 @@ mod tests {
         let model = Model::new("trained on im0.tif".into(), stand_in::model_file(&meta), meta);
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
-        let look = Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
+        let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
         let plan = Plan { files, layers, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 } };
         let p = run_to_end(plan);
         let cmds = stand_in::commands(&log);

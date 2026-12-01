@@ -786,8 +786,9 @@ alone, to the clipboard.
   offered for any data that isn't 32-bit float already; `uint16, scaled` (the data's range spread over 0 to 65535) for data
   that isn't 8- or 16-bit already. The loss is the rounding error (root mean square) as a share of
   the image's spread of values, estimated from a sample of the frame shown (scaled to 16 bits, a
-  series uses the range of every frame, so it can lose more than shown). **PNG** and the clipboard use the colour map and contrast
-  on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
+  series uses the range of every frame, so it can lose more than shown). **PNG** and the clipboard use the colour map, contrast,
+  gamma and scale (linear or log) on screen and the current frame; Strain's strains and rotation
+  keep their own map, centred on zero. PNG can have a scale bar, drawn as on screen (below).
 - **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
   save leaves nothing behind. Each output keeps the files it has already written, and says how
   many ("Cancelled (3 of 8 saved)").

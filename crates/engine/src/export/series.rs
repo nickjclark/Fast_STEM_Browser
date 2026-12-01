@@ -245,7 +245,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
     // Before any frame is made, so a name in use stops it at once.
     let mut sink = match o.format {
         VideoFormat::Gif => {
-            let palette = Palette::for_colormap(r.look.colormap.lut());
+            let palette = Palette::for_colormap(r.look.look.map.lut());
             let file = GifFile::create(&r.path, r.if_exists, w, h, &palette, gif_delay(o.fps)).map_err(err)?;
             let real = 100.0 / gif_delay(o.fps) as f64;
             if (real - o.fps).abs() > 0.05 * o.fps {
@@ -277,11 +277,10 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
     let say = |done: usize, what: &str| *status.lock().unwrap() = (done as f64 / list.len() as f64, what.to_string());
     say(0, "Making frame 1");
     let first = maker.frame(list[0])?;
-    let (lo, hi) = match r.look.percentiles {
-        Some((low, high)) => render::percentiles(&first, low, high).map_err(err)?,
-        None => (r.look.lo, r.look.hi),
-    };
-    let opt = RenderOptions { colormap: r.look.colormap, contrast: Contrast::Range { min: lo, max: hi }, gamma: r.look.gamma as f64, scale_bar: bar, frame: 0 };
+    // Every frame with the limits of the first.
+    let opt = r.look.options(bar);
+    let limits = opt.look(&first).map_err(err)?;
+    let opt = RenderOptions { contrast: Contrast::Range { min: limits.lo, max: limits.hi }, ..opt };
     let draw = |f: usize, d: &[f32]| -> Result<RgbaImage, String> {
         let mut s = Signal::image("frame", h, w, d);
         if !src.x.unit.is_empty() {

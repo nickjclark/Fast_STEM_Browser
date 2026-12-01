@@ -275,6 +275,13 @@ impl App {
         }
     }
 
+    /// How an image that isn't on screen is coloured when saved: the image's own map, gamma and
+    /// scale, plain or log. Its limits come from the data saved.
+    pub(crate) fn unseen_look(&self) -> fsb_engine::Look {
+        let l = self.disp.image;
+        fsb_engine::Look { map: l.cmap, lo: 0.0, hi: 0.0, gamma: l.gamma, mode: if l.log { fsb_engine::Mode::Log } else { fsb_engine::Mode::Plain } }
+    }
+
     /// Copy what is selected now: the image, frame, channel, layers and how it looks.
     pub(crate) fn capture(&mut self) -> Option<Capture> {
         let s = self.shown_for_save()?;
@@ -282,7 +289,9 @@ impl App {
         let info = ImageInfo::of(&s);
         let base = self.layers.base_image(&s);
         let d = self.layers.display_stats(&base);
-        let (lo, hi) = (d.percentile(self.disp.image.lo_pct as f64), d.percentile(self.disp.image.hi_pct as f64));
+        // As the main view colours it: on a log scale if that is on, about zero in its own map
+        // for a signed result.
+        let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
         let cores = self.args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
         Some(Capture {
             file: s.path.clone(),
@@ -296,10 +305,8 @@ impl App {
             finished: self.layers.finished_frames(s.nframes),
             total_frames: s.meta.frames.max(s.nframes),
             shows_processed: self.layers.showing_processed(),
-            colormap: self.disp.image.cmap,
-            lo,
-            hi,
-            gamma: self.disp.image.gamma,
+            look,
+            unseen: self.unseen_look(),
             percentiles: (self.disp.image.lo_pct as f64, self.disp.image.hi_pct as f64),
             threads: (cores / 2).max(1),
             // A 4D file's image is made from its patterns: saved from memory, under its name.

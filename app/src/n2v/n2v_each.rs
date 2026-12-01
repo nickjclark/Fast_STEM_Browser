@@ -266,7 +266,7 @@ mod tests {
         let (s, log) = stand_in::session(0);
         let s = Arc::new(s);
         let settings = Settings { steps: 10, crop: 80, holdout: 0.0, ..Default::default() };
-        let look = fsb_engine::export::Look { colormap: fsb_engine::Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) };
+        let look = fsb_engine::export::Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
         let to = SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 };
         let work = Work::Files { files, channel: Box::new(|_: &std::path::Path| 0) };
         let s2 = s.clone();

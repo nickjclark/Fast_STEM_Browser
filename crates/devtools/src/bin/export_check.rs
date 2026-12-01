@@ -36,7 +36,7 @@ fn main() {
     let layers = if what == What::Processed { vec![Layer::new(Registry::builtin().get("gaussian").unwrap(), &info)] } else { vec![] };
     let mut sorted: Vec<f32> = data[..im.w * im.h].iter().step_by(7).copied().collect();
     sorted.sort_by(f32::total_cmp);
-    let look = Look { colormap: fsb_engine::Colormap::INFERNO, lo: sorted[sorted.len() / 200], hi: sorted[sorted.len() * 199 / 200], gamma: 1.0, scale_bar: true, percentiles: None };
+    let look = Look { look: fsb_engine::Look::plain(fsb_engine::Colormap::INFERNO, sorted[sorted.len() / 200], sorted[sorted.len() * 199 / 200]), scale_bar: true, percentiles: None };
     let r = Request {
         path: out,
         if_exists: IfExists::Refuse,
