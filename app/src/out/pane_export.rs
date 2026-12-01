@@ -5,8 +5,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::{Area, FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
-use fsb_engine::{Look, Mode, fmt_len, nice_scalebar};
+use fsb_engine::layers::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
+use fsb_engine::{Look, Mode, nice_scalebar};
 use eframe::egui::{Color32, Pos2, Rect, vec2};
 use fsb_save::IfExists;
 use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
@@ -340,6 +340,13 @@ fn paint_on_canvas(c: &mut Canvas, to_out: &dyn Fn([f64; 2]) -> [f64; 2], scale:
                 let (p, q) = (to_out(*a), to_out(*b));
                 c.picture([p[0].min(q[0]), p[1].min(q[1])], [p[0].max(q[0]), p[1].max(q[1])], image.size, &image.rgba);
             }
+            Mark::Handle { between, colour } => {
+                let (p, q) = (to_out(between[0]), to_out(between[1]));
+                let (x, y) = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0);
+                for (half, (colour, alpha)) in [(4.0 * scale, (solid(outline_colour(*colour)).0, OUTLINE)), (3.0 * scale, solid(*colour))] {
+                    c.rect(x - half, y - half, x + half, y + half, colour, alpha);
+                }
+            }
         }
     }
 }
@@ -434,10 +441,9 @@ pub struct ImagePanel {
     pub nm_per_px: Option<f64>,
     pub marks: Vec<MarkShot>,
     pub across: bool,
-    /// The FFT region, and whether it is the disc inside the square.
-    pub region: Option<(Area, bool)>,
     pub measures: Vec<MeasureShot>,
-    /// What else the tools draw over it (Strain's reference area), in image pixels.
+    /// What else the tools draw over it (the FFT region, Strain's reference area), in image
+    /// pixels.
     pub overlay: Vec<Mark>,
 }
 
@@ -611,9 +617,6 @@ fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> Rgb
     let out_per_px = 1.0 / per_out;
     let scale = overlay_scale(w, h);
     let mut c = Canvas { im: &mut im };
-    if let Some((a, round)) = p.region {
-        draw_region(&mut c, p, a, round, out_per_px, scale);
-    }
     paint_on_canvas(&mut c, &|q| [(q[0] - p.crop[0]) * out_per_px, (q[1] - p.crop[1]) * out_per_px], scale, &p.overlay);
     draw_rulers(&mut c, p, frame, out_per_px, scale);
     draw_measures(&mut c, p, out_per_px, scale);
@@ -802,40 +805,6 @@ fn draw_measures(c: &mut Canvas, p: &ImagePanel, out_per_px: f64, scale: f64) {
         let (_, th) = text_size(&m.label, size);
         c.label(label_at[0] + 6.0 * scale, label_at[1] - th / 2.0, size, &m.label, m.colour);
     }
-}
-
-/// The FFT region, in the colour picked against the colour map, as on screen.
-fn draw_region(c: &mut Canvas, p: &ImagePanel, a: Area, round: bool, out_per_px: f64, scale: f64) {
-    let k = crate::filters::layer_views::contrast_colour(p.colours.map);
-    let colour = [k.r(), k.g(), k.b()];
-    let x0 = (a.x0 as f64 - p.crop[0]) * out_per_px;
-    let y0 = (a.y0 as f64 - p.crop[1]) * out_per_px;
-    let (x1, y1) = (x0 + a.w as f64 * out_per_px, y0 + a.h as f64 * out_per_px);
-    let width = (1.2 * scale).max(1.0);
-    let half = 3.5 * scale;
-    if round {
-        let (centre, r) = ([(x0 + x1) / 2.0, (y0 + y1) / 2.0], (x1 - x0) / 2.0);
-        c.circle(centre, r, width + 2.0, [0, 0, 0]);
-        c.circle(centre, r, width, colour);
-        for q in [[centre[0], y0], [centre[0], y1], [x0, centre[1]], [x1, centre[1]]] {
-            c.rect(q[0] - half, q[1] - half, q[0] + half, q[1] + half, colour, 1.0);
-        }
-    } else {
-        for (u, v) in [([x0, y0], [x1, y0]), ([x1, y0], [x1, y1]), ([x1, y1], [x0, y1]), ([x0, y1], [x0, y0])] {
-            c.line(u, v, width + 2.0, [0, 0, 0], 0.6);
-            c.line(u, v, width, colour, 1.0);
-        }
-        for q in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
-            c.rect(q[0] - half, q[1] - half, q[0] + half, q[1] + half, colour, 1.0);
-        }
-    }
-    let mut text = if round { format!("{} px", a.w) } else { format!("{} x {} px", a.w, a.h) };
-    if let Some(nm) = p.nm_per_px {
-        text += &format!(", {}", fmt_len(a.w as f64 * nm, "nm"));
-    }
-    let size = text_scale(scale);
-    let (_, th) = text_size(&text, size);
-    c.label(x0.max(2.0), (y0 - th - 11.0 * scale).max(2.0), size, &text, [255, 255, 255]);
 }
 
 /// A point along and across a ruler, in image pixels.
@@ -1167,12 +1136,13 @@ impl App {
         // Measuring and rulers are in the result's pixels: not on a version of another size.
         let tools = crate::picture::main_view::same_frame(&at, &self.layers.frame_info(Which::Final, &raw));
         let marks = if self.marks.rulers && tools { self.marks_image().map_or_else(Vec::new, |i| self.marks.shots(i)) } else { Vec::new() };
-        let region = self.region.on.then(|| (self.region.area(iw, ih, nm), self.region.round));
         let scale = at.scale.map(|s| (s, at.unit.clone()));
         let measures = if tools { self.measure_shots(&pixels, pixels.nm_per_px) } else { Default::default() };
-        // Strain's reference area, which is drawn in the main area only.
-        let overlay = self.gpa_reference_marks(iw, ih).filter(|_| in_main).map_or_else(Vec::new, |k| k.kept());
-        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, zoom: view.zoom as f64, colours, scale, nm_per_px: pixels.nm_per_px, marks, across: self.marks.across, region, measures, overlay };
+        // What the tools draw, in the screen's order: the FFT region, then Strain's reference
+        // area, which is in the main area only.
+        let mut overlay = self.region_marks(iw, ih, pixels.nm_per_px).map_or_else(Vec::new, |k| k.kept());
+        overlay.extend(self.gpa_reference_marks(iw, ih).filter(|_| in_main).map_or_else(Vec::new, |k| k.kept()));
+        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, zoom: view.zoom as f64, colours, scale, nm_per_px: pixels.nm_per_px, marks, across: self.marks.across, measures, overlay };
         Ok(Panel { picture: Picture::Image(picture), label: panel_label(which) })
     }
 
@@ -1374,7 +1344,6 @@ mod tests {
                 nm_per_px: None,
                 marks: Vec::new(),
                 across: false,
-                region: None,
                 measures: Vec::new(),
                 overlay: Vec::new(),
             }),
@@ -1548,6 +1517,7 @@ mod tests {
             Mark::Cross { at: b, arm: 6.0, diagonal: true, pen: Pen { width: 1.2, colour: RED, outline: Some(2.4) } },
             Mark::Text { at: b, anchor: eframe::egui::Align2::RIGHT_BOTTOM, text: "12 px".into(), size: 12.0, colour: RED },
             Mark::Label { at: a, text: "0.21 nm".into(), size: 11.5, colour: Color32::WHITE, place: Place::UpRight { by: 12.0 }, frame },
+            Mark::Handle { between: [a, b], colour: RED },
         ];
         for m in marks {
             let mut p = image_panel_of(100, 100, [0.0, 0.0, 100.0, 100.0]);

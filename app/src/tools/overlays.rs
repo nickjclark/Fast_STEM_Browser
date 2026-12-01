@@ -15,6 +15,7 @@ use crate::picture::fft_pane::FftView;
 
 pub(crate) mod scene;
 pub(crate) mod shapes;
+use self::scene::{Marks, OnScreen};
 use crate::picture::pane::PanZoom;
 use crate::picture::polar_view::PolarView;
 
@@ -51,8 +52,13 @@ impl App {
     /// Drawn over the image, in this order. `shown` is `None` while the pane's version has no
     /// picture yet.
     pub(crate) fn image_tools_draw(&mut self, ui: &egui::Ui, pane: &ImagePane, shown: Option<Shown>) {
-        self.draw_region(ui, pane.rect, pane.view, pane.w, pane.h, pane.nm_per_px);
-        self.gpa_reference_draw(ui, pane);
+        let painter = ui.painter_at(pane.rect);
+        let mut marks = Marks::default();
+        marks.append(self.region_marks(pane.w, pane.h, pane.nm_per_px).unwrap_or_default());
+        // Strain's reference area is in the main area only.
+        marks.append(self.gpa_reference_marks(pane.w, pane.h).filter(|_| pane.main).unwrap_or_default());
+        let to = OnScreen { point: &|p| pane.view.to_screen(pane.rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * pane.view.zoom as f64) as f32, pane: pane.rect };
+        scene::paint_on_screen(&painter, &to, marks.all());
         // Rulers read the pixels under them, so they need this version's own.
         if let Some(s) = &shown {
             self.draw_rulers(ui, pane.rect, pane.view, s.side, s.plane, s.pixels, pane.nm_per_px);

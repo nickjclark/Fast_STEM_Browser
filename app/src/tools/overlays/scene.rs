@@ -97,6 +97,9 @@ pub enum Mark {
     Label { at: [f64; 2], text: String, size: f32, colour: Color32, place: Place, frame: LabelBox },
     /// A picture filling the upright rectangle between two opposite corners.
     Picture { a: [f64; 2], b: [f64; 2], image: Pic },
+    /// A small square to drag by, halfway between two points (the same point twice puts it
+    /// there): 6 points across, with a thin edge.
+    Handle { between: [[f64; 2]; 2], colour: Color32 },
 }
 
 /// What a tool draws, in the order it draws it. Each mark is either kept, so it goes into
@@ -124,6 +127,12 @@ impl Marks {
         }
     }
 
+    /// Another tool's marks, after these.
+    pub fn append(&mut self, more: Marks) {
+        self.all.extend(more.all);
+        self.kept.extend(more.kept);
+    }
+
     /// Everything, for the screen.
     pub fn all(&self) -> &[Mark] {
         &self.all
@@ -145,6 +154,11 @@ pub fn shape(kind: ShapeKind, pts: &[[f64; 2]], colour: Color32, width: f32, ope
         ],
         _ => vec![Mark::Poly { pts: shapes::outline(kind, pts), closed: !open, pen: Pen::outlined(width, colour) }],
     }
+}
+
+/// The shape's handles, as `shapes::draw` draws them.
+pub fn handles(kind: ShapeKind, pts: &[[f64; 2]], colour: Color32) -> Vec<Mark> {
+    shapes::handles(kind, pts).into_iter().map(|h| Mark::Handle { between: [h, h], colour }).collect()
 }
 
 /// How a pane puts its picture on screen.
@@ -229,16 +243,21 @@ pub fn paint_on_screen(painter: &egui::Painter, to: &OnScreen, marks: &[Mark]) {
             Mark::Picture { a, b, image } => {
                 painter.image(image.texture, Rect::from_min_max(pt(*a), pt(*b)), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
+            Mark::Handle { between, colour } => {
+                let r = Rect::from_center_size(Rect::from_min_max(pt(between[0]), pt(between[1])).center(), egui::vec2(6.0, 6.0));
+                painter.rect_filled(r.expand(1.0), 1.0, outline_colour(*colour));
+                painter.rect_filled(r, 1.0, *colour);
+            }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The shapes egui is handed by `paint`, on a pane 400 by 300 points.
-    fn handed(paint: impl Fn(&egui::Painter, Rect)) -> Vec<egui::Shape> {
+    pub(crate) fn handed(paint: impl Fn(&egui::Painter, Rect)) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
         let pane = Rect::from_min_size(Pos2::new(20.0, 10.0), egui::vec2(400.0, 300.0));
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 500.0))), ..Default::default() };
@@ -271,6 +290,23 @@ mod tests {
                 let old = handed(|painter, pane| shapes::draw(painter, kind, &pts, &|p| to_screen(pane, p), colour, 1.4, open, false));
                 assert!(!old.is_empty());
                 assert_eq!(painted(&shape(kind, &pts, colour, 1.4, open)), old, "{kind:?}, open {open}");
+            }
+        }
+    }
+
+    #[test]
+    fn handles_are_painted_as_shapes_draw_paints_them() {
+        let cases = [
+            (ShapeKind::Rect, vec![[10.0, 12.0], [60.5, 40.25]]),
+            (ShapeKind::Circle, vec![[50.0, 50.0], [70.0, 61.0]]),
+            (ShapeKind::Polygon, vec![[10.0, 10.0], [90.0, 20.0], [40.0, 80.0]]),
+        ];
+        for (kind, pts) in cases {
+            for colour in [RED, Color32::from_rgb(20, 20, 90)] {
+                let old = handed(|painter, pane| shapes::draw(painter, kind, &pts, &|p| to_screen(pane, p), colour, 1.4, false, true));
+                let mut marks = shape(kind, &pts, colour, 1.4, false);
+                marks.extend(handles(kind, &pts, colour));
+                assert_eq!(painted(&marks), old, "{kind:?}");
             }
         }
     }
