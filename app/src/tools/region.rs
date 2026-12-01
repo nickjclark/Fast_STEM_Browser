@@ -198,7 +198,8 @@ impl App {
     }
 }
 
-/// What the region draws, in image pixels. All of it is kept for pictures.
+/// What the region draws, in image pixels. Pictures keep its outline and label; its handles are
+/// for the mouse, and on screen only.
 fn marks_of(a: Area, round: bool, colour: Color32, nm_per_px: Option<f64>) -> Marks {
     let (x0, y0, x1, y1) = (a.x0 as f64, a.y0 as f64, (a.x0 + a.w) as f64, (a.y0 + a.h) as f64);
     let mut out = Marks::default();
@@ -207,12 +208,12 @@ fn marks_of(a: Area, round: bool, colour: Color32, nm_per_px: Option<f64>) -> Ma
         out.add(true, scene::shape(ShapeKind::Circle, &[c, [x1, c[1]]], colour, 1.4, false));
         // The grips are the square's edges, where they touch the disc.
         for between in [[[x0, y0], [x1, y0]], [[x0, y1], [x1, y1]], [[x0, y0], [x0, y1]], [[x1, y0], [x1, y1]]] {
-            out.keep(Mark::Handle { between, colour });
+            out.live(Mark::Handle { between, colour });
         }
     } else {
         let corners = [[x0, y0], [x1, y1]];
         out.add(true, scene::shape(ShapeKind::Rect, &corners, colour, 1.4, false));
-        out.add(true, scene::handles(ShapeKind::Rect, &corners, colour));
+        out.add(false, scene::handles(ShapeKind::Rect, &corners, colour));
     }
     let mut text = if round { format!("{} px", a.w) } else { format!("{} x {} px", a.w, a.h) };
     if let Some(nm) = nm_per_px {
