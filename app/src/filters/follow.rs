@@ -154,6 +154,11 @@ impl Follow {
         Follow { on: true, ..Default::default() }
     }
 
+    /// The image `arrive` was last told of: the one the next image's copies are made from.
+    pub fn last_image(&self) -> Option<ImageId> {
+        self.last.as_ref().map(|x| x.0)
+    }
+
     /// The image on screen has changed. With the option on, give it copies of the layers of the
     /// image before it, unless it has a stack of its own. `has_run` says a slow layer has run.
     pub fn arrive(&mut self, stacks: &mut HashMap<ImageId, Stack>, to: ImageId, info: &ImageInfo, now: Instant, has_run: &dyn Fn(u64) -> bool) {

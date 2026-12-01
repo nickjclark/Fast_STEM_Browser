@@ -147,7 +147,7 @@ impl App {
     /// The selected layer is switched off, so its own views have nothing current to show.
     fn selected_off(&self) -> bool {
         let Some(id) = self.layers.selected_one() else { return false };
-        self.layers.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == id)).is_some_and(|l| !l.on)
+        self.layers.active_stack().is_some_and(|st| st.layers.iter().any(|l| l.id == id && !l.on))
     }
 
     /// The label over the main area in a view of the layer's own, if it is one.

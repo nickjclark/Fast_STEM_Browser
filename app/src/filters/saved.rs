@@ -135,7 +135,7 @@ impl LayerPanel {
             return w.raw.clone();
         }
         let Some(src) = self.source.as_ref() else { return Json::Null };
-        match self.stacks.get(&(src.id.0, src.id.1)).filter(|s| !s.layers.is_empty()) {
+        match self.stack((src.id.0, src.id.1)).filter(|s| !s.layers.is_empty()) {
             Some(st) => layers_json(&src.path, &st.layers, build_stamp()),
             None => Json::Null,
         }
