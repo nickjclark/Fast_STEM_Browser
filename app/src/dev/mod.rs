@@ -6,7 +6,8 @@
 //! `dev_input`, `dev_frame_start` and `dev_frame_end` calls, `window_options`, `note_rect` and
 //! `trace`. The checks that read a part of the window's own state are kept beside that part, each
 //! behind one `cfg` line: `filters/scripts.rs`, `tools/measure_ui/scripts.rs`,
-//! `out/save_ui/scripts.rs` and `fourd/bench.rs`, and the readers `spectrum_settled` and `Gpu::forget`. Without the
+//! `out/save_ui/scripts.rs` and `fourd/bench.rs`, and the readers `spectrum_settled`, `fourd_settled`,
+//! `video_settled` and `Gpu::forget`. Without the
 //! feature, `off.rs` stands in for this module: the same hooks, doing nothing.
 
 use super::*;
@@ -109,7 +110,7 @@ impl App {
 
 /// The window's options: a timing run measures real frame times, not the monitor's refresh.
 pub(crate) fn window_options(a: &args::DevArgs, opts: &mut eframe::NativeOptions) {
-    if a.timed() {
+    if a.timed() || a.unpaced {
         opts.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
 }
@@ -123,14 +124,47 @@ pub(crate) fn note_rect(name: impl Display, r: egui::Rect) {
 
 pub(crate) struct Shot {
     pub(crate) path: PathBuf,
+    /// Frames drawn in a row with everything ready, and when the first of them was.
     pub(crate) frames_ready: u32,
+    pub(crate) ready_since: Option<Instant>,
+    /// When the wait began, for its limit.
+    pub(crate) started: Instant,
     pub(crate) asked: bool,
     pub(crate) done: Arc<AtomicBool>,
 }
 
 impl Shot {
     pub(crate) fn new(path: PathBuf) -> Self {
-        Shot { path, frames_ready: 0, asked: false, done: Arc::new(AtomicBool::new(false)) }
+        Shot { path, frames_ready: 0, ready_since: None, started: Instant::now(), asked: false, done: Arc::new(AtomicBool::new(false)) }
+    }
+}
+
+/// With everything ready, the screenshot waits this many frames more, and at least this long:
+/// with no screen connected the frames aren't held to its rate and pass in moments, while a panel
+/// sliding shut takes the time it takes.
+const SHOT_FRAMES: u32 = 15;
+const SHOT_STILL: Duration = Duration::from_millis(300);
+/// The screenshot is taken after this long whatever is still going on, with a line saying what.
+const SHOT_LIMIT: Duration = Duration::from_secs(60);
+
+/// What the screenshot does this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ShotNow {
+    Wait,
+    Take,
+    /// Take it although something never became ready.
+    GiveUp,
+}
+
+/// `frames` drawn in a row with everything ready, the first of them `still` ago (none: something
+/// isn't ready), `waited` since the start.
+fn shot_now(frames: u32, still: Option<Duration>, waited: Duration) -> ShotNow {
+    if still.is_some_and(|t| frames > SHOT_FRAMES && t >= SHOT_STILL) {
+        ShotNow::Take
+    } else if waited >= SHOT_LIMIT {
+        ShotNow::GiveUp
+    } else {
+        ShotNow::Wait
     }
 }
 
@@ -150,25 +184,69 @@ pub(crate) fn save_png(path: &Path, img: &egui::ColorImage) {
 }
 
 impl App {
-    /// Take the screenshot once the visible thumbnails are final and the image is drawn.
-    pub(crate) fn shot_step(&mut self, ctx: &egui::Context) {
-        let spec_ready = self.spectrum_settled();
-        let Some(s) = &mut self.dev.shot else { return };
-        if s.done.load(Ordering::Relaxed) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
+    /// What the screenshot is still waiting for, in the words of its message: nothing once the
+    /// picture is final.
+    fn shot_waiting(&self) -> Vec<&'static str> {
+        // Nothing to wait for: no folder open, or one with no images.
+        if self.sel.is_none() && !self.loading && self.order.is_empty() {
+            return Vec::new();
         }
         let vis_ready = !self.view_rows.is_empty()
             && self.visible.clone().all(|q| {
                 self.order.get(q).map(|&i| &self.files[i]).is_some_and(|e| e.online || self.tiles.get(&e.key).is_some_and(|t| t.err.is_some() || (t.tex.is_some() && t.tex_stage == Stage::Final)))
             });
-        let img_ready = self.pending.is_none() && !self.order.is_empty() && self.layers.settled() && !self.layers.tool_busy() && self.fft.settled() && spec_ready;
-        // Nothing to wait for: no folder open, or one with no images.
-        let nothing = self.sel.is_none() && !self.loading && self.order.is_empty();
-        if (vis_ready && img_ready) || nothing {
-            s.frames_ready += 1;
+        // The selected file's image on screen: a series with every frame read and on the
+        // graphics card, and its filters run on all of them.
+        let shown = self.shown.as_ref().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel);
+        let on_card = |s: &Arc<Loaded>| !self.gpu.busy.load(Ordering::Relaxed) && self.gpu.cache.lock().unwrap().get(&picture::view::gpu_id(s)).is_some_and(|g| g.nframes == s.nframes);
+        // The profiles under an FFT in the main area are made after it, in the background.
+        let profiles = self.drawn.iter().all(|(part, rect, in_main)| match part {
+            picture::compare::Part::Fft(w) if picture::fft_pane::picture_and_strip(*rect, *in_main).1.is_some() => self.fft.shown_of(*w).is_none_or(|m| m.polar().is_some() || m.polar_impossible()),
+            _ => true,
+        });
+        [
+            (vis_ready, "the thumbnails"),
+            (self.pending.is_none() && !self.order.is_empty(), "the image"),
+            (shown.is_none_or(|s| s.complete), "the series' frames to be read"),
+            (shown.is_none_or(on_card), "the copy to the graphics card"),
+            (self.layers.settled() && !self.layers.tool_busy(), "the filters"),
+            (shown.is_none_or(|s| self.layers.video_settled(s)), "the filters on the series' frames"),
+            (self.fft.settled() && !self.fft.worker.busy(), "the FFT"),
+            (profiles, "the profiles under the FFT"),
+            (self.spectrum_settled(), "the spectrum view"),
+            (self.fourd_settled(), "the 4D view"),
+        ]
+        .into_iter()
+        .filter_map(|(ready, what)| (!ready).then_some(what))
+        .collect()
+    }
+
+    /// Take the screenshot once the visible thumbnails are final, the image is drawn and nothing
+    /// for it is still being read or made (`shot_waiting`), and that has held for a moment.
+    pub(crate) fn shot_step(&mut self, ctx: &egui::Context) {
+        if self.dev.shot.is_none() {
+            return;
         }
-        if s.frames_ready > 15 && !s.asked {
+        let waiting = self.shot_waiting();
+        let Some(s) = &mut self.dev.shot else { return };
+        if s.done.load(Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let now = Instant::now();
+        if waiting.is_empty() {
+            s.frames_ready += 1;
+            s.ready_since.get_or_insert(now);
+        } else {
+            s.frames_ready = 0;
+            s.ready_since = None;
+        }
+        let what = shot_now(s.frames_ready, s.ready_since.map(|t| now - t), now - s.started);
+        if what != ShotNow::Wait && !s.asked {
+            if what == ShotNow::GiveUp {
+                let still = if waiting.is_empty() { "the picture to stay as it is".to_string() } else { waiting.join(", ") };
+                eprintln!("Screenshot taken after {} s without waiting any longer for: {still}", SHOT_LIMIT.as_secs());
+            }
             s.asked = true;
             let (p, d) = (s.path.clone(), s.done.clone());
             ctx.request_screenshot(move |img| {
@@ -176,7 +254,28 @@ impl App {
                 d.store(true, Ordering::Relaxed);
             });
         }
+        // Frames keep coming while it waits, whether or not anything else asks for them.
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screenshot_waits_for_frames_and_for_time_but_not_for_ever() {
+        let ms = Duration::from_millis;
+        // Ready for long enough in frames and in time.
+        assert_eq!(shot_now(SHOT_FRAMES + 1, Some(SHOT_STILL), ms(900)), ShotNow::Take);
+        // The frames passed in moments (no screen connected): the time is waited for too.
+        assert_eq!(shot_now(5000, Some(ms(20)), ms(900)), ShotNow::Wait);
+        // Slow frames: the time alone isn't enough.
+        assert_eq!(shot_now(3, Some(ms(800)), ms(900)), ShotNow::Wait);
+        // Something not ready: waited for, up to the limit.
+        assert_eq!(shot_now(0, None, ms(900)), ShotNow::Wait);
+        assert_eq!(shot_now(0, None, SHOT_LIMIT), ShotNow::GiveUp);
+        assert_eq!(shot_now(2, Some(ms(10)), SHOT_LIMIT), ShotNow::GiveUp);
     }
 }
 
