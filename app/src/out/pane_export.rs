@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use fsb_engine::layers::fft_view::{Area, FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_between, angle_deg, fringes_at, line_offsets};
 use fsb_engine::{Look, Mode, fmt_len, nice_scalebar};
-use eframe::egui::{Pos2, Rect, vec2};
+use eframe::egui::{Color32, Pos2, Rect, vec2};
 use fsb_save::IfExists;
 use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
 use fsb_save::render::{RgbaImage, round_length};
@@ -18,6 +18,8 @@ use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
 use crate::tools::marks::{CLEAR, LINE_HALF, LINES, MIN_GAP, MarkShot};
 use crate::tools::measure_ui::{MeasureShot, Tool};
+use crate::tools::overlays::scene::{Mark, Pen, Place, Radius};
+use crate::tools::overlays::shapes::outline_colour;
 use crate::picture::polar_view::{PolarView, nice_ticks, picture_size, tick_text};
 
 /// Longer side of a picture of the FFT alone, as in the Python app.
@@ -165,13 +167,17 @@ impl Canvas<'_> {
     }
 
     fn circle(&mut self, centre: [f64; 2], r: f64, width: f64, c: [u8; 3]) {
+        self.ring(centre, r, width, c, 1.0);
+    }
+
+    fn ring(&mut self, centre: [f64; 2], r: f64, width: f64, c: [u8; 3], alpha: f64) {
         let reach = r + width / 2.0 + 1.0;
         let (x0, x1) = ((centre[0] - reach).floor() as isize, (centre[0] + reach).ceil() as isize);
         let (y0, y1) = ((centre[1] - reach).floor() as isize, (centre[1] + reach).ceil() as isize);
         for y in y0.max(0)..y1.min(self.im.height as isize) {
             for x in x0.max(0)..x1.min(self.im.width as isize) {
                 let distance = (x as f64 + 0.5 - centre[0]).hypot(y as f64 + 0.5 - centre[1]);
-                self.blend(x, y, c, (width / 2.0 + 0.5 - (distance - r).abs()).clamp(0.0, 1.0));
+                self.blend(x, y, c, (width / 2.0 + 0.5 - (distance - r).abs()).clamp(0.0, 1.0) * alpha);
             }
         }
     }
@@ -193,9 +199,148 @@ impl Canvas<'_> {
     /// Text on a dark box with its top-left corner here.
     fn label(&mut self, x: f64, y: f64, size: usize, text: &str, c: [u8; 3]) {
         let (w, h) = text_size(text, size);
-        let pad = 3.0 * size as f64;
+        let pad = LABEL_PAD * size as f64;
         self.rect(x, y, x + w + 2.0 * pad, y + h + 2.0 * pad, [0, 0, 0], 0.67);
         self.text(x + pad, y + pad, size, text, c);
+    }
+
+    /// A small picture (RGBA, not premultiplied) stretched smoothly over the rectangle from
+    /// `min` to `max`, as the screen draws a texture.
+    fn picture(&mut self, min: [f64; 2], max: [f64; 2], size: [usize; 2], rgba: &[u8]) {
+        let [sw, sh] = size;
+        if sw == 0 || sh == 0 || rgba.len() < sw * sh * 4 || max[0] <= min[0] || max[1] <= min[1] {
+            return;
+        }
+        // The two texels either side of a place along one axis, and how far towards the second.
+        let pair = |t: f64, n: usize| {
+            let u = (t * n as f64 - 0.5).clamp(0.0, (n - 1) as f64);
+            (u as usize, (u as usize + 1).min(n - 1), u.fract())
+        };
+        let (x0, x1) = (min[0].floor().max(0.0) as isize, max[0].ceil().min(self.im.width as f64) as isize);
+        let (y0, y1) = (min[1].floor().max(0.0) as isize, max[1].ceil().min(self.im.height as f64) as isize);
+        for y in y0..y1 {
+            let ty = (y as f64 + 0.5 - min[1]) / (max[1] - min[1]);
+            if !(0.0..=1.0).contains(&ty) {
+                continue;
+            }
+            let (ja, jb, fy) = pair(ty, sh);
+            for x in x0..x1 {
+                let tx = (x as f64 + 0.5 - min[0]) / (max[0] - min[0]);
+                if !(0.0..=1.0).contains(&tx) {
+                    continue;
+                }
+                let (ia, ib, fx) = pair(tx, sw);
+                // Colours are weighted by how solid each texel is.
+                let (mut cover, mut sum) = (0.0, [0.0; 3]);
+                for (i, j, weight) in [(ia, ja, (1.0 - fx) * (1.0 - fy)), (ib, ja, fx * (1.0 - fy)), (ia, jb, (1.0 - fx) * fy), (ib, jb, fx * fy)] {
+                    let p = &rgba[(j * sw + i) * 4..][..4];
+                    let a = weight * p[3] as f64 / 255.0;
+                    cover += a;
+                    for k in 0..3 {
+                        sum[k] += a * p[k] as f64;
+                    }
+                }
+                if cover > 0.0 {
+                    self.blend(x, y, sum.map(|v| (v / cover).round() as u8), cover);
+                }
+            }
+        }
+    }
+}
+
+/// How far a label's box reaches past its text, in units of the text's size.
+const LABEL_PAD: f64 = 3.0;
+/// How solid the black or white line under an outlined line is.
+const OUTLINE: f64 = 0.6;
+
+/// A colour and how solid it is.
+fn solid(c: Color32) -> ([u8; 3], f64) {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    ([r, g, b], a as f64 / 255.0)
+}
+
+/// Lines through the points with a pen, over its outline: black or white as on screen, and as
+/// many pixels wider than the line as it is points wider on screen.
+fn pen_lines(c: &mut Canvas, pen: &Pen, scale: f64, pts: &[[f64; 2]], closed: bool) {
+    let n = pts.len();
+    let count = if closed { n } else { n.saturating_sub(1) };
+    let width = (pen.width as f64 * scale).max(1.0);
+    if let Some(o) = pen.outline {
+        for i in 0..count {
+            c.line(pts[i], pts[(i + 1) % n], width + (o - pen.width) as f64, solid(outline_colour(pen.colour)).0, OUTLINE);
+        }
+    }
+    let (colour, alpha) = solid(pen.colour);
+    for i in 0..count {
+        c.line(pts[i], pts[(i + 1) % n], width, colour, alpha);
+    }
+}
+
+/// What the tools draw over a picture (`tools/overlays/scene.rs`), as `paint_on_screen` draws it
+/// on screen. `to_out` is where a point of the picture's own coordinates falls in the output;
+/// widths, text and lengths in points are multiplied by `scale`.
+fn paint_on_canvas(c: &mut Canvas, to_out: &dyn Fn([f64; 2]) -> [f64; 2], scale: f64, marks: &[Mark]) {
+    let apart = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    // Output pixels per unit of the picture.
+    let per_unit = apart(to_out([0.0, 0.0]), to_out([1.0, 0.0]));
+    for m in marks {
+        match m {
+            Mark::Line { a, b, pen } => pen_lines(c, pen, scale, &[to_out(*a), to_out(*b)], false),
+            Mark::Circle { centre, radius, pen } => {
+                let at = to_out(*centre);
+                let r = match radius {
+                    Radius::Units(u) => u * per_unit,
+                    Radius::Points(p) => *p as f64 * scale,
+                    Radius::To(rim) => apart(at, to_out(*rim)),
+                };
+                let width = (pen.width as f64 * scale).max(1.0);
+                if let Some(o) = pen.outline {
+                    c.ring(at, r, width + (o - pen.width) as f64, solid(outline_colour(pen.colour)).0, OUTLINE);
+                }
+                let (colour, alpha) = solid(pen.colour);
+                c.ring(at, r, width, colour, alpha);
+            }
+            Mark::Rect { a, b, pen } => {
+                let (p, q) = (to_out(*a), to_out(*b));
+                pen_lines(c, pen, scale, &[p, [q[0], p[1]], q, [p[0], q[1]]], true);
+            }
+            Mark::Poly { pts, closed, pen } => {
+                let q: Vec<[f64; 2]> = pts.iter().map(|p| to_out(*p)).collect();
+                pen_lines(c, pen, scale, &q, *closed);
+            }
+            Mark::Cross { at, arm, diagonal, pen } => {
+                let (p, k) = (to_out(*at), *arm as f64 * scale);
+                let arms = if *diagonal { [[-k, -k, k, k], [-k, k, k, -k]] } else { [[-k, 0.0, k, 0.0], [0.0, -k, 0.0, k]] };
+                for d in arms {
+                    pen_lines(c, pen, scale, &[[p[0] + d[0], p[1] + d[1]], [p[0] + d[2], p[1] + d[3]]], false);
+                }
+            }
+            Mark::Text { at, anchor, text, size, colour } => {
+                let p = to_out(*at);
+                let size = font_size(*size as f64, scale);
+                let (tw, th) = text_size(text, size);
+                c.text(p[0] - tw * anchor.x().to_factor() as f64, p[1] - th * anchor.y().to_factor() as f64, size, text, solid(*colour).0);
+            }
+            Mark::Label { at, text, size, colour, place, frame } => {
+                let p = to_out(*at);
+                let size = font_size(*size as f64, scale);
+                let (_, th) = text_size(text, size);
+                let pad = LABEL_PAD * size as f64;
+                let (x, y) = match *place {
+                    Place::Above { gap, margin } => {
+                        // The box's foot is as far above the point as on screen.
+                        let (clear, edge) = ((gap - frame.grow[1]) as f64 * scale, margin as f64 * scale);
+                        (p[0].max(edge), (p[1] - clear - th - 2.0 * pad).max(edge))
+                    }
+                    Place::UpRight { by } => (p[0] + by as f64 * scale - pad, p[1] - by as f64 * scale - th - pad),
+                };
+                c.label(x, y, size, text, solid(*colour).0);
+            }
+            Mark::Picture { a, b, image } => {
+                let (p, q) = (to_out(*a), to_out(*b));
+                c.picture([p[0].min(q[0]), p[1].min(q[1])], [p[0].max(q[0]), p[1].max(q[1])], image.size, &image.rgba);
+            }
+        }
     }
 }
 
@@ -211,7 +356,12 @@ fn overlay_scale(w: usize, h: usize) -> f64 {
 
 /// The size of text about as tall as 12-point text, at this overlay scale.
 fn text_scale(scale: f64) -> usize {
-    ((12.0 * scale / GLYPH_H as f64).round() as usize).max(1)
+    font_size(12.0, scale)
+}
+
+/// The size of text about as tall as text of this many points, at this overlay scale.
+fn font_size(points: f64, scale: f64) -> usize {
+    ((points * scale / GLYPH_H as f64).round() as usize).max(1)
 }
 
 /// A number with no trailing zeros, for a label.
@@ -287,6 +437,8 @@ pub struct ImagePanel {
     /// The FFT region, and whether it is the disc inside the square.
     pub region: Option<(Area, bool)>,
     pub measures: Vec<MeasureShot>,
+    /// What else the tools draw over it (Strain's reference area), in image pixels.
+    pub overlay: Vec<Mark>,
 }
 
 pub struct FftPanel {
@@ -296,6 +448,9 @@ pub struct FftPanel {
     pub pane: [f32; 2],
     pub colours: Look,
     pub marks: Vec<MarkShot>,
+    /// What the selected layer draws over it (the FFT filter's mask, Bragg's apertures), in cycles
+    /// per image pixel.
+    pub overlay: Vec<Mark>,
 }
 
 pub struct PolarPanel {
@@ -459,6 +614,7 @@ fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> Rgb
     if let Some((a, round)) = p.region {
         draw_region(&mut c, p, a, round, out_per_px, scale);
     }
+    paint_on_canvas(&mut c, &|q| [(q[0] - p.crop[0]) * out_per_px, (q[1] - p.crop[1]) * out_per_px], scale, &p.overlay);
     draw_rulers(&mut c, p, frame, out_per_px, scale);
     draw_measures(&mut c, p, out_per_px, scale);
     let tscale = scale * look.text;
@@ -776,6 +932,7 @@ fn draw_fft(p: &FftPanel, w: usize, h: usize) -> RgbaImage {
     let scale = overlay_scale(w, h);
     let unit = unit_of(&p.m);
     let mut c = Canvas { im: &mut im };
+    paint_on_canvas(&mut c, &|f| spot_on_output([f[0] * unit, f[1] * unit], corner, per_out), scale, &p.overlay);
     for k in &p.marks {
         for sign in [1.0, -1.0] {
             c.circle(spot_on_output([sign * k.f[0] * unit, sign * k.f[1] * unit], corner, per_out), 6.0 * scale, (1.5 * scale).max(1.0), k.colour);
@@ -965,7 +1122,10 @@ impl App {
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         let colours = self.fft_colours(levels, m.signed);
         let view = self.fft.view_of(&m);
-        Ok(Panel { picture: Picture::Fft(FftPanel { m, view, pane: [rect.width(), rect.height()], colours, marks }), label })
+        // The selected layer's mask and Bragg's apertures, which every FFT on screen has.
+        let mut overlay = self.fft_mask_marks().map_or_else(Vec::new, |k| k.kept());
+        overlay.extend(self.bragg_marks(rect, &m, &view, None).map_or_else(Vec::new, |k| k.kept()));
+        Ok(Panel { picture: Picture::Fft(FftPanel { m, view, pane: [rect.width(), rect.height()], colours, marks, overlay }), label })
     }
 
     fn image_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
@@ -1010,7 +1170,9 @@ impl App {
         let region = self.region.on.then(|| (self.region.area(iw, ih, nm), self.region.round));
         let scale = at.scale.map(|s| (s, at.unit.clone()));
         let measures = if tools { self.measure_shots(&pixels, pixels.nm_per_px) } else { Default::default() };
-        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, zoom: view.zoom as f64, colours, scale, nm_per_px: pixels.nm_per_px, marks, across: self.marks.across, region, measures };
+        // Strain's reference area, which is drawn in the main area only.
+        let overlay = self.gpa_reference_marks(iw, ih).filter(|_| in_main).map_or_else(Vec::new, |k| k.kept());
+        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, zoom: view.zoom as f64, colours, scale, nm_per_px: pixels.nm_per_px, marks, across: self.marks.across, region, measures, overlay };
         Ok(Panel { picture: Picture::Image(picture), label: panel_label(which) })
     }
 
@@ -1100,6 +1262,8 @@ mod tests {
     use fsb_engine::Colormap;
     use fsb_engine::layers::Stop;
     use fsb_engine::layers::fft_view::{Padding, Pixels, Request, Window, compute};
+    use crate::tools::overlays::scene::{self, LabelBox, Pic};
+    use crate::tools::overlays::shapes::ShapeKind;
 
     fn wave_fft(nm: Option<f64>, f: [f64; 2]) -> Arc<FftImage> {
         let n = 256;
@@ -1212,6 +1376,7 @@ mod tests {
                 across: false,
                 region: None,
                 measures: Vec::new(),
+                overlay: Vec::new(),
             }),
             label: None,
         }
@@ -1274,6 +1439,134 @@ mod tests {
         assert!(on[0] > 200 && on[1] < 60 && on[2] < 60, "{on:?}");
         let off = px(60, 40);
         assert_eq!(off[0], off[1]);
+    }
+
+    /// An FFT pane 400 points square shown at 800 pixels, 0.001 cycles per image pixel to the
+    /// pixel with zero frequency in the middle, with these marks over it.
+    fn fft_panel_of(overlay: Vec<Mark>) -> Panel {
+        let m = wave_fft(Some(0.02), [0.1, 0.0]);
+        let view = FftView { span: 0.4 * unit_of(&m), centre: [0.0, 0.0] };
+        let colours = Look::plain(Colormap::GREY, m.levels.min, m.levels.max);
+        Panel { picture: Picture::Fft(FftPanel { m, view, pane: [400.0, 400.0], colours, marks: Vec::new(), overlay }), label: None }
+    }
+
+    fn pixel(im: &RgbaImage, x: usize, y: usize) -> [i32; 3] {
+        let p = &im.rgba[(y * im.width + x) * 4..][..3];
+        [p[0] as i32, p[1] as i32, p[2] as i32]
+    }
+
+    const RED: Color32 = Color32::from_rgb(255, 0, 0);
+
+    #[test]
+    fn a_bragg_aperture_is_drawn_where_its_frequency_says() {
+        // An aperture of radius 0.05 at (0.2, -0.1) cycles per pixel, with its soft edge at 0.075.
+        let (f, r) = ([0.2, -0.1], 0.05);
+        let mut marks = scene::shape(ShapeKind::Circle, &[f, [f[0] + r, f[1]]], RED, 1.4, false);
+        marks.push(Mark::Circle { centre: f, radius: Radius::Units(r * 1.5), pen: Pen::plain(1.0, RED.gamma_multiply(0.45)) });
+        let (im, bare) = (fft_panel_of(marks).draw(800, 800), fft_panel_of(Vec::new()).draw(800, 800));
+        let red = |x: usize, y: usize| {
+            let p = pixel(&im, x, y);
+            p[0] > p[1] + 60 && p[0] > p[2] + 60
+        };
+        // Its centre is 200 pixels right of the middle and 100 above; its rim 50 pixels out.
+        assert!(red(600, 300), "the centre's cross: {:?}", pixel(&im, 600, 300));
+        for (x, y) in [(650, 300), (550, 300), (600, 250), (600, 350)] {
+            assert!(red(x, y), "the rim at {x}, {y}: {:?}", pixel(&im, x, y));
+        }
+        // The soft edge is fainter, 75 pixels out.
+        let (soft, rim) = (pixel(&im, 675, 300)[0], pixel(&im, 650, 300)[0]);
+        assert!(soft > pixel(&bare, 675, 300)[0] + 30 && soft < rim - 60, "{soft} and {rim}");
+        // Nothing between them, nor at the mirror spot, which is an aperture of its own.
+        for (x, y) in [(625, 310), (660, 300), (200, 500)] {
+            assert_eq!(pixel(&im, x, y), pixel(&bare, x, y), "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn the_fft_mask_and_its_rings_are_drawn_over_the_fft() {
+        // A mask two pixels wide over half a cycle per pixel either side of zero: blue on the
+        // left, clear on the right. A ring at 0.2 cycles per pixel.
+        let orange = Color32::from_rgb(255, 170, 40);
+        let image = Pic { texture: eframe::egui::TextureId::Managed(0), size: [2, 1], rgba: Arc::new(vec![0, 0, 255, 255, 0, 0, 0, 0]) };
+        let marks = vec![Mark::Picture { a: [-0.5, -0.5], b: [0.5, 0.5], image }, Mark::Circle { centre: [0.0, 0.0], radius: Radius::Units(0.2), pen: Pen::plain(1.2, orange) }];
+        let (im, bare) = (fft_panel_of(marks).draw(800, 800), fft_panel_of(Vec::new()).draw(800, 800));
+        // 0.3 cycles per pixel left of the middle it is the mask's blue; as far right, the FFT.
+        assert_eq!(pixel(&im, 100, 300), [0, 0, 255]);
+        assert_eq!(pixel(&im, 100, 790), [0, 0, 255], "it reaches the edge of the picture");
+        assert_eq!(pixel(&im, 700, 300), pixel(&bare, 700, 300));
+        // The ring is over the mask, 200 pixels from the middle.
+        for (x, y) in [(600, 400), (200, 400), (400, 200), (400, 600)] {
+            let p = pixel(&im, x, y);
+            assert!(p[0] > 150 && p[1] > 100, "the ring at {x}, {y}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn the_reference_area_is_drawn_where_it_is_on_the_image() {
+        // 200 px shown at 400 output pixels: the area from (40, 60) to (160, 140), named above
+        // its top-left corner.
+        let mut p = image_panel_of(200, 200, [0.0, 0.0, 200.0, 200.0]);
+        if let Picture::Image(ip) = &mut p.picture {
+            ip.overlay = scene::shape(ShapeKind::Rect, &[[160.0, 140.0], [40.0, 60.0]], RED, 1.4, false);
+            let frame = LabelBox { inset: [3.0, 1.0], grow: [6.0, 3.0], rounding: 2.0, shade: 170 };
+            ip.overlay.push(Mark::Label { at: [40.0, 60.0], text: "Reference".into(), size: 11.5, colour: Color32::WHITE, place: Place::Above { gap: 5.0, margin: 2.0 }, frame });
+        }
+        let (im, bare) = (p.draw(400, 400), image_panel_of(200, 200, [0.0, 0.0, 200.0, 200.0]).draw(400, 400));
+        // The middle of each edge is red; inside and outside the area the image is untouched.
+        for (x, y) in [(200, 120), (200, 280), (80, 200), (320, 200)] {
+            let q = pixel(&im, x, y);
+            assert!(q[0] > q[1] + 100, "the edge at {x}, {y}: {q:?}");
+        }
+        for (x, y) in [(200, 200), (90, 130), (360, 200), (200, 40)] {
+            assert_eq!(pixel(&im, x, y), pixel(&bare, x, y), "{x}, {y}");
+        }
+        // The name's dark box starts at the area's left edge and ends just above it, with white
+        // text in it.
+        assert!(pixel(&im, 82, 110)[0] < pixel(&bare, 82, 110)[0] / 2, "{:?}", pixel(&im, 82, 110));
+        assert_eq!(pixel(&im, 78, 110), pixel(&bare, 78, 110));
+        assert!((80..140).any(|x| (104..118).any(|y| pixel(&im, x, y) == [255, 255, 255])));
+        // An area against the top-left corner keeps its name inside the picture.
+        let mut p = image_panel_of(200, 200, [0.0, 0.0, 200.0, 200.0]);
+        if let Picture::Image(ip) = &mut p.picture {
+            let frame = LabelBox { inset: [3.0, 1.0], grow: [6.0, 3.0], rounding: 2.0, shade: 170 };
+            ip.overlay = vec![Mark::Label { at: [0.0, 0.0], text: "Reference".into(), size: 11.5, colour: Color32::WHITE, place: Place::Above { gap: 5.0, margin: 2.0 }, frame }];
+        }
+        let im = p.draw(400, 400);
+        assert!((2..62).any(|x| (2..16).any(|y| pixel(&im, x, y) == [255, 255, 255])));
+    }
+
+    #[test]
+    fn every_kind_of_mark_shows_in_a_picture() {
+        let bare = image_panel_of(100, 100, [0.0, 0.0, 100.0, 100.0]).draw(200, 200);
+        let (a, b) = ([20.0, 30.0], [70.0, 60.0]);
+        let frame = LabelBox { inset: [3.0, 1.0], grow: [6.0, 2.0], rounding: 3.0, shade: 160 };
+        let marks = [
+            Mark::Line { a, b, pen: Pen::outlined(1.6, RED) },
+            Mark::Rect { a, b, pen: Pen::plain(1.0, RED.gamma_multiply(0.45)) },
+            Mark::Poly { pts: vec![a, b, [20.0, 60.0]], closed: false, pen: Pen::outlined(1.4, RED) },
+            Mark::Circle { centre: a, radius: Radius::Points(6.0), pen: Pen::plain(1.4, RED) },
+            Mark::Cross { at: b, arm: 6.0, diagonal: true, pen: Pen { width: 1.2, colour: RED, outline: Some(2.4) } },
+            Mark::Text { at: b, anchor: eframe::egui::Align2::RIGHT_BOTTOM, text: "12 px".into(), size: 12.0, colour: RED },
+            Mark::Label { at: a, text: "0.21 nm".into(), size: 11.5, colour: Color32::WHITE, place: Place::UpRight { by: 12.0 }, frame },
+        ];
+        for m in marks {
+            let mut p = image_panel_of(100, 100, [0.0, 0.0, 100.0, 100.0]);
+            if let Picture::Image(ip) = &mut p.picture {
+                ip.overlay = vec![m.clone()];
+            }
+            let im = p.draw(200, 200);
+            assert!(im.rgba != bare.rgba, "{m:?}");
+            // Nothing is drawn far from it: the bottom-left corner is the image's own.
+            assert_eq!(pixel(&im, 10, 190), pixel(&bare, 10, 190), "{m:?}");
+        }
+        // Text ends at its point when anchored by its bottom-right corner.
+        let mut p = image_panel_of(100, 100, [0.0, 0.0, 100.0, 100.0]);
+        if let Picture::Image(ip) = &mut p.picture {
+            ip.overlay = vec![Mark::Text { at: b, anchor: eframe::egui::Align2::RIGHT_BOTTOM, text: "12 px".into(), size: 12.0, colour: RED }];
+        }
+        let im = p.draw(200, 200);
+        let changed = |x0: usize, x1: usize, y0: usize, y1: usize| (y0..y1).any(|y| (x0..x1).any(|x| pixel(&im, x, y) != pixel(&bare, x, y)));
+        assert!(changed(100, 140, 100, 120) && !changed(141, 200, 0, 200) && !changed(0, 200, 121, 200));
     }
 
     #[test]
