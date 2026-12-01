@@ -31,10 +31,11 @@ pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
             (-m, m)
         }
     };
-    let g = 255.0 / (hi - lo);
+    let look = fsb_engine::Look::plain(fsb_engine::Colormap::GREY, lo, hi);
     let mut out = Vec::with_capacity(t.data.len() * 4);
     for v in &t.data {
-        let c = if v.is_finite() { ((v - lo) * g).clamp(0.0, 255.0) as u8 } else { 0 };
+        // Where there is no value, black.
+        let c = if v.is_finite() { look.rgb(*v)[0] } else { 0 };
         out.extend_from_slice(&[c, c, c, 255]);
     }
     out
@@ -451,10 +452,11 @@ mod tests {
     fn signed_tiles_are_grey_at_zero_and_ranged_tiles_use_their_levels() {
         let t = Tile { label: String::new(), w: 3, h: 1, data: vec![-2.0, 0.0, 2.0], range: None, keep: None, left_out: false, rgba: None };
         let c = tile_rgba(&t);
-        assert_eq!((c[0], c[4], c[8]), (0, 127, 255));
+        // The middle of the range rounds to 128, as on screen.
+        assert_eq!((c[0], c[4], c[8]), (0, 128, 255));
         let t = Tile { range: Some([0.0, 4.0]), ..t };
         let c = tile_rgba(&t);
-        assert_eq!((c[0], c[4], c[8]), (0, 0, 127));
+        assert_eq!((c[0], c[4], c[8]), (0, 0, 128));
     }
 
     #[test]

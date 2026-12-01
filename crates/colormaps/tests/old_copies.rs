@@ -99,6 +99,13 @@ fn old_4d_component(lo: f32, hi: f32, v: f32, signed: bool) -> usize {
     }
 }
 
+/// `tile_rgba` in the window's `filters/tool_plots.rs`: a filter's small pictures (Patch-PCA's
+/// components and example patches, Bragg's outputs), grey.
+fn old_tile(lo: f32, hi: f32, v: f32) -> usize {
+    let g = 255.0 / (hi - lo);
+    (((v - lo) * g).clamp(0.0, 255.0) as u8) as usize
+}
+
 // ---------------------------------------------------------------- the sweep
 
 const GAMMAS: [f32; 9] = [0.1, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0, 3.0];
@@ -283,7 +290,7 @@ fn the_other_copies_differ_by_a_level_at_most() {
     assert!(maps.most <= 1 && strain.most <= 1);
 
     // The component pictures: grey.
-    let (mut spectrum, mut unsigned, mut signed) = (Count::default(), Count::default(), Count::default());
+    let (mut spectrum, mut unsigned, mut signed, mut tiles) = (Count::default(), Count::default(), Count::default(), Count::default());
     let grey = Colormap::GREY;
     assert!((0..256).all(|i| grey.rgb(i) == [i as u8; 3]));
     for (lo, hi) in LIMITS {
@@ -297,11 +304,14 @@ fn the_other_copies_differ_by_a_level_at_most() {
             unsigned.add(grey, old_4d_component(lo, hi, v, false), look.index(v));
             signed.add(grey, old_4d_component(lo, hi, v, true), about_zero.index(v));
         }
+        // A filter's small pictures have a range of their own, which values can lie outside.
+        values(lo, hi).into_iter().for_each(|v| tiles.add(grey, old_tile(lo, hi, v), look.index(v)));
     }
     spectrum.say("Spectrum components' pictures");
     unsigned.say("4D components' pictures (NMF)");
     signed.say("4D components' pictures (PCA, about zero)");
-    assert!(spectrum.most <= 1 && unsigned.most <= 1 && signed.most <= 1);
+    tiles.say("A filter's small pictures (components, patches, outputs)");
+    assert!(spectrum.most <= 1 && unsigned.most <= 1 && signed.most <= 1 && tiles.most <= 1);
 }
 
 #[test]
