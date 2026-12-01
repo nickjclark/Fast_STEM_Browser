@@ -1156,7 +1156,7 @@ impl App {
         // being dragged only the current frame is live; the run restarts when the drag stops.
         let has_slow = stack.iter().any(|l| l.on && l.filter.slow());
         // What a request for this image's rows as they are now is identified by.
-        let content = if active > 0 { p.asking(&src).map(|a| a.plain) } else { None };
+        let content = if active > 0 { p.asking(&src).map(|a| a.plain()) } else { None };
         if !passing && !p.dragging_slider && !(has_slow && p.whole == Some(video::stack_key((id.0, id.1), &stack))) {
             // Keep a slow layer's result in step with its settings and the layers below it, on
             // the frame it was run on. It never starts by itself on another frame.

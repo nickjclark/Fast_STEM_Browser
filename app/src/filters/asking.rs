@@ -5,6 +5,7 @@
 //! with a comparison, the list's two points being compared and their difference. The engine's
 //! results are read here into what the panel puts on screen.
 
+use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,12 +72,17 @@ pub(super) struct Asking {
     file: FileId,
     /// The image after each switched-on row of the channel's list, the file's own first.
     points: Vec<OutRef>,
-    /// What a request for the list's end alone is identified by: the image and its switched-on
-    /// rows, whatever is compared.
-    pub plain: u64,
+    /// See [`Asking::plain`]. Worked out when first needed.
+    plain: OnceCell<u64>,
 }
 
 impl Asking {
+    /// What a request for the list's end alone is identified by: the image and its switched-on
+    /// rows, whatever is compared.
+    pub(super) fn plain(&self) -> u64 {
+        *self.plain.get_or_init(|| graph::content_of(self.request(None, false, None)))
+    }
+
     /// A request for the list's result and, with `probe`, the image at its two points and their
     /// difference.
     fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<Probe>) -> Request {
@@ -263,9 +269,7 @@ impl LayerPanel {
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
         let files: Arc<dyn Files> = Arc::new(Held { src: src.clone(), keys: keys.to_vec() });
-        let mut a = Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: 0 };
-        a.plain = graph::content_of(a.request(None, false, None));
-        let a = Arc::new(a);
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -278,10 +282,12 @@ impl LayerPanel {
         let a = self.asking(src)?;
         let probe = self.cmp.probe;
         let content = self.engine.submit(a.request(self.view, settled, probe));
+        // With nothing compared, the request is the one for the list's end alone.
+        let plain = if probe.is_none() { *a.plain.get_or_init(|| content) } else { a.plain() };
         self.sent.retain(|s| s.content != content);
-        self.sent.insert(0, Arc::new(Sent { content, plain: a.plain, src: src.clone(), stack: self.list((src.id.0, src.id.1)), probe }));
+        self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), stack: self.list((src.id.0, src.id.1)), probe }));
         self.sent.truncate(SENT_KEPT);
-        Some(a.plain)
+        Some(plain)
     }
 
     /// The engine's newest results since the last call, if they answer a request still kept and
@@ -421,6 +427,7 @@ mod tests {
         assert_eq!(r.plane.data.to_vec(), by_list(&src, &layers));
         assert!(r.errors.is_empty() && r.compare.is_none());
         assert_eq!(p.result_key(&src), Some(r.key));
+        assert_eq!(content, graph::content_of(p.asking(&src).unwrap().request(None, false, None)));
         // With a comparison: after one switched-on row and after all three, and their difference.
         let probe = Probe { before: 1, after: 3 };
         p.cmp.set_probe(Some(probe));
@@ -454,12 +461,12 @@ mod tests {
         let next = source(1);
         let moved = p.asking(&next).unwrap();
         assert!(Arc::ptr_eq(&first.graph, &moved.graph));
-        assert_ne!(first.plain, moved.plain);
+        assert_ne!(first.plain(), moved.plain());
         // A setting changed: the graph as it is now.
         p.set_param(k, id, 0, Value::Num(3.0));
         let changed = p.asking(&next).unwrap();
         assert!(!Arc::ptr_eq(&moved.graph, &changed.graph));
-        assert_ne!(moved.plain, changed.plain);
+        assert_ne!(moved.plain(), changed.plain());
         // A row switched off: the list's result is asked where the last switched-on row leaves.
         assert_eq!(changed.points.len(), 2);
         p.switch_row(k, id, false);

@@ -121,7 +121,7 @@ impl App {
                 // Wait for the final result on screen, and its FFT when the pane is open.
                 let id = self.layers.selected.unwrap();
                 let name = self.layers.reg.filters[sc.filter].id();
-                let content = self.layers.asking(&src).map_or(0, |a| a.plain);
+                let content = self.layers.asking(&src).map_or(0, |a| a.plain());
                 let key = sc.slow.then(|| self.layers.result_key(&src)).flatten();
                 let complete = !sc.slow || self.layers.engine.run_status(BoxId(id)).is_some_and(|s| s.complete);
                 let fft = self.fft.asked.as_ref().is_some_and(|a| !a.is_empty());
