@@ -532,6 +532,14 @@ impl App {
                 if let Some(h) = self.fft.hover {
                     ui.label(small(reciprocal_text(h.g, h.calibrated), p.text));
                 }
+                if let Some((note, since)) = self.undone.as_ref().map(|(n, at)| (n.clone(), at.elapsed())) {
+                    if since < crate::history::NOTE_FOR {
+                        ui.label(small(note, p.text));
+                        ui.ctx().request_repaint_after(crate::history::NOTE_FOR - since);
+                    } else {
+                        self.undone = None;
+                    }
+                }
                 if self.pic.gpu.refused.load(std::sync::atomic::Ordering::Relaxed) {
                     ui.label(small("The graphics card couldn't show all of the image".into(), p.warn));
                 }

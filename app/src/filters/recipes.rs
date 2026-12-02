@@ -439,7 +439,33 @@ impl LayerPanel {
     /// height.
     pub(crate) fn tidy_boxes(&mut self, file: u64, size: &dyn Fn(&Node) -> [f32; 2]) {
         if let Some(r) = self.recipes.get_mut(&file) {
+            // The window lays boxes out by itself only while none has been placed by hand.
+            self.tidied |= r.arranged();
             r.tidy(size);
+        }
+    }
+
+    /// The boxes were tidied since this was last asked, after one was placed by hand.
+    pub(crate) fn take_tidied(&mut self) -> bool {
+        std::mem::take(&mut self.tidied)
+    }
+
+    /// Where every box of the file sits on the canvas, by number: what undo keeps, since a move
+    /// is a step.
+    pub(crate) fn places(&self, file: u64) -> Vec<(u64, [f32; 2])> {
+        self.recipes.get(&file).map_or_else(Vec::new, |r| r.graph().nodes().iter().map(|n| (n.id.0, n.pos)).collect())
+    }
+
+    /// Whether a box has been placed by hand in the file's graph. Until then the window lays the
+    /// boxes out itself.
+    pub(crate) fn arranged(&self, file: u64) -> bool {
+        self.recipes.get(&file).is_some_and(|r| r.arranged())
+    }
+
+    /// Puts boxes back where they were ([`LayerPanel::places`]); a box no longer there is left out.
+    pub(crate) fn set_places(&mut self, file: u64, places: &[(u64, [f32; 2])]) {
+        if let Some(r) = self.recipes.get_mut(&file) {
+            r.arrange(|g| places.iter().for_each(|(id, pos)| g.set_pos(BoxId(*id), *pos)));
         }
     }
 
@@ -668,6 +694,27 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), layers.iter().map(|l| l.id).collect::<Vec<_>>());
         assert_eq!(rows[2].with, Some(OutRef::new(BoxId(layers[0].id), FilterBox::RESULT)));
         assert_eq!(rows[6].with, None);
+    }
+
+    #[test]
+    fn a_line_put_back_keeps_its_boxes_numbers_and_every_boxs_place() {
+        let mut p = panel();
+        let (a, b) = ((1, 0), (1, 1));
+        let first = vec![layer(&p, "gaussian"), layer(&p, "median")];
+        p.replace_list(a, first.clone());
+        p.replace_list(b, vec![layer(&p, "gaussian")]);
+        for (i, id) in p.places(1).iter().map(|(id, _)| *id).collect::<Vec<_>>().into_iter().enumerate() {
+            p.move_box(1, id, [10.0 * i as f32, 7.0]);
+        }
+        let mut placed = p.places(1);
+        placed.sort_by_key(|(id, _)| *id);
+        // The line is set again: its boxes keep their numbers, and every place comes back.
+        p.set_layers(a, first.clone());
+        assert_eq!(p.as_layers(a).iter().map(|l| l.id).collect::<Vec<_>>(), first.iter().map(|l| l.id).collect::<Vec<_>>());
+        p.set_places(1, &placed);
+        let mut back = p.places(1);
+        back.sort_by_key(|(id, _)| *id);
+        assert_eq!(back, placed);
     }
 
     #[test]

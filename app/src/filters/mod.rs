@@ -172,6 +172,8 @@ pub struct LayerPanel {
     /// The graph's boxes and wires on the canvas: its pan and zoom for each file, the order the
     /// boxes are drawn in, and a box being dragged.
     canvas: canvas::Canvas,
+    /// The boxes were laid out again after one was placed by hand: the step is Tidy.
+    tidied: bool,
     /// The frame the canvas was last drawn in.
     canvas_seen: u64,
     /// Small pictures are asked for with this request: the canvas was drawn last frame.
@@ -266,6 +268,7 @@ impl LayerPanel {
             follow: follow::Follow::new(),
             graph_face: args.graph,
             canvas: Default::default(),
+            tidied: false,
             canvas_seen: 0,
             small_on: false,
             small_seen: Vec::new(),

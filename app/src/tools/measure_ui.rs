@@ -777,6 +777,29 @@ impl App {
         [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.as_slice()))).collect()
     }
 
+    /// Every measurement list of a file, by channel and by image or FFT, for the undo history.
+    pub(crate) fn measure_snapshot_file(&self, file: u64) -> Vec<(usize, u8, Vec<Item>)> {
+        let mut out: Vec<(usize, u8, Vec<Item>)> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
+        out.sort_by_key(|(c, on, _)| (*c, *on));
+        out
+    }
+
+    /// The same, without copying them, for its fingerprint.
+    pub(crate) fn measure_refs_file(&self, file: u64) -> Vec<(usize, u8, &[Item])> {
+        let mut out: Vec<(usize, u8, &[Item])> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
+        out.sort_by_key(|(c, on, _)| (*c, *on));
+        out
+    }
+
+    /// Put back a file's measurements from the undo history.
+    pub(crate) fn measure_restore_file(&mut self, file: u64, sets: Vec<(usize, u8, Vec<Item>)>) {
+        self.measure.sets.retain(|k, _| k.0.0 != file);
+        for (c, on, l) in sets {
+            self.measure.sets.insert(((file, c), on), l);
+        }
+        self.measure_idle();
+    }
+
     /// Put back measurements from the undo history.
     pub(crate) fn measure_restore(&mut self, image: (u64, usize), sets: Vec<(u8, Vec<Item>)>) {
         for on in [ON_IMAGE, ON_FFT] {
@@ -785,7 +808,11 @@ impl App {
         for (on, l) in sets {
             self.measure.sets.insert((image, on), l);
         }
-        // What was chosen, dragged or being drawn may be gone.
+        self.measure_idle();
+    }
+
+    /// What was chosen, dragged or being drawn may be gone.
+    fn measure_idle(&mut self) {
         self.measure.chosen = None;
         self.measure.plotted = None;
         self.measure.drag = None;
