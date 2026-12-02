@@ -272,8 +272,8 @@ impl FilterBox {
             return vec![(image(Self::RESULT, "Result"), v.clone())];
         };
         let mut out = Vec::new();
-        for (choice, added, name) in &o.each {
-            let key = added.trim_start_matches('_');
+        for (choice, added, name, given) in &o.each {
+            let key = if given.is_empty() { added.trim_start_matches('_') } else { given.as_str() };
             let mut with = v.clone();
             with[o.setting] = Value::Choice(*choice);
             out.push((image(if key.is_empty() { Self::RESULT } else { key }, name), with));

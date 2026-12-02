@@ -322,7 +322,7 @@ impl Capture {
         let others = if if_exists == IfExists::Refuse { IfExists::KeepBoth } else { if_exists };
         outs.each
             .into_iter()
-            .map(|(out, tail, _)| {
+            .map(|(out, tail, _, _)| {
                 let mut q = r.clone();
                 // The row's Output changed as the Filters panel changes it.
                 let mut params = layers[i].params.clone();

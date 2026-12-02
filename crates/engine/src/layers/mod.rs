@@ -90,8 +90,9 @@ pub struct Outputs {
     /// The choice setting that picks which output the layer gives.
     pub setting: usize,
     /// Each output: its choice, what is added to the file name for it (nothing for the first,
-    /// which keeps the name chosen), and its name.
-    pub each: Vec<(usize, String, String)>,
+    /// which keeps the name chosen), its name, and its key on a box (empty: the ending without
+    /// its underscore, and `result` for no ending).
+    pub each: Vec<(usize, String, String, String)>,
     /// Save's "Each output" saves a file for each of them.
     pub save_each: bool,
 }
@@ -1006,7 +1007,7 @@ mod tests {
 
     #[test]
     fn a_bragg_layer_carried_to_another_image_keeps_its_lattices_and_waits() {
-        let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
+        let lattice = bragg::Object { id: 4, ..bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true) };
         let b = bragg_with(&[bragg::Object::spot([0.1, 0.0], true), lattice.clone()]);
         let mut to = layer("bragg").params;
         assert!(b.filter.carry(&b.params, &mut to, &info()));
