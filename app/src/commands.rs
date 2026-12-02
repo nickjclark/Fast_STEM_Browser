@@ -27,6 +27,7 @@ pub(crate) enum Command {
     NextChannel,
     KeepLayers,
     Tick,
+    TickAllShown,
     UntickAll,
     Batch,
     KeyboardShortcuts,
@@ -66,6 +67,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     sc(Command::Redo, Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z, "Ctrl+Shift+Z", false),
     sc(Command::Undo, Modifiers::COMMAND, Key::Z, "Ctrl+Z", false),
     sc(Command::Redo, Modifiers::COMMAND, Key::Y, "Ctrl+Y", false),
+    sc(Command::TickAllShown, Modifiers::COMMAND, Key::A, "Ctrl+A", false),
     sc(Command::Back, Modifiers::ALT, Key::ArrowLeft, "Alt+←", false),
     sc(Command::Back, Modifiers::NONE, Key::Backspace, "Backspace", false),
     sc(Command::Forward, Modifiers::ALT, Key::ArrowRight, "Alt+→", false),
@@ -108,6 +110,7 @@ impl Command {
             Command::NextChannel => "the file's next channel",
             Command::KeepLayers => "keep filters when changing image",
             Command::Tick => "tick or untick the image (Ctrl+click a thumbnail too), for Batch",
+            Command::TickAllShown => "tick every file the browser shows (after the filter box or the metadata filter), for Batch",
             Command::UntickAll => "untick every file",
             Command::Batch => "run the filters on every ticked file and save each",
             Command::KeyboardShortcuts => "this list",
@@ -151,6 +154,7 @@ impl App {
             Command::NextChannel => "Next channel",
             Command::KeepLayers => "Keep filters when changing image",
             Command::Tick => "Tick",
+            Command::TickAllShown => "Tick all shown",
             Command::UntickAll => "Untick all",
             Command::Batch => "Batch…",
             Command::KeyboardShortcuts => "Keyboard shortcuts…",
@@ -189,6 +193,7 @@ impl App {
             Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
+            Command::TickAllShown => !self.browser.order.is_empty(),
             Command::Save | Command::ExportTiff | Command::ExportPng => !self.save.busy() && self.shown_for_save().is_some(),
             Command::Fit | Command::ActualPixels | Command::ExportFigure => self.shown.is_some(),
             Command::NextChannel => self.shown.as_ref().is_some_and(|s| s.meta.channels.len() > 1),
@@ -230,6 +235,10 @@ impl App {
                 }
             }
             Command::Batch => self.open_batch(),
+            Command::TickAllShown => {
+                let paths: Vec<_> = self.browser.order.iter().map(|&i| self.browser.files[i].path.clone()).collect();
+                self.browser.ticked.extend(paths);
+            }
             Command::UntickAll => {
                 self.browser.ticked.clear();
                 self.browser.only_ticked = false;

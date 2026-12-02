@@ -67,7 +67,7 @@ Keys:
 
 | Key | What it does |
 |---|---|
-| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the filter's main setting. A particular slider: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
+| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
 | Esc | Close a menu, or deselect the filters and go back to browsing |
 | Home, End, Page Up, Page Down | Jump |
@@ -75,6 +75,7 @@ Keys:
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand (and whether it is for all images like it). Each image keeps its own history until the viewer closes; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
+| Ctrl+A | Tick every file the browser shows: after the filter box or the metadata filter (Pixel size, say), all those files |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
 | Ctrl+L | Type or paste a path |
@@ -105,7 +106,8 @@ The main screen has:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
   quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
   **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
-  (keyboard shortcuts);
+  (keyboard shortcuts), and at its right end **Undo** and **Redo** as two curved arrows, greyed
+  out when there is nothing to undo or redo;
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders,
   the order (Sort: Time, oldest first, by default; Name; Newest first), with ticked files a
   ✓ switch that shows only them (Image › Untick all clears them; ticks last until the program
@@ -132,7 +134,7 @@ the FFT drags it taller or shorter. All of this lasts for the session; with "Rem
 settings" on, whether the browser and the right column are open is kept.
 
 **Info** shows pixel size, image size, field of view, voltage, dwell time, detector, and the date
-and time the image was taken. The last four are read from the file just after the image is on
+and time the image was acquired (Acquired). The last four are read from the file just after the image is on
 screen. A fact the file doesn't record is left out.
 
 **More** on Info's header lists everything the file records for the image (a few hundred values
@@ -154,13 +156,18 @@ of settings for images and one for FFTs. The FFT's right-click menu also has its
 gets, and two handles: dark for black (min) and light for white (max). Drag a handle, or anywhere
 nearer it than the other, to move it. Drag one past the other to invert the map; the image, the
 FFT, PNG files and copies all show it inverted. Double-click the histogram to go back to the
-defaults. A residual's two handles both set its one limit either side of zero. There are no Min and
+defaults. A line over the histogram is the response: how bright each value is drawn, from black at
+the dark handle to white at the light one, bent by gamma. Right-click the histogram to show
+**Counts** (on a log scale) or **Cumulative** (the share of pixels at or below each value), and to
+hide or show the **Response curve**; the choice is the same for every histogram and lasts for the
+session. A residual's two handles both set its one limit either side of zero. There are no Min and
 Max sliders.
 
 **Auto** (under the histogram, with More open) sets black and white so 0.1 % of the pixels are
-saturated at each end. Pressed again it shows the image on a log scale with the same points, and
-again goes back to linear. On a log scale, values at or below a ten-thousandth of the brighter end
-are black.
+saturated at each end. **Linear** and **Log** beside it choose the scale; the black and white
+points stay where they are. On a log scale, values at or below a ten-thousandth of the brighter end
+are black, so an image whose values span less than a factor of ten looks almost as it does on a
+linear scale. Set aside: Auto pressed again switching to Log, which was the only way to Log.
 
 ### Colour maps
 
@@ -216,7 +223,9 @@ Changing the map runs no filter again, so arrowing through maps keeps up even wi
   Log-polar), FFT from (Whole image, Rectangle, Circle), Rulers on image, Lines across the whole image, Clear
   marks, Reset view, Swap. These change the display only and last for the session. The same menu
   has **Copy FFT**, **Export FFT PNG…** and **Copy all panels** (see Saving).
-- **Swap** in a pane's corner, or in either pane's right-click menu, exchanges the image and the FFT.
+- **Swap**, the double arrow on the strip between the image and the right column, level with the
+  small pane, or Swap in either pane's right-click menu, exchanges the image and the FFT. Set
+  aside: a Swap button in each pane's corner, which looked out of place.
 
 **Spot marks and rulers.** A click on the FFT marks the strongest spot nearby and its mirror, if
 its power is at least 10 times the background at that frequency. A click on a mark removes it.
@@ -248,7 +257,9 @@ the image if either file is uncalibrated.
   it. The small pane shows only the picture.
 - **The ordinary FFT in the main area** has the same two profiles in a strip under it: Radial,
   against |g| on a log scale (in /nm and nm), and Angle, 0 to 180 degrees. Dragging on one sets
-  the band the other averages over, shared with the log-polar view. Right-click either for
+  the band the other averages over, shared with the log-polar view. The bands are marked on the
+  FFT above in light blue: two circles for the |g| band, and two lines through the centre for the
+  angle band. Right-click either for
   **Save CSV…**: both profiles as a table (|g| and spacing, or angle, and the mean magnitude).
 - **How the profiles are averaged.** Each pixel of the FFT's half-plane (0 up to 180 degrees) is
   counted once, in one cell of the picture. The angle profile at an angle is the plain mean of the
@@ -268,12 +279,10 @@ filter's output is a different quantity. Residuals use a diverging colour map, `
 choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
 the final image. Click the bar, and Left and Right step through its views. **Saving and copying always use the final image**, whatever the view.
 
-Selecting a filter opens it on the view that suits it:
-- Split image: Gaussian, Median, Wiener (local), Non-local means, Patch-PCA, Noise2Void, Despike, Scan-line
-  correction, Mains noise, CLAHE, Mask, Blend, Crop, Bin, Rotate.
-- Split FFT: the FFT filter, Wiener / ABSF.
-- Residual: Background flatten.
-- After: the FFT peak mask (its own layout), Strain (GPA), Sobel, Local entropy, Channel mix.
+Selecting a filter opens on After, except Crop and Rotate, which open on Split image so their
+rectangle can be drawn on the input. Set aside: each filter opening on the view that suited it
+(Split image for most denoising, Split FFT for the FFT filters, Residual for Background flatten),
+as Residual was an odd view to land on.
 
 In Split image and Split FFT, a small crosshair in the other half marks the point matching the
 pointer, so the same feature can be found on both sides.
@@ -281,6 +290,16 @@ pointer, so the same feature can be found on both sides.
 The original never stands in for a result that hasn't arrived. The label on each picture says when
 it is still working, is a quick preview, is still the previous result, or when a slow filter hasn't
 run on this frame.
+
+**On a video**, every part of the picture shows the same frame. Stepping through the frames or
+playing moves the picture to a frame only once all its parts for that frame are ready, Before as
+well as After; until then the previous frame's stay on screen, and the label at the top right says
+which frame is coming. When the video is processed in the background (see Videos with filters),
+the versions compared are processed with it, so a comparison keeps going while the video plays,
+and the FFT panes follow as fast as they are worked out. A filter's own views, and a video
+processed as it is shown (with a crop, bin or rotate, or Patch-PCA not run on the whole video),
+show the final image while it plays. Set aside: no comparison at all while a video plays, as each
+frame's comparison was worked out only once it was on screen.
 
 ### Files it reads
 
@@ -485,11 +504,12 @@ panes to share the width differently.
 
 The 4D menus are on the tools bar, where the image filters' menus are for an ordinary image.
 
-- **Detectors:** **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
+- **Detectors:** the menu starts with the ready-made BF, ABF, ADF and HAADF (below). Under
+  **Custom**, **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
   **+ Polygon** by clicking its corners, closed by clicking the first corner again or
-  double-clicking. A bright-field disc and an annular dark-field ring are placed from the mean
-  pattern's bright disc when the file has been read; the image stays the sum until you choose
-  one. The list picks the detector that makes the image (clicking its rim on the pattern does
+  double-clicking. **BF** and **HAADF** are placed from the mean pattern's bright disc when the
+  file has been read (ADF if HAADF would reach past the pattern); the image stays the sum until
+  you choose one. Set aside: an unnamed disc and ring called Disc and Ring, which confused. The list picks the detector that makes the image (clicking its rim on the pattern does
   too), and × deletes one.
   - **BF**, **ABF**, **ADF** and **HAADF** place a ready-made ring on the bright disc, whose edge
     is the probe's convergence semi-angle (α) whatever the camera length: BF 0 to α (the whole
@@ -579,8 +599,8 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
 ### Opening and moving between folders
 
 - **Open:** the Open folder button at the top left, File > Open folder (Ctrl+O), File > Open file,
-  or drop a file or folder on the window. With nothing open, the image area offers Open folder
-  and the recent folders. The window's title is the selected file's name.
+  or drop a file or folder on the window. With nothing open, the image area shows the logo, the name and
+  Open folder in its middle, and the folders opened lately below them. The window's title is the selected file's name.
 - **Back, Forward, Up:** the buttons at the top of the left panel, Alt+Left, Alt+Right, Alt+Up,
   Backspace (except while typing) and the mouse's back and forward buttons. Back and Forward
   return to the file you had selected and the same scroll position. Up can go all the way to the
@@ -673,31 +693,48 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     or polygon fades over Softness x Aperture. After placing, the tool goes back to + Spot.
   - **Moving**: drag an aperture to move it. Dragging any aperture of a lattice turns and
     stretches the whole lattice so that spot follows the pointer. Dragging an aperture's rim sets
-    the shared radius, or that spot's or lattice's own radius if it has one. A box moves by the
+    that spot's or lattice's own radius; the others keep theirs. Set aside: the rim setting the
+    shared radius for everything without one of its own, as with two lattices placed it resized
+    both. A box moves by the
     cross at its centre and changes size by its edges and corners; a polygon moves by the cross at
-    its centre. Inside either, clicks still place spots. Right-click an aperture to delete what it
-    belongs to.
-  - **The list** in the settings bar has a row for each spot, lattice and box: its colour, shape,
-    spacing and direction (a box's are of its centre), its aperture size (○, in FFT pixels:
-    changing it gives that row its own size; ↺ goes back to the shared Aperture; a box shows its
-    width and height instead, a polygon its number of points), the order for a lattice (− and +; + also refits it out to the new
-    order), **Keep** or **Remove**, **Fit** for a lattice (refits it to the FFT from where it is
-    now, up to its order) and × to delete it. With two lattices, a line gives the twist between
-    them, the difference in spacing, and their moiré period and direction; **+ Moiré** adds the
-    moiré as a lattice of its own, to keep or remove like the others. **Save CSV…** saves the
-    list (each spot or lattice: its spacings, in nm or px as the heading says, directions, order,
-    Keep or Remove). **Duplicate** adds a
-    second copy of the filter just above with Keep and Remove swapped, so two lattices can be
-    split into two images. **Clear** removes everything.
-  - **Keep and Remove**: with anything on Keep, only the kept apertures (and the image's mean)
-    pass, less anything on Remove. With everything on Remove, the image passes less the removed
-    apertures. A removed aperture is drawn crossed through. Mirror spots always go with their
-    spot.
-  - **Output**, in the settings bar: Keep/Remove (as above), **Lattice 1** to **4** (that lattice
-    alone, whatever its Keep or Remove), or **The rest** (everything outside every aperture: the
-    background and defects). **Outputs** on the view bar shows them all side by side, at up to
-    512 px. On a large image with a fine lattice it shows the middle of the image at full detail
-    ("Outputs, centre"), as shrinking the whole image would lose the lattice.
+    its centre. Inside either, clicks still place spots.
+  - **Right-click** an aperture of a lattice to leave that spot (and its mirror) out of the
+    lattice, for example to keep the 110 spots of a hexagon but not the 200 ones; the lattice
+    stays, and the spot stays out after Fit, after + and when the filter moves to the next image.
+    The lattice's row then says how many of its spots are left, mirrors counted ("8 of 12
+    spots"); Ctrl+Z puts a spot back. Right-click a single spot, a box or a polygon to delete it.
+  - **The list** in the settings bar has a row for each spot, lattice, box and polygon: its
+    switch, its colour, shape (lattices numbered: Hex 1, Rect 2, ...), spacing and direction (a
+    box's are of its centre), its aperture size (○, in FFT pixels: changing it gives that row its
+    own size; ↺ goes back to the shared Aperture; a box shows its width and height instead, a
+    polygon its number of points), the order for a lattice (− and +; + also refits it out to the
+    new order), how many of a lattice's spots are left when some are left out, **Fit** for a
+    lattice (refits it to the FFT from where it is now, up to its order) and × to delete it (a
+    lattice with all its spots). Under them, **The rest** with its switch: everything outside
+    every aperture, the background and defects. **Save CSV…** saves the list (each spot or
+    lattice: its spacings, in nm or px as the heading says, directions, order, on or off, and a
+    lattice's spots left out as h k). **Duplicate** adds a second copy of the filter just above
+    with every switch flipped, the rest's too, so two lattices, or the lattices and the rest, can
+    be split into two images. **Clear** removes everything.
+  - **The switches**: the result is what is switched on: the apertures switched on (with the
+    image's mean) and, with The rest on, everything outside every aperture. Everything on gives
+    the image unchanged, nothing on its mean alone. Where an aperture switched on overlaps one
+    switched off, the one on wins. An aperture switched off is drawn crossed through. Mirror
+    spots always go with their spot. Something new placed comes on, unless The rest is on with
+    other things placed, when it comes off (to be taken out).
+  - **Shortcuts** above the list set the switches, nothing more: **All**, **Apertures only**
+    (the usual Bragg filter), **Rest only**, and, with more than one thing placed, **Lattice 1
+    only**, **Lattice 2 only**, ... for each lattice. The one matching the switches is lit.
+  - Set aside: Keep and Remove for each row and an **Output** choice in the settings bar
+    (Keep/Remove, Lattice 1 to 4, The rest), as they were hard to follow and offered lattices
+    not placed. In the record of filters in a file saved with them, they mean the switches that
+    give the same image: what was on Keep on and The rest off, or, with everything on Remove,
+    only The rest on; Output Lattice k, that lattice alone on; Output The rest, The rest alone
+    on.
+  - **Outputs** on the view bar shows the result, each lattice alone (whatever its switch) and
+    the rest, side by side, at up to 512 px. On a large image with a fine lattice it shows the
+    middle of the image at full detail ("Outputs, centre"), as shrinking the whole image would
+    lose the lattice.
     Save, Export TIFF and Export PNG can write every output at once (Each output, below).
   - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
     filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
@@ -709,10 +746,16 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     outer ring of each aperture marks where it has faded to nothing.
   - **Colours**: each spot or lattice has its own colour, chosen together with the others to
     stand out from the FFT's colour map and from each other, with a thin black or white outline.
-    The moiré of the first two lattices is marked with small crosses in one more colour.
+  - Set aside, as the moiré needs a rethink: the moiré of the first two lattices marked with small
+    crosses in one more colour; a line under the list with the twist between the first two
+    lattices, the difference in spacing, and their moiré period and direction; and **+ Moiré**,
+    which added the moiré as a lattice of its own.
   - Pointing at an aperture, or at a spot a click would snap to, shows its spacing and direction.
   - **Find lattices** (an automatic search) is set aside: on real images it missed clear lattices
     whose FFTs have streaks from scan noise.
+- **Strain (GPA):** while it is selected, the main area holds the FFT of its input on the left and
+  the image on the right, as for the FFT peak mask; its two spots are picked on that FFT (Strain
+  (GPA), below).
 - **Patch-PCA:** after a run, the component bar at the top (see Choosing components below), then
   the settings, six example patches as measured and as rebuilt, and how many peaks the settings
   find. The peaks themselves are in the Peaks view.
@@ -735,6 +778,12 @@ a crop, bin or rotate on: then each frame is worked out as it is shown).
 - **Jumping** to an unfinished frame puts it first in the queue. Until it is ready, the last
   processed frame stays on screen and a label at the top right says which frame is coming. If
   nothing has been processed yet, the label says the original is showing.
+- **Comparing.** With a comparison on screen (Before, Residual, Split image, Split FFT, or After
+  on a filter below the top one), the work also keeps what it compares for each frame: the
+  selected filter's input and output when they aren't the original or the final image, and with
+  Residual their difference. A frame counts as finished once all of these are; scrolling and
+  playback wait for them as for the final image. Changing the view or the selected filter keeps
+  what is still compared and works out the rest.
 - **Progress** is the thin line under the frame slider: blue frames are finished. Hover over the
   slider for the count. The Filters section also shows it.
 - **Changing a filter.** While a filter's slider is dragged, the current frame stays live and the
@@ -742,9 +791,9 @@ a crop, bin or rotate on: then each frame is worked out as it is shown).
   file, the channel or the stack cancels it.
 - **Keeping the window smooth.** The work runs on at most half the cores, at the lowest priority on
   Windows.
-- **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller. If
-  the whole video doesn't fit, the frames around the current position are kept, and the frame
-  counter and Filters section say how many.
+- **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller,
+  counting the versions a comparison keeps. If the whole video doesn't fit, the frames around the
+  current position are kept, and the frame counter and Filters section say how many.
 
 ### Saving
 
@@ -756,13 +805,18 @@ alone, to the clipboard.
   as its recipe. Original saves the data as recorded, in its own pixel type. Original can include
   all the file's channels.
 - **This output or Each output**, with filters and an FFT peak mask (Bragg) that has a lattice:
-  Each output writes one file per output, one after another: Keep/Remove in the file chosen,
-  then `name_lattice1`, `name_lattice2`, ... and `name_rest` beside it. If several Bragg filters
+  Each output writes one file per output, one after another: the result of the switches in the
+  file chosen, then each lattice alone, `name_lattice1`, `name_lattice2`, ..., and the rest,
+  `name_rest`, beside it. If several Bragg filters
   are on, it is the top one's outputs.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
+  Voltage, dwell time, magnification and the date and time acquired also go where HyperSpy
+  keeps them (`Acquisition_instrument.TEM`, `General.date` and `General.time`), and the detector
+  beside them (`Acquisition_instrument.TEM.detector`), so Info shows them for the saved file.
 - **Which program made it:** every saved file records the program's name, version and build
   (a TIFF's and a PNG's Software field, an `.hspy` file's `software` attribute).
-- **Batch** (File › Batch…, with files ticked in the browser): the filters on the image on
+- **Batch** (File › Batch…, with files ticked in the browser; to batch every file of one pixel
+  size, pick it in the browser's metadata filter, then Image › Tick all shown or Ctrl+A): the filters on the image on
   screen run on every ticked file, carried as Keep filters carries them (lengths in nm, Auto
   settings worked out again), on each file's image of the same name as the one on screen (HAADF,
   say; a file without one uses its first). Each result is saved in the folder chosen as
@@ -839,17 +893,20 @@ alone, to the clipboard.
 edge, at the bottom left (bottom right on an FFT on its own). Its label sits above it, lined up with
 its outer end: white with a black edge over a dark part of the picture, black with a white edge
 over a light one. An image without a pixel size shows **Unknown scale** there instead, in the
-same colours; clicking it opens Set scale.
+same colours; clicking it opens Set scale. In saved and copied pictures the text is drawn from the
+window's own font (Segoe UI on Windows, San Francisco on a Mac, Noto Sans or DejaVu Sans on Linux,
+egui's Ubuntu Light if none of those is there), with smooth edges, in proportion to the picture.
+Set aside: a small bitmap font scaled up in blocks, which looked blocky on a large picture.
 
 **Pictures of the panes.** Right-click the FFT for **Copy FFT** and **Export FFT PNG…**, the image
 for **Copy image**, and the image or the FFT for **Copy all panels**.
 
 - They show what the pane shows: its view, colour map, min, max, gamma, Normal or Log, Cartesian
   or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
-- What the selected filter draws is in them too: the FFT peak mask's apertures and moiré crosses
-  (not the removed apertures, which are crossed through on screen), the FFT filter's darkened
-  parts and rings unless hidden, and Strain (GPA)'s reference area. A log-polar FFT has none of
-  these, as on screen.
+- What the selected filter draws is in them too: the FFT peak mask's apertures (not those
+  switched off, which are crossed through on screen), the FFT filter's darkened
+  parts and rings unless hidden, and Strain (GPA)'s two spots and reference area. A log-polar FFT
+  has none of these, as on screen.
 - **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
   the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
 - **Copy image** copies the image in the main area alone, as on screen, with its scale bar: for a
@@ -1022,8 +1079,9 @@ image's measurements without picking any out.
 
   The Components view has a larger plot.
 - **Videos.** It runs on the current frame only. Moving to another frame shows a label saying it
-  has not run there. **Run on frame N** does that frame, and **Run on all N frames** does the whole
-  video in the background, with Stop and Resume. Finished frames are kept when stopped.
+  has not run there. **Run**, in its row, does the frame on screen, and **All N** beside it does
+  the whole video in the background, with Pause and Resume in its place. Finished frames are
+  kept when paused.
 
 ### Noise2Void
 
@@ -1084,7 +1142,8 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   the DecoNoising widths and whether they are learnt, Average flips (the four flips of the
   image denoised and averaged), and how often the image updates.
 - **Frames**, for a series or video: this frame, all of them, or a range. The view shows the
-  frame you're on.
+  frame you're on; while training on several frames, the result on the right follows you to any
+  of them, starting again from the original, dimmed, until the next update.
 - **Train** and **Use as filter** are the two large buttons at the foot of the panel, with the
   run's progress above them; the settings scroll above those. **Train** starts from scratch, or
   **Train from model** from a loaded model, and becomes **Stop** while it trains. **Continue**,
@@ -1103,8 +1162,10 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 - **Use as filter** puts the model in the filter stack as a Noise2Void filter, with the view's
   Average flips and Output, and closes the view. It goes at the bottom of the stack, on the
   image as the model learnt it, or in the place of a Noise2Void filter already there (two would
-  denoise the image twice). It works like any slow filter: on the current frame, or **Run on all N frames**, and
-  its result saves like any other. The filter keeps its model for the session; a saved
+  denoise the image twice). It works like any other filter: it runs on the frame on screen
+  straight away, always at full size, and a series' frames are all done in the background, as
+  for other filters. The first use starts the trainer and loads the model, which takes a few
+  seconds. Its result saves like any other. The filter keeps its model for the session; a saved
   stack recalls it without the model.
 - The trainer is a separate program, so a crash on the graphics card can't take the viewer
   down, and Stop frees the card's memory.
@@ -1166,14 +1227,24 @@ changed.
   Combine and Size), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
   menu bar lists them all. A new filter goes on top.
 - The list reads from the top: the top filter is applied last.
-- Click a row to select it and open it in place, with its main settings. One row is open at a
-  time.
-- **The settings bar.** While a filter is selected, the rest of its settings appear in a bar under
-  the main view (under the image, or the FFT when they are swapped): its plot on
-  the left, the other settings side by side on the right, and for a slow filter its progress and
+- The **arrow** beside a row's eye opens its settings in place, or closes them. Any number of rows
+  can be open. Changing a setting in an open row changes that filter only: what is selected, and
+  what the picture compares, stay as they are, and the picture follows the change.
+- Click a row to select it: the picture's views (After, Before, Residual, Split) are of the
+  selected filter. Selecting a row opens it too, and leaves the other open rows open. Set aside:
+  one row open at a time, the selected one, as the settings of the filter feeding the one being
+  looked at couldn't be changed without losing the view of it.
+- A filter's row holds all its settings, unless the filter has a plot, measurements or tools of its
+  own: Patch-PCA, Wiener / ABSF, FFT peak mask (Bragg), Strain (GPA), Scan-line correction and
+  Mains noise. Those have their main settings in the row and the rest in the settings bar.
+- **The settings bar.** While one of those filters is selected, the rest of its settings appear in
+  a bar under the main view (under the image, or the FFT when they are swapped): its plot on the
+  left, the other settings side by side on the right, and for a slow filter its progress and
   plots. Drag the bar's top edge to make it taller. It isn't there when nothing is selected, or
-  when the filter has nothing beyond its main settings. Ctrl-click or Shift-click selects several, without showing settings. Esc,
-  or a click on empty space in the panel, deselects.
+  for any other filter. Set aside: the bar for every filter with settings beyond its main ones,
+  as for Median it held one choice and took the image's space. Ctrl-click or Shift-click selects
+  several, without the settings bar. Esc, or a click on empty space in the panel, deselects; open
+  rows stay open.
 - The list always ends with an **Original** row: the image as it is in the file, which every filter
   starts from. It can't be switched off, moved or deleted. Click it to see the original; click it
   again or press Esc to go back.
@@ -1181,15 +1252,16 @@ changed.
 - The **eye** switches a filter off and on.
 - **Drag** a filter up or down to change the order. A line shows where it will land.
 - Mask's Apply to, Blend's With and Patch-PCA's Patches from name a filter below (or the
-  original), and keep reading that filter when filters are moved or switched off. Moved below the
+  original), and keep reading that filter when filters are moved or switched off. The row names
+  it after its summary, as in "50 % mixed in · Gaussian blur". Moved below the
   filter it reads, or with that filter deleted, it reads its own input instead.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
 - **List or Nodes**, at the top: the same stack as boxes, the original at the bottom and the
   result at the top. A wire on the left runs from each box a filter also reads (Mask's Apply
   to, Blend's With, Patch-PCA's Patches from) into that filter. Click a box to select it, as a
-  row; the eye and × work as in the list. The selected filter's main settings are under the
-  boxes. Filters are moved in the list.
+  row; the eye and × work as in the list. The selected filter's settings are under the boxes, as
+  in its row. Filters are moved in the list.
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
   at the next start. A saved stack can't yet be put on another file.
@@ -1209,9 +1281,9 @@ using, with their settings and on/off state.
 - **Channel weights** go only to a file with the same channels, otherwise they reset. A filter the
   image can't run, such as Channel mix on a single channel, arrives switched off, with "off: can't
   run here" in its row. It comes back on at the next image that can run it.
-- **Hand-picked FFT spots stay with their own image.** The peak mask's lattices come along with
-  the filter switched off until Fit; spots placed one by one don't. Going back to an image shows
-  the spots and lattices picked there.
+- **Hand-picked FFT spots stay with their own image.** The peak mask's lattices, and Strain
+  (GPA)'s two spots, come along with the filter switched off until Fit; the peak mask's spots
+  placed one by one don't. Going back to an image shows the spots and lattices picked there.
 - **Slow filters start once you stay.** Patch-PCA arrives without running, and its row says
   "waiting". It starts after the image has been on screen for a second. If you
   move away before it finishes, it stops, and starts again if you come back. A slow filter you
@@ -1234,8 +1306,8 @@ using, with their settings and on/off state.
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
-| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
-| | FFT peak mask (Bragg) | Aperture, Softness, Output; spots, lattices, boxes and polygons placed on the FFT | Keeps or removes soft-edged apertures round the spots placed and their mirror spots, or gives one lattice alone or the rest (Output). With nothing placed the image is unchanged |
+| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy); two spots picked on the FFT | Geometric phase analysis of two spots picked on the FFT of its input. Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
+| | FFT peak mask (Bragg) | Aperture, Softness; spots, lattices, boxes and polygons placed on the FFT, each switched on or off, and the rest's switch | Soft-edged apertures round the spots placed and their mirror spots: the result is the apertures switched on and, with its switch on, everything outside them. Save's Each output and the Outputs view give each lattice alone and the rest too. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
 | | Mains noise | 50 or 60 Hz; harmonics; strength; sideways or sideways + vertical; show the result or what was removed; dwell, flyback, line sync | See below |
@@ -1255,8 +1327,8 @@ image.
 - **What you see.** The image, its scale bar, the status line, the FFT and measuring are all in
   the result's own pixels. While a new result is on its way, its preview or "Working…" shows,
   never an image of the old size.
-- **Selected,** each opens on Split image: its input on the left, with the rectangle it keeps
-  drawn on it (Crop, Rotate), and the result on the right. With Crop selected, drag on its input
+- **Selected,** Crop and Rotate open on Split image (Bin on After, as other filters): its input
+  on the left, with the rectangle it keeps drawn on it, and the result on the right. With Crop selected, drag on its input
   to draw the rectangle; the right or middle button still pans. The right half follows the left: the
   same place of the image, zoomed so a binned pixel is shown larger. The crosshair marks the same
   place in both. Panning is done in the left half.
@@ -1268,8 +1340,8 @@ image.
 - **Saving** with filters writes the result at its size and pixel size.
 - **Videos.** A series with one of them on is worked out frame by frame as it is shown, not in the
   background; saving still covers every frame.
-- **Lattices** fitted in an FFT peak mask (Bragg) reach Strain (GPA) and Patch-PCA scaled and
-  turned by any bin or rotate between them.
+- **Lattices** fitted in an FFT peak mask (Bragg) reach Patch-PCA scaled and turned by any bin or
+  rotate between them.
 - **Not yet:** Noise2Void trains on the file's own frames whatever is below it.
 
 Window shapes are offered where they change the result in a useful way. Median and despike have
@@ -1277,12 +1349,33 @@ no Gaussian-weighted window, because a weighted median would be many times slowe
 stay rectangular, because it blends between neighbouring tiles on a grid.
 
 **Strain (GPA).**
-- Needs a lattice fitted in an FFT peak mask (Bragg) in the same stack; its first two spots are
-  used.
-- **Mask** is the Gaussian round each spot, as a fraction of the spot's distance from the centre:
-  smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a twisted
-  bilayer, 0.08 to 0.1 shows the network of domain walls; 0.2 is swamped by noise where the
-  fringes fade.
+- **Its two spots** are picked on the FFT of its input, on the left of the main area while the
+  filter is selected (drag the line between the FFT and the image to give either more room). The
+  settings bar chooses what a click places: **+ Spots** (the usual), two clicks, spot 1 then spot
+  2, not in one line through the centre; **+ Hexagon**, one click, the hexagon fitted from that
+  spot as in the FFT peak mask, its first two spots used; **+ Rectangle**, two clicks on any two
+  spots of the lattice, the shortest basis they make used. A click snaps to the spot under it, to
+  a fraction of a pixel; "Second spot" shows under the tools until the second click. Placing
+  replaces both spots, and the tool goes back to + Spots.
+- On the FFT each spot has a circle the size of the mask round it, numbered 1 and 2; the settings
+  bar lists each with its spacing and direction. Drag a spot to move it: let go and it snaps to
+  the spot under it. Pointing at a spot, or at one a click would snap to, shows its spacing and
+  direction.
+- **Fit** snaps both onto the image's spots: fitted as two spots of one lattice, using many of its
+  spots, or failing that each to the spot nearest it.
+- **Moving to the next image** with Keep filters on: the spots come along, the filter switched
+  off, and Fit shows in the accent colour; Fit snaps them onto the new image's spots and switches
+  the filter on. The reference area stays with its image.
+- Without spots it shows "Pick two spots on the FFT".
+- Remembered lists and saved files' records of filters from when Strain took its spots from an
+  FFT peak mask come back with that mask's first lattice's first two spots as Strain's own.
+- Set aside: taking the two spots from the first lattice fitted in an FFT peak mask (Bragg) in
+  the same stack, as it was a hidden dependency on another filter: without one, Strain did
+  nothing useful.
+- **Mask** is the Gaussian round each spot, as a fraction of the nearer spot's distance from the
+  centre: smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a
+  twisted bilayer, 0.08 to 0.1 shows the network of domain walls; 0.2 is swamped by noise where
+  the fringes fade.
 - **Axes** turns x and y (degrees, towards y) for εxx, εyy and εxy; the other maps don't depend
   on it.
 - **Colours:** εxx, εyy, εxy and hydrostatic show in iceburn and rotation in watermelon, centred on
@@ -1373,6 +1466,5 @@ the scan-line filter can't fix it.
   4096 × 4096: moving one of those sliders again takes a half to a quarter as long.
 - Stored results are limited to 4 GB, dropping the least recently used.
 
-**Slow filters** (Patch-PCA, Noise2Void) run in the background with Run, Stop and progress in
-their row; each step updates the view through the filters above, and Stop keeps the latest
+**Slow filters** (Patch-PCA) run in the background with Run, Stop and progress in their row; each step updates the view through the filters above, and Stop keeps the latest
 result.

@@ -24,6 +24,7 @@ pub mod mp4;
 pub mod recipe;
 pub mod render;
 pub mod safe;
+pub mod text;
 pub mod tiff;
 pub mod units;
 pub mod video;

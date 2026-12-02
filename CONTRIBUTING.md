@@ -43,8 +43,8 @@ its layer opens on (`opens_on`; After unless it says otherwise), how its result 
 (`shading`), lattices it offers the other layers (`lattices`) and settings it takes from them
 (`links`), what happens to it when carried to another image (`carry`), outputs saved one file
 each (`outputs`), and a setting a new fit renumbers (`renumbers`). Window code of its own beyond
-its settings (Bragg's apertures, Strain's reference area, the view Noise2Void is added from) goes
-in a file of its own in `app/src/filters/`, with one entry in `filters/filter_ui.rs`. Shared
+its settings (Bragg's apertures, Strain's spots and reference area, the view Noise2Void is added
+from) goes in a file of its own in `app/src/filters/`, with one entry in `filters/filter_ui.rs`. Shared
 window code never checks a filter's id.
 
 ## Adding a file format
@@ -136,8 +136,8 @@ that use these options need `Start-Process -Wait`.
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |
-| `--bench-layers out.json` | Drag a slider on every filter and time each result to the screen (below, "Timing"), then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit; ends with code 1 if a timing is missing or impossible |
-| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
+| `--bench-layers out.json` | Drag a slider on every filter and time each result to the screen (below, "Timing"), then test the Filters controls, the measuring tools, Patch-PCA's Peaks view, the Original row and Strain's spots on the FFT with scripted pointer input. Save the results, quit; ends with code 1 if a timing is missing or impossible |
+| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), then play it comparing the lowest filter in Split FFT, save the results, quit |
 | `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
 | `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |
@@ -156,7 +156,7 @@ result from letting go (`release_to_published_ms`, `_taken_ms`, `_on_card_ms`, `
 `_fft_shown_ms`). The check waits for the final result and its FFT before the next filter. A
 filter without a slider is timed from adding it. Patch-PCA is run as its button runs it, timed
 to its first result and to its finished one. A filter that can't run (Noise2Void without a model,
-Strain without a lattice) says why. These fail the check (`timing_problems`, exit code 1): a final
+Strain without its spots) says why. These fail the check (`timing_problems`, exit code 1): a final
 result only from the cache, or one that only passed its input through (a slow layer that hasn't
 run); one drawn sooner after it was first asked for than it took to work out, or under 1 ms after
 letting go; moments out of order; an FFT pane that never showed it.

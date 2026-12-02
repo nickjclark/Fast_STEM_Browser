@@ -255,17 +255,12 @@ impl FilterBox {
         let Some(o) = self.0.outputs(v).filter(|o| o.setting < v.len() && !o.each.is_empty()) else {
             return vec![(image(Self::RESULT, "Result"), v.clone())];
         };
-        let labels: &[&str] = match self.0.params(&ImageInfo::default()).get(o.setting).map(|d| d.kind.clone()) {
-            Some(Kind::Choice(l)) => l,
-            _ => &[],
-        };
         let mut out = Vec::new();
-        for (choice, added) in &o.each {
-            let name = labels.get(*choice).map_or_else(|| format!("Output {}", choice + 1), |l| l.to_string());
+        for (choice, added, name) in &o.each {
             let key = added.trim_start_matches('_');
             let mut with = v.clone();
             with[o.setting] = Value::Choice(*choice);
-            out.push((image(if key.is_empty() { Self::RESULT } else { key }, &name), with));
+            out.push((image(if key.is_empty() { Self::RESULT } else { key }, name), with));
         }
         out
     }

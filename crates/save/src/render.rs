@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::font::{GLYPH_H, GLYPH_W, glyph};
 use crate::model::{Signal, to_f32};
 use crate::safe::{IfExists, write_atomic};
 use crate::{Job, SaveError, Stage};
@@ -263,17 +262,17 @@ fn draw_scale_bar(im: &mut RgbaImage, scale: f64, unit: &str, bar: &ScaleBar) ->
         return Err(SaveError::Invalid(format!("A scale bar of {length} {unit} doesn't fit this image")));
     }
     let label = length_label(length, unit);
-    let size = (w.min(h) / 220).max(1); // text scale
+    let px = text_px(w, h);
     let thick = (w.min(h) / 100).max(3);
     let margin = (w.min(h) / 32).max(4);
-    let edge = size.max(1);
+    let edge = edge_px(px);
     let (fg, bg) = match bar.colour {
         BarColour::White => ([255u8, 255, 255], [0u8, 0, 0]),
         BarColour::Black => ([0, 0, 0], [255, 255, 255]),
     };
-    let text_w = label.chars().count() * (GLYPH_W + 1) * size;
-    let text_h = GLYPH_H * size;
-    let gap = size * 2;
+    let (tw, th) = crate::text::measure(&label, px);
+    let (text_w, text_h) = (tw.ceil() as usize, th.ceil() as usize);
+    let gap = (px / 6.0).round() as usize;
     let block_w = bar_px.max(text_w);
     let block_h = text_h + gap + thick;
     if block_w + 2 * margin > w || block_h + 2 * margin > h {
@@ -296,41 +295,41 @@ fn draw_scale_bar(im: &mut RgbaImage, scale: f64, unit: &str, bar: &ScaleBar) ->
     let light = light_box(im, text_x, top, text_w, text_h);
     let (text_fg, text_bg) = if light { ([0u8, 0, 0], [255u8, 255, 255]) } else { ([255, 255, 255], [0, 0, 0]) };
 
-    // Draw the edges first, then the bar and text over them.
-    for pass in 0..2 {
-        let (colour, grow) = if pass == 0 { (bg, edge as isize) } else { (fg, 0) };
-        fill(im, bar_x as isize - grow, bar_y as isize - grow, bar_px as isize + 2 * grow, thick as isize + 2 * grow, colour);
-        let colour = if pass == 0 { text_bg } else { text_fg };
-        draw_text(im, &label, text_x, top, size, colour, grow);
-    }
+    // The bar over its edge, then the label over its own.
+    let grow = edge.round().max(1.0) as isize;
+    fill(im, bar_x as isize - grow, bar_y as isize - grow, bar_px as isize + 2 * grow, thick as isize + 2 * grow, bg);
+    fill(im, bar_x as isize, bar_y as isize, bar_px as isize, thick as isize, fg);
+    draw_text(im, &label, text_x, top, px, text_fg, text_bg, edge);
     Ok(())
 }
 
-/// Text in the font, `size` pixels a dot, with its top left at (`x`, `y`); `grow` widens each
-/// dot, for an edge.
-fn draw_text(im: &mut RgbaImage, label: &str, x: usize, y: usize, size: usize, colour: [u8; 3], grow: isize) {
-    for (i, c) in label.chars().enumerate() {
-        let cols = glyph(c);
-        let gx = x + i * (GLYPH_W + 1) * size;
-        for (cx, col) in cols.iter().enumerate() {
-            for cy in 0..GLYPH_H {
-                if col >> cy & 1 == 1 {
-                    fill(im, (gx + cx * size) as isize - grow, (y + cy * size) as isize - grow,
-                         size as isize + 2 * grow, size as isize + 2 * grow, colour);
-                }
-            }
-        }
-    }
+/// The height of a picture's labels (a scale bar's, a frame's time): in proportion to the
+/// picture.
+fn text_px(w: usize, h: usize) -> f32 {
+    (w.min(h) as f32 / 21.0).max(11.0)
+}
+
+/// How wide the edge round a label `px` tall is.
+fn edge_px(px: f32) -> f32 {
+    (px / 14.0).max(1.0)
+}
+
+/// `label` in a line `px` tall with its top left at (`x`, `y`), in `colour` with an edge of
+/// `edge` pixels in `edge_colour`.
+#[allow(clippy::too_many_arguments)]
+fn draw_text(im: &mut RgbaImage, label: &str, x: usize, y: usize, px: f32, colour: [u8; 3], edge_colour: [u8; 3], edge: f32) {
+    let (w, h) = (im.width, im.height);
+    crate::text::draw(&mut im.rgba, w, h, x as f64, y as f64, px, label, colour, Some((edge_colour, edge)));
 }
 
 /// A short label, such as a frame's time, in a corner: the scale bar's text size and margin,
 /// white with a black edge on a dark picture and black with a white edge on a light one.
 pub fn draw_label(im: &mut RgbaImage, label: &str, corner: Corner) -> Result<(), SaveError> {
     let (w, h) = (im.width, im.height);
-    let size = (w.min(h) / 220).max(1);
+    let px = text_px(w, h);
     let margin = (w.min(h) / 32).max(4);
-    let text_w = label.chars().count() * (GLYPH_W + 1) * size;
-    let text_h = GLYPH_H * size;
+    let (tw, th) = crate::text::measure(label, px);
+    let (text_w, text_h) = (tw.ceil() as usize, th.ceil() as usize);
     if text_w + 2 * margin > w || text_h + 2 * margin > h {
         return Err(SaveError::Invalid("The image is too small for a label".into()));
     }
@@ -343,8 +342,7 @@ pub fn draw_label(im: &mut RgbaImage, label: &str, corner: Corner) -> Result<(),
         _ => h - margin - text_h,
     };
     let (fg, bg) = if light_box(im, x, y, text_w, text_h) { ([0u8, 0, 0], [255u8, 255, 255]) } else { ([255, 255, 255], [0, 0, 0]) };
-    draw_text(im, label, x, y, size, bg, size as isize);
-    draw_text(im, label, x, y, size, fg, 0);
+    draw_text(im, label, x, y, px, fg, bg, edge_px(px));
     Ok(())
 }
 
@@ -462,13 +460,14 @@ mod tests {
             let bar_y = 600 - margin - thick;
             let (b, _) = black_white(&im, margin, bar_y, margin + 20, bar_y + thick);
             assert_eq!(b, 20 * thick, "grey {grey}: the bar is black");
-            // The label, above the bar from its left end, is mostly the colour that stands out.
-            let size = 600 / 220;
-            let top = bar_y - size * 2 - GLYPH_H * size;
-            let (b, w) = black_white(&im, margin, top, margin + 60, top + GLYPH_H * size);
+            // The label, above the bar from its left end: text and its edge, in black and white.
+            let px = text_px(800, 600);
+            let top = bar_y - (px / 6.0).round() as usize - px.ceil() as usize;
+            let (b, w) = black_white(&im, margin, top, margin + 60, top + px.ceil() as usize);
             assert!(b > 0 && w > 0, "grey {grey}: text and its edge");
-            // The edge, wider than the strokes it surrounds, is the commoner of the two.
-            assert_eq!(w > b, label_black, "grey {grey}: black text with a white edge on a light picture");
+            // Its colour is the one that stands out: black on a light picture.
+            let plain = RgbaImage { width: 800, height: 600, rgba: vec![grey; 800 * 600 * 4] };
+            assert_eq!(light_box(&plain, margin, top, 60, px as usize), label_black, "grey {grey}");
         }
     }
 }

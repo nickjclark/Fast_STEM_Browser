@@ -517,12 +517,23 @@ impl App {
         let action = pressed.map_or(Action::None, |a| route(a, false, on, video.is_some()));
         match action {
             Action::PrevView | Action::NextView => self.show_view(self.pic.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes())),
-            Action::NudgeLess(pi) => self.nudge_setting(pi, false),
-            Action::NudgeMore(pi) => self.nudge_setting(pi, true),
+            Action::NudgeLess(pi) | Action::NudgeMore(pi) => {
+                // A slider's own layer, which may be open without being selected.
+                let id = match on {
+                    ArrowsOn::Slider(id, _) => Some(id),
+                    _ => None,
+                };
+                self.nudge_setting(id, pi, matches!(action, Action::NudgeMore(_)));
+            }
             Action::LayerAbove | Action::LayerBelow => {
                 let order = self.layers.row_order();
                 if let Some(id) = step_selection(&order, &self.layers.selection(), action == Action::LayerAbove) {
                     self.layers.set_selection(vec![id]);
+                    // Left and Right then go to the newly selected layer, not to a slider left
+                    // open in another row.
+                    if matches!(self.arrows, ArrowsOn::Slider(..)) {
+                        self.arrows = ArrowsOn::Layers;
+                    }
                 }
             }
             _ => {}
@@ -646,6 +657,7 @@ impl App {
                 self.item(ui, C::NextChannel);
                 ui.separator();
                 self.item(ui, C::Tick);
+                self.item(ui, C::TickAllShown);
                 self.item(ui, C::UntickAll);
             });
             if !self.filters_hidden() {
@@ -661,14 +673,60 @@ impl App {
                 self.item(ui, C::CopyDiagnostics);
                 self.item(ui, C::About);
             });
+            // Undo and Redo, at the right end of the bar.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.history_button(ui, C::Redo);
+                self.history_button(ui, C::Undo);
+            });
         });
     }
+
+    /// An Undo or Redo button: a curved arrow, drawn (no font has one everywhere), greyed out
+    /// when there is nothing to undo or redo.
+    fn history_button(&mut self, ui: &mut egui::Ui, c: commands::Command) {
+        let p = self.pal;
+        let enabled = self.can(c);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 22.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+        if enabled && resp.hovered() {
+            ui.painter().rect_filled(rect, 3.0, p.hover);
+        }
+        let colour = if !enabled { p.text3 } else if resp.hovered() { p.text } else { p.text2 };
+        let points = curved_arrow(rect.center(), 7.5, c == commands::Command::Undo);
+        let stroke = egui::Stroke::new(2.0, colour);
+        ui.painter().add(egui::Shape::line(points.0, stroke));
+        ui.painter().add(egui::Shape::line(points.1.to_vec(), stroke));
+        let label = if c == commands::Command::Undo { "Undo" } else { "Redo" };
+        if resp.on_hover_text(label).clicked() {
+            self.run(c, ui.ctx());
+        }
+    }
+}
+
+/// A curved arrow round `centre`: an arc over the top, its head at the left end for Undo
+/// (`back`), at the right for Redo. The arc's points, and the head's three points.
+fn curved_arrow(centre: egui::Pos2, r: f32, back: bool) -> (Vec<egui::Pos2>, [egui::Pos2; 3]) {
+    let side = if back { -1.0 } else { 1.0 };
+    // From the far side's lower edge, over the top, ending a little below the middle on this side.
+    let at = |deg: f32| {
+        let t = deg.to_radians();
+        egui::Pos2::new(centre.x - side * r * t.cos(), centre.y + 1.5 - r * t.sin())
+    };
+    let arc: Vec<egui::Pos2> = (0..=16).map(|i| at(-30.0 + 225.0 * i as f32 / 16.0)).collect();
+    let tip = arc[arc.len() - 1];
+    let dir = (tip - arc[arc.len() - 2]).normalized();
+    let back_dir = -dir;
+    let turn = |v: egui::Vec2, deg: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        egui::Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
+    };
+    let head = [tip + turn(back_dir, 40.0) * 5.0, tip, tip + turn(back_dir, -40.0) * 5.0];
+    (arc, head)
 }
 
 impl App {
     /// What the arrow keys act on now.
     pub(crate) fn arrows_now(&self) -> ArrowsOn {
-        self.arrows.now(self.layers.selected_one(), self.layers.has_selection())
+        self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id))
     }
 
     /// Record where a place the arrows can belong to is drawn this frame.

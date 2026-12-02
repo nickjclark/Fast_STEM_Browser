@@ -118,7 +118,7 @@ pub(crate) fn short_facts(m: &ThumbMeta, file: Option<&Meta>, channel: usize) ->
     if let Some(a) = file.and_then(|f| f.acquired.as_ref()) {
         if let Some(date) = &a.date {
             let utc = if a.clock == Clock::Utc { " UTC" } else { "" };
-            out.push(("Taken", a.time.as_ref().map_or(date.clone(), |t| format!("{date} {t}{utc}"))));
+            out.push(("Acquired", a.time.as_ref().map_or(date.clone(), |t| format!("{date} {t}{utc}"))));
         }
     }
     out
@@ -334,14 +334,14 @@ mod tests {
         };
         let f = short_facts(&thumb(Some(0.012)), Some(&file), 0);
         let names: Vec<_> = f.iter().map(|x| x.0).collect();
-        assert_eq!(names, ["Pixel size", "Image size", "Field of view", "Voltage", "Dwell time", "Detector", "Taken"]);
+        assert_eq!(names, ["Pixel size", "Image size", "Field of view", "Voltage", "Dwell time", "Detector", "Acquired"]);
         assert_eq!(f[3].1, "300 kV");
         assert_eq!(f[4].1, "2 µs");
         assert_eq!(f[6].1, "2025-03-04 12:30:01 UTC");
         // A date that can't be read for certain is left out.
         let mut unclear = file.clone();
         unclear.acquired.as_mut().unwrap().date = None;
-        assert!(short_facts(&thumb(Some(0.012)), Some(&unclear), 0).iter().all(|x| x.0 != "Taken"));
+        assert!(short_facts(&thumb(Some(0.012)), Some(&unclear), 0).iter().all(|x| x.0 != "Acquired"));
     }
 
     #[test]

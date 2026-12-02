@@ -142,7 +142,9 @@ Viewer to trainer, `{"cmd": …}`:
   which frame the live image is of, `region`: `[x0, y0, w, h]` of it to update, or null for the
   whole frame, `from`: `"none"` | `"current"` (the weights it has) | `"model"` (the last loaded
   model). Then the pixels of all frames, one after another.
-- `region`: `{"region": [x0, y0, w, h] | null}`: the part of the live image to update from now.
+- `region`: `{"region": [x0, y0, w, h] | null, "show": n}`: the part of the live image to update
+  from now, and (`show`, optional) the frame of those trained on that it is of. A new frame is
+  sent at once.
 - `stop`: end training now; it still sends the final whole image.
 - `denoise`: `{"h","w","nm"}` plus pixels: denoise one image with the current weights, reply
   `image` with `final: true`. Optional `output` and `average_flips` override the settings for
@@ -163,7 +165,8 @@ Trainer to viewer, `{"msg": …}`:
 - `started`: `steps`, `part` (crops per pass), `held_out` (true if there's a held-out loss).
 - `step`: `step`, `loss`, `lr`, `ms`.
 - `heldout`: `step`, `loss`, `widths` ([fast scan, across] in nm, or null).
-- `image`: `step`, `final`, `region` ([x0, y0, w, h] of the frame), plus that region's pixels.
+- `image`: `step`, `final`, `show` (the frame it is of, when training), `region` ([x0, y0, w, h]
+  of the frame), plus that region's pixels.
 - `done`: `steps` (done), `stopped` (true if Stop ended it).
 - `saved`: `path`. `model`: `meta` (the header's JSON).
 - `note`: `text` (for example `GPU memory short: training in parts of 8`).

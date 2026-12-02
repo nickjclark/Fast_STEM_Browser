@@ -316,7 +316,7 @@ impl Capture {
         let others = if if_exists == IfExists::Refuse { IfExists::KeepBoth } else { if_exists };
         outs.each
             .into_iter()
-            .map(|(out, tail)| {
+            .map(|(out, tail, _)| {
                 let mut q = r.clone();
                 // The row's Output changed as the Filters panel changes it.
                 let mut params = layers[i].params.clone();
@@ -361,6 +361,35 @@ pub struct SourceInfo {
     pub frame: Cal,
     pub original: Value,
     pub beam_kv: Option<f64>,
+    /// The facts Info shows, read as Info reads them ([`crate::metadata::read`]), so a saved file
+    /// keeps them where HyperSpy and the viewer look.
+    pub facts: Facts,
+}
+
+/// Dwell time, detector, magnification and when an image was acquired, for a saved file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub dwell_s: Option<f64>,
+    pub detector: Option<String>,
+    pub magnification: Option<f64>,
+    /// "YYYY-MM-DD" and "HH:MM:SS", as HyperSpy writes them.
+    pub date: Option<String>,
+    pub time: Option<String>,
+}
+
+/// The facts of channel `channel` of the file at `path`, and its voltage in kV.
+fn facts_of(path: &Path, channel: usize) -> (Facts, Option<f64>) {
+    let Ok(m) = crate::metadata::read(path) else { return (Facts::default(), None) };
+    let im = m.images.get(channel);
+    let a = m.acquired.as_ref();
+    let facts = Facts {
+        dwell_s: im.and_then(|i| i.dwell_s),
+        detector: im.and_then(|i| i.detector.clone()),
+        magnification: m.magnification,
+        date: a.and_then(|a| a.date.clone()),
+        time: a.and_then(|a| a.time.clone()),
+    };
+    (facts, m.voltage_v.map(|v| v / 1000.0))
 }
 
 /// The filters from the file's channel to `out`, in the form stored in saved files, each
@@ -389,6 +418,37 @@ pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe
     Ok(Recipe { layers: out })
 }
 
+/// The filters in a saved file's record ([`recipe_of`]) as layers for an image `info`: each
+/// setting by its name, one the record lacks at its default, and settings stored by an earlier
+/// version made into what they mean now ([`Filter::upgrade`](crate::layers::Filter::upgrade),
+/// and Strain's spots from a lattice in the list, [`spots_from_old_lattice`](crate::layers::gpa::spots_from_old_lattice)).
+/// A filter that is no longer there, or a setting of the wrong kind, is refused.
+pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &ImageInfo) -> Result<Vec<Layer>, String> {
+    let mut out = Vec::with_capacity(recipe.layers.len());
+    for r in &recipe.layers {
+        let (filter, renamed) = reg.by_name(&r.filter).ok_or_else(|| format!("No filter \"{}\"", r.filter))?;
+        let mut layer = Layer::new(filter.clone(), info);
+        for (i, v) in renamed {
+            layer.params[i] = v;
+        }
+        for (d, p) in filter.params(info).iter().zip(layer.params.iter_mut()) {
+            let Some(v) = r.settings.get(&d.key()) else { continue };
+            *p = match (v, &*p) {
+                (RecipeValue::Num(x), LayerValue::Num(_)) => LayerValue::Num(*x),
+                (RecipeValue::Choice(c), LayerValue::Choice(_)) => LayerValue::Choice(*c),
+                (RecipeValue::Weights(w), LayerValue::Weights(_)) => LayerValue::Weights(w.clone()),
+                _ => return Err(format!("{}: \"{}\" is not the kind of setting it was", filter.name(), d.key())),
+            };
+        }
+        filter.upgrade(&mut layer.params);
+        layer.on = r.on;
+        out.push(layer);
+    }
+    // Strain (GPA) took its spots from a lattice in the list then.
+    crate::layers::gpa::spots_from_old_lattice(&mut out, info);
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- what the source file says
 
 /// The details of an image made in the viewer, from what the viewer knows: its name, its pixel
@@ -398,12 +458,16 @@ fn made_info(r: &Request, title: &str) -> SourceInfo {
     let cal = reader::Calibration { y: axis(), x: axis(), frame: reader::Cal::default() }.in_nm();
     let from = r.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let original = serde_json::json!({ "Made in the viewer": title, "From": from });
-    SourceInfo { title: title.to_string(), y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv: None }
+    SourceInfo { title: title.to_string(), y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv: None, facts: Facts::default() }
 }
 
 /// Calibration, metadata and title of a channel of a file.
 pub fn source_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
-    crate::formats::of(path).and_then(|f| f.source_info(path, channel)).unwrap_or_else(|| emd_info(path, channel))
+    let mut info = crate::formats::of(path).and_then(|f| f.source_info(path, channel)).unwrap_or_else(|| emd_info(path, channel))?;
+    let (facts, kv) = facts_of(path, channel);
+    info.facts = facts;
+    info.beam_kv = info.beam_kv.or(kv);
+    Ok(info)
 }
 
 /// A HyperSpy file's image: its axes, title and beam energy. Its original metadata goes on as
@@ -420,7 +484,7 @@ pub(crate) fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, Strin
     let beam_kv = md["Acquisition_instrument"]["TEM"]["beam_energy"].as_f64();
     let original = tree(&f, &format!("Experiments/{}/original_metadata", s.group));
     let cal = s.cal.clone().in_nm();
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv, facts: Facts::default() })
 }
 
 /// A TIFF file's image. The Velox metadata, the TIFF tags, ImageJ's description and the FEI text
@@ -437,7 +501,7 @@ pub(crate) fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, Strin
     };
     original.extend(t.other.clone());
     let cal = t.cal.clone().in_nm();
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: Value::Object(original), beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: Value::Object(original), beam_kv, facts: Facts::default() })
 }
 
 /// The DM reader decodes arrays up to 4096 values and only describes longer ones. Read those
@@ -544,7 +608,7 @@ pub(crate) fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String>
     let cal = reader::dm_calibration(&im.calibrations, group);
     let beam_kv = group.and_then(|g| g.value("ImageTags.Microscope Info.Voltage")).and_then(|v| v.as_f64()).map(|v| v / 1000.0);
     let title = im.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: tags, beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: tags, beam_kv, facts: Facts::default() })
 }
 
 fn emd_text_json(f: &hdf5_pure::File, path: &str) -> Value {
@@ -588,7 +652,7 @@ pub(crate) fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String
     let cal = vx.cal.in_nm();
     let beam_kv = vx.voltage_v.map(|v| v / 1000.0);
     let title = vx.detector.unwrap_or_else(|| "image".to_string());
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: md, beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: md, beam_kv, facts: Facts::default() })
 }
 
 fn pixel_type(p: Px) -> PixelType {
@@ -619,6 +683,24 @@ fn signal<'a>(title: &str, ty: PixelType, n: usize, h: usize, w: usize, pixels: 
     s.metadata.set("General.original_filename", Meta::Str(file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     if let Some(kv) = src.beam_kv {
         s.metadata.set("Acquisition_instrument.TEM.beam_energy", Meta::Float(kv));
+    }
+    // Where HyperSpy's own readers put them. HyperSpy has no place for an image's detector, so
+    // it goes beside them, where the viewer reads it back.
+    let f = &src.facts;
+    if let Some(d) = f.dwell_s {
+        s.metadata.set("Acquisition_instrument.TEM.dwell_time", Meta::Float(d));
+    }
+    if let Some(m) = f.magnification {
+        s.metadata.set("Acquisition_instrument.TEM.magnification", Meta::Float(m));
+    }
+    if let Some(d) = &f.detector {
+        s.metadata.set("Acquisition_instrument.TEM.detector", Meta::Str(d.clone()));
+    }
+    if let Some(d) = &f.date {
+        s.metadata.set("General.date", Meta::Str(d.clone()));
+    }
+    if let Some(t) = &f.time {
+        s.metadata.set("General.time", Meta::Str(t.clone()));
     }
     s.original_metadata = Meta::from_json(&src.original);
     s.recipe = recipe;
@@ -1347,6 +1429,70 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_record_of_filters_comes_back_and_old_bragg_settings_mean_what_they_did() {
+        use crate::lattice::LatticeKind;
+        use crate::layers::bragg::{self, Object};
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let lattice = |f: f64, keep: bool| Object::lattice(LatticeKind::Rectangular, [[f, 0.0], [0.0, f]], 1, keep);
+        let old = vec![lattice(0.1, true), Object::spot([0.3, 0.1], false), lattice(0.15, false)];
+        let LayerValue::Weights(w) = bragg::to_value(&old) else { unreachable!() };
+        // As a file saved before the switches stored it: Output was Lattice 2.
+        let text = serde_json::json!({"recipe_version": 2, "layers": [
+            {"filter": "gaussian", "on": true, "settings": {"sigma": {"num": 1.5}}},
+            {"filter": "bragg", "on": false, "settings": {"aperture": {"num": 6.0}, "apertures": {"weights": w}, "softness": {"num": 0.25}, "output": {"choice": 2}}},
+        ]});
+        let recipe = Recipe::from_json(&text).unwrap();
+        let layers = layers_of_recipe(&recipe, &reg, &info).unwrap();
+        assert_eq!((layers[0].filter.id(), layers[1].filter.id(), layers[1].on), ("gaussian", "bragg", false));
+        let v = &layers[1].params;
+        assert_eq!((v[bragg::RADIUS].num(), v[bragg::SOFT].num(), v[bragg::OUTPUT].choice()), (6.0, 0.25, 0));
+        assert_eq!(bragg::objects(&v[bragg::OBJECTS]).iter().map(|o| o.on).collect::<Vec<_>>(), [false, false, true]);
+        assert!(!bragg::rest_on(&v[bragg::OBJECTS]));
+        // Old The rest: only the rest on.
+        let mut rest = recipe.clone();
+        rest.layers[1].settings.insert("output".into(), RecipeValue::Choice(5));
+        let v = &layers_of_recipe(&rest, &reg, &info).unwrap()[1].params;
+        assert!(bragg::objects(&v[bragg::OBJECTS]).iter().all(|o| !o.on) && bragg::rest_on(&v[bragg::OBJECTS]));
+        // Saved now, it comes back as it was.
+        let mut now = Layer::new(reg.get("bragg").unwrap(), &info);
+        now.params[bragg::OBJECTS] = bragg::with_rest(&old, true);
+        let (mut g, f) = Graph::of_file(crate::graph::FileSpec::Follow);
+        let end = g.add_chain(OutRef::new(f, "HAADF"), std::slice::from_ref(&now));
+        let back = layers_of_recipe(&recipe_of(&g, &end, &info).unwrap(), &reg, &info).unwrap();
+        assert_eq!(back[0].params, now.params);
+        // A filter that has gone, or a setting of another kind, is refused.
+        let mut gone = recipe.clone();
+        gone.layers[0].filter = "no_such_filter".into();
+        assert!(layers_of_recipe(&gone, &reg, &info).is_err());
+        let mut wrong = recipe;
+        wrong.layers[0].settings.insert("sigma".into(), RecipeValue::Choice(1));
+        assert!(layers_of_recipe(&wrong, &reg, &info).is_err());
+    }
+
+    #[test]
+    fn a_strain_record_without_spots_takes_them_from_the_lattice_in_its_list() {
+        use crate::lattice::LatticeKind;
+        use crate::layers::bragg::{self, Object};
+        use crate::layers::gpa;
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let mut b = Layer::new(reg.get("bragg").unwrap(), &info);
+        b.params[bragg::OBJECTS] = bragg::to_value(&[Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.05]], 1, true)]);
+        let strain = Layer::new(reg.get("gpa").unwrap(), &info);
+        let (g, end) = Graph::of_list(crate::graph::FileSpec::Follow, "HAADF", &[b, strain]);
+        let mut recipe = recipe_of(&g, &end, &info).unwrap();
+        // A record saved before Strain picked its own spots, with none stored.
+        assert!(recipe.layers[1].settings.remove("spots").is_some());
+        let back = layers_of_recipe(&recipe, &reg, &info).unwrap();
+        assert_eq!(gpa::spots(&back[1].params), Some([[0.1, 0.0], [0.0, 0.05]]));
+        // Spots of its own come back as they were.
+        recipe.layers[1].settings.insert("spots".into(), RecipeValue::Weights(vec![0.2, 0.0, 0.0, 0.25]));
+        let back = layers_of_recipe(&recipe, &reg, &info).unwrap();
+        assert_eq!(gpa::spots(&back[1].params), Some([[0.2, 0.0], [0.0, 0.25]]));
+    }
+
+    #[test]
     fn each_bragg_output_is_a_file_of_its_own() {
         use crate::lattice::LatticeKind;
         use crate::layers::bragg;
@@ -1362,7 +1508,7 @@ mod tests {
         let names: Vec<String> = rs.iter().map(|r| r.path.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(names, ["dir/out.tif", "dir/out_lattice1.tif", "dir/out_lattice2.tif", "dir/out_rest.tif"]);
         let outputs: Vec<usize> = rs.iter().map(|r| r.graph.list(&r.out)[1].params[bragg::OUTPUT].choice()).collect();
-        assert_eq!(outputs, [0, 1, 2, bragg::OUTPUT_REST]);
+        assert_eq!(outputs, [0, bragg::lattice_output(1), bragg::lattice_output(2), bragg::OUTPUT_REST]);
         // Each saves the output it chose: the list ends where the Bragg row now leaves.
         let leaves: Vec<String> = rs.iter().map(|r| r.out.output.clone()).collect();
         assert_eq!(leaves.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{leaves:?}");

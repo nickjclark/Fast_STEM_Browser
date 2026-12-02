@@ -21,6 +21,7 @@ mod bragg_ui;
 mod controls;
 pub(crate) mod filter_ui;
 mod crop_ui;
+mod fft_spots;
 mod gpa_ui;
 mod nodes;
 mod recipes;
@@ -41,9 +42,9 @@ use asking::{Asking, Profiles, Sent, Source};
 /// Which of a layer's settings to draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Show {
-    /// Everything, as in its window.
+    /// Everything, in the layer's row: a filter with no settings bar.
     All,
-    /// The one or two in the layer's row.
+    /// The one or two in the layer's row; the rest are in the settings bar.
     Main,
     /// The rest, in the settings bar under the main view, side by side.
     Bar,
@@ -100,11 +101,11 @@ struct VideoFrame {
     reduced: Option<ReducedFrame>,
 }
 
-struct ReducedFrame {
-    data: Arc<Vec<f32>>,
-    w: usize,
-    h: usize,
-    step: usize,
+pub(crate) struct ReducedFrame {
+    pub(crate) data: Arc<Vec<f32>>,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) step: usize,
 }
 
 
@@ -148,9 +149,9 @@ pub struct LayerPanel {
     recipes: HashMap<u64, Recipe>,
     /// Each file's channel keys in its recipe, in the channels' order.
     keys: HashMap<u64, Vec<String>>,
-    /// The one selected layer, whose row is open.
+    /// The one selected layer: the views compare it, and the settings bar is for it.
     selected: Option<u64>,
-    /// The layers selected when there are several. Their settings aren't shown.
+    /// The layers selected when there are several. The settings bar isn't shown for them.
     several: Vec<u64>,
     /// Where a Shift-click extends from.
     anchor: Option<u64>,
@@ -158,8 +159,10 @@ pub struct LayerPanel {
     original: bool,
     /// The stack shown as nodes instead of the list.
     nodes: bool,
-    /// Where the open row's settings are, so that a click there doesn't count as empty space.
-    open_area: Option<Rect>,
+    /// The rows whose settings are open in the list, apart from the selection.
+    open_rows: rows::OpenRows,
+    /// Where the open rows' settings are, so that a click there doesn't count as empty space.
+    open_areas: Vec<Rect>,
     before: bool,
     source: Option<Arc<Source>>,
     /// Full-resolution result on screen, and the one still being copied to the GPU.
@@ -248,7 +251,8 @@ impl LayerPanel {
             several: Vec::new(),
             anchor: None,
             original: false,
-            open_area: None,
+            open_rows: Default::default(),
+            open_areas: Vec::new(),
             before: args.before,
             source: None,
             full: None,
@@ -285,9 +289,30 @@ impl LayerPanel {
         crate::dev::note_rect(name, r);
     }
 
-    /// The one selected layer, whose row is open.
+    /// The one selected layer.
     pub fn selected_one(&self) -> Option<u64> {
         self.selected
+    }
+
+    /// Layer `id`'s row has its settings open in the list.
+    pub fn row_open(&self, id: u64) -> bool {
+        self.open_rows.is_open(id)
+    }
+
+    /// Select one layer and open its row, and nothing else a selection does: for filters added at
+    /// the start and the scripted checks.
+    pub(crate) fn select_quietly(&mut self, id: u64) {
+        self.selected = Some(id);
+        self.open_rows.open(id);
+    }
+
+    /// The selection after a click on a row: one row clicked alone opens too, even if it was
+    /// selected and closed.
+    fn select_clicked(&mut self, ids: Vec<u64>) {
+        if let [one] = ids.as_slice() {
+            self.open_rows.open(*one);
+        }
+        self.set_selection(ids);
     }
 
     /// The selected layers, or [`ORIGINAL`] alone.
@@ -310,8 +335,9 @@ impl LayerPanel {
         self.original
     }
 
-    /// Select these layers: one opens its row, several show no settings. [`ORIGINAL`] alone shows
-    /// the file's own image; it is never selected together with layers.
+    /// Select these layers: one newly selected opens its row (other open rows stay open), several
+    /// show no settings bar. [`ORIGINAL`] alone shows the file's own image; it is never selected
+    /// together with layers.
     pub fn set_selection(&mut self, mut ids: Vec<u64>) {
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
@@ -324,7 +350,6 @@ impl LayerPanel {
         if self.original {
             self.selected = None;
             self.several.clear();
-            self.open_area = None;
             self.before = true;
             self.opens = Some(ViewMode::After);
             return;
@@ -332,8 +357,9 @@ impl LayerPanel {
         if let [one] = ids.as_slice() {
             self.selected = Some(*one);
             self.several.clear();
-            // A layer just selected opens on the view that suits it.
+            // A layer just selected opens its row, and on the view that suits it.
             if changed {
+                self.open_rows.open(*one);
                 if let Some(mode) = self.active_rows().iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref())) {
                     self.opens = Some(mode);
                 }
@@ -344,7 +370,6 @@ impl LayerPanel {
         }
         if self.selected.is_none() && self.several.is_empty() {
             self.anchor = None;
-            self.open_area = None;
             // Back to the final image, so that nobody is left in a split.
             self.opens = Some(ViewMode::After);
         }
@@ -408,15 +433,14 @@ impl LayerPanel {
 
     /// The statistics a picture of this version takes its contrast from.
     pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>, cmp: &Compare) -> Stats {
-        let own = |s: Option<&crate::picture::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
         // Until a side's result comes, the image's own, from `raw_stats` (copying its 1 MB sample
         // each time cost about 3 MB a frame in a comparison).
         let found = match w {
             Which::Final => return self.display_stats(image),
-            Which::Residual | Which::Before => own(cmp.side(w)),
+            Which::Residual | Which::Before => cmp.stats_of(w),
             Which::After => {
                 let from = if cmp.shared { Which::Before } else { Which::After };
-                own(cmp.side(from)).or_else(|| own(cmp.side(Which::After)))
+                cmp.stats_of(from).or_else(|| cmp.stats_of(Which::After))
             }
         };
         found.unwrap_or_else(|| self.image_stats(image))
@@ -560,21 +584,7 @@ impl LayerPanel {
                 Some(r) => (r.data.clone(), r.w, r.h, r.step),
                 None => (v.data.clone(), source.info.w, source.info.h, 1),
             };
-            let (w, h) = (pw as u32, ph as u32);
-            let mut o = *u;
-            o.pps = u.pps / step as f32;
-            o.ppsy = u.ppsy / step as f32;
-            o.w = w;
-            o.h = h;
-            o.ts = w.max(h).max(1);
-            o.ntx = 1;
-            o.frame = 0;
-            o.ntiles = 1;
-            o.sf = 0;
-            o.sw = 0;
-            o.sh = 0;
-            o.smooth = (step > 1) as u32;
-            return Some(view::Overlay { w: pw, h: ph, data: data.into(), version: v.version | 1 << 63, u: o });
+            return Some(crate::picture::compare::whole_overlay(u, data, pw, ph, step, v.version | 1 << 63));
         }
         let p = self.preview.as_ref()?;
         let (w, h) = (p.plane.w as u32, p.plane.h as u32);
@@ -685,6 +695,10 @@ impl LayerPanel {
     pub fn settled(&self, cmp: &Compare) -> bool {
         if self.video_key.is_some() {
             let now = self.source.as_ref().map(|x| x.id.2);
+            // A comparison taken from the background run: its versions of this frame.
+            if cmp.probe.is_some() && self.run_compares(cmp.mode) {
+                return cmp.pair.as_ref().map(|p| p.frame) == now;
+            }
             return !self.showing_result() || self.video_frame.as_ref().map(|v| v.frame) == now;
         }
         !self.showing_result() || (!self.slow_pending() && self.full.is_some() && self.pending.is_none() && self.preview.is_none() && !self.waiting_full && !self.dirty && cmp.settled())
@@ -743,13 +757,14 @@ pub(crate) fn nm_of(s: &Loaded) -> Option<f64> {
 /// What Residual says across a crop, bin or rotate.
 pub(crate) const NO_RESIDUAL: &str = "none across a size change";
 
-/// The view a filter opens on when its layer is selected ([`Filter::opens_on`]).
+/// The view a filter opens on when its layer is selected: After, except Crop and Rotate, whose
+/// rectangle is drawn on their input. Set aside: the view each filter asks for
+/// ([`Filter::opens_on`]: Split image, Split FFT or Residual), as Residual for Background flatten
+/// was odd to open on.
 pub(crate) fn opens_on(f: &dyn Filter) -> ViewMode {
     match f.opens_on() {
-        OpensOn::Beside => ViewMode::SplitImage,
-        OpensOn::BesideFft => ViewMode::SplitFft,
-        OpensOn::Removed => ViewMode::Residual,
-        OpensOn::After => ViewMode::After,
+        OpensOn::Beside if matches!(f.id(), "crop" | "rotate") => ViewMode::SplitImage,
+        _ => ViewMode::After,
     }
 }
 
@@ -873,29 +888,37 @@ mod tests {
             assert_eq!((out.w, out.h), (5, 3));
             assert_eq!(p.kept_outline(&out), None);
         }
+
+        #[test]
+        fn selecting_a_row_opens_it_without_closing_others_and_a_deleted_row_is_forgotten() {
+            let (mut p, _) = panel(4);
+            let a = add(&mut p, 4, Arc::new(Bin), None);
+            let b = add(&mut p, 4, Arc::new(Crop), None);
+            p.set_selection(vec![a]);
+            assert!(p.row_open(a) && !p.row_open(b));
+            p.set_selection(vec![b]);
+            assert!(p.row_open(a) && p.row_open(b));
+            assert_eq!(p.selected_one(), Some(b));
+            // Closed by its arrow, it stays closed while several are selected or none.
+            p.open_rows.toggle(a);
+            p.set_selection(vec![a, b]);
+            p.deselect();
+            assert!(!p.row_open(a) && p.row_open(b));
+            // Clicked again while selected, a closed row opens.
+            p.set_selection(vec![a]);
+            p.open_rows.toggle(a);
+            p.select_clicked(vec![a]);
+            assert!(p.row_open(a));
+            p.remove_row((4, 0), b);
+            assert!(!p.row_open(b) && p.row_open(a));
+        }
     }
 
     #[test]
-    fn every_filter_opens_on_a_view_and_its_choice_is_deliberate() {
-        let reg = fsb_engine::layers::Registry::builtin();
-        for (_, fs) in reg.grouped() {
-            for f in fs {
-                let m = opens_on(f.as_ref());
-                // Only these keep After: Bragg (its own layout) and outputs of another quantity.
-                if m == ViewMode::After {
-                    assert!(["bragg", "gpa", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
-                }
-            }
-        }
-        // The list the window kept before each filter said for itself.
-        for f in &reg.filters {
-            let was = match f.id() {
-                "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" | "crop" | "bin" | "rotate" => ViewMode::SplitImage,
-                "fft" | "fourier_noise" => ViewMode::SplitFft,
-                "flatten" => ViewMode::Residual,
-                _ => ViewMode::After,
-            };
-            assert_eq!(opens_on(f.as_ref()), was, "{}", f.id());
+    fn every_filter_opens_on_after_but_crop_and_rotate() {
+        for f in &fsb_engine::layers::Registry::builtin().filters {
+            let want = if ["crop", "rotate"].contains(&f.id()) { ViewMode::SplitImage } else { ViewMode::After };
+            assert_eq!(opens_on(f.as_ref()), want, "{}", f.id());
         }
     }
 

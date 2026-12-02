@@ -61,11 +61,9 @@ pub struct ImageLook {
 }
 
 impl ImageLook {
-    /// The Auto button: black and white at `AUTO_PCT` from each end, on a linear scale; pressed
-    /// again with that already set, the same on a log scale; again, back to linear.
+    /// The Auto button: black and white at `AUTO_PCT` from each end. Linear or Log is a switch of
+    /// its own. Set aside: Auto pressed again switching to Log, which was the only way to Log.
     pub fn auto(&mut self) {
-        let at_auto = self.lo_pct == AUTO_PCT && self.hi_pct == 100.0 - AUTO_PCT;
-        self.log = at_auto && !self.log;
         (self.lo_pct, self.hi_pct) = (AUTO_PCT, 100.0 - AUTO_PCT);
     }
 }
@@ -261,6 +259,34 @@ pub fn nearest_mark(f: f32, marks: [f32; 2]) -> usize {
 /// it, at `marks`, as fractions of its width. Drag a handle, or anywhere nearer it than the other,
 /// to move it. Dragging one past the other inverts the map. With `map`, a strip under the bars
 /// shows the colour each value gets. Double-click to go back to the defaults.
+/// How the histograms are drawn: counts (on a log scale) or the cumulative share of pixels, and
+/// whether the response curve is drawn over them.
+#[derive(Clone, Copy, Debug)]
+struct HistView {
+    cumulative: bool,
+    curve: bool,
+}
+
+impl Default for HistView {
+    fn default() -> Self {
+        HistView { cumulative: false, curve: true }
+    }
+}
+
+/// Each bar's height, 0 to 1: the count on a log scale, or the share of pixels at or below it.
+fn bar_heights(hist: &[u32], cumulative: bool) -> Vec<f32> {
+    if cumulative {
+        let total = hist.iter().map(|&c| c as f64).sum::<f64>().max(1.0);
+        let mut run = 0.0;
+        return hist.iter().map(|&c| {
+            run += c as f64;
+            (run / total) as f32
+        }).collect();
+    }
+    let mx = hist.iter().copied().max().unwrap_or(1).max(1) as f32;
+    hist.iter().map(|&c| (c as f32).ln_1p() / mx.ln_1p()).collect()
+}
+
 pub fn histogram(ui: &mut egui::Ui, p: &Pal, id: &str, hist: &[u32], marks: [f32; 2], strip_of: Option<Strip>) -> HistEvent {
     let w = ui.available_width().max(120.0);
     let (all, resp) = ui.allocate_exact_size(egui::vec2(w, BARS_H + 3.0 + STRIP_H + HANDLE_H + 2.0), Sense::click_and_drag());
@@ -269,16 +295,43 @@ pub fn histogram(ui: &mut egui::Ui, p: &Pal, id: &str, hist: &[u32], marks: [f32
     let strip = Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 3.0), egui::vec2(w, STRIP_H));
     let painter = ui.painter_at(all);
     painter.rect_filled(r, 3.0, p.bgv);
-    let mx = hist.iter().copied().max().unwrap_or(1).max(1) as f32;
+    // How every histogram is drawn, chosen from its right-click menu; the same for all of them.
+    let view_id = egui::Id::unique("histogram view");
+    let mut view = ui.data(|d| d.get_temp::<HistView>(view_id)).unwrap_or_default();
     let bw = r.width() / hist.len().max(1) as f32;
-    for (k, &c) in hist.iter().enumerate() {
-        if c == 0 {
+    let heights = bar_heights(hist, view.cumulative);
+    for (k, &f) in heights.iter().enumerate() {
+        if f <= 0.0 {
             continue;
         }
-        let hgt = (c as f32).ln_1p() / mx.ln_1p() * (r.height() - 4.0);
+        let hgt = f * (r.height() - 4.0);
         let x = r.left() + k as f32 * bw;
         painter.rect_filled(Rect::from_min_max(Pos2::new(x, r.bottom() - hgt), Pos2::new(x + bw + 0.3, r.bottom())), 0.0, p.text3);
     }
+    // The response: how bright each value is drawn, from black at the left handle to white at the
+    // right, bent by gamma.
+    if let (Some(s), true) = (&strip_of, view.curve) {
+        let n = (r.width() / 2.0).max(8.0) as usize;
+        let pts: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let f = i as f32 / n as f32;
+                let t = map_position(f, marks, s.gamma, s.value);
+                Pos2::new(r.left() + f * r.width(), r.bottom() - 2.0 - t * (r.height() - 4.0))
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(1.5, p.text)));
+    }
+    resp.context_menu(|ui| {
+        if ui.radio(!view.cumulative, "Counts").clicked() {
+            view.cumulative = false;
+        }
+        if ui.radio(view.cumulative, "Cumulative").clicked() {
+            view.cumulative = true;
+        }
+        ui.separator();
+        ui.checkbox(&mut view.curve, "Response curve");
+    });
+    ui.data_mut(|d| d.insert_temp(view_id, view));
     let x_of = |f: f32| r.left() + f.clamp(0.0, 1.0) * r.width();
     let at = |q: Pos2| ((q.x - r.left()) / r.width()).clamp(0.0, 1.0);
 
@@ -375,10 +428,7 @@ impl App {
         let hist = if fft {
             self.fft.shown_of(Which::Residual).map(|m| (m.hist[0].clone(), m.levels.limit, (-m.levels.limit, m.levels.limit)))
         } else {
-            self.pic.cmp.side(Which::Residual).and_then(|s| {
-                let q = s.preview.as_ref().map(|x| &x.stats).or(s.stats.as_ref())?;
-                Some(((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
-            })
+            self.pic.cmp.stats_of(Which::Residual).map(|q| ((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
         };
         let look = if fft { &mut self.pic.disp.fft.residual } else { &mut self.pic.disp.image.residual };
         if let Some((h, auto, range)) = hist {
@@ -427,12 +477,19 @@ impl App {
         if full {
             let look = &mut self.pic.disp.image;
             let inverted = if look.hi_pct < look.lo_pct { "  ·  inverted" } else { "" };
-            let scale = if look.log { "  ·  log" } else { "" };
             ui.horizontal(|ui| {
-                if ui.small_button("Auto").on_hover_text("0.1 % saturated each end; again for log").clicked() {
+                if ui.small_button("Auto").on_hover_text("0.1 % saturated each end").clicked() {
                     look.auto();
                 }
-                ui.label(RichText::new(format!("Black {:.2} %  ·  white {:.2} %{scale}{inverted}", look.lo_pct, look.hi_pct)).size(11.0).color(p.text3));
+                ui.add_space(6.0);
+                if ui.selectable_label(!look.log, "Linear").clicked() {
+                    look.log = false;
+                }
+                if ui.selectable_label(look.log, "Log").clicked() {
+                    look.log = true;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Black {:.2} %  ·  white {:.2} %{inverted}", look.lo_pct, look.hi_pct)).size(11.0).color(p.text3));
             });
             gamma_row(ui, &p, &mut look.gamma, 0.2..=3.0);
         }
@@ -453,20 +510,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_cycles_linear_and_log() {
+    fn cumulative_bars_rise_to_one_and_counts_peak_at_one() {
+        let h = [0, 2, 6, 2];
+        let c = bar_heights(&h, true);
+        assert_eq!(c, vec![0.0, 0.2, 0.8, 1.0]);
+        let n = bar_heights(&h, false);
+        assert_eq!(n[2], 1.0);
+        assert!(n[0] == 0.0 && n[1] > 0.0 && n[1] < 1.0);
+    }
+
+    #[test]
+    fn auto_sets_black_and_white_and_leaves_log_alone() {
         let mut look = Display::new(Colormap::TORCH).image;
         look.lo_pct = 3.0;
         look.auto();
         assert_eq!((look.lo_pct, look.hi_pct, look.log), (AUTO_PCT, 100.0 - AUTO_PCT, false));
         look.auto();
-        assert!(look.log);
-        look.auto();
-        assert!(!look.log);
-        // Handles moved by hand: Auto starts again from linear.
-        look.auto();
+        assert!(!look.log, "pressed again it stays linear");
+        look.log = true;
         look.hi_pct = 90.0;
         look.auto();
-        assert!(!look.log && look.hi_pct == 100.0 - AUTO_PCT);
+        assert!(look.log && look.hi_pct == 100.0 - AUTO_PCT, "and stays log");
     }
 
     #[test]

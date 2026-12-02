@@ -140,7 +140,8 @@ impl App {
         }
         // The selected filter's main settings, under the nodes.
         ui.add_space(4.0);
-        self.layers.open_area = None;
-        self.open_row(ui, k);
+        if let Some(id) = self.layers.selected {
+            self.open_row(ui, k, id);
+        }
     }
 }

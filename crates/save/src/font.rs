@@ -1,4 +1,6 @@
-//! A small bitmap font for scale-bar labels: 5 columns wide, 8 rows tall (row 0 at the top).
+//! A small bitmap font, 5 columns wide, 8 rows tall (row 0 at the top). Set aside for text in
+//! pictures, which `text.rs` draws from the window's font: scaled up in blocks it looked blocky.
+//! Its sizes (`GLYPH_H`) still set the steps text sizes come in for pictures of the panes.
 
 /// Columns of each printable ASCII character, from space (0x20) to `~` (0x7E). Bit 0 is the top row.
 const ASCII: [[u8; 5]; 95] = [

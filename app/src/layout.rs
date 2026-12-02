@@ -36,7 +36,7 @@ impl App {
         if let Some(s) = side {
             self.arrow_area(s.response.rect, ArrowsOn::Images);
         }
-        edge(egui::Panel::left("left edge")).show(ui, |ui| edge_strip(ui, &p, true, &mut left));
+        edge(egui::Panel::left("left edge")).show(ui, |ui| edge_strip(ui, &p, true, &mut left, None));
         self.show_side = left;
         tick(2);
 
@@ -46,13 +46,17 @@ impl App {
         // The right column: Info, the small pane (FFT), Display and Filters (`column.rs`), with
         // its fold arrow on a strip on its inner side.
         let mut right = self.col.open;
+        self.col.swap_y = None;
         egui::Panel::right("right")
             .resizable(true)
             .default_size((ui.available_width() * 0.3).clamp(280.0, 400.0))
             .size_range(260.0..=760.0)
             .frame(egui::Frame::NONE.fill(p.bg2))
             .show_collapsible(ui, &mut right, |ui| self.right_column(ui));
-        edge(egui::Panel::right("right edge")).show(ui, |ui| edge_strip(ui, &p, false, &mut right));
+        let swap_y = self.col.swap_y.filter(|_| right);
+        if edge(egui::Panel::right("right edge")).show(ui, |ui| edge_strip(ui, &p, false, &mut right, swap_y)).inner {
+            self.swap_views();
+        }
         self.col.open = right;
 
         // The selected layer's settings, under the main view only, while it has more than its

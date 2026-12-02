@@ -540,8 +540,9 @@ impl App {
             }
         }
         // Measuring on the FFT in the main area takes the pointer first.
-        // Bragg's apertures go on the FFT of its input; measuring on the FFT in the main area.
-        let held = (which == Which::Before && self.fft.is_current(which) && self.bragg_input_fft(ui, &resp, rect, &m, &v))
+        // Bragg's apertures and Strain's spots go on the FFT of its input; measuring on the FFT in
+        // the main area.
+        let held = (which == Which::Before && self.fft.is_current(which) && self.filter_fft_input(ui, &resp, rect, &m, &v))
             || (in_main && self.fft.is_current(which) && self.measure_input_fft(ui, &resp, rect, &v, unit_of(&m)));
         if !held && resp.dragged_by(egui::PointerButton::Primary) {
             let k = v.per_point(rect);
@@ -577,6 +578,9 @@ impl App {
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         self.draw_fft(ui, rect, slot, &m, &v, levels);
         self.fft_tools_draw(ui, rect, &m, &v);
+        if under.is_some() {
+            self.draw_bands_on_fft(ui, rect, &v);
+        }
         if in_main {
             self.measure_draw_fft(ui, rect, &v, unit_of(&m));
         } else {
@@ -666,15 +670,6 @@ impl App {
     pub(crate) fn pane_outline(&self, ui: &egui::Ui, rect: Rect, kind: Active) {
         if self.pic.disp.active == kind {
             ui.painter_at(rect).rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, self.pal.accent), StrokeKind::Inside);
-        }
-    }
-
-    /// A small button in a pane's corner that exchanges the image and the FFT.
-    pub(crate) fn swap_button(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let r = Rect::from_min_size(Pos2::new(rect.right() - 50.0, rect.top() + 5.0), egui::vec2(44.0, 20.0));
-        let b = egui::Button::new(RichText::new("Swap").size(11.0)).fill(Color32::from_black_alpha(170));
-        if ui.put(r, b).clicked() {
-            self.swap_views();
         }
     }
 

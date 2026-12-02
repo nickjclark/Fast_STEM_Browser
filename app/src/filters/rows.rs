@@ -1,18 +1,63 @@
-//! The list of layers: one compact row each. Clicking a row opens it in place, with its main
-//! settings. The rest of the selected layer's settings are in the settings bar under the main view,
-//! also here.
+//! The list of layers: one compact row each. The arrow on a row opens or closes its settings in
+//! place, and any number of rows can be open; clicking a row selects it and opens it too. A filter
+//! with a plot, measurements or tools of its own has its main settings in its row and the rest in
+//! the settings bar under the main view while it is selected, also here; any other filter has all
+//! its settings in its row.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use fsb_engine::graph::BoxId;
-use fsb_engine::layers::{Filter, ImageInfo, Kind, ParamDef, Params};
+use fsb_engine::layers::{Filter, ImageInfo, ParamDef, Params};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
 use super::{ORIGINAL, Show, Touched, draw_eye};
+use crate::column::{Dir, triangle};
 use crate::routing::click_row;
 use crate::App;
 
 const ROW: f32 = 30.0;
+/// Where a row's name starts, after the grip, the eye and the fold arrow.
+const NAME_X: f32 = 56.0;
+
+/// The rows whose settings are open in the list, by layer. Apart from the selection: selecting a
+/// row opens it, but closes no other.
+#[derive(Default)]
+pub(crate) struct OpenRows(HashSet<u64>);
+
+impl OpenRows {
+    pub(crate) fn is_open(&self, id: u64) -> bool {
+        self.0.contains(&id)
+    }
+    pub(crate) fn open(&mut self, id: u64) {
+        self.0.insert(id);
+    }
+    /// The fold arrow: open a closed row, close an open one.
+    pub(crate) fn toggle(&mut self, id: u64) {
+        if !self.0.remove(&id) {
+            self.0.insert(id);
+        }
+    }
+    /// A deleted row.
+    pub(crate) fn forget(&mut self, id: u64) {
+        self.0.remove(&id);
+    }
+}
+
+/// Whether a filter gets the settings bar under the main view: only for what a row has no room
+/// for. That is a plot (not one drawn in its row), what its tool measured, the window's own rows
+/// for it (Bragg's spot list, Strain's reference area), a mask over the FFT, a button for a second
+/// pass, or a slow filter's run (Patch-PCA's components). Any other filter has all its settings in
+/// its row.
+pub(crate) fn wants_bar(f: &dyn Filter, vals: &Params, info: &ImageInfo) -> bool {
+    let in_row = f.plot_in_row();
+    f.details_tab().is_some()
+        || f.slow()
+        || f.repeat().is_some()
+        || (f.fft_overlay() && !in_row)
+        || (!in_row && f.plot(vals, info).is_some())
+        || super::filter_ui::of(f).is_some_and(|x| x.rows.is_some())
+}
 
 /// A slow layer's row while it runs: what it is doing, how far, and the time left once that can
 /// be told ("Fitting · 40 % · 12 s left").
@@ -37,7 +82,7 @@ impl App {
         }
         let selection = self.layers.selection();
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
-        let (mut toggled, mut deleted, mut chosen) = (None, None, None);
+        let (mut toggled, mut deleted, mut chosen, mut folded) = (None, None, None, None);
         for (d, id) in ids.iter().enumerate() {
             let Some(l) = self.layers.row(k, *id) else { continue };
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
@@ -65,6 +110,15 @@ impl App {
                 toggled = Some((*id, !l.on));
             }
             self.layers.note_rect(format_args!("eye{d}"), eye);
+            // Open or close its settings, without selecting it.
+            let open = self.layers.open_rows.is_open(*id);
+            let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
+            let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
+            triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
+            if fold_r.clicked() {
+                folded = Some(*id);
+            }
+            self.layers.note_rect(format_args!("fold{d}"), fold);
             // Delete.
             let del = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
             let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click()).on_hover_text("Delete");
@@ -92,6 +146,29 @@ impl App {
                     }
                 }
                 right = b.left() - 3.0;
+                // On a series: the whole run, beside Run (Run is this frame).
+                let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
+                if frames > 1 {
+                    let whole_key = self.layers.whole_key(k);
+                    let whole = whole_key.is_some() && self.layers.whole == whole_key;
+                    let going = whole && self.layers.video.status().is_some_and(|x| !x.finished);
+                    let text = if !whole { format!("All {frames}") } else if self.layers.video.is_paused() { "Resume".to_string() } else { "Pause".to_string() };
+                    if !whole || going {
+                        let w = if whole { 52.0 } else { 46.0 };
+                        let b = Rect::from_min_max(Pos2::new(right - w, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
+                        if ui.put(b, egui::Button::new(RichText::new(text).size(11.0))).clicked() {
+                            if !whole {
+                                self.layers.engine.stop_run(BoxId(*id));
+                                self.layers.whole = whole_key;
+                                self.layers.dirty = true;
+                            } else {
+                                let paused = self.layers.video.is_paused();
+                                self.layers.video.set_paused(!paused);
+                            }
+                        }
+                        right = b.left() - 3.0;
+                    }
+                }
                 if running {
                     // Moving while it runs: it redrew only when the mouse moved.
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -102,7 +179,7 @@ impl App {
                 }
             }
             // Name and short summary.
-            let x = rect.left() + 42.0;
+            let x = rect.left() + NAME_X;
             let clip = ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right.max(x + 10.0), rect.bottom())));
             let name = clip.layout_no_wrap(l.filter.name().to_string(), egui::FontId::proportional(12.5), if l.on { p.text } else { p.text3 });
             let name_w = name.size().x;
@@ -114,7 +191,17 @@ impl App {
                 (Some(e), _, _) => (e.clone(), p.warn),
                 (None, Some(t), _) => (t.to_string(), p.warn),
                 (None, None, Some((stage, f, took))) => (run_text(stage.as_deref(), f, took), p.text2),
-                (None, None, None) => (l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info)), p.text3),
+                (None, None, None) => {
+                    let mut text = l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info));
+                    // Blend's With, Mask's Apply to, Patch-PCA's Patches from: the filter read.
+                    if let Some(w) = &l.with {
+                        if let Some((name, _)) = self.layers.with_choices(k, *id).into_iter().find(|c| &c.1 == w) {
+                            let name = name.trim_start_matches("After ").trim_end_matches(" (this filter's input)");
+                            text = if text.is_empty() { name.to_string() } else { format!("{text} · {name}") };
+                        }
+                    }
+                    (text, p.text3)
+                }
             };
             clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), col);
             if row.clicked() {
@@ -124,10 +211,8 @@ impl App {
             if row.drag_started() {
                 self.layers.drag_row = Some(*id);
             }
-            // The one selected row opens here.
-            if self.layers.selected == Some(*id) {
-                self.layers.open_area = None;
-                self.open_row(ui, k);
+            if open {
+                self.open_row(ui, k, *id);
             }
         }
         self.original_row(ui, info);
@@ -157,6 +242,9 @@ impl App {
             self.layers.switch_row(k, id, on);
             self.layers.dirty = true;
         }
+        if let Some(id) = folded {
+            self.layers.open_rows.toggle(id);
+        }
         if let Some(id) = deleted {
             self.layers.remove_row(k, id);
             let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
@@ -164,7 +252,7 @@ impl App {
             self.layers.dirty = true;
         } else if let Some((id, ctrl, shift)) = chosen {
             let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
-            self.layers.set_selection(s);
+            self.layers.select_clicked(s);
             self.layers.anchor = anchor;
         }
     }
@@ -187,7 +275,7 @@ impl App {
         painter.rect_stroke(icon, 1.5, Stroke::new(1.2, p.text2), egui::StrokeKind::Inside);
         painter.line_segment([icon.left_bottom() + egui::vec2(2.0, -2.0), icon.center() + egui::vec2(0.0, 1.0)], Stroke::new(1.0, p.text2));
         painter.line_segment([icon.center() + egui::vec2(0.0, 1.0), icon.right_bottom() + egui::vec2(-2.0, -2.0)], Stroke::new(1.0, p.text2));
-        let x = rect.left() + 42.0;
+        let x = rect.left() + NAME_X;
         let clip = ui.painter().with_clip_rect(rect);
         let name = clip.layout_no_wrap("Original".to_string(), egui::FontId::proportional(12.5), p.text);
         let name_w = name.size().x;
@@ -201,19 +289,25 @@ impl App {
         }
     }
 
-    /// The open row: its main settings.
-    pub(super) fn open_row(&mut self, ui: &mut egui::Ui, k: (u64, usize)) {
-        let Some(mut o) = self.open_layer().filter(|o| o.k == k) else { return };
+    /// Layer `id`'s row, open: its main settings if it has the settings bar, otherwise all of them.
+    /// Changing them changes that filter only: the selection and the views stay as they are.
+    pub(super) fn open_row(&mut self, ui: &mut egui::Ui, k: (u64, usize), id: u64) {
+        let Some(mut o) = self.layer_at(id).filter(|o| o.k == k) else { return };
+        let show = if o.has_more() { Show::Main } else { Show::All };
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
-            self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Main)
+            self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show)
         });
-        self.layers.open_area = Some(inner.response.rect);
+        self.layers.open_areas.push(inner.response.rect);
         self.apply_settings(&o, inner.inner);
     }
 
     /// The selected layer, with what drawing its settings needs.
     pub(crate) fn open_layer(&self) -> Option<OpenLayer> {
-        let id = self.layers.selected?;
+        self.layer_at(self.layers.selected?)
+    }
+
+    /// Layer `id` of the image the panel works on, with what drawing its settings needs.
+    pub(crate) fn layer_at(&self, id: u64) -> Option<OpenLayer> {
         let src = self.layers.source.as_ref()?;
         let k = (src.id.0, src.id.1);
         let l = self.layers.row(k, id)?;
@@ -222,7 +316,7 @@ impl App {
         Some(OpenLayer { k, id, filter: l.filter.clone(), defs: l.filter.params(&info), vals: l.params.clone(), info })
     }
 
-    /// The selected layer has settings beyond its main ones, so the settings bar shows.
+    /// The selected layer has a plot, measurements or tools of its own, so the settings bar shows.
     pub(crate) fn settings_bar_wanted(&self) -> bool {
         self.open_layer().is_some_and(|o| o.has_more())
     }
@@ -257,7 +351,7 @@ impl App {
     }
 }
 
-/// The selected layer and what drawing its settings needs.
+/// A layer and what drawing its settings needs.
 #[derive(Clone)]
 pub(crate) struct OpenLayer {
     pub k: (u64, usize),
@@ -269,28 +363,40 @@ pub(crate) struct OpenLayer {
 }
 
 impl OpenLayer {
-    /// Anything for the settings bar: settings beyond the main ones, a plot, the controls of a
-    /// slow filter, what the tool measured, a mask, or rows of the window's own for this filter
-    /// (Bragg's spot list).
+    /// It has the settings bar ([`wants_bar`]).
     pub fn has_more(&self) -> bool {
-        // A filter with its plot in its row keeps everything there.
-        let in_row = self.filter.plot_in_row();
-        if self.filter.details_tab().is_some() || (self.filter.fft_overlay() && !in_row) || super::filter_ui::of(self.filter.as_ref()).is_some_and(|x| x.rows.is_some()) {
-            return true;
-        }
-        let main = self.filter.main_settings();
-        let shown = |pi: usize| {
-            let d = &self.defs[pi];
-            !matches!(d.kind, Kind::Points) && d.show_if.is_none_or(|(c, a)| a.contains(&self.vals[c].choice()))
-        };
-        (0..self.defs.len()).any(|pi| !main.contains(&pi) && shown(pi)) || self.filter.slow() || (self.filter.plot(&self.vals, &self.info).is_some() && !in_row)
+        wants_bar(self.filter.as_ref(), &self.vals, &self.info)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::run_text;
+    use super::{OpenRows, run_text, wants_bar};
+    use fsb_engine::layers::{ImageInfo, Layer, Registry};
     use std::time::Duration;
+
+    #[test]
+    fn only_filters_with_a_plot_measurements_or_tools_of_their_own_get_the_settings_bar() {
+        let info = ImageInfo { w: 256, h: 256, ..Default::default() };
+        let reg = Registry::builtin();
+        let barred: Vec<&str> = reg.filters.iter().filter(|f| wants_bar(f.as_ref(), &Layer::new((*f).clone(), &info).params, &info)).map(|f| f.id()).collect();
+        assert_eq!(barred, ["patch_pca", "fourier_noise", "bragg", "gpa", "scanlines", "mains"]);
+    }
+
+    #[test]
+    fn rows_stay_open_until_closed_or_deleted() {
+        let mut open = OpenRows::default();
+        open.open(3);
+        open.open(5);
+        open.open(3);
+        assert!(open.is_open(3) && open.is_open(5) && !open.is_open(4));
+        open.toggle(3);
+        assert!(!open.is_open(3) && open.is_open(5));
+        open.toggle(3);
+        assert!(open.is_open(3));
+        open.forget(5);
+        assert!(!open.is_open(5) && open.is_open(3));
+    }
 
     #[test]
     fn a_running_layer_says_what_it_is_doing_how_far_and_how_long_is_left() {

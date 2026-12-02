@@ -4,6 +4,44 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Strain (GPA) picks its own two spots on the FFT (+ Spots, + Hexagon, + Rectangle), shown beside
+  the image; it no longer needs an FFT peak mask below it. Old lists take that mask's lattice.
+- FFT peak mask (Bragg): every lattice, spot and box has an on/off switch, and so has The rest
+  (everything outside the circles), with shortcuts (All, Apertures only, Rest only, one lattice
+  only) in place of Keep/Remove and Output; any number of lattices; dragging a circle's rim sizes
+  that lattice only; right-click a lattice's spot to leave it out. The moiré marks are set aside.
+- Comparing (Before, After, Residual, the splits) works while a video plays, and a comparison's
+  parts move to a new frame together.
+- Filters: each row has an arrow that opens or closes its settings, and several can be open; a
+  slider in an open row changes that filter without changing what the picture shows. Filters
+  whose settings are only sliders and choices have them all in their row, with no settings bar.
+- Noise2Void, training on several frames: the live result follows the frame on screen.
+- Text in saved and copied pictures (scale bars, labels, measurements) is drawn smoothly in the
+  window's font, not in blocky pixel letters.
+- The FFT's profile bands are marked on the FFT: circles for the |g| band, lines through the
+  centre for the angle band.
+- The histograms show the response curve (black to white, bent by gamma); right-click for
+  Counts or Cumulative.
+- Zoomed out, each screen pixel is the average of the image area it covers: a noisy residual at
+  Fit no longer shows a checkerboard.
+- A saved .hspy file keeps the dwell time, detector, magnification and date and time acquired
+  where Info and HyperSpy read them; Info showed them missing before.
+- Swap is a double arrow on the strip beside the FFT, in place of the Swap buttons in the panes'
+  corners.
+- Blend's, Mask's and Patch-PCA's rows name the filter they read.
+- Image › Tick all shown (Ctrl+A) ticks every file the browser shows, so a metadata filter (one
+  pixel size, say) and Batch apply the filters to all of them.
+- 4D-STEM: BF and HAADF are the detectors placed when a file opens; the Detectors menu lists the
+  ready-made ones first and the hand-drawn shapes under Custom.
+- Display: Linear and Log buttons for images; Auto only sets black and white.
+- The start screen: the logo, the name and Open folder in the middle of the window.
+- Undo and Redo buttons at the right end of the menu bar.
+- Selecting or adding a filter shows After (Crop and Rotate: Split image).
+- Patch-PCA on a series: All N, beside Run in its row, runs it on every frame (it was only in the
+  settings bar).
+- A Noise2Void filter runs as soon as it is added, as other filters do, and on a series every
+  frame is done in the background: no Run button.
+- Info: the date is labelled Acquired.
 - Spectrum images on screen: Velox EELS and EDS, and DM EELS spectrum images (dual EELS as its
   two files). The spectrum beside the image: point or drag on the image for a position's or a
   rectangle's spectrum, drag an energy window on the spectrum for its image, live. PCA and NMF,

@@ -68,7 +68,8 @@ impl App {
                         _ => None,
                     }
                 });
-                self.layers.selected = Some(self.layers.add_row(k, l));
+                let added = self.layers.add_row(k, l);
+                self.layers.select_quietly(added);
                 self.layers.dirty = true;
                 // Without a slider, the layer is just added: nothing is dragged.
                 self.layers.dragging_slider = sc.param.is_some();
@@ -167,7 +168,8 @@ impl App {
                 self.layers.clear_rows(k);
                 for n in ["gaussian", "median", "flatten"] {
                     let l = Layer::new(self.layers.reg.get(n).unwrap(), &src.info);
-                    self.layers.selected = Some(self.layers.add_row(k, l));
+                    let added = self.layers.add_row(k, l);
+                    self.layers.select_quietly(added);
                 }
                 self.layers.dirty = true;
                 sc.next(4);
@@ -200,7 +202,7 @@ impl App {
                 sc.res.insert("delete_click".into(), json!({"left": names, "ok": names == ["flatten", "gaussian"]}));
                 // Select the Gaussian (now the top row) and drag its slider with the pointer.
                 let id = self.layers.rows(k)[1].id;
-                self.layers.selected = Some(id);
+                self.layers.select_quietly(id);
                 sc.value0 = self.layers.rows(k)[1].params[0].num();
                 sc.next(8);
             }
@@ -264,7 +266,8 @@ impl App {
                 self.layers.clear_rows(k);
                 let l = Layer::new(self.layers.reg.get("fft").unwrap(), &src.info);
                 sc.value0 = l.params[2].num();
-                self.layers.selected = Some(self.layers.add_row(k, l));
+                let added = self.layers.add_row(k, l);
+                self.layers.select_quietly(added);
                 places::forget("cut2");
                 self.layers.dirty = true;
                 sc.next(17);
@@ -327,7 +330,8 @@ impl App {
                 self.layers.clear_rows(k);
                 self.layers.notes.clear();
                 let l = Layer::new(self.layers.reg.get("mains").unwrap(), &src.info);
-                self.layers.selected = Some(self.layers.add_row(k, l));
+                let added = self.layers.add_row(k, l);
+                self.layers.select_quietly(added);
                 self.layers.dirty = true;
                 sc.next(20);
             }
@@ -712,6 +716,102 @@ impl App {
             33 if sc.events.is_empty() && el > 0.3 => {
                 let back = !self.layers.original_selected() && self.layers.showing_result();
                 sc.res.insert("original_row".into(), json!({"shows_the_original": sc.value0 == 1.0, "second_click_goes_back": back, "ok": sc.value0 == 1.0 && back}));
+                sc.next(80);
+            }
+            80 => {
+                // Strain (GPA): its two spots picked on the FFT beside the image with + Spots, one
+                // dragged off its spot and let go, then + Hexagon.
+                self.layers.clear_rows(k);
+                let l = Layer::new(self.layers.reg.get("gpa").unwrap(), &src.info);
+                let id = self.layers.add_row(k, l);
+                self.layers.set_selection(vec![id]);
+                self.show_view(ViewMode::After);
+                places::forget_if(|n| n.starts_with("gpa_"));
+                self.layers.dirty = true;
+                sc.next(81);
+            }
+            81 if el > 0.5 => {
+                // The FFT's picture, above its profiles.
+                let pane = self.pic.drawn.iter().find(|d| d.0 == crate::picture::compare::Part::Fft(Which::Before) && d.2).map(|d| crate::picture::fft_pane::picture_and_strip(d.1, true).0);
+                let (map, m, tool) = (self.layers.extras.gpa.fft.get(), self.fft.current_before(), places::get("gpa_spots"));
+                let (Some(rect), Some(map), Some(m), Some(tool)) = (pane, map, m, tool) else {
+                    if el > 30.0 {
+                        let why = format!("FFT beside: {}, FFT for snapping: {}", pane.is_some(), self.layers.extras.gpa.fft.get().is_some());
+                        sc.res.insert("strain_spots".into(), json!({"ok": false, "why": why}));
+                        sc.next(35);
+                    }
+                    return false;
+                };
+                // The strongest spot past the centre's glare, and the next strongest not in line
+                // with it, on screen.
+                let peaks = map.strongest(0.02, 0.4, 12);
+                let a = peaks.first().map(|p| p.freq);
+                let b = a.and_then(|a| peaks.iter().map(|p| p.freq).find(|q| !super::fft_spots::in_line(a, *q)));
+                // A third, for spot 2 to be dragged onto.
+                let c = a.zip(b).and_then(|(a, b)| peaks.iter().map(|p| p.freq).find(|q| *q != b && !super::fft_spots::in_line(a, *q) && !super::fft_spots::in_line(b, *q)));
+                let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                    sc.res.insert("strain_spots".into(), json!({"ok": false, "why": "no three spots in the FFT"}));
+                    sc.next(35);
+                    return false;
+                };
+                let (view, unit) = (self.fft.view_of(&m), crate::picture::fft_pane::unit_of(&m));
+                let on_screen = |f: [f64; 2]| view.to_screen(rect, [f[0] * unit, f[1] * unit]);
+                sc.store = json!({"clicked": [a, b], "third": c, "rect": [rect.left(), rect.top(), rect.right(), rect.bottom()]});
+                sc.events = click_events(tool.center());
+                sc.events.extend(click_events(on_screen(a)));
+                sc.events.extend(click_events(on_screen(b)));
+                sc.next(82);
+            }
+            82 if sc.events.is_empty() && el > 1.5 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::layers::gpa::spots(&l.params));
+                let f = |v: &serde_json::Value| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0)];
+                let clicked = [f(&sc.store["clicked"][0]), f(&sc.store["clicked"][1])];
+                let error = self.layers.errors.get(&id).cloned();
+                // Spot 1 and spot 2 are the two clicked, in order, to within a bin of the FFT.
+                let bin = 1.0 / src.info.w.max(1) as f64;
+                let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < bin;
+                let ok = spots.is_some_and(|g| near(g[0], clicked[0]) && near(g[1], clicked[1])) && error.is_none();
+                sc.res.insert("strain_spots".into(), json!({"clicked": clicked, "spots": spots, "error": error, "ok": ok}));
+                let (Some(g), Some(m)) = (spots, self.fft.current_before()) else {
+                    sc.next(35);
+                    return false;
+                };
+                let r = f(&sc.store["rect"]);
+                let r2 = [sc.store["rect"][2].as_f64().unwrap_or(0.0), sc.store["rect"][3].as_f64().unwrap_or(0.0)];
+                let rect = Rect::from_min_max(Pos2::new(r[0] as f32, r[1] as f32), Pos2::new(r2[0] as f32, r2[1] as f32));
+                let (view, unit) = (self.fft.view_of(&m), crate::picture::fft_pane::unit_of(&m));
+                // Spot 2 dragged to a few points off the third spot: let go, it goes onto it.
+                let at = view.to_screen(rect, [g[1][0] * unit, g[1][1] * unit]);
+                let c = f(&sc.store["third"]);
+                let to = view.to_screen(rect, [c[0] * unit, c[1] * unit]) + Vec2::new(3.0, -2.0);
+                // For + Hexagon after: the first spot's mirror, a spot of the FFT away from the two.
+                let mirror = view.to_screen(rect, [-clicked[0][0] * unit, -clicked[0][1] * unit]);
+                sc.store["mirror_on_screen"] = json!([mirror.x, mirror.y]);
+                sc.events = drag_events(at, to, 12);
+                sc.next(83);
+            }
+            83 if sc.events.is_empty() && el > 1.0 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::layers::gpa::spots(&l.params));
+                let c = [sc.store["third"][0].as_f64().unwrap_or(0.0), sc.store["third"][1].as_f64().unwrap_or(0.0)];
+                let bin = 1.0 / src.info.w.max(1) as f64;
+                let off = spots.map(|g| (g[1][0] - c[0]).hypot(g[1][1] - c[1]) / bin);
+                sc.res.insert("strain_drag_snaps".into(), json!({"third_spot": c, "spots_after": spots, "bins_from_the_third": off, "ok": off.is_some_and(|d| d < 0.5)}));
+                // + Hexagon from the first spot's mirror: a lattice's first two spots, not in line.
+                let q = Pos2::new(sc.store["mirror_on_screen"][0].as_f64().unwrap_or(0.0) as f32, sc.store["mirror_on_screen"][1].as_f64().unwrap_or(0.0) as f32);
+                sc.store["before_hexagon"] = json!(spots);
+                sc.events = click_events(places::at("gpa_hexagon").center());
+                sc.events.extend(click_events(q));
+                sc.next(84);
+            }
+            84 if sc.events.is_empty() && el > 1.5 => {
+                let id = self.layers.selected_one().unwrap_or(0);
+                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::layers::gpa::spots(&l.params));
+                let error = self.layers.errors.get(&id).cloned();
+                let changed = json!(spots) != sc.store["before_hexagon"];
+                let ok = changed && spots.is_some_and(|g| !super::fft_spots::in_line(g[0], g[1])) && error.is_none();
+                sc.res.insert("strain_hexagon".into(), json!({"spots": spots, "changed": changed, "error": error, "ok": ok}));
                 sc.next(35);
             }
             35 => return true,
@@ -739,7 +839,7 @@ impl App {
 impl LayerPanel {
     /// The selected layer's extras are still being worked out.
     pub(crate) fn tool_busy(&self) -> bool {
-        self.extras.bragg.job.is_some() || self.extras.data_job.is_some()
+        self.extras.bragg.fft.busy() || self.extras.gpa.fft.busy() || self.extras.data_job.is_some()
     }
 
     /// The filters have run on every frame of the series `s` that they keep, where they run on
@@ -802,13 +902,15 @@ pub(crate) struct Script {
     pub(crate) slow: bool,
     /// Impossible or missing timings: the check fails if there are any.
     pub(crate) problems: Vec<String>,
+    /// What a check keeps between its steps.
+    pub(crate) store: serde_json::Value,
 }
 
 impl Script {
     pub(crate) fn new(out: std::path::PathBuf) -> Self {
         trace::start();
         places::start();
-        Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default(), release: Instant::now(), moved_at: Instant::now(), slow: false, problems: vec![] }
+        Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default(), release: Instant::now(), moved_at: Instant::now(), slow: false, problems: vec![], store: serde_json::Value::Null }
     }
     pub(crate) fn next(&mut self, s: u32) {
         self.step = s;
@@ -830,11 +932,13 @@ pub(crate) struct VideoBench {
     pub(crate) wrong: usize,
     pub(crate) badge: bool,
     pub(crate) target: usize,
+    /// Frames played through while comparing.
+    pub(crate) moved: usize,
 }
 
 impl VideoBench {
     pub(crate) fn new(out: std::path::PathBuf) -> Self {
-        VideoBench { out, step: 0, t: Instant::now(), events: vec![], res: Default::default(), frames: vec![], wrong: 0, badge: false, target: 0 }
+        VideoBench { out, step: 0, t: Instant::now(), events: vec![], res: Default::default(), frames: vec![], wrong: 0, badge: false, target: 0, moved: 0 }
     }
     pub(crate) fn next(&mut self, s: u32) {
         self.step = s;
@@ -952,7 +1056,7 @@ impl App {
                 b.step = 7;
             }
             7 => {
-                b.badge |= self.layers.video_badge(self.pic.frame).is_some();
+                b.badge |= self.layers.video_badge(self.pic.frame, &self.pic.cmp).is_some();
                 if on_screen == Some(b.target) {
                     b.res.insert("jump_to_unfinished_frame".into(), json!({"ms_until_on_screen": el * 1e3, "said_it_was_processing": b.badge}));
                     self.pic.playing = true;
@@ -977,6 +1081,46 @@ impl App {
                 let st = self.layers.video.status();
                 if st.as_ref().is_some_and(|x| x.finished) || el > 15.0 {
                     b.res.insert("second_run_ms".into(), st.and_then(|x| x.ms).into());
+                    // Compare the lowest filter, in Split FFT, from the first frame.
+                    let k = self.layers.source.as_ref().map(|x| (x.id.0, x.id.1));
+                    let Some(id) = k.and_then(|k| self.layers.rows(k).first().map(|l| l.id)) else { return true };
+                    self.layers.set_selection(vec![id]);
+                    b.next(10);
+                }
+            }
+            10 if el > 0.1 => {
+                self.show_view(ViewMode::SplitFft);
+                self.pic.frame = 0;
+                b.next(11);
+            }
+            11 => {
+                if self.layers.settled(&self.pic.cmp) && self.pic.cmp.pair.is_some() {
+                    b.res.insert("comparison_first_frame_ms".into(), (el * 1e3).into());
+                    self.pic.fps = 0.0;
+                    self.pic.playing = true;
+                    b.target = self.pic.frame;
+                    b.moved = 0;
+                    b.next(12);
+                } else if el > 15.0 {
+                    b.res.insert("playback_comparing".into(), json!({"error": "the comparison never came"}));
+                    return true;
+                }
+            }
+            12 => {
+                // Every picture on screen of one frame, the one asked for.
+                if self.pic.cmp.shown_frame() != Some(self.pic.frame) && b.frames.len() > 2 {
+                    b.wrong += 1;
+                }
+                if self.pic.frame != b.target {
+                    b.moved += 1;
+                    b.target = self.pic.frame;
+                }
+                b.frames.push(frame_ms);
+                if el > 1.5 {
+                    self.pic.playing = false;
+                    let v: Vec<f64> = b.frames.iter().skip(2).copied().collect();
+                    let from_run = self.pic.cmp.pair.is_some();
+                    b.res.insert("playback_comparing".into(), json!({"view": "Split FFT", "frame_ms": stats_json(&v), "frames_moved": b.moved, "frames_not_together": b.wrong, "from_background_run": from_run}));
                     return true;
                 }
             }
@@ -1085,7 +1229,7 @@ impl App {
             }
             3 if el > 0.6 => {
                 let st = self.layers.engine.run_status(BoxId(id));
-                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame)}));
+                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame, &self.pic.cmp)}));
                 // The button: run on the whole video.
                 self.layers.engine.stop_run(BoxId(id));
                 self.layers.whole = self.layers.whole_key(k);

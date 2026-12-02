@@ -232,6 +232,7 @@ impl LayerPanel {
     /// Removes a row. A "With", "Apply to" or "Patches from" that read it goes with it: that
     /// filter reads its own input.
     pub(crate) fn remove_row(&mut self, k: (u64, usize), id: u64) {
+        self.open_rows.forget(id);
         self.change_list(k, |r, channel| {
             if row_of(r, channel, id).is_none() {
                 return;

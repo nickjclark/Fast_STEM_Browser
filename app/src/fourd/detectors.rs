@@ -171,13 +171,21 @@ pub(super) enum Part {
     Handle(usize),
 }
 
-/// A first bright-field disc and annular dark-field ring from the mean pattern's bright disc
-/// (`fourd::bright_disc`): the disc on it, the ring from 1.5 to 4 times its radius.
+/// The first detectors, BF and HAADF, on the mean pattern's bright disc (`fourd::bright_disc`),
+/// as their buttons place them; ADF if HAADF would start beyond the pattern. Set aside: an unnamed
+/// disc and a ring from 1.5 to 4 times the disc's radius, called Disc and Ring, which confused.
 pub(super) fn first_detectors(mean: &[f32], det: [usize; 2], bin: usize) -> Vec<Det> {
     let (c, r) = fourd::bright_disc(mean, det).unwrap_or(([det[1] as f64 / 2.0, det[0] as f64 / 2.0], (det[0].min(det[1]) as f64 / 8.0).max(2.0)));
     let b = bin.max(1) as f64;
     let (c, r) = ([c[0] * b, c[1] * b], r.max(2.0) * b);
-    vec![Det { shape: DetShape::Ring { c, r0: 0.0, r1: r }, colour: 0, preset: None }, Det { shape: DetShape::Ring { c, r0: r * 1.5, r1: r * 4.0 }, colour: 1, preset: None }]
+    let full = [det[0] * bin.max(1), det[1] * bin.max(1)];
+    let mut out = Vec::new();
+    for pr in [&[Preset::Bf][..], &[Preset::Haadf, Preset::Adf][..]] {
+        if let Some((pr, shape)) = pr.iter().find_map(|&p| p.shape(c, r, full).map(|s| (p, s))) {
+            out.push(Det { shape, colour: out.len(), preset: Some(pr) });
+        }
+    }
+    out
 }
 
 /// The rectangle of held pattern pixels between pattern points `a` and `b` (full pattern pixels,

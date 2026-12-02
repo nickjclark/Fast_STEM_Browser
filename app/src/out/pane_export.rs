@@ -9,7 +9,7 @@ use fsb_engine::layers::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, a
 use fsb_engine::{Look, Mode, nice_scalebar};
 use eframe::egui::{Color32, Pos2, Rect, vec2};
 use fsb_save::IfExists;
-use fsb_save::font::{GLYPH_H, GLYPH_W, glyph};
+use fsb_save::font::GLYPH_H;
 use fsb_save::render::{RgbaImage, round_length};
 
 use crate::App;
@@ -188,18 +188,10 @@ impl Canvas<'_> {
         }
     }
 
+    /// Text of size `size` (`text_px`) with its top left here, from the window's font.
     fn text(&mut self, x: f64, y: f64, size: usize, text: &str, c: [u8; 3]) {
-        for (i, ch) in text.chars().enumerate() {
-            let gx = x + (i * (GLYPH_W + 1) * size) as f64;
-            for (col, bits) in glyph(ch).iter().enumerate() {
-                for row in 0..GLYPH_H {
-                    if bits >> row & 1 == 1 {
-                        let (px, py) = (gx + (col * size) as f64, y + (row * size) as f64);
-                        self.rect(px, py, px + size as f64, py + size as f64, c, 1.0);
-                    }
-                }
-            }
-        }
+        let (w, h) = (self.im.width, self.im.height);
+        fsb_save::text::draw(&mut self.im.rgba, w, h, x, y, text_px(size), text, c, None);
     }
 
     /// Text on a dark box with its top-left corner here.
@@ -397,7 +389,14 @@ fn paint_on_canvas(c: &mut Canvas, to_out: &dyn Fn([f64; 2]) -> [f64; 2], scale:
 }
 
 fn text_size(text: &str, size: usize) -> (f64, f64) {
-    ((text.chars().count() * (GLYPH_W + 1) * size) as f64, (GLYPH_H * size) as f64)
+    let (w, h) = fsb_save::text::measure(text, text_px(size));
+    (w.ceil() as f64, h.ceil() as f64)
+}
+
+/// The height of a line of text of size `size`: sizes come in the old bitmap font's steps of
+/// `GLYPH_H` pixels, a quarter larger so the smooth letters are as large as its blocks were.
+fn text_px(size: usize) -> f32 {
+    (GLYPH_H * size) as f32 * 1.25
 }
 
 /// How large marks, lines and text are drawn: one unit is a screen point on a pane 700 points
@@ -962,9 +961,10 @@ impl App {
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         let colours = self.fft_colours(levels, m.signed);
         let view = self.fft.view_of(&m);
-        // The selected layer's mask and Bragg's apertures, which every FFT on screen has.
+        // The selected layer's mask, Bragg's apertures and Strain's spots, which every FFT on
+        // screen has.
         let mut overlay = self.fft_mask_marks().map_or_else(Vec::new, |k| k.kept());
-        overlay.extend(self.bragg_marks(rect, &m, &view, None).map_or_else(Vec::new, |k| k.kept()));
+        overlay.extend(self.filter_fft_marks(rect, &m, &view, None).map_or_else(Vec::new, |k| k.kept()));
         overlay.extend(self.spot_marks(m.nm_per_px).kept());
         Ok(Panel { picture: Picture::Fft(FftPanel { m, view, pane: [rect.width(), rect.height()], colours, overlay }), label })
     }
@@ -978,7 +978,9 @@ impl App {
         let frame = self.pic.frame.min(raw.nframes.saturating_sub(1));
         let nm = crate::filters::nm_of(&raw);
         let (image, pixels) = match self.pic.cmp.side(which) {
-            Some(_) if self.pic.cmp.is_source(which) => (raw.clone(), compare::raw_pixels(&raw, frame, nm).1),
+            // The file's own image, or a video's frame from the background run: on the frame the
+            // comparison shows.
+            Some(_) if self.pic.cmp.is_source(which) || self.pic.cmp.from_pair(which) => (raw.clone(), self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1),
             Some(q) => {
                 let image = q.full.clone().ok_or(STILL_WORKING)?;
                 (image, self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1)
@@ -1364,7 +1366,8 @@ mod tests {
         // text in it.
         assert!(pixel(&im, 82, 110)[0] < pixel(&bare, 82, 110)[0] / 2, "{:?}", pixel(&im, 82, 110));
         assert_eq!(pixel(&im, 78, 110), pixel(&bare, 78, 110));
-        assert!((80..140).any(|x| (104..118).any(|y| pixel(&im, x, y) == [255, 255, 255])));
+        // Smooth letters: nearly white where they cover a pixel most.
+        assert!((80..140).any(|x| (104..118).any(|y| pixel(&im, x, y).iter().all(|&v| v > 200))));
         // An area against the top-left corner keeps its name inside the picture.
         let mut p = image_panel_of(200, 200, [0.0, 0.0, 200.0, 200.0]);
         if let Picture::Image(ip) = &mut p.picture {
@@ -1372,7 +1375,7 @@ mod tests {
             ip.overlay = vec![Mark::Label { at: [0.0, 0.0], text: "Reference".into(), size: 11.5, colour: Color32::WHITE, place: Place::Above { gap: 5.0, margin: 2.0 }, frame }];
         }
         let im = p.draw(400, 400);
-        assert!((2..62).any(|x| (2..16).any(|y| pixel(&im, x, y) == [255, 255, 255])));
+        assert!((2..62).any(|x| (2..16).any(|y| pixel(&im, x, y).iter().all(|&v| v > 200))));
     }
 
     #[test]
@@ -1425,7 +1428,7 @@ mod tests {
             let im = p.draw(200, 200);
             assert_ne!(pixel(&im, inside.0, inside.1), pixel(&bare, inside.0, inside.1), "{corner:?}");
             assert_eq!(pixel(&im, outside.0, outside.1), pixel(&bare, outside.0, outside.1), "{corner:?}");
-            assert!(im.rgba.chunks(4).any(|q| q[..3] == [255, 0, 0]), "its text is in its colour");
+            assert!(im.rgba.chunks(4).any(|q| q[0] > 200 && q[1] < 60 && q[2] < 60), "its text is in its colour");
         }
     }
 

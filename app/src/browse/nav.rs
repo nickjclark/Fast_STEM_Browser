@@ -684,21 +684,28 @@ impl Browser {
     pub(crate) fn empty_view(&mut self, ui: &mut egui::Ui, rect: Rect, p: Pal, recent: &[PathBuf]) -> Events {
         let mut ev = Events::default();
         if self.folder.is_none() {
-            // Nothing open yet: what to do first, and the folders opened lately.
-            let area = Rect::from_center_size(rect.center(), egui::vec2(rect.width().min(440.0), rect.height().min(360.0)));
+            // Nothing open yet: the logo, the name and Open folder in the middle, the folders
+            // opened lately under them.
+            let logo = crate::identity::logo_texture(ui.ctx());
+            let (side, gap) = (128.0, 16.0);
+            let block = side + gap + 34.0 + 24.0 + 38.0;
+            let top = rect.center().y - block / 2.0;
+            let area = Rect::from_min_max(egui::pos2(rect.center().x - 220.0, top), egui::pos2(rect.center().x + 220.0, rect.bottom()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-                ui.label(RichText::new(crate::identity::NAME).size(22.0).color(p.text));
-                ui.add_space(6.0);
-                ui.label(RichText::new("Open a folder of images: EMD, DM3 and DM4, TIFF, HyperSpy, 4D-STEM").size(12.5).color(p.text2));
-                ui.add_space(14.0);
-                if ui.add(egui::Button::new(RichText::new("Open folder…").size(14.0).color(egui::Color32::WHITE)).fill(p.accent).min_size(egui::vec2(180.0, 32.0))).clicked() {
+                if let Some(t) = logo {
+                    ui.add(egui::Image::new((t.id(), egui::vec2(side, side))));
+                } else {
+                    ui.add_space(side);
+                }
+                ui.add_space(gap);
+                ui.label(RichText::new(crate::identity::NAME).size(28.0).color(p.text));
+                ui.add_space(24.0);
+                if ui.add(egui::Button::new(RichText::new("Open folder").size(15.0).color(egui::Color32::WHITE)).fill(p.accent).min_size(egui::vec2(200.0, 38.0))).clicked() {
                     self.pick_folder(ui.ctx());
                 }
-                ui.add_space(4.0);
-                ui.label(RichText::new("or drop a folder or file on the window").size(11.5).color(p.text3));
                 let recent: Vec<PathBuf> = recent.iter().take(6).cloned().collect();
                 if !recent.is_empty() {
-                    ui.add_space(18.0);
+                    ui.add_space(28.0);
                     ui.label(RichText::new("Recent").size(11.5).color(p.text3));
                     ui.add_space(2.0);
                     for d in recent {

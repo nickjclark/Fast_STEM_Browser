@@ -26,11 +26,13 @@ impl App {
             ui.painter().line_segment([area.left_top() - Vec2::new(4.0, 0.0), area.left_bottom() - Vec2::new(4.0, 0.0)], Stroke::new(2.0, p.accent));
         }
         if empty.clicked() {
-            let inside = empty.interact_pointer_pos().is_some_and(|q| self.layers.open_area.is_some_and(|r| r.contains(q)));
+            let inside = empty.interact_pointer_pos().is_some_and(|q| self.layers.open_areas.iter().any(|r| r.contains(q)));
             if !inside {
                 self.layers.deselect();
             }
         }
+        // Noted again as the open rows are drawn.
+        self.layers.open_areas.clear();
         ui.add_space(6.0);
         let (Some(k), Some(info)) = (key, info) else { return };
         // The same stack two ways: the list, or nodes with the levels a filter also reads.

@@ -89,6 +89,14 @@ fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>
 
 /// The saved layers, made for `info`, or `None` if any of them doesn't fit.
 pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
+    let mut layers = layers_as_saved(raw, reg, info)?;
+    // Strain (GPA) took its spots from a lattice in the list then.
+    fsb_engine::layers::gpa::spots_from_old_lattice(&mut layers, info);
+    Some(layers)
+}
+
+/// Each saved layer as it was saved, or `None` if any of them doesn't fit.
+fn layers_as_saved(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
     raw["layers"]
         .as_array()?
         .iter()
@@ -104,8 +112,9 @@ pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Optio
                 return None;
             }
             let params = saved.iter().zip(&defs).map(|(j, d)| value_from(j, &d.kind, &d.default)).collect::<Option<Vec<_>>>()?;
-            let mut layer = Layer::new(filter, info);
+            let mut layer = Layer::new(filter.clone(), info);
             layer.params = params;
+            filter.upgrade(&mut layer.params);
             layer.on = l["on"].as_bool()?;
             Some(layer)
         })
@@ -153,6 +162,20 @@ impl LayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strain_kept_before_it_picked_its_own_spots_takes_the_lattice_in_its_list() {
+        use fsb_engine::lattice::LatticeKind;
+        use fsb_engine::layers::{bragg, gpa};
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let mut b = Layer::new(reg.get("bragg").unwrap(), &info);
+        b.params[bragg::OBJECTS] = bragg::to_value(&[bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.05]], 1, true)]);
+        let strain = Layer::new(reg.get("gpa").unwrap(), &info);
+        let raw = layers_json(Path::new("a.dm4"), &[b, strain], None);
+        let back = layers_from(&raw, &reg, &info).unwrap();
+        assert_eq!(gpa::spots(&back[1].params), Some([[0.1, 0.0], [0.0, 0.05]]));
+    }
 
     #[test]
     fn a_noise2void_model_comes_back_with_its_filter() {

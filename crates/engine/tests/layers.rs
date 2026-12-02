@@ -642,7 +642,7 @@ fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
 fn the_fake_slow_layer_is_not_in_the_add_menu() {
     let r = Registry::builtin();
     assert!(r.filters.iter().all(|f| f.id() != "fake_slow"));
-    assert_eq!(r.filters.iter().filter(|f| f.slow()).map(|f| f.id()).collect::<Vec<_>>(), ["patch_pca", "noise2void"]);
+    assert_eq!(r.filters.iter().filter(|f| f.slow()).map(|f| f.id()).collect::<Vec<_>>(), ["patch_pca"]);
     for id in ["gaussian", "median", "nlm", "fft", "mains", "fourier_noise", "local_wiener", "bragg", "flatten", "scanlines", "despike", "clahe", "sobel", "entropy", "mix"] {
         assert!(r.get(id).is_some(), "{id}");
     }

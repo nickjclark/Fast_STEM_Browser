@@ -7,23 +7,20 @@
 //!   with Polygon chosen, clicks place its points, and a click on the first point or a
 //!   double-click closes it;
 //! - dragging an aperture moves it; dragging a lattice's aperture turns and stretches the whole
-//!   lattice so that spot follows the pointer; dragging an aperture's rim changes the radius, and
-//!   a box's edge its size; a box or polygon is moved by its centre;
-//! - right-click on an aperture deletes what it belongs to.
+//!   lattice so that spot follows the pointer; dragging an aperture's rim gives that spot or
+//!   lattice its own radius, and a box's edge its size; a box or polygon is moved by its centre;
+//! - right-click on a lattice's aperture leaves that spot (and its mirror) out of the lattice; on
+//!   anything else, it deletes it.
 //!
 //! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::layers::bragg`).
 
-use std::sync::Arc;
-
-use fsb_engine::fmt_len;
-use fsb_engine::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Seed, fit_lattice, kind_of_pair, moire, spacing_and_angle};
+use fsb_engine::lattice::{LatticeKind, Seed, kind_of_pair, moire, spacing_and_angle};
 use fsb_engine::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
 use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{ImageInfo, Plane, Stop, Value, WeakData};
-use fsb_engine::measure::Scale;
-use fsb_engine::task::{Poll, Task};
+use fsb_engine::layers::{ImageInfo, Plane, Value};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
+use super::fft_spots::{self, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
 use super::filter_ui::FilterUi;
 use super::layer_views::contrast_colours;
 use super::rows::OpenLayer;
@@ -31,17 +28,11 @@ use super::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
-use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, OnScreen, Pen, Place, Radius};
+use crate::tools::overlays::scene::{self, Mark, Marks, Pen, Radius};
 use crate::tools::overlays::shapes::{ShapeKind, outline_colour};
 
-/// How far from a click to look for the spot it means, in screen points.
-const SNAP_REACH: f32 = 10.0;
-/// A press this close to an aperture's centre, in screen points, picks it up even if it is small.
-const HIT: f32 = 7.0;
 /// A press this close to an aperture's rim, in screen points, changes its radius.
 const RIM: f32 = 4.0;
-/// A spot clicked by hand must stand this many times above its background to be snapped to.
-const CLICK_RATIO: f64 = 3.0;
 
 /// What a click on the FFT places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -76,8 +67,7 @@ enum Grab {
     Spot { obj: usize, sign: f64 },
     /// A lattice, held by the spot at `at` when the drag began, with the basis it had then.
     Point { obj: usize, at: [f64; 2], basis: [[f64; 2]; 2] },
-    /// An aperture's rim, round the spot at `centre`: the object's own size if it has one, or
-    /// the shared one.
+    /// An aperture's rim, round the spot at `centre`: the object's own size.
     Rim { obj: usize, centre: [f64; 2] },
     /// A box's edge (its sides, its top or bottom, or both at a corner), round its centre or its
     /// mirror's at `centre`.
@@ -92,16 +82,14 @@ struct Hit {
     at: [f64; 2],
     sign: f64,
     rim: bool,
+    /// A lattice's spot: its (h, k), the same for its mirror.
+    hk: (i32, i32),
 }
 
 #[derive(Default)]
 pub(crate) struct BraggUi {
-    /// The FFT of the layer's input, for snapping, and the image it is of.
-    map: Option<(WeakData, Arc<FftMap>)>,
-    pub(super) job: Option<(WeakData, Task<Option<FftMap>>)>,
-    /// The image whose FFT couldn't be made (under 16 px a side, or no numbers in it): not tried
-    /// again every frame, which started a thread a frame and kept the window redrawing.
-    failed: Option<WeakData>,
+    /// The FFT of the layer's input, for snapping.
+    pub(super) fft: SnapMap,
     /// Clicks made before the FFT was ready, with the tool they were made with.
     pending: Vec<([f64; 2], f64, Tool)>,
     pub(crate) tool: Tool,
@@ -136,59 +124,15 @@ impl BraggUi {
     }
 }
 
-/// Cycles per pixel to the screen and back, on one FFT pane.
-struct Frame<'a> {
-    rect: Rect,
-    view: &'a FftView,
-    unit: f64,
-}
-
-impl Frame<'_> {
-    fn to_screen(&self, f: [f64; 2]) -> Pos2 {
-        self.view.to_screen(self.rect, [f[0] * self.unit, f[1] * self.unit])
-    }
-    fn at(&self, q: Pos2) -> [f64; 2] {
-        let g = self.view.to_g(self.rect, q);
-        [g[0] / self.unit, g[1] / self.unit]
-    }
-    /// Screen points per cycle per pixel.
-    fn per_freq(&self) -> f64 {
-        self.unit / self.view.per_point(self.rect)
-    }
-}
-
 /// Each object's aperture radius in cycles per pixel: its own, or the shared setting, both in FFT
 /// bins of the image's width.
 fn radii(list: &[Object], vals: &[Value], info: &ImageInfo) -> Vec<f64> {
     list.iter().map(|o| o.radius_or(vals[RADIUS].num()) / info.w.max(1) as f64).collect()
 }
 
-/// The shortest basis of the lattice two spots make (Lagrange's reduction), or `None` if they are
-/// in one line.
-fn reduced(a: [f64; 2], b: [f64; 2]) -> Option<[[f64; 2]; 2]> {
-    let len2 = |v: [f64; 2]| v[0] * v[0] + v[1] * v[1];
-    let cross = a[0] * b[1] - a[1] * b[0];
-    if len2(a) <= 0.0 || len2(b) <= 0.0 || cross.abs() < 0.1 * (len2(a) * len2(b)).sqrt() {
-        return None;
-    }
-    let (mut u, mut v) = if len2(a) <= len2(b) { (a, b) } else { (b, a) };
-    for _ in 0..32 {
-        let m = ((u[0] * v[0] + u[1] * v[1]) / len2(u)).round();
-        v = [v[0] - m * u[0], v[1] - m * u[1]];
-        if len2(v) >= len2(u) {
-            break;
-        }
-        std::mem::swap(&mut u, &mut v);
-    }
-    Some([u, v])
-}
-
-/// The angle between two vectors, 0 to 180 degrees.
-fn between_deg(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs().to_degrees()
-}
-
-/// A moiré basis that can be a lattice: two vectors of some length, not along one line.
+/// A moiré basis that can be a lattice: two vectors of some length, not along one line. Set
+/// aside with the moiré (see [`App::bragg_moire_set_aside`]).
+#[allow(dead_code)]
 fn moire_usable(mg: [[f64; 2]; 2]) -> bool {
     let cross = mg[0][0] * mg[1][1] - mg[0][1] * mg[1][0];
     let (a, b) = (mg[0][0].hypot(mg[0][1]), mg[1][0].hypot(mg[1][1]));
@@ -200,23 +144,39 @@ fn radius_freq_shared(vals: &[Value], info: &ImageInfo) -> f64 {
     vals[RADIUS].num() / info.w.max(1) as f64
 }
 
-/// Every aperture of every object, mirror images included, as (object, frequency, sign).
-fn apertures(list: &[Object]) -> Vec<(usize, [f64; 2], f64)> {
+/// Every aperture of every object, mirror images included, as (object, frequency, sign, the
+/// spot's (h, k)). A lattice's spots left out have none.
+fn apertures(list: &[Object]) -> Vec<(usize, [f64; 2], f64, (i32, i32))> {
     let mut out = Vec::new();
     for (i, o) in list.iter().enumerate() {
-        for (_, _, q) in o.spots() {
-            out.push((i, q, 1.0));
-            out.push((i, [-q[0], -q[1]], -1.0));
+        for (h, k, q) in o.spots() {
+            out.push((i, q, 1.0, (h, k)));
+            out.push((i, [-q[0], -q[1]], -1.0, (h, k)));
         }
     }
     out
+}
+
+/// The objects as stored, keeping the rest's switch as it is.
+fn store(vals: &mut [Value], list: &[Object]) {
+    let rest = bragg::rest_on(&vals[OBJECTS]);
+    vals[OBJECTS] = bragg::with_rest(list, rest);
+}
+
+/// The objects with one more: on, unless the rest is on with something else placed, as then
+/// what is placed is usually to be taken out.
+fn with_added(vals: &mut [Value], obj: Object) {
+    let mut list = bragg::objects(&vals[OBJECTS]);
+    let rest = !list.is_empty() && bragg::rest_on(&vals[OBJECTS]);
+    list.push(Object { on: !rest, ..obj });
+    vals[OBJECTS] = bragg::with_rest(&list, rest);
 }
 
 /// The aperture under `q`, nearest first. `radii` is each object's, in cycles per pixel. A box is
 /// held by its centre or its edges, so that spots can still be placed inside it.
 fn hit(list: &[Object], f: &Frame, radii: &[f64], q: Pos2) -> Option<Hit> {
     let mut best: Option<(f32, Hit)> = None;
-    for (obj, at, sign) in apertures(list) {
+    for (obj, at, sign, hk) in apertures(list) {
         let d = q.distance(f.to_screen(at));
         let (inside, rim) = if list[obj].shape == Shape::Box {
             let e = box_edges(&list[obj], f, at, q);
@@ -228,7 +188,7 @@ fn hit(list: &[Object], f: &Frame, radii: &[f64], q: Pos2) -> Option<Hit> {
             (d <= r.max(HIT), r > 2.0 * RIM && (d - r).abs() <= RIM)
         };
         if (inside || rim) && best.is_none_or(|b| d < b.0) {
-            best = Some((d, Hit { obj, at, sign, rim }));
+            best = Some((d, Hit { obj, at, sign, rim, hk }));
         }
     }
     best.map(|b| b.1)
@@ -257,19 +217,6 @@ fn follow(basis: [[f64; 2]; 2], from: [f64; 2], to: [f64; 2]) -> [[f64; 2]; 2] {
     [turn(basis[0]), turn(basis[1])]
 }
 
-fn rotated(v: [f64; 2], deg: f64) -> [f64; 2] {
-    let (s, c) = deg.to_radians().sin_cos();
-    [c * v[0] - s * v[1], s * v[0] + c * v[1]]
-}
-
-/// A spacing in the image's units: nm when calibrated, pixels otherwise.
-fn spacing_text(d_px: f64, info: &ImageInfo) -> String {
-    match info.nm_per_px() {
-        Some(nm) => fmt_len(d_px * nm, "nm"),
-        None => format!("{d_px:.2} px"),
-    }
-}
-
 /// A polygon of these points can be closed by a click at `q`: on its first point, in screen
 /// points.
 fn closes_polygon(pts: &[[f64; 2]], f: &Frame, q: Pos2) -> bool {
@@ -288,7 +235,8 @@ fn shape_name(s: Shape) -> &'static str {
 }
 
 /// The smallest turn from lattice `a` to lattice `b`, in degrees, and how much longer `b`'s
-/// matching spacing is than `a`'s, in percent.
+/// matching spacing is than `a`'s, in percent. Set aside with the moiré.
+#[allow(dead_code)]
 fn twist_and_mismatch(a: &Object, b: &Object) -> (f64, f64) {
     let g = a.g[0];
     let mut best = (f64::INFINITY, 0.0);
@@ -305,14 +253,16 @@ fn twist_and_mismatch(a: &Object, b: &Object) -> (f64, f64) {
     best
 }
 
-/// A lattice fitted to the FFT from a seed, as a basis, or why not.
-fn fitted(map: &FftMap, seed: &Seed, order: i32) -> Result<[[f64; 2]; 2], String> {
-    let opts = FitOptions { max_order: order.max(2), min_ratio: 4.0, ..FitOptions::default() };
-    fit_lattice(map, seed, &opts).map(|f| [f.g1, f.g2]).map_err(|e| e.reason)
-}
-
 /// The window's extras for Bragg filtering.
-pub(super) const FILTER_UI: FilterUi = FilterUi { id: "bragg", every_frame: Some(App::bragg_follow), step: Some(App::bragg_step), rows: Some(App::bragg_rows), ..FilterUi::NONE };
+pub(super) const FILTER_UI: FilterUi = FilterUi {
+    id: "bragg",
+    every_frame: Some(App::bragg_follow),
+    step: Some(App::bragg_step),
+    rows: Some(App::bragg_rows),
+    fft_input: Some(App::bragg_input_fft),
+    fft_marks: Some(App::bragg_marks),
+    ..FilterUi::NONE
+};
 
 impl App {
     /// The selected layer, if it is Bragg filtering.
@@ -332,62 +282,27 @@ impl App {
     pub(crate) fn bragg_step(&mut self, ctx: &egui::Context, input: Option<&Plane>) {
         self.layers.extras.bragg.took_right = false;
         let b = &mut self.layers.extras.bragg;
-        if let Some((k, t)) = &mut b.job {
-            match t.poll() {
-                Poll::Done(Some(map)) => {
-                    b.map = Some((k.clone(), Arc::new(map)));
-                    b.job = None;
+        match b.fft.keep_up(ctx, input, "bragg fft") {
+            Some(MapState::Ready) => {
+                let clicks = std::mem::take(&mut b.pending);
+                for (at, rho, tool) in clicks {
+                    self.bragg_place(at, rho, tool);
                 }
-                Poll::Done(None) | Poll::Lost => {
-                    b.failed = Some(k.clone());
-                    b.job = None;
-                }
-                Poll::Running => {}
             }
-        }
-        let Some(input) = input else { return };
-        let key = input.data.downgrade();
-        let current = |k: &WeakData| *k == key;
-        if b.map.as_ref().is_some_and(|m| current(&m.0)) {
-            let clicks = std::mem::take(&mut b.pending);
-            for (at, rho, tool) in clicks {
-                self.bragg_place(at, rho, tool);
-            }
-            return;
-        }
-        if b.job.as_ref().is_some_and(|j| current(&j.0)) {
-            return;
-        }
-        if b.failed.as_ref().is_some_and(|f| current(f)) {
-            b.pending.clear();
-            return;
-        }
-        // Clicks waiting for the old image's FFT no longer apply.
-        b.pending.clear();
-        b.map = None;
-        if b.job.is_some() {
-            return;
-        }
-        let plane = input.clone();
-        let spawned = Task::spawn_named("bragg fft", crate::repaint(ctx), move |_| {
-            fsb_engine::background_priority(1);
-            FftMap::from_image(&plane.data, plane.w, plane.h, &Scale::pixels(), FftOptions::default(), &Stop::never()).ok()
-        });
-        match spawned {
-            Ok(t) => b.job = Some((key, t)),
-            Err(_) => b.failed = Some(key),
+            // Clicks waiting for another image's FFT, or one that couldn't be made, no longer apply.
+            Some(MapState::Gone) => b.pending.clear(),
+            Some(MapState::Working) | None => {}
         }
     }
 
     /// Put down what the tool places, at the spot nearest `at` (within `rho` spot half-widths).
     fn bragg_place(&mut self, at: [f64; 2], rho: f64, tool: Tool) {
         let Some(mut o) = self.bragg_open() else { return };
-        let Some(map) = self.layers.extras.bragg.map.as_ref().map(|m| m.1.clone()) else {
+        let Some(map) = self.layers.extras.bragg.fft.get() else {
             self.layers.extras.bragg.pending.push((at, rho, tool));
             return;
         };
-        let Some(p) = map.snap(at, rho, CLICK_RATIO) else { return };
-        let mut list = bragg::objects(&o.vals[OBJECTS]);
+        let Some(p) = map.snap(at, rho, fft_spots::CLICK_RATIO) else { return };
         let b = &mut self.layers.extras.bragg;
         b.note = None;
         let added = match tool {
@@ -395,10 +310,8 @@ impl App {
             Tool::Box | Tool::Polygon => None,
             Tool::Spot => Some(Object::spot(p.freq, true)),
             Tool::Hexagon => {
-                let g = fitted(&map, &Seed::new(LatticeKind::Hexagonal, vec![p.freq]), 1).unwrap_or_else(|e| {
-                    b.note = Some(e);
-                    [p.freq, rotated(p.freq, 60.0)]
-                });
+                let (g, failed) = fft_spots::hexagon_from(&map, p.freq);
+                b.note = failed;
                 Some(Object::lattice(LatticeKind::Hexagonal, g, 1, true))
             }
             Tool::Rectangle => match b.first.take() {
@@ -409,34 +322,29 @@ impl App {
                 }
                 // Any two spots of the lattice not in one line will do: the shortest basis they
                 // make is the lattice's own, so 01 and 11 give 01 and 10.
-                Some(a) => match reduced(a, p.freq) {
+                Some(a) => match fft_spots::lattice_from_pair(&map, a, p.freq) {
                     None => {
                         b.first = Some(a);
                         b.note = Some("Second spot in line with the first".into());
                         None
                     }
-                    Some(r) => {
-                        let kind = if (between_deg(r[0], r[1]) - 90.0).abs() < 8.0 { LatticeKind::Rectangular } else { kind_of_pair(r[0], r[1]) };
-                        let g = fitted(&map, &Seed::new(kind, vec![r[0], r[1]]), 1).unwrap_or_else(|e| {
-                            b.note = Some(e);
-                            r
-                        });
+                    Some((kind, g, failed)) => {
+                        b.note = failed;
                         Some(Object::lattice(kind, g, 1, true))
                     }
                 },
             },
         };
         if let Some(obj) = added {
-            list.push(obj);
             b.tool = Tool::Spot;
-            o.vals[OBJECTS] = bragg::to_value(&list);
+            with_added(&mut o.vals, obj);
             self.apply_settings(&o, Touched::SET);
         }
     }
 
     /// Refit lattice `i` to the FFT from its current basis, up to its order.
     fn bragg_fit(&mut self, o: &mut OpenLayer, i: usize) -> bool {
-        let Some(map) = self.layers.extras.bragg.map.as_ref().map(|m| m.1.clone()) else { return false };
+        let Some(map) = self.layers.extras.bragg.fft.get() else { return false };
         let mut list = bragg::objects(&o.vals[OBJECTS]);
         let Some(obj) = list.get_mut(i) else { return false };
         let Shape::Lattice(kind) = obj.shape else { return false };
@@ -445,7 +353,7 @@ impl App {
             Ok(g) => {
                 obj.g = g;
                 self.layers.extras.bragg.note = None;
-                o.vals[OBJECTS] = bragg::to_value(&list);
+                store(&mut o.vals, &list);
                 true
             }
             Err(e) => {
@@ -457,7 +365,7 @@ impl App {
 
     /// A press, drag, click or right-click on the FFT of the Bragg layer's input. True if it was
     /// used, so that the FFT doesn't pan or take a mark.
-    pub(crate) fn bragg_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
+    fn bragg_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
         let Some(mut o) = self.bragg_open() else { return false };
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let list = bragg::objects(&o.vals[OBJECTS]);
@@ -491,9 +399,7 @@ impl App {
                 // At least a bin of the FFT each way.
                 let (bx, by) = (1.0 / o.info.w.max(1) as f64, 1.0 / o.info.h.max(1) as f64);
                 if (a[0] - b[0]).abs() >= bx && (a[1] - b[1]).abs() >= by {
-                    let mut list = list.clone();
-                    list.push(Object::boxed(a, b, true));
-                    o.vals[OBJECTS] = bragg::to_value(&list);
+                    with_added(&mut o.vals, Object::boxed(a, b, true));
                     self.layers.extras.bragg.tool = Tool::Spot;
                     self.apply_settings(&o, Touched::SET);
                 }
@@ -511,23 +417,22 @@ impl App {
                             // A polygon's points go with its centre.
                             *x = x.moved_by([sign * to[0] - x.g[0][0], sign * to[1] - x.g[0][1]]);
                         }
-                        o.vals[OBJECTS] = bragg::to_value(&list);
+                        store(&mut o.vals, &list);
                     }
                     Grab::Point { obj, at, basis } => {
                         if let Some(x) = list.get_mut(obj) {
                             x.g = follow(basis, at, to);
                         }
-                        o.vals[OBJECTS] = bragg::to_value(&list);
+                        store(&mut o.vals, &list);
                     }
+                    // That spot's or lattice's own size only; the Aperture setting is for the
+                    // rest.
                     Grab::Rim { obj, centre } => {
                         let d = ((to[0] - centre[0]).hypot(to[1] - centre[1]) * o.info.w as f64).clamp(1.0, 40.0);
-                        match list.get_mut(obj).filter(|x| x.radius > 0.0) {
-                            Some(x) => {
-                                x.radius = d;
-                                o.vals[OBJECTS] = bragg::to_value(&list);
-                            }
-                            None => o.vals[RADIUS] = Value::Num(d),
+                        if let Some(x) = list.get_mut(obj) {
+                            x.radius = d;
                         }
+                        store(&mut o.vals, &list);
                     }
                     Grab::Edge { obj, centre, edges } => {
                         // Half a bin of the FFT at least, so the box never vanishes.
@@ -539,7 +444,7 @@ impl App {
                                 }
                             }
                         }
-                        o.vals[OBJECTS] = bragg::to_value(&list);
+                        store(&mut o.vals, &list);
                     }
                 }
                 self.apply_settings(&o, Touched { changed: true, dragging: !ended, released: ended });
@@ -558,8 +463,13 @@ impl App {
             }
             if let Some(h) = resp.interact_pointer_pos().and_then(|q| hit(&list, &f, &r_freq, q)) {
                 let mut list = list.clone();
-                list.remove(h.obj);
-                o.vals[OBJECTS] = bragg::to_value(&list);
+                // A lattice's spot is left out of it; anything else goes.
+                if matches!(list[h.obj].shape, Shape::Lattice(_)) {
+                    list[h.obj].leave_out(h.hk.0, h.hk.1);
+                } else {
+                    list.remove(h.obj);
+                }
+                store(&mut o.vals, &list);
                 self.apply_settings(&o, Touched::SET);
                 self.layers.extras.bragg.took_right = true;
                 return true;
@@ -576,9 +486,7 @@ impl App {
             if (close || b.poly.len() >= MAX_POINTS) && b.poly.len() >= 3 {
                 let pts = std::mem::take(&mut b.poly);
                 if let Some(obj) = Object::polygon(pts, true) {
-                    let mut list = list.clone();
-                    list.push(obj);
-                    o.vals[OBJECTS] = bragg::to_value(&list);
+                    with_added(&mut o.vals, obj);
                     self.layers.extras.bragg.tool = Tool::Spot;
                     self.apply_settings(&o, Touched::SET);
                 }
@@ -594,11 +502,8 @@ impl App {
             if tool == Tool::Box {
                 return true;
             }
-            let rho = self.layers.extras.bragg.map.as_ref().map_or(3.0, |(_, map)| {
-                let w = map.spot_width();
-                SNAP_REACH as f64 / (w[0].max(w[1]) * f.per_freq()).max(1e-9)
-            });
-            self.bragg_place(f.at(q), rho.max(1.0), tool);
+            let rho = fft_spots::reach(self.layers.extras.bragg.fft.get().as_deref(), &f);
+            self.bragg_place(f.at(q), rho, tool);
             return true;
         }
         // Over an aperture, or with Box or Polygon chosen, a press is the start of a drag or a
@@ -606,19 +511,10 @@ impl App {
         press.is_some_and(|q| rect.contains(q) && (matches!(tool, Tool::Box | Tool::Polygon) || hit(&list, &f, &r_freq, q).is_some())) && resp.is_pointer_button_down_on()
     }
 
-    /// The apertures over an FFT, in each object's colour, and the moiré of the first two
-    /// lattices.
-    pub(crate) fn bragg_draw_fft(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, v: &FftView) {
-        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
-        let Some(marks) = self.bragg_marks(rect, m, v, pointer) else { return };
-        let f = Frame { rect, view: v, unit: unit_of(m) };
-        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen { point: &|p| f.to_screen(p), length: &|u| (u * f.per_freq()) as f32, pane: rect }, marks.all());
-    }
-
     /// What Bragg draws over an FFT in the pane `rect`, in cycles per image pixel, while it is
-    /// the selected layer. Kept for pictures: the apertures that pass and the moiré's crosses.
+    /// the selected layer. Kept for pictures: the apertures switched on.
     /// `pointer` is where the pointer is over the pane.
-    pub(crate) fn bragg_marks(&self, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
+    fn bragg_marks(&self, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
         let o = self.bragg_open()?;
         let mut out = Marks::default();
         let f = Frame { rect, view: v, unit: unit_of(m) };
@@ -627,11 +523,11 @@ impl App {
         let rs_all = radii(&list, &o.vals, &o.info);
         let soft = o.vals.get(bragg::SOFT).map_or(0.5, |s| s.num());
         let centre = |at: [f64; 2], c: Color32| Mark::Cross { at, arm: 4.0, diagonal: false, pen: Pen::plain(1.0, c) };
-        for (obj, at, sign) in apertures(&list) {
+        for (obj, at, sign, _) in apertures(&list) {
             let c = colours[obj];
             let r = rs_all[obj];
-            // Removed apertures are on screen only.
-            let kept = list[obj].keep;
+            // Apertures switched off are on screen only.
+            let kept = list[obj].on;
             let mut k = (r * f.per_freq()) as f32 * 0.7;
             if list[obj].shape == Shape::Box {
                 let h = list[obj].g[1];
@@ -653,23 +549,8 @@ impl App {
                 out.add(kept, [Mark::Circle { centre: at, radius: Radius::Units(r * (1.0 + soft)), pen: Pen::plain(1.0, c.gamma_multiply(0.45)) }]);
             }
             if !kept {
-                // Removed: crossed through.
+                // Switched off: crossed through.
                 out.live(Mark::Cross { at, arm: k, diagonal: true, pen: Pen::over(1.2, c, 2.4) });
-            }
-        }
-        // The moiré of the first two lattices, in the next colour: small crosses.
-        let lattices: Vec<&Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).collect();
-        if let [a, b, ..] = lattices.as_slice() {
-            let mg = moire(a.g, b.g);
-            let c = colours[list.len()];
-            for hh in -2i32..=2 {
-                for k in -2i32..=2 {
-                    if (hh, k) == (0, 0) {
-                        continue;
-                    }
-                    let q = [hh as f64 * mg[0][0] + k as f64 * mg[1][0], hh as f64 * mg[0][1] + k as f64 * mg[1][1]];
-                    out.keep(Mark::Cross { at: q, arm: 4.0, diagonal: false, pen: Pen::over(1.4, c, 3.0) });
-                }
             }
         }
         let white = |width: f32| Pen::plain(width, Color32::WHITE);
@@ -706,26 +587,26 @@ impl App {
         let label = match hit(&list, &f, &rs_all, q) {
             Some(h) => {
                 let (d, ang) = spacing_and_angle(h.at);
-                Some((h.at, format!("{}  {:.1}°", spacing_text(d, &o.info), ang)))
+                Some(fft_spots::spacing_label(h.at, d, ang, &o.info))
             }
-            None => self.layers.extras.bragg.map.as_ref().and_then(|(_, map)| {
-                let w = map.spot_width();
-                let rho = SNAP_REACH as f64 / (w[0].max(w[1]) * f.per_freq()).max(1e-9);
-                let p = map.snap(f.at(q), rho.max(1.0), CLICK_RATIO)?;
+            None => self.layers.extras.bragg.fft.get().and_then(|map| {
+                let p = fft_spots::snap_under(&map, &f, q)?;
                 out.live(Mark::Circle { centre: p.freq, radius: Radius::Points(((r * f.per_freq()) as f32).max(4.0)), pen: white(1.0) });
-                Some((p.freq, format!("{}  {:.1}°", spacing_text(p.d, &o.info), p.angle_deg)))
+                Some(fft_spots::spacing_label(p.freq, p.d, p.angle_deg, &o.info))
             }),
         };
-        if let Some((at, text)) = label {
-            out.live(Mark::Label { at, text, size: 11.5, colour: Color32::WHITE, place: Place::UpRight { by: 12.0 }, frame: LabelBox { inset: [3.0, 1.0], grow: [6.0, 2.0], rounding: 3.0, shade: 160 } });
+        if let Some(label) = label {
+            out.live(label);
         }
         Some(out)
     }
 
-    /// The settings bar: one row per object, then the tools. Returns true if the settings changed.
+    /// The settings bar: shortcuts that set the switches, one row per object and one for the
+    /// rest, then the tools. Returns true if the settings changed.
     pub(crate) fn bragg_rows(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> bool {
         let p = self.pal;
         let mut list = bragg::objects(&o.vals[OBJECTS]);
+        let mut rest = bragg::rest_on(&o.vals[OBJECTS]);
         let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
         let (mut edited, mut remove, mut fit) = (false, None, None);
         let mut fit_all = false;
@@ -733,12 +614,52 @@ impl App {
         // Off with lattices: carried from the last image, waiting for Fit on this one's spots.
         let off = self.layers.row(o.k, o.id).is_some_and(|l| !l.on);
         let fit_button = |t: &str| if off { egui::Button::new(small(t.into()).color(egui::Color32::WHITE)).fill(p.accent) } else { egui::Button::new(small(t.into())) };
+        // Which lattice each object is, counting from 1.
+        let mut n = 0;
+        let lattice_no: Vec<Option<usize>> = list.iter().map(|x| matches!(x.shape, Shape::Lattice(_)).then(|| {
+            n += 1;
+            n
+        })).collect();
+        if !list.is_empty() {
+            // Shortcuts: each only sets the switches below.
+            let now: (Vec<bool>, bool) = (list.iter().map(|x| x.on).collect(), rest);
+            let mut set = None;
+            ui.horizontal_wrapped(|ui| {
+                let mut offer = |ui: &mut egui::Ui, label: String, on: Vec<bool>, r: bool| {
+                    if ui.selectable_label(now == (on.clone(), r), small(label)).clicked() {
+                        set = Some((on, r));
+                    }
+                };
+                offer(ui, "All".into(), vec![true; list.len()], true);
+                offer(ui, "Apertures only".into(), vec![true; list.len()], false);
+                offer(ui, "Rest only".into(), vec![false; list.len()], true);
+                if list.len() > 1 {
+                    for (i, k) in lattice_no.iter().enumerate() {
+                        if let Some(k) = k {
+                            offer(ui, format!("Lattice {k} only"), (0..list.len()).map(|j| j == i).collect(), false);
+                        }
+                    }
+                }
+            });
+            if let Some((on, r)) = set {
+                for (x, on) in list.iter_mut().zip(on) {
+                    x.on = on;
+                }
+                rest = r;
+                edited = true;
+            }
+        }
         for (i, obj) in list.iter_mut().enumerate() {
             ui.horizontal(|ui| {
+                edited |= ui.add(egui::Checkbox::without_text(&mut obj.on)).changed();
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 5.0, colours[i]);
                 ui.painter().circle_stroke(r.center(), 5.0, Stroke::new(1.0, outline_colour(colours[i])));
-                ui.label(small(shape_name(obj.shape).into()).color(p.text));
+                let name = match lattice_no[i] {
+                    Some(k) => format!("{} {k}", shape_name(obj.shape)),
+                    None => shape_name(obj.shape).into(),
+                };
+                ui.label(small(name).color(p.text));
                 let (d, ang) = spacing_and_angle(obj.g[0]);
                 ui.label(small(format!("{}  {:.1}°", spacing_text(d, &o.info), ang)).color(p.text2));
                 if obj.shape == Shape::Box {
@@ -770,14 +691,11 @@ impl App {
                         edited = true;
                         fit = Some(i);
                     }
-                }
-                if ui.selectable_label(obj.keep, small("Keep".into())).clicked() && !obj.keep {
-                    obj.keep = true;
-                    edited = true;
-                }
-                if ui.selectable_label(!obj.keep, small("Remove".into())).clicked() && obj.keep {
-                    obj.keep = false;
-                    edited = true;
+                    // Spots left out (right-click on the FFT), mirrors counted.
+                    let (some, all) = (obj.spots().len(), obj.all_spots().len());
+                    if some < all {
+                        ui.label(small(format!("{} of {} spots", 2 * some, 2 * all)).color(p.text2));
+                    }
                 }
                 if matches!(obj.shape, Shape::Lattice(_)) && ui.add(fit_button("Fit")).clicked() {
                     fit = Some(i);
@@ -787,13 +705,20 @@ impl App {
                 }
             });
         }
+        if !list.is_empty() {
+            ui.horizontal(|ui| {
+                edited |= ui.add(egui::Checkbox::without_text(&mut rest)).changed();
+                ui.add_space(16.0);
+                ui.label(small("The rest".into()).color(p.text));
+            });
+        }
         if let Some(i) = remove {
             list.remove(i);
             edited = true;
             fit = None;
         }
         if edited {
-            o.vals[OBJECTS] = bragg::to_value(&list);
+            o.vals[OBJECTS] = if list.is_empty() { Value::Weights(vec![]) } else { bragg::with_rest(&list, rest) };
         }
         let mut fitted_now = false;
         if let Some(i) = fit {
@@ -811,21 +736,6 @@ impl App {
                 self.layers.switch_row(o.k, o.id, true);
                 self.layers.dirty = true;
             }
-        }
-        // Two lattices: the turn between them, the difference in spacing and their moiré.
-        let lattices: Vec<Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).cloned().collect();
-        if let [a, b, ..] = lattices.as_slice() {
-            let (twist, mismatch) = twist_and_mismatch(a, b);
-            let mg = moire(a.g, b.g);
-            let (d, ang) = spacing_and_angle(mg[0]);
-            ui.horizontal(|ui| {
-                ui.label(small(format!("Twist {twist:.2}°  ·  mismatch {mismatch:+.2} %  ·  moiré {}  {ang:.1}°", spacing_text(d, &o.info))).color(p.text2));
-                if ui.add_enabled(moire_usable(mg), egui::Button::new(small("+ Moiré".into()))).clicked() {
-                    list.push(Object::lattice(kind_of_pair(mg[0], mg[1]), mg, 1, true));
-                    o.vals[OBJECTS] = bragg::to_value(&list);
-                    edited = true;
-                }
-            });
         }
         if let Some(n) = &self.layers.extras.bragg.note {
             ui.label(small(n.clone()).color(p.text3));
@@ -857,12 +767,13 @@ impl App {
                     let (d, ang) = spacing_and_angle(x.g[0]);
                     let (d2, ang2) = spacing_and_angle(x.g[1]);
                     let second = matches!(x.shape, Shape::Lattice(_));
+                    let left_out = x.left_out.iter().map(|(h, k)| format!("{h} {k}")).collect::<Vec<_>>().join("; ");
                     vec![(n + 1).to_string(), shape_name(x.shape).into(), (d * per_px).to_string(), ang.to_string(),
                          if second { (d2 * per_px).to_string() } else { String::new() }, if second { ang2.to_string() } else { String::new() },
-                         if second { x.order.to_string() } else { String::new() }, if x.keep { "keep".into() } else { "remove".into() }]
+                         if second { x.order.to_string() } else { String::new() }, if x.on { "on".into() } else { "off".into() }, left_out]
                 }).collect();
                 let (s1, s2) = (format!("spacing 1 ({unit})"), format!("spacing 2 ({unit})"));
-                let text = crate::out::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "keep or remove"], &rows);
+                let text = crate::out::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "on or off", "spots left out (h k)"], &rows);
                 self.save_csv("lattices", text);
             }
             if ui.add_enabled(!list.is_empty(), egui::Button::new(small("Clear".into()))).clicked() {
@@ -873,13 +784,48 @@ impl App {
         edited
     }
 
-    /// A second Bragg layer just above this one, with Keep and Remove swapped: the other half of
-    /// a split.
+    /// Set aside (the moiré needs a rethink), not called: the moiré of the first two lattices as
+    /// small crosses on the FFT in the next colour, and the line under the list with the twist
+    /// between them, the difference in spacing, their moiré period and direction, and + Moiré,
+    /// which added the moiré as a lattice of its own. Returns true if the settings changed.
+    #[allow(dead_code)]
+    fn bragg_moire_set_aside(&self, ui: &mut egui::Ui, o: &mut OpenLayer, out: &mut Marks) -> bool {
+        let mut list = bragg::objects(&o.vals[OBJECTS]);
+        let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
+        let lattices: Vec<Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).cloned().collect();
+        let [a, b, ..] = lattices.as_slice() else { return false };
+        let mg = moire(a.g, b.g);
+        let c = colours[list.len()];
+        for hh in -2i32..=2 {
+            for k in -2i32..=2 {
+                if (hh, k) == (0, 0) {
+                    continue;
+                }
+                let q = [hh as f64 * mg[0][0] + k as f64 * mg[1][0], hh as f64 * mg[0][1] + k as f64 * mg[1][1]];
+                out.keep(Mark::Cross { at: q, arm: 4.0, diagonal: false, pen: Pen::over(1.4, c, 3.0) });
+            }
+        }
+        let (twist, mismatch) = twist_and_mismatch(a, b);
+        let (d, ang) = spacing_and_angle(mg[0]);
+        let mut edited = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Twist {twist:.2}°  ·  mismatch {mismatch:+.2} %  ·  moiré {}  {ang:.1}°", spacing_text(d, &o.info))).size(12.0).color(self.pal.text2));
+            if ui.add_enabled(moire_usable(mg), egui::Button::new(RichText::new("+ Moiré").size(12.0))).clicked() {
+                list.push(Object::lattice(kind_of_pair(mg[0], mg[1]), mg, 1, true));
+                store(&mut o.vals, &list);
+                edited = true;
+            }
+        });
+        edited
+    }
+
+    /// A second Bragg layer just above this one, with every switch flipped: the other half of a
+    /// split.
     fn bragg_duplicate(&mut self, o: &OpenLayer) {
         let Some(i) = self.layers.rows(o.k).iter().position(|l| l.id == o.id) else { return };
         let mut copy = fsb_engine::layers::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
-        copy.params[OBJECTS] = bragg::swapped(&o.vals[OBJECTS]);
+        copy.params[OBJECTS] = bragg::flipped(&o.vals[OBJECTS]);
         let id = self.layers.insert_row(o.k, copy, i + 1);
         self.layers.set_selection(vec![id]);
         self.layers.dirty = true;
@@ -929,6 +875,38 @@ mod tests {
         let c2 = f.to_screen([0.0, 0.25]);
         let rim2 = hit(&two, &f, &rs, c2 + egui::vec2((0.1 * f.per_freq()) as f32, 0.0)).unwrap();
         assert!(rim2.rim && rim2.obj == 1);
+    }
+
+    #[test]
+    fn something_placed_comes_on_unless_the_rest_is_on_and_the_rest_s_switch_stays() {
+        let mut vals = vec![Value::Num(4.0), Value::Weights(vec![]), Value::Num(0.5), Value::Choice(0)];
+        // The first comes on, the rest off.
+        with_added(&mut vals, Object::spot([0.1, 0.0], false));
+        assert!(bragg::objects(&vals[OBJECTS])[0].on && !bragg::rest_on(&vals[OBJECTS]));
+        with_added(&mut vals, Object::spot([0.2, 0.0], true));
+        assert!(bragg::objects(&vals[OBJECTS])[1].on);
+        // With the rest on, the next comes off; a change elsewhere keeps the rest on.
+        vals[OBJECTS] = bragg::with_rest(&bragg::objects(&vals[OBJECTS]), true);
+        with_added(&mut vals, Object::spot([0.3, 0.0], true));
+        let list = bragg::objects(&vals[OBJECTS]);
+        assert!(!list[2].on && bragg::rest_on(&vals[OBJECTS]));
+        store(&mut vals, &list[..1]);
+        assert!(bragg::rest_on(&vals[OBJECTS]) && bragg::objects(&vals[OBJECTS]).len() == 1);
+    }
+
+    #[test]
+    fn a_lattice_s_aperture_is_hit_with_its_spot_s_indices_mirror_or_not() {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let view = FftView { span: 1.0, centre: [0.0, 0.0] };
+        let f = Frame { rect, view: &view, unit: 1.0 };
+        let mut list = [Object::lattice(LatticeKind::Rectangular, [[0.2, 0.0], [0.0, 0.3]], 1, true)];
+        let h = hit(&list, &f, &[0.02], f.to_screen([-0.2, -0.3])).unwrap();
+        assert_eq!((h.hk, h.sign), ((1, 1), -1.0));
+        assert_eq!(hit(&list, &f, &[0.02], f.to_screen([0.2, 0.3])).unwrap().hk, (1, 1));
+        // Left out, it is no longer there to hit; the others are.
+        list[0].leave_out(h.hk.0, h.hk.1);
+        assert!(hit(&list, &f, &[0.02], f.to_screen([0.2, 0.3])).is_none());
+        assert!(hit(&list, &f, &[0.02], f.to_screen([0.2, 0.0])).is_some());
     }
 
     #[test]
@@ -987,23 +965,8 @@ mod tests {
     }
 
     #[test]
-    fn any_two_spots_of_a_rectangle_give_its_own_basis() {
-        let (x, y) = ([0.1, 0.0], [0.0, 0.2]);
-        let add = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
-        // 01 and 11 (y and x + y), or 10 and 21: the basis is x and y, up to sign.
-        for (a, b) in [(y, add(x, y)), (x, add(add(x, x), y)), (x, y)] {
-            let r = reduced(a, b).unwrap();
-            let lens = [r[0][0].hypot(r[0][1]), r[1][0].hypot(r[1][1])];
-            assert!((lens[0] - 0.1).abs() < 1e-12 && (lens[1] - 0.2).abs() < 1e-12, "{r:?}");
-            assert!((between_deg(r[0], r[1]) - 90.0).abs() < 1e-9);
-        }
-        // Two spots in one line make no lattice.
-        assert!(reduced(x, [0.2, 0.0]).is_none());
-    }
-
-    #[test]
     fn a_moire_of_two_twisted_hexagons_is_a_hexagon() {
-        let g = |deg: f64, len: f64| [rotated([len, 0.0], deg), rotated([len, 0.0], deg + 60.0)];
+        let g = |deg: f64, len: f64| [fft_spots::rotated([len, 0.0], deg), fft_spots::rotated([len, 0.0], deg + 60.0)];
         let mg = moire(g(5.0, 0.1), g(8.0, 0.1));
         assert!(moire_usable(mg));
         assert_eq!(kind_of_pair(mg[0], mg[1]), LatticeKind::Hexagonal);
@@ -1013,7 +976,7 @@ mod tests {
 
     #[test]
     fn twist_and_mismatch_between_two_lattices() {
-        let g = |deg: f64, len: f64| [rotated([len, 0.0], deg), rotated([len, 0.0], deg + 60.0)];
+        let g = |deg: f64, len: f64| [fft_spots::rotated([len, 0.0], deg), fft_spots::rotated([len, 0.0], deg + 60.0)];
         let a = Object::lattice(LatticeKind::Hexagonal, g(5.0, 0.1), 1, true);
         let b = Object::lattice(LatticeKind::Hexagonal, g(8.0, 0.102), 1, true);
         let (t, m) = twist_and_mismatch(&a, &b);

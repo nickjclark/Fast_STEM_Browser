@@ -33,6 +33,8 @@ pub struct Image {
     pub data: Arc<Vec<f32>>,
     /// The number of the `denoise` request it answers.
     pub id: Option<u64>,
+    /// While training: which of the frames trained on it is of.
+    pub show: Option<usize>,
 }
 
 /// What a training run starts from.
@@ -381,9 +383,14 @@ impl Session {
         self.send(json!({"cmd": "stop"}), &[])
     }
 
-    /// The part of the live image to update from now on.
-    pub fn set_region(&self, region: Option<[usize; 4]>) -> Result<(), String> {
-        self.send(json!({"cmd": "region", "region": region}), &[])
+    /// The part of the live image to update from now on, and with `show` the frame it is of (by
+    /// its place among the frames being trained on).
+    pub fn set_region(&self, region: Option<[usize; 4]>, show: Option<usize>) -> Result<(), String> {
+        let mut m = json!({"cmd": "region", "region": region});
+        if let Some(n) = show {
+            m["show"] = json!(n);
+        }
+        self.send(m, &[])
     }
 
     /// Denoise one image with the trainer's current weights, waiting for the result. `stop` is
@@ -569,7 +576,7 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>, pixels: Option<Vec<f32>>) {
             let r: Vec<usize> = m["region"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect()).unwrap_or_default();
             let data = pixels.unwrap_or_else(|| floats(&bytes));
             if r.len() == 4 && r[2] * r[3] == data.len() {
-                st.image = Some(Image { step: num(m, "step"), done: m["final"].as_bool().unwrap_or(false), region: [r[0], r[1], r[2], r[3]], data: Arc::new(data), id: m["id"].as_u64() });
+                st.image = Some(Image { step: num(m, "step"), done: m["final"].as_bool().unwrap_or(false), region: [r[0], r[1], r[2], r[3]], data: Arc::new(data), id: m["id"].as_u64(), show: m["show"].as_u64().map(|n| n as usize) });
                 st.images += 1;
             } else {
                 st.error = Some("The trainer sent an image of the wrong size".into());

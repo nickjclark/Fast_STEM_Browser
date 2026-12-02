@@ -237,9 +237,10 @@ fn region_image(net: &Net, f: &Frame, region: [usize; 4], dev: Device, p: f64, h
     (out, [x0, y0, rw, rh])
 }
 
-fn send_image(out: &mut Out, step: usize, fin: bool, region: [usize; 4], v: &[f32], mean: f64, scale: f64) {
+#[allow(clippy::too_many_arguments)]
+fn send_image(out: &mut Out, step: usize, fin: bool, show: usize, region: [usize; 4], v: &[f32], mean: f64, scale: f64) {
     let y: Vec<f32> = v.iter().map(|&x| (x as f64 * scale + mean) as f32).collect();
-    out.send_f32(json!({"msg": "image", "step": step, "final": fin, "region": region}), &y);
+    out.send_f32(json!({"msg": "image", "step": step, "final": fin, "show": show, "region": region}), &y);
 }
 
 struct Frames {
@@ -340,7 +341,7 @@ pub fn train(st: &mut State, out: &mut Out, cmd: &Cmd, rx: &Receiver<Input>) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show: usize, mut region: Option<[usize; 4]>,
+fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, mut show: usize, mut region: Option<[usize; 4]>,
        model: &mut Model, rx: &Receiver<Input>) -> Result<(), String> {
     let (dev, half) = (st.dev, st.half);
     let Frames { frames, nm, mean, scale } = fr;
@@ -386,7 +387,7 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
         });
     }
 
-    let live = |net: &Net, widths: Option<[f64; 2]>, region: Option<[usize; 4]>, p: f64| {
+    let live = |net: &Net, widths: Option<[f64; 2]>, region: Option<[usize; 4]>, p: f64, show: usize| {
         let how = Render { blur: if s.output == "denoised" { widths.zip(nm[show]) } else { None }, average_flips: false };
         let f = &frames[show];
         region_image(net, f, region.unwrap_or([0, 0, f.w, f.h]), dev, p, &how)
@@ -409,6 +410,8 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
     let mut live_cost = 0.0f64;
     let (mut stopped, mut done) = (false, 0usize);
     let mut last_image = Instant::now();
+    // The viewer moved to another frame: its live image is due at once.
+    let mut new_frame = false;
     let mut failure: Option<String> = None;
     gpu::allow_tf32(half);
     for step in 1..=s.steps {
@@ -416,10 +419,21 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
             match rx.try_recv() {
                 Ok(Input::Cmd(c)) => match c.name() {
                     "stop" => stopped = true,
-                    "region" => match parse_region(c.v.get("region")) {
-                        Ok(r) => region = r,
-                        Err(e) => out.error(e),
-                    },
+                    "region" => {
+                        match parse_region(c.v.get("region")) {
+                            Ok(r) => region = r,
+                            Err(e) => out.error(e),
+                        }
+                        // The frame the live image is of, when the viewer moves to another.
+                        if let Some(n) = c.v.get("show").and_then(|x| x.as_u64()).map(|n| n as usize) {
+                            if n < frames.len() {
+                                show = n;
+                                new_frame = true;
+                            } else {
+                                out.error(format!("region: show {n}, but {} frames", frames.len()));
+                            }
+                        }
+                    }
                     "quit" => { stopped = true; st.quit = true; }
                     _ => st.pending.push_back(Input::Cmd(c)),
                 },
@@ -501,10 +515,11 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
             // At most a quarter of the time on live images: a 4096 px one on a Mac's GPU took 1.2 s,
             // which every second left training under half the time.
             let wait = s.update_seconds.max(3.0 * live_cost);
-            if s.update_seconds > 0.0 && step < s.steps && last_image.elapsed().as_secs_f64() >= wait {
+            if s.update_seconds > 0.0 && step < s.steps && (last_image.elapsed().as_secs_f64() >= wait || new_frame) {
+                new_frame = false;
                 let t = Instant::now();
-                let (img, reg) = live(&model.net, widths, region, p);
-                send_image(out, step, false, reg, &img, mean, scale);
+                let (img, reg) = live(&model.net, widths, region, p, show);
+                send_image(out, step, false, show, reg, &img, mean, scale);
                 live_cost = t.elapsed().as_secs_f64();
                 last_image = Instant::now();
             }
@@ -535,7 +550,7 @@ fn run(st: &mut State, out: &mut Out, cmd: &Cmd, s: &Settings, fr: Frames, show:
     st.set_bpp(&model.settings, bpp);
     let how = render_for(model, &s.output, s.average_flips, nm[show])?;
     let img = denoise::render(&model.net, &f.v, f.h, f.w, dev, p, &how);
-    send_image(out, done, true, [0, 0, f.w, f.h], &img, mean, scale);
+    send_image(out, done, true, show, [0, 0, f.w, f.h], &img, mean, scale);
     out.send(json!({"msg": "done", "steps": done, "stopped": stopped || failure.is_some()}));
     gpu::free_memory(dev);
     Ok(())

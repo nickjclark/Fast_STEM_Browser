@@ -124,10 +124,9 @@ impl App {
     }
 
     /// A pane's buttons at its top right: the view's own on its pane (`left`); on the image, 1:1
-    /// and Fit, then the view's. The image's sit left of Swap, which is drawn in the main area's
-    /// top right corner: under it, a click on 1:1 swapped in the FFT.
+    /// and Fit, then the view's.
     fn side_corner(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, left: bool) {
-        let right = if left { rect.right() } else { rect.right() - 52.0 };
+        let right = rect.right() - 6.0 * f32::from(!left);
         let area = Rect::from_min_size(Pos2::new(right - 262.0, rect.top() + 6.0), egui::vec2(256.0, 22.0));
         let ppp = ui.ctx().pixels_per_point();
         ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
