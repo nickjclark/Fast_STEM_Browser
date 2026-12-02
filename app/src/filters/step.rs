@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use fsb_engine::graph::{BoxId, OnScreen};
+use fsb_engine::graph::{BoxId, FileId, OnScreen};
 use fsb_engine::layers::video;
 use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack, Value};
 use fsb_engine::loader::Loaded;
@@ -75,8 +75,10 @@ impl App {
                 p.know_channels(to.0, &s.meta.channels);
                 p.arrived_at(to);
                 // Whether a file has a graph is told on leaving, as one can become a graph after
-                // it arrived. Keep filters copies lines onto lines: a file with a graph keeps it.
-                if let Some(left) = p.follow.last_image() {
+                // it arrived. Keep filters copies lines onto lines, and a graph onto a file with
+                // no filters of its own.
+                let (left, left_info) = (p.follow.last_image(), p.follow.last_info().cloned());
+                if let Some(left) = left {
                     let graph = p.is_graph(left.0);
                     p.follow.mark_graph(left, graph);
                 }
@@ -85,7 +87,7 @@ impl App {
                 // Keep filters works on lists: it is given the one it copies from and this
                 // image's own, and a copy it makes is put in this image's recipe.
                 let mut lists: HashMap<(u64, usize), Stack> = HashMap::new();
-                for im in p.follow.copy_from().into_iter().chain([to]) {
+                for im in left.into_iter().chain([to]) {
                     if p.has_list(im) && !p.is_graph(im.0) {
                         lists.insert(im, Stack { layers: p.as_layers(im) });
                     }
@@ -93,18 +95,31 @@ impl App {
                 let own = |lists: &HashMap<(u64, usize), Stack>| lists.get(&to).map(|st| st.layers.iter().map(|l| l.id).collect::<Vec<u64>>());
                 let had = own(&lists);
                 let engine = &p.engine;
-                let copied_from = p.follow.copy_from().map(|im| im.0);
+                let carries = p.follow.carries_graph(left, to) && !p.follow.keeps_own(to, p.recipe(to.0), &lists, &|l| engine.run_status(BoxId(l)).is_some());
                 p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.run_status(BoxId(l)).is_some());
                 if own(&lists) != had {
                     p.replace_list(to, lists.remove(&to).map_or_else(Vec::new, |st| st.layers));
                     // Its filters came from another file: the canvas shows them where they were.
-                    if let Some(from) = copied_from {
+                    if let Some(from) = left.map(|im| im.0) {
                         p.canvas.carry_view(from, to.0);
                     }
                 }
                 for l in p.follow.take_leaving() {
                     p.engine.stop_run(BoxId(l));
                 }
+                // The file left had a graph and this one has no filters of its own: it gets the
+                // graph, fitted to it. The program's own change, not a step of Undo.
+                if let (true, Some(left), Some(from_info)) = (carries, left, left_info) {
+                    let file = FileId { key: s.key, path: s.path.clone(), version: s.version };
+                    let parked = p.follow.parked_boxes();
+                    if let Some((print, off, slow)) = p.carry_graph(left.0, &from_info, &file, &ImageInfo::of(&s), s.nframes, &parked) {
+                        p.follow.took_graph(to.0, print, &off, &slow);
+                        p.canvas.carry_view(left.0, to.0);
+                        self.history.window_graph(to.0);
+                    }
+                }
+                let to_graph = self.layers.is_graph(to.0);
+                self.layers.follow.mark_graph(to, to_graph);
                 if !to_graph {
                     let carried = self.layers.as_layers((id.0, id.1));
                     self.history.window_layers((id.0, id.1), carried);

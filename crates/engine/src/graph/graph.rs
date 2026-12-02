@@ -131,8 +131,8 @@ pub fn channel_keys(names: &[String]) -> Vec<String> {
 /// stays, drawn as broken, and what reads it is absent.
 #[derive(Clone, Default)]
 pub struct Graph {
-    nodes: Vec<Node>,
-    wires: Vec<Wire>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) wires: Vec<Wire>,
 }
 
 /// Why a change was refused. The graph is left as it was.
@@ -183,7 +183,7 @@ pub struct Row {
 /// graph's, so that the ends and what is shown are kept in step.
 #[derive(Clone, Default)]
 pub struct Recipe {
-    graph: Graph,
+    pub(super) graph: Graph,
     /// For each channel of a file, the output its Filters list ends at: what is shown and saved
     /// for that channel.
     ends: Vec<End>,
@@ -248,7 +248,7 @@ impl Graph {
     fn places(&self, to: InRef) -> Vec<usize> {
         self.wires.iter().enumerate().filter(|(_, w)| w.to == to).map(|(i, _)| i).collect()
     }
-    fn def(&self, id: BoxId) -> Option<&Arc<dyn BoxDef>> {
+    pub(super) fn def(&self, id: BoxId) -> Option<&Arc<dyn BoxDef>> {
         match &self.node(id)?.what {
             What::Box(def) => Some(def),
             What::File(_) => None,
@@ -275,7 +275,7 @@ impl Graph {
     }
     /// What each wire into each input of a box brings, with `shape_of` saying what an output will
     /// be, where that is known.
-    fn feeds(&self, id: BoxId, def: &Arc<dyn BoxDef>, shape_of: &dyn Fn(&OutRef) -> Option<Shape>) -> Vec<Vec<Feed>> {
+    pub(super) fn feeds(&self, id: BoxId, def: &Arc<dyn BoxDef>, shape_of: &dyn Fn(&OutRef) -> Option<Shape>) -> Vec<Vec<Feed>> {
         def.inputs().iter().map(|input| self.wires_into(InRef { node: id, input: input.key }).into_iter().map(|w| Feed { shape: shape_of(&w.from).unwrap_or(Shape::Unknown(input.kind)), v: w.v.clone() }).collect()).collect()
     }
     /// A box's outputs as far as the graph alone can say: with nothing known of what is wired in.
@@ -364,7 +364,7 @@ impl Graph {
     }
 
     /// The boxes in an order where each comes after everything that feeds it.
-    fn in_order(&self) -> Vec<BoxId> {
+    pub(super) fn in_order(&self) -> Vec<BoxId> {
         let mut left: HashMap<BoxId, usize> = self.nodes.iter().map(|n| (n.id, self.wires.iter().filter(|w| w.to.node == n.id && self.node(w.from.node).is_some()).count())).collect();
         let mut ready: Vec<BoxId> = self.nodes.iter().filter(|n| left[&n.id] == 0).map(|n| n.id).collect();
         let mut out = Vec::new();
@@ -699,7 +699,7 @@ impl Graph {
     }
 
     /// The outputs of one node into `done`, after those of everything it reads.
-    fn shapes_into(&self, id: BoxId, files: &dyn Files, following: Option<&FileId>, done: &mut HashMap<BoxId, Vec<(OutputDef, Shape)>>) {
+    pub(super) fn shapes_into(&self, id: BoxId, files: &dyn Files, following: Option<&FileId>, done: &mut HashMap<BoxId, Vec<(OutputDef, Shape)>>) {
         let Some(node) = self.node(id) else { return };
         if done.contains_key(&id) {
             return;
@@ -875,7 +875,7 @@ impl Recipe {
     pub fn stamp(&self) -> u64 {
         self.stamp
     }
-    fn touch(&mut self) {
+    pub(super) fn touch(&mut self) {
         self.stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
     }
     /// Every other change to the graph goes through here.
@@ -1037,10 +1037,15 @@ impl Recipe {
 
     /// A copy with new numbers for its boxes (for the next file), ends and picture included.
     pub fn copied(&self) -> Recipe {
+        self.copied_by().0
+    }
+
+    /// [`Recipe::copied`], with the new number of each box by its old one.
+    pub(super) fn copied_by(&self) -> (Recipe, HashMap<BoxId, BoxId>) {
         let ids: HashMap<BoxId, BoxId> = self.graph.nodes.iter().map(|n| (n.id, BoxId::fresh())).collect();
         let id = |old: BoxId| ids.get(&old).copied().unwrap_or(old);
         let out = |o: &OutRef| OutRef { node: id(o.node), output: o.output.clone() };
-        Recipe {
+        let copy = Recipe {
             graph: Graph {
                 nodes: self.graph.nodes.iter().map(|n| Node { id: id(n.id), ..n.clone() }).collect(),
                 wires: self.graph.wires.iter().map(|w| Wire { from: out(&w.from), to: InRef { node: id(w.to.node), input: w.to.input }, v: w.v.clone() }).collect(),
@@ -1050,7 +1055,8 @@ impl Recipe {
             fitted: self.fitted.iter().map(|f| (id(f.0), f.1.clone())).collect(),
             arranged: self.arranged,
             stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
-        }
+        };
+        (copy, ids)
     }
 
     /// A number that is the same for two recipes with the same boxes, settings, wires, ends and
@@ -1113,13 +1119,15 @@ impl Recipe {
 
     /// On a new file. A wire or an end on a channel the new file has under the same name stays;
     /// otherwise it goes to the channel in the same place; if there is none it is left broken
-    /// (a wire) or dropped (an end). Gives the wires left broken.
+    /// (a wire) or dropped (an end). Gives the wires left broken. Nothing that changes nothing
+    /// is a change to the recipe.
     ///
     /// A channel's place is its place in the file the recipe was fitted to before, so a recipe
     /// is fitted to its first file too. Two ends brought to one channel: the one there by name
     /// stays. A file whose outputs aren't known yet changes nothing.
     pub fn refit(&mut self, files: &dyn Files, following: Option<&FileId>) -> Vec<Wire> {
-        self.touch();
+        let state = |r: &Recipe| (r.graph.wires.iter().map(|w| w.from.clone()).collect::<Vec<_>>(), r.ends.iter().map(|e| (e.channel.clone(), e.out.clone())).collect::<Vec<_>>(), r.shown.clone(), r.fitted.clone());
+        let before = state(self);
         let mut broken = Vec::new();
         let boxes: Vec<(BoxId, FileSpec)> = self.graph.nodes.iter().filter_map(|n| if let What::File(f) = &n.what { Some((n.id, f.clone())) } else { None }).collect();
         for (id, spec) in boxes {
@@ -1158,6 +1166,9 @@ impl Recipe {
             self.shown = self.shown.take().and_then(|o| fit(&o));
             self.fitted.retain(|f| f.0 != id);
             self.fitted.push((id, new));
+        }
+        if state(self) != before {
+            self.touch();
         }
         broken
     }

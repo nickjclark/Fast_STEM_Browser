@@ -299,7 +299,7 @@ fn fed(inputs: &[Vec<Feed>]) -> Option<(&ImageInfo, usize, &Values)> {
 }
 
 /// The image's size and pixel size for a filter: nothing known is an image of no size.
-fn info_of(inputs: &[Vec<Feed>]) -> ImageInfo {
+pub(super) fn info_of(inputs: &[Vec<Feed>]) -> ImageInfo {
     fed(inputs).map_or_else(ImageInfo::default, |f| f.0.clone())
 }
 

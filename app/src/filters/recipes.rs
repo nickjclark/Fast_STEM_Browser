@@ -4,10 +4,11 @@
 //! and every change to a list is made to the graph here.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, DataKind, FileSpec, Graph, Node, OutRef, Recipe, What, channel_keys};
-use fsb_engine::layers::{Filter, Layer, Params, Value};
+use fsb_engine::graph::{BoxId, DataKind, FileId, FileSpec, Graph, Node, OnDisk, OutRef, Recipe, What, channel_keys};
+use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::LayerPanel;
 
@@ -98,6 +99,40 @@ impl LayerPanel {
             let all: Vec<String> = keys.iter().chain(&names[keys.len()..]).cloned().collect();
             *keys = channel_keys(&all);
         }
+        self.fit(file);
+    }
+
+    /// A file's recipe is fitted to the channels it is known by, so that a later file's
+    /// channels can be matched to them by place ([`Recipe::refit`]).
+    fn fit(&mut self, file: u64) {
+        let (Some(r), Some(keys)) = (self.recipes.get_mut(&file), self.keys.get(&file)) else { return };
+        let id = FileId { key: file, path: PathBuf::new(), version: 0 };
+        let mut disk = OnDisk::new();
+        disk.tell_like(&id, keys, &ImageInfo::default(), 1);
+        r.refit(&disk, Some(&id));
+    }
+
+    /// Gives a file the recipe of the file left, fitted to it ([`Recipe::carried`]): `from_info`
+    /// is the image left and `info` the one arrived at. Gives how the recipe looks, the boxes
+    /// switched off because the file can't run them, and the slow ones, which wait; none if it
+    /// is the recipe the file has already.
+    pub(crate) fn carry_graph(&mut self, from: u64, from_info: &ImageInfo, to: &FileId, info: &ImageInfo, frames: usize, parked: &HashSet<BoxId>) -> Option<(u64, Vec<BoxId>, Vec<BoxId>)> {
+        let r = self.recipes.get(&from)?;
+        let left = FileId { key: from, path: PathBuf::new(), version: 0 };
+        let mut then = OnDisk::new();
+        then.tell_like(&left, self.channel_keys(from), from_info, 1);
+        let old = r.graph().shapes(&then, Some(&left));
+        let mut now = OnDisk::new();
+        now.tell_like(to, self.channel_keys(to.key), info, frames);
+        let carried = r.carried(&now, Some(to), &old, parked);
+        let print = carried.recipe.fingerprint();
+        if self.recipes.get(&to.key).is_some_and(|own| own.fingerprint() == print) {
+            return Some((print, Vec::new(), Vec::new()));
+        }
+        let slow = carried.recipe.graph().nodes().iter().filter(|n| n.on && matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.slow()))).map(|n| n.id).collect();
+        self.recipes.insert(to.key, carried.recipe);
+        self.dirty = true;
+        Some((print, carried.parked, slow))
     }
 
     /// A channel's output of its file's box, from the channel's number. The one place a number
@@ -162,6 +197,7 @@ impl LayerPanel {
         if file_box(r).is_none() {
             r.edit(|g| g.add(Node::new(What::File(FileSpec::Follow), Vec::new())));
         }
+        self.fit(k.0);
         let channel = self.channel_out(k)?;
         let r = self.recipes.get_mut(&k.0)?;
         if r.end_of(&channel).is_none() {
