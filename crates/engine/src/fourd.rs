@@ -1406,19 +1406,10 @@ pub fn in_background_with<R: Send>(progress: Option<std::sync::Arc<Progress>>, w
     })
 }
 
-/// Run work the window is waiting to show (a detector's image, the centre of mass) on worker
-/// threads of its own, half the cores, apart from the heavy 4D work and from the window's own
-/// parallel work, so neither waits behind it.
+/// Run work the window is waiting to show (a detector's image, the centre of mass) in the
+/// picture lane, apart from the heavy 4D work, so it never waits behind it.
 pub fn for_the_view<R: Send>(work: impl FnOnce() -> R + Send) -> R {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let n = (std::thread::available_parallelism().map_or(4, |v| v.get()) / 2).max(2);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("4d-view-{i}")).build().ok()
-    });
-    match pool {
-        Some(p) => p.install(work),
-        None => work(),
-    }
+    crate::lanes::install(crate::lanes::Lane::Picture, work)
 }
 
 /// How far a background job has got (`task::Progress`, which every background task has).
