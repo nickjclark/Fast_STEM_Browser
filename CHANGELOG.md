@@ -4,6 +4,10 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- FFT peak mask (Bragg): every lattice, spot and box has an on/off switch, and so has The rest
+  (everything outside the circles), with shortcuts (All, Apertures only, Rest only, one lattice
+  only) in place of Keep/Remove and Output; any number of lattices; dragging a circle's rim sizes
+  that lattice only; right-click a lattice's spot to leave it out. The moiré marks are set aside.
 - Comparing (Before, After, Residual, the splits) works while a video plays, and a comparison's
   parts move to a new frame together.
 - Filters: each row has an arrow that opens or closes its settings, and several can be open; a
