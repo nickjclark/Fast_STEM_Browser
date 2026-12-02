@@ -578,8 +578,8 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
 ### Opening and moving between folders
 
 - **Open:** the Open folder button at the top left, File > Open folder (Ctrl+O), File > Open file,
-  or drop a file or folder on the window. With nothing open, the image area offers Open folder
-  and the recent folders. The window's title is the selected file's name.
+  or drop a file or folder on the window. With nothing open, the image area shows the logo, the name and
+  Open folder in its middle, and the folders opened lately below them. The window's title is the selected file's name.
 - **Back, Forward, Up:** the buttons at the top of the left panel, Alt+Left, Alt+Right, Alt+Up,
   Backspace (except while typing) and the mouse's back and forward buttons. Back and Forward
   return to the file you had selected and the same scroll position. Up can go all the way to the

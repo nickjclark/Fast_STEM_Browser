@@ -45,6 +45,22 @@ pub fn window_icon() -> eframe::egui::IconData {
     decode().unwrap_or_default()
 }
 
+/// The logo for the start screen, made once and kept for the session.
+pub fn logo_texture(ctx: &eframe::egui::Context) -> Option<eframe::egui::TextureHandle> {
+    let id = eframe::egui::Id::unique("start screen logo");
+    if let Some(t) = ctx.data(|d| d.get_temp::<eframe::egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let icon = window_icon();
+    if icon.width == 0 {
+        return None;
+    }
+    let image = eframe::egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    let t = ctx.load_texture("logo", image, eframe::egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    Some(t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

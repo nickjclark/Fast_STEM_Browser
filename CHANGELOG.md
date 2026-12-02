@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- The start screen: the logo, the name and Open folder in the middle of the window.
 - Undo and Redo buttons at the right end of the menu bar.
 - Selecting or adding a filter shows After (Crop and Rotate: Split image).
 - Patch-PCA on a series: All N, beside Run in its row, runs it on every frame (it was only in the
