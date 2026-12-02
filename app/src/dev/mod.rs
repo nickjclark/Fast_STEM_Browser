@@ -21,6 +21,7 @@ pub(crate) mod places;
 pub(crate) mod trace;
 
 use crate::fourd::bench::FourDBench;
+use crate::filters::graph_script::GraphBench;
 use crate::filters::scripts::{PcaBench, Script, VideoBench};
 use crate::out::save_ui::scripts::SaveTest;
 
@@ -35,6 +36,8 @@ pub(crate) struct Dev {
     /// `--bench-layers`, `--bench-video` and `--bench-pca`.
     pub(crate) script: Option<Script>,
     pub(crate) video: Option<VideoBench>,
+    /// `--bench-graph`.
+    pub(crate) graph: Option<GraphBench>,
     pub(crate) pca: Option<PcaBench>,
     /// `--bench-4d`.
     pub(crate) fourd: Option<FourDBench>,
@@ -50,6 +53,7 @@ impl Dev {
             switches: vec![],
             script: a.bench_layers.clone().map(Script::new),
             video: a.bench_video.clone().map(VideoBench::new),
+            graph: a.bench_graph.clone().map(GraphBench::new),
             pca: a.bench_pca.clone().map(PcaBench::new),
             fourd: a.bench_4d.clone().map(FourDBench::new),
             save: SaveTest::new(a),
@@ -86,6 +90,7 @@ impl App {
     /// Before the frame sees its input: the scripted checks' pointer and key events.
     pub(crate) fn dev_input(&mut self, raw: &mut egui::RawInput) {
         self.script_events(raw);
+        self.graph_script_events(raw);
     }
 
     /// At the start of each frame: the browsing benchmark, which moves the selection, the scrolling
@@ -100,6 +105,7 @@ impl App {
         self.measure_demo_step();
         self.save_test_step(ctx);
         self.bench_layers_step(ctx);
+        self.bench_graph_step(ctx);
         self.bench_video_step(ctx);
         self.bench_pca_step(ctx);
         self.bench_4d_step(ctx);

@@ -4,10 +4,10 @@
 //! hands back what was done to it; the graph is changed by whoever called it. It keeps only the
 //! view of each file and the box being dragged.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, emath::TSTransform, pos2, vec2};
-use fsb_engine::graph::{BoxId, FileSpec, Graph, Image, InRef, InputDef, Node, OutRef, OutputDef, Shape, What};
+use fsb_engine::graph::{BoxId, DataKind, FileSpec, Graph, Image, InRef, InputDef, Node, OutRef, OutputDef, Refused, Shape, What};
 use fsb_engine::layers::Shading;
 use fsb_engine::{Colormap, Look, Mode};
 
@@ -25,8 +25,9 @@ const PORT_FONT: f32 = 13.5;
 /// The height of the strip along the top of the canvas.
 const STRIP_H: f32 = 28.0;
 /// How far a pointer can be from a wire and still be on it.
-#[cfg_attr(not(test), allow(dead_code))]
 const NEAR: f32 = 7.0;
+/// How far outside a box a wire in hand is still over it.
+const AIM: f32 = 12.0;
 /// The longest a file's name is on its box before the middle of it is left out.
 const NAME_MAX: usize = 22;
 
@@ -45,6 +46,52 @@ pub(crate) fn port_at(pos: [f32; 2], size: u8, row: usize, output: bool) -> Pos2
     pos2(pos[0] + if output { BOX_W } else { 0.0 }, pos[1] + y)
 }
 
+/// What a point is over on a box: a row of its inputs (a Mix's dots counted) or of its outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Over {
+    In(usize),
+    Out(usize),
+}
+
+/// The port of a box that a point is over, for a box of `size` with `inputs` and `outputs` rows,
+/// its inputs on its left half and its outputs on its right. A box with its title only has its
+/// first of each, anywhere on the title. `free` is the row of the free dot of the box's input that
+/// takes many wires: a point on the box's input area, off every row, goes to it.
+pub(crate) fn port_over(rect: Rect, size: u8, inputs: usize, outputs: usize, free: Option<usize>, p: Pos2) -> Option<Over> {
+    if !rect.expand(AIM).contains(p) {
+        return None;
+    }
+    let input_side = p.x < rect.center().x;
+    let count = if input_side { inputs } else { outputs };
+    let row = if size == 0 { 0 } else { ((p.y - rect.top() - TITLE_H) / ROW_H).floor() as isize };
+    let on_row = row >= 0 && (row as usize) < count;
+    match (input_side, on_row) {
+        (true, true) => Some(Over::In(row as usize)),
+        (false, true) => Some(Over::Out(row as usize)),
+        (true, false) => free.filter(|_| rect.contains(p)).map(Over::In),
+        (false, false) => None,
+    }
+}
+
+/// One dot down the left of a box: the `place`-th wire into input `def`, or the dot with none.
+struct Slot {
+    def: usize,
+    place: usize,
+    wired: bool,
+}
+
+/// The dots of a box's inputs: one for each, wired or not, and for an input that takes many wires
+/// one for each wire and a free one after them.
+fn input_slots(graph: &Graph, node: BoxId, inputs: &[InputDef]) -> Vec<Slot> {
+    let mut slots = Vec::new();
+    for (def, input) in inputs.iter().enumerate() {
+        let wires = graph.wires_into(InRef { node, input: input.key }).len();
+        let count = if input.many { wires + 1 } else { wires.max(1) };
+        slots.extend((0..count).map(|place| Slot { def, place, wired: place < wires }));
+    }
+    slots
+}
+
 /// The curve of a wire between two points: it leaves and arrives level.
 fn curve(a: Pos2, b: Pos2) -> [Pos2; 4] {
     let dx = ((b.x - a.x).abs() * 0.5).max(40.0);
@@ -57,7 +104,6 @@ fn curve_at(c: &[Pos2; 4], t: f32) -> Pos2 {
 }
 
 /// How far a point is from a wire.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn distance_to_wire(a: Pos2, b: Pos2, p: Pos2) -> f32 {
     let c = curve(a, b);
     let mut best = f32::INFINITY;
@@ -178,6 +224,40 @@ pub(crate) enum CanvasEvent {
     Delete(BoxId),
     /// The Tidy button.
     Tidy,
+    /// A wire was let go on an input: from this output, which carries `kind`, to the input. A wire
+    /// picked up by its input end that was dropped on another input says which it was (`was`: the
+    /// input and the place among its wires), and that one goes.
+    Connect { from: OutRef, kind: DataKind, to: InRef, was: Option<(InRef, usize)> },
+    /// The `place`-th wire into an input was cut.
+    Disconnect(InRef, usize),
+    /// Every wire from an output was cut.
+    DisconnectOutput(OutRef),
+    /// The `place`-th wire into an input that takes many was dragged to another place among them.
+    Reorder(InRef, usize, usize),
+}
+
+/// A wire in hand.
+#[derive(Clone, Debug)]
+enum Hand {
+    /// A new wire from an output.
+    FromOut { from: OutRef, kind: DataKind },
+    /// A new wire from an input, back to an output.
+    FromIn { to: InRef },
+    /// A wire picked up by its input end: it came from `from` and was the `place`-th wire into `was`.
+    Held { from: OutRef, kind: DataKind, was: InRef, place: usize },
+}
+
+/// What a wire in hand is over: the box, the port on it if any, and whether the wire would go.
+struct Aim {
+    node: BoxId,
+    over: Option<Over>,
+    verdict: Option<Result<(), Refused>>,
+}
+
+/// What the ports of the boxes drawn this frame say was done on them.
+#[derive(Default)]
+struct Gestures {
+    start: Option<Hand>,
 }
 
 pub(crate) struct CanvasOut {
@@ -211,12 +291,20 @@ pub(crate) struct Canvas {
     /// The small pictures of the file on screen, by output, and which file that is.
     small: HashMap<OutRef, Held>,
     small_file: u64,
+    /// A wire being dragged.
+    hand: Option<Hand>,
+    /// The wire clicked: the input it goes into and its place among the wires into it.
+    wire: Option<(InRef, usize)>,
+    /// Why the wire in hand would be refused, as drawn beside the pointer.
+    reason: Option<String>,
 }
 
 /// A box, with what drawing it needs.
 struct Placed<'a> {
     node: &'a Node,
     inputs: Vec<InputDef>,
+    /// The dots down its left, in order.
+    slots: Vec<Slot>,
     outputs: Vec<&'a (OutRef, OutputDef, Shape)>,
     /// How much of it is drawn: 0 its title only, else with its picture.
     size: u8,
@@ -231,6 +319,29 @@ impl Placed<'_> {
     fn output_at(&self, row: usize) -> Pos2 {
         port_at(self.pos, self.size, row, true)
     }
+    /// The input the dot in this row is of.
+    fn in_ref(&self, row: usize) -> InRef {
+        InRef { node: self.node.id, input: self.inputs[self.slots[row].def].key }
+    }
+    /// The row of the dot of the `place`-th wire into an input.
+    fn row_of(&self, to: InRef, place: usize) -> Option<usize> {
+        self.slots.iter().position(|s| s.place == place && self.inputs[s.def].key == to.input)
+    }
+    /// The row of the free dot of the first input that takes many wires.
+    fn free_row(&self) -> Option<usize> {
+        let def = self.inputs.iter().position(|i| i.many)?;
+        self.slots.iter().rposition(|s| s.def == def)
+    }
+    fn over(&self, p: Pos2) -> Option<Over> {
+        port_over(self.rect, self.size, self.slots.len(), self.outputs.len(), self.free_row(), p)
+    }
+    /// Where the wire from an output leaves: its dot, or for one the box no longer has, the title.
+    fn leaves_at(&self, from: &OutRef) -> (Pos2, bool) {
+        match self.outputs.iter().position(|o| o.0 == *from) {
+            Some(row) => (self.output_at(row), true),
+            None => (port_at(self.pos, 0, 0, true), false),
+        }
+    }
 }
 
 /// How many inputs and outputs each box has: what a box's size is worked out from.
@@ -240,7 +351,7 @@ pub(crate) fn port_counts(graph: &Graph, shapes: &[(OutRef, OutputDef, Shape)]) 
         .iter()
         .map(|n| {
             let inputs = match &n.what {
-                What::Box(def) => def.inputs().len(),
+                What::Box(def) => input_slots(graph, n.id, &def.inputs()).len(),
                 What::File(_) => 0,
             };
             (n.id, (inputs, shapes.iter().filter(|s| s.0.node == n.id).count()))
@@ -248,7 +359,110 @@ pub(crate) fn port_counts(graph: &Graph, shapes: &[(OutRef, OutputDef, Shape)]) 
         .collect()
 }
 
+/// A wire as it is drawn: the `place`-th into an input, from where it leaves to its dot.
+struct WireView {
+    from: OutRef,
+    to: InRef,
+    place: usize,
+    a: Pos2,
+    b: Pos2,
+    kind: DataKind,
+    /// Its output is not there: it is drawn dashed from its box's title.
+    dead: bool,
+}
+
+fn wire_views(placed: &[Placed], input: &CanvasInput) -> Vec<WireView> {
+    let at = |id: BoxId| placed.iter().find(|b| b.node.id == id);
+    let mut seen: HashMap<InRef, usize> = HashMap::new();
+    let mut views = Vec::new();
+    for w in input.graph.wires() {
+        let place = {
+            let n = seen.entry(w.to).or_default();
+            *n += 1;
+            *n - 1
+        };
+        let (Some(from), Some(to)) = (at(w.from.node), at(w.to.node)) else { continue };
+        let Some(row) = to.row_of(w.to, place) else { continue };
+        let (a, made) = from.leaves_at(&w.from);
+        let kind = from.outputs.iter().find(|o| o.0 == w.from).map_or(to.inputs[to.slots[row].def].kind, |o| o.2.kind());
+        views.push(WireView { from: w.from.clone(), to: w.to, place, a, b: to.input_at(row), kind, dead: !made });
+    }
+    views
+}
+
+/// What a wire in hand is over at `p`: the topmost box there, and whether the wire would go in.
+fn aim_at(hand: &Hand, placed: &[Placed], order: &[BoxId], graph: &Graph, p: Pos2) -> Option<Aim> {
+    for id in order.iter().rev() {
+        let Some(b) = placed.iter().find(|b| b.node.id == *id) else { continue };
+        if !b.rect.expand(AIM).contains(p) {
+            continue;
+        }
+        let over = b.over(p);
+        let verdict = match (hand, over) {
+            (Hand::FromOut { from, kind } | Hand::Held { from, kind, .. }, Some(Over::In(row))) => {
+                let to = b.in_ref(row);
+                Some(match hand {
+                    Hand::Held { was, .. } if *was == to => Ok(()),
+                    _ => graph.can_connect(from, *kind, to),
+                })
+            }
+            (Hand::FromIn { to }, Some(Over::Out(row))) => {
+                let out = b.outputs[row];
+                Some(graph.can_connect(&out.0, out.2.kind(), *to))
+            }
+            _ => None,
+        };
+        return Some(Aim { node: *id, over, verdict });
+    }
+    None
+}
+
+/// What letting go of a wire does. A wire picked up and let go over empty canvas inside the canvas
+/// is cut; one let go on a box but not on a port, or on an input it cannot go into, does nothing.
+fn let_go(hand: &Hand, aim: Option<&Aim>, placed: &[Placed], inside: bool, graph: &Graph) -> Option<CanvasEvent> {
+    let b = aim.and_then(|a| placed.iter().find(|b| b.node.id == a.node));
+    let over = aim.and_then(|a| a.over);
+    let fits = aim.is_some_and(|a| matches!(a.verdict, Some(Ok(()))));
+    match (hand, b, over) {
+        (Hand::FromOut { from, kind }, Some(b), Some(Over::In(row))) if fits => Some(CanvasEvent::Connect { from: from.clone(), kind: *kind, to: b.in_ref(row), was: None }),
+        (Hand::FromIn { to }, Some(b), Some(Over::Out(row))) if fits => {
+            let out = b.outputs[row];
+            Some(CanvasEvent::Connect { from: out.0.clone(), kind: out.2.kind(), to: *to, was: None })
+        }
+        (Hand::Held { from, kind, was, place }, Some(b), Some(Over::In(row))) if fits => {
+            let to = b.in_ref(row);
+            if to == *was {
+                // Among the dots of its own input: it moves to the one it is let go on.
+                let slot = &b.slots[row];
+                let new = slot.place.min(graph.wires_into(to).len().saturating_sub(1));
+                (b.inputs[slot.def].many && new != *place).then_some(CanvasEvent::Reorder(to, *place, new))
+            } else {
+                Some(CanvasEvent::Connect { from: from.clone(), kind: *kind, to, was: Some((*was, *place)) })
+            }
+        }
+        (Hand::Held { was, place, .. }, None, _) if inside => Some(CanvasEvent::Disconnect(*was, *place)),
+        _ => None,
+    }
+}
+
 impl Canvas {
+    /// A wire is in hand.
+    pub(crate) fn wire_in_hand(&self) -> bool {
+        self.hand.is_some()
+    }
+
+    /// Why the wire in hand would be refused, as drawn beside the pointer (for the scripted checks).
+    #[cfg(feature = "dev")]
+    pub(crate) fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
+    /// The scale and the place of a file's view (for the scripted checks).
+    #[cfg(feature = "dev")]
+    pub(crate) fn view_of(&self, file: u64) -> Option<[f32; 3]> {
+        self.views.get(&file).map(|v| [v.to_global.scaling, v.to_global.translation.x, v.to_global.translation.y])
+    }
+
     /// The file whose filters came to another file by Keep filters shows them where they were.
     pub(crate) fn carry_view(&mut self, from: u64, to: u64) {
         if from == to {
@@ -302,10 +516,11 @@ impl Canvas {
                     What::File(_) => Vec::new(),
                 };
                 let outputs: Vec<&(OutRef, OutputDef, Shape)> = input.shapes.iter().filter(|s| s.0.node == node.id).collect();
+                let slots = input_slots(input.graph, node.id, &inputs);
                 let size = node.size.min(1);
                 let pos = self.moving.filter(|m| m.0 == node.id).map_or(node.pos, |m| m.1);
-                let rect = Rect::from_min_size(pos2(pos[0], pos[1]), vec2(BOX_W, box_size(size, inputs.len(), outputs.len())[1]));
-                Placed { node, inputs, outputs, size, pos, rect }
+                let rect = Rect::from_min_size(pos2(pos[0], pos[1]), vec2(BOX_W, box_size(size, slots.len(), outputs.len())[1]));
+                Placed { node, inputs, slots, outputs, size, pos, rect }
             })
             .collect()
     }
@@ -363,6 +578,8 @@ impl Canvas {
         ui.ctx().set_sublayer(ui.layer_id(), layer);
         let mut cui = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(Rect::EVERYTHING));
         // What is dragged, clicked and zoomed on is the canvas's area alone, not the strip over it.
+        // Its clip, in the layer's own coordinates, first: the background is cut to it.
+        cui.set_clip_rect(view.to_global.inverse() * area.intersect(ui.clip_rect()));
         let mut bg = cui.interact(view.to_global.inverse() * area, ui.scope_id().with(("graph canvas background", input.file)), Sense::click_and_drag());
         use egui::containers::DragPanButtons;
         egui::Scene::new().zoom_range(0.1..=2.0).scroll_zooms(true).drag_pan_buttons(DragPanButtons::PRIMARY | DragPanButtons::MIDDLE).register_pan_and_zoom(&cui, &mut bg, &mut view.to_global);
@@ -414,20 +631,57 @@ impl Canvas {
         let placed = self.place(input);
         let at = |id: BoxId| placed.iter().find(|b| b.node.id == id);
 
+        // The wires, and which of them is under the pointer.
+        let broken: HashSet<usize> = input.graph.broken(input.shapes).into_iter().collect();
+        let views = wire_views(&placed, input);
+        let (global_pointer, released, escape, delete) = ui.ctx().input(|i| (i.pointer.latest_pos(), i.pointer.any_released(), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete)));
+        let pointer = global_pointer.map(|q| from_global * q);
+        self.reason = None;
+        if escape && self.hand.is_some() {
+            self.hand = None;
+        }
+        let near = NEAR / to_global.scaling.max(0.2);
+        let hovered = pointer.filter(|_| bg.hovered() && self.hand.is_none() && self.moving.is_none()).and_then(|p| views.iter().enumerate().map(|(i, w)| (i, distance_to_wire(w.a, w.b, p))).filter(|(_, d)| *d < near).min_by(|x, y| x.1.total_cmp(&y.1)).map(|(i, _)| i));
+        if bg.clicked() {
+            self.wire = hovered.map(|i| (views[i].to, views[i].place));
+        }
+        if bg.secondary_clicked() {
+            if let Some(i) = hovered {
+                events.push(CanvasEvent::Disconnect(views[i].to, views[i].place));
+            }
+        }
+        if self.wire.is_some_and(|w| !views.iter().any(|v| (v.to, v.place) == w)) {
+            self.wire = None;
+        }
+        let held = match &self.hand {
+            Some(Hand::Held { was, place, .. }) => Some((*was, *place)),
+            _ => None,
+        };
+
+        // Where a wire in hand would land.
+        let aim = match (&self.hand, pointer) {
+            (Some(hand), Some(p)) => aim_at(hand, &placed, &order, input.graph, p),
+            _ => None,
+        };
+
         // Wires first, under the boxes.
-        for w in input.graph.wires() {
-            let (Some(from), Some(to)) = (at(w.from.node), at(w.to.node)) else { continue };
-            let Some(row) = to.inputs.iter().position(|i| i.key == w.to.input) else { continue };
-            let made = from.outputs.iter().position(|o| o.0 == w.from);
-            // A wire from an output that is not there, a channel the file lacks: drawn from the
-            // box's title, dashed.
-            let a = from.output_at(made.unwrap_or(0));
-            let a = if made.is_none() { port_at(from.pos, 0, 0, true) } else { a };
-            let b = to.input_at(row);
-            let kind = made.map_or(to.inputs[row].kind, |m| from.outputs[m].2.kind());
-            let (colour, width) = if made.is_some() { (p.kind(kind), 2.0) } else { (p.warn, 2.0) };
+        for (i, w) in views.iter().enumerate() {
+            if held == Some((w.to, w.place)) {
+                continue;
+            }
+            let selected = self.wire == Some((w.to, w.place));
             let lit = input.selected.contains(&w.from.node) || input.selected.contains(&w.to.node);
-            draw_wire(&painter, a, b, Stroke::new(if lit { width + 1.0 } else { width }, colour), made.is_none());
+            let (colour, width) = if w.dead { (p.warn, 2.0) } else { (p.kind(w.kind), 2.0) };
+            let (colour, width) = if selected { (p.text, 3.5) } else if hovered == Some(i) { (colour, 4.0) } else { (colour, if lit { width + 1.0 } else { width }) };
+            draw_wire(&painter, w.a, w.b, Stroke::new(width, colour), w.dead);
+            // Where a scripted check can click it: the point of it furthest from every box.
+            #[cfg(feature = "dev")]
+            {
+                let c = curve(w.a, w.b);
+                let clear = |q: &Pos2| placed.iter().map(|b| b.rect.distance_to_pos(*q)).fold(f32::INFINITY, f32::min);
+                let free = (1..10).map(|k| curve_at(&c, k as f32 / 10.0)).filter(|q| viewport.shrink(8.0).contains(*q)).max_by(|a, b| clear(a).total_cmp(&clear(b)));
+                crate::dev::note_rect(format_args!("wire:{}:{}:{}", w.to.node.0, w.to.input, w.place), Rect::from_center_size(to_global * free.unwrap_or(w.a), vec2(2.0, 2.0)));
+            }
         }
 
         // The boxes' pictures made into textures, for those in view.
@@ -439,17 +693,62 @@ impl Canvas {
         }
 
         // The boxes.
+        let mut gestures = Gestures::default();
         for id in &order {
             let Some(b) = at(*id) else { continue };
             if !viewport.expand(60.0).intersects(b.rect) {
                 continue;
             }
-            self.draw_box(&cui, &painter, input, b, base, bodies.get(id), to_global, &mut events);
+            self.draw_box(&cui, &painter, input, b, base, bodies.get(id), to_global, aim.as_ref(), &broken, &mut gestures, &mut events);
         }
         if let Some(id) = raise {
             let view = self.views.entry(input.file).or_default();
             view.order.retain(|x| *x != id);
             view.order.push(id);
+        }
+        if events.iter().any(|e| matches!(e, CanvasEvent::Box(_) | CanvasEvent::Output(_))) {
+            self.wire = None;
+        }
+        if gestures.start.is_some() {
+            self.hand = gestures.start;
+            self.wire = None;
+        }
+
+        // The wire in hand: red with the reason beside the pointer where it would be refused.
+        if let (Some(hand), Some(hp)) = (self.hand.clone(), pointer) {
+            let fixed = match &hand {
+                Hand::FromOut { from, .. } | Hand::Held { from, .. } => at(from.node).map(|b| b.leaves_at(from).0),
+                Hand::FromIn { to } => at(to.node).map(|b| b.input_at(b.row_of(*to, input.graph.wires_into(*to).len()).unwrap_or(0))),
+            };
+            let refused = aim.as_ref().and_then(|a| a.verdict.clone()).and_then(|v| v.err());
+            if let Some(q) = fixed {
+                let (a, z) = if matches!(hand, Hand::FromIn { .. }) { (hp, q) } else { (q, hp) };
+                draw_wire(&painter, a, z, Stroke::new(2.5, if refused.is_some() { p.err } else { p.text }), false);
+            }
+            if let Some(why) = refused.map(|r| r.reason()) {
+                let g = painter.layout_no_wrap(why.clone(), egui::FontId::proportional(12.0), Color32::WHITE);
+                let corner = hp + vec2(14.0, 14.0);
+                painter.rect_filled(Rect::from_min_size(corner, g.size()).expand(4.0), 3.0, p.err.gamma_multiply(0.85));
+                painter.galley(corner, g, Color32::WHITE);
+                self.reason = Some(why);
+            }
+            ui.ctx().request_repaint();
+            if released {
+                self.hand = None;
+                let inside = global_pointer.is_some_and(|q| area.contains(q));
+                events.extend(let_go(&hand, aim.as_ref(), &placed, inside, input.graph));
+            }
+        } else if released {
+            self.hand = None;
+        }
+
+        // Delete: the wire clicked, else the boxes selected. The pointer is on the canvas, and no
+        // text is being typed.
+        if delete && self.hand.is_none() && global_pointer.is_some_and(|q| area.contains(q)) && !ui.ctx().text_edit_focused() {
+            match self.wire.take() {
+                Some((to, place)) => events.push(CanvasEvent::Disconnect(to, place)),
+                None => events.extend(input.selected.iter().filter(|id| input.graph.node(**id).is_some_and(|n| matches!(n.what, What::Box(_)))).map(|id| CanvasEvent::Delete(*id))),
+            }
         }
         CanvasOut { events, add: Some(add) }
     }
@@ -457,7 +756,7 @@ impl Canvas {
     /// One box: its frame, title with the arrow, eye and ×, its inputs and outputs, and the
     /// reason it can't run, or that an input has no wire, where its picture goes.
     #[allow(clippy::too_many_arguments)]
-    fn draw_box(&self, cui: &egui::Ui, painter: &egui::Painter, input: &CanvasInput, b: &Placed, base: egui::Id, body: Option<&Response>, to_global: TSTransform, events: &mut Vec<CanvasEvent>) {
+    fn draw_box(&self, cui: &egui::Ui, painter: &egui::Painter, input: &CanvasInput, b: &Placed, base: egui::Id, body: Option<&Response>, to_global: TSTransform, aim: Option<&Aim>, broken: &HashSet<usize>, gest: &mut Gestures, events: &mut Vec<CanvasEvent>) {
         let p = *input.pal;
         let (n, r) = (b.node, b.rect);
         let id = n.id;
@@ -545,17 +844,59 @@ impl Canvas {
         // first of each, as a dot on their edge.
         let font = egui::FontId::proportional(PORT_FONT);
         let shown_rows = |count: usize| if b.size == 0 { count.min(1) } else { count };
-        let mut unwired = false;
-        for (row, port) in b.inputs.iter().enumerate() {
-            let wired = !input.graph.wires_into(InRef { node: id, input: port.key }).is_empty();
-            unwired |= !wired && !port.optional;
-            if row >= shown_rows(b.inputs.len()) {
+        // What the box is wired to: an input that has no wire, or only wires from outputs that
+        // are not there, is not wired. A channel the file lacks is said by its name.
+        let mut unwired: Option<String> = None;
+        for port in &b.inputs {
+            let to = InRef { node: id, input: port.key };
+            let wires: Vec<(usize, &fsb_engine::graph::Wire)> = input.graph.wires().iter().enumerate().filter(|(_, w)| w.to == to).collect();
+            if port.optional || wires.iter().any(|(i, _)| !broken.contains(i)) {
                 continue;
             }
-            let at = b.input_at(row);
-            crate::dev::note_rect(format_args!("in:{}:{}", id.0, port.key), screen(Rect::from_center_size(at, vec2(18.0, 18.0))));
-            painter.circle(at, 4.5, if wired { p.kind(port.kind) } else { p.bg2 }, Stroke::new(1.5, p.kind(port.kind)));
-            if b.size != 0 {
+            let lacked = wires.iter().find(|(_, w)| input.graph.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(_))));
+            unwired.get_or_insert_with(|| lacked.map_or("Not wired".to_string(), |(_, w)| format!("{}: not in this file", w.from.output)));
+        }
+        let aimed_in = |row: usize| aim.filter(|a| a.node == id && a.over == Some(Over::In(row)));
+        let aimed_out = |row: usize| aim.filter(|a| a.node == id && a.over == Some(Over::Out(row)));
+        let aimed_fill = |a: &Aim| if matches!(a.verdict, Some(Err(_))) { p.err } else { p.text };
+        for (row, slot) in b.slots.iter().enumerate() {
+            let port = &b.inputs[slot.def];
+            if row >= shown_rows(b.slots.len()) {
+                continue;
+            }
+            let (to, at) = (b.in_ref(row), b.input_at(row));
+            let in_hand = matches!(&self.hand, Some(Hand::Held { was, place, .. }) if *was == to && *place == slot.place);
+            let wired = slot.wired && !in_hand;
+            let screen_dot = screen(Rect::from_center_size(at, vec2(18.0, 18.0)));
+            crate::dev::note_rect(format_args!("in:{}:{}:{}", id.0, port.key, slot.place), screen_dot);
+            if slot.place == 0 {
+                crate::dev::note_rect(format_args!("in:{}:{}", id.0, port.key), screen_dot);
+            }
+            if !slot.wired {
+                crate::dev::note_rect(format_args!("free:{}:{}", id.0, port.key), screen_dot);
+            }
+            // The dot and the name beside it; on a box showing its title only, just the dot, so that the
+            // title can still be dragged and its arrow clicked.
+            let hit = if b.size == 0 { Rect::from_min_max(pos2(at.x - 9.0, at.y - 9.0), pos2(at.x + 3.0, at.y + 9.0)) } else { Rect::from_min_max(pos2(at.x - 10.0, at.y - ROW_H * 0.5), pos2(at.x + BOX_W * 0.45, at.y + ROW_H * 0.5)) };
+            let resp = cui.interact(hit, base.with(("in", id.0, row)), Sense::click_and_drag());
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                let wire = input.graph.wires_into(to).get(slot.place).copied().filter(|_| slot.wired);
+                gest.start = Some(match wire {
+                    // Pull a wire off its input: it is in hand again, from where it started.
+                    Some(w) => Hand::Held { from: w.from.clone(), kind: input.shapes.iter().find(|s| s.0 == w.from).map_or(port.kind, |s| s.2.kind()), was: to, place: slot.place },
+                    None => Hand::FromIn { to },
+                });
+            }
+            if resp.clicked() {
+                events.push(CanvasEvent::Box(id));
+            }
+            if resp.secondary_clicked() && slot.wired {
+                events.push(CanvasEvent::Disconnect(to, slot.place));
+            }
+            let aimed = aimed_in(row);
+            let fill = if let Some(a) = aimed { aimed_fill(a) } else if wired { p.kind(port.kind) } else { p.bg2 };
+            painter.circle(at, if aimed.is_some() || resp.hovered() { 6.0 } else { 4.5 }, fill, Stroke::new(1.5, p.kind(port.kind)));
+            if b.size != 0 && (slot.place == 0 || !port.many) {
                 painter.text(at + vec2(9.0, 0.0), egui::Align2::LEFT_CENTER, port.name, font.clone(), p.text);
             }
         }
@@ -563,13 +904,20 @@ impl Canvas {
             let at = b.output_at(row);
             let hit = if b.size == 0 { Rect::from_center_size(at, vec2(18.0, 18.0)) } else { Rect::from_min_max(pos2(at.x - BOX_W * 0.5, at.y - ROW_H * 0.5), pos2(at.x + 10.0, at.y + ROW_H * 0.5)) };
             crate::dev::note_rect(format_args!("out:{}:{}", id.0, out.output), screen(hit));
-            let resp = cui.interact(hit, base.with(("out", id.0, row)), Sense::click());
+            let resp = cui.interact(hit, base.with(("out", id.0, row)), Sense::click_and_drag());
             if resp.clicked() {
                 events.push(CanvasEvent::Output(out.clone()));
             }
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                gest.start = Some(Hand::FromOut { from: out.clone(), kind: shape.kind() });
+            }
+            if resp.secondary_clicked() {
+                events.push(CanvasEvent::DisconnectOutput(out.clone()));
+            }
             let wired = input.graph.wires().iter().any(|w| w.from == *out);
             let kind = shape.kind();
-            painter.circle(at, if resp.hovered() { 6.0 } else { 4.5 }, if wired { p.kind(kind) } else { p.bg2 }, Stroke::new(1.5, p.kind(kind)));
+            let aimed = aimed_out(row);
+            painter.circle(at, if aimed.is_some() || resp.hovered() { 6.0 } else { 4.5 }, if let Some(a) = aimed { aimed_fill(a) } else if wired { p.kind(kind) } else { p.bg2 }, Stroke::new(1.5, p.kind(kind)));
             // A series of frames has a second ring.
             if matches!(shape, Shape::Image { frames, .. } if *frames > 1) {
                 painter.circle_stroke(at, 7.5, Stroke::new(1.0, p.kind(kind)));
@@ -582,15 +930,15 @@ impl Canvas {
 
         // Where its picture goes: why it could not run, or that something is not wired.
         if b.size != 0 {
-            let rows = b.inputs.len().max(b.outputs.len()) as f32;
+            let rows = b.slots.len().max(b.outputs.len()) as f32;
             let area = Rect::from_min_size(pos2(r.left() + 6.0, r.top() + TITLE_H + rows * ROW_H + 6.0), vec2(BOX_W - 12.0, PICTURE_H));
             painter.rect_filled(area, 3.0, p.bgv);
             let clip = painter.with_clip_rect(area.intersect(cui.clip_rect()));
             if let Some(e) = input.errors.get(&id.0) {
                 let g = painter.layout(e.clone(), egui::FontId::proportional(PORT_FONT), p.err, area.width() - 8.0);
                 clip.galley(area.min + vec2(4.0, 4.0), g, p.err);
-            } else if unwired {
-                clip.text(area.center(), egui::Align2::CENTER_CENTER, "Not wired", egui::FontId::proportional(PORT_FONT), p.warn);
+            } else if let Some(message) = unwired {
+                clip.text(area.center(), egui::Align2::CENTER_CENTER, message, egui::FontId::proportional(PORT_FONT), p.warn);
             } else if let Some(look) = input.looks.get(&id) {
                 let held = self.small.get(&look.out);
                 if let Some((tex, held)) = held.and_then(|h| Some((&h.tex.as_ref()?.1, h))) {
@@ -943,5 +1291,255 @@ mod tests {
         assert!(add);
         assert_eq!(w.canvas.views[&1].to_global, kept);
         assert!(w.canvas.views.contains_key(&2));
+    }
+    // ---- wires
+
+    /// A press at `a`, moves to `b` (canvas coordinates) and, with `let_go`, the release.
+    fn pull(w: &mut Window, a: Pos2, b: Pos2, let_go: bool) -> Vec<CanvasEvent> {
+        let (sa, sb) = (w.at(a), w.at(b));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        w.frame(vec![egui::Event::PointerMoved(sa)]);
+        w.frame(vec![button(sa, true)]);
+        let mut done = Vec::new();
+        for k in 1..=6 {
+            done.extend(w.frame(vec![egui::Event::PointerMoved(sa + (sb - sa) * (k as f32 / 6.0))]));
+        }
+        if let_go {
+            done.extend(release(w, b));
+        }
+        done
+    }
+
+    fn release(w: &mut Window, b: Pos2) -> Vec<CanvasEvent> {
+        let sb = w.at(b);
+        let done = w.frame(vec![egui::Event::PointerButton { pos: sb, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        w.frame(vec![]);
+        done
+    }
+
+    fn key(w: &mut Window, key: egui::Key) -> Vec<CanvasEvent> {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let done = w.frame(vec![event(true)]);
+        w.frame(vec![event(false)]);
+        done
+    }
+
+    /// Where the name of the `row`-th output of a box is, and where its `row`-th input dot is.
+    fn out_name(w: &Window, id: BoxId, row: usize) -> Pos2 {
+        port_at(w.sample.graph.node(id).unwrap().pos, 1, row, true) - vec2(30.0, 0.0)
+    }
+    fn in_dot(w: &Window, id: BoxId, row: usize) -> Pos2 {
+        port_at(w.sample.graph.node(id).unwrap().pos, 1, row, false) + vec2(25.0, 0.0)
+    }
+
+    const IMAGE: &str = fsb_engine::graph::FilterBox::IMAGE;
+
+    #[test]
+    fn a_point_is_over_the_port_of_its_row_on_the_side_it_is_on() {
+        let rect = |size| Rect::from_min_size(pos2(100.0, 50.0), vec2(BOX_W, box_size(size, 3, 2)[1]));
+        let r = rect(1);
+        let row = |n: f32| r.top() + TITLE_H + ROW_H * (n + 0.5);
+        let (left, right) = (r.left() + 30.0, r.right() - 30.0);
+        // Three input rows on the left, two output rows on the right.
+        for n in 0..3 {
+            assert_eq!(port_over(r, 1, 3, 2, None, pos2(left, row(n as f32))), Some(Over::In(n)));
+        }
+        for n in 0..2 {
+            assert_eq!(port_over(r, 1, 3, 2, None, pos2(right, row(n as f32))), Some(Over::Out(n)));
+        }
+        // Off the rows: the title, below the last row of its side, the picture.
+        assert_eq!(port_over(r, 1, 3, 2, None, pos2(left, r.top() + 5.0)), None);
+        assert_eq!(port_over(r, 1, 3, 2, None, pos2(right, row(2.0))), None);
+        assert_eq!(port_over(r, 1, 3, 2, None, pos2(left, r.bottom() - 10.0)), None);
+        // A little outside the box is still on it; further is not.
+        assert_eq!(port_over(r, 1, 3, 2, None, pos2(r.left() - 8.0, row(1.0))), Some(Over::In(1)));
+        assert_eq!(port_over(r, 1, 3, 2, None, pos2(r.left() - 30.0, row(1.0))), None);
+        // A box with its title only has one dot each side, anywhere on the title.
+        let t = rect(0);
+        assert_eq!(port_over(t, 0, 3, 2, None, pos2(t.left() + 20.0, t.center().y)), Some(Over::In(0)));
+        assert_eq!(port_over(t, 0, 3, 2, None, pos2(t.right() - 20.0, t.top() + 2.0)), Some(Over::Out(0)));
+        // A box with no inputs has nothing on its left.
+        assert_eq!(port_over(r, 1, 0, 2, None, pos2(left, row(0.0))), None);
+        // The input area of a box with a free dot, off every row, is that dot; only inside the box.
+        assert_eq!(port_over(r, 1, 3, 2, Some(2), pos2(left, r.bottom() - 10.0)), Some(Over::In(2)));
+        assert_eq!(port_over(r, 1, 3, 2, Some(2), pos2(r.left() - 8.0, r.bottom() + 5.0)), None);
+        assert_eq!(port_over(r, 1, 3, 2, Some(2), pos2(right, r.bottom() - 10.0)), None);
+    }
+
+    #[test]
+    fn a_wire_pulled_from_an_output_to_an_input_is_made_without_moving_the_box() {
+        let mut w = Window::new();
+        let (file, wiener) = (w.sample.file, w.sample.wiener);
+        let to = InRef { node: wiener, input: IMAGE };
+        let (a, b) = (out_name(&w, file, 1), in_dot(&w, wiener, 0));
+        let before = w.sample.graph.node(file).unwrap().pos;
+        let view = w.canvas.views[&1].to_global;
+        let done = pull(&mut w, a, b, true);
+        assert_eq!(done, vec![CanvasEvent::Connect { from: OutRef::new(file, "BF"), kind: DataKind::Image, to, was: None }]);
+        // Nothing was moved, and the view did not pan.
+        assert_eq!(w.sample.graph.node(file).unwrap().pos, before);
+        assert_eq!(w.canvas.views[&1].to_global, view);
+        assert!(w.canvas.hand.is_none());
+    }
+
+    #[test]
+    fn a_wire_that_would_make_a_loop_is_red_with_its_reason_and_is_not_made() {
+        let mut w = Window::new();
+        let (gaussian, median) = (w.sample.gaussian, w.sample.median);
+        // The median reads the Gaussian: the median's output into the Gaussian's input is a loop.
+        let (a, b) = (out_name(&w, median, 0), in_dot(&w, gaussian, 0));
+        assert!(pull(&mut w, a, b, false).is_empty());
+        assert_eq!(w.canvas.reason.as_deref(), Some("Would make a loop"));
+        assert!(release(&mut w, b).is_empty());
+        assert!(w.canvas.hand.is_none() && w.canvas.reason.is_none());
+        // Onto the middle of a box, which is no port: nothing made.
+        let wiener = w.rect_of(w.sample.wiener);
+        assert!({ let (a, b) = (out_name(&w, median, 0), wiener.center()); pull(&mut w, a, b, true) }.is_empty());
+    }
+
+    #[test]
+    fn esc_drops_a_wire_in_hand() {
+        let mut w = Window::new();
+        let (file, wiener) = (w.sample.file, w.sample.wiener);
+        let (a, b) = (out_name(&w, file, 1), in_dot(&w, wiener, 0));
+        pull(&mut w, a, b, false);
+        assert!(w.canvas.hand.is_some());
+        key(&mut w, egui::Key::Escape);
+        assert!(w.canvas.hand.is_none());
+        assert!(release(&mut w, b).is_empty());
+    }
+
+    #[test]
+    fn a_wire_picked_up_by_its_input_is_moved_cut_or_left() {
+        let mut w = Window::new();
+        let s = &w.sample;
+        let (file, gaussian, median, wiener) = (s.file, s.gaussian, s.median, s.wiener);
+        let input = |id| InRef { node: id, input: IMAGE };
+        // Let go on another input: it goes there, and the old one is named.
+        let done = { let (a, b) = (in_dot(&w, wiener, 0), in_dot(&w, median, 0)); pull(&mut w, a, b, true) };
+        assert_eq!(done, vec![CanvasEvent::Connect { from: OutRef::new(file, "HAADF"), kind: DataKind::Image, to: input(median), was: Some((input(wiener), 0)) }]);
+        // Let go on empty canvas: it is cut.
+        let empty = w.canvas.views[&1].to_global.inverse() * pos2(860.0, 570.0);
+        assert_eq!({ let (a, b) = (in_dot(&w, gaussian, 0), empty); pull(&mut w, a, b, true) }, vec![CanvasEvent::Disconnect(input(gaussian), 0)]);
+        // Let go on a box but not on a port: nothing, and the wire is where it was.
+        let on_box = w.rect_of(median).center();
+        assert!({ let (a, b) = (in_dot(&w, gaussian, 0), on_box); pull(&mut w, a, b, true) }.is_empty());
+        // Let go where it was picked up: nothing.
+        assert!({ let (a, b) = (in_dot(&w, gaussian, 0), in_dot(&w, gaussian, 0) + vec2(60.0, 0.0)); pull(&mut w, a, b, true) }.is_empty());
+    }
+
+    #[test]
+    fn a_wire_can_be_pulled_from_an_input_back_to_an_output() {
+        let mut w = Window::new();
+        let (file, gaussian) = (w.sample.file, w.sample.gaussian);
+        // An input with no wire: the Gaussian's, taken away by hand in the graph.
+        w.sample.graph.disconnect(InRef { node: gaussian, input: IMAGE }, 0);
+        w.frame(vec![]);
+        let done = { let (a, b) = (in_dot(&w, gaussian, 0), out_name(&w, file, 1)); pull(&mut w, a, b, true) };
+        assert_eq!(done, vec![CanvasEvent::Connect { from: OutRef::new(file, "BF"), kind: DataKind::Image, to: InRef { node: gaussian, input: IMAGE }, was: None }]);
+    }
+
+    #[test]
+    fn a_wire_is_cut_by_clicking_it_and_pressing_delete_or_by_right_clicking_it_or_its_ends() {
+        let mut w = Window::new();
+        let (file, gaussian) = (w.sample.file, w.sample.gaussian);
+        let to = InRef { node: gaussian, input: IMAGE };
+        let node = |w: &Window, id| w.sample.graph.node(id).unwrap().pos;
+        let mid = curve_at(&curve(port_at(node(&w, file), 1, 0, true), port_at(node(&w, gaussian), 1, 0, false)), 0.5);
+        // Clicked, then Delete.
+        assert!(w.click(mid).is_empty());
+        assert_eq!(key(&mut w, egui::Key::Delete), vec![CanvasEvent::Disconnect(to, 0)]);
+        // Delete with nothing clicked: nothing, as no box is selected here.
+        assert!(key(&mut w, egui::Key::Delete).is_empty());
+        // Right-click on the wire, on its input, on its output.
+        let right = |w: &mut Window, q: Pos2| {
+            let at = w.at(q);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+            w.frame(vec![egui::Event::PointerMoved(at)]);
+            w.frame(vec![button(true)]);
+            let done = w.frame(vec![button(false)]);
+            w.frame(vec![]);
+            done
+        };
+        assert_eq!(right(&mut w, mid), vec![CanvasEvent::Disconnect(to, 0)]);
+        let dot = in_dot(&w, gaussian, 0);
+        assert_eq!(right(&mut w, dot), vec![CanvasEvent::Disconnect(to, 0)]);
+        let name = out_name(&w, file, 0);
+        assert_eq!(right(&mut w, name), vec![CanvasEvent::DisconnectOutput(OutRef::new(file, "HAADF"))]);
+    }
+
+    #[test]
+    fn delete_on_the_canvas_removes_the_filters_that_are_selected_and_not_the_file() {
+        let mut w = Window::new();
+        let id = w.sample.median;
+        let selected = [id, w.sample.file];
+        let summary = |_: BoxId| String::new();
+        let frame = |w: &mut Window, events: Vec<egui::Event>| {
+            let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let mut done = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| done = canvas.show(ui, &input, SCREEN).events);
+            out.textures_delta.clear();
+            done
+        };
+        let at = w.at(w.rect_of(id).center());
+        frame(&mut w, vec![egui::Event::PointerMoved(at)]);
+        let event = |pressed| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        assert_eq!(frame(&mut w, vec![event(true)]), vec![CanvasEvent::Delete(id)]);
+    }
+
+    /// The sample with a Mix that has two wires into it.
+    fn with_mix() -> (Window, BoxId) {
+        use fsb_engine::graph::{Mix, Node};
+        let mut w = Window::new();
+        let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::layers::Value::Choice(1)]);
+        let id = node.id;
+        let (gaussian, median) = (w.sample.gaussian, w.sample.median);
+        w.sample.graph.add(node);
+        for from in [gaussian, median] {
+            w.sample.graph.connect(OutRef::new(from, "result"), DataKind::Image, InRef { node: id, input: Mix::IN }).unwrap();
+        }
+        w.sample.shapes = super::sample::shapes_of(&w.sample.graph);
+        let counts = port_counts(&w.sample.graph, &w.sample.shapes);
+        w.sample.graph.tidy(&|n| box_size(n.size.min(1), counts[&n.id].0, counts[&n.id].1));
+        w.canvas.fit(1);
+        for _ in 0..4 {
+            w.frame(vec![]);
+        }
+        (w, id)
+    }
+
+    #[test]
+    fn an_input_that_takes_many_wires_has_a_dot_for_each_and_a_free_one() {
+        let (w, mix) = with_mix();
+        let input = w.input();
+        let b = w.canvas.place(&input).into_iter().find(|b| b.node.id == mix).unwrap();
+        assert_eq!(b.slots.len(), 3);
+        assert_eq!(b.slots.iter().map(|s| s.wired).collect::<Vec<_>>(), vec![true, true, false]);
+        assert_eq!(b.free_row(), Some(2));
+        // The box is a row taller than for its two wires.
+        assert_eq!(b.rect.height(), box_size(1, 3, 1)[1]);
+        let counts = port_counts(&w.sample.graph, &w.sample.shapes);
+        assert_eq!(counts[&mix].0, 3);
+        assert_eq!(counts[&w.sample.gaussian].0, 1);
+    }
+
+    #[test]
+    fn a_wire_let_go_on_the_input_area_of_a_mix_goes_to_its_free_dot_and_dragging_among_the_dots_reorders() {
+        let (mut w, mix) = with_mix();
+        let (file, wiener) = (w.sample.file, w.sample.wiener);
+        let to = InRef { node: mix, input: fsb_engine::graph::Mix::IN };
+        // On the picture area of the box, off every row: still the free dot.
+        let r = w.rect_of(mix);
+        let done = { let (a, b) = (out_name(&w, file, 1), pos2(r.left() + 30.0, r.bottom() - 15.0)); pull(&mut w, a, b, true) };
+        assert_eq!(done, vec![CanvasEvent::Connect { from: OutRef::new(file, "BF"), kind: DataKind::Image, to, was: None }]);
+        // On the right half of the box: nothing.
+        assert!({ let (a, b) = (out_name(&w, wiener, 0), pos2(r.right() - 30.0, r.bottom() - 15.0)); pull(&mut w, a, b, true) }.is_empty());
+        // The second wire let go on the first dot: it moves up.
+        let done = { let (a, b) = (in_dot(&w, mix, 1), in_dot(&w, mix, 0)); pull(&mut w, a, b, true) };
+        assert_eq!(done, vec![CanvasEvent::Reorder(to, 1, 0)]);
+        // The first let go on the free dot: it moves to the end.
+        let done = { let (a, b) = (in_dot(&w, mix, 0), in_dot(&w, mix, 2)); pull(&mut w, a, b, true) };
+        assert_eq!(done, vec![CanvasEvent::Reorder(to, 0, 1)]);
     }
 }

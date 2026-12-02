@@ -1,0 +1,441 @@
+//! `--bench-graph`: wiring on the Graph face played into the window with pointer and key events,
+//! with a check after each move. Built only with the `dev` feature; nothing here runs unless the
+//! option is given. It starts from a file's channel with a Gaussian, a Median and a Wiener filter
+//! wired to it, and adds a Mix.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use eframe::egui::{self, Modifiers, Pos2, Rect, Vec2};
+use fsb_engine::graph::{BoxId, FilterBox, Graph, InRef, Mix, Node, OutRef, What};
+use serde_json::json;
+
+use super::scripts::{click_events_stay, drag_events};
+use crate::App;
+use crate::dev::places;
+
+/// What a plan keeps for the checks after it: positions before a move.
+type Store = HashMap<&'static str, Vec<f32>>;
+
+enum Act {
+    /// Pointer and key events, one list for each frame.
+    Events(Vec<Vec<egui::Event>>),
+    /// Frames to wait.
+    Wait(u32),
+    Check(&'static str, fn(&App, &Store) -> bool),
+    /// Moves worked out when their turn comes, from where things are by then.
+    Plan(fn(&mut App, &mut Store) -> Vec<Act>),
+}
+use Act::*;
+
+pub(crate) struct GraphBench {
+    out: PathBuf,
+    t: Instant,
+    started: bool,
+    acts: VecDeque<Act>,
+    /// Events not yet put into a frame.
+    pub(crate) events: VecDeque<Vec<egui::Event>>,
+    wait: u32,
+    store: Store,
+    /// Everything is in view, for the plan that comes next.
+    fitted: bool,
+    checks: Vec<(&'static str, bool)>,
+}
+
+impl GraphBench {
+    pub(crate) fn new(out: PathBuf) -> GraphBench {
+        crate::dev::places::start();
+        GraphBench { out, t: Instant::now(), started: false, acts: VecDeque::new(), events: VecDeque::new(), wait: 0, store: HashMap::new(), fitted: false, checks: Vec::new() }
+    }
+}
+
+// ---------------------------------------------------------------- reading the window
+
+fn graph(a: &App) -> Option<&Graph> {
+    let file = a.layers.source.as_ref()?.id.0;
+    a.layers.recipe(file).map(|r| r.graph())
+}
+
+/// The first filter whose name has this word in it.
+fn find(a: &App, word: &str) -> Option<BoxId> {
+    graph(a)?.nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.name().to_lowercase().contains(word))).map(|n| n.id)
+}
+
+fn file_box(a: &App) -> Option<BoxId> {
+    graph(a)?.nodes().iter().find(|n| matches!(n.what, What::File(_))).map(|n| n.id)
+}
+
+/// Where the wires into an input come from, in order.
+fn feeds(a: &App, id: Option<BoxId>, input: &'static str) -> Vec<OutRef> {
+    let (Some(g), Some(node)) = (graph(a), id) else { return Vec::new() };
+    g.wires_into(InRef { node, input }).iter().map(|w| w.from.clone()).collect()
+}
+
+fn result_of(id: Option<BoxId>) -> Option<OutRef> {
+    id.map(|node| OutRef::new(node, FilterBox::RESULT))
+}
+
+fn wire_count(a: &App) -> usize {
+    graph(a).map_or(0, |g| g.wires().len())
+}
+
+fn from_channel(a: &App, id: Option<BoxId>) -> bool {
+    let from = feeds(a, id, FilterBox::IMAGE);
+    from.len() == 1 && Some(from[0].node) == file_box(a)
+}
+
+// ---------------------------------------------------------------- places on screen
+
+fn pos(name: &str) -> Pos2 {
+    places::get(name).map_or(Pos2::ZERO, |r| r.center())
+}
+fn out_at(id: Option<BoxId>, key: &str) -> Pos2 {
+    pos(&format!("out:{}:{key}", id.map_or(0, |i| i.0)))
+}
+fn in_at(id: Option<BoxId>, input: &str, place: usize) -> Pos2 {
+    pos(&format!("in:{}:{input}:{place}", id.map_or(0, |i| i.0)))
+}
+fn free_at(id: Option<BoxId>, input: &str) -> Pos2 {
+    pos(&format!("free:{}:{input}", id.map_or(0, |i| i.0)))
+}
+fn wire_at(id: Option<BoxId>, input: &str, place: usize) -> Pos2 {
+    pos(&format!("wire:{}:{input}:{place}", id.map_or(0, |i| i.0)))
+}
+fn box_rect(id: Option<BoxId>) -> Rect {
+    places::get(&format!("box:{}", id.map_or(0, |i| i.0))).unwrap_or(Rect::ZERO)
+}
+/// A point on a box that is no port: on its picture, left of the middle.
+fn on_picture(id: Option<BoxId>) -> Pos2 {
+    let r = box_rect(id);
+    Pos2::new(r.left() + r.width() * 0.25, r.bottom() - r.height() * 0.1)
+}
+/// A place on the canvas where no box is.
+fn empty_spot(a: &App) -> Pos2 {
+    let area = places::get("canvas").unwrap_or(Rect::ZERO);
+    let boxes: Vec<Rect> = graph(a).map_or_else(Vec::new, |g| g.nodes().iter().filter_map(|n| places::get(&format!("box:{}", n.id.0))).collect());
+    let mut best = (0.0f32, area.right_bottom() - Vec2::splat(20.0));
+    let mut y = area.top() + 20.0;
+    while y < area.bottom() - 10.0 {
+        let mut x = area.left() + 20.0;
+        while x < area.right() - 10.0 {
+            let p = Pos2::new(x, y);
+            let room = boxes.iter().map(|r| r.expand(10.0).distance_to_pos(p)).fold(f32::INFINITY, f32::min);
+            if room > best.0 {
+                best = (room, p);
+            }
+            x += 30.0;
+        }
+        y += 30.0;
+    }
+    best.1
+}
+
+// ---------------------------------------------------------------- events
+
+fn button(p: Pos2, which: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos: p, button: which, pressed, modifiers: Modifiers::NONE }
+}
+
+/// A drag from `a` to `b`; with `hold` the button is still down at the end.
+fn pull(a: Pos2, b: Pos2, hold: bool) -> Vec<Vec<egui::Event>> {
+    let mut v = drag_events(a, b, 10);
+    if hold {
+        v.truncate(v.len() - 2);
+    }
+    v
+}
+
+/// Lets go of a button held at `p`.
+fn let_go(p: Pos2) -> Vec<Vec<egui::Event>> {
+    vec![vec![button(p, egui::PointerButton::Primary, false)], vec![]]
+}
+
+fn right_click(p: Pos2) -> Vec<Vec<egui::Event>> {
+    vec![vec![egui::Event::PointerMoved(p)], vec![egui::Event::PointerMoved(p)], vec![button(p, egui::PointerButton::Secondary, true)], vec![button(p, egui::PointerButton::Secondary, false)]]
+}
+
+/// A key pressed and let go, with Ctrl held if `ctrl`.
+fn key(k: egui::Key, ctrl: bool) -> Vec<Vec<egui::Event>> {
+    let modifiers = if ctrl { Modifiers::COMMAND | Modifiers::CTRL } else { Modifiers::NONE };
+    let event = |pressed| egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers };
+    vec![vec![event(true)], vec![event(false)]]
+}
+
+/// Undo and then Redo, with a check of what each brings back. The state before is known to be
+/// the first one checked.
+fn undo_redo(back: &'static str, was: fn(&App, &Store) -> bool, again: &'static str, now: fn(&App, &Store) -> bool) -> Vec<Act> {
+    vec![Wait(12), Events(key(egui::Key::Z, true)), Wait(12), Check(back, was), Events(key(egui::Key::Y, true)), Wait(12), Check(again, now)]
+}
+
+/// The view's scale and place, and whether any box has been moved by hand.
+fn unmoved(a: &App) -> Vec<f32> {
+    let file = a.layers.source.as_ref().map_or(0, |s| s.id.0);
+    let mut v: Vec<f32> = a.layers.canvas.view_of(file).map_or_else(Vec::new, |v| v.to_vec());
+    v.push(a.layers.recipe(file).is_some_and(|r| r.arranged()) as u8 as f32);
+    v
+}
+
+// ---------------------------------------------------------------- the checks
+
+fn steps() -> Vec<Act> {
+    let mut v = vec![
+        Wait(60),
+        Plan(|a, s| {
+            s.insert("view", unmoved(a));
+            let p = empty_spot(a);
+            vec![Events(pull(p, p + Vec2::new(-30.0, -10.0), false)), Wait(5)]
+        }),
+        Check("dragging empty canvas pans it", |a, s| s.get("view") != Some(&unmoved(a))),
+        Check("a Gaussian, a Median and a Wiener filter start wired from the channel", |a, _| wire_count(a) == 3 && [find(a, "gauss"), find(a, "median"), find(a, "wiener")].into_iter().all(|id| from_channel(a, id))),
+        // A Mix with nothing wired has one free dot.
+        Plan(|a, _| {
+            let Some(file) = a.layers.source.as_ref().map(|s| s.id.0) else { return vec![] };
+            let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::layers::Value::Choice(1)]);
+            if let Some(r) = a.layers.recipes.get_mut(&file) {
+                r.edit(|g| g.add(node));
+            }
+            a.layers.canvas.fit(file);
+            a.layers.dirty = true;
+            vec![Wait(40)]
+        }),
+        Check("a Mix with no wire has one free dot", |a, _| find(a, "mix").is_some_and(|m| places::get(&format!("free:{}:{}", m.0, Mix::IN)).is_some())),
+        // A wire from an output to the free dot.
+        Plan(|a, s| {
+            s.insert("before", unmoved(a));
+            let mix = find(a, "mix");
+            let mut v = vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), free_at(mix, Mix::IN), true))];
+            v.push(Wait(3));
+            v.push(Check("a wire in hand over a Mix's free dot has no reason against it", |a, _| a.layers.canvas.reason().is_none() && a.layers.wire_in_hand()));
+            v.push(Events(let_go(free_at(mix, Mix::IN))));
+            v.push(Wait(15));
+            v
+        }),
+        Check("a wire from an output to a Mix's free dot is made", |a, _| feeds(a, find(a, "mix"), Mix::IN) == result_of(find(a, "gauss")).into_iter().collect::<Vec<_>>()),
+        Check("dragging from a port moves no box and pans nothing", |a, s| s.get("before") == Some(&unmoved(a))),
+        Check("the free dot is below the wire now", |a, _| {
+            let m = find(a, "mix");
+            free_at(m, Mix::IN).y > in_at(m, Mix::IN, 0).y + 5.0
+        }),
+    ];
+    v.extend(undo_redo("Undo takes the wire away", |a, _| feeds(a, find(a, "mix"), Mix::IN).is_empty(), "Redo brings it back", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 1));
+    // A second wire, and a third dropped on the box's input area.
+    v.extend([
+        Plan(|a, _| vec![Events(pull(out_at(find(a, "median"), FilterBox::RESULT), free_at(find(a, "mix"), Mix::IN), true)), Events(let_go(free_at(find(a, "mix"), Mix::IN))), Wait(15)]),
+        Check("a second wire goes into the Mix after the first", |a, _| feeds(a, find(a, "mix"), Mix::IN) == [find(a, "gauss"), find(a, "median")].into_iter().filter_map(|b| result_of(b)).collect::<Vec<_>>()),
+        Plan(|a, _| {
+            let target = on_picture(find(a, "mix"));
+            vec![Events(pull(out_at(find(a, "wiener"), FilterBox::RESULT), target, true)), Events(let_go(target)), Wait(15)]
+        }),
+        Check("a wire let go on the Mix's input area, off its dots, goes to the free dot", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 3 && feeds(a, find(a, "mix"), Mix::IN)[2].node == find(a, "wiener").unwrap_or(BoxId(0))),
+    ]);
+    v.extend(undo_redo("Undo takes the third wire away", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 2, "Redo brings it back", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 3));
+    // Reordering among the dots.
+    v.push(Plan(|a, _| {
+        let mix = find(a, "mix");
+        vec![Events(pull(in_at(mix, Mix::IN, 1), in_at(mix, Mix::IN, 0), true)), Events(let_go(in_at(mix, Mix::IN, 0))), Wait(15)]
+    }));
+    v.push(Check("a Mix's wire dragged up among its dots goes up", |a, _| {
+        let from: Vec<BoxId> = feeds(a, find(a, "mix"), Mix::IN).iter().map(|o| o.node).collect();
+        from.len() == 3 && Some(from[0]) == find(a, "median") && Some(from[1]) == find(a, "gauss")
+    }));
+    v.extend(undo_redo("Undo puts the wires back in their order", |a, _| feeds(a, find(a, "mix"), Mix::IN)[0].node == find(a, "gauss").unwrap_or(BoxId(0)), "Redo reorders them again", |a, _| feeds(a, find(a, "mix"), Mix::IN)[0].node == find(a, "median").unwrap_or(BoxId(0))));
+    // A wire replaces the one in the input.
+    v.extend([
+        Plan(|a, s| {
+            s.insert("wires", vec![wire_count(a) as f32]);
+            vec![Events(pull(out_at(find(a, "wiener"), FilterBox::RESULT), in_at(find(a, "median"), FilterBox::IMAGE, 0), true)), Events(let_go(in_at(find(a, "median"), FilterBox::IMAGE, 0))), Wait(15)]
+        }),
+        Check("a wire onto an input that has one replaces it", |a, s| feeds(a, find(a, "median"), FilterBox::IMAGE) == result_of(find(a, "wiener")).into_iter().collect::<Vec<_>>() && s.get("wires") == Some(&vec![wire_count(a) as f32])),
+    ]);
+    v.extend(undo_redo("Undo puts the old wire back", |a, _| from_channel(a, find(a, "median")), "Redo replaces it again", |a, _| feeds(a, find(a, "median"), FilterBox::IMAGE).first().map(|o| o.node) == find(a, "wiener")));
+    // A loop is refused, with the reason on screen.
+    v.extend([
+        Plan(|a, _| vec![Events(pull(out_at(find(a, "median"), FilterBox::RESULT), in_at(find(a, "wiener"), FilterBox::IMAGE, 0), true)), Wait(4)]),
+        Check("a wire over an input it would make a loop at has its reason on screen", |a, _| a.layers.canvas.reason() == Some("Would make a loop")),
+        Plan(|a, _| vec![Events(let_go(in_at(find(a, "wiener"), FilterBox::IMAGE, 0))), Wait(12)]),
+        Check("and let go there it is not made", |a, _| from_channel(a, find(a, "wiener"))),
+        Check("and the reason goes", |a, _| a.layers.canvas.reason().is_none() && !a.layers.wire_in_hand()),
+    ]);
+    // Esc drops a wire in hand.
+    v.extend([
+        Plan(|a, _| vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), in_at(find(a, "wiener"), FilterBox::IMAGE, 0), true)), Wait(4)]),
+        Check("a wire is in hand", |a, _| a.layers.wire_in_hand()),
+        Events(key(egui::Key::Escape, false)),
+        Wait(4),
+        Check("Esc drops it", |a, _| !a.layers.wire_in_hand()),
+        Plan(|a, _| vec![Events(let_go(in_at(find(a, "wiener"), FilterBox::IMAGE, 0))), Wait(12)]),
+        Check("and letting go afterwards makes no wire", |a, _| from_channel(a, find(a, "wiener"))),
+    ]);
+    // A wire let go on a box but not on a port does nothing.
+    v.extend([
+        Plan(|a, s| {
+            s.insert("wires", vec![wire_count(a) as f32]);
+            let target = on_picture(find(a, "wiener"));
+            vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), target, true)), Events(let_go(target)), Wait(12)]
+        }),
+        Check("a wire let go on a box but not on a port does nothing", |a, s| s.get("wires") == Some(&vec![wire_count(a) as f32]) && from_channel(a, find(a, "wiener"))),
+    ]);
+    // A wire picked up by its input end: dropped on empty canvas it is cut.
+    v.extend([
+        Plan(|a, _| {
+            let end = empty_spot(a);
+            vec![Events(pull(in_at(find(a, "median"), FilterBox::IMAGE, 0), end, true)), Events(let_go(end)), Wait(15)]
+        }),
+        Check("a wire picked up by its input and let go on empty canvas is removed", |a, _| feeds(a, find(a, "median"), FilterBox::IMAGE).is_empty()),
+    ]);
+    v.extend(undo_redo("Undo puts it back", |a, _| feeds(a, find(a, "median"), FilterBox::IMAGE).first().map(|o| o.node) == find(a, "wiener"), "Redo removes it again", |a, _| feeds(a, find(a, "median"), FilterBox::IMAGE).is_empty()));
+    // Picked up and moved to another input.
+    v.extend([
+        Plan(|a, _| {
+            let to = in_at(find(a, "median"), FilterBox::IMAGE, 0);
+            vec![Events(pull(in_at(find(a, "gauss"), FilterBox::IMAGE, 0), to, true)), Events(let_go(to)), Wait(15)]
+        }),
+        Check("a wire picked up by its input and let go on another input moves there", |a, _| from_channel(a, find(a, "median")) && feeds(a, find(a, "gauss"), FilterBox::IMAGE).is_empty()),
+    ]);
+    v.extend(undo_redo("Undo moves it back", |a, _| from_channel(a, find(a, "gauss")) && feeds(a, find(a, "median"), FilterBox::IMAGE).is_empty(), "Redo moves it again", |a, _| from_channel(a, find(a, "median")) && feeds(a, find(a, "gauss"), FilterBox::IMAGE).is_empty()));
+    // Back to where it was: Gaussian wired, Median not.
+    v.push(Plan(|a, _| {
+        let to = in_at(find(a, "gauss"), FilterBox::IMAGE, 0);
+        vec![Events(pull(in_at(find(a, "median"), FilterBox::IMAGE, 0), to, true)), Events(let_go(to)), Wait(15)]
+    }));
+    // Deleted three ways: click and Delete, right-click on the wire, right-click on the input.
+    v.extend([
+        Plan(|a, _| {
+            let p = wire_at(find(a, "mix"), Mix::IN, 2);
+            let mut e = click_events_stay(p);
+            e.extend(key(egui::Key::Delete, false));
+            vec![Events(e), Wait(15)]
+        }),
+        Check("a wire clicked and Delete pressed is removed", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 2),
+    ]);
+    v.extend(undo_redo("Undo puts it back", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 3, "Redo removes it again", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 2));
+    v.extend([
+        Plan(|a, _| vec![Events(right_click(wire_at(find(a, "mix"), Mix::IN, 0))), Wait(15)]),
+        Check("a wire right-clicked is removed", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 1),
+    ]);
+    v.extend(undo_redo("Undo puts it back", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 2, "Redo removes it again", |a, _| feeds(a, find(a, "mix"), Mix::IN).len() == 1));
+    v.extend([
+        Plan(|a, _| vec![Events(right_click(in_at(find(a, "wiener"), FilterBox::IMAGE, 0))), Wait(15)]),
+        Check("an input right-clicked loses its wire", |a, _| feeds(a, find(a, "wiener"), FilterBox::IMAGE).is_empty()),
+    ]);
+    v.extend(undo_redo("Undo puts it back", |a, _| from_channel(a, find(a, "wiener")), "Redo removes it again", |a, _| feeds(a, find(a, "wiener"), FilterBox::IMAGE).is_empty()));
+    // An output right-clicked loses every wire.
+    v.extend([
+        Plan(|a, s| {
+            let channel = graph(a).and_then(|g| g.wires().iter().find(|w| Some(w.from.node) == file_box(a)).map(|w| w.from.output.clone())).unwrap_or_default();
+            s.insert("channel", vec![wire_count(a) as f32]);
+            vec![Events(right_click(out_at(file_box(a), &channel))), Wait(15)]
+        }),
+        Check("an output right-clicked loses all its wires", |a, _| graph(a).is_some_and(|g| g.wires().iter().all(|w| Some(w.from.node) != file_box(a)))),
+    ]);
+    v.extend(undo_redo("Undo puts them back", |a, s| s.get("channel") == Some(&vec![wire_count(a) as f32]) && from_channel(a, find(a, "gauss")), "Redo removes them again", |a, _| !from_channel(a, find(a, "gauss"))));
+    // Delete with a box selected removes the box.
+    v.extend([
+        Plan(|a, _| {
+            let p = box_rect(find(a, "wiener")).center();
+            let mut e = click_events_stay(p);
+            e.extend(key(egui::Key::Delete, false));
+            vec![Events(e), Wait(20)]
+        }),
+        Check("a box selected and Delete pressed is removed", |a, _| find(a, "wiener").is_none()),
+    ]);
+    v.extend(undo_redo("Undo brings the box back", |a, _| find(a, "wiener").is_some(), "Redo removes it again", |a, _| find(a, "wiener").is_none()));
+    v.push(Wait(10));
+    v
+}
+
+// ---------------------------------------------------------------- the run
+
+impl App {
+    /// Once a frame, once everything is drawn.
+    pub(crate) fn bench_graph_step(&mut self, ctx: &egui::Context) {
+        let Some(mut b) = self.dev.graph.take() else { return };
+        ctx.request_repaint();
+        if self.graph_script(&mut b) {
+            let failed = b.checks.iter().filter(|c| !c.1).count();
+            let text = serde_json::to_string_pretty(&json!({
+                "passed": b.checks.len() - failed,
+                "failed": failed,
+                "checks": b.checks.iter().map(|c| json!({"name": c.0, "ok": c.1})).collect::<Vec<_>>(),
+            }))
+            .unwrap();
+            let _ = std::fs::write(&b.out, &text);
+            println!("graph: {} passed, {failed} failed", b.checks.len() - failed);
+            if failed > 0 {
+                std::process::exit(1);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.dev.graph = Some(b);
+    }
+
+    fn graph_script(&mut self, b: &mut GraphBench) -> bool {
+        if b.t.elapsed().as_secs() > 300 {
+            println!("FAIL  the run did not finish");
+            b.checks.push(("the run finished", false));
+            return true;
+        }
+        if !b.started {
+            let Some(src) = self.layers.source.clone().filter(|_| self.pending.is_none() && b.t.elapsed().as_secs_f64() > 0.5) else { return false };
+            b.started = true;
+            self.layers.graph_face = true;
+            self.layers.graph_demo("branches", (src.id.0, src.id.1));
+            b.acts = steps().into();
+            return false;
+        }
+        if !b.events.is_empty() {
+            return false;
+        }
+        if b.wait > 0 {
+            b.wait -= 1;
+            return false;
+        }
+        loop {
+            match b.acts.pop_front() {
+                None => return true,
+                Some(Check(name, f)) => {
+                    let ok = f(self, &b.store);
+                    println!("{}  {name}", if ok { "ok  " } else { "FAIL" });
+                    b.checks.push((name, ok));
+                }
+                Some(Plan(f)) => {
+                    // The boxes may have been laid out again: all of them in view, drawn, before a plan reads where they are.
+                    if !b.fitted {
+                        b.fitted = true;
+                        if let Some(file) = self.layers.source.as_ref().map(|s| s.id.0) {
+                            self.layers.canvas.fit(file);
+                        }
+                        b.acts.push_front(Plan(f));
+                        b.wait = 6;
+                        return false;
+                    }
+                    b.fitted = false;
+                    for act in f(self, &mut b.store).into_iter().rev() {
+                        b.acts.push_front(act);
+                    }
+                }
+                Some(Events(v)) => {
+                    b.events.extend(v);
+                    return false;
+                }
+                Some(Wait(n)) => {
+                    b.wait = n;
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    /// The pointer and key events of the scripted run, one list for each frame.
+    pub(crate) fn graph_script_events(&mut self, raw: &mut egui::RawInput) {
+        if let Some(b) = &mut self.dev.graph {
+            if let Some(e) = b.events.pop_front() {
+                raw.events.extend(e);
+            }
+        }
+    }
+}

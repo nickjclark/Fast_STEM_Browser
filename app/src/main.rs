@@ -490,8 +490,8 @@ impl App {
             }
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        // Esc closes an open menu first, and otherwise backs out of the layers.
-        if esc && !egui::Popup::is_any_open(ctx) {
+        // Esc closes an open menu first, then drops a wire in hand, and otherwise backs out of the layers.
+        if esc && !egui::Popup::is_any_open(ctx) && !self.layers.wire_in_hand() {
             self.layers.deselect();
             self.arrows = ArrowsOn::Images;
         }

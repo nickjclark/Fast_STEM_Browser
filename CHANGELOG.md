@@ -11,6 +11,12 @@ What changes for the user in each version. The newest is at the top.
   boxes can be dragged. Each box with its picture shows a small copy of its output, with a bar
   along its title while it is worked out. Click a box or an output's name and the picture shows it. After a click on
   the canvas the arrow keys do not change the image.
+- Graph: wires are made by dragging from an output to an input (a wire already there is
+  replaced), moved by dragging off their input, and removed by clicking one and pressing Delete,
+  right-clicking it or right-clicking an input or output. A wire that can't go in is red with the
+  reason beside the pointer; Esc drops a wire in hand. A Mix always shows a free dot for its next
+  wire, and dragging a wire among its dots changes the order. Delete removes the selected box.
+  A box fed from a channel the file lacks says, for example, "LAADF: not in this file".
 - Graph outputs are named as the manual names them: Background flatten's second output is
   Background; Scan-line correction and Mains noise have Corrected and Removed; Noise2Void with a
   deconvolving model has Denoised and Deconvolved; Mask has Masked and Mask (0 to 1), and its
