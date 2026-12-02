@@ -47,6 +47,8 @@ const REGION_MAX: f64 = 1_600_000.0;
 const MARGIN_MAX: usize = 256;
 /// Start the full-size result this long after the last change, even during a drag.
 const SETTLE: Duration = Duration::from_millis(150);
+/// As [`SETTLE`], where a box behind the picture makes a rougher result on the quick pass.
+const SETTLE_DIFFERING: Duration = Duration::from_millis(250);
 /// Default limit on results kept.
 pub const DEFAULT_BUDGET: usize = 4 << 30;
 /// What every ask of a request is absent with after a crash outside any one box.
@@ -58,6 +60,9 @@ const OTHER_IMAGES_KEPT: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Level {
     Full,
+    /// The whole image at full size, on the quick pass: only a box that makes a rougher result
+    /// there (`quick_differs`) tells it from `Full`.
+    Quick,
     /// The whole image, one pixel for every so many each way.
     Reduced(u32),
     /// A part of it at full size, in full-size pixels.
@@ -78,14 +83,14 @@ fn file_name(file: &FileId, output: &str, frame: Option<usize>) -> u64 {
 
 /// A full-size result's name at a level.
 fn level_name(full: u64, lv: Level) -> u64 {
-    if lv == Level::Full { full } else { h((full, lv)) }
+    if matches!(lv, Level::Full | Level::Quick) { full } else { h((full, lv)) }
 }
 
 /// Something at full size brought to a level. Only an image has levels.
 fn derive(d: &Data, lv: Level) -> Data {
     let Data::Image(i) = d else { return d.clone() };
     match lv {
-        Level::Full => d.clone(),
+        Level::Full | Level::Quick => d.clone(),
         Level::Reduced(k) => {
             let (data, w, h) = dsp::box_down(&i.data, i.w, i.h, k as usize);
             Data::Image(Image { data: data.into(), w, h, part: Part { rect: i.part.rect, step: i.part.step * k as usize }, ..i.clone() })
@@ -484,4 +489,12 @@ pub fn work_out(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, followi
         (Err(c), _) => Err(c),
         (Ok(got), first) => Ok(Worked { name, data: got.map_err(|m| m.asked(out.node)), failed: first.map(|(node, m, _)| (node, m)) }),
     }
+}
+
+/// For each output, whether its name on the quick pass at full size differs from its full one.
+#[cfg(test)]
+pub(super) fn quick_names_differ(r: Request, outs: &[OutRef]) -> Vec<bool> {
+    let req = Req::new(r);
+    let mut names = Names::new(&req, 0, None);
+    outs.iter().map(|o| names.name(o, Level::Quick) != names.name(o, Level::Full)).collect()
 }

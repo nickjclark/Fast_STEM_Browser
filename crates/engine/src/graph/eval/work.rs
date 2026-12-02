@@ -48,6 +48,16 @@ impl Plan {
 /// as quick. With it, the pixels to cut off around a part on screen, and the full size it is a
 /// part of.
 fn preview_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Option<Level>, usize, (usize, usize)) {
+    let found = reduced_level(req, p, plan, walk);
+    // A box behind the first ask that makes a rougher result on the quick pass has one at full size.
+    if found.0.is_none() && plan.per_ask.first().is_some_and(|outs| walk.differs(outs)) {
+        return (Some(Level::Quick), 0, (0, 0));
+    }
+    found
+}
+
+/// What [`preview_level`] gives from the image's size alone.
+fn reduced_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Option<Level>, usize, (usize, usize)) {
     let none = (None, 0, (0, 0));
     let sizes: Vec<(usize, usize)> = plan.all.iter().filter_map(|o| req.file_output(o, p.frame)).filter_map(|f| if let Shape::Image { info, .. } = f.1 { Some((info.w, info.h)) } else { None }).collect();
     let Some(&(w, h)) = sizes.iter().max_by_key(|s| s.0 * s.1) else { return none };
@@ -144,7 +154,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
     let mut shown = Vec::new();
     for (ai, ask) in p.asks.iter().enumerate() {
         // Another branch than the first ask's, with a box that needs the full image: left out.
-        if !full_level && ai > 0 && walk.waits(&plan.per_ask[ai]) {
+        if !full_level && lv != Level::Quick && ai > 0 && walk.waits(&plan.per_ask[ai]) {
             continue;
         }
         let t = Instant::now();
@@ -398,6 +408,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
     // The pictures still to work out at full size, and whether any had a quick result first.
     let mut left = Vec::new();
     let mut quick = false;
+    let mut differing = false;
     for (pi, plan) in plans.iter().enumerate() {
         let p = &req.pictures[pi];
         let mut walk = Walk::new(&sh.kept, req, p.frame, Level::Full, &stop, &runs, &plan.all);
@@ -418,6 +429,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
         let (level, margin, whole) = preview_level(req, p, plan, &mut walk);
         if let Some(level) = level {
             quick = true;
+            differing |= plan.per_ask.first().is_some_and(|outs| walk.differs(outs));
             if let Some(part) = show(sh, req, pi, plan, (level, margin, whole), &runs, &stop, false)? {
                 sent.take(pi, plan, part);
                 publish(sh, req, &sent, gen_id);
@@ -427,9 +439,10 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
     if quick {
         // Wait for the settings to stop changing before the full-size work.
         let t = Instant::now();
+        let wait = if differing { SETTLE_DIFFERING } else { SETTLE };
         let mut st = sh.m.lock().unwrap();
-        while !st.settled && !st.quit && t.elapsed() < SETTLE && !stop.stale() {
-            let left = SETTLE.saturating_sub(t.elapsed());
+        while !st.settled && !st.quit && t.elapsed() < wait && !stop.stale() {
+            let left = wait.saturating_sub(t.elapsed());
             st = sh.cv.wait_timeout(st, left).unwrap().0;
         }
         drop(st);
