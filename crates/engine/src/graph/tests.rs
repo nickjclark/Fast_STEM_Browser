@@ -1302,3 +1302,216 @@ fn the_fft_filter_s_box_has_low_band_and_high_and_a_wire_on_band_breaks_when_kee
     assert_eq!(outputs(&g), named(&[("result", "Result"), ("removed", "Removed")]));
     let _ = channel;
 }
+
+/// Files whose channels each have an image of their own: file `key` has these (name, image).
+struct Like(Vec<(u64, Vec<(&'static str, ImageInfo)>)>);
+
+impl Files for Like {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let chans = self.0.iter().find(|f| f.0 == file.key).map_or(&[][..], |f| &f.1[..]);
+        chans.iter().map(|(n, i)| (OutputDef { key: n.to_string(), name: n.to_string(), kind: DataKind::Image }, Shape::Image { info: i.clone(), frames: 1, values: Values::counts() })).collect()
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Err("no pixels".into())
+    }
+}
+
+/// An image `w` square, `nm` per pixel, with these channels.
+fn scaled(w: usize, nm: Option<f64>, channels: &[&str]) -> ImageInfo {
+    ImageInfo { w, h: w, scale: nm, unit: if nm.is_some() { "nm".into() } else { String::new() }, channels: channels.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+}
+
+/// A recipe of one list on HAADF, fitted to file 1, and what its outputs are on file 1.
+fn list_on(layers: &[Layer], files: &dyn Files) -> (Recipe, Vec<(OutRef, OutputDef, Shape)>) {
+    let (g, channel, end) = listed(layers);
+    let mut r = Recipe::new(g);
+    r.set_end(channel, end);
+    assert!(r.refit(files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(files, Some(&file(1)));
+    (r, old)
+}
+
+fn settings(r: &Recipe, id: BoxId) -> Params {
+    r.graph().node(id).unwrap().v.clone()
+}
+
+/// The `i`-th box of a recipe's first list, by place (a carried recipe has new numbers).
+fn nth(r: &Recipe, i: usize) -> BoxId {
+    let end = r.ends()[0].out.clone();
+    r.graph().route(&end).rows[i].node
+}
+
+fn layer_in(id: &str, info: &ImageInfo) -> Layer {
+    Layer::new(Registry::builtin().get(id).unwrap(), info)
+}
+
+#[test]
+fn a_line_carried_to_another_file_has_the_settings_a_list_carried_gives() {
+    let big = scaled(1024, Some(0.02), &["HAADF"]);
+    let mut fft = layer_in("fft", &big);
+    fft.params[2] = Value::Num(0.4);
+    fft.params[3] = Value::Num(20.0);
+    let clahe = layer_in("clahe", &big);
+    let patch = layer_in("patch_pca", &big);
+    let mut median = layer_in("median", &big);
+    median.on = false;
+    let layers = [fft.clone(), clahe.clone(), patch.clone(), median.clone()];
+    let carry = |to: ImageInfo| {
+        let files = Like(vec![(1, vec![("HAADF", big.clone())]), (2, vec![("HAADF", to)])]);
+        let (r, old) = list_on(&layers, &files);
+        r.carried(&files, Some(&file(2)), &old, &Default::default())
+    };
+    // The same nm on another magnification.
+    let other = scaled(512, Some(0.05), &["HAADF"]);
+    let c = carry(other.clone());
+    let (f, cl, p, m) = (nth(&c.recipe, 0), nth(&c.recipe, 1), nth(&c.recipe, 2), nth(&c.recipe, 3));
+    assert!((settings(&c.recipe, f)[2].num() - 0.4).abs() < 1e-9 && (settings(&c.recipe, f)[3].num() - 20.0).abs() < 1e-9);
+    // A feature larger than the new image comes down to its largest; one below two pixels comes
+    // up to two.
+    let small = carry(scaled(128, Some(0.02), &["HAADF"]));
+    assert!((settings(&small.recipe, nth(&small.recipe, 0))[3].num() - 128.0 * 0.02).abs() < 1e-9);
+    let coarse = carry(scaled(512, Some(0.5), &["HAADF"]));
+    assert!((settings(&coarse.recipe, nth(&coarse.recipe, 0))[2].num() - 1.0).abs() < 1e-9);
+    // Auto is worked out again, and a setting left Auto stays Auto.
+    assert_eq!(settings(&c.recipe, cl)[0], layer_in("clahe", &other).params[0]);
+    assert!(settings(&c.recipe, p)[0].num().is_nan());
+    // A box switched off stays off; the copy has numbers of its own; nothing is broken or parked.
+    assert!(!c.recipe.graph().node(m).unwrap().on);
+    assert!(c.recipe.graph().nodes().iter().all(|n| ![fft.id, clahe.id, patch.id, median.id].contains(&n.id.0)));
+    assert!(c.broken.is_empty() && c.parked.is_empty());
+    // A length in another unit is converted; without a calibration the pixels stay.
+    let mut angstrom = scaled(1024, Some(0.2), &["HAADF"]);
+    angstrom.unit = "Å".into();
+    let mut in_angstrom = fft.clone();
+    in_angstrom.params[2] = Value::Num(0.5);
+    let files = Like(vec![(1, vec![("HAADF", big.clone())]), (2, vec![("HAADF", angstrom)])]);
+    let (r, old) = list_on(&[in_angstrom], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert!((settings(&c.recipe, nth(&c.recipe, 0))[2].num() - 5.0).abs() < 1e-9);
+    let files = Like(vec![(1, vec![("HAADF", big.clone())]), (2, vec![("HAADF", scaled(1024, None, &["HAADF"]))])]);
+    let (r, old) = list_on(&[fft], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert!((settings(&c.recipe, nth(&c.recipe, 0))[2].num() - 20.0).abs() < 1e-9, "0.4 nm at 0.02 nm a pixel is 20 pixels");
+}
+
+#[test]
+fn a_box_the_next_file_cannot_run_is_switched_off_and_comes_back_where_it_can() {
+    let two = scaled(256, Some(0.02), &["HAADF", "BF"]);
+    let one = scaled(256, Some(0.02), &["HAADF"]);
+    let mix = layer_in("channel_mix", &two);
+    let files = Like(vec![(1, vec![("HAADF", two.clone()), ("BF", two.clone())]), (2, vec![("HAADF", one.clone())]), (3, vec![("HAADF", two.clone()), ("BF", two.clone())])]);
+    let (r, old) = list_on(&[mix.clone()], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    let id = nth(&c.recipe, 0);
+    assert!(!c.recipe.graph().node(id).unwrap().on);
+    assert_eq!(c.parked, vec![id]);
+    // On to a file that can run it: it is on again, as it was before the file that couldn't.
+    let on_one = c.recipe.graph().shapes(&files, Some(&file(2)));
+    let back = c.recipe.carried(&files, Some(&file(3)), &on_one, &c.parked.iter().copied().collect());
+    assert!(back.recipe.graph().node(nth(&back.recipe, 0)).unwrap().on && back.parked.is_empty());
+    // Switched off by hand, it stays off and is not parked.
+    let mut by_hand = r.clone();
+    by_hand.edit(|g| g.set_on(BoxId(mix.id), false));
+    let c = by_hand.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert!(!c.recipe.graph().node(nth(&c.recipe, 0)).unwrap().on && c.parked.is_empty());
+}
+
+#[test]
+fn a_bragg_lattice_comes_along_switched_off_until_fit() {
+    let a = scaled(256, Some(0.02), &["HAADF"]);
+    let files = Like(vec![(1, vec![("HAADF", a.clone())]), (2, vec![("HAADF", a.clone())])]);
+    let (r, old) = list_on(&[bragg_with_a_lattice(0)], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    let node = c.recipe.graph().node(nth(&c.recipe, 0)).unwrap();
+    assert!(!node.on);
+    assert_eq!(bragg::objects(&node.v[bragg::OBJECTS]).len(), 1);
+}
+
+/// A Mix of the file's HAADF and DF channels, with the second wire's own settings.
+fn mix_of_two() -> (Recipe, ImageInfo, Params) {
+    let info = scaled(128, Some(0.1), &["HAADF", "DF"]);
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let mix = boxed("mix");
+    let id = mix.id;
+    g.add(mix);
+    for key in ["HAADF", "DF"] {
+        g.connect(OutRef::new(f, key), DataKind::Image, InRef { node: id, input: Mix::IN }).unwrap();
+    }
+    let wire_two = vec![Value::Num(3.0), Value::Choice(1), Value::Num(f64::NAN), Value::Num(f64::NAN)];
+    g.set_wire(InRef { node: id, input: Mix::IN }, 1, wire_two.clone());
+    let mut r = Recipe::new(g);
+    r.show(Some(OutRef::new(id, Mix::RESULT)));
+    (r, info, wire_two)
+}
+
+/// What the Mix's wires come from, by place, on a carried recipe, and their settings.
+fn mix_reads(r: &Recipe) -> Vec<(String, Params)> {
+    let mix = r.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == "mix")).unwrap().id;
+    r.graph().wires_into(InRef { node: mix, input: Mix::IN }).iter().map(|w| (w.from.output.clone(), w.v.clone())).collect()
+}
+
+fn read_keys(r: &Recipe) -> Vec<String> {
+    mix_reads(r).into_iter().map(|w| w.0).collect()
+}
+
+#[test]
+fn a_mix_finds_its_channels_by_name_then_by_place_and_a_missing_one_leaves_its_wire_broken() {
+    let (mut r, info, wire_two) = mix_of_two();
+    let like = |names: &[&'static str]| names.iter().map(|n| (*n, info.clone())).collect::<Vec<_>>();
+    let files = Like(vec![(1, like(&["HAADF", "DF"])), (2, like(&["DF", "HAADF"])), (3, like(&["A", "B", "C"])), (4, like(&["Only"])), (5, like(&["HAADF", "BF", "DF"]))]);
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(&files, Some(&file(1)));
+    // The same names in another order: by name, with the wires' own settings as they were.
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert_eq!(read_keys(&c.recipe), ["HAADF", "DF"]);
+    assert_eq!(format!("{:?}", mix_reads(&c.recipe)[1].1), format!("{:?}", wire_two));
+    assert!(c.broken.is_empty());
+    // Other names: by place.
+    let c = r.carried(&files, Some(&file(3)), &old, &Default::default());
+    assert_eq!(read_keys(&c.recipe), ["A", "B"]);
+    // Fewer channels: the second wire stays, broken, and the Mix is still there, shown.
+    let c = r.carried(&files, Some(&file(4)), &old, &Default::default());
+    assert_eq!(read_keys(&c.recipe), ["Only", "DF"]);
+    assert_eq!(c.broken.len(), 1);
+    assert!(c.recipe.shown().is_some(), "the picture stays on the Mix");
+    let shapes = c.recipe.graph().shapes(&files, Some(&file(4)));
+    assert_eq!(c.recipe.graph().broken(&shapes).len(), 1);
+    // Carried on to a file that has DF, the wire works again.
+    let on = c.recipe.carried(&files, Some(&file(5)), &shapes, &Default::default());
+    assert_eq!(read_keys(&on.recipe), ["HAADF", "DF"]);
+    let shapes = on.recipe.graph().shapes(&files, Some(&file(5)));
+    assert!(on.recipe.graph().broken(&shapes).is_empty());
+}
+
+#[test]
+fn a_file_box_that_is_fixed_is_left_alone_when_a_recipe_is_carried() {
+    let a = scaled(64, Some(0.1), &["HAADF", "DF"]);
+    let (mut g, follow) = Graph::of_file(FileSpec::Follow);
+    let fixed = Node::new(What::File(FileSpec::Fixed(file(9))), Vec::new());
+    let fixed_id = fixed.id;
+    g.add(fixed);
+    let m = boxed("maths");
+    let mid = m.id;
+    g.add(m);
+    g.connect(OutRef::new(follow, "HAADF"), DataKind::Image, InRef { node: mid, input: Maths::A }).unwrap();
+    g.connect(OutRef::new(fixed_id, "DF"), DataKind::Image, InRef { node: mid, input: Maths::B }).unwrap();
+    let mut r = Recipe::new(g);
+    let files = Like(vec![(1, vec![("HAADF", a.clone())]), (2, vec![("DF", a.clone()), ("HAADF", a.clone())]), (9, vec![("HAADF", a.clone()), ("DF", a.clone())])]);
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(&files, Some(&file(1)));
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    let from_fixed = |w: &Wire| matches!(c.recipe.graph().node(w.from.node).map(|n| &n.what), Some(What::File(FileSpec::Fixed(_))));
+    let wires: Vec<(String, bool)> = c.recipe.graph().wires().iter().map(|w| (w.from.output.clone(), from_fixed(w))).collect();
+    assert_eq!(wires, vec![("HAADF".to_string(), false), ("DF".to_string(), true)]);
+    assert!(c.broken.is_empty());
+}
+
+#[test]
+fn fitting_a_recipe_again_to_the_same_file_changes_nothing() {
+    let (mut r, info, _) = mix_of_two();
+    let files = Like(vec![(1, vec![("HAADF", info.clone()), ("DF", info.clone())])]);
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    let stamp = r.stamp();
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    assert_eq!(r.stamp(), stamp, "nothing changed");
+}

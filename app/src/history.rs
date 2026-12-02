@@ -140,6 +140,13 @@ impl History {
         now.reprint();
     }
 
+    /// The window gave the file the graph it carried from the last one: the program's own, so it
+    /// has no steps to undo and nothing before it to go back to.
+    pub(crate) fn window_graph(&mut self, file: u64) {
+        self.graphs.remove(&file);
+        self.last_lines.remove(&file);
+    }
+
     /// A pixel size reached the image from a rule set on another one (or left with it): every
     /// state of its history that had the size before has this one, so Undo here doesn't take the
     /// rule away from every image alike.
