@@ -49,8 +49,9 @@ impl App {
         self.col.swap_y = None;
         egui::Panel::right("right")
             .resizable(true)
-            .default_size((ui.available_width() * 0.3).clamp(280.0, 400.0))
-            .size_range(260.0..=760.0)
+            .default_size(self.args.column.unwrap_or_else(|| (ui.available_width() * 0.3).clamp(280.0, 400.0)))
+            // Dragged as wide as the window allows, leaving room for the image.
+            .size_range(260.0..=(ui.ctx().content_rect().width() - 320.0).max(760.0))
             .frame(egui::Frame::NONE.fill(p.bg2))
             .show_collapsible(ui, &mut right, |ui| self.right_column(ui));
         let swap_y = self.col.swap_y.filter(|_| right);

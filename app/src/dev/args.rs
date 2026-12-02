@@ -16,6 +16,8 @@ pub(crate) struct DevArgs {
     /// Test switch: one of each measurement on the first image shown.
     pub(crate) measure_demo: bool,
     pub(crate) bench_layers: Option<PathBuf>,
+    /// Test switch: a fixed graph (`mix`, `bands` or `branches`) put on the first image shown.
+    pub(crate) graph_demo: Option<String>,
     pub(crate) bench_video: Option<PathBuf>,
     pub(crate) bench_pca: Option<PathBuf>,
     /// Test run: a 4D file's tools, binned and then at full size, timed into this file.
@@ -57,6 +59,8 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--open" => a.open = path(),
         "--recursive" => a.recursive = true,
         "--list" => a.list = true,
+        "--graph" => a.graph = true,
+        "--column" => a.column = next.parse().ok(),
         "--light" => a.light = true,
         "--cmap" => a.cmap = Colormap::from_key(next).filter(|c| c.family() == Family::Sequential),
         "--select" => a.select = next.parse().ok(),
@@ -79,6 +83,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--screenshot" => d.shot = path(),
         "--measure-demo" => d.measure_demo = true,
         "--bench-layers" => d.bench_layers = path(),
+        "--graph-demo" => d.graph_demo = Some(next.to_string()),
         "--bench-video" => d.bench_video = path(),
         "--bench-pca" => d.bench_pca = path(),
         "--bench-4d" => d.bench_4d = path(),
@@ -90,7 +95,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
     }
     let takes_value = !matches!(
         opt,
-        "--recursive" | "--list" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--save-original" | "--save-all" | "--unpaced"
+        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--save-original" | "--save-all" | "--unpaced"
     );
     Ok(Some(usize::from(takes_value)))
 }

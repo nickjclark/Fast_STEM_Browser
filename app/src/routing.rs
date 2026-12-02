@@ -47,6 +47,9 @@ pub enum ArrowsOn {
     Slider(u64, usize),
     /// The comparison bar: Left and Right step through its views.
     Views,
+    /// The graph on the canvas: as the layers, but they stay here with nothing selected, so that
+    /// the arrow keys do not change the image after a click on the canvas.
+    Canvas,
 }
 
 impl ArrowsOn {
@@ -56,6 +59,7 @@ impl ArrowsOn {
     pub fn now(self, selected: Option<u64>, any_selected: bool, open: impl Fn(u64) -> bool) -> ArrowsOn {
         match self {
             ArrowsOn::Slider(id, _) if open(id) => self,
+            ArrowsOn::Canvas => self,
             _ if !any_selected => ArrowsOn::Images,
             ArrowsOn::Slider(id, _) if Some(id) != selected => ArrowsOn::Layers,
             a => a,
@@ -85,8 +89,8 @@ pub fn route(arrow: Arrow, typing: bool, on: ArrowsOn, video: bool) -> Action {
         (ArrowsOn::Images, Arrow::Down) => Action::RowDown,
         (_, Arrow::Up) => Action::LayerAbove,
         (_, Arrow::Down) => Action::LayerBelow,
-        (ArrowsOn::Layers, Arrow::Left) => Action::NudgeLess(None),
-        (ArrowsOn::Layers, Arrow::Right) => Action::NudgeMore(None),
+        (ArrowsOn::Layers | ArrowsOn::Canvas, Arrow::Left) => Action::NudgeLess(None),
+        (ArrowsOn::Layers | ArrowsOn::Canvas, Arrow::Right) => Action::NudgeMore(None),
         (ArrowsOn::Slider(_, pi), Arrow::Left) => Action::NudgeLess(Some(pi)),
         (ArrowsOn::Slider(_, pi), Arrow::Right) => Action::NudgeMore(Some(pi)),
         (ArrowsOn::Views, Arrow::Left) => Action::PrevView,
@@ -163,7 +167,7 @@ mod tests {
     #[test]
     fn away_from_the_images_arrows_never_change_the_image() {
         for video in [false, true] {
-            for on in [ArrowsOn::Layers, ArrowsOn::Slider(7, 2), ArrowsOn::Views] {
+            for on in [ArrowsOn::Layers, ArrowsOn::Slider(7, 2), ArrowsOn::Views, ArrowsOn::Canvas] {
                 assert_eq!(route(Arrow::Up, false, on, video), Action::LayerAbove);
                 assert_eq!(route(Arrow::Down, false, on, video), Action::LayerBelow);
                 for a in [Arrow::Left, Arrow::Right] {
@@ -187,6 +191,18 @@ mod tests {
         // A slider of another layer: the arrows stay on the layers.
         assert_eq!(ArrowsOn::Slider(3, 0).now(Some(3), true, closed), ArrowsOn::Slider(3, 0));
         assert_eq!(ArrowsOn::Slider(3, 0).now(Some(4), true, closed), ArrowsOn::Layers);
+    }
+
+    #[test]
+    fn after_a_click_on_the_canvas_the_arrows_stay_on_it_with_nothing_selected() {
+        let closed = |_| false;
+        assert_eq!(ArrowsOn::Canvas.now(None, false, closed), ArrowsOn::Canvas);
+        assert_eq!(ArrowsOn::Canvas.now(Some(3), true, closed), ArrowsOn::Canvas);
+        // So the keys move the selection along the line or nudge it, and never change the image.
+        for video in [false, true] {
+            assert_eq!(route(Arrow::Left, false, ArrowsOn::Canvas, video), Action::NudgeLess(None));
+            assert_eq!(route(Arrow::Right, false, ArrowsOn::Canvas, video), Action::NudgeMore(None));
+        }
     }
 
     #[test]

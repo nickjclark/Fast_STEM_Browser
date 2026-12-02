@@ -3,6 +3,7 @@
 //! channel's rows are read from the graph here, box by box along the route back from its end,
 //! and every change to a list is made to the graph here.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use fsb_engine::graph::{BoxId, DataKind, FileSpec, Graph, Node, OutRef, Recipe, What, channel_keys};
@@ -361,7 +362,6 @@ impl LayerPanel {
     }
 
     /// Switches a box anywhere in the file's graph on or off.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn switch_box(&mut self, file: u64, id: u64, on: bool) {
         let Some(r) = self.recipes.get_mut(&file) else { return };
         if r.graph().node(BoxId(id)).is_some() {
@@ -369,11 +369,77 @@ impl LayerPanel {
         }
     }
 
+    /// Removes a box anywhere in the file's graph, as a row's × does for the list on screen: a
+    /// "With", "Apply to" or "Patches from" that read it goes with it, and each channel's end
+    /// settles where its branch now ends. Nothing is done for the file's box.
+    pub(crate) fn remove_box(&mut self, file: u64, id: u64) {
+        self.open_rows.forget(id);
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let g = r.graph();
+        if !g.node(BoxId(id)).is_some_and(|n| matches!(n.what, What::Box(_))) {
+            return;
+        }
+        let reading: Vec<_> = g.wires().iter().filter(|w| w.from.node == BoxId(id) && g.second_in(w.to.node) == Some(w.to)).map(|w| w.to).collect();
+        r.edit(|g| reading.into_iter().for_each(|to| g.disconnect(to, 0)));
+        r.remove(BoxId(id));
+        r.settle_ends();
+    }
+
+    /// Puts a box of the file's graph at `pos` on the canvas. Not a change to the filters.
+    pub(crate) fn move_box(&mut self, file: u64, id: u64, pos: [f32; 2]) {
+        if let Some(r) = self.recipes.get_mut(&file) {
+            r.arrange(|g| g.set_pos(BoxId(id), pos));
+        }
+    }
+
+    /// Sets how much of a box is drawn on the canvas (`Node::size`). Not a change to the filters.
+    pub(crate) fn set_box_size(&mut self, file: u64, id: u64, size: u8) {
+        if let Some(r) = self.recipes.get_mut(&file) {
+            r.arrange(|g| g.set_size(BoxId(id), size));
+        }
+    }
+
+    /// Lays the file's boxes out on the canvas ([`Recipe::tidy`]); `size` gives a box's width and
+    /// height.
+    pub(crate) fn tidy_boxes(&mut self, file: u64, size: &dyn Fn(&Node) -> [f32; 2]) {
+        if let Some(r) = self.recipes.get_mut(&file) {
+            r.tidy(size);
+        }
+    }
+
+    /// The Graph face is the one drawn for the image on screen.
+    pub(crate) fn graph_on_screen(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| self.graph_shown(s.id.0))
+    }
+
+    /// Ctrl+E: the switch at the top of the Filters section goes to the other side.
+    pub(crate) fn toggle_graph_face(&mut self) {
+        self.graph_face = !self.graph_face;
+    }
+
+    /// The Graph face is the one drawn for a file: the switch says Graph, or its filters are a
+    /// graph.
+    pub(crate) fn graph_shown(&self, file: u64) -> bool {
+        self.graph_face || self.is_graph(file)
+    }
+
+    /// The keys of the files whose filters are a graph this session, for the mark on their tiles.
+    /// Made again only when a recipe has changed.
+    pub(crate) fn graph_files(&self) -> HashSet<u64> {
+        let mut stamps: Vec<(u64, u64)> = self.recipes.iter().map(|(file, r)| (*file, r.stamp())).collect();
+        stamps.sort_unstable();
+        let mut cache = self.graph_marks.borrow_mut();
+        if cache.0 != stamps {
+            cache.1 = self.recipes.iter().filter(|(_, r)| r.is_graph()).map(|(file, _)| *file).collect();
+            cache.0 = stamps;
+        }
+        cache.1.clone()
+    }
+
     /// The picture goes to what `out` leads to: the end of the branch it is on, followed as the
     /// list on screen goes at a fork. That is the channel's own end, or what the recipe shows
     /// instead. The box is selected if it is on the list now on screen (its start is the Original
     /// row). With None the picture goes back to the channel's own end. For the image on screen.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn look_at(&mut self, file: u64, out: Option<OutRef>) {
         let Some(src) = self.source.as_ref().filter(|s| s.id.0 == file) else { return };
         let k = (file, src.id.1);
@@ -868,5 +934,104 @@ mod tests {
         }
         j.p.set_recipe(1, bare);
         assert!(j.p.recipe(1).unwrap().shown().is_none());
+    }
+
+    #[test]
+    fn a_box_deleted_on_the_canvas_takes_what_reads_it_with_it_and_the_file_box_stays() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        // The Bin in the middle of the line: Median reads what Bin read, and the line ends there.
+        j.p.look_at(1, Some(j.out(j.median)));
+        j.p.remove_box(1, j.bin);
+        assert!(j.p.recipe(1).unwrap().graph().node(BoxId(j.bin)).is_none());
+        assert_eq!(j.p.rows(k).iter().map(|r| r.id).collect::<Vec<_>>(), [j.gaussian, j.median]);
+        // The box at the end: the picture goes to what it read.
+        j.p.remove_box(1, j.median);
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&j.out(j.gaussian)));
+        // The Maths box that joins two channels goes with the wires from it.
+        let wires = j.p.recipe(1).unwrap().graph().wires().len();
+        j.p.remove_box(1, j.maths.node.0);
+        assert!(j.p.recipe(1).unwrap().graph().wires().len() < wires);
+        // Nothing is done for the file's box, or for a box that isn't there.
+        let file = file_box(j.p.recipe(1).unwrap()).unwrap();
+        let nodes = j.p.recipe(1).unwrap().graph().nodes().len();
+        j.p.remove_box(1, file.0);
+        j.p.remove_box(1, 12345);
+        j.p.remove_box(9, j.gaussian);
+        assert_eq!(j.p.recipe(1).unwrap().graph().nodes().len(), nodes);
+    }
+
+    #[test]
+    fn a_box_moved_or_resized_is_no_change_to_the_filters_and_tidy_leaves_the_boxes_unplaced() {
+        let mut j = Joined::new();
+        let stamp = j.p.recipe(1).unwrap().stamp();
+        assert!(!j.p.recipe(1).unwrap().arranged());
+        j.p.set_box_size(1, j.gaussian, 0);
+        assert_eq!(j.p.recipe(1).unwrap().graph().node(BoxId(j.gaussian)).unwrap().size, 0);
+        assert!(!j.p.recipe(1).unwrap().arranged(), "a size is not a place");
+        j.p.tidy_boxes(1, &|n| [100.0, if n.size == 0 { 26.0 } else { 80.0 }]);
+        let places: Vec<[f32; 2]> = j.p.recipe(1).unwrap().graph().nodes().iter().map(|n| n.pos).collect();
+        assert!(places.windows(2).any(|w| w[0] != w[1]));
+        assert!(!j.p.recipe(1).unwrap().arranged());
+        j.p.move_box(1, j.median, [5.0, 6.0]);
+        assert_eq!(j.p.recipe(1).unwrap().graph().node(BoxId(j.median)).unwrap().pos, [5.0, 6.0]);
+        assert!(j.p.recipe(1).unwrap().arranged());
+        // None of it changed the filters.
+        assert_eq!(j.p.recipe(1).unwrap().stamp(), stamp);
+        // A box that isn't there, or a file that isn't: nothing happens.
+        j.p.move_box(1, 999, [1.0, 1.0]);
+        j.p.set_box_size(2, j.median, 0);
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn each_graph_the_dev_build_can_put_on_an_image_is_a_graph_with_every_wire_on_an_output() {
+        use super::super::canvas::sample::shapes_of;
+        use crate::filters::asking::Source;
+        use fsb_engine::layers::Plane;
+        // (name, boxes, wires)
+        for (name, boxes, wires) in [("mix", 2, 2), ("bands", 4, 5), ("branches", 4, 3)] {
+            let mut p = panel();
+            let names = ["HAADF".to_string(), "BF".to_string()];
+            p.know_channels(1, &names);
+            let info = ImageInfo { w: 8, h: 6, scale: Some(0.1), unit: "nm".into(), channels: names.to_vec(), ..Default::default() };
+            p.source = Some(Arc::new(Source { id: (1, 0, 0), version: 0, info, plane: Plane::new(8, 6, vec![0.0; 48]), path: Default::default(), frames: 1 }));
+            p.graph_demo(name, (1, 0));
+            let r = p.recipe(1).unwrap();
+            assert!(r.is_graph(), "{name}");
+            assert_eq!((r.graph().nodes().len(), r.graph().wires().len()), (boxes, wires), "{name}");
+            assert!(r.graph().broken(&shapes_of(r.graph())).is_empty(), "{name}: a wire from an output that is not there");
+            assert_eq!(p.is_graph(1), p.graph_files().contains(&1));
+        }
+        // A name it does not know changes nothing.
+        let mut p = panel();
+        p.graph_demo("nothing", (1, 0));
+        assert!(p.recipe(1).is_none_or(|r| !r.is_graph()));
+    }
+
+    #[test]
+    fn the_face_drawn_is_the_switch_or_a_graph_and_a_graph_is_marked() {
+        let mut j = Joined::new();
+        let lines = seven(&j.p);
+        j.p.replace_list((2, 0), lines);
+        let p = &mut j.p;
+        // File 1 is a graph (a Maths box joins its channels), file 2 is lines.
+        assert!(p.graph_shown(1) && !p.graph_shown(2) && !p.graph_shown(3));
+        p.graph_face = true;
+        assert!(p.graph_shown(2) && p.graph_shown(3), "the switch says Graph");
+        p.toggle_graph_face();
+        assert!(!p.graph_face && p.graph_shown(1), "a graph is drawn as one whatever it says");
+        // The mark is on the graph's file only, and is not worked out again while nothing changes.
+        assert_eq!(p.graph_files(), HashSet::from([1]));
+        let before = p.graph_marks.borrow().0.clone();
+        assert_eq!(p.graph_files(), HashSet::from([1]));
+        assert_eq!(p.graph_marks.borrow().0, before);
+        // It goes when the graph does: with the Maths box and the line after it gone, the file
+        // has its box alone.
+        for id in [j.median, j.bin, j.gaussian, j.maths.node.0] {
+            p.remove_box(1, id);
+        }
+        assert!(!p.graph_shown(1));
+        assert!(p.graph_files().is_empty());
     }
 }

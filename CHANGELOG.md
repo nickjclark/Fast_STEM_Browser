@@ -4,6 +4,18 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Filters: Nodes is now **Graph** (Ctrl+E switches between List and Graph): the file's box with
+  a dot for each channel and each filter a box with inputs down the left and outputs down the
+  right, joined by wires coloured by what they carry. Drag the empty canvas to pan, wheel to zoom,
+  Fit and Tidy, an arrow on each box to show its title only or its picture, an eye and ×, and
+  boxes can be dragged. Click a box or an output's name and the picture shows it. After a click on
+  the canvas the arrow keys do not change the image.
+- A file whose filters are a branch or a box that joins shows as Graph with List greyed, and its
+  thumbnail carries a small graph mark.
+- The right column can be dragged as wide as the window allows. With Graph and 640 points of
+  width, the canvas takes the column's height and Info, the FFT and Display stand beside it.
+- With a box that joins channels on screen the channel picker no longer asks for a channel by
+  itself, which left the image on no channel.
 - Strain (GPA) picks its own two spots on the FFT (+ Spots, + Hexagon, + Rectangle), shown beside
   the image; it no longer needs an FFT peak mask below it. Old lists take that mask's lattice.
 - FFT peak mask (Bragg): every lattice, spot and box has an on/off switch, and so has The rest

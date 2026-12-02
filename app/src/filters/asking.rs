@@ -103,10 +103,14 @@ impl Asking {
         Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures: vec![Picture { asks, frame: self.src.id.2, on_screen }], small: Vec::new(), settled }
     }
 
+    /// What every output of the graph will be ([`Graph::shapes`]).
+    pub(super) fn shapes(&self) -> Arc<Vec<(OutRef, OutputDef, Shape)>> {
+        self.shapes.get_or_init(|| Arc::new(self.graph.shapes(&*self.files, Some(&self.file)))).clone()
+    }
+
     /// The outputs of the graph with what each will be, `end` among them shown.
     pub(super) fn shows(&self, end: Option<OutRef>) -> Shows {
-        let shapes = self.shapes.get_or_init(|| Arc::new(self.graph.shapes(&*self.files, Some(&self.file)))).clone();
-        Shows::new((self.src.id.0, self.src.id.1), self.own.clone(), end, self.graph.clone(), shapes)
+        Shows::new((self.src.id.0, self.src.id.1), self.own.clone(), end, self.graph.clone(), self.shapes())
     }
 
     /// The whole image an output will be, at full size ([`Shows::info_of`]).

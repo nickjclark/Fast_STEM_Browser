@@ -75,6 +75,7 @@ Keys:
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand (and whether it is for all images like it). Each image keeps its own history until the viewer closes; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
+| Ctrl+E | Switch the Filters between List and Graph |
 | Ctrl+A | Tick every file the browser shows: after the filter box or the metadata filter (Pixel size, say), all those files |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
@@ -1257,11 +1258,29 @@ changed.
   filter it reads, or with that filter deleted, it reads its own input instead.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
-- **List or Nodes**, at the top: the same stack as boxes, the original at the bottom and the
-  result at the top. A wire on the left runs from each box a filter also reads (Mask's Apply
-  to, Blend's With, Patch-PCA's Patches from) into that filter. Click a box to select it, as a
-  row; the eye and × work as in the list. The selected filter's settings are under the boxes, as
-  in its row. Filters are moved in the list.
+- **List or Graph**, at the top of the section (Ctrl+E switches): Graph shows the file's filters
+  as boxes joined by wires. The file's box has a dot for each channel; every other box has its
+  inputs down the left and its outputs down the right, and each wire is coloured by what it
+  carries. A series has a second ring on its dot. A wire from an output the file no longer has is
+  dashed. A box says **Not wired** where an input it needs has no wire, and a box that could not
+  run gives the reason in red.
+  - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
+    press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
+    feeds it. **Add** lists the filters, as the Filters menu does.
+  - The arrow on a box's title steps it between its title only and its picture. The eye switches
+    the box off; × deletes it. Drag a box to move it; until one is moved the boxes are laid out
+    for you.
+  - Click a box to select it, as its row would be: the picture shows it, with the comparison
+    views for it. Click an output's name to show that output. A click on the empty canvas leaves
+    the selection alone; Esc deselects.
+  - After a click on the canvas the arrow keys stay with it and do not change the image; click the
+    browser and they browse again.
+  - The right column can be dragged wide. Wide enough (640 points), the canvas takes its whole
+    height and Info, the FFT and Display stand beside it; narrower, they stay above it and the
+    canvas has the list's place.
+  - The switch is for the whole program, not for each file. A file whose filters are more than
+    lines (a branch, a box that joins) shows as Graph whatever the switch says, with List greyed,
+    and its thumbnail in the browser carries a small graph mark.
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
   at the next start. A saved stack can't yet be put on another file.

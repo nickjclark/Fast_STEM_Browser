@@ -20,6 +20,13 @@ pub(crate) mod overlays;
 pub(crate) mod region;
 
 /// A shorter name for a filter group, for the bar.
+/// The channel the picker was given: `ch` is the one it shows (none, `usize::MAX`, while what is
+/// shown comes from a box that joins channels) or the one clicked in its menu. None when nothing
+/// was picked.
+fn picked_channel(lit: Option<usize>, ch: usize) -> Option<usize> {
+    (ch != usize::MAX && Some(ch) != lit).then_some(ch)
+}
+
 fn short_group(group: &str) -> &str {
     match group {
         "Background and scan" => "Background",
@@ -193,7 +200,7 @@ impl App {
                 ui.selectable_value(&mut ch, k, n);
             }
         });
-        if Some(ch) != lit {
+        if let Some(ch) = picked_channel(lit, ch) {
             self.set_channel(ch);
         }
     }
@@ -241,5 +248,23 @@ impl App {
         let (_, small) = self.parts();
         let slot = self.pic.slots.slot("small pane");
         self.draw_part(ui, rect, small, false, slot, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picked_channel;
+
+    #[test]
+    fn the_channel_picker_changes_the_channel_only_when_one_is_picked() {
+        // A channel lit and no other picked: nothing.
+        assert_eq!(picked_channel(Some(2), 2), None);
+        // Another picked.
+        assert_eq!(picked_channel(Some(2), 4), Some(4));
+        // No channel lit (a box that joins channels is shown) and none picked: nothing, and the
+        // image stays on its channel.
+        assert_eq!(picked_channel(None, usize::MAX), None);
+        // No channel lit and one picked, even the one the image is on: go to its end.
+        assert_eq!(picked_channel(None, 0), Some(0));
     }
 }
