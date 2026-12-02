@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::lattice::LatticeKind;
-use crate::layers::{self, Channels, Cx, Filter, FilterError, ImageInfo, Kind, Layer, NoChannels, ParamDef, Params, Plane, Quality, Registry, Stop, Unit, Value, bragg, geometry};
+use crate::layers::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, Layer, NoChannels, ParamDef, Params, Plane, Quality, Registry, Stop, Unit, Value, bragg, geometry};
 
 fn info() -> ImageInfo {
     ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() }
@@ -364,6 +364,34 @@ fn a_row_moves_and_a_side_wire_that_would_make_a_loop_is_dropped() {
     assert_eq!(rows(&g, &result(id(0))), vec![id(1), id(2), id(0)]);
 }
 
+/// The image each switched-on layer works on, then the image after the last, as each filter says
+/// it changes the size: what the graph's sizes are checked against.
+fn by_filters(layers: &[Layer], src: &ImageInfo) -> Vec<ImageInfo> {
+    let mut out = vec![src.clone()];
+    for l in layers.iter().filter(|l| l.on) {
+        let cur = out.last().unwrap();
+        out.push(l.filter.output_info(&l.params, cur).unwrap_or_else(|| cur.clone()));
+    }
+    out
+}
+
+/// A point at one of those levels at another, through each filter's own map.
+fn between(layers: &[Layer], src: &ImageInfo, from: usize, to: usize, p: [f64; 2]) -> [f64; 2] {
+    let on: Vec<&Layer> = layers.iter().filter(|l| l.on).collect();
+    let all = by_filters(layers, src);
+    let mut q = p;
+    if from <= to {
+        for j in from..to {
+            q = on[j].filter.map_point(&on[j].params, &all[j], q, false);
+        }
+    } else {
+        for j in (to..from).rev() {
+            q = on[j].filter.map_point(&on[j].params, &all[j], q, true);
+        }
+    }
+    q
+}
+
 fn same_size(shape: &Shape, want: &ImageInfo) -> bool {
     matches!(shape, Shape::Image { info, frames: 1, .. } if (info.w, info.h, info.scale, &info.unit) == (want.w, want.h, want.scale, &want.unit))
 }
@@ -388,7 +416,7 @@ fn sizes_through_a_crop_a_bin_and_a_rotation_are_those_of_the_list() {
     let files = Named(vec![(1, vec!["HAADF", "BF"])]);
     let shapes = g.shapes(&files, Some(&file(1)));
     let shape = |o: &OutRef| &shapes.iter().find(|s| s.0 == *o).unwrap().2;
-    let want = layers::infos(&layers, &info());
+    let want = by_filters(&layers, &info());
     assert_eq!(want.len(), 6);
     assert!((want[5].w, want[5].h) != (64, 48) && want[5].scale == Some(1.0));
     assert!(same_size(shape(&channel), &want[0]));
@@ -421,7 +449,7 @@ fn a_point_is_carried_between_two_outputs_as_between_two_levels_of_the_list() {
     for from in 0..=on.len() {
         for to in 0..=on.len() {
             let got = g.map_point(&shapes, &level(from), &level(to), p).unwrap();
-            let want = layers::map_between(&layers, &info(), from, to, p);
+            let want = between(&layers, &info(), from, to, p);
             assert!(close(got, want), "{from} to {to}: {got:?}, not {want:?}");
         }
     }
@@ -434,7 +462,7 @@ fn a_point_is_carried_between_two_outputs_as_between_two_levels_of_the_list() {
     let other_end = g.add_chain(channel.clone(), &other);
     let shapes = g.shapes(&files, Some(&file(1)));
     let got = g.map_point(&shapes, &level(5), &other_end, p).unwrap();
-    let want = layers::map_between(&other, &info(), 0, 2, layers::map_between(&layers, &info(), 5, 0, p));
+    let want = between(&other, &info(), 0, 2, between(&layers, &info(), 5, 0, p));
     assert!(close(got, want), "{got:?}, not {want:?}");
     let back = g.map_point(&shapes, &other_end, &level(5), got).unwrap();
     assert!(close(back, p), "{back:?}");

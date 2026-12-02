@@ -408,10 +408,8 @@ impl Compare {
     }
 
     /// Take in a comparison from the engine: Before, After and their difference, each an image
-    /// with its statistics. `rect` is the region a preview covers, `None` for the whole image
-    /// (each version's own, whatever its size).
-    #[allow(clippy::too_many_arguments)]
-    pub fn take(&mut self, probe: Probe, sides: [Option<Came>; 3], full: bool, rect: Option<[usize; 4]>, step: usize, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
+    /// with its statistics and the part of itself it covers.
+    pub fn take(&mut self, probe: Probe, sides: [Option<Came>; 3], full: bool, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
         if Some(probe) != self.probe {
             return;
         }
@@ -427,7 +425,7 @@ impl Compare {
             };
             let plane = image.frame(0);
             let stats = Stats { sorted: Arc::new(st.sorted), hist: Arc::new(st.hist), hist_range: st.hist_range };
-            let rect = rect.unwrap_or([0, 0, info.w, info.h]);
+            let (rect, step) = (image.part.rect, image.part.step);
             let s = &mut self.sides[i];
             s.info = Some(info.clone());
             if !full {
@@ -545,9 +543,9 @@ mod tests {
         // Before a bin, 2 x 2 at 0.1 nm; after it, 1 x 1 at 0.2 nm.
         let small = |key: u64| came(key, 7.0, ImageInfo { w: 1, h: 1, scale: Some(0.2), unit: "nm".into(), ..Default::default() });
         let both = || [side(1), small(2), None];
-        c.take(P, both(), false, None, 1, &raw, 0, 1 << 63);
+        c.take(P, both(), false, &raw, 0, 1 << 63);
         assert_eq!(c.sides[1].preview.as_ref().unwrap().rect, [0, 0, 1, 1], "a whole preview in its own pixels");
-        c.take(P, both(), true, None, 1, &raw, 0, 1 << 63);
+        c.take(P, both(), true, &raw, 0, 1 << 63);
         assert!(c.no_residual);
         for s in &mut c.sides[..2] {
             let l = s.pending.clone().unwrap();
@@ -584,9 +582,9 @@ mod tests {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
         c.set_probe(Some(P));
-        c.take(P, compared(), false, None, 1, &raw, 0, 1 << 63);
+        c.take(P, compared(), false, &raw, 0, 1 << 63);
         assert_eq!(c.state_of(Which::After, HERE), SideState::Preview);
-        c.take(P, compared(), true, None, 1, &raw, 0, 1 << 63);
+        c.take(P, compared(), true, &raw, 0, 1 << 63);
         let s = &mut c.sides[1];
         assert!(s.preview.is_some(), "dropped before the result reached the GPU");
         assert!(s.full.is_none());
@@ -602,8 +600,8 @@ mod tests {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
         c.set_probe(Some(P));
-        c.take(P, compared(), true, None, 1, &raw, 0, 1 << 63);
-        c.take(P, compared(), false, None, 1, &raw, 0, 1 << 63);
+        c.take(P, compared(), true, &raw, 0, 1 << 63);
+        c.take(P, compared(), false, &raw, 0, 1 << 63);
         let s = &mut c.sides[1];
         let l = s.pending.clone().unwrap();
         s.land(l);
@@ -615,7 +613,7 @@ mod tests {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
         c.set_probe(Some(P));
-        c.take(P, compared(), false, None, 1, &raw, 0, 1 << 63);
+        c.take(P, compared(), false, &raw, 0, 1 << 63);
         assert_eq!(c.state_of(Which::After, (5, 0, 1)), SideState::Previous);
         c.set_probe(Some(Probe { before: 2, after: 3 }));
         assert_eq!(c.state_of(Which::After, HERE), SideState::Previous);
