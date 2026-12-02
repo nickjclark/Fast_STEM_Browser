@@ -743,13 +743,14 @@ pub(crate) fn nm_of(s: &Loaded) -> Option<f64> {
 /// What Residual says across a crop, bin or rotate.
 pub(crate) const NO_RESIDUAL: &str = "none across a size change";
 
-/// The view a filter opens on when its layer is selected ([`Filter::opens_on`]).
+/// The view a filter opens on when its layer is selected: After, except Crop and Rotate, whose
+/// rectangle is drawn on their input. Set aside: the view each filter asks for
+/// ([`Filter::opens_on`]: Split image, Split FFT or Residual), as Residual for Background flatten
+/// was odd to open on.
 pub(crate) fn opens_on(f: &dyn Filter) -> ViewMode {
     match f.opens_on() {
-        OpensOn::Beside => ViewMode::SplitImage,
-        OpensOn::BesideFft => ViewMode::SplitFft,
-        OpensOn::Removed => ViewMode::Residual,
-        OpensOn::After => ViewMode::After,
+        OpensOn::Beside if matches!(f.id(), "crop" | "rotate") => ViewMode::SplitImage,
+        _ => ViewMode::After,
     }
 }
 
@@ -876,26 +877,10 @@ mod tests {
     }
 
     #[test]
-    fn every_filter_opens_on_a_view_and_its_choice_is_deliberate() {
-        let reg = fsb_engine::layers::Registry::builtin();
-        for (_, fs) in reg.grouped() {
-            for f in fs {
-                let m = opens_on(f.as_ref());
-                // Only these keep After: Bragg (its own layout) and outputs of another quantity.
-                if m == ViewMode::After {
-                    assert!(["bragg", "gpa", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
-                }
-            }
-        }
-        // The list the window kept before each filter said for itself.
-        for f in &reg.filters {
-            let was = match f.id() {
-                "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" | "crop" | "bin" | "rotate" => ViewMode::SplitImage,
-                "fft" | "fourier_noise" => ViewMode::SplitFft,
-                "flatten" => ViewMode::Residual,
-                _ => ViewMode::After,
-            };
-            assert_eq!(opens_on(f.as_ref()), was, "{}", f.id());
+    fn every_filter_opens_on_after_but_crop_and_rotate() {
+        for f in &fsb_engine::layers::Registry::builtin().filters {
+            let want = if ["crop", "rotate"].contains(&f.id()) { ViewMode::SplitImage } else { ViewMode::After };
+            assert_eq!(opens_on(f.as_ref()), want, "{}", f.id());
         }
     }
 
