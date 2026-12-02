@@ -316,7 +316,7 @@ impl Capture {
         let others = if if_exists == IfExists::Refuse { IfExists::KeepBoth } else { if_exists };
         outs.each
             .into_iter()
-            .map(|(out, tail)| {
+            .map(|(out, tail, _)| {
                 let mut q = r.clone();
                 // The row's Output changed as the Filters panel changes it.
                 let mut params = layers[i].params.clone();
@@ -416,6 +416,34 @@ pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe
         out.push(RecipeLayer { filter: l.filter.id().to_string(), on: l.on, settings, about: l.filter.about() });
     }
     Ok(Recipe { layers: out })
+}
+
+/// The filters in a saved file's record ([`recipe_of`]) as layers for an image `info`: each
+/// setting by its name, one the record lacks at its default, and settings stored by an earlier
+/// version made into what they mean now ([`Filter::upgrade`](crate::layers::Filter::upgrade)).
+/// A filter that is no longer there, or a setting of the wrong kind, is refused.
+pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &ImageInfo) -> Result<Vec<Layer>, String> {
+    let mut out = Vec::with_capacity(recipe.layers.len());
+    for r in &recipe.layers {
+        let (filter, renamed) = reg.by_name(&r.filter).ok_or_else(|| format!("No filter \"{}\"", r.filter))?;
+        let mut layer = Layer::new(filter.clone(), info);
+        for (i, v) in renamed {
+            layer.params[i] = v;
+        }
+        for (d, p) in filter.params(info).iter().zip(layer.params.iter_mut()) {
+            let Some(v) = r.settings.get(&d.key()) else { continue };
+            *p = match (v, &*p) {
+                (RecipeValue::Num(x), LayerValue::Num(_)) => LayerValue::Num(*x),
+                (RecipeValue::Choice(c), LayerValue::Choice(_)) => LayerValue::Choice(*c),
+                (RecipeValue::Weights(w), LayerValue::Weights(_)) => LayerValue::Weights(w.clone()),
+                _ => return Err(format!("{}: \"{}\" is not the kind of setting it was", filter.name(), d.key())),
+            };
+        }
+        filter.upgrade(&mut layer.params);
+        layer.on = r.on;
+        out.push(layer);
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- what the source file says
@@ -1398,6 +1426,48 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_record_of_filters_comes_back_and_old_bragg_settings_mean_what_they_did() {
+        use crate::lattice::LatticeKind;
+        use crate::layers::bragg::{self, Object};
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let lattice = |f: f64, keep: bool| Object::lattice(LatticeKind::Rectangular, [[f, 0.0], [0.0, f]], 1, keep);
+        let old = vec![lattice(0.1, true), Object::spot([0.3, 0.1], false), lattice(0.15, false)];
+        let LayerValue::Weights(w) = bragg::to_value(&old) else { unreachable!() };
+        // As a file saved before the switches stored it: Output was Lattice 2.
+        let text = serde_json::json!({"recipe_version": 2, "layers": [
+            {"filter": "gaussian", "on": true, "settings": {"sigma": {"num": 1.5}}},
+            {"filter": "bragg", "on": false, "settings": {"aperture": {"num": 6.0}, "apertures": {"weights": w}, "softness": {"num": 0.25}, "output": {"choice": 2}}},
+        ]});
+        let recipe = Recipe::from_json(&text).unwrap();
+        let layers = layers_of_recipe(&recipe, &reg, &info).unwrap();
+        assert_eq!((layers[0].filter.id(), layers[1].filter.id(), layers[1].on), ("gaussian", "bragg", false));
+        let v = &layers[1].params;
+        assert_eq!((v[bragg::RADIUS].num(), v[bragg::SOFT].num(), v[bragg::OUTPUT].choice()), (6.0, 0.25, 0));
+        assert_eq!(bragg::objects(&v[bragg::OBJECTS]).iter().map(|o| o.on).collect::<Vec<_>>(), [false, false, true]);
+        assert!(!bragg::rest_on(&v[bragg::OBJECTS]));
+        // Old The rest: only the rest on.
+        let mut rest = recipe.clone();
+        rest.layers[1].settings.insert("output".into(), RecipeValue::Choice(5));
+        let v = &layers_of_recipe(&rest, &reg, &info).unwrap()[1].params;
+        assert!(bragg::objects(&v[bragg::OBJECTS]).iter().all(|o| !o.on) && bragg::rest_on(&v[bragg::OBJECTS]));
+        // Saved now, it comes back as it was.
+        let mut now = Layer::new(reg.get("bragg").unwrap(), &info);
+        now.params[bragg::OBJECTS] = bragg::with_rest(&old, true);
+        let (mut g, f) = Graph::of_file(crate::graph::FileSpec::Follow);
+        let end = g.add_chain(OutRef::new(f, "HAADF"), std::slice::from_ref(&now));
+        let back = layers_of_recipe(&recipe_of(&g, &end, &info).unwrap(), &reg, &info).unwrap();
+        assert_eq!(back[0].params, now.params);
+        // A filter that has gone, or a setting of another kind, is refused.
+        let mut gone = recipe.clone();
+        gone.layers[0].filter = "no_such_filter".into();
+        assert!(layers_of_recipe(&gone, &reg, &info).is_err());
+        let mut wrong = recipe;
+        wrong.layers[0].settings.insert("sigma".into(), RecipeValue::Choice(1));
+        assert!(layers_of_recipe(&wrong, &reg, &info).is_err());
+    }
+
+    #[test]
     fn each_bragg_output_is_a_file_of_its_own() {
         use crate::lattice::LatticeKind;
         use crate::layers::bragg;
@@ -1413,7 +1483,7 @@ mod tests {
         let names: Vec<String> = rs.iter().map(|r| r.path.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(names, ["dir/out.tif", "dir/out_lattice1.tif", "dir/out_lattice2.tif", "dir/out_rest.tif"]);
         let outputs: Vec<usize> = rs.iter().map(|r| r.graph.list(&r.out)[1].params[bragg::OUTPUT].choice()).collect();
-        assert_eq!(outputs, [0, 1, 2, bragg::OUTPUT_REST]);
+        assert_eq!(outputs, [0, bragg::lattice_output(1), bragg::lattice_output(2), bragg::OUTPUT_REST]);
         // Each saves the output it chose: the list ends where the Bragg row now leaves.
         let leaves: Vec<String> = rs.iter().map(|r| r.out.output.clone()).collect();
         assert_eq!(leaves.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{leaves:?}");

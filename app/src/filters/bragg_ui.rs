@@ -631,7 +631,7 @@ impl App {
             let c = colours[obj];
             let r = rs_all[obj];
             // Removed apertures are on screen only.
-            let kept = list[obj].keep;
+            let kept = list[obj].on;
             let mut k = (r * f.per_freq()) as f32 * 0.7;
             if list[obj].shape == Shape::Box {
                 let h = list[obj].g[1];
@@ -771,12 +771,12 @@ impl App {
                         fit = Some(i);
                     }
                 }
-                if ui.selectable_label(obj.keep, small("Keep".into())).clicked() && !obj.keep {
-                    obj.keep = true;
+                if ui.selectable_label(obj.on, small("Keep".into())).clicked() && !obj.on {
+                    obj.on = true;
                     edited = true;
                 }
-                if ui.selectable_label(!obj.keep, small("Remove".into())).clicked() && obj.keep {
-                    obj.keep = false;
+                if ui.selectable_label(!obj.on, small("Remove".into())).clicked() && obj.on {
+                    obj.on = false;
                     edited = true;
                 }
                 if matches!(obj.shape, Shape::Lattice(_)) && ui.add(fit_button("Fit")).clicked() {
@@ -859,7 +859,7 @@ impl App {
                     let second = matches!(x.shape, Shape::Lattice(_));
                     vec![(n + 1).to_string(), shape_name(x.shape).into(), (d * per_px).to_string(), ang.to_string(),
                          if second { (d2 * per_px).to_string() } else { String::new() }, if second { ang2.to_string() } else { String::new() },
-                         if second { x.order.to_string() } else { String::new() }, if x.keep { "keep".into() } else { "remove".into() }]
+                         if second { x.order.to_string() } else { String::new() }, if x.on { "keep".into() } else { "remove".into() }]
                 }).collect();
                 let (s1, s2) = (format!("spacing 1 ({unit})"), format!("spacing 2 ({unit})"));
                 let text = crate::out::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "keep or remove"], &rows);
@@ -879,7 +879,7 @@ impl App {
         let Some(i) = self.layers.rows(o.k).iter().position(|l| l.id == o.id) else { return };
         let mut copy = fsb_engine::layers::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
-        copy.params[OBJECTS] = bragg::swapped(&o.vals[OBJECTS]);
+        copy.params[OBJECTS] = bragg::flipped(&o.vals[OBJECTS]);
         let id = self.layers.insert_row(o.k, copy, i + 1);
         self.layers.set_selection(vec![id]);
         self.layers.dirty = true;

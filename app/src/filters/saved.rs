@@ -104,8 +104,9 @@ pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Optio
                 return None;
             }
             let params = saved.iter().zip(&defs).map(|(j, d)| value_from(j, &d.kind, &d.default)).collect::<Option<Vec<_>>>()?;
-            let mut layer = Layer::new(filter, info);
+            let mut layer = Layer::new(filter.clone(), info);
             layer.params = params;
+            filter.upgrade(&mut layer.params);
             layer.on = l["on"].as_bool()?;
             Some(layer)
         })

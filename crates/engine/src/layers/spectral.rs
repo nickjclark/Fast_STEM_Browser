@@ -814,12 +814,7 @@ pub fn bragg_mask_with(prep: &FourierPrep, src: &[f32], keep: &[Aperture], remov
         return Ok(src.to_vec());
     }
     if keep.is_empty() {
-        // Only removing: take away exactly what keeping those spots gives, apart from the mean.
-        // Filtering with the mask (1 - discs) instead would leave a few percent of each spot in
-        // the smooth part that is put back unfiltered.
-        let taken = bragg_mask_with(prep, src, remove, &[], soft, bins, stop)?;
-        let mean = (src.par_iter().map(|v| *v as f64).sum::<f64>() / src.len().max(1) as f64) as f32;
-        return Ok(src.par_iter().zip(&taken).map(|(a, t)| a - (t - mean)).collect());
+        return bragg_take_out_with(prep, src, remove, &[], soft, bins, stop);
     }
     let b = &prep.b;
     let (nx, bh) = (b.w / 2 + 1, b.h);
@@ -830,6 +825,20 @@ pub fn bragg_mask_with(prep: &FourierPrep, src: &[f32], keep: &[Aperture], remov
     let mask = &mask;
     // Only spots kept: the smooth part holds the background near the edges and is left out.
     b.finish(prep, src, false, stop, |kx, ky, _| mask[kx * bh + ky])
+}
+
+/// The image less what the apertures in `out` cover, apart from where those in `except` cover:
+/// exactly what keeping `out` less `except` gives ([`bragg_mask_with`]) is taken away, apart from
+/// the mean. Filtering with the mask (1 - discs) instead would leave a few percent of each spot in
+/// the smooth part that is put back unfiltered.
+#[allow(clippy::too_many_arguments)]
+pub fn bragg_take_out_with(prep: &FourierPrep, src: &[f32], out: &[Aperture], except: &[Aperture], soft: f64, bins: [f64; 2], stop: &Stop) -> Res<Vec<f32>> {
+    if out.is_empty() {
+        return Ok(src.to_vec());
+    }
+    let taken = bragg_mask_with(prep, src, out, except, soft, bins, stop)?;
+    let mean = (src.par_iter().map(|v| *v as f64).sum::<f64>() / src.len().max(1) as f64) as f32;
+    Ok(src.par_iter().zip(&taken).map(|(a, t)| a - (t - mean)).collect())
 }
 
 /// Stamp a box or polygon, `value` at each bin (in bins of the full image) inside the rectangle
