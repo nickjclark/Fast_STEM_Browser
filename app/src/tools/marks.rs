@@ -6,21 +6,14 @@ use std::sync::Arc;
 
 use fsb_engine::layers::fft_view::{FftImage, Fringes, Pixels, angle_between, angle_deg, fringes_at, line_offsets};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use fsb_engine::Colormap;
 
 use crate::App;
+use crate::colours::{self, Pick, contrast_colours, rgb};
 use crate::picture::fft_pane::{FftView, unit_of};
 use crate::picture::pane::PanZoom;
 use crate::tools::overlays::scene::{Corner, LabelBox, Mark, Marks, Pen, Place, Radius};
 
-/// One colour per mark, so that several can be told apart.
-const COLOURS: [Color32; 6] = [
-    Color32::from_rgb(255, 170, 40),
-    Color32::from_rgb(80, 200, 255),
-    Color32::from_rgb(130, 230, 110),
-    Color32::from_rgb(255, 110, 170),
-    Color32::from_rgb(190, 150, 255),
-    Color32::from_rgb(255, 240, 90),
-];
 /// How close to a mark a click must be to remove it, in screen points.
 const MARK_REACH: f32 = 9.0;
 /// How far from a click to look for a spot, in screen points.
@@ -38,7 +31,9 @@ pub struct Spot {
     /// Cycles per image pixel, as the one of the mirror pair whose angle from the horizontal is
     /// between 0 and 180 degrees, so that the arrow agrees with the angle in its label.
     pub f: [f64; 2],
-    colour: usize,
+    /// The colour chosen for it, or `None` for Auto: its place in the list, in the colours that
+    /// stand out from the FFT's colour map.
+    colour: Option<[u8; 3]>,
     /// Where its ruler is, in image pixels. Set the first time it is drawn.
     at: Option<[f64; 2]>,
     /// The fringes last found under the ruler, for each half of a split, and what they were for.
@@ -57,6 +52,8 @@ pub struct Spots {
     /// The click waiting for an answer, and the image it was on.
     waiting: Option<(u64, (u64, usize))>,
     next_click: u64,
+    /// The menu of a right-clicked mark: which one, and where.
+    menu: Option<(usize, Pos2)>,
 }
 
 impl Spots {
@@ -68,9 +65,16 @@ impl Spots {
         self.sets.get(&image).map_or(&[], |v| v.as_slice())
     }
 
+    /// The colour each mark is drawn in: the one chosen for it, else the k-th of the colours that
+    /// stand out from the colour map `map` and from each other.
+    fn colours(&self, image: (u64, usize), map: Colormap) -> Vec<Color32> {
+        let list = self.of(image);
+        list.iter().zip(contrast_colours(map, list.len())).map(|(k, a)| k.colour.map_or(a, rgb)).collect()
+    }
+
     /// Each mark's frequency and colour.
-    pub fn spots(&self, image: (u64, usize)) -> Vec<([f64; 2], Color32)> {
-        self.of(image).iter().map(|k| (k.f, COLOURS[k.colour])).collect()
+    pub fn spots(&self, image: (u64, usize), map: Colormap) -> Vec<([f64; 2], Color32)> {
+        self.of(image).iter().zip(self.colours(image, map)).map(|(k, c)| (k.f, c)).collect()
     }
 
     pub fn clear(&mut self, image: (u64, usize)) {
@@ -78,12 +82,9 @@ impl Spots {
         self.drag = None;
     }
 
-    fn add(&mut self, image: (u64, usize), f: [f64; 2]) {
+    pub(crate) fn add(&mut self, image: (u64, usize), f: [f64; 2]) {
         let f = if f[1] > 0.0 || (f[1] == 0.0 && f[0] < 0.0) { [-f[0], -f[1]] } else { f };
-        let v = self.sets.entry(image).or_default();
-        // The first colour not in use.
-        let colour = (0..COLOURS.len()).find(|c| !v.iter().any(|m| m.colour == *c)).unwrap_or(v.len() % COLOURS.len());
-        v.push(Spot { f, colour, at: None, found: [None, None] });
+        self.sets.entry(image).or_default().push(Spot { f, colour: None, at: None, found: [None, None] });
     }
 }
 
@@ -119,7 +120,7 @@ fn along(c: [f64; 2], u: [f64; 2], t: f64, s: f64) -> [f64; 2] {
 /// both.
 fn rings(spots: &[([f64; 2], Color32)], mirror: bool) -> Vec<Mark> {
     let signs: &[f64] = if mirror { &[1.0, -1.0] } else { &[1.0] };
-    spots.iter().flat_map(|(f, c)| signs.iter().map(move |sign| Mark::Circle { centre: [sign * f[0], sign * f[1]], radius: Radius::Points(6.0), pen: Pen::plain(1.5, *c) })).collect()
+    spots.iter().flat_map(|(f, c)| signs.iter().map(move |sign| Mark::Circle { centre: [sign * f[0], sign * f[1]], radius: Radius::Points(6.0), pen: Pen::outlined(1.5, *c) })).collect()
 }
 
 /// What each spot is, a line each, and the angle between two.
@@ -183,17 +184,17 @@ fn ruler(out: &mut Marks, f: [f64; 2], colour: Color32, c: [f64; 2], fr: Option<
             let (m0, m1) = (((lo - first) / d).ceil() as i64, ((hi - first) / d).floor() as i64);
             for j in m0..=m1 {
                 let t = first + j as f64 * d;
-                out.keep(Mark::Line { a: along(c, u, t, -pane.reach), b: along(c, u, t, pane.reach), pen: Pen::plain(0.8, tone.gamma_multiply(0.7)) });
+                out.keep(Mark::Line { a: along(c, u, t, -pane.reach), b: along(c, u, t, pane.reach), pen: Pen::outlined(0.8, tone.gamma_multiply(0.7)) });
             }
         }
         for t in line_offsets(fr.phase, d, LINES) {
-            out.keep(Mark::Line { a: along(c, u, t, -LINE_HALF * d), b: along(c, u, t, LINE_HALF * d), pen: Pen::plain(1.4, tone) });
+            out.keep(Mark::Line { a: along(c, u, t, -LINE_HALF * d), b: along(c, u, t, LINE_HALF * d), pen: Pen::outlined(1.4, tone) });
         }
     }
     // The arrow along the wave's direction, always long enough to see.
     let half = (4.5 * d).max(18.0 / pane.zoom as f64);
     let (a, b) = (along(c, u, -half, 0.0), along(c, u, half, 0.0));
-    out.keep(Mark::Arrow { a, b, head: [8.0, 4.0], pen: Pen::plain(1.5, colour) });
+    out.keep(Mark::Arrow { a, b, head: [8.0, 4.0], pen: Pen::outlined(1.5, colour) });
     let mut text = short_label(f, nm_per_px);
     if !show_lines {
         text += "  ·  zoom in to see the lines";
@@ -201,7 +202,7 @@ fn ruler(out: &mut Marks, f: [f64; 2], colour: Color32, c: [f64; 2], fr: Option<
         text += "  ·  off the image";
     }
     let frame = LabelBox { inset: [3.0, 1.0], grow: [6.0, 2.0], rounding: 3.0, shade: 170 };
-    out.keep(Mark::Label { at: b, text, size: 12.0, colour, place: Place::Ahead { from: a, by: 6.0, back: [4.0, 2.0] }, frame });
+    out.keep(Mark::Label { at: b, text, size: 12.0, colour: colours::on_dark(colour), place: Place::Ahead { from: a, by: 6.0, back: [4.0, 2.0] }, frame });
 }
 
 impl App {
@@ -262,13 +263,84 @@ impl App {
 
     /// The marked spots over the FFT, in cycles per image pixel, with the list of what they are.
     pub(crate) fn spot_marks(&self, nm_per_px: Option<f64>) -> Marks {
-        spots_on_fft(&self.marks_image().map_or_else(Vec::new, |i| self.marks.spots(i)), nm_per_px)
+        spots_on_fft(&self.marks_image().map_or_else(Vec::new, |i| self.marks.spots(i, self.fft_map())), nm_per_px)
     }
 
     /// The marked spots over the log-polar FFT, in cycles per image pixel. `list` adds the list
     /// of what they are, which a picture has and the screen has not.
     pub(crate) fn spot_marks_polar(&self, nm_per_px: Option<f64>, list: bool) -> Marks {
-        spots_on_polar(&self.marks_image().map_or_else(Vec::new, |i| self.marks.spots(i)), nm_per_px, list)
+        spots_on_polar(&self.marks_image().map_or_else(Vec::new, |i| self.marks.spots(i, self.fft_map())), nm_per_px, list)
+    }
+
+    /// A right-click on the FFT: if it is on a mark, open the mark's menu and keep the pane's own
+    /// shut. Call before the pane's menu.
+    pub(crate) fn marks_right_fft(&mut self, resp: &egui::Response, v: &FftView, rect: Rect, unit: f64) {
+        let Some(q) = self.marks_right_at(resp) else { return };
+        let i = self.marks_image().and_then(|image| self.marks.of(image).iter().position(|k| [1.0, -1.0].iter().any(|sign| v.to_screen(rect, [sign * k.f[0] * unit, sign * k.f[1] * unit]).distance(q) <= MARK_REACH)));
+        self.marks_open_menu(i, q);
+    }
+
+    /// The same on the log-polar FFT.
+    pub(crate) fn marks_right_polar(&mut self, resp: &egui::Response, v: &crate::picture::polar_view::PolarView, pic: Rect, unit: f64) {
+        let Some(q) = self.marks_right_at(resp) else { return };
+        let i = self.marks_image().and_then(|image| self.marks.of(image).iter().position(|k| Pos2::new(v.x_of(pic, angle_deg(k.f)), v.y_of(pic, (k.f[0].hypot(k.f[1]) * unit).ln())).distance(q) <= MARK_REACH));
+        self.marks_open_menu(i, q);
+    }
+
+    /// The same on the image, over a mark's ruler.
+    pub(crate) fn marks_right_image(&mut self, resp: &egui::Response, view: &PanZoom, rect: Rect) {
+        let Some(q) = self.marks_right_at(resp) else { return };
+        let i = self.marks_image().filter(|_| self.marks.rulers).and_then(|image| self.ruler_at(image, view, rect, q));
+        self.marks_open_menu(i, q);
+    }
+
+    /// Where a right-click not yet used is.
+    fn marks_right_at(&self, resp: &egui::Response) -> Option<Pos2> {
+        if self.measure.took_right || !resp.secondary_clicked() {
+            return None;
+        }
+        resp.interact_pointer_pos()
+    }
+
+    fn marks_open_menu(&mut self, mark: Option<usize>, at: Pos2) {
+        if let Some(i) = mark {
+            self.marks.menu = Some((i, at));
+            self.measure.took_right = true;
+        }
+    }
+
+    /// The menu of a right-clicked mark: Colour and Delete.
+    pub(crate) fn marks_menu(&mut self, ctx: &egui::Context) {
+        let Some((i, at)) = self.marks.menu else { return };
+        let Some(image) = self.marks_image() else {
+            self.marks.menu = None;
+            return;
+        };
+        let Some(current) = self.marks.of(image).get(i).map(|k| k.colour) else {
+            self.marks.menu = None;
+            return;
+        };
+        let auto = contrast_colours(self.fft_map(), i + 1).pop().unwrap_or(Color32::WHITE);
+        let area = egui::Area::new(egui::Id::unique("mark menu")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| egui::Frame::menu(ui.style()).show(ui, |ui| colours::colour_menu(ui, current, auto)).inner);
+        let (pick, _) = area.inner;
+        let outside = ctx.input(|q| q.pointer.any_pressed() && q.pointer.interact_pos().is_some_and(|x| !area.response.rect.contains(x)));
+        match pick {
+            Some(Pick::Colour(c)) => {
+                if let Some(k) = self.marks.sets.get_mut(&image).and_then(|l| l.get_mut(i)) {
+                    k.colour = c;
+                }
+            }
+            Some(Pick::Delete) => {
+                if let Some(list) = self.marks.sets.get_mut(&image) {
+                    list.remove(i);
+                }
+                self.marks.drag = None;
+            }
+            None => {}
+        }
+        if pick.is_some() || outside || ctx.input(|q| q.key_pressed(egui::Key::Escape)) {
+            self.marks.menu = None;
+        }
     }
 
     /// The part of the ruler that picks it up: returns the index of the ruler under the pointer.
@@ -331,10 +403,11 @@ impl App {
             zoom: view.zoom,
             across: self.marks.across,
         };
+        let colours = self.marks.colours(image, self.fft_map());
         let Some(list) = self.marks.sets.get_mut(&image) else { return out };
         let Some(frame) = pixels.frame() else { return out };
         let step = pixels.step.max(1) as f64;
-        for k in list.iter_mut() {
+        for (n, k) in list.iter_mut().enumerate() {
             let f = k.f;
             let find = |c: [f64; 2]| fringes_at(frame, pixels.w, pixels.h, [c[0] / step, c[1] / step], [f[0] * step, f[1] * step]);
             // A ruler not yet placed is in the middle of the view.
@@ -353,7 +426,7 @@ impl App {
                     (c, find(c))
                 }
             };
-            ruler(&mut out, f, COLOURS[k.colour], c, fr, &pane, nm_per_px);
+            ruler(&mut out, f, colours[n], c, fr, &pane, nm_per_px);
         }
         out
     }
@@ -370,18 +443,31 @@ mod tests {
         assert!(!same_spot([0.1, 0.2], [0.2, 0.1], 0.001));
     }
 
+    const COLOURS: [Color32; 6] = [
+        Color32::from_rgb(255, 170, 40),
+        Color32::from_rgb(80, 200, 255),
+        Color32::from_rgb(130, 230, 110),
+        Color32::from_rgb(255, 110, 170),
+        Color32::from_rgb(190, 150, 255),
+        Color32::from_rgb(255, 240, 90),
+    ];
+
     #[test]
-    fn marks_use_a_colour_each_and_free_it_when_removed() {
+    fn marks_take_the_colours_of_the_map_in_order_and_keep_a_chosen_one() {
         let mut m = Spots::new();
         let id = (1, 0);
         m.add(id, [0.1, 0.0]);
         m.add(id, [0.2, 0.05]);
-        assert_eq!((m.of(id)[0].colour, m.of(id)[1].colour), (0, 1));
-        assert_eq!(m.of(id)[1].f, [-0.2, -0.05], "the arrow points the way its angle says");
-        m.sets.get_mut(&id).unwrap().remove(0);
         m.add(id, [0.3, 0.0]);
-        assert_eq!(m.of(id)[1].colour, 0, "the free colour is used again");
+        assert_eq!(m.of(id)[1].f, [-0.2, -0.05], "the arrow points the way its angle says");
         assert!(m.of((2, 0)).is_empty(), "marks belong to their image");
+        let (grey, inferno) = (m.colours(id, Colormap::GREY), m.colours(id, Colormap::INFERNO));
+        assert_eq!(grey, contrast_colours(Colormap::GREY, 3));
+        assert_ne!(grey, inferno, "Auto follows the map");
+        m.sets.get_mut(&id).unwrap()[1].colour = Some([255, 255, 255]);
+        let (grey, inferno) = (m.colours(id, Colormap::GREY), m.colours(id, Colormap::INFERNO));
+        assert_eq!((grey[1], inferno[1]), (Color32::WHITE, Color32::WHITE), "a chosen colour stays");
+        assert_eq!(grey[2], contrast_colours(Colormap::GREY, 3)[2], "the others keep their place");
     }
 
     #[test]
@@ -409,6 +495,7 @@ mod tests {
         for (f, c) in spots {
             for sign in [1.0, -1.0] {
                 let q = v.to_screen(rect, [sign * f[0] * unit, sign * f[1] * unit]);
+                painter.circle_stroke(q, 6.0, Stroke::new(3.5, crate::tools::overlays::shapes::outline_colour(*c)));
                 painter.circle_stroke(q, 6.0, Stroke::new(1.5, *c));
             }
         }
@@ -440,7 +527,7 @@ mod tests {
                     let to = OnScreen { point: &|p| v.to_screen(rect, [p[0] * unit, p[1] * unit]), length: &|u| (u * unit / v.per_point(rect)) as f32, pane: rect };
                     paint_on_screen(painter, &to, spots_on_fft(&SPOTS[..n], nm).all());
                 });
-                assert_eq!(old.len(), [0, 2 + 1 + 1, 4 + 1 + 3][n]);
+                assert_eq!(old.len(), [0, 4 + 1 + 1, 8 + 1 + 3][n]);
                 assert_eq!(new, old, "{n} spots");
             }
         }
@@ -449,11 +536,12 @@ mod tests {
         let at = |pic: Rect, f: [f64; 2]| Pos2::new(v.x_of(pic, angle_deg(f)), v.y_of(pic, (f[0].hypot(f[1]) * 1.7).ln()));
         let old = handed(|painter, pic| {
             for (f, colour) in SPOTS {
+                painter.circle_stroke(at(pic, f), 6.0, Stroke::new(3.5, crate::tools::overlays::shapes::outline_colour(colour)));
                 painter.circle_stroke(at(pic, f), 6.0, Stroke::new(1.5, colour));
             }
         });
         let new = handed(|painter, pic| paint_on_screen(painter, &OnScreen { point: &|f| at(pic, f), length: &|_| 0.0, pane: pic }, spots_on_polar(&SPOTS, None, false).all()));
-        assert_eq!(old.len(), 2);
+        assert_eq!(old.len(), 4);
         assert_eq!(new, old);
         assert_eq!(spots_on_polar(&SPOTS, None, true).kept().len(), 3, "a picture has the list too");
     }
@@ -462,6 +550,10 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn ruler_by_hand(painter: &egui::Painter, rect: Rect, view: &PanZoom, f: [f64; 2], colour: Color32, c: [f64; 2], fr: Option<Fringes>, across: bool, nm_per_px: Option<f64>) {
         let along = |c: [f64; 2], u: [f64; 2], t: f64, s: f64| egui::vec2((c[0] + u[0] * t - u[1] * s) as f32, (c[1] + u[1] * t + u[0] * s) as f32);
+        let line = |a: Pos2, b: Pos2, width: f32, colour: Color32| {
+            painter.line_segment([a, b], Stroke::new(width + 2.0, crate::tools::overlays::shapes::outline_colour(colour)));
+            painter.line_segment([a, b], Stroke::new(width, colour));
+        };
         let size = f[0].hypot(f[1]);
         let (d, u) = (1.0 / size, [f[0] / size, f[1] / size]);
         let gap = d as f32 * view.zoom;
@@ -478,21 +570,21 @@ mod tests {
                 for j in m0..=m1 {
                     let t = first + j as f64 * d;
                     let (a, b) = (view.to_screen(rect, along(c, u, t, -reach)), view.to_screen(rect, along(c, u, t, reach)));
-                    painter.line_segment([a, b], Stroke::new(0.8, tone.gamma_multiply(0.7)));
+                    line(a, b, 0.8, tone.gamma_multiply(0.7));
                 }
             }
             for t in line_offsets(fr.phase, d, LINES) {
                 let (a, b) = (view.to_screen(rect, along(c, u, t, -LINE_HALF * d)), view.to_screen(rect, along(c, u, t, LINE_HALF * d)));
-                painter.line_segment([a, b], Stroke::new(1.4, tone));
+                line(a, b, 1.4, tone);
             }
         }
         let half = (4.5 * d).max(18.0 / view.zoom as f64);
         let (a, b) = (view.to_screen(rect, along(c, u, -half, 0.0)), view.to_screen(rect, along(c, u, half, 0.0)));
-        painter.line_segment([a, b], Stroke::new(1.5, colour));
+        line(a, b, 1.5, colour);
         let dir = (b - a).normalized();
         let side_v = egui::vec2(-dir.y, dir.x);
-        painter.line_segment([b, b - dir * 8.0 + side_v * 4.0], Stroke::new(1.5, colour));
-        painter.line_segment([b, b - dir * 8.0 - side_v * 4.0], Stroke::new(1.5, colour));
+        line(b, b - dir * 8.0 + side_v * 4.0, 1.5, colour);
+        line(b, b - dir * 8.0 - side_v * 4.0, 1.5, colour);
         let mut text = short_label(f, nm_per_px);
         if !show_lines {
             text += "  ·  zoom in to see the lines";

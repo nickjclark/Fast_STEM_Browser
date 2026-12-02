@@ -22,7 +22,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
 use super::filter_ui::FilterUi;
-use super::layer_views::contrast_colours;
+use crate::colours::contrast_colours;
 use super::rows::OpenLayer;
 use super::Touched;
 use crate::App;

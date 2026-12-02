@@ -15,6 +15,8 @@ pub(crate) struct DevArgs {
     pub(crate) scroll_speed: Option<f64>,
     /// Test switch: one of each measurement on the first image shown.
     pub(crate) measure_demo: bool,
+    /// Test switch: a distance, an angle and a line profile on the first image shown, and two marks on its FFT.
+    pub(crate) colour_demo: bool,
     pub(crate) bench_layers: Option<PathBuf>,
     /// Test switch: a fixed graph (`mix`, `bands` or `branches`) put on the first image shown.
     pub(crate) graph_demo: Option<String>,
@@ -82,6 +84,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--scroll-speed" => d.scroll_speed = next.parse().ok(),
         "--screenshot" => d.shot = path(),
         "--measure-demo" => d.measure_demo = true,
+        "--colour-demo" => d.colour_demo = true,
         "--bench-layers" => d.bench_layers = path(),
         "--graph-demo" => d.graph_demo = Some(next.to_string()),
         "--bench-video" => d.bench_video = path(),
@@ -95,7 +98,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
     }
     let takes_value = !matches!(
         opt,
-        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--save-original" | "--save-all" | "--unpaced"
+        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--colour-demo" | "--save-original" | "--save-all" | "--unpaced"
     );
     Ok(Some(usize::from(takes_value)))
 }

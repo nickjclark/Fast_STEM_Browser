@@ -44,10 +44,13 @@ impl App {
     pub(crate) fn image_tools_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
         // The reference area being drawn first (only once Area is chosen), then a measurement,
         // then a ruler on top of the region.
-        self.gpa_reference_input(ui, resp, pane)
+        let used = self.gpa_reference_input(ui, resp, pane)
             || self.measure_input(ui, resp, pane)
             || self.drag_rulers(resp, pane.view, pane.rect, pane.w as f32, pane.h as f32)
-            || self.drag_region(ui, resp, pane.view, pane.rect, pane.w, pane.h, pane.nm_per_px)
+            || self.drag_region(ui, resp, pane.view, pane.rect, pane.w, pane.h, pane.nm_per_px);
+        // A right-click on a ruler, unless a measurement took it.
+        self.marks_right_image(resp, pane.view, pane.rect);
+        used
     }
 
     /// Drawn over the image, in this order. `shown` is `None` while the pane's version has no
