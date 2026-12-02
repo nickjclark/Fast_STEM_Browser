@@ -164,12 +164,12 @@ fn channel_on_select(shown: Option<(u64, usize)>, key: Option<u64>) -> usize {
 
 impl App {
     fn new(ctx: egui::Context, args: Args, cache: Cache, thumbs_dir: PathBuf, uploaded: picture::view::Uploaded, gpu: picture::view::Gpu, t_main: Instant) -> Self {
-        let threads = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2));
+        let threads = fsb_engine::lanes::threads(fsb_engine::lanes::Lane::Idle);
         let c1 = ctx.clone();
         let sched = Scheduler::new(threads, cache, Box::new(move || c1.request_repaint()));
         let prefs = prefs::Prefs::new(&ctx, sched.cache(), thumbs_dir, args.scripted(), args.cache.is_some());
         let c2 = ctx.clone();
-        let loader = Loader::new(args.threads.map_or(3, |n| n.min(3)), 4 << 30, Box::new(move || c2.request_repaint()));
+        let loader = Loader::new(fsb_engine::lanes::cores().min(3), 4 << 30, Box::new(move || c2.request_repaint()));
         // Images read ahead go straight on to the GPU from the loading thread.
         let g = gpu.clone();
         loader.set_hook(Box::new(move |l| g.offer(l)));
@@ -193,7 +193,7 @@ impl App {
             pending: None,
             pending_frames: 0,
             last_switch: None,
-            fft: picture::fft_pane::FftPane::new(&ctx_for_fft, args.threads),
+            fft: picture::fft_pane::FftPane::new(&ctx_for_fft, Some(fsb_engine::lanes::cores())),
             marks: tools::marks::Spots::new(),
             measure: Default::default(),
             hand_scales: Default::default(),
@@ -907,6 +907,7 @@ fn main() -> eframe::Result {
     attach_console();
     let t_main = Instant::now();
     let args = parse_args();
+    fsb_engine::lanes::init(args.threads);
     about::crash_message(!args.scripted());
     fsb_save::set_software(about::version_line());
     // Thumbnails go to disk only with --cache or when turned on in Settings.

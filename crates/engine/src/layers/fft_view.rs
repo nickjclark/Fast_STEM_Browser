@@ -930,7 +930,7 @@ pub struct FftWorker {
 
 impl FftWorker {
     pub fn new(threads: Option<usize>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
-        let cores = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        let cores = threads.unwrap_or_else(crate::lanes::cores);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads((cores / 2).clamp(1, 8))
             .thread_name(|i| format!("fft{i}"))

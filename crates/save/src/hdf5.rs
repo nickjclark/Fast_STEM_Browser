@@ -52,7 +52,7 @@ pub struct Hdf5Options {
 
 impl Default for Hdf5Options {
     fn default() -> Self {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cores = rayon::current_num_threads();
         Hdf5Options {
             compression: Compression::default(),
             if_exists: IfExists::Refuse,

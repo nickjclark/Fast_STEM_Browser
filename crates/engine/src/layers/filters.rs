@@ -974,7 +974,7 @@ impl Mains {
                 // threads for every frame of a video.
                 static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
                 let pool = POOL.get_or_init(|| {
-                    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2);
+                    let threads = crate::lanes::threads(crate::lanes::Lane::Picture);
                     rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("mains-{i}")).start_handler(|_| crate::background_priority(1)).build().ok()
                 });
                 match pool {

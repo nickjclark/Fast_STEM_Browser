@@ -300,7 +300,7 @@ impl App {
 
     /// Threads for saving: half the processor's.
     pub(crate) fn batch_threads(&self) -> usize {
-        let cores = self.args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        let cores = fsb_engine::lanes::cores();
         (cores / 2).max(1)
     }
 

@@ -1522,6 +1522,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "pollster 1.0.3",
+ "rayon",
  "wgpu",
 ]
 

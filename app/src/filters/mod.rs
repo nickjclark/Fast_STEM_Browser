@@ -243,7 +243,7 @@ impl LayerPanel {
         let c = ctx.clone();
         let c2 = ctx.clone();
         // At most half the cores, so the window and everything else stay responsive.
-        let cores = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        let cores = fsb_engine::lanes::cores();
         LayerPanel {
             video: Video::new((cores / 2).max(1), video::default_budget(), Box::new(move || c2.request_repaint())),
             video_key: None,

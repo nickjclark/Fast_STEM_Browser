@@ -179,11 +179,17 @@ impl Session {
                 cmd.env(var, p);
             }
         }
+        // With the threads limited, libtorch is told the same number and the trainer runs below normal priority.
+        let limited = crate::lanes::limited();
+        if let Some(n) = limited {
+            cmd.env("OMP_NUM_THREADS", n.to_string());
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            cmd.creation_flags(CREATE_NO_WINDOW | if limited.is_some() { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
         }
         let mut child = cmd.spawn().map_err(|e| format!("Can't start the trainer: {e}"))?;
         let input = child.stdin.take().ok_or("no input to the trainer")?;
