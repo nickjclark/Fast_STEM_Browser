@@ -224,7 +224,7 @@ mod tests {
         let inputs = [wire(a), wire(b)];
         let v = vec![Value::Choice(op)];
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        let made = Maths.run(&Job { inputs: &inputs, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels }, &mut |_, _| {})?;
+        let made = Maths.run(&Job { inputs: &inputs, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept: &crate::graph::Slot::default(), room: &|_| true }, &mut |_, _| {})?;
         match made.into_iter().next().flatten() {
             Some(Data::Image(i)) => Ok(i),
             _ => panic!("no image"),
@@ -305,7 +305,7 @@ mod tests {
         let inputs = [wires.iter().map(|(i, v)| Wired { data: In::One(Data::Image((*i).clone())), v }).collect::<Vec<_>>()];
         let v = vec![Value::Choice(normalise as usize)];
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-        let made = Mix.run(&Job { inputs: &inputs, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels }, &mut |_, _| {})?;
+        let made = Mix.run(&Job { inputs: &inputs, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept: &crate::graph::Slot::default(), room: &|_| true }, &mut |_, _| {})?;
         match made.into_iter().next().flatten() {
             Some(Data::Image(i)) => Ok(i),
             _ => panic!("no image"),

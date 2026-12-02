@@ -996,6 +996,11 @@ impl Held {
         self.id
     }
 
+    /// The memory this data takes in all: its patterns or maps, its mean pattern and its totals.
+    pub fn held_bytes(&self) -> u64 {
+        self.bytes() + 4 * (self.mean.len() + self.totals.as_ref().map_or(0, |t| t.len())) as u64
+    }
+
     fn n(&self) -> usize {
         self.scan[0] * self.scan[1]
     }

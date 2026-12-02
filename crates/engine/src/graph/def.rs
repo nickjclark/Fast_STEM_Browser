@@ -81,6 +81,37 @@ pub struct Job<'a> {
     /// The other channels of the file the main input came from, for the two filters that read
     /// them directly (Channel mix, Patch-PCA's "All together").
     pub channels: &'a dyn Channels,
+    /// What this box keeps for itself between runs: one for each box in the graph, kept while the
+    /// box is, across changes of its settings. A box checks that what it kept still goes with
+    /// what it is given.
+    pub kept: &'a Slot,
+    /// Whether this many more bytes fit in memory, with some left over. A box that is about to
+    /// make a copy asks first and fails with "Not enough memory" if not.
+    pub room: &'a (dyn Fn(u64) -> bool + Sync),
+}
+
+/// What one box keeps between runs, with the memory it takes.
+#[derive(Default)]
+pub struct Slot(Mutex<Option<(u64, Arc<dyn std::any::Any + Send + Sync>)>>);
+
+impl Slot {
+    /// What is kept, if it is a `T`.
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.0.lock().unwrap().as_ref().and_then(|(_, a)| a.clone().downcast::<T>().ok())
+    }
+    /// Keep `value`, which takes `bytes` of memory, in place of what was kept.
+    pub fn put<T: Send + Sync + 'static>(&self, bytes: u64, value: T) {
+        let old = self.0.lock().unwrap().replace((bytes, Arc::new(value)));
+        drop(old);
+    }
+    pub fn clear(&self) {
+        let old = self.0.lock().unwrap().take();
+        drop(old);
+    }
+    /// The memory what is kept takes.
+    pub fn bytes(&self) -> u64 {
+        self.0.lock().unwrap().as_ref().map_or(0, |(b, _)| *b)
+    }
 }
 
 /// How a box's image outputs go with frames.

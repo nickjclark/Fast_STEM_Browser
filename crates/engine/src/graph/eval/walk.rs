@@ -23,7 +23,7 @@ fn file_full(sh: &Store, req: &Req, o: &OutRef, frame: usize) -> Got {
         _ => (ImageInfo { w: p.w, h: p.h, ..Default::default() }, Values::counts()),
     };
     let d = Data::Image(Image { part: Part::whole(p.w, p.h, 1), w: p.w, h: p.h, data: p.data, frames: 1, info: Arc::new(info), values });
-    sh.cache.lock().unwrap().put(name, d.clone());
+    sh.cache.lock().unwrap().put(name, d.clone(), o.node);
     Ok(d)
 }
 
@@ -66,7 +66,7 @@ impl Channels for FileChannels {
             return plane(full);
         }
         let d = derive(&full, self.lv);
-        self.sh.cache.lock().unwrap().put(at, d.clone());
+        self.sh.cache.lock().unwrap().put(at, d.clone(), o.node);
         plane(d)
     }
 }
@@ -184,6 +184,7 @@ pub(super) struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     pub(super) fn new(sh: &'a Arc<Store>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
+        sh.sweep(req);
         Walk { sh, req, frame, lv, stop, names: Names::new(req, frame, Some(runs)), runs, wanted, to_run: 0, ran: 0, got: HashMap::new(), inline: false, quiet: false, told: None, channels: None }
     }
 
@@ -213,7 +214,7 @@ impl<'a> Walk<'a> {
     }
 
     /// What is kept under a name at this level, or at full size, which is then brought to it.
-    pub(super) fn kept(&self, at: u64, full: u64) -> Option<Data> {
+    pub(super) fn kept(&self, at: u64, full: u64, owner: BoxId) -> Option<Data> {
         let mut c = self.sh.cache.lock().unwrap();
         if let Some(d) = c.get(at) {
             return Some(d);
@@ -224,14 +225,14 @@ impl<'a> Walk<'a> {
         let d = c.get(full)?;
         drop(c);
         let d = derive(&d, self.lv);
-        self.sh.cache.lock().unwrap().put(at, d.clone());
+        self.sh.cache.lock().unwrap().put(at, d.clone(), owner);
         Some(d)
     }
 
     fn is_kept(&mut self, o: &OutRef) -> bool {
         let (at, full) = (self.names.stored(o, self.lv), self.names.stored(o, Level::Full));
         let c = self.sh.cache.lock().unwrap();
-        c.map.contains_key(&at) || c.map.contains_key(&full)
+        c.has(at) || c.has(full)
     }
 
     pub(super) fn find(&mut self, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
@@ -239,7 +240,7 @@ impl<'a> Walk<'a> {
         let Some((node, def)) = req.boxed(o.node) else {
             // A file's output, read at full size and brought to the level.
             let full = self.names.name(o, Level::Full);
-            if let Some(d) = self.kept(at, full) {
+            if let Some(d) = self.kept(at, full, o.node) {
                 return Ok(Ok(d));
             }
             return Ok(file_full(self.sh, req, o, self.frame).map(|d| {
@@ -247,7 +248,7 @@ impl<'a> Walk<'a> {
                     return d;
                 }
                 let d = derive(&d, self.lv);
-                self.sh.cache.lock().unwrap().put(at, d.clone());
+                self.sh.cache.lock().unwrap().put(at, d.clone(), o.node);
                 d
             }));
         };
@@ -267,7 +268,7 @@ impl<'a> Walk<'a> {
             return self.of_run(node, def, o, at);
         }
         let full = self.names.name(o, Level::Full);
-        if let Some(d) = self.kept(at, full) {
+        if let Some(d) = self.kept(at, full, o.node) {
             // Kept from a box that failed, it is the box's input passed on.
             if let Some(told) = self.told {
                 let failed = self.sh.errs.lock().unwrap().get(&full).cloned();
@@ -317,7 +318,7 @@ impl<'a> Walk<'a> {
             }
             if let Some(d) = whole {
                 let d = derive(&framed(d, k), self.lv);
-                self.sh.cache.lock().unwrap().put(at, d.clone());
+                self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
                 return Ok(Ok(d));
             }
         }
@@ -362,7 +363,7 @@ impl<'a> Walk<'a> {
         };
         Ok(match difference(&a, &b) {
             Ok(d) => {
-                self.sh.cache.lock().unwrap().put(at, d.clone());
+                self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
                 Ok(d)
             }
             Err(m) => Err(Miss::Absent(Absent::Failed(m))),
@@ -394,7 +395,7 @@ impl<'a> Walk<'a> {
                 }
             }
         };
-        self.sh.cache.lock().unwrap().put(at, d.clone());
+        self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
         Ok(Ok(d))
     }
 
@@ -492,7 +493,9 @@ impl<'a> Walk<'a> {
                 (None, Some(c)) => c,
                 (None, None) => &NoChannels,
             };
-            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: if full { Pass::Full } else { Pass::Quick }, frame, stop: self.stop, progress, note: &note, slow: None, channels };
+            let (sh, slot) = (self.sh, self.sh.slot(node.id));
+            let room = |n: u64| sh.fits(n);
+            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: if full { Pass::Full } else { Pass::Quick }, frame, stop: self.stop, progress, note: &note, slow: None, channels, kept: &slot, room: &room };
             // A box that runs on Run, run here to its end, counts by a finished result only: a
             // quick one it handed over is never kept as its result.
             let mut finished: Made = vec![None; outs.len()];
@@ -567,7 +570,7 @@ impl<'a> Walk<'a> {
                 let mut result = Err(Miss::Gone);
                 for (i, at_i, _, keep_i) in &named {
                     let Some(d) = made.get_mut(*i).and_then(Option::take) else { continue };
-                    self.sh.cache.lock().unwrap().put(*keep_i, d.clone());
+                    self.sh.cache.lock().unwrap().put(*keep_i, d.clone(), node.id);
                     // Of every frame made in one run, the one asked for: a part of the run's result.
                     let d = if all_at_once { framed(d, self.frame.min(self.req.frames_of(&refs[*i]) - 1)) } else { d };
                     if *i == asked {
@@ -593,7 +596,7 @@ impl<'a> Walk<'a> {
                     }
                     Ok(d) => {
                         for (i, at_i, _, keep_i) in &named {
-                            self.sh.cache.lock().unwrap().put(*keep_i, d.clone());
+                            self.sh.cache.lock().unwrap().put(*keep_i, d.clone(), node.id);
                             if *i != asked {
                                 self.got.insert(*at_i, Ok(d.clone()));
                             }
@@ -690,7 +693,7 @@ impl<'a> Walk<'a> {
         self.boxes(outs).into_iter().any(|(node, def, its)| {
             def.full_only(&node.v) && its.iter().any(|o| {
                 let full = self.names.stored(o, Level::Full);
-                !self.sh.cache.lock().unwrap().map.contains_key(&full)
+                !self.sh.cache.lock().unwrap().has(full)
             })
         })
     }

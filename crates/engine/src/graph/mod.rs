@@ -26,7 +26,7 @@ pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunS
 pub use boxes::{Maths, Mix};
 pub use carry::{Carried, carried_params};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
-pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Wired};
+pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Slot, Wired};
 pub use disk::{OnDisk, keys_for};
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};
 pub use json::{Hooks, OldList, recipe_value, value_from, value_json, value_of_kind, value_of_recipe};

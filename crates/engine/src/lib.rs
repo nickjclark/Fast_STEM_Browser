@@ -223,6 +223,12 @@ pub fn memory_free(held: u64) -> Option<u64> {
     }
 }
 
+/// The computer's main memory, or `None` if the system doesn't say: the other half of
+/// [`memory_free`].
+pub fn memory_total() -> Option<u64> {
+    system_ram()
+}
+
 /// Bytes free or freeable at once from `vm_stat`'s report: its free, inactive, speculative and
 /// purgeable pages, at the page size in its first line.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

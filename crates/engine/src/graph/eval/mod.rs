@@ -115,6 +115,8 @@ fn framed(d: Data, k: usize) -> Data {
     }
 }
 
+/// What the image cache counts: images and colour pictures. Scans and spectrum images are
+/// counted by the second store (`Big`).
 fn bytes_of(d: &Data) -> usize {
     match d {
         Data::Image(i) => i.data.len() * 4,
@@ -344,6 +346,13 @@ impl Engine {
         let mut c = self.sh.kept.cache.lock().unwrap();
         c.map.clear();
         c.bytes = 0;
+        drop(c);
+        self.sh.kept.forget_big();
+    }
+
+    /// Bytes of 4D scans and spectrum images kept, and of what boxes keep for themselves.
+    pub fn big_bytes(&self) -> u64 {
+        self.sh.kept.big_bytes()
     }
 
     pub fn cache_entries(&self) -> usize {
