@@ -360,8 +360,28 @@ fn a_small_picture_comes_last_and_fits_its_size() {
     e.submit(r);
     let r = wait(&e, |r| !r.small.is_empty());
     assert!(all_full(1)(&r), "the picture's full result comes first");
-    let (o, small) = &r.small[0];
+    let (o, name, small) = &r.small[0];
     assert!(*o == out(plus) && small.w <= 96 && small.w >= 48 && small.data[0] == 11.0, "{}", small.w);
+    // It comes with the name of the result it is of: the full result's own.
+    assert_eq!(*name, r.shown[0].key);
+}
+
+#[test]
+fn a_small_pictures_name_changes_when_a_setting_behind_it_does() {
+    let (mut b, files) = Built::new(vec![(1, "A", 256, 10.0)]);
+    let (plus, _) = b.plus(1.0, &OutRef::new(files[0], "A"));
+    // Each asked of an engine of its own, which has nothing kept.
+    let name = |b: &Built| {
+        let e = engine();
+        let mut r = b.request(vec![Asked::Output(out(plus))], None);
+        r.small = vec![(out(plus), 0, 64)];
+        e.submit(r);
+        wait(&e, |r| !r.small.is_empty()).small[0].1
+    };
+    let first = name(&b);
+    assert_eq!(name(&b), first, "the same graph gives the same name");
+    b.graph.set(plus, vec![Value::Num(5.0)]);
+    assert_ne!(name(&b), first);
 }
 
 const SIDE: usize = 4;
