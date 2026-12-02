@@ -109,7 +109,7 @@ pub(crate) fn save_file(file: &Path, channel: usize, graph: &dyn Fn(&ImageInfo) 
             pixel_size: None,
             record: true,
         };
-        let out = export::run(&r, cancel.clone(), status)?;
+        let out = fsb_engine::lanes::install(fsb_engine::lanes::Lane::Heavy, || export::run(&r, cancel.clone(), status))?;
         Ok(out.path.unwrap_or(r.path))
     })
 }
