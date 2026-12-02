@@ -208,6 +208,9 @@ pub struct Request {
     pub made: Option<String>,
     /// A pixel size set by hand in the viewer, in nm: saved in place of the file's.
     pub pixel_size: Option<f64>,
+    /// The filters are written into the saved file as a record of what was done to the image. A
+    /// record holds a list of filters, so a graph's save has none.
+    pub record: bool,
 }
 
 /// What the user chose to save, copied when they chose Save. The save uses this copy, so
@@ -245,6 +248,8 @@ pub struct Capture {
     pub made: Option<String>,
     /// See [`Request::pixel_size`].
     pub pixel_size: Option<f64>,
+    /// See [`Request::record`].
+    pub record: bool,
     /// The file's pixel type ("uint16", "float32", ...), for the TIFF choices.
     pub own_type: String,
 }
@@ -296,6 +301,7 @@ impl Capture {
             threads: self.threads,
             made: self.made.clone(),
             pixel_size: self.pixel_size,
+            record: self.record,
         }
     }
 
@@ -1122,7 +1128,7 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 }
             }
         }
-        let recipe = (r.what == What::Processed).then(|| recipe_of(&r.graph, &r.out, &r.info)).transpose()?;
+        let recipe = (r.what == What::Processed && r.record).then(|| recipe_of(&r.graph, &r.out, &r.info)).transpose()?;
         let signals: Vec<Signal> = channels
             .iter()
             .map(|c| {
@@ -1231,6 +1237,7 @@ mod tests {
             threads: 2,
             made: None,
             pixel_size: None,
+            record: true,
             own_type: "uint16".into(),
         };
         c.set_list(&layers);
@@ -1345,6 +1352,7 @@ mod tests {
             threads: 1,
             made: None,
             pixel_size: None,
+            record: true,
             own_type: "uint16".into(),
         };
         c.set_list(&layers);

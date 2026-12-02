@@ -180,15 +180,20 @@ impl App {
     fn channel_choice(&mut self, ui: &mut egui::Ui) {
         let sel = self.sel_entry().map(|e| e.key);
         let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel && s.meta.channels.len() > 1) else { return };
-        let mut ch = self.channel;
-        let cur = s.meta.channels.get(ch).cloned().unwrap_or_default();
+        // No channel is lit while what is shown comes from a box that joins channels.
+        let lit = self.layers.lit_channel((s.key, self.channel));
+        let mut ch = lit.unwrap_or(usize::MAX);
+        let text = match s.meta.channels.get(ch) {
+            Some(cur) => format!("{cur}  ({}/{})", ch + 1, s.meta.channels.len()),
+            None => "Channels".to_string(),
+        };
         ui.separator();
-        egui::ComboBox::from_id_salt("channel").selected_text(format!("{cur}  ({}/{})", ch + 1, s.meta.channels.len())).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("channel").selected_text(text).show_ui(ui, |ui| {
             for (k, n) in s.meta.channels.iter().enumerate() {
                 ui.selectable_value(&mut ch, k, n);
             }
         });
-        if ch != self.channel {
+        if Some(ch) != lit {
             self.set_channel(ch);
         }
     }

@@ -107,6 +107,7 @@ pub(crate) fn save_file(file: &Path, channel: usize, graph: &dyn Fn(&ImageInfo) 
             threads: to.threads,
             made: None,
             pixel_size: None,
+            record: true,
         };
         let out = export::run(&r, cancel.clone(), status)?;
         Ok(out.path.unwrap_or(r.path))

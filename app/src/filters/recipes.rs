@@ -29,36 +29,47 @@ fn new_recipe() -> Recipe {
     Recipe::new(Graph::of_file(FileSpec::Follow).0)
 }
 
+/// The box that reads the file the recipe belongs to.
 fn file_box(r: &Recipe) -> Option<BoxId> {
-    r.graph().nodes().iter().find(|n| matches!(n.what, What::File(_))).map(|n| n.id)
+    r.graph().nodes().iter().find(|n| matches!(n.what, What::File(FileSpec::Follow))).map(|n| n.id)
+}
+
+/// A filter's box as a row. None for any other box.
+fn row_at(g: &Graph, id: BoxId) -> Option<Row> {
+    let node = g.node(id)?;
+    let What::Box(def) = &node.what else { return None };
+    let filter = def.as_filter()?;
+    let with = g.second_in(id).and_then(|i| g.wires_into(i).first().map(|w| w.from.clone()));
+    Some(Row { id: node.id.0, filter: filter.clone(), params: node.v.clone(), on: node.on, with })
 }
 
 /// The rows of the list ending at `end`, bottom first.
 fn rows_to(g: &Graph, end: &OutRef) -> Vec<Row> {
-    let mut out = Vec::new();
-    for row in g.route(end).rows {
-        let Some(node) = g.node(row.node) else { continue };
-        let What::Box(def) = &node.what else { continue };
-        let Some(filter) = def.as_filter() else { continue };
-        let with = g.second_in(row.node).and_then(|i| g.wires_into(i).first().map(|w| w.from.clone()));
-        out.push(Row { id: node.id.0, filter: filter.clone(), params: node.v.clone(), on: node.on, with });
-    }
-    out
+    g.route(end).rows.into_iter().filter_map(|row| row_at(g, row.node)).collect()
 }
 
-/// Where a row is in a channel's list, and the list's end.
-fn row_of(r: &Recipe, channel: &OutRef, id: u64) -> Option<(OutRef, usize)> {
-    let end = r.end_of(channel)?;
-    let at = r.graph().route(end).rows.iter().position(|row| row.node == BoxId(id))?;
-    Some((end.clone(), at))
+/// Where a row is in the list ending at `end`.
+fn row_of(r: &Recipe, end: &OutRef, id: u64) -> Option<usize> {
+    r.graph().route(end).rows.iter().position(|row| row.node == BoxId(id))
+}
+
+/// A list's end has moved from `old` to `new`: the channels whose list ended at `old`, and the
+/// picture if it was on it, go to `new`.
+fn move_ends(r: &mut Recipe, old: &OutRef, new: &OutRef) {
+    let channels: Vec<OutRef> = r.ends().iter().filter(|e| e.out == *old).map(|e| e.channel.clone()).collect();
+    for channel in channels {
+        r.set_end(channel, new.clone());
+    }
+    if r.shown() == Some(old) {
+        r.show(Some(new.clone()));
+    }
 }
 
 /// After a change to a row's settings: the row leaves by the output its settings choose
-/// ([`Graph::leave_by_choice`]), so the next row, or the channel's end, reads that one.
-fn leave_by_choice(r: &mut Recipe, channel: &OutRef, id: BoxId) {
-    let Some(end) = r.end_of(channel).cloned() else { return };
-    if let Some(out) = r.edit(|g| g.leave_by_choice(&end, id)) {
-        r.set_end(channel.clone(), out);
+/// ([`Graph::leave_by_choice`]), so the next row, or the list's end, reads that one.
+fn leave_by_choice(r: &mut Recipe, end: &OutRef, id: BoxId) {
+    if let Some(out) = r.edit(|g| g.leave_by_choice(end, id)) {
+        move_ends(r, end, &out);
     }
 }
 
@@ -75,19 +86,19 @@ impl LayerPanel {
 
     /// A channel's output of its file's box, from the channel's number. The one place a number
     /// becomes a key. None if the file has no recipe, or the channel no key yet: it has no list.
-    fn channel_out(&self, k: (u64, usize)) -> Option<OutRef> {
+    pub(super) fn channel_out(&self, k: (u64, usize)) -> Option<OutRef> {
         let key = self.keys.get(&k.0)?.get(k.1)?;
         Some(OutRef::new(file_box(self.recipes.get(&k.0)?)?, key))
     }
 
-    /// What a save of a file's channel works on: the file's graph and the end of the channel's
-    /// list (with no list, a graph of the file alone and the channel itself), and the keys of
+    /// What a save of a file's channel works on: the file's graph and the end of the list on
+    /// screen (with no list, a graph of the file alone and the channel itself), and the keys of
     /// the file's channels. `names` are the file's channel names, for a file with no keys yet.
     pub(crate) fn for_saving(&self, k: (u64, usize), names: &[String]) -> (Arc<Graph>, OutRef, Vec<String>) {
         let known = self.channel_keys(k.0);
         let keys = if known.len() > k.1 { known.to_vec() } else { fsb_engine::graph::keys_for(names, k.1 + 1) };
         if let Some((r, channel)) = self.recipes.get(&k.0).zip(self.channel_out(k)) {
-            let out = r.end_of(&channel).cloned().unwrap_or(channel);
+            let out = self.end(k).map_or(channel, |(_, end)| end.clone());
             return (Arc::new(r.graph().clone()), out, keys);
         }
         let (g, out) = Graph::of_list(FileSpec::Follow, &keys[k.1], &[]);
@@ -99,16 +110,28 @@ impl LayerPanel {
         self.keys.get(&file).map_or(&[], |keys| keys.as_slice())
     }
 
-    /// The image after each switched-on row of a channel's list, the file's own first: where the
-    /// list's result and the two sides of a comparison are asked for. None if the channel has no
-    /// list.
+    /// The image after each switched-on row of the list on screen, where it starts first (the
+    /// file's own channel, or the output of a box that joins): where the list's result and the
+    /// two sides of a comparison are asked for. A list whose first box has no wire has its rows
+    /// alone. None if there is no list.
     pub(crate) fn points(&self, k: (u64, usize)) -> Option<Vec<OutRef>> {
-        let channel = self.channel_out(k)?;
-        let r = self.recipes.get(&k.0)?;
+        let (r, end) = self.end(k)?;
         let g = r.graph();
-        let rows = g.route(r.end_of(&channel)?).rows;
-        let on = rows.into_iter().filter(|row| g.node(row.node).is_some_and(|n| n.on)).map(|row| OutRef { node: row.node, output: row.leaves_by });
-        Some(std::iter::once(channel).chain(on).collect())
+        let route = g.route(end);
+        let on = route.rows.into_iter().filter(|row| g.node(row.node).is_some_and(|n| n.on)).map(|row| OutRef { node: row.node, output: row.leaves_by });
+        let points: Vec<OutRef> = route.start.into_iter().chain(on).collect();
+        (!points.is_empty()).then_some(points)
+    }
+
+    /// A file's recipe.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn recipe(&self, file: u64) -> Option<&Recipe> {
+        self.recipes.get(&file)
+    }
+
+    /// Whether the file's filters are more than lines ([`Recipe::is_graph`]).
+    pub(crate) fn is_graph(&self, file: u64) -> bool {
+        self.recipes.get(&file).is_some_and(Recipe::is_graph)
     }
 
     /// For a change: the channel's output, with the file's recipe, the channel's key and its
@@ -132,19 +155,29 @@ impl LayerPanel {
         Some(channel)
     }
 
-    /// The end of a channel's list, with its file's recipe. None if the channel has no list.
-    fn end(&self, k: (u64, usize)) -> Option<(&Recipe, &OutRef)> {
+    /// The image on screen is this one.
+    fn on_screen(&self, k: (u64, usize)) -> bool {
+        self.source.as_ref().is_some_and(|s| (s.id.0, s.id.1) == k)
+    }
+
+    /// The end of the list that leads to what the picture shows of an image, with its file's
+    /// recipe: for the image on screen, what the recipe shows when that is not the end of the
+    /// channel's own list; otherwise the end of the channel's list. None if there is no list.
+    pub(super) fn end(&self, k: (u64, usize)) -> Option<(&Recipe, &OutRef)> {
         let r = self.recipes.get(&k.0)?;
+        if let Some(shown) = r.shown().filter(|_| self.on_screen(k)) {
+            return Some((r, shown));
+        }
         Some((r, r.end_of(&self.channel_out(k)?)?))
     }
 
-    /// The channel has a list, if only an empty one.
+    /// The image has a list, if only an empty one.
     pub(crate) fn has_list(&self, k: (u64, usize)) -> bool {
         self.end(k).is_some()
     }
 
-    /// The rows of a channel's list, bottom first, read from its file's graph. Empty if it has no
-    /// list.
+    /// The rows of the list on screen, bottom first, read from its file's graph. Empty if it has
+    /// no list.
     pub(crate) fn rows(&self, k: (u64, usize)) -> Vec<Row> {
         self.end(k).map_or_else(Vec::new, |(r, end)| rows_to(r.graph(), end))
     }
@@ -154,7 +187,7 @@ impl LayerPanel {
         self.rows(k).into_iter().find(|l| l.id == id)
     }
 
-    /// A channel's list as layers ([`Graph::list`]): what undo, Keep filters and a saved list
+    /// The list on screen as layers ([`Graph::list`]): what undo, Keep filters and a saved list
     /// carry, and what [`LayerPanel::replace_list`] makes boxes of again. Empty if it has no list.
     pub(crate) fn as_layers(&self, k: (u64, usize)) -> Vec<Layer> {
         self.end(k).map_or_else(Vec::new, |(r, end)| r.graph().list(end))
@@ -184,8 +217,8 @@ impl LayerPanel {
     /// second input, or with None no wire, so that it reads its own input. The wire stays on the
     /// box it comes from when rows are moved or switched off.
     pub(crate) fn set_with(&mut self, k: (u64, usize), id: u64, from: Option<OutRef>) {
-        self.change_list(k, |r, channel| {
-            let Some(to) = row_of(r, channel, id).and_then(|_| r.graph().second_in(BoxId(id))) else { return };
+        self.change_list(k, |r, _, end| {
+            let Some(to) = row_of(r, end, id).and_then(|_| r.graph().second_in(BoxId(id))) else { return };
             r.edit(|g| match from {
                 Some(from) => drop(g.connect(from, DataKind::Image, to)),
                 None => g.disconnect(to, 0),
@@ -193,11 +226,13 @@ impl LayerPanel {
         });
     }
 
-    /// A change to a channel's list, made to the graph.
-    fn change_list(&mut self, k: (u64, usize), change: impl FnOnce(&mut Recipe, &OutRef)) {
+    /// A change to the list on screen, made to the graph. It is given the channel's output and
+    /// the list's end.
+    fn change_list(&mut self, k: (u64, usize), change: impl FnOnce(&mut Recipe, &OutRef, &OutRef)) {
         let Some(channel) = self.open_list(k) else { return };
+        let Some(end) = self.end(k).map(|(_, end)| end.clone()) else { return };
         let Some(r) = self.recipes.get_mut(&k.0) else { return };
-        change(r, &channel);
+        change(r, &channel, &end);
     }
 
     /// Gives a channel an empty list if it has none.
@@ -205,24 +240,25 @@ impl LayerPanel {
         self.open_list(k);
     }
 
-    /// Adds a row at the end of a channel's list. Gives its number.
+    /// Adds a row at the end of the list on screen. Gives its number.
     pub(crate) fn add_row(&mut self, k: (u64, usize), l: Layer) -> u64 {
         self.insert_row(k, l, usize::MAX)
     }
 
-    /// Adds a row at place `at` of a channel's list (0 is the first applied), or at the end if
+    /// Adds a row at place `at` of the list on screen (0 is the first applied), or at the end if
     /// the list is shorter. Gives its number. A "With", "Apply to" or "Patches from" in its
     /// settings names the level below its place that its wire comes from, as in a list of layers.
     pub(crate) fn insert_row(&mut self, k: (u64, usize), l: Layer, at: usize) -> u64 {
         let id = l.id;
         let level = l.filter.second_input(&l.params);
-        self.change_list(k, |r, channel| {
-            let Some(end) = r.end_of(channel).cloned() else { return };
-            let end = r.edit(|g| g.add_chain(end, std::slice::from_ref(&l)));
-            r.set_end(channel.clone(), end.clone());
+        self.change_list(k, |r, channel, old| {
+            let on_shown = r.shown() == Some(old);
+            let end = r.edit(|g| g.add_chain(old.clone(), std::slice::from_ref(&l)));
+            move_ends(r, old, &end);
             let rows = r.graph().route(&end).rows.len();
             r.move_row(&end, rows.saturating_sub(1), at);
-            if let (Some(level), Some(end)) = (level, r.end_of(channel).cloned()) {
+            let end = if on_shown { r.shown().cloned() } else { r.end_of(channel).cloned() };
+            if let (Some(level), Some(end)) = (level, end) {
                 r.edit(|g| g.wire_level(&end, BoxId(id), level));
             }
         });
@@ -233,8 +269,8 @@ impl LayerPanel {
     /// filter reads its own input.
     pub(crate) fn remove_row(&mut self, k: (u64, usize), id: u64) {
         self.open_rows.forget(id);
-        self.change_list(k, |r, channel| {
-            if row_of(r, channel, id).is_none() {
+        self.change_list(k, |r, _, end| {
+            if row_of(r, end, id).is_none() {
                 return;
             }
             let g = r.graph();
@@ -247,17 +283,17 @@ impl LayerPanel {
     /// Moves a row so that it ends up at place `to` of its list. A "With" that the move would
     /// make read from above its own row goes: that filter reads its own input.
     pub(crate) fn move_row(&mut self, k: (u64, usize), id: u64, to: usize) {
-        self.change_list(k, |r, channel| {
-            if let Some((end, at)) = row_of(r, channel, id) {
-                r.move_row(&end, at, to);
+        self.change_list(k, |r, _, end| {
+            if let Some(at) = row_of(r, end, id) {
+                r.move_row(end, at, to);
             }
         });
     }
 
     /// Switches a row on or off.
     pub(crate) fn switch_row(&mut self, k: (u64, usize), id: u64, on: bool) {
-        self.change_list(k, |r, channel| {
-            if row_of(r, channel, id).is_some() {
+        self.change_list(k, |r, _, end| {
+            if row_of(r, end, id).is_some() {
                 r.edit(|g| g.set_on(BoxId(id), on));
             }
         });
@@ -265,10 +301,10 @@ impl LayerPanel {
 
     /// Changes a row's settings. A changed Output moves the wire the row leaves by.
     pub(crate) fn set_params(&mut self, k: (u64, usize), id: u64, params: Params) {
-        self.change_list(k, |r, channel| {
-            if row_of(r, channel, id).is_some() {
+        self.change_list(k, |r, _, end| {
+            if row_of(r, end, id).is_some() {
                 r.edit(|g| g.set(BoxId(id), params));
-                leave_by_choice(r, channel, BoxId(id));
+                leave_by_choice(r, end, BoxId(id));
             }
         });
     }
@@ -282,6 +318,103 @@ impl LayerPanel {
         }
     }
 
+    /// A filter's box anywhere in the file's graph, as a row.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn box_row(&self, file: u64, id: u64) -> Option<Row> {
+        row_at(self.recipes.get(&file)?.graph(), BoxId(id))
+    }
+
+    /// The boxes of the list on screen, for choosing at a fork which way the list goes.
+    fn line_boxes(&self, file: u64) -> Vec<BoxId> {
+        let Some(src) = self.source.as_ref().filter(|s| s.id.0 == file) else { return Vec::new() };
+        self.end((file, src.id.1)).map_or_else(Vec::new, |(r, end)| r.graph().route(end).rows.iter().map(|row| row.node).collect())
+    }
+
+    /// Changes the settings of a box anywhere in the file's graph, on the list on screen or not.
+    /// A changed Output moves the wire the box leaves by.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_box(&mut self, file: u64, id: u64, params: Params) {
+        let prefer = self.line_boxes(file);
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let id = BoxId(id);
+        if r.graph().node(id).is_none() {
+            return;
+        }
+        r.edit(|g| g.set(id, params));
+        if let Some(end) = r.graph().end_through(id, &prefer) {
+            leave_by_choice(r, &end, id);
+        }
+    }
+
+    /// Switches a box anywhere in the file's graph on or off.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn switch_box(&mut self, file: u64, id: u64, on: bool) {
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        if r.graph().node(BoxId(id)).is_some() {
+            r.edit(|g| g.set_on(BoxId(id), on));
+        }
+    }
+
+    /// The picture goes to what `out` leads to: the end of the branch it is on, followed as the
+    /// list on screen goes at a fork. That is the channel's own end, or what the recipe shows
+    /// instead. The box is selected if it is on the list now on screen (its start is the Original
+    /// row). With None the picture goes back to the channel's own end. For the image on screen.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn look_at(&mut self, file: u64, out: Option<OutRef>) {
+        let Some(src) = self.source.as_ref().filter(|s| s.id.0 == file) else { return };
+        let k = (file, src.id.1);
+        let (Some(channel), Some(r)) = (self.channel_out(k), self.recipes.get(&file)) else { return };
+        let own = r.end_of(&channel).cloned();
+        let prefer = self.line_boxes(file);
+        let shown = out.as_ref().map(|o| r.graph().end_from(o, &prefer)).filter(|end| Some(end) != own.as_ref());
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        if r.shown() != shown.as_ref() {
+            r.show(shown);
+        }
+        self.looked.insert(file, k.1);
+        let Some(out) = out else { return };
+        let Some((r, end)) = self.end(k) else { return };
+        let route = r.graph().route(end);
+        if route.rows.iter().any(|row| row.node == out.node) {
+            self.set_selection(vec![out.node.0]);
+        } else if route.start.as_ref() == Some(&out) {
+            self.set_selection(vec![super::ORIGINAL]);
+        }
+    }
+
+    /// A channel was picked: the picture is that channel's own end, and nothing is selected.
+    pub(crate) fn picked_channel(&mut self, file: u64) {
+        if let Some(r) = self.recipes.get_mut(&file).filter(|r| r.shown().is_some()) {
+            r.show(None);
+        }
+        self.looked.remove(&file);
+        self.deselect();
+    }
+
+    /// An image has come on screen: what the file's recipe shows goes if it was looked at on
+    /// another channel.
+    pub(crate) fn arrived_at(&mut self, k: (u64, usize)) {
+        if self.looked.get(&k.0).is_some_and(|c| *c != k.1) {
+            self.looked.remove(&k.0);
+            if let Some(r) = self.recipes.get_mut(&k.0).filter(|r| r.shown().is_some()) {
+                r.show(None);
+            }
+        }
+    }
+
+    /// The channel the picker lights for an image: the one the list on screen starts at, if it
+    /// starts at one of the file's own channels (the image's own when it has no list); none when
+    /// it starts at a box.
+    pub(crate) fn lit_channel(&self, k: (u64, usize)) -> Option<usize> {
+        let Some((r, end)) = self.end(k) else { return Some(k.1) };
+        let start = r.graph().route(end).start?;
+        let own = file_box(r)?;
+        if start.node != own {
+            return None;
+        }
+        Some(self.channel_keys(k.0).iter().position(|key| *key == start.output).unwrap_or(k.1))
+    }
+
     /// Removes every row of a channel's list. Only the scripted checks do, so far.
     #[cfg_attr(not(any(test, feature = "dev")), allow(dead_code))]
     pub(crate) fn clear_rows(&mut self, k: (u64, usize)) {
@@ -291,7 +424,7 @@ impl LayerPanel {
     /// Puts `layers` in the place of a channel's whole list: its boxes go, and the layers become
     /// a new line of boxes with the layers' numbers.
     pub(crate) fn replace_list(&mut self, k: (u64, usize), layers: Vec<Layer>) {
-        self.change_list(k, |r, channel| {
+        self.change_list(k, |r, channel, _| {
             let Some(end) = r.end_of(channel) else { return };
             for row in r.graph().route(end).rows {
                 r.remove(row.node);
@@ -488,5 +621,184 @@ mod tests {
         check(&p, (1, 0), &a2, "the first channel, the file seen again");
         // A file never seen has its channels keyed by their place.
         assert_eq!(p.recipes[&2].ends()[0].channel.output, "Channel 1");
+    }
+
+    /// Two channels of file 1 joined by a Maths box, then Gaussian, Bin and Median after it, with
+    /// the image on screen the file's first channel.
+    struct Joined {
+        p: LayerPanel,
+        maths: OutRef,
+        gaussian: u64,
+        bin: u64,
+        median: u64,
+    }
+
+    impl Joined {
+        fn new() -> Joined {
+            use crate::filters::asking::Source;
+            use fsb_engine::graph::Maths;
+            use fsb_engine::layers::Plane;
+            let mut p = panel();
+            let names = ["HAADF".to_string(), "BF".to_string()];
+            p.know_channels(1, &names);
+            p.begin_list((1, 0));
+            p.begin_list((1, 1));
+            let info = ImageInfo { w: 8, h: 6, scale: Some(0.1), unit: "nm".into(), channels: names.to_vec(), ..Default::default() };
+            let data: Vec<f32> = (0..48).map(|v| v as f32).collect();
+            p.source = Some(Arc::new(Source { id: (1, 0, 0), version: 0, info, plane: Plane::new(8, 6, data), path: Default::default(), frames: 1 }));
+            let r = p.recipes.get_mut(&1).unwrap();
+            let file = file_box(r).unwrap();
+            let maths = Node::new(What::Box(Arc::new(Maths)), vec![Value::Choice(0)]);
+            let maths_id = maths.id;
+            r.edit(|g| {
+                g.add(maths);
+                g.connect(OutRef::new(file, "HAADF"), DataKind::Image, InRef { node: maths_id, input: Maths::A }).unwrap();
+                g.connect(OutRef::new(file, "BF"), DataKind::Image, InRef { node: maths_id, input: Maths::B }).unwrap();
+            });
+            let maths = OutRef::new(maths_id, Maths::RESULT);
+            let layers = [layer(&p, "gaussian"), layer(&p, "bin"), layer(&p, "median")];
+            let ids = [layers[0].id, layers[1].id, layers[2].id];
+            let r = p.recipes.get_mut(&1).unwrap();
+            r.edit(|g| g.add_chain(maths.clone(), &layers));
+            Joined { p, maths, gaussian: ids[0], bin: ids[1], median: ids[2] }
+        }
+
+        fn out(&self, id: u64) -> OutRef {
+            OutRef::new(BoxId(id), FilterBox::RESULT)
+        }
+    }
+
+    #[test]
+    fn the_list_on_screen_is_the_line_that_leads_to_the_box_looked_at() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        // Nothing looked at: the channel's own list, which is empty.
+        assert!(j.p.has_list(k) && j.p.rows(k).is_empty());
+        j.p.look_at(1, Some(j.out(j.median)));
+        let rows: Vec<u64> = j.p.rows(k).iter().map(|r| r.id).collect();
+        assert_eq!(rows, [j.gaussian, j.bin, j.median]);
+        // The line starts at the Maths output, then each switched-on row's output.
+        assert_eq!(j.p.points(k).unwrap(), vec![j.maths.clone(), j.out(j.gaussian), j.out(j.bin), j.out(j.median)]);
+        assert_eq!(j.p.selected_one(), Some(j.median));
+        // A row switched off has no place among the points.
+        j.p.switch_row(k, j.bin, false);
+        assert_eq!(j.p.points(k).unwrap(), vec![j.maths.clone(), j.out(j.gaussian), j.out(j.median)]);
+        j.p.switch_row(k, j.bin, true);
+        // What a save writes is the end of that line, and the list as layers is the line's.
+        let (_, out, keys) = j.p.for_saving(k, &[]);
+        assert_eq!((out, keys), (j.out(j.median), vec!["HAADF".to_string(), "BF".to_string()]));
+        assert_eq!(j.p.as_layers(k).iter().map(|l| l.id).collect::<Vec<_>>(), rows);
+        // The start looked at: the picture is still the line's end, and the Original row is on.
+        j.p.look_at(1, Some(j.maths.clone()));
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&j.out(j.median)));
+        assert!(j.p.original_selected());
+        // Back to the channel's own end.
+        j.p.look_at(1, None);
+        assert!(j.p.rows(k).is_empty());
+        let own = OutRef::new(file_box(j.p.recipe(1).unwrap()).unwrap(), "HAADF");
+        assert_eq!(j.p.points(k).unwrap(), vec![own.clone()]);
+        assert_eq!(j.p.for_saving(k, &[]).1, own);
+    }
+
+    #[test]
+    fn a_box_of_another_branch_is_changed_by_its_number_and_the_line_on_screen_stays() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        let branch = layer(&j.p, "gaussian");
+        let branch_id = branch.id;
+        let maths = j.maths.clone();
+        j.p.recipes.get_mut(&1).unwrap().edit(|g| g.add_chain(maths, std::slice::from_ref(&branch)));
+        j.p.look_at(1, Some(j.out(j.median)));
+        let line = |p: &LayerPanel| p.rows(k).iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(line(&j.p), [j.gaussian, j.bin, j.median]);
+        // The branch is not a row of the list on screen: a change to a row of it does nothing.
+        let before = j.p.box_row(1, branch_id).unwrap().params;
+        j.p.set_params(k, branch_id, vec![Value::Num(9.0)]);
+        j.p.switch_row(k, branch_id, false);
+        assert_eq!(j.p.box_row(1, branch_id).map(|r| (r.params, r.on)), Some((before, true)));
+        // By its number it is changed, and the line on screen is as it was.
+        let gaussian_before = j.p.rows(k)[0].params.clone();
+        let mut v = j.p.box_row(1, branch_id).unwrap().params;
+        v[0] = Value::Num(7.0);
+        j.p.set_box(1, branch_id, v.clone());
+        j.p.switch_box(1, branch_id, false);
+        let changed = j.p.box_row(1, branch_id).unwrap();
+        assert_eq!((changed.params, changed.on), (v, false));
+        assert_eq!(line(&j.p), [j.gaussian, j.bin, j.median]);
+        assert_eq!(j.p.rows(k)[0].params, gaussian_before);
+        // Looking at it puts the line on screen on that branch.
+        j.p.look_at(1, Some(j.out(branch_id)));
+        assert_eq!(line(&j.p), [branch_id]);
+        assert_eq!(j.p.selected_one(), Some(branch_id));
+        assert_eq!(j.p.points(k).unwrap()[0], j.maths);
+        // Picking a channel clears it and selects nothing.
+        j.p.picked_channel(1);
+        assert!(j.p.recipe(1).unwrap().shown().is_none() && j.p.rows(k).is_empty());
+        assert!(!j.p.has_selection());
+    }
+
+    #[test]
+    fn a_box_gives_its_settings_and_the_size_of_what_it_reads() {
+        let mut j = Joined::new();
+        j.p.look_at(1, Some(j.out(j.median)));
+        let size = |p: &LayerPanel, id: u64| p.box_at(1, id).map(|o| (o.info.w, o.info.h, o.k, o.vals));
+        let gaussian = j.p.box_row(1, j.gaussian).unwrap().params;
+        assert_eq!(size(&j.p, j.gaussian), Some((8, 6, (1, 0), gaussian)));
+        // Median reads what Bin made.
+        assert_eq!(size(&j.p, j.median).map(|s| (s.0, s.1)), Some((4, 3)));
+        // Nothing that isn't a filter's box, and no file but the one on screen.
+        assert!(j.p.box_at(1, j.maths.node.0).is_none() && j.p.box_at(2, j.median).is_none());
+    }
+
+    #[test]
+    fn a_setting_changed_by_number_moves_the_end_of_the_line_it_ends() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        let mut l = layer(&j.p, "bragg");
+        l.params[bragg::OBJECTS] = bragg::to_value(&[bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.125]], 1, true)]);
+        let id = l.id;
+        let maths = j.maths.clone();
+        let end = j.p.recipes.get_mut(&1).unwrap().edit(|g| g.add_chain(maths, &[l]));
+        j.p.look_at(1, Some(end));
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&OutRef::new(BoxId(id), FilterBox::RESULT)));
+        // Its Output chosen as the rest of the picture: the picture follows it.
+        let mut v = j.p.box_row(1, id).unwrap().params;
+        v[bragg::OUTPUT] = Value::Choice(bragg::OUTPUT_REST);
+        j.p.set_box(1, id, v);
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&OutRef::new(BoxId(id), "rest")));
+        assert_eq!(j.p.points(k).unwrap().last(), Some(&OutRef::new(BoxId(id), "rest")));
+    }
+
+    #[test]
+    fn a_row_added_to_a_list_that_starts_at_a_join_follows_the_end() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        j.p.look_at(1, Some(j.out(j.median)));
+        let sobel = layer(&j.p, "sobel");
+        let id = j.p.add_row(k, sobel);
+        let rows: Vec<u64> = j.p.rows(k).iter().map(|r| r.id).collect();
+        assert_eq!(rows, [j.gaussian, j.bin, j.median, id]);
+        // The picture and the end of what is saved went with it.
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&j.out(id)));
+        assert_eq!(j.p.for_saving(k, &[]).1, j.out(id));
+        j.p.remove_row(k, id);
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&j.out(j.median)));
+    }
+
+    #[test]
+    fn the_channel_picker_lights_a_channel_only_when_the_list_starts_at_one() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        assert_eq!(j.p.lit_channel(k), Some(0));
+        j.p.look_at(1, Some(j.out(j.median)));
+        assert_eq!(j.p.lit_channel(k), None);
+        j.p.picked_channel(1);
+        assert_eq!(j.p.lit_channel(k), Some(0));
+        // An image with no list lights its own channel.
+        assert_eq!(j.p.lit_channel((5, 1)), Some(1));
+        // What was looked at on one channel goes when another comes on screen.
+        j.p.look_at(1, Some(j.out(j.median)));
+        j.p.arrived_at((1, 1));
+        assert!(j.p.recipe(1).unwrap().shown().is_none());
     }
 }

@@ -96,6 +96,8 @@ struct Saving {
     work: Task<Result<Outcome, String>>,
     /// Files written so far: they stay when a later one fails or is cancelled.
     saved: Arc<AtomicUsize>,
+    /// A file written holds no record of the filters ([`export::Request::record`]).
+    unrecorded: bool,
 }
 
 /// What a save of `files` files that stopped with `e` says, with how many were written first
@@ -320,6 +322,8 @@ impl App {
             made: if self.fourd_on() { self.fourd_image_name() } else if self.spectrum_on() { self.spectrum_image_name() } else { None },
             pixel_size: self.loader.get(s.key, s.channel).and_then(|r| r.ok()).and_then(|own| self.hand_scales.of(&own)),
             own_type: s.meta.dtype.clone(),
+            // A record holds a list of filters, which a graph is not.
+            record: !self.layers.is_graph(s.key),
         })
     }
 
@@ -328,6 +332,7 @@ impl App {
         let status: Status = Arc::new(Mutex::new((0.0, String::new())));
         let st = status.clone();
         let files = rs.len();
+        let unrecorded = rs.iter().any(|r| r.what == What::Processed && !r.record && matches!(r.format, Format::Hspy));
         let saved = Arc::new(AtomicUsize::new(0));
         let s2 = saved.clone();
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
@@ -349,7 +354,7 @@ impl App {
             })
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved }),
+            Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved, unrecorded }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -381,7 +386,7 @@ impl App {
             })
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)) }),
+            Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)), unrecorded: false }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -479,11 +484,12 @@ impl App {
             };
             if let Some(res) = answer {
                 let label = t.label.clone();
-                let (copied, files, saved) = (t.copied, t.files, t.saved.load(Ordering::Relaxed));
+                let (copied, files, saved, unrecorded) = (t.copied, t.files, t.saved.load(Ordering::Relaxed), t.unrecorded);
                 self.save.task = None;
                 self.save.asking_close = false;
                 let text = match &res {
                     Ok(o) => match &o.path {
+                        Some(_) if unrecorded => "Saved without its filter record".to_string(),
                         Some(_) if files > 1 => format!("Saved {files} files ({})", human(o.bytes)),
                         Some(p) => format!("Saved {} ({})", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), human(o.bytes)),
                         None => copied.to_string(),

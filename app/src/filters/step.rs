@@ -73,6 +73,7 @@ impl App {
                 let p = &mut self.layers;
                 let to = (id.0, id.1);
                 p.know_channels(to.0, &s.meta.channels);
+                p.arrived_at(to);
                 // Keep filters works on lists: it is given the one it copies from and this
                 // image's own, and a copy it makes is put in this image's recipe.
                 let mut lists: HashMap<(u64, usize), Stack> = HashMap::new();
@@ -95,7 +96,7 @@ impl App {
                 self.history.window_layers((id.0, id.1), carried);
             }
             let layers = self.layers.as_layers((id.0, id.1));
-            let active = layers.iter().filter(|l| l.on).count();
+            let active = self.layers.active_count((id.0, id.1), &layers);
             let runs_whole = self.layers.has_list((id.0, id.1)) && self.layers.runs_as_video((id.0, id.1), &layers);
             // A comparison needs this frame's pixels, unless the background run keeps what it shows.
             let comparing = compared_here(self.pic.cmp.probe.is_some(), self.pic.playing, self.layers.run_compares(self.pic.cmp.mode));
@@ -225,7 +226,7 @@ impl App {
         let src = p.source.clone().unwrap();
         // As layers: Keep filters and the background run of a video go by them.
         let stack: Vec<Layer> = p.as_layers((id.0, id.1));
-        let active = stack.iter().filter(|l| l.on).count();
+        let active = p.active_count((id.0, id.1), &stack);
         let stack = if active > 0 { stack } else { Vec::new() };
         if passing && active > 0 {
             ctx.request_repaint_after(follow::QUIET);

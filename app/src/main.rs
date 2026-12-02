@@ -573,6 +573,10 @@ impl App {
     }
 
     fn set_channel(&mut self, ch: usize) {
+        // A channel picked shows that channel's own end, whatever else was looked at.
+        if let Some(e) = self.sel_entry() {
+            self.layers.picked_channel(e.key);
+        }
         if ch == self.channel {
             return;
         }

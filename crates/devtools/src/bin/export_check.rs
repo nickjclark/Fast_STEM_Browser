@@ -59,6 +59,7 @@ fn main() {
         threads: 8,
         made: None,
         pixel_size: None,
+        record: true,
     };
     let mut r = r;
     r.set_list(&layers);
