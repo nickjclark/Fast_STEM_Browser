@@ -454,3 +454,31 @@ fn a_processed_save_is_at_the_result_s_size_and_pixel_size() {
     assert_eq!(got, vec![mean(0, 0), mean(1, 0), mean(2, 0), mean(0, 1), mean(1, 1), mean(2, 1)]);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A saved file keeps what Info shows: dwell time, detector and when it was acquired, where
+/// HyperSpy keeps them, and the viewer reads them back. They were once only in the copy of the
+/// source file's own metadata, which Info doesn't read.
+#[test]
+fn a_saved_file_keeps_dwell_time_detector_and_date() {
+    use fsb_save::{Hdf5Options, Job, Meta, Signal, save_hdf5};
+    let d = folder("facts");
+    let (file, out) = (d.join("in.hspy"), d.join("out.hspy"));
+    let img: Vec<f32> = (0..H * W).map(|i| pixel(0, i / W, i % W)).collect();
+    let mut s = Signal::image("HAADF", H, W, &img).calibrated(0.02, "nm");
+    s.metadata.set("Acquisition_instrument.TEM.dwell_time", Meta::Float(3e-6));
+    s.metadata.set("Acquisition_instrument.TEM.detector", Meta::Str("HAADF".into()));
+    s.metadata.set("Acquisition_instrument.TEM.beam_energy", Meta::Float(80.0));
+    s.metadata.set("General.date", Meta::Str("2025-04-05".into()));
+    s.metadata.set("General.time", Meta::Str("17:19:19".into()));
+    save_hdf5(&file, &[s], &Hdf5Options { if_exists: IfExists::Replace, ..Hdf5Options::default() }, &Job::new()).unwrap();
+
+    run(&request(&file, &out, 1, Format::Hspy, None)).unwrap();
+    let m = fsb_engine::metadata::read(&out).unwrap();
+    let im = &m.images[0];
+    assert_eq!(im.dwell_s, Some(3e-6));
+    assert_eq!(im.detector.as_deref(), Some("HAADF"));
+    assert_eq!(m.voltage_v, Some(80_000.0));
+    let a = m.acquired.expect("acquired");
+    assert_eq!((a.date.as_deref(), a.time.as_deref()), (Some("2025-04-05"), Some("17:19:19")));
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -764,6 +764,9 @@ alone, to the clipboard.
   then `name_lattice1`, `name_lattice2`, ... and `name_rest` beside it. If several Bragg filters
   are on, it is the top one's outputs.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
+  Voltage, dwell time, magnification and the date and time acquired also go where HyperSpy
+  keeps them (`Acquisition_instrument.TEM`, `General.date` and `General.time`), and the detector
+  beside them (`Acquisition_instrument.TEM.detector`), so Info shows them for the saved file.
 - **Which program made it:** every saved file records the program's name, version and build
   (a TIFF's and a PNG's Software field, an `.hspy` file's `software` attribute).
 - **Batch** (File › Batch…, with files ticked in the browser; to batch every file of one pixel

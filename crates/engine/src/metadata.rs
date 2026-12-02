@@ -521,6 +521,8 @@ fn read_hspy(f: &hdf5_pure::File) -> Result<Meta, String> {
         let mut im = ImageMeta { name: Some(name), width: w, height: h, frames, ..Default::default() };
         (im.pixel_size, im.unit) = pixel_size(s.cal.clone());
         im.dwell_s = num(at(&md, "Acquisition_instrument.TEM.dwell_time")).filter(|d| *d > 0.0);
+        // Where the viewer's own saves put it: HyperSpy has no place for an image's detector.
+        im.detector = at(&md, "Acquisition_instrument.TEM.detector").as_str().filter(|d| !d.is_empty()).map(str::to_string);
         if meta.magnification.is_none() {
             meta.magnification = num(at(&md, "Acquisition_instrument.TEM.magnification")).filter(|m| *m > 0.0);
         }

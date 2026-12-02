@@ -361,6 +361,35 @@ pub struct SourceInfo {
     pub frame: Cal,
     pub original: Value,
     pub beam_kv: Option<f64>,
+    /// The facts Info shows, read as Info reads them ([`crate::metadata::read`]), so a saved file
+    /// keeps them where HyperSpy and the viewer look.
+    pub facts: Facts,
+}
+
+/// Dwell time, detector, magnification and when an image was acquired, for a saved file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub dwell_s: Option<f64>,
+    pub detector: Option<String>,
+    pub magnification: Option<f64>,
+    /// "YYYY-MM-DD" and "HH:MM:SS", as HyperSpy writes them.
+    pub date: Option<String>,
+    pub time: Option<String>,
+}
+
+/// The facts of channel `channel` of the file at `path`, and its voltage in kV.
+fn facts_of(path: &Path, channel: usize) -> (Facts, Option<f64>) {
+    let Ok(m) = crate::metadata::read(path) else { return (Facts::default(), None) };
+    let im = m.images.get(channel);
+    let a = m.acquired.as_ref();
+    let facts = Facts {
+        dwell_s: im.and_then(|i| i.dwell_s),
+        detector: im.and_then(|i| i.detector.clone()),
+        magnification: m.magnification,
+        date: a.and_then(|a| a.date.clone()),
+        time: a.and_then(|a| a.time.clone()),
+    };
+    (facts, m.voltage_v.map(|v| v / 1000.0))
 }
 
 /// The filters from the file's channel to `out`, in the form stored in saved files, each
@@ -398,12 +427,16 @@ fn made_info(r: &Request, title: &str) -> SourceInfo {
     let cal = reader::Calibration { y: axis(), x: axis(), frame: reader::Cal::default() }.in_nm();
     let from = r.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let original = serde_json::json!({ "Made in the viewer": title, "From": from });
-    SourceInfo { title: title.to_string(), y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv: None }
+    SourceInfo { title: title.to_string(), y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv: None, facts: Facts::default() }
 }
 
 /// Calibration, metadata and title of a channel of a file.
 pub fn source_info(path: &Path, channel: usize) -> Result<SourceInfo, String> {
-    crate::formats::of(path).and_then(|f| f.source_info(path, channel)).unwrap_or_else(|| emd_info(path, channel))
+    let mut info = crate::formats::of(path).and_then(|f| f.source_info(path, channel)).unwrap_or_else(|| emd_info(path, channel))?;
+    let (facts, kv) = facts_of(path, channel);
+    info.facts = facts;
+    info.beam_kv = info.beam_kv.or(kv);
+    Ok(info)
 }
 
 /// A HyperSpy file's image: its axes, title and beam energy. Its original metadata goes on as
@@ -420,7 +453,7 @@ pub(crate) fn hspy_info(path: &Path, channel: usize) -> Result<SourceInfo, Strin
     let beam_kv = md["Acquisition_instrument"]["TEM"]["beam_energy"].as_f64();
     let original = tree(&f, &format!("Experiments/{}/original_metadata", s.group));
     let cal = s.cal.clone().in_nm();
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original, beam_kv, facts: Facts::default() })
 }
 
 /// A TIFF file's image. The Velox metadata, the TIFF tags, ImageJ's description and the FEI text
@@ -437,7 +470,7 @@ pub(crate) fn tiff_info(path: &Path, channel: usize) -> Result<SourceInfo, Strin
     };
     original.extend(t.other.clone());
     let cal = t.cal.clone().in_nm();
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: Value::Object(original), beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: Value::Object(original), beam_kv, facts: Facts::default() })
 }
 
 /// The DM reader decodes arrays up to 4096 values and only describes longer ones. Read those
@@ -544,7 +577,7 @@ pub(crate) fn dm_info(path: &Path, channel: usize) -> Result<SourceInfo, String>
     let cal = reader::dm_calibration(&im.calibrations, group);
     let beam_kv = group.and_then(|g| g.value("ImageTags.Microscope Info.Voltage")).and_then(|v| v.as_f64()).map(|v| v / 1000.0);
     let title = im.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: tags, beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: tags, beam_kv, facts: Facts::default() })
 }
 
 fn emd_text_json(f: &hdf5_pure::File, path: &str) -> Value {
@@ -588,7 +621,7 @@ pub(crate) fn emd_info(path: &Path, channel: usize) -> Result<SourceInfo, String
     let cal = vx.cal.in_nm();
     let beam_kv = vx.voltage_v.map(|v| v / 1000.0);
     let title = vx.detector.unwrap_or_else(|| "image".to_string());
-    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: md, beam_kv })
+    Ok(SourceInfo { title, y: cal.y, x: cal.x, frame: cal.frame, original: md, beam_kv, facts: Facts::default() })
 }
 
 fn pixel_type(p: Px) -> PixelType {
@@ -619,6 +652,24 @@ fn signal<'a>(title: &str, ty: PixelType, n: usize, h: usize, w: usize, pixels: 
     s.metadata.set("General.original_filename", Meta::Str(file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     if let Some(kv) = src.beam_kv {
         s.metadata.set("Acquisition_instrument.TEM.beam_energy", Meta::Float(kv));
+    }
+    // Where HyperSpy's own readers put them. HyperSpy has no place for an image's detector, so
+    // it goes beside them, where the viewer reads it back.
+    let f = &src.facts;
+    if let Some(d) = f.dwell_s {
+        s.metadata.set("Acquisition_instrument.TEM.dwell_time", Meta::Float(d));
+    }
+    if let Some(m) = f.magnification {
+        s.metadata.set("Acquisition_instrument.TEM.magnification", Meta::Float(m));
+    }
+    if let Some(d) = &f.detector {
+        s.metadata.set("Acquisition_instrument.TEM.detector", Meta::Str(d.clone()));
+    }
+    if let Some(d) = &f.date {
+        s.metadata.set("General.date", Meta::Str(d.clone()));
+    }
+    if let Some(t) = &f.time {
+        s.metadata.set("General.time", Meta::Str(t.clone()));
     }
     s.original_metadata = Meta::from_json(&src.original);
     s.recipe = recipe;
