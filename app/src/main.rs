@@ -646,6 +646,7 @@ impl App {
                 self.item(ui, C::NextChannel);
                 ui.separator();
                 self.item(ui, C::Tick);
+                self.item(ui, C::TickAllShown);
                 self.item(ui, C::UntickAll);
             });
             if !self.filters_hidden() {

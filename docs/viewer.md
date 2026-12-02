@@ -75,6 +75,7 @@ Keys:
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo on the image on screen: its filters and their settings, its measurements, a pixel size set by hand (and whether it is for all images like it). Each image keeps its own history until the viewer closes; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
+| Ctrl+A | Tick every file the browser shows: after the filter box or the metadata filter (Pixel size, say), all those files |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
 | Ctrl+L | Type or paste a path |
@@ -763,7 +764,8 @@ alone, to the clipboard.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
 - **Which program made it:** every saved file records the program's name, version and build
   (a TIFF's and a PNG's Software field, an `.hspy` file's `software` attribute).
-- **Batch** (File › Batch…, with files ticked in the browser): the filters on the image on
+- **Batch** (File › Batch…, with files ticked in the browser; to batch every file of one pixel
+  size, pick it in the browser's metadata filter, then Image › Tick all shown or Ctrl+A): the filters on the image on
   screen run on every ticked file, carried as Keep filters carries them (lengths in nm, Auto
   settings worked out again), on each file's image of the same name as the one on screen (HAADF,
   say; a file without one uses its first). Each result is saved in the folder chosen as
