@@ -14,3 +14,4 @@ workspace = true
 wgpu = "30"
 pollster.workspace = true
 bytemuck.workspace = true
+rayon.workspace = true

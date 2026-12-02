@@ -26,6 +26,7 @@ pub mod fft;
 pub mod formats;
 pub mod fourd;
 pub mod graph;
+pub mod lanes;
 pub mod lattice;
 pub mod layers;
 pub mod listing;

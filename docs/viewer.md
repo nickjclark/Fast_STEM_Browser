@@ -47,7 +47,7 @@ Options:
 
 | Option | What it does |
 |---|---|
-| `--threads N` | Use at most N threads for background work, for a slower PC |
+| `--threads N` | Use at most N threads for background work, 4D work, mains measurement, saving and the Noise2Void trainer, for a slower PC |
 | `--integrated` | Draw with the processor's built-in graphics instead of the graphics card |
 | `--software` | Draw without any graphics hardware, using Windows' software renderer (WARP) |
 | `--verbose` | Print details such as the graphics adapter in use. Normal start-up prints nothing |

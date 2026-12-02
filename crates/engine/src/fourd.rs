@@ -89,7 +89,7 @@ pub fn set_handles_only(on: bool) {
 impl Data {
     /// The file read through handles, to be mapped later where that is safe.
     fn open(path: &Path) -> Result<Data, String> {
-        let n = if cfg!(windows) { std::thread::available_parallelism().map_or(4, |v| v.get()).min(64) } else { 1 };
+        let n = if cfg!(windows) { crate::lanes::cores().min(64) } else { 1 };
         let first = crate::reader::open_pixels(path).map_err(err)?;
         let len = first.metadata().map_err(err)?.len();
         let map = (!HANDLES_ONLY.load(std::sync::atomic::Ordering::Relaxed) && mapped_safely(path)).then(std::sync::OnceLock::new);

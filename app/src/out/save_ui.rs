@@ -294,7 +294,7 @@ impl App {
         // As the main view colours it: on a log scale if that is on, about zero in its own map
         // for a signed result.
         let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
-        let cores = self.args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        let cores = fsb_engine::lanes::cores();
         let (graph, out, keys) = self.layers.for_saving((s.key, s.channel), &info.channels);
         let total_frames = s.meta.frames.max(s.nframes);
         let file = fsb_engine::graph::FileId { key: s.key, path: s.path.clone(), version: s.version };

@@ -413,7 +413,7 @@ fn fill_into(to: wgpu::WriteOnly<'_, [u8]>, fill: Fill, col0: usize, ncols: usiz
     // SAFETY: as for `&mut [u8]`, which is `Send`: the view is the only way to its bytes.
     unsafe impl Send for Share<'_> {}
     let col_bytes = wpc * 4;
-    let chunk = ncols.div_ceil(std::thread::available_parallelism().map_or(8, |v| v.get())).max(1);
+    let chunk = ncols.div_ceil(rayon::current_num_threads()).max(1);
     let mut shares = Vec::new();
     let mut rest = to;
     for c0 in (0..ncols).step_by(chunk) {
@@ -601,7 +601,7 @@ impl Matrix {
                 rest = r;
             }
         }
-        let threads = std::thread::available_parallelism().map_or(8, |v| v.get()).min(blocks).max(1);
+        let threads = rayon::current_num_threads().min(blocks).max(1);
         let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
         let wait = |i: wgpu::SubmissionIndex| gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None }).map(|_| ()).map_err(|e| format!("graphics card: {e}"));
         // Blocks in waves. The card's part of a wave is written by the cores into one of two
