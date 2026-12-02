@@ -1102,7 +1102,8 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   the DecoNoising widths and whether they are learnt, Average flips (the four flips of the
   image denoised and averaged), and how often the image updates.
 - **Frames**, for a series or video: this frame, all of them, or a range. The view shows the
-  frame you're on.
+  frame you're on; while training on several frames, the result on the right follows you to any
+  of them, starting again from the original, dimmed, until the next update.
 - **Train** and **Use as filter** are the two large buttons at the foot of the panel, with the
   run's progress above them; the settings scroll above those. **Train** starts from scratch, or
   **Train from model** from a loaded model, and becomes **Stop** while it trains. **Continue**,

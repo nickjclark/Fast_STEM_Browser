@@ -83,7 +83,7 @@ fn only_its_end_ends_a_run_and_an_error_before_it_starts() {
     s.train(&Settings { steps: 5000, ..Default::default() }, &frames, 0, None, From::Scratch, "test").unwrap();
     wait_until(&s, |st| st.step >= 3);
     // An error in the middle of the run (a bad region) is shown, and the run goes on.
-    s.set_region(Some([100, 100, 4, 4])).unwrap();
+    s.set_region(Some([100, 100, 4, 4]), None).unwrap();
     wait_until(&s, |st| st.error.is_some());
     let at = s.state().step;
     wait_until(&s, |st| st.step > at + 3);

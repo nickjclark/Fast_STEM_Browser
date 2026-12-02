@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Noise2Void, training on several frames: the live result follows the frame on screen.
 - Text in saved and copied pictures (scale bars, labels, measurements) is drawn smoothly in the
   window's font, not in blocky pixel letters.
 - The FFT's profile bands are marked on the FFT: circles for the |g| band, lines through the

@@ -117,6 +117,9 @@ pub(crate) struct N2vUi {
     levels: Option<((u64, usize, usize, u64), [f32; 2])>,
     region_sent: Option<[usize; 4]>,
     region_at: Option<Instant>,
+    /// The frames of the series shown that the run trains on, in the order sent: the live image
+    /// follows the frame on screen while it is one of them. Empty when training on ticked files.
+    run_frames: Vec<usize>,
     /// What is being done, the work (None when it ends without a word, as a dialog closed with
     /// nothing chosen) and since when.
     busy: Option<(&'static str, Task<Option<Done>>, Instant)>,
@@ -163,6 +166,7 @@ impl Default for N2vUi {
             levels: None,
             region_sent: None,
             region_at: None,
+            run_frames: Vec::new(),
             busy: None,
             cancel: Arc::new(AtomicBool::new(false)),
             message: None,
@@ -315,6 +319,10 @@ impl N2vUi {
         }
         self.images_seen = n;
         let (Some(im), Some(of)) = (im, &self.of) else { return };
+        // Sent before the trainer heard of a move to another frame.
+        if im.show.is_some_and(|n| self.run_frames.get(n) != Some(&of.shown)) && !self.run_frames.is_empty() {
+            return;
+        }
         let [x0, y0, w, h] = im.region;
         let full_w = of.w;
         if x0 + w > full_w {
@@ -454,6 +462,20 @@ impl App {
                 }
             }
         }
+        // Training on several frames of this series: the live image moves to the frame on screen.
+        let moved = u.training() && u.of.as_ref().is_some_and(|o| (o.key, o.channel, o.version) == (s.key, s.channel, s.version) && o.shown != f);
+        if let (true, Some(n)) = (moved, u.run_frames.iter().position(|&x| x == f)) {
+            if let Some(sess) = &u.session {
+                let _ = sess.set_region(u.region_sent, Some(n));
+            }
+            if let Some(o) = u.of.as_mut() {
+                o.shown = f;
+            }
+            u.live = Arc::new(vec![f32::NAN; w * h]);
+            u.tex_live = None;
+            u.live_job = None;
+            u.live_dirty = None;
+        }
         let of_here = u.of.as_ref().is_some_and(|o| (o.key, o.channel, o.shown, o.version) == id);
         if of_here && u.live.len() == w * h {
             // Only the part the trainer sent is redrawn, so a large image stays quick to pan
@@ -550,7 +572,7 @@ impl App {
             // Not while the frames are on their way: the message would wait behind them.
             if u.region_sent != Some(want) && due && !resp.dragged() && u.busy.is_none() {
                 if let Some(s) = &u.session {
-                    let _ = s.set_region(Some(want));
+                    let _ = s.set_region(Some(want), None);
                 }
                 u.region_sent = Some(want);
                 u.region_at = Some(Instant::now());
@@ -952,6 +974,7 @@ impl App {
         }
         self.n2v.of = Some(of);
         self.n2v.live_done = false;
+        self.n2v.run_frames = list.clone();
         // The frames go from a thread: a long series takes a while to pass to the trainer.
         let settings = self.n2v.settings.clone();
         let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
@@ -977,6 +1000,7 @@ impl App {
             self.n2v.forget_live();
         }
         self.n2v.live_done = false;
+        self.n2v.run_frames.clear();
         let settings = self.n2v.settings.clone();
         let name = self.shown_channel_name();
         let shown_path = s.path.clone();
