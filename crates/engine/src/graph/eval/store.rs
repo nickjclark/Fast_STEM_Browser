@@ -134,6 +134,8 @@ pub(super) struct RunJob {
     pub(super) key: u64,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) running: bool,
+    /// Waiting for its turn: not started yet.
+    pub(super) queued: bool,
     pub(super) iterations: u64,
     /// The latest of each output it has made, by the output's key.
     pub(super) latest: Vec<(String, Data)>,
@@ -268,6 +270,8 @@ pub(super) struct Shared {
     pub(super) busy_full: AtomicBool,
     /// The engine's own threads, if it was given a number; else the picture lane works.
     pub(super) pool: Option<rayon::ThreadPool>,
+    /// Gives runs their turns, one at a time.
+    pub(super) queue: Arc<crate::lanes::Queue>,
     pub(super) wake: Box<dyn Fn() + Send + Sync>,
     /// The display statistics and shrunk copy last made for a few images (`stats_of`).
     pub(super) sides: Mutex<Vec<Arc<SideStats>>>,
@@ -279,6 +283,14 @@ impl Shared {
         match &self.pool {
             Some(p) => p.install(f),
             None => crate::lanes::install(crate::lanes::Lane::Picture, f),
+        }
+    }
+
+    /// As [`Shared::install`], for a heavy job that holds its turn: in the heavy lane.
+    pub(super) fn install_heavy<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        match &self.pool {
+            Some(p) => p.install(f),
+            None => crate::lanes::install(crate::lanes::Lane::Heavy, f),
         }
     }
 

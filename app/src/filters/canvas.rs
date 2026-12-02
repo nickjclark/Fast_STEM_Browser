@@ -181,6 +181,8 @@ pub(crate) struct BoxLook {
     pub working: Option<f32>,
     /// The box runs on Run and has not been run: its picture is its input's.
     pub not_run: bool,
+    /// The box has been run and waits its turn: its picture is its input's.
+    pub waiting: bool,
 }
 
 /// A small picture kept, with the name of the result it is of and the texture made of it.
@@ -945,11 +947,11 @@ impl Canvas {
                     let size = tex.size_vec2();
                     let fit = (area.width() / size.x).min(area.height() / size.y);
                     // Dimmed when it is of an older result, or is the input of a box not yet run.
-                    let tint = if held.name != look.name || look.not_run { Color32::from_gray(110) } else { Color32::WHITE };
+                    let tint = if held.name != look.name || look.not_run || look.waiting { Color32::from_gray(110) } else { Color32::WHITE };
                     clip.image(tex.id(), Rect::from_center_size(area.center(), size * fit), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
                 }
-                if look.not_run {
-                    clip.text(area.center(), egui::Align2::CENTER_CENTER, "Not run", egui::FontId::proportional(PORT_FONT), p.text);
+                if look.not_run || look.waiting {
+                    clip.text(area.center(), egui::Align2::CENTER_CENTER, if look.waiting { "Waiting" } else { "Not run" }, egui::FontId::proportional(PORT_FONT), p.text);
                 }
             }
         }

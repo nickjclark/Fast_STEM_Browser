@@ -5,7 +5,7 @@
 //! kind of work: the picture being looked at, heavy work the user asked for, and work nobody is
 //! waiting for.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 static GIVEN: OnceLock<Option<usize>> = OnceLock::new();
 
@@ -89,9 +89,214 @@ pub fn spawn(lane: Lane, f: impl FnOnce() + Send + 'static) {
     pool(lane).spawn(f)
 }
 
+/// Who asks for the heavy lane's one turn.
+pub struct Ticket {
+    /// The file the job is on, if it is on one.
+    pub file: Option<u64>,
+    /// Short work: goes before long work.
+    pub quick: bool,
+    /// Work for many files at once (a Batch, an export): gives way to single jobs.
+    pub bulk: bool,
+    /// May run beside a turn that is held.
+    pub beside: bool,
+    /// What the job is, for the status line.
+    pub label: String,
+    /// Stale: the job is no longer wanted, so it leaves the queue.
+    pub stop: crate::task::Stop,
+}
+
+/// Who holds the turn or waits for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    pub label: String,
+    pub file: Option<u64>,
+}
+
+struct Waiter {
+    id: u64,
+    file: Option<u64>,
+    quick: bool,
+    bulk: bool,
+    info: Info,
+}
+
+#[derive(Default)]
+struct QueueState {
+    next: u64,
+    front: Option<u64>,
+    waiting: Vec<Waiter>,
+    held: Option<(u64, Info)>,
+}
+
+/// The heavy lane's turns: one job at a time. The front file's job first, then single jobs before
+/// bulk ones, quick before long, and in the order they arrived. A turn that is held is never
+/// taken back.
+#[derive(Default)]
+pub struct Queue {
+    m: Mutex<QueueState>,
+    cv: Condvar,
+}
+
+/// The turn: the next job goes in when it is dropped.
+pub struct Turn {
+    queue: Arc<Queue>,
+    id: u64,
+    holds: bool,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut s = self.queue.m.lock().unwrap();
+        if self.holds && s.held.as_ref().is_some_and(|h| h.0 == self.id) {
+            s.held = None;
+        }
+        drop(s);
+        self.queue.cv.notify_all();
+    }
+}
+
+impl Queue {
+    pub fn new() -> Arc<Queue> {
+        Arc::new(Queue::default())
+    }
+
+    /// Blocks the calling thread until this ticket is first and no turn is held. `Cancelled` if
+    /// its stop goes stale while it waits.
+    pub fn enter(self: &Arc<Self>, t: Ticket) -> Result<Turn, crate::task::Cancelled> {
+        let mut s = self.m.lock().unwrap();
+        let id = s.next;
+        s.next += 1;
+        s.waiting.push(Waiter { id, file: t.file, quick: t.quick, bulk: t.bulk, info: Info { label: t.label, file: t.file } });
+        self.cv.notify_all();
+        loop {
+            if t.stop.stale() {
+                s.waiting.retain(|w| w.id != id);
+                drop(s);
+                self.cv.notify_all();
+                return Err(crate::task::Cancelled);
+            }
+            let free = s.held.is_none() || t.beside;
+            if free && s.first() == Some(id) {
+                let at = s.waiting.iter().position(|w| w.id == id).unwrap();
+                let w = s.waiting.remove(at);
+                if !t.beside {
+                    s.held = Some((id, w.info));
+                }
+                drop(s);
+                self.cv.notify_all();
+                return Ok(Turn { queue: self.clone(), id, holds: !t.beside });
+            }
+            s = self.cv.wait_timeout(s, std::time::Duration::from_millis(50)).unwrap().0;
+        }
+    }
+
+    /// The file on screen: its jobs go first.
+    pub fn set_front(&self, file: Option<u64>) {
+        let mut s = self.m.lock().unwrap();
+        if s.front != file {
+            s.front = file;
+            drop(s);
+            self.cv.notify_all();
+        }
+    }
+
+    /// Who has the turn, and who waits, first in line first.
+    pub fn state(&self) -> (Option<Info>, Vec<Info>) {
+        let s = self.m.lock().unwrap();
+        let mut order: Vec<&Waiter> = s.waiting.iter().collect();
+        order.sort_by_key(|w| s.rank(w));
+        (s.held.as_ref().map(|h| h.1.clone()), order.into_iter().map(|w| w.info.clone()).collect())
+    }
+
+    /// A job holds the turn, or waits for it.
+    pub fn busy(&self) -> bool {
+        let s = self.m.lock().unwrap();
+        s.held.is_some() || !s.waiting.is_empty()
+    }
+}
+
+impl QueueState {
+    fn rank(&self, w: &Waiter) -> (bool, bool, bool, u64) {
+        (w.file.is_none() || w.file != self.front, w.bulk, !w.quick, w.id)
+    }
+    fn first(&self) -> Option<u64> {
+        self.waiting.iter().min_by_key(|w| self.rank(w)).map(|w| w.id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ticket(file: Option<u64>, quick: bool, bulk: bool, label: &str) -> Ticket {
+        Ticket { file, quick, bulk, beside: false, label: label.into(), stop: crate::task::Stop::never() }
+    }
+
+    /// Waits until `n` tickets wait.
+    fn waiting(q: &Queue, n: usize) {
+        let t = std::time::Instant::now();
+        while q.state().1.len() != n {
+            assert!(t.elapsed() < std::time::Duration::from_secs(60), "gave up waiting for {n} waiting");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_queue_goes_front_file_then_single_then_quick_then_arrival() {
+        let q = Queue::new();
+        let first = q.enter(ticket(Some(1), false, false, "held")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut threads = Vec::new();
+        // Arrival order: a bulk, a long, a quick, one on the front file (2), a later long.
+        let specs = [(Some(1), false, true, "bulk"), (Some(1), false, false, "long"), (Some(1), true, false, "quick"), (Some(2), false, false, "front"), (Some(1), false, false, "later")];
+        q.set_front(Some(2));
+        for (n, (f, quick, bulk, label)) in specs.into_iter().enumerate() {
+            let (q2, tx) = (q.clone(), tx.clone());
+            threads.push(std::thread::spawn(move || {
+                let turn = q2.enter(ticket(f, quick, bulk, label)).unwrap();
+                tx.send(label).unwrap();
+                drop(turn);
+            }));
+            waiting(&q, n + 1);
+        }
+        // The turn held is not taken back, whoever arrives.
+        assert_eq!(q.state().0.unwrap().label, "held");
+        assert!(rx.try_recv().is_err());
+        drop(first);
+        let order: Vec<&str> = (0..5).map(|_| rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap()).collect();
+        assert_eq!(order, ["front", "quick", "long", "later", "bulk"]);
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(!q.busy());
+    }
+
+    #[test]
+    fn a_stale_ticket_leaves_and_the_state_names_who_holds_and_waits() {
+        let q = Queue::new();
+        let turn = q.enter(ticket(Some(7), false, false, "one")).unwrap();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let q2 = q.clone();
+        let f2 = flag.clone();
+        let t = std::thread::spawn(move || q2.enter(Ticket { stop: crate::task::Stop::flag(f2), ..ticket(Some(8), false, false, "two") }).is_err());
+        waiting(&q, 1);
+        assert_eq!(q.state(), (Some(Info { label: "one".into(), file: Some(7) }), vec![Info { label: "two".into(), file: Some(8) }]));
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(t.join().unwrap());
+        assert!(q.state().1.is_empty());
+        drop(turn);
+        assert!(!q.busy());
+    }
+
+    #[test]
+    fn a_ticket_that_may_run_beside_does_not_wait_for_the_turn() {
+        let q = Queue::new();
+        let _turn = q.enter(ticket(None, false, false, "held")).unwrap();
+        let t = q.enter(Ticket { beside: true, ..ticket(None, true, false, "beside") }).unwrap();
+        assert_eq!(q.state().0.unwrap().label, "held");
+        drop(t);
+        assert_eq!(q.state().0.unwrap().label, "held");
+    }
 
     #[test]
     fn without_a_number_a_lane_is_the_machine_less_two_and_at_least_two() {

@@ -61,7 +61,10 @@ pub(crate) fn wants_bar(f: &dyn Filter, vals: &Params, info: &ImageInfo) -> bool
 
 /// A slow layer's row while it runs: what it is doing, how far, and the time left once that can
 /// be told ("Fitting · 40 % · 12 s left").
-fn run_text(stage: Option<&str>, fraction: f32, took: std::time::Duration) -> String {
+fn run_text(queued: bool, stage: Option<&str>, fraction: f32, took: std::time::Duration) -> String {
+    if queued {
+        return "Waiting".to_string();
+    }
     let mut t = stage.filter(|s| !s.is_empty()).map_or_else(|| "Running".to_string(), |s| s[..1].to_uppercase() + &s[1..]);
     t += &format!(" · {:.0} %", (fraction * 100.0).clamp(0.0, 100.0));
     if fraction >= 0.05 && fraction < 1.0 && took.as_secs_f32() >= 2.0 {
@@ -187,10 +190,11 @@ impl App {
             let has_run = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some();
             let arrival = self.layers.follow.row_note(l.id, l.on, l.filter.slow(), has_run, self.layers.slow_want.contains(&BoxId(*id)));
             let running = l.filter.slow().then(|| self.layers.engine.run_stage(BoxId(*id))).flatten();
+            let queued = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some_and(|x| x.queued);
             let (sub, col) = match (self.layers.errors.get(id), arrival, running) {
                 (Some(e), _, _) => (e.clone(), p.warn),
                 (None, Some(t), _) => (t.to_string(), p.warn),
-                (None, None, Some((stage, f, took))) => (run_text(stage.as_deref(), f, took), p.text2),
+                (None, None, Some((stage, f, took))) => (run_text(queued, stage.as_deref(), f, took), p.text2),
                 (None, None, None) => {
                     let mut text = l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info));
                     // Blend's With, Mask's Apply to, Patch-PCA's Patches from: the filter read.
@@ -413,9 +417,12 @@ mod tests {
 
     #[test]
     fn a_running_layer_says_what_it_is_doing_how_far_and_how_long_is_left() {
-        assert_eq!(run_text(Some("measuring"), 0.4, Duration::from_secs(8)), "Measuring · 40 % · 12 s left");
+        assert_eq!(run_text(false, Some("measuring"), 0.4, Duration::from_secs(8)), "Measuring · 40 % · 12 s left");
         // Too early to tell the time left.
-        assert_eq!(run_text(None, 0.02, Duration::from_secs(1)), "Running · 2 %");
-        assert_eq!(run_text(Some("solving"), 0.1, Duration::from_secs(60)), "Solving · 10 % · 9 min left");
+        assert_eq!(run_text(false, None, 0.02, Duration::from_secs(1)), "Running · 2 %");
+        assert_eq!(run_text(false, Some("solving"), 0.1, Duration::from_secs(60)), "Solving · 10 % · 9 min left");
+        // Waiting its turn: no stage, no figure.
+        assert_eq!(run_text(true, None, 0.0, Duration::from_secs(0)), "Waiting");
+        assert_eq!(run_text(true, Some("measuring"), 0.4, Duration::from_secs(8)), "Waiting");
     }
 }

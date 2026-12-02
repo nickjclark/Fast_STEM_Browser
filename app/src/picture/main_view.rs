@@ -540,11 +540,30 @@ impl App {
                         self.undone = None;
                     }
                 }
+                self.queue_note(ui);
                 if self.pic.gpu.refused.load(std::sync::atomic::Ordering::Relaxed) {
                     ui.label(small("The graphics card couldn't show all of the image".into(), p.warn));
                 }
             });
         });
+    }
+
+    /// What holds the heavy jobs' turn, when it is not on the file on screen, with a small Stop.
+    fn queue_note(&mut self, ui: &mut egui::Ui) {
+        let Some(held) = self.layers.queue.state().0 else { return };
+        let on_screen = self.sel_entry().map(|e| e.key);
+        if held.file.is_some() && held.file == on_screen {
+            return;
+        }
+        let name = held.file.and_then(|k| self.browser.files.iter().find(|e| e.key == k)).map(|e| e.name.clone());
+        let text = match name {
+            Some(n) => format!("Running: {}, {n}", held.label),
+            None => format!("Running: {}", held.label),
+        };
+        ui.label(RichText::new(text).size(11.5).color(self.pal.text2));
+        if held.file.is_some() && self.layers.engine.holding() && ui.small_button("Stop").clicked() {
+            self.layers.engine.stop_holding();
+        }
     }
 
     /// Play, frame and speed controls for a series. Laid out right to left.

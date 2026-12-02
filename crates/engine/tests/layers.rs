@@ -1004,3 +1004,141 @@ fn a_frame_given_by_its_place_in_a_series_filters_as_a_copy_of_it() {
     }
     assert!(checked >= 30, "only {checked} results compared");
 }
+
+/// One image with a gated slow layer on it, submitted; `(source, layer, gate)`.
+fn gated(e: &Engine, id: u64, max: usize) -> (Arc<Source>, u64, Gate) {
+    let s = source(64, 64, id);
+    let gate = Gate::default();
+    let mut st = Stack::default();
+    let slow = st.add(Layer::new(Arc::new(FakeSlow { gate: gate.clone(), max }), &s.info));
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(e, |p| p.source == s.id);
+    (s, slow, gate)
+}
+
+/// Runs the layer and waits until it holds the turn and has made one result.
+fn running_first(e: &Engine, slow: u64, gate: &Gate) {
+    e.run_slow(slow);
+    gate.open(1);
+    until("the first run's first result", || e.slow_status(slow).is_some_and(|x| x.iterations >= 1));
+    assert!(!e.slow_status(slow).unwrap().queued);
+}
+
+#[test]
+fn a_second_run_waits_for_the_first_and_then_runs() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 200, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 201, 1);
+    e.run_slow(second);
+    until("the second run to be queued", || e.slow_status(second).is_some_and(|x| x.running && x.queued) && q.state().1.len() == 1);
+    g2.open(1);
+    assert_eq!(q.state().1.len(), 1);
+    assert_eq!(e.slow_status(second).unwrap().iterations, 0);
+    assert_eq!(g2.left(), 1);
+    e.stop_slow(first);
+    until("the second run to start and finish", || e.slow_status(second).is_some_and(|x| !x.running && x.iterations == 1));
+    assert!(!e.slow_status(second).unwrap().queued);
+    until("the queue to empty", || !q.busy());
+}
+
+#[test]
+fn stop_on_a_queued_run_takes_it_out_and_it_never_runs() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 210, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 211, 5);
+    e.run_slow(second);
+    until("the second run to be queued", || e.slow_status(second).is_some_and(|x| x.queued));
+    e.stop_slow(second);
+    until("the second run to leave", || e.slow_status(second).is_some_and(|x| !x.running) && q.state().1.is_empty());
+    e.stop_slow(first);
+    until("the first run to end", || !q.busy());
+    g2.open(1);
+    // Nothing holds the turn, so nothing is running it.
+    assert!(!q.busy());
+    assert_eq!(e.slow_status(second).unwrap().iterations, 0);
+    assert_eq!(g2.left(), 1);
+}
+
+#[test]
+fn the_file_on_screen_goes_first_and_single_jobs_go_before_bulk() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 220, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 221, 10_000);
+    e.run_slow(second);
+    until("the second run to be queued", || e.slow_status(second).is_some_and(|x| x.queued));
+    let (s3, third, g3) = gated(&e, 222, 10_000);
+    e.run_slow(third);
+    until("two runs queued", || q.state().1.len() == 2);
+    // A bulk job that arrived before them all gives way to both.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q2 = q.clone();
+    let bulk = std::thread::spawn(move || {
+        let turn = q2.enter(fsb_engine::lanes::Ticket { file: Some(1), quick: true, bulk: true, beside: false, label: "bulk".into(), stop: fsb_engine::task::Stop::never() }).unwrap();
+        tx.send(()).unwrap();
+        drop(turn);
+    });
+    until("three waiting", || q.state().1.len() == 3);
+    // The third image is on screen: its run goes before the second's.
+    q.set_front(Some(s3.id.0));
+    g2.open(1);
+    g3.open(1);
+    e.stop_slow(first);
+    until("the third run to start", || e.slow_status(third).is_some_and(|x| !x.queued && x.iterations >= 1));
+    assert!(e.slow_status(second).unwrap().queued);
+    e.stop_slow(third);
+    until("the second run to start", || e.slow_status(second).is_some_and(|x| !x.queued && x.iterations >= 1));
+    assert!(rx.try_recv().is_err(), "the bulk job went before a single one");
+    e.stop_slow(second);
+    rx.recv_timeout(Duration::from_secs(60)).unwrap();
+    bulk.join().unwrap();
+}
+
+#[test]
+fn a_replaced_run_leaves_the_queue() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 230, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 231, 1);
+    e.run_slow(second);
+    until("the run to be queued", || q.state().1.len() == 1);
+    e.run_slow(second);
+    // Only the newer one stays.
+    until("the older ticket to leave", || q.state().1.len() == 1);
+    e.stop_slow(first);
+    g2.open(1);
+    until("the run to finish", || e.slow_status(second).is_some_and(|x| !x.running && x.iterations == 1));
+    until("the queue to empty", || !q.busy());
+    assert_eq!(g2.left(), 0);
+}
+
+#[test]
+fn engines_with_queues_of_their_own_do_not_wait_for_each_other() {
+    let e1 = engine(1 << 30);
+    let e2 = engine(1 << 30);
+    let (_, first, g1) = gated(&e1, 240, 10_000);
+    running_first(&e1, first, &g1);
+    let (_, second, g2) = gated(&e2, 241, 1);
+    running_first(&e2, second, &g2);
+}
+
+#[test]
+fn dropping_an_engine_frees_its_waiting_runs() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e1 = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e1, 250, 10_000);
+    running_first(&e1, first, &g1);
+    let e2 = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, second, _g2) = gated(&e2, 251, 1);
+    e2.run_slow(second);
+    until("the run to be queued", || q.state().1.len() == 1);
+    drop(e2);
+    until("the waiting run to be freed", || q.state().1.is_empty());
+    assert!(q.busy());
+}

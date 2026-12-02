@@ -135,6 +135,21 @@ pub struct Summary {
 /// Work through `work` with `session`: train, denoise, save, next. `save` writes a result and
 /// says where. The progress is `i of n · name`; the trainer's own state says the step.
 pub fn run_each(work: Work, settings: &Settings, session: &Arc<Session>, cx: &Cx, save: &dyn Fn(Out, &Cx) -> Result<PathBuf, String>) -> Summary {
+    run_each_in(work, settings, session, cx, None, save)
+}
+
+/// The turn for one file of the work: with a queue, one heavy job at a time, bulk; the progress
+/// says Waiting meanwhile. `Err` if it was stopped while it waited.
+fn turn_for(queue: Option<&Arc<crate::lanes::Queue>>, cx: &Cx, i: usize, total: usize) -> Result<Option<crate::lanes::Turn>, crate::task::Cancelled> {
+    let Some(q) = queue else { return Ok(None) };
+    if q.busy() {
+        cx.report(i as f32 / total.max(1) as f32, "Waiting");
+    }
+    q.enter(crate::lanes::Ticket { file: None, quick: false, bulk: true, beside: false, label: "Noise2Void".into(), stop: crate::task::Stop::flag(cx.flag()) }).map(Some)
+}
+
+/// As [`run_each`], taking one turn of `queue` for each file, in bulk.
+pub fn run_each_in(work: Work, settings: &Settings, session: &Arc<Session>, cx: &Cx, queue: Option<&Arc<crate::lanes::Queue>>, save: &dyn Fn(Out, &Cx) -> Result<PathBuf, String>) -> Summary {
     let t0 = Instant::now();
     let total = work.runs();
     let mut sum = Summary { total, ..Default::default() };
@@ -145,6 +160,7 @@ pub fn run_each(work: Work, settings: &Settings, session: &Arc<Session>, cx: &Cx
                 if cx.stopped() {
                     break;
                 }
+                let Ok(_turn) = turn_for(queue, cx, i, total) else { break };
                 let name = name_of(file);
                 cx.report(i as f32 / total.max(1) as f32, &format!("{} of {total} · {name}", i + 1));
                 let ch = channel(file);
@@ -185,6 +201,10 @@ pub fn run_each(work: Work, settings: &Settings, session: &Arc<Session>, cx: &Cx
             }
         }
         Work::Frames { file, channel, w, h, nm, data, n } => {
+            let Ok(_turn) = turn_for(queue, cx, 0, 1) else {
+                sum.cancelled = true;
+                return sum;
+            };
             let name = name_of(&file);
             let px = w * h;
             let mut finished: Vec<Option<Arc<Vec<f32>>>> = vec![None; n];

@@ -143,6 +143,8 @@ impl Stats {
 pub struct LayerPanel {
     /// Works out what is asked of a file's recipe, in the background.
     pub engine: Engine,
+    /// Gives heavy jobs their turns, one at a time: runs, a Batch, an export.
+    pub queue: Arc<fsb_engine::lanes::Queue>,
     /// What is asked about the image on screen, as last made (`asking.rs`).
     asking: RefCell<Option<Arc<Asking>>>,
     /// The latest requests sent, newest first: results are read by the request they answer.
@@ -252,8 +254,9 @@ impl LayerPanel {
         let c2 = ctx.clone();
         // At most half the cores, so the window and everything else stay responsive.
         let cores = fsb_engine::lanes::cores();
+        let queue = fsb_engine::lanes::Queue::new();
         LayerPanel {
-            video: Video::new((cores / 2).max(1), video::default_budget(), Box::new(move || c2.request_repaint())),
+            video: Video::with_queue((cores / 2).max(1), video::default_budget(), queue.clone(), Box::new(move || c2.request_repaint())),
             video_key: None,
             video_frame: None,
             video_version: 0,
@@ -275,7 +278,8 @@ impl LayerPanel {
             graph_marks: RefCell::new((Vec::new(), HashSet::new())),
             #[cfg(feature = "dev")]
             demo: args.dev.graph_demo.clone(),
-            engine: Engine::with_threads(DEFAULT_BUDGET, None, Box::new(move || c.request_repaint())),
+            engine: Engine::with_queue(DEFAULT_BUDGET, None, queue.clone(), Box::new(move || c.request_repaint())),
+            queue,
             asking: RefCell::new(None),
             sent: Vec::new(),
             profiles: Arc::default(),
@@ -783,6 +787,7 @@ impl LayerPanel {
 /// through, which would otherwise look as if it had removed nothing.
 fn slow_note(name: &str, status: Option<RunStatus>, wanted: bool) -> Option<String> {
     match status {
+        Some(x) if x.current && x.queued => Some(format!("{name}: waiting")),
         Some(x) if x.current && x.running && x.iterations == 0 => Some(format!("{name}: running")),
         Some(x) if x.current && x.running && !x.complete => Some(format!("{name}: preview, running")),
         Some(x) if x.current && !x.complete && x.iterations > 0 => Some(format!("{name}: preview only")),
@@ -981,7 +986,9 @@ mod tests {
 
     #[test]
     fn a_slow_layer_without_a_final_result_is_named() {
-        let st = |running, iterations, current, complete| Some(RunStatus { running, iterations, current, complete });
+        let st = |running, iterations, current, complete| Some(RunStatus { running, queued: false, iterations, current, complete });
+        let queued = Some(RunStatus { running: true, queued: true, iterations: 0, current: true, complete: false });
+        assert_eq!(slow_note("PCA", queued, false).unwrap(), "PCA: waiting");
         assert_eq!(slow_note("PCA", None, false).unwrap(), "PCA: not run");
         assert_eq!(slow_note("PCA", None, true), None);
         assert_eq!(slow_note("PCA", st(true, 0, true, false), false).unwrap(), "PCA: running");

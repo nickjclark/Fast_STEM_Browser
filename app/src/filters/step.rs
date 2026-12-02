@@ -74,6 +74,7 @@ impl App {
                 let to = (id.0, id.1);
                 p.know_channels(to.0, &s.meta.channels);
                 p.arrived_at(to);
+                p.queue.set_front(Some(to.0));
                 // Whether a file has a graph is told on leaving, as one can become a graph after
                 // it arrived. Keep filters copies lines onto lines, and a graph onto a file with
                 // no filters of its own.
