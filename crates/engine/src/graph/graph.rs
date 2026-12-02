@@ -76,15 +76,16 @@ pub struct Node {
     pub v: Params,
     /// Off: it passes its main input through. Only a box with a main input can be switched off.
     pub on: bool,
-    /// Where it sits on the canvas, and whether it is folded to its title.
+    /// Where it sits on the canvas, and how much of it is drawn: 0 its title only, 1 with its
+    /// picture, 2 with its main settings.
     pub pos: [f32; 2],
-    pub folded: bool,
+    pub size: u8,
 }
 
 impl Node {
     /// A new node with a number of its own, switched on.
     pub fn new(what: What, v: Params) -> Node {
-        Node { id: BoxId::fresh(), what, v, on: true, pos: [0.0, 0.0], folded: false }
+        Node { id: BoxId::fresh(), what, v, on: true, pos: [0.0, 0.0], size: 1 }
     }
 }
 
@@ -143,6 +144,23 @@ pub enum Refused {
     Missing,
 }
 
+impl Refused {
+    /// Why, in a few words with no full stop.
+    pub fn reason(&self) -> String {
+        match self {
+            Refused::Kind { from, to } => format!("Takes {}, not {}", with_article(to.name()), with_article(from.name())),
+            Refused::Loop => "Would make a loop".to_string(),
+            Refused::Missing => "Not in the graph".to_string(),
+        }
+    }
+}
+
+/// A name with "a" or "an" before it.
+fn with_article(name: &str) -> String {
+    let an = name.chars().next().is_some_and(|c| "aeiou".contains(c));
+    format!("{} {name}", if an { "an" } else { "a" })
+}
+
 /// A Filters list: the boxes from `start` to an endpoint, each joined to the next by its main
 /// input.
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +192,9 @@ pub struct Recipe {
     /// The outputs each file box had when the recipe was last fitted to its file, in order: how
     /// a channel's place is known when the next file has none of its name.
     fitted: Vec<(BoxId, Vec<String>)>,
+    /// Whether a box has been put where it is by hand. Until one has, the window lays the boxes
+    /// out itself after each change.
+    arranged: bool,
     /// See [`Recipe::stamp`].
     stamp: u64,
 }
@@ -189,8 +210,8 @@ pub struct End {
 }
 
 /// How far apart the boxes of a list are put on the canvas, and how far below a list its copy.
-const ROW_STEP: f32 = 180.0;
-const COPY_STEP: f32 = 140.0;
+const ROW_STEP: f32 = 250.0;
+const COPY_STEP: f32 = 260.0;
 
 /// A wire's settings as its input gives them to begin with.
 fn defaults(per_wire: &[ParamDef]) -> Params {
@@ -295,6 +316,108 @@ impl Graph {
         (self.kind_of(o) == Some(kind) && o.output != REMOVED).then(|| self.main_read(node)).flatten()
     }
 
+    /// The inputs the wires from an output go into, in the order the wires were made.
+    pub fn readers(&self, from: &OutRef) -> Vec<InRef> {
+        self.wires.iter().filter(|w| w.from == *from).map(|w| w.to).collect()
+    }
+
+    /// The boxes that read an output by their main input.
+    fn main_readers(&self, from: &OutRef) -> Vec<BoxId> {
+        self.readers(from).into_iter().filter(|r| self.main_of(r.node).is_some_and(|(main, _)| main == *r)).map(|r| r.node).collect()
+    }
+
+    /// Where the branch an output is on ends: forward along the wires into main inputs for as
+    /// long as exactly one box reads what is reached, through that box's first output. It stops
+    /// at an output nothing reads that way. At a fork it goes on only into a box named in
+    /// `prefer` (the boxes of the list on screen), and then leaves by the output that list reads.
+    pub fn end_from(&self, from: &OutRef, prefer: &[BoxId]) -> OutRef {
+        let mut at = from.clone();
+        let mut seen = HashSet::from([at.node]);
+        loop {
+            let readers = self.main_readers(&at);
+            let next = match readers.as_slice() {
+                [one] => *one,
+                _ => match readers.iter().filter(|r| prefer.contains(r)).collect::<Vec<_>>().as_slice() {
+                    [one] => **one,
+                    _ => return at,
+                },
+            };
+            if !seen.insert(next) {
+                return at;
+            }
+            let outs = self.outputs_of(next);
+            // An output other than the first that a box of the list on screen is read from.
+            let by_list = outs.iter().skip(1).find(|d| self.main_readers(&OutRef { node: next, output: d.key.clone() }).iter().any(|r| prefer.contains(r)));
+            let Some(out) = by_list.or(outs.first()) else { return at };
+            at = OutRef { node: next, output: out.key.clone() };
+        }
+    }
+
+    /// The boxes in an order where each comes after everything that feeds it.
+    fn in_order(&self) -> Vec<BoxId> {
+        let mut left: HashMap<BoxId, usize> = self.nodes.iter().map(|n| (n.id, self.wires.iter().filter(|w| w.to.node == n.id && self.node(w.from.node).is_some()).count())).collect();
+        let mut ready: Vec<BoxId> = self.nodes.iter().filter(|n| left[&n.id] == 0).map(|n| n.id).collect();
+        let mut out = Vec::new();
+        while let Some(n) = ready.pop() {
+            out.push(n);
+            for w in self.wires.iter().filter(|w| w.from.node == n) {
+                if let Some(c) = left.get_mut(&w.to.node) {
+                    *c -= 1;
+                    if *c == 0 {
+                        ready.push(w.to.node);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Lays the boxes out left to right: each one column right of the furthest box that feeds
+    /// it, the boxes of a column below each other in the order of what feeds them. More than 8 in
+    /// a column go into a second column. `size` gives a box's width and height.
+    pub fn tidy(&mut self, size: &dyn Fn(&Node) -> [f32; 2]) {
+        let mut depth: HashMap<BoxId, usize> = HashMap::new();
+        for id in self.in_order() {
+            let d = self.wires.iter().filter(|w| w.to.node == id).map(|w| depth.get(&w.from.node).map_or(0, |d| d + 1)).max().unwrap_or(0);
+            depth.insert(id, d);
+        }
+        let columns = depth.values().copied().max().map_or(0, |m| m + 1);
+        let mut x = 0.0;
+        // Where each box ended up, to order the next column by what feeds it.
+        let mut placed: HashMap<BoxId, f32> = HashMap::new();
+        for c in 0..columns {
+            let mut ids: Vec<BoxId> = self.nodes.iter().filter(|n| depth.get(&n.id) == Some(&c)).map(|n| n.id).collect();
+            let rank = |g: &Graph, id: BoxId| -> f32 {
+                let ys: Vec<f32> = g.wires.iter().filter(|w| w.to.node == id).filter_map(|w| placed.get(&w.from.node).map(|y| *y + 22.0 * g.outputs_of(w.from.node).iter().position(|d| d.key == w.from.output).unwrap_or(0) as f32)).collect();
+                if ys.is_empty() { g.node(id).map_or(0.0, |n| n.pos[1]) } else { ys.iter().sum::<f32>() / ys.len() as f32 }
+            };
+            ids.sort_by(|a, b| rank(self, *a).total_cmp(&rank(self, *b)));
+            for part in ids.chunks(8) {
+                let (mut y, mut widest) = (0.0f32, 0.0f32);
+                for &id in part {
+                    let Some(n) = self.node(id) else { continue };
+                    let s = size(n);
+                    if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id) {
+                        n.pos = [x, y];
+                    }
+                    placed.insert(id, y);
+                    y += s[1] + 24.0;
+                    widest = widest.max(s[0]);
+                }
+                x += widest + 70.0;
+            }
+        }
+    }
+
+    /// The wires whose output is not among `shapes` (what [`Graph::shapes`] gave), by their place
+    /// in [`Graph::wires`]. A wire from a file's box counts only once the file has told of an
+    /// output: a file not read yet has none.
+    pub fn broken(&self, shapes: &[(OutRef, OutputDef, Shape)]) -> Vec<usize> {
+        let told = |node: BoxId| shapes.iter().any(|s| s.0.node == node);
+        let file = |node: BoxId| self.node(node).is_some_and(|n| matches!(n.what, What::File(_)));
+        self.wires.iter().enumerate().filter(|(_, w)| !shapes.iter().any(|s| s.0 == w.from) && (!file(w.from.node) || told(w.from.node))).map(|(i, _)| i).collect()
+    }
+
     /// A Filters list added as a line of boxes from one output. A layer's "With", "Apply to" or
     /// "Patches from" setting becomes a wire to the row it names. Gives the list's endpoint.
     /// Each box has its layer's number; a layer whose number is in the graph already is left out.
@@ -324,7 +447,7 @@ impl Graph {
                 levels.push(at.clone());
             }
             pos[0] += ROW_STEP;
-            self.nodes.push(Node { id, what: What::Box(def), v: l.params.clone(), on: l.on, pos, folded: false });
+            self.nodes.push(Node { id, what: What::Box(def), v: l.params.clone(), on: l.on, pos, size: 1 });
         }
         at
     }
@@ -352,9 +475,8 @@ impl Graph {
         }
     }
 
-    /// Adds a wire from an output of kind `kind` (the caller knows it from `shapes`; the graph
-    /// knows the input's own). Into an input that takes one, it replaces the wire there.
-    pub fn connect(&mut self, from: OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
+    /// Whether [`Graph::connect`] would make this wire, and if not why not. Changes nothing.
+    pub fn can_connect(&self, from: &OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
         let Some(input) = self.input_of(to) else { return Err(Refused::Missing) };
         if self.node(from.node).is_none() {
             return Err(Refused::Missing);
@@ -365,6 +487,14 @@ impl Graph {
         if from.node == to.node || self.reaches(to.node, from.node) {
             return Err(Refused::Loop);
         }
+        Ok(())
+    }
+
+    /// Adds a wire from an output of kind `kind` (the caller knows it from `shapes`; the graph
+    /// knows the input's own). Into an input that takes one, it replaces the wire there.
+    pub fn connect(&mut self, from: OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
+        self.can_connect(&from, kind, to)?;
+        let Some(input) = self.input_of(to) else { return Err(Refused::Missing) };
         let wire = Wire { from, to, v: defaults(&input.per_wire) };
         match self.places(to).first() {
             Some(&i) if !input.many => self.wires[i] = wire,
@@ -391,15 +521,15 @@ impl Graph {
             n.on = on;
         }
     }
-    /// Moves a node on the canvas, or folds it to its title.
+    /// Moves a node on the canvas, or sets how much of it is drawn (`Node::size`).
     pub fn set_pos(&mut self, node: BoxId, pos: [f32; 2]) {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) {
             n.pos = pos;
         }
     }
-    pub fn set_folded(&mut self, node: BoxId, folded: bool) {
+    pub fn set_size(&mut self, node: BoxId, size: u8) {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) {
-            n.folded = folded;
+            n.size = size;
         }
     }
 
@@ -408,6 +538,10 @@ impl Graph {
         if let Some(&i) = self.places(to).get(place) {
             self.wires.remove(i);
         }
+    }
+    /// Removes every wire from an output.
+    pub fn disconnect_from(&mut self, from: &OutRef) {
+        self.wires.retain(|w| w.from != *from);
     }
     pub fn reorder(&mut self, to: InRef, place: usize, new_place: usize) {
         let at = self.places(to);
@@ -444,12 +578,36 @@ impl Graph {
     pub fn insert_on(&mut self, to: InRef, place: usize, node: Node) -> Result<(), Refused> {
         let (Some(&at), Some(input)) = (self.places(to).get(place), self.input_of(to)) else { return Err(Refused::Missing) };
         let What::Box(def) = &node.what else { return Ok(()) };
-        let inputs = def.inputs();
-        let Some(main) = def.main_input().and_then(|m| inputs.get(m)) else { return Ok(()) };
-        let Some(first) = def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).into_iter().next() else { return Ok(()) };
         if self.node(node.id).is_some() {
             return Ok(());
         }
+        if self.splice(at, &input, node.id, def, &node.v)? {
+            self.nodes.push(node);
+        }
+        Ok(())
+    }
+
+    /// Puts a box that is in the graph already, with no wires, on the `place`-th wire into an
+    /// input, as [`Graph::insert_on`] does a new one. Nothing is done for a box with wires or no
+    /// main input, or for a file.
+    pub fn put_on(&mut self, to: InRef, place: usize, id: BoxId) -> Result<(), Refused> {
+        let (Some(&at), Some(input)) = (self.places(to).get(place), self.input_of(to)) else { return Err(Refused::Missing) };
+        let Some(node) = self.node(id) else { return Err(Refused::Missing) };
+        let What::Box(def) = &node.what else { return Ok(()) };
+        if self.wires.iter().any(|w| w.from.node == id || w.to.node == id) {
+            return Ok(());
+        }
+        let (def, v) = (def.clone(), node.v.clone());
+        self.splice(at, &input, id, &def, &v)?;
+        Ok(())
+    }
+
+    /// The wire at `at`, which goes into `input`, now goes into the box's main input and comes
+    /// from the box's first output, where it was. False if the box has no main input.
+    fn splice(&mut self, at: usize, input: &InputDef, id: BoxId, def: &Arc<dyn BoxDef>, v: &Params) -> Result<bool, Refused> {
+        let inputs = def.inputs();
+        let Some(main) = def.main_input().and_then(|m| inputs.get(m)) else { return Ok(false) };
+        let Some(first) = def.outputs(v, &vec![Vec::new(); inputs.len()]).into_iter().next() else { return Ok(false) };
         if main.kind != input.kind {
             return Err(Refused::Kind { from: input.kind, to: main.kind });
         }
@@ -457,10 +615,9 @@ impl Graph {
             return Err(Refused::Kind { from: first.kind, to: input.kind });
         }
         // The wire into `to` keeps its place and its settings there, and now comes from the box.
-        let from = std::mem::replace(&mut self.wires[at].from, OutRef { node: node.id, output: first.key });
-        self.wires.push(Wire { from, to: InRef { node: node.id, input: main.key }, v: defaults(&main.per_wire) });
-        self.nodes.push(node);
-        Ok(())
+        let from = std::mem::replace(&mut self.wires[at].from, OutRef { node: id, output: first.key });
+        self.wires.push(Wire { from, to: InRef { node: id, input: main.key }, v: defaults(&main.per_wire) });
+        Ok(true)
     }
 
     /// Moves a row of a list to another place in it. Anything else that reads the moved box goes
@@ -716,6 +873,98 @@ impl Recipe {
         self.touch();
         change(&mut self.graph)
     }
+    /// A change to where boxes are or how much of them is drawn. It leaves the stamp alone: a
+    /// place on the canvas changes no list and no result. A box moved makes the recipe
+    /// [`arranged`](Recipe::arranged).
+    pub fn arrange(&mut self, change: impl FnOnce(&mut Graph)) {
+        let before: Vec<[f32; 2]> = self.graph.nodes.iter().map(|n| n.pos).collect();
+        change(&mut self.graph);
+        let after: Vec<[f32; 2]> = self.graph.nodes.iter().map(|n| n.pos).collect();
+        self.arranged |= before != after;
+    }
+    /// Lays the boxes out ([`Graph::tidy`]) without making the recipe arranged, for the window's
+    /// own tidying.
+    pub fn tidy(&mut self, size: &dyn Fn(&Node) -> [f32; 2]) {
+        self.graph.tidy(size);
+    }
+    /// Whether a box has been moved by hand.
+    pub fn arranged(&self) -> bool {
+        self.arranged
+    }
+
+    /// After a change made on the canvas: a channel's end is where the branch it was on now ends,
+    /// so a box wired after the last one becomes the end, as a row added in the list does; an end
+    /// whose list no longer starts at its channel goes back to where the channel's branch ends.
+    /// The picture follows an end that moves.
+    pub fn settle_ends(&mut self) {
+        let g = &self.graph;
+        let mut moved: Vec<(OutRef, OutRef)> = Vec::new();
+        let ends: Vec<End> = self
+            .ends
+            .iter()
+            .map(|e| {
+                let route = g.route(&e.out);
+                let prefer: Vec<BoxId> = route.rows.iter().map(|r| r.node).collect();
+                let out = if route.start.as_ref() == Some(&e.channel) { g.end_from(&e.out, &prefer) } else { g.end_from(&e.channel, &prefer) };
+                if out != e.out {
+                    moved.push((e.out.clone(), out.clone()));
+                }
+                End { channel: e.channel.clone(), out }
+            })
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        self.touch();
+        self.ends = ends;
+        if let Some(shown) = &self.shown {
+            if let Some((_, new)) = moved.iter().find(|(old, _)| old == shown) {
+                self.shown = Some(new.clone());
+            }
+        }
+    }
+
+    /// Whether the recipe is more than lines: lines are what the Filters list can hold, one line
+    /// of filters from each channel of the following file. A branch, a box that joins, a second
+    /// file, a wire from another channel or a box with nothing wired in makes it a graph.
+    pub fn is_graph(&self) -> bool {
+        let g = &self.graph;
+        if g.nodes.iter().filter(|n| matches!(n.what, What::File(_))).count() > 1 {
+            return true;
+        }
+        for n in &g.nodes {
+            match &n.what {
+                What::File(FileSpec::Follow) => {}
+                What::File(FileSpec::Fixed(_)) => return true,
+                What::Box(def) => {
+                    let Some((main, _)) = def.as_filter().and(g.main_of(n.id)) else { return true };
+                    if g.places(main).is_empty() {
+                        return true;
+                    }
+                }
+            }
+        }
+        let mut read = HashSet::new();
+        for (i, w) in g.wires.iter().enumerate() {
+            let Some(to) = g.node(w.to.node) else { return true };
+            if g.is_main_wire(i) {
+                // A box is read by main inputs once; so is each channel of a file.
+                let from_file = matches!(g.node(w.from.node).map(|n| &n.what), Some(What::File(_)));
+                if !read.insert(if from_file { (w.from.node, w.from.output.clone()) } else { (w.from.node, String::new()) }) {
+                    return true;
+                }
+            } else {
+                // A side wire comes from the line its box is on, or from where that line starts.
+                let route = g.route(&OutRef { node: to.id, output: String::new() });
+                let above = route.rows.iter().any(|r| r.node == w.from.node && r.node != to.id);
+                if !above && route.start.as_ref() != Some(&w.from) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn ends(&self) -> &[End] {
         &self.ends
     }
@@ -789,6 +1038,7 @@ impl Recipe {
             ends: self.ends.iter().map(|e| End { channel: out(&e.channel), out: out(&e.out) }).collect(),
             shown: self.shown.as_ref().map(out),
             fitted: self.fitted.iter().map(|f| (id(f.0), f.1.clone())).collect(),
+            arranged: self.arranged,
             stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
         }
     }

@@ -19,6 +19,20 @@ pub enum DataKind {
     Model,
 }
 
+impl DataKind {
+    /// What it is called to the user, in lower case.
+    pub fn name(&self) -> &'static str {
+        match self {
+            DataKind::Image => "image",
+            DataKind::Colour => "colour picture",
+            DataKind::SpectrumImage => "spectrum image",
+            DataKind::FourD => "4D scan",
+            DataKind::Spectrum => "spectrum",
+            DataKind::Model => "model",
+        }
+    }
+}
+
 /// What is on a wire: a handle to shared data, never a copy.
 #[derive(Clone)]
 pub enum Data {
