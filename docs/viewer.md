@@ -257,7 +257,9 @@ the image if either file is uncalibrated.
   it. The small pane shows only the picture.
 - **The ordinary FFT in the main area** has the same two profiles in a strip under it: Radial,
   against |g| on a log scale (in /nm and nm), and Angle, 0 to 180 degrees. Dragging on one sets
-  the band the other averages over, shared with the log-polar view. Right-click either for
+  the band the other averages over, shared with the log-polar view. The bands are marked on the
+  FFT above in light blue: two circles for the |g| band, and two lines through the centre for the
+  angle band. Right-click either for
   **Save CSV…**: both profiles as a table (|g| and spacing, or angle, and the mean magnitude).
 - **How the profiles are averaged.** Each pixel of the FFT's half-plane (0 up to 180 degrees) is
   counted once, in one cell of the picture. The angle profile at an angle is the plain mean of the

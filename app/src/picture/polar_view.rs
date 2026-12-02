@@ -284,6 +284,31 @@ impl App {
         pane::paint(ui, pic, slot, &polar.picture, u, None, false);
     }
 
+    /// The profiles' bands on the ordinary FFT, in the log-polar view's colour: two circles for
+    /// the |g| band, and for the angle band two lines through the centre, across both halves (a
+    /// spot and its mirror have one angle).
+    pub(crate) fn draw_bands_on_fft(&self, ui: &egui::Ui, rect: Rect, v: &super::fft_pane::FftView) {
+        let painter = ui.painter_at(rect);
+        let stroke = Stroke::new(1.0, Color32::from_rgb(120, 220, 255));
+        let centre = v.to_screen(rect, [0.0, 0.0]);
+        if let Some((a, b)) = self.fft.polar.radius_band {
+            for g in [a.exp(), b.exp()] {
+                let r = (v.to_screen(rect, [g, 0.0]).x - centre.x).abs();
+                painter.circle_stroke(centre, r, stroke);
+            }
+        }
+        if let Some((a, b)) = self.fft.polar.angle_band {
+            // Long enough to cross the pane whatever the zoom.
+            let far = v.per_point(rect) * (rect.width() + rect.height()) as f64;
+            for deg in [a, b] {
+                let t = deg.to_radians();
+                // Anticlockwise from the image's horizontal, with y down on screen.
+                let d = [far * t.cos(), -far * t.sin()];
+                painter.line_segment([v.to_screen(rect, [-d[0], -d[1]]), v.to_screen(rect, d)], stroke);
+            }
+        }
+    }
+
     /// The chosen bands, marked on the picture.
     fn draw_bands(&self, ui: &egui::Ui, pic: Rect, v: &PolarView) {
         let painter = ui.painter_at(pic);

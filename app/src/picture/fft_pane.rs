@@ -577,6 +577,9 @@ impl App {
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         self.draw_fft(ui, rect, slot, &m, &v, levels);
         self.fft_tools_draw(ui, rect, &m, &v);
+        if under.is_some() {
+            self.draw_bands_on_fft(ui, rect, &v);
+        }
         if in_main {
             self.measure_draw_fft(ui, rect, &v, unit_of(&m));
         } else {

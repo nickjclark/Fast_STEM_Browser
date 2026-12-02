@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- The FFT's profile bands are marked on the FFT: circles for the |g| band, lines through the
+  centre for the angle band.
 - The histograms show the response curve (black to white, bent by gamma); right-click for
   Counts or Cumulative.
 - Zoomed out, each screen pixel is the average of the image area it covers: a noisy residual at
