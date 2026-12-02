@@ -1,12 +1,13 @@
 //! The stack as nodes: the same filters as the list, from the image at the bottom to the result
-//! at the top, with a wire on the left from each level a filter also reads (Mask, Blend,
+//! at the top, with a wire on the left from each box a filter also reads (Mask, Blend,
 //! Patch-PCA's patches) to that filter. Clicking a box selects its filter, as a row does; the
 //! eye switches it on or off and × removes it. A first step towards the node tree:
 //! a stack is a tree with no branches, shown another way.
 
-use fsb_engine::layers::{ImageInfo, Layer};
+use fsb_engine::layers::ImageInfo;
 use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
 
+use super::recipes::Row;
 use super::{ORIGINAL, draw_eye};
 use crate::App;
 use crate::routing::click_row;
@@ -19,21 +20,11 @@ const LANES: usize = 4;
 /// Room above the top box for the result's label.
 const TOP: f32 = 18.0;
 
-/// The wires of second inputs: for each switched-on layer (bottom first) that reads a level below
-/// its own input, (that level, the layer's place in the stack).
-pub(crate) fn wires(layers: &[Layer]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut level = 0;
-    for (i, l) in layers.iter().enumerate() {
-        if !l.on {
-            continue;
-        }
-        if let Some(k) = l.filter.second_input(&l.params).filter(|k| *k < level) {
-            out.push((k, i));
-        }
-        level += 1;
-    }
-    out
+/// The wires of second inputs: for each row (bottom first) with a wire into its second input,
+/// (the place of the row it comes from, None for the original image; the row's place).
+fn wires(rows: &[Row]) -> Vec<(Option<usize>, usize)> {
+    let from = |i: usize, l: &Row| l.with.as_ref().map(|w| (rows[..i].iter().position(|r| r.id == w.node.0), i));
+    rows.iter().enumerate().filter_map(|(i, l)| from(i, l)).collect()
 }
 
 /// An arrowhead pointing along `dir` with its tip at `tip`.
@@ -47,8 +38,10 @@ fn arrow(painter: &egui::Painter, tip: Pos2, dir: Vec2, stroke: Stroke) {
 impl App {
     pub(super) fn layer_nodes(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
-        let Some(st) = self.layers.stack(k) else { return };
-        let layers: Vec<Layer> = st.layers.clone();
+        if !self.layers.has_list(k) {
+            return;
+        }
+        let layers = self.layers.rows(k);
         let n = layers.len();
         let ids: Vec<u64> = layers.iter().rev().map(|l| l.id).collect();
         let wires = wires(&layers);
@@ -60,9 +53,6 @@ impl App {
         let box_at = |d: usize| Rect::from_min_size(Pos2::new(x0, area.top() + TOP + d as f32 * (BOX_H + GAP)), Vec2::new((x1 - x0).max(40.0), BOX_H));
         let rect_of = |i: usize| box_at(n - 1 - i);
         let original = box_at(n);
-        // The box each level comes out of: the original, then each layer switched on.
-        let mut level_box = vec![original];
-        level_box.extend(layers.iter().enumerate().filter(|(_, l)| l.on).map(|(i, _)| rect_of(i)));
         let selection = self.layers.selection();
         let painter = ui.painter().clone();
         let chain = Stroke::new(1.3, p.text3);
@@ -75,10 +65,10 @@ impl App {
             painter.line_segment([b.center_top(), to], chain);
             arrow(&painter, to, Vec2::new(0.0, -1.0), chain);
         }
-        // Second inputs: out of the level's box on the left, along a lane of the gutter, into the
-        // filter's box.
-        for (lane, (level, i)) in wires.iter().enumerate() {
-            let (from, to) = (level_box[(*level).min(level_box.len() - 1)], rect_of(*i));
+        // Second inputs: out of the box they come from on the left, along a lane of the gutter,
+        // into the filter's box.
+        for (lane, (from, i)) in wires.iter().enumerate() {
+            let (from, to) = (from.map_or(original, rect_of), rect_of(*i));
             let x = area.left() + 4.0 + (lane % LANES) as f32 * LANE;
             let lit = selection.contains(&layers[*i].id);
             let s = Stroke::new(if lit { 1.8 } else { 1.3 }, if lit { p.accent } else { p.text2 });
@@ -152,28 +142,5 @@ impl App {
         ui.add_space(4.0);
         self.layers.open_area = None;
         self.open_row(ui, k);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wires;
-    use fsb_engine::layers::{ImageInfo, Layer, Registry, Value};
-
-    #[test]
-    fn a_wire_runs_from_each_level_a_filter_also_reads() {
-        let (reg, info) = (Registry::builtin(), ImageInfo { w: 64, h: 64, channels: vec!["A".into()], ..Default::default() });
-        let l = |id: &str| Layer::new(reg.get(id).unwrap(), &info);
-        let mut off = l("median");
-        off.on = false;
-        let mut blend = l("blend");
-        blend.params[0] = Value::Choice(1);
-        // Gaussian, Median (off), Mask from the original, Blend with Gaussian's result.
-        let stack = vec![l("gaussian"), off, l("mask"), blend];
-        assert_eq!(wires(&stack), [(0, 2), (1, 3)]);
-        // A level at or above a filter's own input is its input: no wire.
-        let mut own = l("blend");
-        own.params[0] = Value::Choice(5);
-        assert!(wires(&[l("gaussian"), own]).is_empty());
     }
 }

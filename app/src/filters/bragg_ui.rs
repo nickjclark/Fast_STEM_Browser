@@ -731,7 +731,7 @@ impl App {
         let mut fit_all = false;
         let small = |t: String| RichText::new(t).size(12.0);
         // Off with lattices: carried from the last image, waiting for Fit on this one's spots.
-        let off = self.layers.stack(o.k).is_some_and(|st| st.layers.iter().any(|l| l.id == o.id && !l.on));
+        let off = self.layers.row(o.k, o.id).is_some_and(|l| !l.on);
         let fit_button = |t: &str| if off { egui::Button::new(small(t.into()).color(egui::Color32::WHITE)).fill(p.accent) } else { egui::Button::new(small(t.into())) };
         for (i, obj) in list.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -807,7 +807,7 @@ impl App {
         edited |= fitted_now;
         // Fitted on this image: the filter goes on.
         if fitted_now && off {
-            if self.layers.stack(o.k).is_some_and(|st| st.index(o.id).is_some()) {
+            if self.layers.row(o.k, o.id).is_some() {
                 self.layers.switch_row(o.k, o.id, true);
                 self.layers.dirty = true;
             }
@@ -876,8 +876,7 @@ impl App {
     /// A second Bragg layer just above this one, with Keep and Remove swapped: the other half of
     /// a split.
     fn bragg_duplicate(&mut self, o: &OpenLayer) {
-        let Some(st) = self.layers.stack(o.k) else { return };
-        let Some(i) = st.index(o.id) else { return };
+        let Some(i) = self.layers.rows(o.k).iter().position(|l| l.id == o.id) else { return };
         let mut copy = fsb_engine::layers::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
         copy.params[OBJECTS] = bragg::swapped(&o.vals[OBJECTS]);

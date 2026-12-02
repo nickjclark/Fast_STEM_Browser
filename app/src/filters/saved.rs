@@ -135,10 +135,9 @@ impl LayerPanel {
             return w.raw.clone();
         }
         let Some(src) = self.source.as_ref() else { return Json::Null };
-        match self.stack((src.id.0, src.id.1)).filter(|s| !s.layers.is_empty()) {
-            Some(st) => layers_json(&src.path, &st.layers, build_stamp()),
-            None => Json::Null,
-        }
+        // As layers: a "With" is saved as the level its wire comes from.
+        let layers = self.as_layers((src.id.0, src.id.1));
+        if layers.is_empty() { Json::Null } else { layers_json(&src.path, &layers, build_stamp()) }
     }
 
     /// Layers saved last time, to put back when their image comes on screen. Ignored unless this

@@ -726,7 +726,7 @@ impl App {
     /// The lattices of the layers on this image (FFT peak masks, Bragg), switched on, in stack
     /// order, each as its reciprocal basis.
     pub(crate) fn lattices(&self, key: u64) -> Vec<[[f64; 2]; 2]> {
-        self.layers.current_layers(key, self.channel).iter().filter(|l| l.on).flat_map(|l| l.filter.lattices(&l.params)).collect()
+        self.layers.rows((key, self.channel)).iter().filter(|l| l.on).flat_map(|l| l.filter.lattices(&l.params)).collect()
     }
 
     /// The first lattice's two spacings and the angle between its spots, for the Measure panel.

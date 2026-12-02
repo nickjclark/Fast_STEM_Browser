@@ -14,7 +14,7 @@ use std::time::Instant;
 use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, FileId, Files, Graph, OnDisk, OnScreen, OutRef, OutputDef, Picture, Request, Results, Shape, Shown};
 use fsb_engine::contrast::display_stats;
 use fsb_engine::layers::video::VideoJob;
-use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack};
+use fsb_engine::layers::{self, ImageInfo, Plane};
 
 use super::LayerPanel;
 use crate::picture::compare::{Came, Probe, Shows};
@@ -125,8 +125,8 @@ pub(super) struct Sent {
     /// [`Asking::plain`] when it was sent.
     pub(super) plain: u64,
     pub(super) src: Arc<Source>,
-    /// The channel's list then.
-    pub(super) stack: Arc<Stack>,
+    /// The channel's rows then.
+    pub(super) rows: Vec<super::recipes::Row>,
     pub(super) probe: Option<Probe>,
 }
 
@@ -188,8 +188,8 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let [lead, before, after, residual] = shown;
     let lead = lead?;
     let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
-    let on: Vec<&Layer> = sent.stack.layers.iter().filter(|l| l.on).collect();
-    let state = |l: &Layer| r.boxes.iter().find(|b| b.node == BoxId(l.id));
+    let on: Vec<&super::recipes::Row> = sent.rows.iter().filter(|l| l.on).collect();
+    let state = |l: &super::recipes::Row| r.boxes.iter().find(|b| b.node == BoxId(l.id));
     let passed_through = on.iter().any(|l| l.filter.slow() && state(l).is_some_and(|b| b.passed));
     let notes = on.iter().filter_map(|l| state(l)?.note.clone().map(|m| (l.id, m))).collect();
     let of = |plane: Plane, info: ImageInfo, rect: [usize; 4], step: usize, stats: graph::Stats, errors: Vec<(u64, String)>, compare| Arrived {
@@ -313,7 +313,7 @@ impl LayerPanel {
         // With nothing compared, the request is the one for the list's end alone.
         let plain = if probe.is_none() { *a.plain.get_or_init(|| content) } else { a.plain() };
         self.sent.retain(|s| s.content != content);
-        self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), stack: self.list((src.id.0, src.id.1)), probe }));
+        self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), rows: self.rows((src.id.0, src.id.1)), probe }));
         self.sent.truncate(SENT_KEPT);
         Some(plain)
     }
@@ -395,7 +395,7 @@ mod tests {
     use super::*;
     use fsb_engine::graph::FileSpec;
     use fsb_engine::layers::video::process_output;
-    use fsb_engine::layers::{Stop, Value};
+    use fsb_engine::layers::{Layer, Stop, Value};
     use std::time::Duration;
 
     const W: usize = 64;

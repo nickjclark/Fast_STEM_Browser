@@ -1524,11 +1524,8 @@ impl Filter for Blend {
         vec![ParamDef { label: "With", kind: Kind::Level, default: Value::Choice(0), show_if: None }, num("Amount", 0.0, 1.0, false, false, Unit::None, 0.5)]
     }
     fn summary(&self, v: &Params, _: &ImageInfo) -> String {
-        let with = match v[BLEND_WITH].choice() {
-            0 => "the original".to_string(),
-            k => format!("level {k}"),
-        };
-        format!("{:.0} % {with}", 100.0 * v[1].num())
+        // What it is mixed with is the wire into its second input, which the settings don't know.
+        format!("{:.0} % mixed in", 100.0 * v[1].num())
     }
     fn second_input(&self, v: &Params) -> Option<usize> {
         Some(v[BLEND_WITH].choice())
