@@ -61,11 +61,9 @@ pub struct ImageLook {
 }
 
 impl ImageLook {
-    /// The Auto button: black and white at `AUTO_PCT` from each end, on a linear scale; pressed
-    /// again with that already set, the same on a log scale; again, back to linear.
+    /// The Auto button: black and white at `AUTO_PCT` from each end. Linear or Log is a switch of
+    /// its own. Set aside: Auto pressed again switching to Log, which was the only way to Log.
     pub fn auto(&mut self) {
-        let at_auto = self.lo_pct == AUTO_PCT && self.hi_pct == 100.0 - AUTO_PCT;
-        self.log = at_auto && !self.log;
         (self.lo_pct, self.hi_pct) = (AUTO_PCT, 100.0 - AUTO_PCT);
     }
 }
@@ -427,12 +425,19 @@ impl App {
         if full {
             let look = &mut self.pic.disp.image;
             let inverted = if look.hi_pct < look.lo_pct { "  ·  inverted" } else { "" };
-            let scale = if look.log { "  ·  log" } else { "" };
             ui.horizontal(|ui| {
-                if ui.small_button("Auto").on_hover_text("0.1 % saturated each end; again for log").clicked() {
+                if ui.small_button("Auto").on_hover_text("0.1 % saturated each end").clicked() {
                     look.auto();
                 }
-                ui.label(RichText::new(format!("Black {:.2} %  ·  white {:.2} %{scale}{inverted}", look.lo_pct, look.hi_pct)).size(11.0).color(p.text3));
+                ui.add_space(6.0);
+                if ui.selectable_label(!look.log, "Linear").clicked() {
+                    look.log = false;
+                }
+                if ui.selectable_label(look.log, "Log").clicked() {
+                    look.log = true;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Black {:.2} %  ·  white {:.2} %{inverted}", look.lo_pct, look.hi_pct)).size(11.0).color(p.text3));
             });
             gamma_row(ui, &p, &mut look.gamma, 0.2..=3.0);
         }
@@ -453,20 +458,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_cycles_linear_and_log() {
+    fn auto_sets_black_and_white_and_leaves_log_alone() {
         let mut look = Display::new(Colormap::TORCH).image;
         look.lo_pct = 3.0;
         look.auto();
         assert_eq!((look.lo_pct, look.hi_pct, look.log), (AUTO_PCT, 100.0 - AUTO_PCT, false));
         look.auto();
-        assert!(look.log);
-        look.auto();
-        assert!(!look.log);
-        // Handles moved by hand: Auto starts again from linear.
-        look.auto();
+        assert!(!look.log, "pressed again it stays linear");
+        look.log = true;
         look.hi_pct = 90.0;
         look.auto();
-        assert!(!look.log && look.hi_pct == 100.0 - AUTO_PCT);
+        assert!(look.log && look.hi_pct == 100.0 - AUTO_PCT, "and stays log");
     }
 
     #[test]

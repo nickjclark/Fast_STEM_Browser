@@ -159,9 +159,10 @@ defaults. A residual's two handles both set its one limit either side of zero. T
 Max sliders.
 
 **Auto** (under the histogram, with More open) sets black and white so 0.1 % of the pixels are
-saturated at each end. Pressed again it shows the image on a log scale with the same points, and
-again goes back to linear. On a log scale, values at or below a ten-thousandth of the brighter end
-are black.
+saturated at each end. **Linear** and **Log** beside it choose the scale; the black and white
+points stay where they are. On a log scale, values at or below a ten-thousandth of the brighter end
+are black, so an image whose values span less than a factor of ten looks almost as it does on a
+linear scale. Set aside: Auto pressed again switching to Log, which was the only way to Log.
 
 ### Colour maps
 
