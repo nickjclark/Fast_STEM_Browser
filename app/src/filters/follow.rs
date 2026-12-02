@@ -784,6 +784,37 @@ mod tests {
     }
 
     #[test]
+    fn a_carried_copy_is_replaced_until_it_is_changed_and_a_file_with_filters_of_its_own_keeps_them() {
+        let a = image(256, Some(0.02));
+        let f = Follow::new();
+        let to = (2, 0);
+        let recipe = recipe_with("median", &a);
+        // Lines: a copy left as it was is replaced; changed, or run, it is kept.
+        let mut st = Stack::default();
+        st.add(layer("median", &a));
+        let mut copy = Follow::new();
+        copy.copies.insert(to, fingerprint(&st.layers));
+        let lists = HashMap::from([(to, st.clone())]);
+        assert!(!copy.keeps_own(to, Some(&recipe), &lists, &never));
+        assert!(copy.keeps_own(to, Some(&recipe), &lists, &|_| true), "run");
+        let mut edited = st.clone();
+        edited.layers[0].params[0] = Value::Num(9.0);
+        assert!(copy.keeps_own(to, Some(&recipe), &HashMap::from([(to, edited)]), &never), "changed");
+        // Lines the file made itself, with no copy on record, are kept.
+        assert!(f.keeps_own(to, Some(&recipe), &lists, &never));
+        // A graph carried to it, left as it was, is replaced; after one edit it is kept.
+        let mut g = Follow::new();
+        g.mark_graph(to, true);
+        g.took_graph(2, recipe.fingerprint(), &[], &[]);
+        assert!(!g.keeps_own(to, Some(&recipe), &HashMap::new(), &never));
+        assert!(g.keeps_own(to, Some(&recipe_with("gaussian", &a)), &HashMap::new(), &never));
+        // A graph the file had before any carry is kept.
+        let mut own = Follow::new();
+        own.mark_graph(to, true);
+        assert!(own.keeps_own(to, Some(&recipe), &HashMap::new(), &never));
+    }
+
+    #[test]
     fn a_carried_graph_remembers_the_boxes_that_wait_and_the_ones_that_cannot_run() {
         let a = image(256, Some(0.02));
         let mut f = Follow::new();
