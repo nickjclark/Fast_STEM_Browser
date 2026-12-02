@@ -62,6 +62,23 @@ fn find(a: &App, word: &str) -> Option<BoxId> {
     graph(a)?.nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.name().to_lowercase().contains(word))).map(|n| n.id)
 }
 
+/// The last box of the graph with this word in its name: the one just added.
+fn find_last(a: &App, word: &str) -> Option<BoxId> {
+    graph(a)?.nodes().iter().rev().find(|n| matches!(&n.what, What::Box(d) if d.name().to_lowercase().contains(word))).map(|n| n.id)
+}
+
+fn box_count(a: &App) -> usize {
+    graph(a).map_or(0, |g| g.nodes().len())
+}
+
+/// Where every box is, and whether any has been placed by hand.
+fn places_of(a: &App) -> Vec<f32> {
+    let file = a.layers.source.as_ref().map_or(0, |s| s.id.0);
+    let mut v: Vec<f32> = graph(a).map_or_else(Vec::new, |g| g.nodes().iter().flat_map(|n| n.pos).collect());
+    v.push(a.layers.recipe(file).is_some_and(|r| r.arranged()) as u8 as f32);
+    v
+}
+
 fn file_box(a: &App) -> Option<BoxId> {
     graph(a)?.nodes().iter().find(|n| matches!(n.what, What::File(_))).map(|n| n.id)
 }
@@ -109,6 +126,11 @@ fn box_rect(id: Option<BoxId>) -> Rect {
 fn on_picture(id: Option<BoxId>) -> Pos2 {
     let r = box_rect(id);
     Pos2::new(r.left() + r.width() * 0.25, r.bottom() - r.height() * 0.1)
+}
+/// A point on a box title, left of its buttons.
+fn on_title(id: Option<BoxId>) -> Pos2 {
+    let r = box_rect(id);
+    Pos2::new(r.left() + r.width() * 0.3, r.top() + 10.0)
 }
 /// A place on the canvas where no box is.
 fn empty_spot(a: &App) -> Pos2 {
@@ -203,6 +225,7 @@ fn steps() -> Vec<Act> {
         // A wire from an output to the free dot.
         Plan(|a, s| {
             s.insert("before", unmoved(a));
+            s.insert("laid", places_of(a));
             let mix = find(a, "mix");
             let mut v = vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), free_at(mix, Mix::IN), true))];
             v.push(Wait(3));
@@ -212,7 +235,11 @@ fn steps() -> Vec<Act> {
             v
         }),
         Check("a wire from an output to a Mix's free dot is made", |a, _| feeds(a, find(a, "mix"), Mix::IN) == result_of(find(a, "gauss")).into_iter().collect::<Vec<_>>()),
-        Check("dragging from a port moves no box and pans nothing", |a, s| s.get("before") == Some(&unmoved(a))),
+        Check("dragging from a port pans nothing", |a, s| s.get("before").is_some_and(|v| v[..3] == unmoved(a)[..3])),
+        Check("a wire made leaves every box where it was and keeps them there", |a, s| {
+            let now = places_of(a);
+            s.get("laid").is_some_and(|before| before[..before.len() - 1] == now[..now.len() - 1]) && now.last() == Some(&1.0)
+        }),
         Check("the free dot is below the wire now", |a, _| {
             let m = find(a, "mix");
             free_at(m, Mix::IN).y > in_at(m, Mix::IN, 0).y + 5.0
@@ -341,6 +368,88 @@ fn steps() -> Vec<Act> {
         Check("a box selected and Delete pressed is removed", |a, _| find(a, "wiener").is_none()),
     ]);
     v.extend(undo_redo("Undo brings the box back", |a, _| find(a, "wiener").is_some(), "Redo removes it again", |a, _| find(a, "wiener").is_none()));
+    // Adding boxes: a box with wires is not offered a wire; right-click, search, a wire let go on empty canvas, a box let go on a wire.
+    v.extend([
+        Plan(|a, s| {
+            let (mix, wire) = (find(a, "mix"), wire_at(find(a, "mix"), Mix::IN, 1));
+            s.insert("at", vec![wire.x, wire.y]);
+            vec![Events(pull(on_title(mix), wire, true)), Wait(4)]
+        }),
+        Check("a box with wires dragged over a wire does not light it", |a, _| a.layers.canvas.drop_target().is_none()),
+        Plan(|_, s| {
+            let at = s.get("at").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1]));
+            vec![Events(let_go(at)), Wait(10)]
+        }),
+        Plan(|a, s| {
+            let p = empty_spot(a);
+            s.insert("spot", vec![p.x, p.y]);
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
+            vec![Events(right_click(p)), Wait(8)]
+        }),
+        Check("right-clicking empty canvas opens the menu with a search line", |a, _| a.layers.canvas.menu_open() && places::get("add_search").is_some()),
+        Events(vec![vec![egui::Event::Text("med".into())]]),
+        Wait(6),
+        Check("typing finds the box by name", |_, _| places::get("add_hit_median").is_some() && places::get("add_hit_gaussian").is_none()),
+        Events(key(egui::Key::Enter, false)),
+        Wait(12),
+        Check("Enter adds the first box found, with no wire, where it was clicked, selected", |a, s| {
+            let (count, spot) = (s.get("count").cloned().unwrap_or_default(), s.get("spot").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1])));
+            let new = find_last(a, "median");
+            box_count(a) as f32 == count[0] + 1.0 && wire_count(a) as f32 == count[1] && new != find(a, "median") && (box_rect(new).min - spot).length() < 3.0 && a.layers.selection() == vec![new.map_or(0, |b| b.0)]
+        }),
+        Check("and the menu is closed", |a, _| !a.layers.canvas.menu_open()),
+        Check("and the boxes stay where they are", |a, _| places_of(a).last() == Some(&1.0)),
+    ]);
+    v.extend(undo_redo("Undo takes the box away", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32), "Redo brings it back", |a, s| s.get("count").is_some_and(|c| c[0] + 1.0 == box_count(a) as f32)));
+    // A wire from an output let go on empty canvas.
+    v.extend([
+        Plan(|a, s| {
+            let p = empty_spot(a);
+            s.insert("spot", vec![p.x, p.y]);
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
+            vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), p, true)), Events(let_go(p)), Wait(8)]
+        }),
+        Check("a wire let go on empty canvas opens the menu and is not in hand", |a, _| a.layers.canvas.menu_open() && !a.layers.wire_in_hand()),
+        Events(vec![vec![egui::Event::Text("mix".into())]]),
+        Wait(6),
+        Events(key(egui::Key::Enter, false)),
+        Wait(15),
+        Check("the box chosen arrives wired from the output, by its first input", |a, s| {
+            let count = s.get("count").cloned().unwrap_or_default();
+            let new = find_last(a, "mix");
+            box_count(a) as f32 == count[0] + 1.0 && wire_count(a) as f32 == count[1] + 1.0 && new != find(a, "mix") && feeds(a, new, Mix::IN) == result_of(find(a, "gauss")).into_iter().collect::<Vec<_>>()
+        }),
+        Check("with its first input where the wire was let go", |a, s| {
+            let spot = s.get("spot").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1]));
+            (in_at(find_last(a, "mix"), Mix::IN, 0) - spot).length() < 4.0
+        }),
+    ]);
+    v.extend(undo_redo("Undo takes the box and its wire away", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32 && c[1] == wire_count(a) as f32), "Redo brings them back", |a, s| s.get("count").is_some_and(|c| c[0] + 1.0 == box_count(a) as f32 && c[1] + 1.0 == wire_count(a) as f32)));
+    // A box with no wires let go on a wire.
+    v.extend([
+        Plan(|a, s| {
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
+            vec![Events(right_click(empty_spot(a))), Wait(8), Events(vec![vec![egui::Event::Text("sobel".into())]]), Wait(6), Events(key(egui::Key::Enter, false)), Wait(12)]
+        }),
+        Plan(|a, s| {
+            let wire = wire_at(find_last(a, "mix"), Mix::IN, 0);
+            s.insert("at", vec![wire.x, wire.y]);
+            vec![Events(pull(on_title(find(a, "sobel")), wire, true)), Wait(4)]
+        }),
+        Check("a box with no wires dragged over a wire lights the wire", |a, _| a.layers.canvas.drop_target() == Some((InRef { node: find_last(a, "mix").unwrap_or(BoxId(0)), input: Mix::IN }, 0))),
+        Plan(|_, s| {
+            let at = s.get("at").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1]));
+            vec![Events(let_go(at)), Wait(15)]
+        }),
+        Check("let go there, the box goes into the wire", |a, s| {
+            let (mix, sobel) = (find_last(a, "mix"), find(a, "sobel"));
+            let count = s.get("count").cloned().unwrap_or_default();
+            feeds(a, mix, Mix::IN) == result_of(sobel).into_iter().collect::<Vec<_>>() && feeds(a, sobel, FilterBox::IMAGE) == result_of(find(a, "gauss")).into_iter().collect::<Vec<_>>() && wire_count(a) as f32 == count[1] + 1.0
+        }),
+        Check("and it is the one selected", |a, _| a.layers.selection() == vec![find(a, "sobel").map_or(0, |b| b.0)]),
+        Check("and the boxes stay where they are", |a, _| places_of(a).last() == Some(&1.0)),
+    ]);
+    v.extend(undo_redo("Undo takes it out of the wire", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).is_empty(), "Redo puts it in again", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).len() == 1));
     v.push(Wait(10));
     v
 }

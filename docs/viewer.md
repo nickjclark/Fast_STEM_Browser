@@ -1246,7 +1246,9 @@ changed.
 **Using it** (Filters, on the right, under the FFT):
 - The **tools bar** has a menu per filter group (Denoise, FFT, Background, Contrast, Channels,
   Combine and Size), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
-  menu bar lists them all. A new filter goes on top.
+  menu bar lists them all, with Mix and Maths. A new filter goes at the end of the selected filter's
+  line, or of the list on screen, and is selected. Mix and Maths, which have no main input, are
+  wired from that end by their first input, and the file's filters are then a graph.
 - The list reads from the top: the top filter is applied last.
 - The **arrow** beside a row's eye opens its settings in place, or closes them. Any number of rows
   can be open. Changing a setting in an open row changes that filter only: what is selected, and
@@ -1286,7 +1288,15 @@ changed.
   run gives the reason in red.
   - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
     press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
-    feeds it. **Add** lists the filters, as the Filters menu does.
+    feeds it. **Add** lists every box under its group, with a search line: type `med` and press
+    Enter for Median. The box goes at the end of the selected box's line, as the Filters menu's do.
+  - **Adding on the canvas.** Right-click empty canvas for the same menu; the box arrives where
+    you clicked. Let go of a wire from an output on empty canvas for the menu of boxes that take
+    what the wire carries; the one you choose arrives wired from it, with its first input where
+    you let go, and the wire stays drawn while the menu is open. Drag a box that has no wires onto a
+    wire and the wire lights up; let go and the box is put in it. A box with wires, or with no main
+    input (Mix, Maths), does not light a wire. A box placed with nothing wired in takes its settings
+    from the first image wired to it, if you have not changed them.
   - **Wiring.** Drag from an output's dot or name to an input to join them; onto an input that has
     a wire, the new wire replaces it. While the wire is over an input it can't go into, it turns
     red and says why beside the pointer ("Would make a loop", "Takes an image, not a spectrum").
@@ -1304,8 +1314,9 @@ changed.
     title while the box is being worked out, and the picture is dimmed while it is out of date. A
     filter that runs on Run and has not been run shows its input, dimmed, with **Not run**. The
     eye switches
-    the box off; × deletes it. Drag a box to move it; until one is moved the boxes are laid out
-    for you.
+    the box off; × deletes it. Drag a box to move it; until one is moved or added on the canvas the
+    boxes are laid out for you, and from then on wiring leaves them where they are; **Tidy** lays
+    them out again.
   - Click a box to select it, as its row would be: the picture shows it, with the comparison
     views for it. Click an output's name to show that output. A click on the empty canvas leaves
     the selection alone; Esc deselects.

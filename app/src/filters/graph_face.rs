@@ -2,8 +2,10 @@
 //! the file's graph, and what was done on it made to that graph.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, Feed, Graph, InRef, OutRef, OutputDef, REMOVED, Runs, Shape, What};
+use fsb_engine::graph::{BoxDef, BoxId, Feed, Graph, InRef, OutRef, OutputDef, REMOVED, Runs, Shape, What};
+use fsb_engine::layers::Params;
 use eframe::egui::{self, Rect};
 
 use super::canvas::{BoxLook, CanvasEvent, CanvasInput, box_size, port_counts};
@@ -16,6 +18,39 @@ use crate::App;
 pub(super) fn leaves_by(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: BoxId) -> Option<OutRef> {
     let outs: Vec<&OutRef> = shapes.iter().map(|s| &s.0).filter(|o| o.node == id && o.output != REMOVED).collect();
     outs.iter().find(|o| g.readers(o).iter().any(|r| g.main_in(r.node) == Some(*r))).or(outs.first()).map(|o| (*o).clone())
+}
+
+/// What each input of a box has wired in: the shape of each wire's output (unknown if the output is
+/// not among `shapes`) and the wire's own settings.
+fn feeds_of(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: BoxId, def: &Arc<dyn BoxDef>) -> Vec<Vec<Feed>> {
+    def.inputs()
+        .iter()
+        .map(|i| g.wires_into(InRef { node: id, input: i.key }).iter().map(|w| Feed { shape: shapes.iter().find(|s| s.0 == w.from).map_or(Shape::Unknown(i.kind), |s| s.2.clone()), v: w.v.clone() }).collect())
+        .collect()
+}
+
+/// Whether two lists of settings are the same by their bits (Auto is NaN, which equals nothing).
+fn same_bits(a: &Params, b: &Params) -> bool {
+    use fsb_engine::layers::Value;
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x, y) {
+            (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
+            (Value::Weights(x), Value::Weights(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| x.to_bits() == y.to_bits()),
+            (x, y) => x == y,
+        })
+}
+
+/// The settings a box placed loose gets when it is first wired: the defaults for what is wired in
+/// now (`now`), if its settings `v` are still the defaults for nothing wired in. None if it was
+/// wired before (`was` has a wire), its settings were changed, or the defaults are the same.
+pub(super) fn settings_on_first_wire(def: &dyn BoxDef, v: &Params, was: &[Vec<Feed>], now: &[Vec<Feed>]) -> Option<Params> {
+    if was.iter().any(|w| !w.is_empty()) {
+        return None;
+    }
+    let defaults = |feeds: &[Vec<Feed>]| -> Params { def.params(feeds).into_iter().map(|d| d.default).collect() };
+    let loose = defaults(&vec![Vec::new(); was.len()]);
+    let fitted = defaults(now);
+    (same_bits(&loose, v) && !same_bits(&fitted, v)).then_some(fitted)
 }
 
 impl super::LayerPanel {
@@ -69,8 +104,9 @@ impl App {
         self.layers.canvas = canvas;
         self.arrow_area(rect, ArrowsOn::Canvas);
         if let Some(add) = out.add {
-            egui::Popup::menu(&add).show(|ui| self.filter_list(ui));
+            self.strip_menu(&add, &shapes);
         }
+        self.canvas_menu(ui, k, &shapes);
         for event in out.events {
             self.canvas_event(k, &shapes, event);
         }
@@ -112,12 +148,7 @@ impl App {
     fn box_summary(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> String {
         let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return String::new() };
         let Some((node, What::Box(def))) = g.node(id).map(|n| (n, &n.what)) else { return String::new() };
-        let feeds: Vec<Vec<Feed>> = def
-            .inputs()
-            .iter()
-            .map(|i| g.wires_into(InRef { node: id, input: i.key }).iter().map(|w| Feed { shape: shapes.iter().find(|s| s.0 == w.from).map_or(Shape::Unknown(i.kind), |s| s.2.clone()), v: w.v.clone() }).collect())
-            .collect();
-        def.summary(&node.v, &feeds)
+        def.summary(&node.v, &feeds_of(g, shapes, id, def))
     }
 
     /// Lays the boxes out when nobody has placed one by hand, and what they were laid out for has
@@ -143,6 +174,12 @@ impl App {
     /// Makes what was done on the canvas to the file's graph.
     fn canvas_event(&mut self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], event: CanvasEvent) {
         let file = k.0;
+        // A change to the wires or the boxes leaves the boxes where they are.
+        if matches!(event, CanvasEvent::Connect { .. } | CanvasEvent::Disconnect(..) | CanvasEvent::DisconnectOutput(_) | CanvasEvent::Reorder(..) | CanvasEvent::PutOn(..) | CanvasEvent::Delete(_)) {
+            if let Some(r) = self.layers.recipes.get_mut(&file) {
+                r.keep_arranged();
+            }
+        }
         match event {
             CanvasEvent::Box(id) => {
                 let out = match self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).map(|n| matches!(n.what, What::File(_))) {
@@ -169,18 +206,52 @@ impl App {
                 self.tidy(file, shapes);
                 self.layers.canvas.fit(file);
             }
-            CanvasEvent::Connect { from, kind, to, was } => self.edit_wires(file, |g| {
-                // The wire is made only if the graph takes it, so that a wire moved is never just cut.
-                if g.can_connect(&from, kind, to).is_ok() {
-                    if let Some((old, place)) = was {
-                        g.disconnect(old, place);
+            CanvasEvent::Connect { from, kind, to, was } => {
+                let before = self.feeds_before(file, to.node, shapes);
+                self.edit_wires(file, |g| {
+                    // The wire is made only if the graph takes it, so that a wire moved is never just cut.
+                    if g.can_connect(&from, kind, to).is_ok() {
+                        if let Some((old, place)) = was {
+                            g.disconnect(old, place);
+                        }
+                        let _ = g.connect(from, kind, to);
                     }
-                    let _ = g.connect(from, kind, to);
-                }
-            }),
+                });
+                self.fit_first_wire(file, to.node, before, shapes);
+            }
+            CanvasEvent::PutOn(id, to, place) => {
+                let before = self.feeds_before(file, id, shapes);
+                self.edit_wires(file, |g| drop(g.put_on(to, place, id)));
+                self.fit_first_wire(file, id, before, shapes);
+                let shows = self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).and_then(|n| match &n.what {
+                    What::Box(def) => Some(OutRef { node: id, output: def.leaves_by(&n.v) }),
+                    What::File(_) => None,
+                });
+                self.look_at_output(file, shows);
+            }
             CanvasEvent::Disconnect(to, place) => self.edit_wires(file, |g| g.disconnect(to, place)),
             CanvasEvent::DisconnectOutput(from) => self.edit_wires(file, |g| g.disconnect_from(&from)),
             CanvasEvent::Reorder(to, place, new) => self.edit_wires(file, |g| g.reorder(to, place, new)),
+        }
+    }
+
+    /// What is wired into each input of a box before a change, if it has no wire at all.
+    fn feeds_before(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<Vec<Vec<Feed>>> {
+        let g = self.layers.recipes.get(&file)?.graph();
+        let Some(What::Box(def)) = g.node(id).map(|n| &n.what) else { return None };
+        Some(feeds_of(g, shapes, id, def)).filter(|f| f.iter().all(|w| w.is_empty()))
+    }
+
+    /// A box that had no wire and has one now, if its settings are still those of a box placed
+    /// loose, gets the defaults for what is wired in ([`settings_on_first_wire`]).
+    fn fit_first_wire(&mut self, file: u64, id: BoxId, before: Option<Vec<Vec<Feed>>>, shapes: &[(OutRef, OutputDef, Shape)]) {
+        let Some(was) = before else { return };
+        let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return };
+        let Some((node, What::Box(def))) = g.node(id).map(|n| (n, &n.what)) else { return };
+        let now = feeds_of(g, shapes, id, def);
+        if let Some(fitted) = settings_on_first_wire(def.as_ref(), &node.v, &was, &now) {
+            self.layers.set_box(file, id.0, fitted);
+            self.layers.dirty = true;
         }
     }
 
@@ -205,7 +276,36 @@ impl App {
 mod tests {
     use super::super::canvas::sample::{sample, shapes_of};
     use super::*;
+    use fsb_engine::graph::FilterBox;
     use fsb_engine::layers::{ImageInfo, Layer, Registry};
+
+    #[test]
+    fn a_box_placed_loose_gets_the_defaults_for_its_image_when_first_wired_if_its_settings_are_still_the_loose_ones() {
+        let info = ImageInfo { w: 512, h: 384, scale: Some(0.05), unit: "nm".into(), ..Default::default() };
+        let image = Shape::Image { info: info.clone(), frames: 1, values: fsb_engine::graph::Values::counts() };
+        let wired = vec![vec![Feed { shape: image, v: Vec::new() }]];
+        let loose = vec![Vec::new()];
+        // A filter whose defaults depend on the image (a size in nanometres, say).
+        let mut tried = 0;
+        for f in Registry::builtin().filters {
+            let def = FilterBox(f);
+            let defaults = |feeds: &[Vec<Feed>]| -> Params { def.params(feeds).into_iter().map(|d| d.default).collect() };
+            let (nothing, fitted) = (defaults(&loose), defaults(&wired));
+            if format!("{nothing:?}") == format!("{fitted:?}") {
+                continue;
+            }
+            tried += 1;
+            // Still the loose defaults: the image's.
+            assert_eq!(settings_on_first_wire(&def, &nothing, &loose, &wired).map(|p| format!("{p:?}")), Some(format!("{fitted:?}")), "{}", def.id());
+            // Changed since: left alone. Already the image's: nothing to do. Wired before: left alone.
+            let mut changed = nothing.clone();
+            changed[0] = if let fsb_engine::layers::Value::Choice(c) = changed[0] { fsb_engine::layers::Value::Choice(c + 1) } else { fsb_engine::layers::Value::Num(changed[0].num() + 1.0) };
+            assert!(settings_on_first_wire(&def, &changed, &loose, &wired).is_none() || format!("{changed:?}") == format!("{fitted:?}"), "{}", def.id());
+            assert!(settings_on_first_wire(&def, &fitted, &loose, &wired).is_none(), "{}", def.id());
+            assert!(settings_on_first_wire(&def, &nothing, &wired, &wired).is_none(), "{}", def.id());
+        }
+        assert!(tried > 0, "some filter has defaults that depend on the image");
+    }
 
     #[test]
     fn clicking_a_box_shows_the_output_its_line_leaves_by() {

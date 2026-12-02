@@ -11,6 +11,8 @@ What changes for the user in each version. The newest is at the top.
   ends; the file on screen goes first, and a Batch, Export video or Noise2Void's Each on its own
   gives way between files. The status line names a job working on another file, with a small
   **Stop**. A video's frames are not filtered ahead while a heavy job works or waits.
+- Graph: right-click empty canvas for a menu of every box under its group, with a search line (type `med`, press Enter); the box arrives where you clicked. Let go of a wire from an output on empty canvas for the boxes that take what it carries; the one chosen arrives wired, with its first input where you let go. Drag a box with no wires onto a wire and let go to put it in the wire. Wiring, adding and deleting on the canvas now leave the boxes where they are; Tidy lays them out again.
+- Filters: a new filter, or Mix or Maths, goes at the end of the selected box's line (the list on screen with nothing selected) in the list and on the canvas alike. Mix and Maths are wired from that end by their first input, which makes the filters a graph. A box placed on the canvas with nothing wired in takes its settings from the first image wired to it.
 - Remember my folders and settings now keeps a file's graph as well as its list: the boxes come back where they were, and a second file that has gone keeps its box, which says "File not found".
 - Measurements, spot marks and their rulers take colours that stand out from the colour map in use
   and from each other (measurements on the image by the image's map, those on the FFT, spot marks

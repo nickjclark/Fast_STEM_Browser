@@ -1846,3 +1846,18 @@ fn a_box_added_to_read_a_line_goes_after_it_on_it_beside_it_or_nowhere() {
     assert_eq!(read_by(r.graph(), in_of(n_id)), None);
     let _ = channel;
 }
+
+#[test]
+fn a_box_with_no_main_input_added_to_read_a_line_is_wired_from_its_end_by_its_first_input_and_shown() {
+    let (g, _, end) = listed(&[layer("gaussian")]);
+    let mut r = Recipe::new(g);
+    let shapes = r.graph().shapes(&Named(vec![(1, vec!["HAADF"])]), Some(&file(1)));
+    let mix = boxed("mix");
+    let mix_id = mix.id;
+    assert_eq!(r.add_reading(&end, mix, &shapes), Added::Reader);
+    assert_eq!(read_by(r.graph(), InRef { node: mix_id, input: "in" }), Some(end.clone()));
+    assert_eq!(r.shown(), Some(&OutRef::new(mix_id, "result")));
+    assert!(r.is_graph());
+    // The line it was added to still ends where it did.
+    assert_eq!(rows(r.graph(), &end).len(), 1);
+}

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
+use fsb_engine::graph::{BoxId, Boxes, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::video::{self, Video};
 use fsb_engine::layers::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
@@ -24,6 +24,7 @@ pub(crate) mod filter_ui;
 mod crop_ui;
 mod fft_spots;
 mod gpa_ui;
+mod add_menu;
 mod graph_face;
 mod recipes;
 mod results;
@@ -152,6 +153,8 @@ pub struct LayerPanel {
     /// The radial FFT of a row's input, for its plot.
     profiles: Arc<Profiles>,
     pub reg: Registry,
+    /// Every box the Add menu on the canvas offers: the filters, then the boxes that join.
+    pub boxes: Boxes,
     /// One recipe per file, by file key: the file's box, and each channel's filters as a line of
     /// boxes from it. Read and changed through the functions in `recipes.rs`.
     recipes: HashMap<u64, Recipe>,
@@ -284,6 +287,7 @@ impl LayerPanel {
             sent: Vec::new(),
             profiles: Arc::default(),
             reg: Registry::builtin(),
+            boxes: Boxes::builtin(),
             recipes: HashMap::new(),
             keys: HashMap::new(),
             looked: HashMap::new(),
