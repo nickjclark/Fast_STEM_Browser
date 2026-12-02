@@ -142,7 +142,7 @@ impl Filter for Noise2Void {
         if !self.deco() || v.len() <= OUTPUT {
             return None;
         }
-        Some(Outputs { setting: OUTPUT, each: vec![(0, String::new(), "Denoised".to_string()), (1, "_deconvolved".to_string(), "Deconvolved".to_string())], save_each: false })
+        Some(Outputs { setting: OUTPUT, each: vec![(0, String::new(), "Denoised".to_string(), String::new()), (1, "_deconvolved".to_string(), "Deconvolved".to_string(), String::new())], save_each: false })
     }
     fn main_settings(&self) -> &'static [usize] {
         if self.deco() { &[FLIPS, OUTPUT] } else { &[FLIPS] }

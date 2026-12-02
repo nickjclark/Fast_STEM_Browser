@@ -322,7 +322,7 @@ impl Capture {
         let others = if if_exists == IfExists::Refuse { IfExists::KeepBoth } else { if_exists };
         outs.each
             .into_iter()
-            .map(|(out, tail, _)| {
+            .map(|(out, tail, _, _)| {
                 let mut q = r.clone();
                 // The row's Output changed as the Filters panel changes it.
                 let mut params = layers[i].params.clone();
@@ -1550,6 +1550,23 @@ mod tests {
         c.set_list(&layers);
         assert_eq!(c.each_output(Format::Hspy, PathBuf::from("o.hspy"), IfExists::Replace, false).len(), 1);
         assert_eq!(outputs_of(&c.layers()), None);
+    }
+
+    #[test]
+    fn each_strain_map_is_a_file_of_its_own() {
+        use crate::layers::gpa;
+        let mut c = capture("a.dm4", 1, 0, 0);
+        let mut layers = c.layers();
+        layers.push(Layer::new(Registry::builtin().get("gpa").unwrap(), &c.info));
+        c.set_list(&layers);
+        let rs = c.each_output(Format::Tiff { ty: TiffType::Own }, PathBuf::from("dir/out.tif"), IfExists::Refuse, false);
+        let names: Vec<String> = rs.iter().map(|r| r.path.to_string_lossy().replace('\\', "/")).collect();
+        let endings = ["spot1", "spot2", "exx", "eyy", "exy", "rotation", "hydrostatic", "max_shear"];
+        assert_eq!(names, endings.map(|e| format!("dir/out_{e}.tif")));
+        let outputs: Vec<usize> = rs.iter().map(|r| r.graph.list(&r.out)[1].params[gpa::OUTPUT].choice()).collect();
+        assert_eq!(outputs, (0..8).collect::<Vec<_>>());
+        let leaves: Vec<String> = rs.iter().map(|r| r.out.output.clone()).collect();
+        assert_eq!(leaves, endings);
     }
 
     #[test]

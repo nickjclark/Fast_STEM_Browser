@@ -336,7 +336,7 @@ mod tests {
         let a = image(256, Some(0.02));
         let mut b = layer("bragg", &a);
         let spot = bragg::Object::spot([0.1, 0.0], true);
-        let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
+        let lattice = bragg::Object { id: 1, ..bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true) };
         b.params[BRAGG_SPOTS] = bragg::to_value(&[spot, lattice.clone()]);
         let mut st = Stack::default();
         st.add(b);

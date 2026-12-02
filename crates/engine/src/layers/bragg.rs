@@ -43,7 +43,9 @@ pub fn lattice_output(k: usize) -> usize {
 const OLD_OUTPUT_REST: usize = 5;
 
 /// Numbers per object in the setting.
-const FIELDS: usize = 8;
+const FIELDS: usize = 9;
+/// Numbers per object in settings stored without a lattice's number.
+const OLD_FIELDS: usize = 8;
 /// Highest order a lattice can be taken to.
 pub const MAX_ORDER: i32 = 8;
 /// The first number of a group holding a lattice's spots left out.
@@ -79,6 +81,10 @@ pub struct Object {
     /// A lattice's spots left out, one (h, k) of each mirror pair as [`lattice_spots`] gives it.
     /// Kept whatever the order, so a spot left out stays out when the order goes down and up.
     pub left_out: Vec<(i32, i32)>,
+    /// A lattice's number, kept when others are deleted: given when it is placed ([`next_id`]).
+    /// 0 for anything else, and for a lattice not yet placed in a list; reading a list numbers
+    /// those by place.
+    pub id: u32,
 }
 
 /// The (h, k) of a mirror pair as [`lattice_spots`] lists it: h above 0, or h 0 and k above 0.
@@ -88,18 +94,18 @@ fn of_pair(h: i32, k: i32) -> (i32, i32) {
 
 impl Object {
     pub fn spot(f: [f64; 2], on: bool) -> Self {
-        Object { shape: Shape::Spot, on, order: 1, g: [f, [0.0, 0.0]], radius: 0.0, pts: Vec::new(), left_out: Vec::new() }
+        Object { shape: Shape::Spot, on, order: 1, g: [f, [0.0, 0.0]], radius: 0.0, pts: Vec::new(), left_out: Vec::new(), id: 0 }
     }
 
     pub fn lattice(kind: LatticeKind, g: [[f64; 2]; 2], order: i32, on: bool) -> Self {
-        Object { shape: Shape::Lattice(kind), on, order: order.clamp(1, MAX_ORDER), g, radius: 0.0, pts: Vec::new(), left_out: Vec::new() }
+        Object { shape: Shape::Lattice(kind), on, order: order.clamp(1, MAX_ORDER), g, radius: 0.0, pts: Vec::new(), left_out: Vec::new(), id: 0 }
     }
 
     /// A box with corners `a` and `b`, in cycles per pixel.
     pub fn boxed(a: [f64; 2], b: [f64; 2], on: bool) -> Self {
         let centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
         let half = [((a[0] - b[0]) / 2.0).abs().min(MAX_HALF), ((a[1] - b[1]) / 2.0).abs().min(MAX_HALF)];
-        Object { shape: Shape::Box, on, order: 1, g: [centre, half], radius: 0.0, pts: Vec::new(), left_out: Vec::new() }
+        Object { shape: Shape::Box, on, order: 1, g: [centre, half], radius: 0.0, pts: Vec::new(), left_out: Vec::new(), id: 0 }
     }
 
     /// A polygon through these points, in cycles per pixel: at least 3, at most [`MAX_POINTS`].
@@ -110,7 +116,7 @@ impl Object {
         let pts: Vec<[f64; 2]> = pts.into_iter().map(|q| [q[0].clamp(-MAX_HALF, MAX_HALF), q[1].clamp(-MAX_HALF, MAX_HALF)]).collect();
         let n = pts.len() as f64;
         let centre = [pts.iter().map(|q| q[0]).sum::<f64>() / n, pts.iter().map(|q| q[1]).sum::<f64>() / n];
-        Some(Object { shape: Shape::Polygon, on, order: 1, g: [centre, [0.0, 0.0]], radius: 0.0, pts, left_out: Vec::new() })
+        Some(Object { shape: Shape::Polygon, on, order: 1, g: [centre, [0.0, 0.0]], radius: 0.0, pts, left_out: Vec::new(), id: 0 })
     }
 
     /// The same object moved by `d` cycles per pixel: a polygon's points with its centre.
@@ -181,11 +187,13 @@ fn lattices_of(v: &Params) -> Vec<Object> {
 /// The objects stored in the setting. Anything that doesn't read as an object is skipped.
 pub fn objects(v: &Value) -> Vec<Object> {
     let Value::Weights(w) = v else { return Vec::new() };
-    let groups: Vec<&[f64]> = w.chunks_exact(FIELDS).collect();
+    let stride = stride_of(w);
+    let groups: Vec<&[f64]> = w.chunks_exact(stride).collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < groups.len() {
         let c = groups[i];
+        let id = if stride == FIELDS && c[8].is_finite() && c[8] >= 0.0 && c[8].fract() == 0.0 && c[8] <= f64::from(u32::MAX) { c[8] as u32 } else { 0 };
         i += 1;
         let shape = match c[0] as i64 {
             0 => Shape::Spot,
@@ -237,16 +245,46 @@ pub fn objects(v: &Value) -> Vec<Object> {
         // A box's half-size: never negative, and no larger than the FFT.
         let g2 = if shape == Shape::Box { [c[5].abs().min(MAX_HALF), c[6].abs().min(MAX_HALF)] } else { [c[5], c[6]] };
         if c.iter().all(|x| x.is_finite()) {
-            out.push(Object { shape, on: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], g2], radius, pts: Vec::new(), left_out });
+            let id = if matches!(shape, Shape::Lattice(_)) { id } else { 0 };
+            out.push(Object { shape, on: c[1] != 0.0, order: (c[2] as i32).clamp(1, MAX_ORDER), g: [[c[3], c[4]], g2], radius, pts: Vec::new(), left_out, id });
+        }
+    }
+    // Lattices stored without a number are numbered by place, 1, 2, ..., skipping any number taken.
+    let mut taken: Vec<u32> = out.iter().map(|o| o.id).filter(|&k| k > 0).collect();
+    let mut place = 0;
+    for o in out.iter_mut().filter(|o| matches!(o.shape, Shape::Lattice(_))) {
+        place += 1;
+        if o.id == 0 {
+            o.id = if taken.contains(&place) { taken.iter().max().map_or(1, |m| m + 1) } else { place };
+            taken.push(o.id);
         }
     }
     out
 }
 
+/// The number to give a lattice placed in this list: one more than the largest.
+pub fn next_id(list: &[Object]) -> u32 {
+    list.iter().map(|o| o.id).max().unwrap_or(0) + 1
+}
+
+/// Numbers per object of a stored value: [`FIELDS`], or [`OLD_FIELDS`] when it was stored
+/// before a lattice had a number. A length that fits only one tells; one that fits both is read
+/// as the new form when every group in it is a whole code with a whole number after it.
+fn stride_of(w: &[f64]) -> usize {
+    match (w.len() % FIELDS == 0, w.len() % OLD_FIELDS == 0) {
+        (true, true) => {
+            let whole = |x: f64| x.is_finite() && x >= 0.0 && x.fract() == 0.0;
+            if w.chunks_exact(FIELDS).all(|c| whole(c[0]) && c[0] <= REST as f64 && whole(c[8])) { FIELDS } else { OLD_FIELDS }
+        }
+        (false, true) => OLD_FIELDS,
+        _ => FIELDS,
+    }
+}
+
 /// The rest's switch as stored, if it is.
 fn stored_rest(v: &Value) -> Option<bool> {
     let Value::Weights(w) = v else { return None };
-    w.chunks_exact(FIELDS).find(|c| c[0] as i64 == REST && c[0].fract() == 0.0).map(|c| c[1] != 0.0)
+    w.chunks_exact(stride_of(w)).find(|c| c[0] as i64 == REST && c[0].fract() == 0.0).map(|c| c[1] != 0.0)
 }
 
 /// Whether the rest (everything outside every aperture) is switched on. Settings stored before
@@ -271,9 +309,9 @@ pub fn to_value(list: &[Object]) -> Value {
         let on = f64::from(u8::from(o.on));
         if o.shape == Shape::Polygon && o.pts.len() >= 3 {
             let p = &o.pts;
-            out.extend([shape_code(o.shape), on, p.len() as f64, p[0][0], p[0][1], p[1][0], p[1][1], o.radius]);
+            out.extend([shape_code(o.shape), on, p.len() as f64, p[0][0], p[0][1], p[1][0], p[1][1], o.radius, 0.0]);
             for more in p[2..].chunks(3) {
-                let mut g = [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                let mut g = [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 for (k, q) in more.iter().enumerate() {
                     g[1 + 2 * k] = q[0];
                     g[2 + 2 * k] = q[1];
@@ -281,10 +319,10 @@ pub fn to_value(list: &[Object]) -> Value {
                 out.extend(g);
             }
         } else {
-            out.extend([shape_code(o.shape), on, o.order as f64, o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1], o.radius]);
+            out.extend([shape_code(o.shape), on, o.order as f64, o.g[0][0], o.g[0][1], o.g[1][0], o.g[1][1], o.radius, f64::from(o.id)]);
             if matches!(o.shape, Shape::Lattice(_)) {
                 for some in o.left_out.chunks(3) {
-                    let mut g = [LEFT_OUT as f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                    let mut g = [LEFT_OUT as f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                     for (k, (h, kk)) in some.iter().enumerate() {
                         g[1 + 2 * k] = *h as f64;
                         g[2 + 2 * k] = *kk as f64;
@@ -300,7 +338,7 @@ pub fn to_value(list: &[Object]) -> Value {
 /// The setting holding these objects and the rest's switch.
 pub fn with_rest(list: &[Object], rest: bool) -> Value {
     let Value::Weights(mut w) = to_value(list) else { unreachable!() };
-    w.extend([REST as f64, f64::from(u8::from(rest)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    w.extend([REST as f64, f64::from(u8::from(rest)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     Value::Weights(w)
 }
 
@@ -360,14 +398,15 @@ fn reach(o: &Object, shared: f64, across: f64) -> f64 {
     far + r
 }
 
-/// Each output: its Output, what a saved file's name gains for it, and its name. The result of
-/// the switches, each lattice alone, and the rest; just the result without a lattice.
-fn each_output(v: &Params) -> Vec<(usize, String, String)> {
-    let n = lattices_of(v).len();
-    let mut out = vec![(0, String::new(), "Result".to_string())];
-    if n > 0 {
-        out.extend((1..=n).map(|k| (lattice_output(k), format!("_lattice{k}"), format!("Lattice {k}"))));
-        out.push((OUTPUT_REST, "_rest".to_string(), "The rest".to_string()));
+/// Each output: its Output, what a saved file's name gains for it, its name, and its key. The
+/// result of the switches, each lattice alone, and the rest; just the result without a lattice.
+/// A lattice's ending and name go by its place, its key by its number.
+fn each_output(v: &Params) -> Vec<(usize, String, String, String)> {
+    let lattices = lattices_of(v);
+    let mut out = vec![(0, String::new(), "Result".to_string(), String::new())];
+    if !lattices.is_empty() {
+        out.extend(lattices.iter().enumerate().map(|(i, o)| (lattice_output(i + 1), format!("_lattice{}", i + 1), format!("Lattice {}", i + 1), format!("lattice{}", o.id))));
+        out.push((OUTPUT_REST, "_rest".to_string(), "The rest".to_string(), String::new()));
     }
     out
 }
@@ -446,9 +485,9 @@ impl Filter for Bragg {
         let mut each = each_output(&v);
         if each.len() == 1 {
             // No lattice: the result and the rest.
-            each.push((OUTPUT_REST, String::new(), "The rest".to_string()));
+            each.push((OUTPUT_REST, String::new(), "The rest".to_string(), String::new()));
         }
-        for (out, _, label) in each {
+        for (out, _, label, _) in each {
             let mut w = v.clone();
             w[OUTPUT] = Value::Choice(out);
             let data = self.apply(&plane, &w, &cx)?;
@@ -505,7 +544,7 @@ impl Filter for Bragg {
         let list = objects(&v[OBJECTS]);
         let output = v.get(OUTPUT).map_or(0, |c| c.choice());
         if output > 0 && !list.is_empty() {
-            if let Some((_, _, name)) = each_output(v).into_iter().find(|e| e.0 == output) {
+            if let Some((_, _, name, _)) = each_output(v).into_iter().find(|e| e.0 == output) {
                 return name.to_lowercase();
             }
         }
@@ -628,8 +667,8 @@ mod tests {
     fn objects_go_into_the_setting_and_back() {
         let list = vec![
             Object::spot([0.1, -0.05], true),
-            Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, false),
-            Object { radius: 7.5, ..Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true) },
+            Object { id: 3, ..Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, false) },
+            Object { radius: 7.5, id: 7, ..Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true) },
             Object::boxed([0.1, 0.3], [0.2, 0.2], false),
             // Five points: a group of eight for the first two and one more for the other three;
             // three points: the same two groups.
@@ -649,7 +688,7 @@ mod tests {
         let mut short = to_value(&[Object::polygon(vec![[0.1, 0.1], [0.2, 0.1], [0.25, 0.2], [0.15, 0.3]], true).unwrap()]);
         if let Value::Weights(w) = &mut short {
             w.truncate(FIELDS);
-            w.extend([0.0, 1.0, 1.0, 0.3, 0.3, 0.0, 0.0, 0.0]);
+            w.extend([0.0, 1.0, 1.0, 0.3, 0.3, 0.0, 0.0, 0.0, 0.0]);
         }
         assert_eq!(objects(&short), vec![Object::spot([0.3, 0.3], true)]);
         // Moving a polygon moves its points.
@@ -667,6 +706,21 @@ mod tests {
         // Odd lengths and unknown shapes are skipped.
         assert!(objects(&Value::Weights(vec![1.0, 2.0])).is_empty());
         assert!(objects(&Value::Weights(vec![9.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])).is_empty());
+        // Lattices keep their numbers: those stored in the form of eight numbers are numbered by place.
+        let ids = |v: &Value| objects(v).iter().filter(|o| matches!(o.shape, Shape::Lattice(_))).map(|o| o.id).collect::<Vec<_>>();
+        assert_eq!(ids(&v), [3, 7]);
+        let old: Vec<f64> = [vec![0.0, 1.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0], vec![1.0, 1.0, 1.0, 0.2, 0.0, 0.1, 0.17, 0.0], vec![8.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], vec![2.0, 1.0, 1.0, 0.1, 0.0, 0.0, 0.2, 0.0]].concat();
+        assert_eq!(ids(&Value::Weights(old.clone())), [1, 2]);
+        assert_eq!(objects(&Value::Weights(old.clone())).len(), 3);
+        // Eight groups of nine and nine groups of eight are the same length.
+        let mut eights = old.clone();
+        for _ in 0..5 {
+            eights.extend([0.0, 1.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0]);
+        }
+        assert_eq!(eights.len(), 72);
+        assert_eq!(objects(&Value::Weights(eights)).len(), 8);
+        let nines = to_value(&(0..8).map(|k| Object { id: k + 1, ..Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true) }).collect::<Vec<_>>());
+        assert_eq!(ids(&nines), (1..=8).collect::<Vec<_>>());
         // A lattice with its own aperture keeps it; the others use the shared one.
         assert_eq!((list[2].radius_or(4.0), list[1].radius_or(4.0)), (7.5, 4.0));
     }
@@ -916,7 +970,7 @@ mod tests {
         assert_eq!((hex.spots().len(), hex.all_spots().len()), (5, 9));
         assert!(!hex.spots().iter().any(|(h, k, _)| (*h, *k) == (1, 0)));
         // Stored and read back, the rest's switch with them; four spots take two groups.
-        let list = vec![Object::spot([0.3, 0.1], false), hex.clone(), Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true)];
+        let list = vec![Object::spot([0.3, 0.1], false), Object { id: 1, ..hex.clone() }, Object { id: 2, ..Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.2]], 1, true) }];
         let v = with_rest(&list, true);
         let Value::Weights(w) = &v else { unreachable!() };
         assert_eq!(w.len(), (1 + 1 + 2 + 1 + 1) * FIELDS);
@@ -963,10 +1017,27 @@ mod tests {
         v[OBJECTS] = with_rest(&(1..=6).map(|k| lattice(0.05 * k as f64)).collect::<Vec<_>>(), false);
         let o = Bragg::default().outputs(&v).unwrap();
         assert_eq!(o.each.len(), 8);
-        assert_eq!(o.each[0], (0, String::new(), "Result".to_string()));
-        assert_eq!(o.each[6], (lattice_output(6), "_lattice6".to_string(), "Lattice 6".to_string()));
-        assert_eq!(o.each[7], (OUTPUT_REST, "_rest".to_string(), "The rest".to_string()));
+        assert_eq!(o.each[0], (0, String::new(), "Result".to_string(), String::new()));
+        assert_eq!(o.each[6], (lattice_output(6), "_lattice6".to_string(), "Lattice 6".to_string(), "lattice6".to_string()));
+        assert_eq!(o.each[7], (OUTPUT_REST, "_rest".to_string(), "The rest".to_string(), String::new()));
         v[OUTPUT] = Value::Choice(lattice_output(5));
         assert_eq!(Bragg::default().summary(&v, &ImageInfo::default()), "lattice 5");
+    }
+
+    #[test]
+    fn a_lattice_keeps_its_output_key_when_one_before_it_is_deleted() {
+        let lattice = |f: f64, id: u32| Object { id, ..Object::lattice(LatticeKind::Rectangular, [[f, 0.0], [0.0, f]], 1, true) };
+        let mut list = vec![lattice(0.1, 1), lattice(0.2, 2)];
+        assert_eq!(next_id(&list), 3);
+        let mut v = defaults();
+        v[OBJECTS] = with_rest(&list, false);
+        let keys = |v: &Params| Bragg::default().outputs(v).unwrap().each.into_iter().map(|e| (e.1, e.2, e.3)).collect::<Vec<_>>();
+        assert_eq!(keys(&v)[1..3], [("_lattice1".to_string(), "Lattice 1".to_string(), "lattice1".to_string()), ("_lattice2".to_string(), "Lattice 2".to_string(), "lattice2".to_string())]);
+        list.remove(0);
+        v[OBJECTS] = with_rest(&list, false);
+        assert_eq!(keys(&v)[1], ("_lattice1".to_string(), "Lattice 1".to_string(), "lattice2".to_string()));
+        assert_eq!(next_id(&list), 3);
+        // Output 1 is still the first lattice in the list: the one now called Lattice 1.
+        assert_eq!(objects(&v[OBJECTS])[0].g[0][0], 0.2);
     }
 }

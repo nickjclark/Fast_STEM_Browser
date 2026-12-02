@@ -460,8 +460,24 @@ impl Graph {
         at
     }
 
-    /// The list for an endpoint: back along main inputs until a file or a joining box.
+    /// The list for an endpoint: back along main inputs until a file or a joining box. A row
+    /// whose output is none of its box's is taken to leave by the box's default output
+    /// (a recipe made when the box had one output).
     pub fn route(&self, end: &OutRef) -> Route {
+        let mut route = self.route_as_wired(end);
+        for row in &mut route.rows {
+            let Some(What::Box(def)) = self.node(row.node).map(|n| &n.what) else { continue };
+            let v = &self.node(row.node).unwrap().v;
+            let outs = def.outputs(v, &[]);
+            if row.leaves_by != REMOVED && !outs.is_empty() && !outs.iter().any(|o| o.key == row.leaves_by) {
+                row.leaves_by = outs.get(def.default_output(v)).unwrap_or(&outs[0]).key.clone();
+            }
+        }
+        route
+    }
+
+    /// [`Graph::route`] with each row leaving by the output its wire is on.
+    pub(super) fn route_as_wired(&self, end: &OutRef) -> Route {
         let mut rows = Vec::new();
         let mut at = end.clone();
         let start = loop {

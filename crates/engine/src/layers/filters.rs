@@ -436,11 +436,11 @@ impl Filter for FftFilter {
         if v.len() <= FFT_OUTPUT {
             return None;
         }
-        let mut each = vec![(0, String::new(), "Result".to_string()), (FFT_LOW, "_low".to_string(), "Low".to_string())];
+        let mut each = vec![(0, String::new(), "Result".to_string(), String::new()), (FFT_LOW, "_low".to_string(), "Low".to_string(), String::new())];
         if v[FFT_KEEP].choice() == 2 {
-            each.push((FFT_BAND, "_band".to_string(), "Band".to_string()));
+            each.push((FFT_BAND, "_band".to_string(), "Band".to_string(), String::new()));
         }
-        each.push((FFT_HIGH, "_high".to_string(), "High".to_string()));
+        each.push((FFT_HIGH, "_high".to_string(), "High".to_string(), String::new()));
         Some(Outputs { setting: FFT_OUTPUT, each, save_each: false })
     }
     fn added_settings(&self) -> usize {
@@ -1562,7 +1562,7 @@ impl Filter for Mask {
         if v.len() <= MASK_OUTPUT {
             return None;
         }
-        Some(Outputs { setting: MASK_OUTPUT, each: vec![(0, String::new(), "Masked".to_string()), (1, "_mask".to_string(), "Mask".to_string())], save_each: false })
+        Some(Outputs { setting: MASK_OUTPUT, each: vec![(0, String::new(), "Masked".to_string(), String::new()), (1, "_mask".to_string(), "Mask".to_string(), String::new())], save_each: false })
     }
     fn added_settings(&self) -> usize {
         1
