@@ -608,6 +608,10 @@ pub struct Flatten;
 const FLATTEN_METHODS: &[&str] = &["Fitted plane", "Polynomial", "Large Gaussian", "Rolling ball"];
 
 impl Filter for Flatten {
+    /// What it takes away is the background.
+    fn removed_name(&self) -> &'static str {
+        "Background"
+    }
     fn main_settings(&self) -> &'static [usize] {
         &[0, 1, 2, 3]
     }
@@ -801,6 +805,14 @@ const SCAN_VIEW: &[&str] = &["Corrected", "What was removed"];
 impl Filter for ScanLines {
     fn output_is_other_quantity(&self, v: &Params) -> bool {
         v[4].choice() == 1
+    }
+    fn leaves_by_removed(&self, v: &Params) -> bool {
+        v[4].choice() == 1
+    }
+    fn as_box_settings(&self, v: &mut Params) {
+        if let Some(show) = v.get_mut(4) {
+            *show = Value::Choice(0);
+        }
     }
     fn main_settings(&self) -> &'static [usize] {
         &[1, 2, 3]
@@ -1093,6 +1105,14 @@ impl Filter for Mains {
     fn output_is_other_quantity(&self, v: &Params) -> bool {
         v[4].choice() == 1
     }
+    fn leaves_by_removed(&self, v: &Params) -> bool {
+        v[4].choice() == 1
+    }
+    fn as_box_settings(&self, v: &mut Params) {
+        if let Some(show) = v.get_mut(4) {
+            *show = Value::Choice(0);
+        }
+    }
     fn main_settings(&self) -> &'static [usize] {
         &[0, 1, 2]
     }
@@ -1280,6 +1300,9 @@ impl Filter for Despike {
 pub struct Clahe;
 
 impl Filter for Clahe {
+    fn no_removed(&self) -> bool {
+        true
+    }
     fn main_settings(&self) -> &'static [usize] {
         &[0, 1]
     }
@@ -1470,6 +1493,8 @@ impl Filter for ChannelMix {
 pub const MASK_APPLY: usize = 0;
 const MASK_THRESHOLD: usize = 1;
 const MASK_KEEP: &[&str] = &["Bright", "Dark"];
+const MASK_OUTPUT: usize = 5;
+const MASK_OUTPUTS: &[&str] = &["Masked", "Mask"];
 
 /// The finite range of `v`, and the threshold that best splits it in two (Otsu's), on 256 levels.
 fn split_level(v: &[f32]) -> Option<(f32, f32, f32)> {
@@ -1526,6 +1551,25 @@ impl Mask {
 }
 
 impl Filter for Mask {
+    fn no_removed(&self) -> bool {
+        true
+    }
+    fn input_name(&self) -> &'static str {
+        "Mask from"
+    }
+    /// The image with the mask applied, and the mask itself: how much of each pixel is kept, 0 to 1.
+    fn outputs(&self, v: &Params) -> Option<Outputs> {
+        if v.len() <= MASK_OUTPUT {
+            return None;
+        }
+        Some(Outputs { setting: MASK_OUTPUT, each: vec![(0, String::new(), "Masked".to_string()), (1, "_mask".to_string(), "Mask".to_string())], save_each: false })
+    }
+    fn added_settings(&self) -> usize {
+        1
+    }
+    fn output_is_other_quantity(&self, v: &Params) -> bool {
+        v.get(MASK_OUTPUT).is_some_and(|c| c.choice() == 1)
+    }
     fn group(&self) -> &'static str {
         "Combine"
     }
@@ -1548,6 +1592,8 @@ impl Filter for Mask {
             num("Softness", 0.0, 50.0, false, false, Unit::None, 5.0),
             choice("Keep", MASK_KEEP, 0),
             num("Strength", 0.0, 1.0, false, false, Unit::None, 1.0),
+            // Never shown: set by the graph's outputs.
+            ParamDef { label: "Output", kind: Kind::Choice(MASK_OUTPUTS), default: Value::Choice(0), show_if: Some((MASK_OUTPUT, &[])) },
         ]
     }
     fn summary(&self, v: &Params, _: &ImageInfo) -> String {
@@ -1576,9 +1622,20 @@ impl Filter for Mask {
         if (target.w, target.h) != (p.w, p.h) {
             return Err(FilterError::Msg("The level it applies to is another size: a crop, bin or rotate lies between".into()));
         }
-        let Some((lo, hi, t)) = Mask::threshold(p, v) else { return Ok(target.data.to_vec()) };
+        let mask_only = v.get(MASK_OUTPUT).is_some_and(|c| c.choice() == 1);
+        let Some((lo, hi, t)) = Mask::threshold(p, v) else { return Ok(if mask_only { vec![1.0; p.data.len()] } else { target.data.to_vec() }) };
         let soft = (v[2].num() / 100.0) as f32 * (hi - lo);
         let (bright, s) = (v[3].choice() == 0, v[4].num() as f32);
+        if mask_only {
+            return Ok(p
+                .data
+                .par_iter()
+                .map(|m| {
+                    let x = if bright { m - t } else { t - m };
+                    if soft > 0.0 { (0.5 + x / soft).clamp(0.0, 1.0) } else if x >= 0.0 { 1.0 } else { 0.0 }
+                })
+                .collect());
+        }
         Ok(target
             .data
             .par_iter()
@@ -1600,6 +1657,9 @@ pub const BLEND_WITH: usize = 0;
 pub struct Blend;
 
 impl Filter for Blend {
+    fn no_removed(&self) -> bool {
+        true
+    }
     fn group(&self) -> &'static str {
         "Combine"
     }
