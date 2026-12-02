@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use fsb_engine::graph::BoxId;
+use fsb_engine::graph::{BoxDef, BoxId, FilterBox};
 use fsb_engine::layers::{Filter, Layer, Value};
 use eframe::egui::{self, RichText, Sense, Stroke, Vec2};
 
@@ -95,21 +95,26 @@ impl App {
         self.pic.cmp.mode = m;
     }
 
-    /// Add this filter on top of the current image's stack and select it. False if there is no
-    /// image to add it to.
+    /// Add this filter at the end of the selected box's line, or of the list on screen, and
+    /// select it. False if there is no image to add it to.
     pub(crate) fn add_layer(&mut self, f: Arc<dyn Filter>) -> bool {
+        self.add_box(Arc::new(FilterBox(f)))
+    }
+
+    /// Add this box as [`App::add_layer`] does a filter: a box that joins is wired from the end
+    /// of the line by its first input. A slow filter starts by itself only if it is on the list
+    /// on screen.
+    pub(crate) fn add_box(&mut self, def: Arc<dyn BoxDef>) -> bool {
         let Some(src) = self.layers.source.clone() else { return false };
         let k = (src.id.0, src.id.1);
-        let slow = f.slow();
-        // On the image at the top of the stack, which a crop, bin or rotate may have changed.
-        let top = self.layers.asking(&src).and_then(|a| a.info_of(a.end())).unwrap_or_else(|| src.info.clone());
-        let id = self.layers.add_row(k, Layer::new(f, &top));
-        self.layers.set_selection(vec![id]);
-        self.layers.before = false;
-        self.layers.dirty = true;
-        if slow {
+        self.layers.begin_list(k);
+        let Some(a) = self.layers.asking(&src) else { return false };
+        let shapes = a.shapes();
+        let slow = def.as_filter().is_some_and(|f| f.slow());
+        let Some((id, _)) = self.layers.add_box_on_line(k, def, &shapes) else { return false };
+        if slow && self.layers.on_list(k, id) {
             // One click gives a fully automatic result, on the current frame.
-            self.layers.slow_want.insert(BoxId(id));
+            self.layers.slow_want.insert(id);
         }
         true
     }
@@ -189,10 +194,33 @@ impl App {
                 }
             }
         }
+        // The boxes that are not filters, each group under its heading.
+        let others: Vec<Arc<dyn BoxDef>> = self.layers.boxes.defs.iter().filter(|d| d.as_filter().is_none()).cloned().collect();
+        let mut add_box = None;
+        let mut groups: Vec<&str> = Vec::new();
+        for d in &others {
+            if !groups.contains(&d.group()) {
+                groups.push(d.group());
+            }
+        }
+        for group in groups {
+            ui.add_space(3.0);
+            ui.label(RichText::new(group).size(11.0).color(p.text3));
+            for d in others.iter().filter(|d| d.group() == group) {
+                let item = ui.add(egui::Button::new(d.name()));
+                self.layers.note_rect(format_args!("add_{}", d.id()), item.rect);
+                if item.clicked() {
+                    add_box = Some(d.clone());
+                    ui.close();
+                }
+            }
+        }
         if let Some(open) = view {
             open(self);
         } else if let Some(f) = add {
             self.add_layer(f);
+        } else if let Some(d) = add_box {
+            self.add_box(d);
         }
     }
 }

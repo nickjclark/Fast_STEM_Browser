@@ -7,10 +7,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, DataKind, FileId, FileSpec, Graph, Node, OnDisk, OutRef, Recipe, What, channel_keys};
+use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, OutputDef, Recipe, Shape, What, channel_keys};
 use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
 
-use super::LayerPanel;
+use super::{LayerPanel, ORIGINAL};
 
 /// A row of a channel's list, as its box in the graph has it.
 #[derive(Clone)]
@@ -24,6 +24,22 @@ pub(crate) struct Row {
     pub on: bool,
     /// Where the wire into its second input comes from. None: the filter reads its own input.
     pub with: Option<OutRef>,
+}
+
+/// How far right of the end it reads a box added from a menu is put.
+const NEW_STEP: f32 = 250.0;
+
+/// The input a box added by a wire is wired by: the one a list follows, else its first.
+pub(crate) fn takes_in(def: &Arc<dyn BoxDef>) -> Option<fsb_engine::graph::InputDef> {
+    let inputs = def.inputs();
+    def.follows().and_then(|f| inputs.get(f).cloned()).or_else(|| inputs.into_iter().next())
+}
+
+/// The key of the output a new box is shown by.
+fn node_leaves(node: &Node) -> Option<String> {
+    let What::Box(def) = &node.what else { return None };
+    let outs = def.outputs(&node.v, &vec![Vec::new(); def.inputs().len()]);
+    (!outs.is_empty()).then(|| def.leaves_by(&node.v))
 }
 
 /// A recipe for one file: only its file box, which reads the file the recipe belongs to.
@@ -314,6 +330,85 @@ impl LayerPanel {
             }
         });
         id
+    }
+
+    /// Where a box added to the list on screen goes: the end of the line of the one box selected,
+    /// followed on as the list on screen is, else the end of the list on screen.
+    pub(super) fn add_end(&self, k: (u64, usize)) -> Option<OutRef> {
+        let (r, end) = self.end(k)?;
+        let g = r.graph();
+        let chosen = match self.selection().as_slice() {
+            [one] if *one != ORIGINAL => Some(BoxId(*one)).filter(|id| g.node(*id).is_some_and(|n| matches!(n.what, What::Box(_)))),
+            _ => None,
+        };
+        let found = chosen.and_then(|id| g.end_through(id, &self.line_boxes(k.0)));
+        Some(found.unwrap_or_else(|| end.clone()))
+    }
+
+    /// Adds a box that reads the line of the selected box, or the list on screen
+    /// ([`Recipe::add_reading`]): at the end of it, and selected and shown. A box that joins is
+    /// wired from that end by its first input, which makes the file a graph. Its settings are the
+    /// defaults for what it reads. `shapes` is what the file's outputs will be. A new box goes a
+    /// step right of the end it reads. Gives its number and what was done.
+    pub(crate) fn add_box_on_line(&mut self, k: (u64, usize), def: Arc<dyn BoxDef>, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<(BoxId, Added)> {
+        self.open_list(k)?;
+        let end = self.add_end(k)?;
+        let r = self.recipes.get_mut(&k.0)?;
+        let mut feeds = vec![Vec::new(); def.inputs().len()];
+        if let Some(input) = takes_in(&def) {
+            let shape = r.graph().nearest(&end, input.kind, shapes).and_then(|o| shapes.iter().find(|s| s.0 == o)).map(|s| s.2.clone());
+            if let Some(at) = def.inputs().iter().position(|i| i.key == input.key) {
+                feeds[at] = shape.into_iter().map(|shape| Feed { shape, v: Vec::new() }).collect();
+            }
+        }
+        let mut node = Node::new(What::Box(def.clone()), def.params(&feeds).into_iter().map(|d| d.default).collect());
+        if let Some(from) = r.graph().node(end.node) {
+            node.pos = [from.pos[0] + NEW_STEP, from.pos[1]];
+        }
+        let (id, leaves) = (node.id, node_leaves(&node));
+        let added = r.add_reading(&end, node, shapes);
+        self.select_new(k, id, leaves, added != Added::Unwired);
+        Some((id, added))
+    }
+
+    /// Adds a box to the file's graph at the place `node` has on the canvas, wired from `wire` (an
+    /// output and the kind it carries) by the box's first input if that is given, and selected and
+    /// shown. The boxes stay where they are from now on.
+    pub(crate) fn add_box_at(&mut self, k: (u64, usize), node: Node, wire: Option<(OutRef, DataKind)>) -> bool {
+        if self.open_list(k).is_none() {
+            return false;
+        }
+        let (id, leaves) = (node.id, node_leaves(&node));
+        let to = match &node.what {
+            What::Box(def) => takes_in(def).map(|i| i.key),
+            What::File(_) => None,
+        };
+        let Some(r) = self.recipes.get_mut(&k.0) else { return false };
+        r.edit(|g| {
+            g.add(node);
+            if let (Some((from, kind)), Some(input)) = (wire, to) {
+                let _ = g.connect(from, kind, InRef { node: id, input });
+            }
+        });
+        r.settle_ends();
+        r.keep_arranged();
+        self.select_new(k, id, leaves, true);
+        true
+    }
+
+    /// A box just added is the one selected, and the picture shows what it makes if it is wired.
+    fn select_new(&mut self, k: (u64, usize), id: BoxId, leaves: Option<String>, wired: bool) {
+        if let (true, Some(output)) = (wired, leaves) {
+            self.look_at(k.0, Some(OutRef { node: id, output }));
+        }
+        self.set_selection(vec![id.0]);
+        self.before = false;
+        self.dirty = true;
+    }
+
+    /// Whether the box is a row of the list on screen.
+    pub(crate) fn on_list(&self, k: (u64, usize), id: BoxId) -> bool {
+        self.rows(k).iter().any(|l| l.id == id.0)
     }
 
     /// Removes a row. A "With", "Apply to" or "Patches from" that read it goes with it: that
@@ -668,6 +763,56 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), layers.iter().map(|l| l.id).collect::<Vec<_>>());
         assert_eq!(rows[2].with, Some(OutRef::new(BoxId(layers[0].id), FilterBox::RESULT)));
         assert_eq!(rows[6].with, None);
+    }
+
+    /// What every output of the file's graph will be: each an image of 64 by 48.
+    fn shapes_of(p: &LayerPanel, k: (u64, usize)) -> Vec<(OutRef, fsb_engine::graph::OutputDef, fsb_engine::graph::Shape)> {
+        use fsb_engine::graph::{OutputDef, Shape, Values};
+        let info = ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() };
+        let image = || Shape::Image { info: info.clone(), frames: 1, values: Values::counts() };
+        let channel = p.channel_out(k).unwrap();
+        let mut shapes = vec![(channel.clone(), OutputDef { key: channel.output.clone(), name: "Channel".into(), kind: DataKind::Image }, image())];
+        for n in p.recipes[&k.0].graph().nodes() {
+            if let What::Box(def) = &n.what {
+                for o in def.outputs(&n.v, &vec![Vec::new(); def.inputs().len()]) {
+                    shapes.push((OutRef { node: n.id, output: o.key.clone() }, o, image()));
+                }
+            }
+        }
+        shapes
+    }
+
+    #[test]
+    fn a_box_added_goes_at_the_end_of_the_selected_boxs_line_and_one_that_joins_is_wired_from_it() {
+        use fsb_engine::graph::{Added, Boxes};
+        let mut p = panel();
+        let k = (1, 0);
+        let (gaussian, median) = (layer(&p, "gaussian"), layer(&p, "median"));
+        let (gaussian_id, median_id) = (gaussian.id, median.id);
+        p.add_row(k, gaussian);
+        p.add_row(k, median);
+        // A lower row selected: the new box still goes at the end of the line, and is selected.
+        p.set_selection(vec![gaussian_id]);
+        let sobel = Arc::new(FilterBox(p.reg.get("sobel").unwrap()));
+        let shapes = shapes_of(&p, k);
+        let (sobel_id, added) = p.add_box_on_line(k, sobel, &shapes).unwrap();
+        assert_eq!(added, Added::After);
+        assert_eq!(p.rows(k).iter().map(|r| r.id).collect::<Vec<_>>(), [gaussian_id, median_id, sobel_id.0]);
+        assert_eq!(p.selection(), [sobel_id.0]);
+        assert!(!p.is_graph(k.0));
+        // Its settings are the defaults for the image it reads.
+        let want: Params = p.reg.get("sobel").unwrap().params(&ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() }).into_iter().map(|d| d.default).collect();
+        assert_eq!(format!("{:?}", p.rows(k)[2].params), format!("{want:?}"));
+        // A box with no main input is wired from the end of the line by its first input, and the file is a graph.
+        let mix = Boxes::builtin().get("mix").unwrap();
+        let shapes = shapes_of(&p, k);
+        let (mix_id, added) = p.add_box_on_line(k, mix, &shapes).unwrap();
+        assert_eq!(added, Added::Reader);
+        let g = p.recipes[&k.0].graph();
+        let fed: Vec<OutRef> = g.wires_into(InRef { node: mix_id, input: "in" }).iter().map(|w| w.from.clone()).collect();
+        assert_eq!(fed, [OutRef::new(sobel_id, FilterBox::RESULT)]);
+        assert!(p.is_graph(k.0));
+        assert_eq!(p.selection(), [mix_id.0]);
     }
 
     #[test]

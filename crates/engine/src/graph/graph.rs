@@ -948,6 +948,10 @@ impl Recipe {
     pub fn arranged(&self) -> bool {
         self.arranged
     }
+    /// Makes the recipe arranged: the boxes stay where they are, as when one has been moved.
+    pub fn keep_arranged(&mut self) {
+        self.arranged = true;
+    }
 
     /// After a change made on the canvas: a channel's end is where the branch it was on now ends,
     /// so a box wired after the last one becomes the end, as a row added in the list does; an end
@@ -1027,13 +1031,16 @@ impl Recipe {
     /// line, back from its end, of the kind the box's followed input takes.
     /// After the line's end: wired after it, and the new end. Else, if the box's first output is
     /// the kind of `src`: put on the wire that leaves `src` along the line. Else wired to `src`
-    /// as a second reader, and shown. With no `src` the box is added with no wire.
+    /// as a second reader, and shown. With no `src` the box is added with no wire. A box with no
+    /// main input (Mix, Maths) is wired by its first input from the nearest output of that
+    /// input's kind, as a second reader, and shown.
     pub fn add_reading(&mut self, line_end: &OutRef, node: Node, shapes: &[(OutRef, OutputDef, Shape)]) -> Added {
         let g = &self.graph;
         let id = node.id;
         let What::Box(def) = &node.what else { return Added::Unwired };
         let inputs = def.inputs();
-        let follows = def.follows().and_then(|f| inputs.get(f));
+        let joins = def.follows().is_none();
+        let follows = def.follows().and_then(|f| inputs.get(f)).or_else(|| inputs.first());
         let first = def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).into_iter().next();
         let src = follows.and_then(|f| g.nearest(line_end, f.kind, shapes).map(|s| (s, f.clone())));
         let Some((src, follows)) = src else {
@@ -1041,7 +1048,7 @@ impl Recipe {
             return Added::Unwired;
         };
         let to = InRef { node: id, input: follows.key };
-        if src == *line_end {
+        if src == *line_end && !joins {
             let ok = self.edit(|g| {
                 g.add(node);
                 g.connect(src.clone(), follows.kind, to).is_ok()
@@ -1059,7 +1066,7 @@ impl Recipe {
             }
             return Added::After;
         }
-        if first.as_ref().is_some_and(|f| f.kind == follows.kind) {
+        if !joins && first.as_ref().is_some_and(|f| f.kind == follows.kind) {
             // The row that reads `src` along the line, by the input its list follows.
             let route = g.route(line_end);
             let after = if route.start.as_ref() == Some(&src) { Some(0) } else { route.rows.iter().position(|r| r.node == src.node && r.leaves_by == src.output).map(|k| k + 1) };

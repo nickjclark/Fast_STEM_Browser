@@ -234,6 +234,39 @@ pub(crate) enum CanvasEvent {
     DisconnectOutput(OutRef),
     /// The `place`-th wire into an input that takes many was dragged to another place among them.
     Reorder(InRef, usize, usize),
+    /// A box with no wires was let go on the `place`-th wire into an input: it goes in the wire.
+    PutOn(BoxId, InRef, usize),
+}
+
+/// The Add menu on the canvas while it is open: where it is on screen, where on the canvas a
+/// box chosen from it goes, the output a wire dropped on empty canvas came from (the box is
+/// wired from it), and what is typed in its search line.
+#[derive(Default)]
+pub(crate) struct AddMenu {
+    pub screen: Pos2,
+    pub at: [f32; 2],
+    pub from: Option<(OutRef, DataKind)>,
+    pub search: String,
+    /// The search line takes the keyboard when the menu opens.
+    pub fresh: bool,
+}
+
+/// Where a box goes so that its first input is at `at`.
+pub(crate) fn pos_for_input(at: [f32; 2]) -> [f32; 2] {
+    [at[0], at[1] - TITLE_H - ROW_H * 0.5]
+}
+
+/// Whether a box with no wires can go in a wire that carries `kind`: it has a main input and a
+/// first output of that kind.
+fn goes_in_wire(graph: &Graph, id: BoxId, kind: DataKind) -> bool {
+    let Some(node) = graph.node(id) else { return false };
+    let What::Box(def) = &node.what else { return false };
+    if graph.wires().iter().any(|w| w.from.node == id || w.to.node == id) {
+        return false;
+    }
+    let inputs = def.inputs();
+    let Some(main) = def.follows().and_then(|f| inputs.get(f)) else { return false };
+    main.kind == kind && def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).first().is_some_and(|o| o.kind == kind)
 }
 
 /// A wire in hand.
@@ -297,6 +330,12 @@ pub(crate) struct Canvas {
     wire: Option<(InRef, usize)>,
     /// Why the wire in hand would be refused, as drawn beside the pointer.
     reason: Option<String>,
+    /// The Add menu, while it is open.
+    menu: Option<AddMenu>,
+    /// The search line of the strip's Add menu.
+    strip: AddMenu,
+    /// The wire a box being dragged would go in if it were let go now: the input and the place.
+    drop_on: Option<(InRef, usize)>,
 }
 
 /// A box, with what drawing it needs.
@@ -357,6 +396,10 @@ pub(crate) fn port_counts(graph: &Graph, shapes: &[(OutRef, OutputDef, Shape)]) 
             (n.id, (inputs, shapes.iter().filter(|s| s.0.node == n.id).count()))
         })
         .collect()
+}
+
+fn at_box<'a, 'b>(placed: &'b [Placed<'a>], id: BoxId) -> Option<&'b Placed<'a>> {
+    placed.iter().find(|b| b.node.id == id)
 }
 
 /// A wire as it is drawn: the `place`-th into an input, from where it leaves to its dot.
@@ -446,6 +489,32 @@ fn let_go(hand: &Hand, aim: Option<&Aim>, placed: &[Placed], inside: bool, graph
 }
 
 impl Canvas {
+    /// The Add menu is open (for the scripted checks).
+    #[cfg(feature = "dev")]
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+    /// The search line of the strip's Add menu, taken while the caller draws the menu; put back
+    /// with `put_strip`.
+    pub(crate) fn take_strip(&mut self) -> AddMenu {
+        std::mem::take(&mut self.strip)
+    }
+    pub(crate) fn put_strip(&mut self, strip: AddMenu) {
+        self.strip = strip;
+    }
+    /// Takes the Add menu while the caller draws it; `put_menu` gives it back.
+    pub(crate) fn take_menu(&mut self) -> Option<AddMenu> {
+        self.menu.take()
+    }
+    pub(crate) fn put_menu(&mut self, menu: AddMenu) {
+        self.menu = Some(menu);
+    }
+    /// The wire a box being dragged would go in (for the scripted checks).
+    #[cfg(feature = "dev")]
+    pub(crate) fn drop_target(&self) -> Option<(InRef, usize)> {
+        self.drop_on
+    }
+
     /// A wire is in hand.
     pub(crate) fn wire_in_hand(&self) -> bool {
         self.hand.is_some()
@@ -551,6 +620,9 @@ impl Canvas {
         if tidy.clicked() {
             events.push(CanvasEvent::Tidy);
         }
+        if add.clicked() {
+            self.strip = AddMenu { fresh: true, ..Default::default() };
+        }
 
         let view = self.views.entry(input.file).or_default();
         if fit.clicked() {
@@ -620,6 +692,9 @@ impl Canvas {
             }
             if resp.drag_stopped() && self.moving.is_some_and(|m| m.0 == *id) {
                 self.moving = None;
+                if let Some((to, place)) = self.drop_on.take() {
+                    events.push(CanvasEvent::PutOn(*id, to, place));
+                }
             }
             if resp.clicked() {
                 events.push(CanvasEvent::Box(*id));
@@ -646,10 +721,18 @@ impl Canvas {
             self.wire = hovered.map(|i| (views[i].to, views[i].place));
         }
         if bg.secondary_clicked() {
-            if let Some(i) = hovered {
-                events.push(CanvasEvent::Disconnect(views[i].to, views[i].place));
+            match (hovered, pointer.zip(global_pointer)) {
+                (Some(i), _) => events.push(CanvasEvent::Disconnect(views[i].to, views[i].place)),
+                (None, Some((p, g))) => self.menu = Some(AddMenu { screen: g, at: [p.x, p.y], from: None, search: String::new(), fresh: true }),
+                _ => {}
             }
         }
+        // A box with no wires being dragged over a wire it can go in: the wire lights up.
+        let target = match (self.moving, pointer) {
+            (Some((id, _)), Some(p)) => views.iter().enumerate().filter(|(_, w)| !w.dead && goes_in_wire(input.graph, id, w.kind)).map(|(i, w)| (i, distance_to_wire(w.a, w.b, p))).filter(|(_, d)| *d < near).min_by(|x, y| x.1.total_cmp(&y.1)).map(|(i, _)| i),
+            _ => None,
+        };
+        self.drop_on = target.map(|i| (views[i].to, views[i].place));
         if self.wire.is_some_and(|w| !views.iter().any(|v| (v.to, v.place) == w)) {
             self.wire = None;
         }
@@ -672,7 +755,7 @@ impl Canvas {
             let selected = self.wire == Some((w.to, w.place));
             let lit = input.selected.contains(&w.from.node) || input.selected.contains(&w.to.node);
             let (colour, width) = if w.dead { (p.warn, 2.0) } else { (p.kind(w.kind), 2.0) };
-            let (colour, width) = if selected { (p.text, 3.5) } else if hovered == Some(i) { (colour, 4.0) } else { (colour, if lit { width + 1.0 } else { width }) };
+            let (colour, width) = if selected || target == Some(i) { (p.text, 3.5) } else if hovered == Some(i) { (colour, 4.0) } else { (colour, if lit { width + 1.0 } else { width }) };
             draw_wire(&painter, w.a, w.b, Stroke::new(width, colour), w.dead);
             // Where a scripted check can click it: the point of it furthest from every box.
             #[cfg(feature = "dev")]
@@ -737,14 +820,25 @@ impl Canvas {
                 self.hand = None;
                 let inside = global_pointer.is_some_and(|q| area.contains(q));
                 events.extend(let_go(&hand, aim.as_ref(), &placed, inside, input.graph));
+                // A new wire let go on empty canvas: the menu of boxes that take it.
+                if let (Hand::FromOut { from, kind }, None, Some(g), true) = (&hand, &aim, global_pointer, inside) {
+                    self.menu = Some(AddMenu { screen: g, at: [hp.x, hp.y], from: Some((from.clone(), *kind)), search: String::new(), fresh: true });
+                }
             }
         } else if released {
             self.hand = None;
         }
 
+        // The wire a menu was opened with stays drawn to where it was let go.
+        if let Some(AddMenu { at, from: Some((from, _)), .. }) = &self.menu {
+            if let Some(b) = at_box(&placed, from.node) {
+                draw_wire(&painter, b.leaves_at(from).0, pos2(at[0], at[1]), Stroke::new(2.5, p.text), false);
+            }
+        }
+
         // Delete: the wire clicked, else the boxes selected. The pointer is on the canvas, and no
         // text is being typed.
-        if delete && self.hand.is_none() && global_pointer.is_some_and(|q| area.contains(q)) && !ui.ctx().text_edit_focused() {
+        if delete && self.hand.is_none() && self.menu.is_none() && global_pointer.is_some_and(|q| area.contains(q)) && !ui.ctx().text_edit_focused() {
             match self.wire.take() {
                 Some((to, place)) => events.push(CanvasEvent::Disconnect(to, place)),
                 None => events.extend(input.selected.iter().filter(|id| input.graph.node(**id).is_some_and(|n| matches!(n.what, What::Box(_)))).map(|id| CanvasEvent::Delete(*id))),
