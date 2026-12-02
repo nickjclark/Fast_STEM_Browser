@@ -18,9 +18,13 @@
 //!
 //! [`work_out`] works out one output on the caller's thread, with the same walk.
 //!
-//! Not here yet: boxes that run in the background ([`Runs::Background`]), and a box that works on
-//! a whole series and runs on Run, in the background. An output of one is absent, with the
-//! reason.
+//! A box that runs in the background ([`Runs::Background`]) is started where a walk meets it with
+//! no result for its name, and goes on until its box leaves the graph or its name changes. Until
+//! its result is there the last it finished stands in. It takes its turn in the queue that runs
+//! on Run use, one heavy job at a time.
+//!
+//! Not here yet: a box that works on a whole series and runs on Run or in the background. An
+//! output of one is absent, with the reason.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -260,6 +264,12 @@ impl Engine {
             wake,
             sides: Mutex::new(Vec::new()),
         });
+        let weak = Arc::downgrade(&sh);
+        let _ = sh.kept.starter.set(Box::new(move |s| {
+            if let Some(sh) = weak.upgrade() {
+                start_bg(&sh, s);
+            }
+        }));
         let s2 = sh.clone();
         std::thread::Builder::new().name("layers".into()).spawn(move || worker(s2)).unwrap();
         Engine { sh }
@@ -274,6 +284,8 @@ impl Engine {
         let settled = r.settled;
         let req = Req::new(r);
         let content = req.content;
+        // A box that has left the graph stops, whatever else changed.
+        self.sh.kept.sweep_bg(&req);
         let mut st = self.sh.m.lock().unwrap();
         // With the same work behind it: whether what is asked for changed, or the part on screen.
         let same = st.req.as_ref().filter(|old| old.work == req.work).map(|old| (old.content != req.content, old.pictures.iter().map(|p| p.on_screen).ne(req.pictures.iter().map(|p| p.on_screen))));
@@ -314,7 +326,7 @@ impl Engine {
     /// As [`Engine::name_of`], for several outputs at once.
     pub fn names_of(&self, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, outs: &[OutRef], frame: usize) -> Vec<u64> {
         let req = Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: false });
-        let runs = snapshot(&self.sh.kept.jobs.lock().unwrap());
+        let runs = self.sh.kept.ran();
         let mut names = Names::new(&req, frame, Some(&runs));
         outs.iter().map(|o| names.name(o, Level::Full)).collect()
     }
@@ -399,6 +411,23 @@ impl Engine {
         if let Some(j) = self.sh.kept.jobs.lock().unwrap().get(&node) {
             j.stop.store(true, Ordering::Relaxed);
         }
+        if let Some(j) = self.sh.kept.bg.lock().unwrap().get(&node) {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// What is working, in the order it started: runs on Run and in the background, each with how
+    /// far it has got (below 0: no fraction) and its Stop.
+    pub fn work(&self) -> Vec<crate::task::Bar> {
+        let mut rows: Vec<(Instant, crate::task::Bar)> = Vec::new();
+        for j in self.sh.kept.jobs.lock().unwrap().values().filter(|j| j.running) {
+            rows.push((j.started, bar_of(&j.label, j.queued, &j.progress, &j.stage, &j.stop)));
+        }
+        for j in self.sh.kept.bg.lock().unwrap().values().filter(|j| j.running) {
+            rows.push((j.started, bar_of(&j.label, j.queued, &j.progress, &j.stage, &j.stop)));
+        }
+        rows.sort_by_key(|r| r.0);
+        rows.into_iter().map(|r| r.1).collect()
     }
 
     /// Stop the runs that have this output of this file behind them, on any frame. Their latest
@@ -422,6 +451,10 @@ impl Engine {
 
     /// What a box's run found, how far it has got (0 to 1) and any error.
     pub fn run_detail(&self, node: BoxId) -> Option<(SlowReport, f32, Option<String>)> {
+        if let Some(j) = self.sh.kept.bg.lock().unwrap().get(&node) {
+            let r = j.report.lock().unwrap().clone();
+            return Some((r, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.error.clone()));
+        }
         let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node)?;
         let r = j.report.lock().unwrap().clone();
@@ -458,6 +491,9 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.sh.generation.fetch_add(1, Ordering::Relaxed);
         for j in self.sh.kept.jobs.lock().unwrap().values() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        for j in self.sh.kept.bg.lock().unwrap().values() {
             j.stop.store(true, Ordering::Relaxed);
         }
         self.sh.m.lock().unwrap().quit = true;

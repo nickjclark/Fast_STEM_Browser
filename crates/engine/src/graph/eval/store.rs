@@ -150,6 +150,97 @@ pub(super) struct RunJob {
     pub(super) error: Option<String>,
     /// When it started, so the oldest results for other images go first.
     pub(super) started: Instant,
+    /// What the box is called, for the list of work going on.
+    pub(super) label: String,
+}
+
+/// A run of a box that runs in the background.
+pub(super) struct BgJob {
+    /// The box's name without its run when it was started ([`Names::base`]).
+    pub(super) key: u64,
+    pub(super) label: String,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) running: bool,
+    /// Waiting for its turn, or for its inputs: not started yet.
+    pub(super) queued: bool,
+    /// Stopped because its name changed, not by the user.
+    pub(super) replaced: bool,
+    /// Ended because the user stopped it: not started again until its name changes.
+    pub(super) stopped: bool,
+    /// The latest of each output it has made for this name, by the output's key.
+    pub(super) latest: Vec<(String, Data)>,
+    pub(super) complete: bool,
+    /// Identifies `latest`: never the same for two results.
+    pub(super) revision: u64,
+    /// The last finished result under an earlier name, with its number: what stands in until
+    /// this name has a result.
+    pub(super) last: Option<Standing>,
+    pub(super) report: Arc<Mutex<SlowReport>>,
+    pub(super) progress: Arc<AtomicU32>,
+    pub(super) stage: Arc<Mutex<Option<String>>>,
+    pub(super) error: Option<String>,
+    pub(super) started: Instant,
+}
+
+/// What a run in the background has made, with its number.
+pub(super) type Standing = (Vec<(String, Data)>, u64);
+
+impl BgJob {
+    /// What stands in for a name that has no result yet: this run's finished result, else the one
+    /// before it.
+    pub(super) fn stand(&self) -> Option<Standing> {
+        if !self.latest.is_empty() && self.complete {
+            return Some((self.latest.clone(), self.revision));
+        }
+        self.last.clone()
+    }
+    /// The number of what stands in, or 0.
+    pub(super) fn stand_revision(&self) -> u64 {
+        if !self.latest.is_empty() && self.complete { self.revision } else { self.last.as_ref().map_or(0, |l| l.1) }
+    }
+}
+
+/// What the engine needs to start a run in the background, made where a walk meets the box.
+pub(super) struct BgStart {
+    pub(super) req: Arc<Req>,
+    pub(super) id: BoxId,
+    pub(super) frame: usize,
+    pub(super) flag: Arc<AtomicBool>,
+    pub(super) report: Arc<Mutex<SlowReport>>,
+    pub(super) progress: Arc<AtomicU32>,
+    pub(super) stage: Arc<Mutex<Option<String>>>,
+    pub(super) label: String,
+}
+
+/// How a walk starts a run in the background.
+pub(super) type Starter = Box<dyn Fn(BgStart) + Send + Sync>;
+
+/// Enter a new run of a box in the table, in place of any before it, and say what to start.
+/// `last` is what stands in for the name until it has a result.
+pub(super) fn begin_bg(bg: &mut HashMap<BoxId, BgJob>, req: &Arc<Req>, id: BoxId, label: String, frame: usize, key: u64, last: Option<Standing>) -> BgStart {
+    let (flag, report, progress, stage) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(SlowReport::default())), Arc::new(AtomicU32::new(0)), Arc::new(Mutex::new(None)));
+    let job = BgJob {
+        key,
+        label: label.clone(),
+        stop: flag.clone(),
+        running: true,
+        queued: true,
+        replaced: false,
+        stopped: false,
+        latest: Vec::new(),
+        complete: false,
+        revision: 0,
+        last,
+        report: report.clone(),
+        progress: progress.clone(),
+        stage: stage.clone(),
+        error: None,
+        started: Instant::now(),
+    };
+    if let Some(old) = bg.insert(id, job) {
+        drop_later(old);
+    }
+    BgStart { req: req.clone(), id, frame, flag, report, progress, stage, label }
 }
 
 #[derive(Default)]
@@ -172,6 +263,10 @@ pub(super) struct Store {
     /// why a run that makes every frame failed, by the run's name.
     pub(super) failed: Mutex<HashMap<u64, String>>,
     pub(super) jobs: Mutex<HashMap<BoxId, RunJob>>,
+    /// Runs of boxes that run in the background, by box.
+    pub(super) bg: Mutex<HashMap<BoxId, BgJob>>,
+    /// Starts a run in the background: set by the engine; a store without one has none.
+    pub(super) starter: OnceLock<Starter>,
     /// Progress of the box running at full size, 0 to 1000.
     pub(super) progress: AtomicU32,
     /// Which of the boxes a pass runs is running (from 0), and how many it runs: the bar is for
@@ -203,6 +298,8 @@ impl Store {
             notes: Mutex::new(HashMap::new()),
             failed: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
+            bg: Mutex::new(HashMap::new()),
+            starter: OnceLock::new(),
             progress: AtomicU32::new(0),
             stack_at: AtomicU32::new(0),
             stack_of: AtomicU32::new(1),
@@ -230,6 +327,30 @@ impl Store {
         }
     }
 
+    /// Stop and forget the runs in the background of boxes that are not in the request's graph.
+    pub(super) fn sweep_bg(&self, req: &Req) {
+        let mut bg = self.bg.lock().unwrap();
+        let gone: Vec<BoxId> = bg.keys().filter(|id| req.graph.node(**id).is_none()).copied().collect();
+        let dropped: Vec<BgJob> = gone.iter().filter_map(|id| bg.remove(id)).collect();
+        drop(bg);
+        for j in &dropped {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        if !dropped.is_empty() {
+            drop_later(dropped);
+        }
+    }
+
+    /// How far every box that runs on Run or in the background has got.
+    pub(super) fn ran(&self) -> HashMap<BoxId, Ran> {
+        let mut all = snapshot(&self.jobs.lock().unwrap());
+        for (id, j) in self.bg.lock().unwrap().iter() {
+            let revision = if j.latest.is_empty() { 0 } else { j.revision };
+            all.insert(*id, Ran { key: j.key, revision, complete: j.complete && revision != 0, stand: j.stand_revision(), failed: j.error.is_some(), running: j.running });
+        }
+        all
+    }
+
     /// Bytes of scans and spectrum images kept, and of what boxes keep for themselves.
     pub(super) fn big_bytes(&self) -> u64 {
         self.big.lock().unwrap().bytes() + self.slots.lock().unwrap().values().map(|s| s.bytes()).sum::<u64>()
@@ -237,9 +358,13 @@ impl Store {
 
     /// Let go of all of it.
     pub(super) fn forget_big(&self) {
+        let gone = std::mem::take(&mut *self.bg.lock().unwrap());
+        for j in gone.values() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
         let old = std::mem::take(&mut *self.big.lock().unwrap());
         let slots = std::mem::take(&mut *self.slots.lock().unwrap());
-        drop_later((old, slots));
+        drop_later((old, slots, gone));
     }
 
     /// Whether `need` more bytes fit in memory with an eighth of it (at least 2 GB) left over.
