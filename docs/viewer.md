@@ -1267,7 +1267,11 @@ changed.
   - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
     press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
     feeds it. **Add** lists the filters, as the Filters menu does.
-  - The arrow on a box's title steps it between its title only and its picture. The eye switches
+  - The arrow on a box's title steps it between its title only and its picture. The picture is a
+    small copy of what the box makes, in the colours the main picture uses. A bar runs along the
+    title while the box is being worked out, and the picture is dimmed while it is out of date. A
+    filter that runs on Run and has not been run shows its input, dimmed, with **Not run**. The
+    eye switches
     the box off; × deletes it. Drag a box to move it; until one is moved the boxes are laid out
     for you.
   - Click a box to select it, as its row would be: the picture shows it, with the comparison

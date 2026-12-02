@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, emath::TSTransform, pos2, vec2};
-use fsb_engine::graph::{BoxId, FileSpec, Graph, InRef, InputDef, Node, OutRef, OutputDef, Shape, What};
+use fsb_engine::graph::{BoxId, FileSpec, Graph, Image, InRef, InputDef, Node, OutRef, OutputDef, Shape, What};
+use fsb_engine::layers::Shading;
+use fsb_engine::{Colormap, Look, Mode};
 
 use super::draw_eye;
 use crate::style::Pal;
@@ -117,6 +119,46 @@ pub(crate) struct CanvasInput<'a> {
     pub errors: &'a HashMap<u64, String>,
     /// A box's settings in a few words, for the tooltip of its title.
     pub summary: &'a dyn Fn(BoxId) -> String,
+    /// What the window knows of each box's picture.
+    pub looks: &'a HashMap<BoxId, BoxLook>,
+    /// The colour map of the image on screen, which the small pictures use.
+    pub map: Colormap,
+}
+
+/// What the window says of a box's small picture, for a box drawn with its picture.
+pub(crate) struct BoxLook {
+    /// The output the picture is of.
+    pub out: OutRef,
+    /// The name the output's full result has now: a picture of another name is out of date.
+    pub name: u64,
+    /// The box is being worked out: how far, 0 when that isn't known.
+    pub working: Option<f32>,
+    /// The box runs on Run and has not been run: its picture is its input's.
+    pub not_run: bool,
+}
+
+/// A small picture kept, with the name of the result it is of and the texture made of it.
+struct Held {
+    name: u64,
+    image: Image,
+    tex: Option<(Colormap, egui::TextureHandle)>,
+}
+
+/// A small picture coloured as the main picture would be: the image's colour map, or the signed
+/// map of an output that is centred on zero; limits at the 0.5 and 99.5 per cent points of the
+/// picture itself.
+fn colour(i: &Image, map: Colormap) -> egui::ColorImage {
+    let plane = i.frame(0);
+    let mut v: Vec<f32> = plane.data.iter().copied().filter(|x| x.is_finite()).collect();
+    v.sort_by(|a, b| a.total_cmp(b));
+    let (lo, hi) = (fsb_engine::contrast::percentile(&v, 0.5), fsb_engine::contrast::percentile(&v, 99.5));
+    let look = match i.values.look {
+        Shading::Image => Look::plain(map, lo, hi),
+        Shading::Signed(signed) => Look { map: signed, lo: -lo.abs().max(hi.abs()), hi: lo.abs().max(hi.abs()), gamma: 1.0, mode: Mode::Diverging },
+    };
+    let mut rgba = vec![0u8; plane.w * plane.h * 4];
+    look.rgba_into(&plane.data, &mut rgba);
+    egui::ColorImage::from_rgba_unmultiplied([plane.w, plane.h], &rgba)
 }
 
 /// What was done on the canvas.
@@ -166,6 +208,9 @@ pub(crate) struct Canvas {
     moving: Option<(BoxId, [f32; 2])>,
     /// What each file's boxes were last laid out for (`laid_for`).
     laid: HashMap<u64, (u64, usize, usize)>,
+    /// The small pictures of the file on screen, by output, and which file that is.
+    small: HashMap<OutRef, Held>,
+    small_file: u64,
 }
 
 /// A box, with what drawing it needs.
@@ -215,6 +260,25 @@ impl Canvas {
         }
     }
 
+    /// Takes in small pictures made for this file. One whose name is the one already held is not
+    /// made into a texture again; those of another file are dropped.
+    pub(crate) fn keep_small(&mut self, file: u64, got: Vec<(OutRef, u64, Image)>) {
+        if self.small_file != file {
+            self.small.clear();
+            self.small_file = file;
+        }
+        for (out, name, image) in got {
+            if self.small.get(&out).is_none_or(|h| h.name != name) {
+                self.small.insert(out, Held { name, image, tex: None });
+            }
+        }
+    }
+
+    /// The name of the result the small picture of this output was made from.
+    pub(crate) fn name_of(&self, out: &OutRef) -> Option<u64> {
+        self.small.get(out).map(|h| h.name)
+    }
+
     /// Shows everything of the file's graph, as the Fit button does.
     pub(crate) fn fit(&mut self, file: u64) {
         self.views.entry(file).or_default().fit_wanted = 3;
@@ -251,6 +315,11 @@ impl Canvas {
         let p = *input.pal;
         let mut events = Vec::new();
         ui.allocate_rect(rect, Sense::hover());
+        if self.small_file != input.file {
+            self.small.clear();
+            self.small_file = input.file;
+        }
+        self.small.retain(|o, _| input.graph.node(o.node).is_some());
         let (strip, area) = (Rect::from_min_size(rect.min, vec2(rect.width(), STRIP_H)), Rect::from_min_max(rect.min + vec2(0.0, STRIP_H), rect.max));
         ui.painter().rect_filled(area, 0.0, p.bgv);
         ui.painter().rect_filled(strip, 0.0, p.bg3);
@@ -361,6 +430,14 @@ impl Canvas {
             draw_wire(&painter, a, b, Stroke::new(if lit { width + 1.0 } else { width }, colour), made.is_none());
         }
 
+        // The boxes' pictures made into textures, for those in view.
+        for id in &order {
+            let Some(look) = input.looks.get(id).filter(|_| at(*id).is_some_and(|b| b.size != 0 && viewport.expand(60.0).intersects(b.rect))) else { continue };
+            if let Some(h) = self.small.get_mut(&look.out).filter(|h| h.tex.as_ref().is_none_or(|t| t.0 != input.map)) {
+                h.tex = Some((input.map, ui.ctx().load_texture(format!("graph small {}:{}", look.out.node.0, look.out.output), colour(&h.image, input.map), egui::TextureOptions::LINEAR)));
+            }
+        }
+
         // The boxes.
         for id in &order {
             let Some(b) = at(*id) else { continue };
@@ -400,6 +477,17 @@ impl Canvas {
             Stroke::new(1.0, p.line2)
         };
         painter.rect_stroke(r, round, edge, StrokeKind::Outside);
+
+        // A thin bar along the foot of the title while the box is being worked out: how far, or
+        // a stretch that runs along when that isn't known.
+        if let Some(f) = input.looks.get(&id).and_then(|l| l.working) {
+            let track = Rect::from_min_max(pos2(r.left() + 4.0, title.bottom() - 3.0), pos2(r.right() - 4.0, title.bottom()));
+            painter.rect_filled(track, 0.0, p.line2);
+            let width = track.width();
+            let (a, z) = if f > 0.0 { (0.0, f.min(1.0)) } else { let t = (cui.input(|i| i.time) as f32 * 0.8).fract(); ((t - 0.25).max(0.0), t) };
+            painter.rect_filled(Rect::from_min_max(pos2(track.left() + width * a, track.top()), pos2(track.left() + width * z, track.bottom())), 0.0, p.accent);
+            cui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
 
         // The arrow that steps a box between its title only and its picture.
         let arrow = Rect::from_center_size(pos2(r.left() + 13.0, title.center().y), vec2(20.0, 20.0));
@@ -503,6 +591,18 @@ impl Canvas {
                 clip.galley(area.min + vec2(4.0, 4.0), g, p.err);
             } else if unwired {
                 clip.text(area.center(), egui::Align2::CENTER_CENTER, "Not wired", egui::FontId::proportional(PORT_FONT), p.warn);
+            } else if let Some(look) = input.looks.get(&id) {
+                let held = self.small.get(&look.out);
+                if let Some((tex, held)) = held.and_then(|h| Some((&h.tex.as_ref()?.1, h))) {
+                    let size = tex.size_vec2();
+                    let fit = (area.width() / size.x).min(area.height() / size.y);
+                    // Dimmed when it is of an older result, or is the input of a box not yet run.
+                    let tint = if held.name != look.name || look.not_run { Color32::from_gray(110) } else { Color32::WHITE };
+                    clip.image(tex.id(), Rect::from_center_size(area.center(), size * fit), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
+                }
+                if look.not_run {
+                    clip.text(area.center(), egui::Align2::CENTER_CENTER, "Not run", egui::FontId::proportional(PORT_FONT), p.text);
+                }
             }
         }
     }
@@ -651,13 +751,14 @@ mod tests {
         canvas: Canvas,
         sample: Sample,
         errors: HashMap<u64, String>,
+        looks: HashMap<BoxId, BoxLook>,
     }
 
     const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(900.0, 600.0));
 
     impl Window {
         fn new() -> Window {
-            let mut w = Window { ctx: egui::Context::default(), canvas: Canvas::default(), sample: sample(), errors: HashMap::new() };
+            let mut w = Window { ctx: egui::Context::default(), canvas: Canvas::default(), sample: sample(), errors: HashMap::new(), looks: HashMap::new() };
             // The first frames fit everything in view.
             for _ in 0..4 {
                 w.frame(vec![]);
@@ -668,7 +769,7 @@ mod tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<CanvasEvent> {
             let (canvas, sample, ctx) = (&mut self.canvas, &self.sample, &self.ctx);
             let summary = |_: BoxId| String::new();
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &self.errors, summary: &summary };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 done = canvas.show(ui, &input, SCREEN).events;
@@ -683,7 +784,7 @@ mod tests {
         }
 
         fn input(&self) -> CanvasInput<'_> {
-            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], shown: None, errors: &self.errors, summary: &|_| String::new() }
+            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY }
         }
 
         fn rect_of(&self, id: BoxId) -> Rect {
@@ -810,7 +911,7 @@ mod tests {
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let summary = |_: BoxId| String::new();
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &w.errors, summary: &summary };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
             let (mut at, mut menu) = (Pos2::ZERO, false);
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 let add = canvas.show(ui, &input, SCREEN).add.unwrap();
@@ -835,7 +936,7 @@ mod tests {
         let kept = w.canvas.views[&1].to_global;
         let summary = |_: BoxId| String::new();
         let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &w.errors, summary: &summary };
+        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
         let mut add = false;
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| add = canvas.show(ui, &input, SCREEN).add.is_some());
         out.textures_delta.clear();
