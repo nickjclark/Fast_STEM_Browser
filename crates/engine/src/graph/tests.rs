@@ -1087,6 +1087,25 @@ fn the_end_of_the_line_through_a_box_leaves_it_by_the_output_that_is_read() {
 }
 
 #[test]
+fn what_the_picture_shows_is_no_part_of_the_recipe_s_work() {
+    let (r, channels, layers) = recipe();
+    let id = |i: usize| BoxId(layers[i].id);
+    let mut looked = r.clone();
+    looked.show(Some(result(id(1))));
+    assert_ne!(looked.fingerprint(), r.fingerprint());
+    assert_eq!(looked.fingerprint_of_work(), r.fingerprint_of_work());
+    // A setting, a box off, a wire or an end change it.
+    let mut set = r.clone();
+    set.edit(|g| g.set(id(0), vec![Value::Num(2.5)]));
+    assert_ne!(set.fingerprint_of_work(), r.fingerprint_of_work());
+    let mut ended = r.clone();
+    ended.set_end(channels[0].clone(), result(id(1)));
+    assert_ne!(ended.fingerprint_of_work(), r.fingerprint_of_work());
+    // With nothing shown the two numbers are the same one.
+    assert_eq!(r.fingerprint(), r.fingerprint_of_work());
+}
+
+#[test]
 fn boxes_are_laid_out_each_right_of_what_feeds_it() {
     let layers = [layer("gaussian"), layer("median")];
     let id = |i: usize| BoxId(layers[i].id);

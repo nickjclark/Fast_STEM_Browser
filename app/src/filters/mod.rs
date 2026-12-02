@@ -152,6 +152,8 @@ pub struct LayerPanel {
     /// The channel each file's recipe was last looked at on (`look_at`): what it shows is of that
     /// channel's list.
     looked: HashMap<u64, usize>,
+    /// What was last written as the remembered filters (`saved_json`).
+    saved_last: RefCell<serde_json::Value>,
     /// The one selected layer: the views compare it, and the settings bar is for it.
     selected: Option<u64>,
     /// The layers selected when there are several. The settings bar isn't shown for them.
@@ -251,6 +253,7 @@ impl LayerPanel {
             recipes: HashMap::new(),
             keys: HashMap::new(),
             looked: HashMap::new(),
+            saved_last: RefCell::new(serde_json::Value::Null),
             selected: None,
             several: Vec::new(),
             anchor: None,

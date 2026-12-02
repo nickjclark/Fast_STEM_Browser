@@ -74,11 +74,19 @@ impl App {
                 let to = (id.0, id.1);
                 p.know_channels(to.0, &s.meta.channels);
                 p.arrived_at(to);
+                // Whether a file has a graph is told on leaving, as one can become a graph after
+                // it arrived. Keep filters copies lines onto lines: a file with a graph keeps it.
+                if let Some(left) = p.follow.last_image() {
+                    let graph = p.is_graph(left.0);
+                    p.follow.mark_graph(left, graph);
+                }
+                let to_graph = p.is_graph(to.0);
+                p.follow.mark_graph(to, to_graph);
                 // Keep filters works on lists: it is given the one it copies from and this
                 // image's own, and a copy it makes is put in this image's recipe.
                 let mut lists: HashMap<(u64, usize), Stack> = HashMap::new();
-                for im in p.follow.last_image().into_iter().chain([to]) {
-                    if p.has_list(im) {
+                for im in p.follow.copy_from().into_iter().chain([to]) {
+                    if p.has_list(im) && !p.is_graph(im.0) {
                         lists.insert(im, Stack { layers: p.as_layers(im) });
                     }
                 }
@@ -92,8 +100,10 @@ impl App {
                 for l in p.follow.take_leaving() {
                     p.engine.stop_run(BoxId(l));
                 }
-                let carried = self.layers.as_layers((id.0, id.1));
-                self.history.window_layers((id.0, id.1), carried);
+                if !to_graph {
+                    let carried = self.layers.as_layers((id.0, id.1));
+                    self.history.window_layers((id.0, id.1), carried);
+                }
             }
             let layers = self.layers.as_layers((id.0, id.1));
             let active = self.layers.active_count((id.0, id.1), &layers);

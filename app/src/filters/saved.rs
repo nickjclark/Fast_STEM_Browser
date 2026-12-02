@@ -146,14 +146,20 @@ pub(crate) fn layers_json(file: &Path, layers: &[Layer], build: Option<String>) 
 
 impl LayerPanel {
     /// The layers to save: those of the image on screen, or the saved ones still waiting for it.
+    /// A file whose filters are a graph writes nothing new: what was last written stays.
     pub(crate) fn saved_json(&self) -> Json {
         if let Some(w) = &self.waiting {
             return w.raw.clone();
         }
         let Some(src) = self.source.as_ref() else { return Json::Null };
+        if self.is_graph(src.id.0) {
+            return self.saved_last.borrow().clone();
+        }
         // As layers: a "With" is saved as the level its wire comes from.
         let layers = self.as_layers((src.id.0, src.id.1));
-        if layers.is_empty() { Json::Null } else { layers_json(&src.path, &layers, build_stamp()) }
+        let json = if layers.is_empty() { Json::Null } else { layers_json(&src.path, &layers, build_stamp()) };
+        *self.saved_last.borrow_mut() = json.clone();
+        json
     }
 
     /// Layers saved last time, to put back when their image comes on screen. Ignored unless this
@@ -161,6 +167,7 @@ impl LayerPanel {
     pub(crate) fn wait_for(&mut self, raw: &Json) {
         let same_build = build_stamp().is_some_and(|b| raw["build"].as_str() == Some(b.as_str()));
         if let (true, Some(file)) = (same_build, raw["file"].as_str()) {
+            *self.saved_last.borrow_mut() = raw.clone();
             self.waiting = Some(Waiting { file: PathBuf::from(file), raw: raw.clone() });
         }
     }
@@ -263,5 +270,34 @@ mod tests {
         // A name that stood for a setting of another filter is still refused.
         raw["layers"][0]["filter"] = json!("wiener");
         assert!(layers_from(&raw, &reg, &info).is_none());
+    }
+
+    #[test]
+    fn a_file_with_a_graph_writes_nothing_new_and_what_was_last_written_stays() {
+        use super::super::asking::Source;
+        use fsb_engine::graph::{Maths, Node, What};
+        use fsb_engine::layers::Plane;
+        use std::sync::Arc;
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let info = ImageInfo { w: 4, h: 4, channels: vec!["A".into()], ..Default::default() };
+        p.know_channels(1, &info.channels);
+        p.source = Some(Arc::new(Source { id: (1, 0, 0), version: 0, info: info.clone(), plane: Plane::new(4, 4, vec![0.0; 16]), path: PathBuf::from("x.emd"), frames: 1 }));
+        // Lines: written as the list on screen.
+        assert_eq!(p.saved_json(), Json::Null);
+        p.add_row((1, 0), Layer::new(p.reg.get("gaussian").unwrap(), &info));
+        let written = p.saved_json();
+        assert_eq!(written["layers"][0]["filter"], json!("gaussian"));
+        // A box with nothing wired in makes it a graph: the lines are not written again, and a
+        // change to them does not change what was written.
+        let loose = Node::new(What::Box(Arc::new(Maths)), vec![fsb_engine::layers::Value::Choice(0)]);
+        let loose_id = loose.id;
+        p.recipes.get_mut(&1).unwrap().edit(|g| g.add(loose));
+        assert!(p.is_graph(1));
+        p.add_row((1, 0), Layer::new(p.reg.get("median").unwrap(), &info));
+        assert_eq!(p.saved_json(), written);
+        // Lines again: the list as it is now.
+        p.recipes.get_mut(&1).unwrap().remove(loose_id);
+        assert!(!p.is_graph(1));
+        assert_eq!(p.saved_json()["layers"].as_array().map(|l| l.len()), Some(2));
     }
 }

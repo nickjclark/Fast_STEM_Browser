@@ -65,6 +65,21 @@ fn move_ends(r: &mut Recipe, old: &OutRef, new: &OutRef) {
     }
 }
 
+/// An output of `now` that `then` still has: itself, or if its box is not in `then`, what that
+/// box read, and so on. None if nothing of it is left.
+fn survivor(now: &Recipe, then: &Recipe, mut at: Option<OutRef>) -> Option<OutRef> {
+    let mut gone = now.clone();
+    while let Some(out) = at {
+        if then.graph().node(out.node).is_some() {
+            return Some(out);
+        }
+        gone.show(Some(out.clone()));
+        gone.remove(out.node);
+        at = gone.shown().cloned();
+    }
+    None
+}
+
 /// After a change to a row's settings: the row leaves by the output its settings choose
 /// ([`Graph::leave_by_choice`]), so the next row, or the list's end, reads that one.
 fn leave_by_choice(r: &mut Recipe, end: &OutRef, id: BoxId) {
@@ -124,7 +139,6 @@ impl LayerPanel {
     }
 
     /// A file's recipe.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn recipe(&self, file: u64) -> Option<&Recipe> {
         self.recipes.get(&file)
     }
@@ -413,6 +427,30 @@ impl LayerPanel {
             return None;
         }
         Some(self.channel_keys(k.0).iter().position(|key| *key == start.output).unwrap_or(k.1))
+    }
+
+    /// Puts back a file's whole recipe, as undo had it. What the picture shows stays unless its
+    /// box is gone: it goes to what that box read, and so does the selection.
+    pub(crate) fn set_recipe(&mut self, file: u64, mut recipe: Recipe) {
+        let Some(now) = self.recipes.get(&file) else { return };
+        recipe.show(survivor(now, &recipe, now.shown().cloned()));
+        let selected = self.selected.filter(|id| *id != super::ORIGINAL).filter(|id| recipe.graph().node(BoxId(*id)).is_none());
+        let then = selected.and_then(|id| {
+            let node = now.graph().node(BoxId(id))?;
+            let What::Box(def) = &node.what else { return None };
+            let first = def.outputs(&node.v, &[]).first()?.key.clone();
+            survivor(now, &recipe, Some(OutRef { node: BoxId(id), output: first }))
+        });
+        let gone = self.selection().iter().any(|id| *id != super::ORIGINAL && recipe.graph().node(BoxId(*id)).is_none());
+        self.recipes.insert(file, recipe);
+        if gone {
+            match then {
+                Some(o) if self.recipes[&file].graph().node(o.node).is_some_and(|n| matches!(n.what, What::Box(_))) => self.set_selection(vec![o.node.0]),
+                Some(_) => self.set_selection(vec![super::ORIGINAL]),
+                None => self.deselect(),
+            }
+        }
+        self.dirty = true;
     }
 
     /// Removes every row of a channel's list. Only the scripted checks do, so far.
@@ -799,6 +837,36 @@ mod tests {
         // What was looked at on one channel goes when another comes on screen.
         j.p.look_at(1, Some(j.out(j.median)));
         j.p.arrived_at((1, 1));
+        assert!(j.p.recipe(1).unwrap().shown().is_none());
+    }
+
+    #[test]
+    fn a_recipe_put_back_keeps_what_is_shown_unless_its_box_is_gone() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        j.p.look_at(1, Some(j.out(j.median)));
+        let sobel = layer(&j.p, "sobel");
+        let id = j.p.add_row(k, sobel);
+        j.p.look_at(1, Some(j.out(id)));
+        assert_eq!(j.p.selected_one(), Some(id));
+        // Back to the list as it was: the box looked at is gone, so the picture and the selection
+        // go to what it read.
+        let mut then = j.p.recipe(1).unwrap().clone();
+        then.remove(BoxId(id));
+        j.p.set_recipe(1, then);
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&j.out(j.median)));
+        assert_eq!(j.p.selected_one(), Some(j.median));
+        // A box that is still there stays shown.
+        let same = j.p.recipe(1).unwrap().clone();
+        j.p.set_recipe(1, same);
+        assert_eq!(j.p.recipe(1).unwrap().shown(), Some(&j.out(j.median)));
+        // A recipe with none of the line in it: nothing of it is left, so the picture is the
+        // channel's own end.
+        let mut bare = j.p.recipe(1).unwrap().clone();
+        for id in [j.median, j.bin, j.gaussian, j.maths.node.0] {
+            bare.remove(BoxId(id));
+        }
+        j.p.set_recipe(1, bare);
         assert!(j.p.recipe(1).unwrap().shown().is_none());
     }
 }

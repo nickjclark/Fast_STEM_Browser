@@ -1057,6 +1057,16 @@ impl Recipe {
     /// picture, whatever their boxes' numbers and places on the canvas: for undo and Keep filters
     /// to know whether anything changed.
     pub fn fingerprint(&self) -> u64 {
+        self.print(true)
+    }
+
+    /// [`Recipe::fingerprint`] with what the picture shows left out: looking at another box
+    /// changes no filter, so it is no step of undo.
+    pub fn fingerprint_of_work(&self) -> u64 {
+        self.print(false)
+    }
+
+    fn print(&self, with_shown: bool) -> u64 {
         let g = &self.graph;
         let mut memo = HashMap::new();
         // Each node with everything behind it, which takes in every wire; then the ends.
@@ -1064,8 +1074,9 @@ impl Recipe {
         nodes.sort_unstable();
         let mut ends: Vec<(u64, u64)> = self.ends.iter().map(|e| (g.fp_out(&e.channel, &mut memo), g.fp_out(&e.out, &mut memo))).collect();
         ends.sort_unstable();
+        let shown = self.shown.as_ref().filter(|_| with_shown).map(|o| g.fp_out(o, &mut memo));
         let mut s = DefaultHasher::new();
-        (nodes, ends, self.shown.as_ref().map(|o| g.fp_out(o, &mut memo))).hash(&mut s);
+        (nodes, ends, shown).hash(&mut s);
         s.finish()
     }
 
