@@ -245,12 +245,16 @@ pub(crate) struct Profile {
     pub power: Vec<f32>,
 }
 
-/// The latest radial FFT, and whether one is being worked out.
+/// The radial FFTs worked out last, newest first, and whether one is being worked out. Several
+/// are kept so that rows open at once, each with its plot, don't keep replacing each other's.
 #[derive(Default)]
 pub(super) struct Profiles {
-    latest: Mutex<Option<Arc<Profile>>>,
+    latest: Mutex<Vec<Arc<Profile>>>,
     busy: AtomicBool,
 }
+
+/// How many radial FFTs are kept.
+const PROFILES_KEPT: usize = 8;
 
 /// The file on screen, as the engine reads it: each channel known by the key the file's recipe
 /// knows it by, the frame the window holds handed over as it is, and anything else of the file
@@ -354,19 +358,23 @@ impl LayerPanel {
         Some((input, self.held(src, i + 1, keys[1])))
     }
 
-    /// The radial FFT of a row's input, for its plot. Gives the latest one straight away and, if
-    /// the input has changed, works out the new one in the background.
+    /// The radial FFT of a row's input, for its plot. Gives the one for that input if it is kept,
+    /// else the latest one straight away while the new one is worked out in the background.
     pub(super) fn profile_for(&self, src: &Arc<Source>, layer: u64) -> Option<Arc<Profile>> {
-        let have = self.last_profile();
-        let Some((a, i)) = self.asking(src).and_then(|a| a.row(layer).map(|i| (a, i))) else { return have };
+        let Some((a, i)) = self.asking(src).and_then(|a| a.row(layer).map(|i| (a, i))) else { return self.last_profile() };
         let key = self.engine.name_of(&a.graph, &a.files, Some(&a.file), &a.points[i], src.id.2);
-        if have.as_ref().is_none_or(|p| p.key != key) {
+        let found = self.profiles.latest.lock().unwrap().iter().find(|p| p.key == key).cloned();
+        let have = found.clone().or_else(|| self.last_profile());
+        if found.is_none() {
             if let Some(plane) = self.held(src, i, key) {
                 if !self.profiles.busy.swap(true, Ordering::AcqRel) {
                     let (profiles, woken) = (self.profiles.clone(), self.engine.waker());
                     self.engine.spawn(move || {
                         let (freq, power) = layers::spectral::radial_power(&plane.data, plane.w, plane.h);
-                        *profiles.latest.lock().unwrap() = Some(Arc::new(Profile { key, freq, power }));
+                        let mut kept = profiles.latest.lock().unwrap();
+                        kept.insert(0, Arc::new(Profile { key, freq, power }));
+                        kept.truncate(PROFILES_KEPT);
+                        drop(kept);
                         profiles.busy.store(false, Ordering::Release);
                         woken();
                     });
@@ -378,7 +386,7 @@ impl LayerPanel {
 
     /// The radial FFT most recently worked out.
     pub(super) fn last_profile(&self) -> Option<Arc<Profile>> {
-        self.profiles.latest.lock().unwrap().clone()
+        self.profiles.latest.lock().unwrap().first().cloned()
     }
 
     /// Stop the slow rows running on any frame of this file's channel. Their latest results stay

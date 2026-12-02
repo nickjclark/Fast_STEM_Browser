@@ -517,12 +517,23 @@ impl App {
         let action = pressed.map_or(Action::None, |a| route(a, false, on, video.is_some()));
         match action {
             Action::PrevView | Action::NextView => self.show_view(self.pic.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes())),
-            Action::NudgeLess(pi) => self.nudge_setting(pi, false),
-            Action::NudgeMore(pi) => self.nudge_setting(pi, true),
+            Action::NudgeLess(pi) | Action::NudgeMore(pi) => {
+                // A slider's own layer, which may be open without being selected.
+                let id = match on {
+                    ArrowsOn::Slider(id, _) => Some(id),
+                    _ => None,
+                };
+                self.nudge_setting(id, pi, matches!(action, Action::NudgeMore(_)));
+            }
             Action::LayerAbove | Action::LayerBelow => {
                 let order = self.layers.row_order();
                 if let Some(id) = step_selection(&order, &self.layers.selection(), action == Action::LayerAbove) {
                     self.layers.set_selection(vec![id]);
+                    // Left and Right then go to the newly selected layer, not to a slider left
+                    // open in another row.
+                    if matches!(self.arrows, ArrowsOn::Slider(..)) {
+                        self.arrows = ArrowsOn::Layers;
+                    }
                 }
             }
             _ => {}
@@ -715,7 +726,7 @@ fn curved_arrow(centre: egui::Pos2, r: f32, back: bool) -> (Vec<egui::Pos2>, [eg
 impl App {
     /// What the arrow keys act on now.
     pub(crate) fn arrows_now(&self) -> ArrowsOn {
-        self.arrows.now(self.layers.selected_one(), self.layers.has_selection())
+        self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id))
     }
 
     /// Record where a place the arrows can belong to is drawn this frame.

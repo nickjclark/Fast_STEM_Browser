@@ -26,7 +26,11 @@ impl App {
         // The plot, then the settings. In the bar they sit side by side. A filter with its plot in
         // its row (the FFT filter) has it there, over its settings.
         let in_row = filter.plot_in_row();
-        let side = filter.plot(vals, info).is_some() && if in_row { show == Show::Main } else { show != Show::Main };
+        let side = filter.plot(vals, info).is_some() && match show {
+            Show::All => true,
+            Show::Main => in_row,
+            Show::Bar => !in_row,
+        };
         // Which settings show now, for the pairs drawn as one slider with two handles.
         let showing: Vec<bool> = defs.iter().map(|d| d.show_if.is_none_or(|(c, allowed)| allowed.contains(&vals[c].choice()))).collect();
         if bar {
@@ -54,7 +58,7 @@ impl App {
             t |= self.layer_settings(ui, k, info, id, filter, defs, vals, show, &showing);
         }
         // With no settings bar, its switch for the drawing over the FFT is in the row.
-        if in_row && show == Show::Main && filter.fft_overlay() {
+        if in_row && show != Show::Bar && filter.fft_overlay() {
             let mut on = !self.layers.extras.hide_mask;
             if ui.checkbox(&mut on, RichText::new("Show on FFT").size(12.0)).changed() {
                 self.layers.extras.hide_mask = !on;
@@ -80,10 +84,15 @@ impl App {
     fn layer_plot(&self, ui: &mut egui::Ui, info: &ImageInfo, id: u64, filter: &Arc<dyn Filter>, defs: &[ParamDef], vals: &mut Params, show: Show) -> Touched {
         let Some(plot) = filter.plot(vals, info) else { return Touched::default() };
         // Shorter in a row, where the settings follow under it.
-        let h = if show == Show::Main { 84.0 } else { 124.0 };
+        let h = if show == Show::Bar { 124.0 } else { 84.0 };
         let Some(src) = self.layers.source.clone() else { return Touched::default() };
         let profile = if self.layers.source_stale { self.layers.last_profile() } else { self.layers.profile_for(&src, id) };
-        response_plot(ui, &self.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| self.layers.note_rect(format_args!("cut{pi}"), hit))
+        let named = self.layers.selected == Some(id);
+        response_plot(ui, &self.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| {
+            if named {
+                self.layers.note_rect(format_args!("cut{pi}"), hit)
+            }
+        })
     }
 
     /// The settings `show` asks for, each drawn by its kind. `showing`: which settings show now.
@@ -94,6 +103,8 @@ impl App {
         let main = filter.main_settings();
         let bar = show == Show::Bar;
         let pairs = filter.range_pairs();
+        // The scripted checks find the selected layer's controls by name.
+        let named = self.layers.selected == Some(id);
         for (pi, d) in defs.iter().enumerate() {
             let wanted = match show {
                 Show::All => true,
@@ -114,7 +125,13 @@ impl App {
                 continue;
             }
             if let Some(&(a, b)) = pairs.iter().find(|&&(a, b)| a == pi && showing[b]) {
-                t |= in_cell(ui, bar, |ui| range_control(ui, &p, id, info, defs, vals, a, b, &mut |r| self.layers.note_rect(format_args!("range{a}"), r)));
+                t |= in_cell(ui, bar, |ui| {
+                    range_control(ui, &p, id, info, defs, vals, a, b, &mut |r| {
+                        if named {
+                            self.layers.note_rect(format_args!("range{a}"), r)
+                        }
+                    })
+                });
                 continue;
             }
             // In the bar each setting has a cell of its own, side by side.
@@ -153,10 +170,13 @@ impl App {
     }
 
     /// A setting's slider, just drawn: the arrow keys can belong to it, its place is noted for
-    /// the scripted checks, and starting to drag it opens the view that follows it.
+    /// the scripted checks (the selected layer's), and starting to drag it opens the view that
+    /// follows it.
     fn slider_drawn(&mut self, ui: &egui::Ui, r: &egui::Response, id: u64, filter: &Arc<dyn Filter>, pi: usize) {
         self.slider_for_arrows(ui, r.rect, id, pi);
-        self.layers.note_rect(format_args!("slider{pi}"), r.rect);
+        if self.layers.selected == Some(id) {
+            self.layers.note_rect(format_args!("slider{pi}"), r.rect);
+        }
         self.open_followed_view(id, filter, pi, r);
     }
 
@@ -180,9 +200,15 @@ impl App {
     }
 
     /// Left or Right on a layer: one small step of one of its settings, the main one unless `pi`
-    /// names another. A setting on Auto starts from the value the program chose.
-    pub(crate) fn nudge_setting(&mut self, pi: Option<usize>, up: bool) {
-        let Some(mut o) = self.open_layer() else { return };
+    /// names another. The layer is `id` (a slider's, whose row may be open without being selected),
+    /// or else the selected one. A setting on Auto starts from the value the program chose.
+    pub(crate) fn nudge_setting(&mut self, id: Option<u64>, pi: Option<usize>, up: bool) {
+        let Some(mut o) = (match id {
+            Some(id) => self.layer_at(id),
+            None => self.open_layer(),
+        }) else {
+            return;
+        };
         let Some(pi) = pi.or_else(|| o.filter.main_settings().first().copied()) else { return };
         let Some(d) = o.defs.get(pi) else { return };
         o.vals[pi] = match &d.kind {

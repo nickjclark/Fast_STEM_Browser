@@ -47,14 +47,14 @@ const LAYERS_MIN: f32 = 110.0;
 pub(crate) const EDGE_W: f32 = 13.0;
 
 #[derive(Clone, Copy)]
-enum Dir {
+pub(crate) enum Dir {
     Left,
     Right,
     Down,
 }
 
 /// A small filled triangle pointing one way.
-fn triangle(painter: &egui::Painter, c: Pos2, dir: Dir, size: f32, colour: egui::Color32) {
+pub(crate) fn triangle(painter: &egui::Painter, c: Pos2, dir: Dir, size: f32, colour: egui::Color32) {
     let s = size;
     let pts = match dir {
         Dir::Right => vec![c + vec2(-s * 0.5, -s), c + vec2(-s * 0.5, s), c + vec2(s * 0.7, 0.0)],
