@@ -1,14 +1,17 @@
 //! What the Filters panel does with results: the frames of a video worked out in the background,
 //! the notes beside the frame counter and a comparison, and a result handed over by the engine.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use fsb_engine::graph::BoxId;
+use fsb_engine::graph::{Asked, BoxId, Data, OutRef};
 use fsb_engine::layers::Layer;
+use fsb_engine::layers::video::{FrameStats, FrameWithAlso};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Pos2, Stroke};
 
-use crate::picture::compare::{Compare, Which, side_note};
+use crate::picture::compare::{Came, Compare, FramePair, PairPlane, Probe, ViewMode, Which, side_note};
 use crate::style::Pal;
 
 use super::{LayerPanel, NO_RESIDUAL, Preview, RESULT_BIT, Stats, slow_note};
@@ -70,10 +73,15 @@ impl LayerPanel {
         }
     }
 
-    /// Says what is on screen when it isn't the frame asked for.
-    pub fn video_badge(&self, f: usize) -> Option<String> {
+    /// Says what is on screen when it isn't the frame asked for. A comparison says so when it is
+    /// still on an earlier frame, waiting for all its versions of this one.
+    pub fn video_badge(&self, f: usize, cmp: &Compare) -> Option<String> {
         if self.before {
             return None;
+        }
+        if cmp.probe.is_some() {
+            let stopped = self.video_key.is_some() && self.video.is_paused() && !self.video.is_ready(f);
+            return cmp.shown_frame().filter(|s| *s != f).map(|s| if stopped { format!("Frame {} not processed  ·  showing {}", f + 1, s + 1) } else { format!("Processing frame {}  ·  showing {}", f + 1, s + 1) });
         }
         if self.video_key.is_none() {
             return self.slow_note_upto(usize::MAX);
@@ -90,6 +98,51 @@ impl LayerPanel {
             None if self.full.is_some() || self.preview.is_some() => Some(format!("Processing frame {}", f + 1)),
             None => Some(format!("Processing frame {}  ·  showing original", f + 1)),
         }
+    }
+
+    /// A comparison in view `mode` is taken from the background run of the video, frame by frame.
+    pub(super) fn run_compares(&self, mode: ViewMode) -> bool {
+        self.video_key.is_some() && from_run(mode)
+    }
+
+    /// Once a frame, while the background run keeps what the comparison shows: its versions of
+    /// frame `f`. Those of the frame before stay on screen until all of frame `f`'s are there.
+    pub(super) fn update_pair(&mut self, f: usize, raw: &Arc<Loaded>, cmp: &mut Compare, max_side: usize) {
+        let (Some(key), Some(probe), Some(src)) = (self.video_key.filter(|_| from_run(cmp.mode)), cmp.probe.clone(), self.source.clone()) else {
+            cmp.pair = None;
+            return;
+        };
+        let Some(end) = self.asking(&src).map(|a| a.end().clone()) else {
+            cmp.pair = None;
+            return;
+        };
+        let residual = cmp.mode == ViewMode::Residual;
+        let tag = pair_tag(key, &probe, residual);
+        if cmp.pair.as_ref().is_some_and(|p| p.tag != tag) {
+            cmp.pair = None;
+        }
+        if cmp.pair.as_ref().is_some_and(|p| p.frame == f) {
+            return;
+        }
+        let Some(set) = self.video.frame_with_also(f) else { return };
+        let Some(found) = pair_versions(&set, &probe, &end, residual, self.video.stats()) else { return };
+        let (w, h) = (src.info.w, src.info.h);
+        if found.iter().flatten().any(|v| v.0.len() != w * h) {
+            return;
+        }
+        let mut planes: [Option<PairPlane>; 3] = Default::default();
+        let mut stats: [Option<Stats>; 3] = Default::default();
+        for (i, v) in found.into_iter().enumerate() {
+            let Some((data, st)) = v else { continue };
+            stats[i] = st.map(|s| Stats { sorted: s.sorted, hist: s.hist, hist_range: s.hist_range });
+            let reduced = super::step::reduced_for_gpu(&data, w, h, max_side);
+            planes[i] = Some(PairPlane { data, w, h, reduced });
+        }
+        // The file's own image keeps its own contrast.
+        if probe.from_file {
+            stats[0] = Some(self.image_stats(raw));
+        }
+        cmp.pair = Some(FramePair { frame: f, tag, planes, stats });
     }
 
     /// What the first of the lowest `upto` layers with something to say about its slow run says.
@@ -189,5 +242,244 @@ impl LayerPanel {
         };
         self.pending = Some(Arc::new(l));
         self.offered = false;
+    }
+}
+
+/// A comparison in this view can be taken from the background run of a video: the five views
+/// on the bar. A filter's own views draw what its tools find on the frame, and those wait while a
+/// video plays.
+pub(super) fn from_run(mode: ViewMode) -> bool {
+    !matches!(mode, ViewMode::Layer(_))
+}
+
+/// What the background run keeps of each frame besides the list's end, for a comparison of
+/// `probe`: Before unless it is the file's own image, After unless it is the list's end, and with
+/// the Residual on screen, their difference.
+pub(super) fn pair_asks(probe: &Probe, end: &OutRef, residual: bool) -> Vec<Asked> {
+    let mut asks = Vec::new();
+    let mut add = |a: Asked| {
+        if !asks.contains(&a) {
+            asks.push(a);
+        }
+    };
+    if !probe.from_file {
+        add(Asked::Output(probe.before.clone()));
+    }
+    if probe.after != *end {
+        add(Asked::Output(probe.after.clone()));
+    }
+    if residual {
+        add(Asked::Difference(probe.before.clone(), probe.after.clone()));
+    }
+    asks
+}
+
+/// One of a comparison's versions of a frame, with the contrast statistics of that version.
+type Version = (Arc<Vec<f32>>, Option<FrameStats>);
+
+/// A comparison's versions of one frame, from what the background run keeps of it (see
+/// [`pair_asks`]): Before, After and Residual. Before is None when it is the file's own image,
+/// and Residual when it isn't kept. `out_stats` are those of the list's end. None if any of them
+/// is missing.
+pub(super) fn pair_versions(set: &FrameWithAlso, probe: &Probe, end: &OutRef, residual: bool, out_stats: Option<FrameStats>) -> Option<[Option<Version>; 3]> {
+    let kept = |ask: Asked| set.also.iter().find(|a| a.0 == ask).map(|a| (a.1.clone(), a.2.clone()));
+    let before = if probe.from_file { None } else { Some(kept(Asked::Output(probe.before.clone()))?) };
+    let after = if probe.after == *end { (set.out.clone(), out_stats) } else { kept(Asked::Output(probe.after.clone()))? };
+    let difference = if residual { Some(kept(Asked::Difference(probe.before.clone(), probe.after.clone()))?) } else { None };
+    Some([before, Some(after), difference])
+}
+
+/// What a comparison's versions of a frame, worked out by the window, are to the background run:
+/// each whole one with its contrast statistics.
+pub(super) fn offered_versions(probe: &Probe, sides: &[Option<Came>; 3]) -> Vec<(Asked, Arc<Vec<f32>>, FrameStats)> {
+    let asks = [Asked::Output(probe.before.clone()), Asked::Output(probe.after.clone()), Asked::Difference(probe.before.clone(), probe.after.clone())];
+    asks.into_iter()
+        .zip(sides)
+        .enumerate()
+        .filter_map(|(i, (a, s))| {
+            // The file's own image is never kept.
+            if i == 0 && probe.from_file {
+                return None;
+            }
+            let s = &s.as_ref()?.shown;
+            let (Ok(Data::Image(i)), Some(st)) = (&s.data, &s.stats) else { return None };
+            if i.part.step != 1 || i.part.rect != [0, 0, i.info.w, i.info.h] {
+                return None;
+            }
+            let st = FrameStats { sorted: Arc::new(st.sorted.clone()), hist: Arc::new(st.hist.clone()), hist_range: st.hist_range };
+            Some((a, i.frame(0).data.to_arc(), st))
+        })
+        .collect()
+}
+
+/// What a comparison's versions from the background run were made for.
+fn pair_tag(key: u64, probe: &Probe, residual: bool) -> u64 {
+    let mut h = DefaultHasher::new();
+    (key, &probe.before, &probe.after, probe.from_file, residual).hash(&mut h);
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use fsb_engine::graph::{Files, FileId, FileSpec, Graph, OnDisk};
+    use fsb_engine::layers::video::{Video, process_output};
+    use fsb_engine::layers::{ImageInfo, Plane, Stop, ViewKind};
+
+    use crate::filters::asking::Source;
+    use crate::picture::compare::SideState;
+
+    fn out(node: u64) -> OutRef {
+        OutRef::new(BoxId(node), "result")
+    }
+
+    #[test]
+    fn the_run_keeps_only_what_the_comparison_lacks() {
+        let end = out(3);
+        // The lowest filter of three: its input is the file's own image, always there.
+        let lowest = Probe { before: out(0), after: out(1), from_file: true };
+        assert_eq!(pair_asks(&lowest, &end, false), vec![Asked::Output(out(1))]);
+        // The top filter: After is the list's end, which the run keeps anyway.
+        let top = Probe { before: out(2), after: end.clone(), from_file: false };
+        assert_eq!(pair_asks(&top, &end, false), vec![Asked::Output(out(2))]);
+        let both = Probe { before: out(0), after: end.clone(), from_file: true };
+        assert!(pair_asks(&both, &end, false).is_empty(), "Split image on a single filter needs nothing more");
+        // With the Residual on screen, their difference too.
+        assert_eq!(pair_asks(&both, &end, true), vec![Asked::Difference(out(0), end.clone())]);
+        // A selected filter switched off: one point, asked for once.
+        let off = Probe { before: out(1), after: out(1), from_file: false };
+        assert_eq!(pair_asks(&off, &end, false), vec![Asked::Output(out(1))]);
+        // A filter's own views are worked out from tools that wait while a video plays.
+        assert!(from_run(ViewMode::SplitFft) && from_run(ViewMode::Residual));
+        assert!(!from_run(ViewMode::Layer(ViewKind::Marks)));
+    }
+
+    #[test]
+    fn a_frame_s_versions_come_together_or_not_at_all() {
+        let end = out(3);
+        let v = |x: f32| Arc::new(vec![x; 4]);
+        let st = |x: f32| Some(FrameStats { sorted: Arc::new(vec![x]), hist: Arc::new(vec![1]), hist_range: (0.0, 1.0) });
+        let probe = Probe { before: out(1), after: out(2), from_file: false };
+        let set = FrameWithAlso { out: v(3.0), also: vec![(Asked::Output(out(2)), v(2.0), st(2.0)), (Asked::Output(out(1)), v(1.0), st(1.0))] };
+        let [b, a, r] = pair_versions(&set, &probe, &end, false, st(3.0)).unwrap();
+        assert_eq!((b.unwrap().0[0], a.unwrap().0[0]), (1.0, 2.0));
+        assert!(r.is_none());
+        // The residual asked for but not kept: nothing yet.
+        assert!(pair_versions(&set, &probe, &end, true, st(3.0)).is_none());
+        // After is the list's end, with its statistics; Before the file's own image.
+        let top = Probe { before: out(0), after: end.clone(), from_file: true };
+        let [b, a, _] = pair_versions(&set, &top, &end, false, st(3.0)).unwrap();
+        let (a, s) = a.unwrap();
+        assert!(b.is_none() && Arc::ptr_eq(&a, &set.out) && s.unwrap().sorted[0] == 3.0);
+    }
+
+    const W: usize = 20;
+    const H: usize = 12;
+    const N: usize = 3;
+
+    fn series() -> Arc<Vec<f32>> {
+        Arc::new((0..W * H * N).map(|i| ((i * 29) % 83) as f32 + (i / (W * H)) as f32 * 11.0).collect())
+    }
+
+    /// A series of `N` frames on screen at frame `f`, with Gaussian then Median, and its
+    /// background run.
+    fn panel_on(f: usize) -> (LayerPanel, Arc<Source>, Arc<Loaded>) {
+        let mut p = LayerPanel::new(&egui::Context::default(), &crate::Args::default());
+        // Room for one frame only: the run works on the frame it is told to, and no other.
+        p.video = Video::new(1, 1, Box::new(|| {}));
+        let info = ImageInfo { w: W, h: H, channels: vec!["HAADF".into()], ..Default::default() };
+        let data = series();
+        let src = Arc::new(Source { id: (1, 0, f), version: 0, info: info.clone(), plane: Plane::frame_of(data.clone(), W, H, f), path: PathBuf::new(), frames: N });
+        p.know_channels(1, &info.channels);
+        for id in ["gaussian", "median"] {
+            p.add_row((1, 0), Layer::new(p.reg.get(id).unwrap(), &info));
+        }
+        p.source = Some(src.clone());
+        let meta = fsb_engine::thumb::ThumbMeta { w: W, h: H, frames: N, ..Default::default() };
+        let raw = Arc::new(Loaded { key: 1, channel: 0, path: PathBuf::new(), meta, data: data.clone(), nframes: N, small: Vec::new(), small_wh: (0, 0), complete: true, shown_now: false, sorted: vec![0.0, 1.0], hist: vec![1], hist_range: (0.0, 1.0), read_ms: 0.0, stats_ms: 0.0, version: 0 });
+        let job = p.video_job(&src, data, N).unwrap();
+        p.video_key = Some(p.video.start(job, f, false));
+        (p, src, raw)
+    }
+
+    /// Frame `f` after the first `rows` filters, worked out on its own.
+    fn by_itself(p: &LayerPanel, src: &Source, f: usize, rows: usize) -> Vec<f32> {
+        let file = FileId { key: 9, path: PathBuf::new(), version: 0 };
+        let mut disk = OnDisk::new();
+        disk.tell_like(&file, &["image".to_string()], &src.info, 1);
+        disk.hold(&file, "image", 0, &Plane::frame_of(series(), W, H, f));
+        let files: Arc<dyn Files> = Arc::new(disk);
+        let (graph, out) = Graph::of_list(FileSpec::Fixed(file), "image", &p.as_layers((1, 0))[..rows]);
+        match process_output(&Arc::new(graph), &files, None, &out, 0, None, &Stop::never(), false, true).unwrap().0 {
+            Ok(i) => i.data.to_vec(),
+            Err(_) => panic!("no result"),
+        }
+    }
+
+    fn wait_ready(p: &LayerPanel, f: usize) {
+        let t = Instant::now();
+        while !p.video.is_ready(f) {
+            assert!(t.elapsed() < Duration::from_secs(30), "frame {f} never ready");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_comparison_on_a_video_moves_to_a_frame_only_with_all_its_versions() {
+        let (mut p, src, raw) = panel_on(1);
+        let a = p.asking(&src).unwrap();
+        // Gaussian, the lower filter, in Split image: its input is the file's own image.
+        let mut cmp = Compare::default();
+        cmp.mode = ViewMode::SplitImage;
+        let probe = Probe { before: a.point(0).clone(), after: a.point(1).clone(), from_file: true };
+        cmp.set_probe(Some(probe.clone()));
+        p.video.set_also(pair_asks(&probe, a.end(), false));
+        assert!(p.run_compares(cmp.mode));
+        wait_ready(&p, 1);
+        p.update_pair(1, &raw, &mut cmp, 8192);
+        let pair = cmp.pair.as_ref().unwrap();
+        assert_eq!(pair.frame, 1);
+        assert!(pair.planes[0].is_none() && pair.stats[0].is_some(), "the file's own image, with its own contrast");
+        assert_eq!(*pair.planes[1].as_ref().unwrap().data, by_itself(&p, &src, 1, 1));
+        assert_eq!(cmp.shown_frame(), Some(1));
+        let (_, before) = cmp.pixels_of(Which::Before, &raw, 1, None).unwrap();
+        assert_eq!(before.offset, W * H, "the file's own image on the same frame");
+        assert!(p.video_badge(1, &cmp).is_none());
+        // Frame 2 asked for but not ready: frame 1's versions stay, the file's own image with them.
+        p.update_pair(2, &raw, &mut cmp, 8192);
+        assert_eq!(cmp.shown_frame(), Some(1));
+        let (_, before) = cmp.pixels_of(Which::Before, &raw, 2, None).unwrap();
+        assert_eq!(before.offset, W * H);
+        assert_eq!(p.video_badge(2, &cmp).as_deref(), Some("Processing frame 3  ·  showing 2"));
+        // Once it is, both move.
+        p.video.set_focus(2);
+        wait_ready(&p, 2);
+        p.update_pair(2, &raw, &mut cmp, 8192);
+        assert_eq!(cmp.shown_frame(), Some(2));
+        assert_eq!(*cmp.pair.as_ref().unwrap().planes[1].as_ref().unwrap().data, by_itself(&p, &src, 2, 1));
+        assert_eq!(cmp.pixels_of(Which::Before, &raw, 2, None).unwrap().1.offset, 2 * W * H);
+        // Median, the top filter, with its residual: Before is Gaussian's output, After the end.
+        let probe = Probe { before: a.point(1).clone(), after: a.end().clone(), from_file: false };
+        cmp.mode = ViewMode::Residual;
+        cmp.set_probe(Some(probe.clone()));
+        assert!(cmp.pair.is_none(), "another comparison's versions go");
+        p.video.set_also(pair_asks(&probe, a.end(), true));
+        wait_ready(&p, 2);
+        p.update_pair(2, &raw, &mut cmp, 8192);
+        let (g, m) = (by_itself(&p, &src, 2, 1), by_itself(&p, &src, 2, 2));
+        let pair = cmp.pair.as_ref().unwrap();
+        assert_eq!(*pair.planes[0].as_ref().unwrap().data, g);
+        assert_eq!(*pair.planes[1].as_ref().unwrap().data, m);
+        let diff: Vec<f32> = g.iter().zip(&m).map(|(x, y)| x - y).collect();
+        assert_eq!(*pair.planes[2].as_ref().unwrap().data, diff);
+        assert_eq!(cmp.value_at(Which::Residual, 3, 2), Some(diff[2 * W + 3]));
+        assert_eq!(cmp.state_of(Which::After, (1, 0, 2)), SideState::Finished);
+        // A filter's own view isn't taken from the run.
+        cmp.mode = ViewMode::Layer(ViewKind::Marks);
+        p.update_pair(2, &raw, &mut cmp, 8192);
+        assert!(cmp.pair.is_none());
     }
 }

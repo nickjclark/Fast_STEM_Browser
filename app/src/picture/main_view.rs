@@ -213,8 +213,8 @@ impl App {
         let frame_now = self.pic.frame.min(s.nframes.saturating_sub(1));
         let pick = self.pick_pixels(which, &s, frame_now, &v.at);
         let painted = self.paint_version(ui, rect, slot, which, &s, &pick, origin, zoom, ppp);
-        // The frame really on screen.
-        let want = self.pic.frame.min(pick.image.nframes.saturating_sub(1));
+        // The frame really on screen. A comparison shows the frame all its versions are of.
+        let want = pick.frame.min(pick.image.nframes.saturating_sub(1));
         let held = self.pic.gpu.frames_held(&pick.image);
         let drawn = if painted.past { want } else { self.pic.gpu.drawn_frame(view::gpu_id(&pick.image), want).min(held - 1) };
         self.hover_value(&resp, which, &s, &pick, &v.at, origin, zoom, drawn);
@@ -227,7 +227,7 @@ impl App {
             self.image_tools_draw(ui, &ImagePane { rect, view: &v.view, w: v.at.w, h: v.at.h, nm_per_px: pick.pixels.nm_per_px, main: in_main }, shown);
         }
         // Says so when the frame asked for is not on screen yet.
-        if which == Which::Final {
+        if self.badge_on(which, in_main) {
             self.frame_badge(ui, rect, want, held, drawn);
         }
         let light = |area: Rect| light_under(&pick.pixels, origin, zoom, area, painted.looks_like);
@@ -314,17 +314,36 @@ impl App {
         }
     }
 
+    /// Whether the note about the frame on screen goes on this picture: the image, or with a
+    /// comparison, the last image in the main area (or the small pane's, if the main area has
+    /// none).
+    fn badge_on(&self, which: Which, in_main: bool) -> bool {
+        if which == Which::Final {
+            return true;
+        }
+        let (parts, small) = self.parts();
+        match parts.iter().rev().find_map(|p| if let Part::Image(w) = p { Some(*w) } else { None }) {
+            Some(w) => in_main && w == which,
+            None => !in_main && small == Part::Image(which),
+        }
+    }
+
     /// What to draw. A version whose result hasn't arrived shows no picture: the file's image
     /// is still handed over, undrawn, so that GPU copies keep moving. `at`: this version's size.
     fn pick_pixels(&self, which: Which, raw: &Arc<Loaded>, frame_now: usize, at: &ImageInfo) -> Picked {
         let nm = crate::filters::nm_of(raw);
         let is_source = self.pic.cmp.is_source(which);
-        let (image, frame, plane, pixels, hide_base) = match self.pic.cmp.side(which) {
-            Some(_) if is_source => {
-                let (plane, pixels) = compare::raw_pixels(raw, frame_now, nm);
-                (raw.clone(), frame_now, plane, pixels, false)
+        // A comparison's versions are all of one frame: the file's own image too.
+        let shown = self.pic.cmp.shown_frame().map_or(frame_now, |f| f.min(raw.nframes.saturating_sub(1)));
+        let paired = self.pic.cmp.pair_pixels(which, nm);
+        let (image, frame, plane, pixels, hide_base) = match (self.pic.cmp.side(which), paired) {
+            (Some(_), _) if is_source => {
+                let (plane, pixels) = compare::raw_pixels(raw, shown, nm);
+                (raw.clone(), shown, plane, pixels, false)
             }
-            Some(q) => {
+            // The background run's version of a video's frame, drawn over that frame.
+            (Some(_), Some((plane, pixels))) => (raw.clone(), shown, plane, pixels, false),
+            (Some(q), None) => {
                 let found = self.pic.cmp.pixels_of(which, raw, frame_now, nm);
                 let hide = q.full.is_none();
                 let (plane, pixels) = found.unwrap_or_else(|| compare::raw_pixels(raw, frame_now, nm));
@@ -335,7 +354,7 @@ impl App {
                 };
                 (img, fr, plane, pixels, hide)
             }
-            None => {
+            (None, _) => {
                 let (plane, pixels) = self.layers.final_pixels(raw, frame_now);
                 (self.layers.base_image(raw), self.pic.frame, plane, pixels, false)
             }
@@ -363,7 +382,7 @@ impl App {
         let overlay = match self.pic.cmp.side(which) {
             // The file's own image is already exact on any frame.
             Some(_) if pick.is_source => None,
-            Some(q) => q.overlay(&u, zoom * ppp),
+            Some(q) => self.pic.cmp.pair_overlay(which, &u).or_else(|| q.overlay(&u, zoom * ppp)),
             None => self.layers.overlay(&u, zoom * ppp),
         };
         // Nothing larger than the card allows is ever asked of it.
@@ -403,7 +422,7 @@ impl App {
                 let (x, y) = (q.x as usize, q.y as usize);
                 let v = match self.pic.cmp.side(which) {
                     Some(_) if pick.is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
-                    Some(q) => q.value_at(x, y),
+                    Some(_) => self.pic.cmp.value_at(which, x, y),
                     None => self.layers.value_at(x, y).or_else(|| if (s.meta.w, s.meta.h) == (at.w, at.h) { s.data.get(drawn * s.meta.w * s.meta.h + y * s.meta.w + x).copied() } else { None }),
                 };
                 if let Some(v) = v {
@@ -423,7 +442,7 @@ impl App {
                 format!("Frame {} loading  ·  showing {}", want + 1, drawn + 1)
             }
         });
-        if let Some(t) = self.layers.video_badge(self.pic.frame).or(arriving) {
+        if let Some(t) = self.layers.video_badge(self.pic.frame, &self.pic.cmp).or(arriving) {
             let g = ui.painter().layout_no_wrap(t, egui::FontId::proportional(12.0), Color32::WHITE);
             let br = Rect::from_min_size(Pos2::new(rect.right() - g.size().x - 24.0, rect.top() + 10.0), g.size() + egui::vec2(12.0, 6.0));
             ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(180));
