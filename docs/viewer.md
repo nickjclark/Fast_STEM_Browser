@@ -485,11 +485,12 @@ panes to share the width differently.
 
 The 4D menus are on the tools bar, where the image filters' menus are for an ordinary image.
 
-- **Detectors:** **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
+- **Detectors:** the menu starts with the ready-made BF, ABF, ADF and HAADF (below). Under
+  **Custom**, **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
   **+ Polygon** by clicking its corners, closed by clicking the first corner again or
-  double-clicking. A bright-field disc and an annular dark-field ring are placed from the mean
-  pattern's bright disc when the file has been read; the image stays the sum until you choose
-  one. The list picks the detector that makes the image (clicking its rim on the pattern does
+  double-clicking. **BF** and **HAADF** are placed from the mean pattern's bright disc when the
+  file has been read (ADF if HAADF would reach past the pattern); the image stays the sum until
+  you choose one. Set aside: an unnamed disc and ring called Disc and Ring, which confused. The list picks the detector that makes the image (clicking its rim on the pattern does
   too), and × deletes one.
   - **BF**, **ABF**, **ADF** and **HAADF** place a ready-made ring on the bright disc, whose edge
     is the probe's convergence semi-angle (α) whatever the camera length: BF 0 to α (the whole

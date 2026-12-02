@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- 4D-STEM: BF and HAADF are the detectors placed when a file opens; the Detectors menu lists the
+  ready-made ones first and the hand-drawn shapes under Custom.
 - Display: Linear and Log buttons for images; Auto only sets black and white.
 - The start screen: the logo, the name and Open folder in the middle of the window.
 - Undo and Redo buttons at the right end of the menu bar.

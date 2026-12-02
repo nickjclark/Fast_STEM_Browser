@@ -23,16 +23,8 @@ impl App {
         let f = &mut self.fourd;
         ui.set_min_width(280.0);
         let ready = f.s.held.is_some();
-        ui.horizontal(|ui| {
-            for t in NewDet::ALL {
-                if ui.add_enabled(ready, egui::Button::selectable(f.tool == Some(t), t.name())).clicked() {
-                    f.tool = if f.tool == Some(t) { None } else { Some(t) };
-                    f.open_poly = None;
-                    ui.close();
-                }
-            }
-        });
-        // Ready-made detectors on the bright disc, by the convergence angle.
+        // Ready-made detectors on the bright disc, by the convergence angle, first; then the
+        // shapes to draw by hand, under Custom.
         let full = f.s.held.as_ref().map(|h| [h.det[0] * h.bin, h.det[1] * h.bin]);
         let disc = f.disc_c.zip(f.disc_r);
         let mut place = None;
@@ -47,6 +39,16 @@ impl App {
                 let on = f.s.source == Source::Detector && f.dets.get(f.active).is_some_and(|d| d.preset == Some(pr));
                 if ui.add_enabled(ready && shape.is_some(), egui::Button::selectable(on, pr.name())).on_hover_text(tip).clicked() {
                     place = shape.map(|s| (pr, s));
+                }
+            }
+        });
+        ui.label(RichText::new("Custom").color(p.text3));
+        ui.horizontal(|ui| {
+            for t in NewDet::ALL {
+                if ui.add_enabled(ready, egui::Button::selectable(f.tool == Some(t), t.name())).clicked() {
+                    f.tool = if f.tool == Some(t) { None } else { Some(t) };
+                    f.open_poly = None;
+                    ui.close();
                 }
             }
         });
