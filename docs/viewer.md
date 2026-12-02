@@ -853,7 +853,10 @@ alone, to the clipboard.
 edge, at the bottom left (bottom right on an FFT on its own). Its label sits above it, lined up with
 its outer end: white with a black edge over a dark part of the picture, black with a white edge
 over a light one. An image without a pixel size shows **Unknown scale** there instead, in the
-same colours; clicking it opens Set scale.
+same colours; clicking it opens Set scale. In saved and copied pictures the text is drawn from the
+window's own font (Segoe UI on Windows, San Francisco on a Mac, Noto Sans or DejaVu Sans on Linux,
+egui's Ubuntu Light if none of those is there), with smooth edges, in proportion to the picture.
+Set aside: a small bitmap font scaled up in blocks, which looked blocky on a large picture.
 
 **Pictures of the panes.** Right-click the FFT for **Copy FFT** and **Export FFT PNG…**, the image
 for **Copy image**, and the image or the FFT for **Copy all panels**.

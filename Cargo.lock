@@ -1540,6 +1540,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "cc",
+ "epaint_default_fonts",
  "flate2",
  "fsb_colormaps",
  "gif",
@@ -1548,6 +1549,7 @@ dependencies = [
  "rayon",
  "rust-hdf5",
  "serde_json",
+ "skrifa",
  "windows-sys 0.61.2",
 ]
 

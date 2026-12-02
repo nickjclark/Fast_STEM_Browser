@@ -18,6 +18,8 @@ gif.workspace = true
 rayon.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 bytemuck.workspace = true
+skrifa.workspace = true
+epaint_default_fonts.workspace = true
 
 # MP4 videos, made by x264 (GPL-2.0-or-later), which build.rs finds and links into the program:
 # see docs/windows_build.md, mac_build.md or linux_build.md. Off unless asked for, so the rest
