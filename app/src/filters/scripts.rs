@@ -68,7 +68,8 @@ impl App {
                         _ => None,
                     }
                 });
-                self.layers.selected = Some(self.layers.add_row(k, l));
+                let added = self.layers.add_row(k, l);
+                self.layers.select_quietly(added);
                 self.layers.dirty = true;
                 // Without a slider, the layer is just added: nothing is dragged.
                 self.layers.dragging_slider = sc.param.is_some();
@@ -167,7 +168,8 @@ impl App {
                 self.layers.clear_rows(k);
                 for n in ["gaussian", "median", "flatten"] {
                     let l = Layer::new(self.layers.reg.get(n).unwrap(), &src.info);
-                    self.layers.selected = Some(self.layers.add_row(k, l));
+                    let added = self.layers.add_row(k, l);
+                    self.layers.select_quietly(added);
                 }
                 self.layers.dirty = true;
                 sc.next(4);
@@ -200,7 +202,7 @@ impl App {
                 sc.res.insert("delete_click".into(), json!({"left": names, "ok": names == ["flatten", "gaussian"]}));
                 // Select the Gaussian (now the top row) and drag its slider with the pointer.
                 let id = self.layers.rows(k)[1].id;
-                self.layers.selected = Some(id);
+                self.layers.select_quietly(id);
                 sc.value0 = self.layers.rows(k)[1].params[0].num();
                 sc.next(8);
             }
@@ -264,7 +266,8 @@ impl App {
                 self.layers.clear_rows(k);
                 let l = Layer::new(self.layers.reg.get("fft").unwrap(), &src.info);
                 sc.value0 = l.params[2].num();
-                self.layers.selected = Some(self.layers.add_row(k, l));
+                let added = self.layers.add_row(k, l);
+                self.layers.select_quietly(added);
                 places::forget("cut2");
                 self.layers.dirty = true;
                 sc.next(17);
@@ -327,7 +330,8 @@ impl App {
                 self.layers.clear_rows(k);
                 self.layers.notes.clear();
                 let l = Layer::new(self.layers.reg.get("mains").unwrap(), &src.info);
-                self.layers.selected = Some(self.layers.add_row(k, l));
+                let added = self.layers.add_row(k, l);
+                self.layers.select_quietly(added);
                 self.layers.dirty = true;
                 sc.next(20);
             }

@@ -67,7 +67,7 @@ Keys:
 
 | Key | What it does |
 |---|---|
-| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the filter's main setting. A particular slider: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
+| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
 | Esc | Close a menu, or deselect the filters and go back to browsing |
 | Home, End, Page Up, Page Down | Jump |
@@ -1187,14 +1187,24 @@ changed.
   Combine and Size), folding into one Filters menu when the bar is narrow. The **Filters** menu in the
   menu bar lists them all. A new filter goes on top.
 - The list reads from the top: the top filter is applied last.
-- Click a row to select it and open it in place, with its main settings. One row is open at a
-  time.
-- **The settings bar.** While a filter is selected, the rest of its settings appear in a bar under
-  the main view (under the image, or the FFT when they are swapped): its plot on
-  the left, the other settings side by side on the right, and for a slow filter its progress and
+- The **arrow** beside a row's eye opens its settings in place, or closes them. Any number of rows
+  can be open. Changing a setting in an open row changes that filter only: what is selected, and
+  what the picture compares, stay as they are, and the picture follows the change.
+- Click a row to select it: the picture's views (After, Before, Residual, Split) are of the
+  selected filter. Selecting a row opens it too, and leaves the other open rows open. Set aside:
+  one row open at a time, the selected one, as the settings of the filter feeding the one being
+  looked at couldn't be changed without losing the view of it.
+- A filter's row holds all its settings, unless the filter has a plot, measurements or tools of its
+  own: Patch-PCA, Wiener / ABSF, FFT peak mask (Bragg), Strain (GPA), Scan-line correction and
+  Mains noise. Those have their main settings in the row and the rest in the settings bar.
+- **The settings bar.** While one of those filters is selected, the rest of its settings appear in
+  a bar under the main view (under the image, or the FFT when they are swapped): its plot on the
+  left, the other settings side by side on the right, and for a slow filter its progress and
   plots. Drag the bar's top edge to make it taller. It isn't there when nothing is selected, or
-  when the filter has nothing beyond its main settings. Ctrl-click or Shift-click selects several, without showing settings. Esc,
-  or a click on empty space in the panel, deselects.
+  for any other filter. Set aside: the bar for every filter with settings beyond its main ones,
+  as for Median it held one choice and took the image's space. Ctrl-click or Shift-click selects
+  several, without the settings bar. Esc, or a click on empty space in the panel, deselects; open
+  rows stay open.
 - The list always ends with an **Original** row: the image as it is in the file, which every filter
   starts from. It can't be switched off, moved or deleted. Click it to see the original; click it
   again or press Esc to go back.
@@ -1210,8 +1220,8 @@ changed.
 - **List or Nodes**, at the top: the same stack as boxes, the original at the bottom and the
   result at the top. A wire on the left runs from each box a filter also reads (Mask's Apply
   to, Blend's With, Patch-PCA's Patches from) into that filter. Click a box to select it, as a
-  row; the eye and × work as in the list. The selected filter's main settings are under the
-  boxes. Filters are moved in the list.
+  row; the eye and × work as in the list. The selected filter's settings are under the boxes, as
+  in its row. Filters are moved in the list.
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
   at the next start. A saved stack can't yet be put on another file.

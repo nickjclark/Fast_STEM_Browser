@@ -126,6 +126,7 @@ impl App {
             let names = std::mem::take(&mut self.layers.start_with);
             let info = self.layers.source.as_ref().unwrap().info.clone();
             self.layers.begin_list((id.0, id.1));
+            let mut last = None;
             for n in names {
                 let Some((fl, set)) = self.layers.reg.by_name(&n) else {
                     eprintln!("No filter called {n}");
@@ -137,10 +138,14 @@ impl App {
                     layer.params[i] = v;
                 }
                 let lid = self.layers.add_row((id.0, id.1), layer);
-                self.layers.selected = Some(lid);
+                last = Some(lid);
                 if slow {
                     self.layers.slow_want.insert(BoxId(lid));
                 }
+            }
+            // The top one selected, and open.
+            if let Some(lid) = last {
+                self.layers.select_quietly(lid);
             }
             self.layers.dirty = true;
         }

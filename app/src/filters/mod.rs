@@ -41,9 +41,9 @@ use asking::{Asking, Profiles, Sent, Source};
 /// Which of a layer's settings to draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Show {
-    /// Everything, as in its window.
+    /// Everything, in the layer's row: a filter with no settings bar.
     All,
-    /// The one or two in the layer's row.
+    /// The one or two in the layer's row; the rest are in the settings bar.
     Main,
     /// The rest, in the settings bar under the main view, side by side.
     Bar,
@@ -148,9 +148,9 @@ pub struct LayerPanel {
     recipes: HashMap<u64, Recipe>,
     /// Each file's channel keys in its recipe, in the channels' order.
     keys: HashMap<u64, Vec<String>>,
-    /// The one selected layer, whose row is open.
+    /// The one selected layer: the views compare it, and the settings bar is for it.
     selected: Option<u64>,
-    /// The layers selected when there are several. Their settings aren't shown.
+    /// The layers selected when there are several. The settings bar isn't shown for them.
     several: Vec<u64>,
     /// Where a Shift-click extends from.
     anchor: Option<u64>,
@@ -158,8 +158,10 @@ pub struct LayerPanel {
     original: bool,
     /// The stack shown as nodes instead of the list.
     nodes: bool,
-    /// Where the open row's settings are, so that a click there doesn't count as empty space.
-    open_area: Option<Rect>,
+    /// The rows whose settings are open in the list, apart from the selection.
+    open_rows: rows::OpenRows,
+    /// Where the open rows' settings are, so that a click there doesn't count as empty space.
+    open_areas: Vec<Rect>,
     before: bool,
     source: Option<Arc<Source>>,
     /// Full-resolution result on screen, and the one still being copied to the GPU.
@@ -248,7 +250,8 @@ impl LayerPanel {
             several: Vec::new(),
             anchor: None,
             original: false,
-            open_area: None,
+            open_rows: Default::default(),
+            open_areas: Vec::new(),
             before: args.before,
             source: None,
             full: None,
@@ -285,9 +288,30 @@ impl LayerPanel {
         crate::dev::note_rect(name, r);
     }
 
-    /// The one selected layer, whose row is open.
+    /// The one selected layer.
     pub fn selected_one(&self) -> Option<u64> {
         self.selected
+    }
+
+    /// Layer `id`'s row has its settings open in the list.
+    pub fn row_open(&self, id: u64) -> bool {
+        self.open_rows.is_open(id)
+    }
+
+    /// Select one layer and open its row, and nothing else a selection does: for filters added at
+    /// the start and the scripted checks.
+    pub(crate) fn select_quietly(&mut self, id: u64) {
+        self.selected = Some(id);
+        self.open_rows.open(id);
+    }
+
+    /// The selection after a click on a row: one row clicked alone opens too, even if it was
+    /// selected and closed.
+    fn select_clicked(&mut self, ids: Vec<u64>) {
+        if let [one] = ids.as_slice() {
+            self.open_rows.open(*one);
+        }
+        self.set_selection(ids);
     }
 
     /// The selected layers, or [`ORIGINAL`] alone.
@@ -310,8 +334,9 @@ impl LayerPanel {
         self.original
     }
 
-    /// Select these layers: one opens its row, several show no settings. [`ORIGINAL`] alone shows
-    /// the file's own image; it is never selected together with layers.
+    /// Select these layers: one newly selected opens its row (other open rows stay open), several
+    /// show no settings bar. [`ORIGINAL`] alone shows the file's own image; it is never selected
+    /// together with layers.
     pub fn set_selection(&mut self, mut ids: Vec<u64>) {
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
@@ -324,7 +349,6 @@ impl LayerPanel {
         if self.original {
             self.selected = None;
             self.several.clear();
-            self.open_area = None;
             self.before = true;
             self.opens = Some(ViewMode::After);
             return;
@@ -332,8 +356,9 @@ impl LayerPanel {
         if let [one] = ids.as_slice() {
             self.selected = Some(*one);
             self.several.clear();
-            // A layer just selected opens on the view that suits it.
+            // A layer just selected opens its row, and on the view that suits it.
             if changed {
+                self.open_rows.open(*one);
                 if let Some(mode) = self.active_rows().iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref())) {
                     self.opens = Some(mode);
                 }
@@ -344,7 +369,6 @@ impl LayerPanel {
         }
         if self.selected.is_none() && self.several.is_empty() {
             self.anchor = None;
-            self.open_area = None;
             // Back to the final image, so that nobody is left in a split.
             self.opens = Some(ViewMode::After);
         }
@@ -873,6 +897,30 @@ mod tests {
             let out = p.shows().unwrap().frame_info(Which::Final, None, &raw);
             assert_eq!((out.w, out.h), (5, 3));
             assert_eq!(p.kept_outline(&out), None);
+        }
+
+        #[test]
+        fn selecting_a_row_opens_it_without_closing_others_and_a_deleted_row_is_forgotten() {
+            let (mut p, _) = panel(4);
+            let a = add(&mut p, 4, Arc::new(Bin), None);
+            let b = add(&mut p, 4, Arc::new(Crop), None);
+            p.set_selection(vec![a]);
+            assert!(p.row_open(a) && !p.row_open(b));
+            p.set_selection(vec![b]);
+            assert!(p.row_open(a) && p.row_open(b));
+            assert_eq!(p.selected_one(), Some(b));
+            // Closed by its arrow, it stays closed while several are selected or none.
+            p.open_rows.toggle(a);
+            p.set_selection(vec![a, b]);
+            p.deselect();
+            assert!(!p.row_open(a) && p.row_open(b));
+            // Clicked again while selected, a closed row opens.
+            p.set_selection(vec![a]);
+            p.open_rows.toggle(a);
+            p.select_clicked(vec![a]);
+            assert!(p.row_open(a));
+            p.remove_row((4, 0), b);
+            assert!(!p.row_open(b) && p.row_open(a));
         }
     }
 

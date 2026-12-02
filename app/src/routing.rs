@@ -42,17 +42,20 @@ pub enum ArrowsOn {
     /// A layer's row, the layers panel or the settings bar: Up and Down move between layers, Left
     /// and Right nudge the layer's main setting.
     Layers,
-    /// One setting of a layer, by layer and setting: Left and Right nudge it.
+    /// One setting of a layer, by layer and setting: Left and Right nudge it. The layer is the
+    /// selected one, or one whose row is open.
     Slider(u64, usize),
     /// The comparison bar: Left and Right step through its views.
     Views,
 }
 
 impl ArrowsOn {
-    /// What they act on now. With no layer selected, the images; a setting of a layer that is no
-    /// longer the selected one counts as the layers.
-    pub fn now(self, selected: Option<u64>, any_selected: bool) -> ArrowsOn {
+    /// What they act on now. A setting in a row that is open keeps them, selected or not.
+    /// Otherwise, with no layer selected, the images; a setting of a layer that is no longer the
+    /// selected one counts as the layers.
+    pub fn now(self, selected: Option<u64>, any_selected: bool, open: impl Fn(u64) -> bool) -> ArrowsOn {
         match self {
+            ArrowsOn::Slider(id, _) if open(id) => self,
             _ if !any_selected => ArrowsOn::Images,
             ArrowsOn::Slider(id, _) if Some(id) != selected => ArrowsOn::Layers,
             a => a,
@@ -177,12 +180,22 @@ mod tests {
 
     #[test]
     fn with_no_layer_selected_the_arrows_go_back_to_the_images() {
-        assert_eq!(ArrowsOn::Layers.now(None, false), ArrowsOn::Images);
-        assert_eq!(ArrowsOn::Views.now(None, false), ArrowsOn::Images);
-        assert_eq!(ArrowsOn::Layers.now(Some(3), true), ArrowsOn::Layers);
+        let closed = |_| false;
+        assert_eq!(ArrowsOn::Layers.now(None, false, closed), ArrowsOn::Images);
+        assert_eq!(ArrowsOn::Views.now(None, false, closed), ArrowsOn::Images);
+        assert_eq!(ArrowsOn::Layers.now(Some(3), true, closed), ArrowsOn::Layers);
         // A slider of another layer: the arrows stay on the layers.
-        assert_eq!(ArrowsOn::Slider(3, 0).now(Some(3), true), ArrowsOn::Slider(3, 0));
-        assert_eq!(ArrowsOn::Slider(3, 0).now(Some(4), true), ArrowsOn::Layers);
+        assert_eq!(ArrowsOn::Slider(3, 0).now(Some(3), true, closed), ArrowsOn::Slider(3, 0));
+        assert_eq!(ArrowsOn::Slider(3, 0).now(Some(4), true, closed), ArrowsOn::Layers);
+    }
+
+    #[test]
+    fn a_slider_in_an_open_row_keeps_the_arrows_whatever_is_selected() {
+        let open = |id| id == 3;
+        assert_eq!(ArrowsOn::Slider(3, 1).now(Some(4), true, open), ArrowsOn::Slider(3, 1));
+        assert_eq!(ArrowsOn::Slider(3, 1).now(None, false, open), ArrowsOn::Slider(3, 1));
+        assert_eq!(ArrowsOn::Slider(5, 1).now(Some(4), true, open), ArrowsOn::Layers);
+        assert_eq!(ArrowsOn::Layers.now(None, false, open), ArrowsOn::Images);
     }
 
     #[test]
