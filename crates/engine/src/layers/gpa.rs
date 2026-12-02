@@ -1,8 +1,8 @@
 //! Strain maps by geometric phase analysis (GPA, Hÿtch, Snoeck and Kilaas 1998): Nick, 28 Nov.
 //!
-//! Two lattice spots g1 and g2 come from a lattice fitted in an FFT peak mask (Bragg) in the same
-//! stack (the window keeps them in a hidden setting). For each, the image's FFT is weighted by a
-//! Gaussian about +g and transformed back; the phase of that complex image, less 2 pi g . r, is
+//! Two lattice spots g1 and g2 are picked on the FFT of its input in the window, and kept in a
+//! hidden setting. For each, the image's FFT is weighted by a Gaussian about +g and transformed
+//! back; the phase of that complex image, less 2 pi g . r, is
 //! P_g = -2 pi g . u, u the displacement. The carrier is taken off the complex image first, and
 //! the gradient is the angle between neighbours' values, so the phase is never unwrapped. With G the matrix of the two spots and
 //! Phi of the two phase gradients, the displacement gradient is D = -(1 / 2 pi) G^-1 Phi, from
@@ -18,14 +18,14 @@
 use rayon::prelude::*;
 
 use super::tool_data::{Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, LayerView, Link, Offer, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, Layer, LayerView, Offer, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
 use crate::fft::{self, C};
 
 /// The settings.
 pub const OUTPUT: usize = 0;
 pub const MASK: usize = 1;
-/// Hidden: the two spots, [g1x, g1y, g2x, g2y] in cycles per pixel, set by the window from a
-/// Bragg lattice in the stack.
+/// Hidden: the two spots, [g1x, g1y, g2x, g2y] in cycles per pixel of its input, picked on the
+/// FFT in the window; empty until they are.
 pub const SPOTS: usize = 2;
 /// The x axis's direction for exx, eyy and exy, in degrees from the image's x (towards its y).
 pub const AXES: usize = 3;
@@ -178,7 +178,7 @@ pub fn phases(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, stop
     let spec: Vec<C> = p.par_iter().map(|v| C::new(*v, 0.0)).collect();
     drop(p);
     let spec = fft::fft2_by_columns(spec, w, h, stop)?;
-    let sigma = mask * g[0][0].hypot(g[0][1]).min(g[1][0].hypot(g[1][1]));
+    let sigma = mask_radius(g, mask);
     let d1 = phase_gradient(&spec, w, h, g[0], sigma, stop)?;
     stop.check()?;
     let d2 = phase_gradient(&spec, w, h, g[1], sigma, stop)?;
@@ -386,9 +386,19 @@ impl Filter for Gpa {
     fn id(&self) -> &'static str {
         "gpa"
     }
-    /// Its two spots are the first lattice in the stack, from a Bragg filter switched on or off.
-    fn links(&self) -> &'static [Link] {
-        &[Link { setting: SPOTS, takes: Offer::Lattice }]
+    /// Its two spots are picked on the FFT of its input, which sits beside the image while it
+    /// is selected.
+    fn fft_beside(&self) -> bool {
+        true
+    }
+    /// Its two spots come along to the next image, switched off until Fit snaps them onto that
+    /// image's spots, as the FFT peak mask's lattices do.
+    fn carry(&self, from: &Params, to: &mut Params, _info: &ImageInfo) -> bool {
+        if to.len() <= SPOTS || spots(from).is_none() {
+            return false;
+        }
+        to[SPOTS] = from[SPOTS].clone();
+        true
     }
     fn name(&self) -> &'static str {
         "Strain (GPA)"
@@ -406,7 +416,7 @@ impl Filter for Gpa {
         vec![
             ParamDef { label: "Output", kind: Kind::Choice(OUTPUTS), default: Value::Choice(2), show_if: None },
             ParamDef { label: "Mask", kind: Kind::Num { min: 0.05, max: 0.5, log: false, int: false, unit: Unit::None }, default: Value::Num(0.1), show_if: None },
-            // Never shown: the window sets it from a Bragg lattice.
+            // Never shown: picked on the FFT in the window.
             ParamDef { label: "Spots", kind: Kind::Points, default: Value::Weights(vec![]), show_if: Some((OUTPUT, &[])) },
             ParamDef { label: "Axes", kind: Kind::Typed { min: -90.0, max: 90.0, suffix: "°" }, default: Value::Num(0.0), show_if: Some((OUTPUT, &[2, 3, 4])) },
             // Never shown: the window sets it from a rectangle drawn on the image.
@@ -421,7 +431,7 @@ impl Filter for Gpa {
         None
     }
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
-        let Some([[g1x, g1y], [g2x, g2y]]) = spots(v) else { return Err(FilterError::Msg("Needs a lattice fitted in an FFT peak mask".into())) };
+        let Some([[g1x, g1y], [g2x, g2y]]) = spots(v) else { return Err(FilterError::Msg("Pick two spots on the FFT".into())) };
         if !p.data.iter().all(|x| x.is_finite()) {
             return Err(FilterError::Msg("Image has NaN or infinite values".into()));
         }
@@ -455,11 +465,45 @@ fn reference(v: &Params) -> Option<[f64; 4]> {
     [a, b, c, d].iter().all(|x| x.is_finite()).then_some([a, b, c, d])
 }
 
-/// The two spots the window set from a Bragg lattice, in cycles per pixel of the full image.
-fn spots(v: &Params) -> Option<[[f64; 2]; 2]> {
+/// The two spots picked, in cycles per pixel of the full image (of its input).
+pub fn spots(v: &Params) -> Option<[[f64; 2]; 2]> {
     let Some(Value::Weights(s)) = v.get(SPOTS) else { return None };
     let [a, b, c, d] = s[..] else { return None };
     Some([[a, b], [c, d]])
+}
+
+/// Two spots as the Spots setting stores them.
+pub fn spots_value(g: [[f64; 2]; 2]) -> Value {
+    Value::Weights(vec![g[0][0], g[0][1], g[1][0], g[1][1]])
+}
+
+/// The size of the Gaussian round each spot, in cycles per pixel: Mask times the nearer spot's
+/// distance from the centre, as [`phases`] weights the FFT.
+pub fn mask_radius(g: [[f64; 2]; 2], mask: f64) -> f64 {
+    mask * g[0][0].hypot(g[0][1]).min(g[1][0].hypot(g[1][1]))
+}
+
+/// A list stored when Strain took its two spots from the first lattice fitted in an FFT peak mask
+/// in its list (switched on or off), read back for an image like `info`: a Strain without spots
+/// of its own takes them from that lattice as it did then, scaled and turned to its own pixels by
+/// any bin or rotate between. One with spots, or with no lattice in its list, is left as it is.
+pub fn spots_from_old_lattice(layers: &mut [Layer], info: &ImageInfo) {
+    let wants = |l: &Layer| l.filter.id() == "gpa" && l.params.len() > SPOTS && spots(&l.params).is_none();
+    if !layers.iter().any(wants) {
+        return;
+    }
+    let map = crate::graph::Graph::levels_of_list(layers, info);
+    for i in 0..layers.len() {
+        if !wants(&layers[i]) {
+            continue;
+        }
+        let at = layers[..i].iter().filter(|l| l.on).count();
+        if let Value::Weights(g) = super::offered(layers, Offer::Lattice, &*map, at) {
+            if g.len() == 4 {
+                layers[i].params[SPOTS] = Value::Weights(g);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

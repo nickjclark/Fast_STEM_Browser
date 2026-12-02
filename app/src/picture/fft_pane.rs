@@ -540,8 +540,9 @@ impl App {
             }
         }
         // Measuring on the FFT in the main area takes the pointer first.
-        // Bragg's apertures go on the FFT of its input; measuring on the FFT in the main area.
-        let held = (which == Which::Before && self.fft.is_current(which) && self.bragg_input_fft(ui, &resp, rect, &m, &v))
+        // Bragg's apertures and Strain's spots go on the FFT of its input; measuring on the FFT in
+        // the main area.
+        let held = (which == Which::Before && self.fft.is_current(which) && self.filter_fft_input(ui, &resp, rect, &m, &v))
             || (in_main && self.fft.is_current(which) && self.measure_input_fft(ui, &resp, rect, &v, unit_of(&m)));
         if !held && resp.dragged_by(egui::PointerButton::Primary) {
             let k = v.per_point(rect);

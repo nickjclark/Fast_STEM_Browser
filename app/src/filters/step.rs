@@ -303,8 +303,8 @@ impl App {
             };
             p.video.set_also(also);
         }
-        // Settings layers take from others in the stack (a Bragg lattice gives Strain (GPA) its
-        // two spots and Patch-PCA its automatic peak distance).
+        // Settings layers take from others in the stack (a Bragg lattice gives Patch-PCA its
+        // automatic peak distance).
         if p.has_list((id.0, id.1)) {
             let layers = p.as_layers((id.0, id.1));
             // A lattice is carried between rows through the crops, bins and rotations between.
