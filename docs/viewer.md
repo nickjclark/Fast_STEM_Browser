@@ -633,9 +633,10 @@ Thumbnails are kept in memory until the viewer closes. Both options are off to s
 - **Remember my folders and settings** keeps the last folder, view options and up to 10 recent
   folders, adds File > Open recent, and reopens the last folder at start-up if it still exists,
   with the image you had selected. The filters on the image on screen when you closed go back on
-  that image, but only in the same build of the viewer (a rebuilt or updated program starts with
-  none), and only if every one of them still fits what its filter takes; otherwise there are no
-  filters at all. Slow filters such as Patch-PCA start by themselves when they come back. Each
+  that image, as a list or a graph with the boxes where they were, but only in the same build of
+  the viewer (a rebuilt or updated program starts with none), and only if every one of them still
+  fits what its filter takes; otherwise there are no filters at all. A second file in the graph
+  that is no longer there keeps its box, which says "File not found". Slow filters such as Patch-PCA start by themselves when they come back. Each
   folder (up to the last 100) also keeps the image's look: colour map, black and white, gamma and
   log scale, which come back when you open it again; a folder opened for the first time keeps the
   look you had.
@@ -1288,8 +1289,8 @@ changed.
     lines (a branch, a box that joins) shows as Graph whatever the switch says, with List greyed,
     and its thumbnail in the browser carries a small graph mark.
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
-  `.hspy` file; with Remember my folders and settings on, the stack on the last image comes back
-  at the next start. A saved stack can't yet be put on another file.
+  `.hspy` file; with Remember my folders and settings on, the filters on the last image (the
+  stack, or the graph) come back at the next start. A saved stack can't yet be put on another file.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
 the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were
@@ -1392,8 +1393,9 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   off, and Fit shows in the accent colour; Fit snaps them onto the new image's spots and switches
   the filter on. The reference area stays with its image.
 - Without spots it shows "Pick two spots on the FFT".
-- Remembered lists and saved files' records of filters from when Strain took its spots from an
-  FFT peak mask come back with that mask's first lattice's first two spots as Strain's own.
+- Saved files' records of filters from when Strain took its spots from an FFT peak mask come back
+  with that mask's first lattice's first two spots as Strain's own. Remembered filters from an
+  earlier build are not read.
 - Set aside: taking the two spots from the first lattice fitted in an FFT peak mask (Bragg) in
   the same stack, as it was a hidden dependency on another filter: without one, Strain did
   nothing useful.
