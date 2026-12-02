@@ -3,21 +3,25 @@
 //! A box ([`BoxDef`]) has named inputs and outputs. A wire joins an output to an input of the
 //! same kind ([`DataKind`]). A [`Graph`] holds boxes and wires and is changed only through its
 //! methods; a [`Recipe`] is a graph with what is looked at in it. Every filter is a box through
-//! [`FilterBox`], and a list of layers becomes a line of boxes ([`Graph::add_chain`]).
+//! [`FilterBox`], and a list of layers becomes a line of boxes ([`Graph::add_chain`]). Files are
+//! read through [`Files`]; [`OnDisk`] reads them from disk, with what the caller holds handed over.
 
 mod ask;
 mod data;
 mod def;
+mod disk;
 mod eval;
 #[cfg(test)]
 mod eval_tests;
 #[allow(clippy::module_inception)]
 mod graph;
+mod list;
 #[cfg(test)]
 mod tests;
 
 pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunStatus, Shown, Stats};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Wired};
+pub use disk::{OnDisk, keys_for};
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, work_out};
 pub use graph::{BoxId, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};

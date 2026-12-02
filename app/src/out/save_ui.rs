@@ -258,7 +258,7 @@ impl App {
             self.say_if_still_reading();
             return;
         };
-        let what = if capture.layers.iter().any(|l| l.on) { What::Processed } else { What::Original };
+        let what = if capture.layers().iter().any(|l| l.on) { What::Processed } else { What::Original };
         self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
     }
 
@@ -293,6 +293,10 @@ impl App {
         // for a signed result.
         let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
         let cores = self.args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        let (graph, out, keys) = self.layers.for_saving((s.key, s.channel), &info.channels);
+        let total_frames = s.meta.frames.max(s.nframes);
+        let file = fsb_engine::graph::FileId { key: s.key, path: s.path.clone(), version: s.version };
+        let files = export::held_files(&file, &keys, &info, total_frames, s.data.clone());
         Some(Capture {
             file: s.path.clone(),
             file_key: s.key,
@@ -301,9 +305,12 @@ impl App {
             nframes: s.nframes,
             info,
             data: s.data.clone(),
-            layers: self.layers.current_layers(s.key, s.channel),
+            graph,
+            out,
+            files,
+            following: Some(file),
             finished: self.layers.finished_frames(s.nframes),
-            total_frames: s.meta.frames.max(s.nframes),
+            total_frames,
             shows_processed: self.layers.showing_processed(),
             look,
             unseen: self.unseen_look(),
@@ -544,7 +551,7 @@ impl App {
         // The options.
         if let Some(mut d) = self.save.dialog.take() {
             let (mut go, mut close) = (false, false);
-            let active = d.capture.layers.iter().any(|l| l.on);
+            let active = d.capture.layers().iter().any(|l| l.on);
             let (nf, nch) = (d.capture.total_frames, d.capture.info.channels.len().max(1));
             let file_name = d.capture.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let channel_name = d.capture.info.channels.get(d.capture.channel).filter(|_| nch > 1).cloned();
@@ -582,7 +589,7 @@ impl App {
                 if d.what == What::Processed {
                     d.all_channels = false;
                     // A Bragg filter with lattices: its outputs, one file each.
-                    if let Some((_, outs)) = export::outputs_of(&d.capture.layers) {
+                    if let Some((_, outs)) = export::outputs_of(&d.capture.layers()) {
                         ui.horizontal(|ui| {
                             if ui.selectable_label(!d.each_output, "This output").clicked() {
                                 d.each_output = false;

@@ -5,8 +5,10 @@
 
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, DataKind, FileSpec, FilterBox, Graph, InRef, Node, OutRef, Recipe, What, channel_keys};
-use fsb_engine::layers::{Filter, ImageInfo, Kind, Layer, Params, Stack, Value};
+use fsb_engine::graph::{BoxId, FileSpec, Graph, Node, OutRef, Recipe, What, channel_keys};
+use fsb_engine::layers::{Layer, Params, Stack, Value};
+#[cfg(test)]
+use fsb_engine::{graph::{DataKind, FilterBox, InRef}, layers::ImageInfo};
 
 use super::LayerPanel;
 
@@ -28,63 +30,21 @@ fn file_box(r: &Recipe) -> Option<BoxId> {
     r.graph().nodes().iter().find(|n| matches!(n.what, What::File(_))).map(|n| n.id)
 }
 
-/// The filter a box holds.
-fn filter_of(node: &Node) -> Option<&Arc<dyn Filter>> {
-    match &node.what {
-        What::Box(def) => def.as_filter(),
-        What::File(_) => None,
-    }
-}
-
-/// Where among a filter's settings its "With", "Apply to" or "Patches from" is, if it has one.
-fn level_setting(f: &Arc<dyn Filter>) -> Option<usize> {
-    f.params(&ImageInfo::default()).iter().position(|d| matches!(d.kind, Kind::Level))
-}
-
-/// The input a list follows back through a box.
-fn main_in(g: &Graph, id: BoxId) -> Option<InRef> {
-    let What::Box(def) = &g.node(id)?.what else { return None };
-    let main = def.inputs().into_iter().nth(def.main_input()?)?;
-    Some(InRef { node: id, input: main.key })
-}
-
 /// The second input of a filter's box: what its "With", "Apply to" or "Patches from" reads.
+#[cfg(test)]
 fn second_in(id: BoxId) -> InRef {
     InRef { node: id, input: FilterBox::SECOND }
 }
 
-/// A channel's list, read from the graph: the route back from the channel's end, each row a
-/// layer with its box's number. A "With", "Apply to" or "Patches from" setting says what the
-/// box's wire says: the level the wire comes from, counted as the list counts levels (0 the
-/// original, k after the k-th row that is on). With no wire the filter reads its own input, and
-/// the setting says so. None if the channel has no list.
+/// The input a list follows back through a box.
+#[cfg(test)]
+fn main_in(g: &Graph, id: BoxId) -> Option<InRef> {
+    g.main_in(id)
+}
+
+/// A channel's list, read from the graph ([`Graph::list`]). None if the channel has no list.
 fn list_of(r: &Recipe, channel: &OutRef) -> Option<Vec<Layer>> {
-    let g = r.graph();
-    let route = g.route(r.end_of(channel)?);
-    // What the list starts from and each row's output so far, with the level it is.
-    let mut levels: Vec<(OutRef, usize)> = route.start.iter().map(|o| (o.clone(), 0)).collect();
-    let mut on = 0;
-    let mut out = Vec::with_capacity(route.rows.len());
-    for row in &route.rows {
-        let Some(node) = g.node(row.node) else { continue };
-        let Some(f) = filter_of(node) else { continue };
-        let mut params = node.v.clone();
-        if let Some(at) = level_setting(f).filter(|at| *at < params.len()) {
-            let level = match g.wires_into(second_in(row.node)).first() {
-                // A wire from somewhere that isn't a level of this list leaves the setting be.
-                Some(w) => levels.iter().find(|l| l.0 == w.from).map(|l| l.1),
-                // Its own input: any level from the one just below it up.
-                None => Some(params[at].choice().max(on)),
-            };
-            if let Some(level) = level {
-                params[at] = Value::Choice(level);
-            }
-        }
-        out.push(Layer { id: node.id.0, filter: f.clone(), params, on: node.on });
-        on += node.on as usize;
-        levels.push((OutRef { node: row.node, output: row.leaves_by.clone() }, on));
-    }
-    Some(out)
+    Some(r.graph().list(r.end_of(channel)?))
 }
 
 /// Where a row is in a channel's list, and the list's end.
@@ -94,65 +54,22 @@ fn row_of(r: &Recipe, channel: &OutRef, id: u64) -> Option<(OutRef, usize)> {
     Some((end.clone(), at))
 }
 
-/// Wires each row's second input to the level its setting names, as a list counts levels: after
-/// a change to the list the number stays and the wire moves, as the choice did when the list was
-/// kept as a list. A level that isn't below the row is its own input: no wire.
+/// Wires each row's second input to the level its setting names ([`Graph::wire_levels`]). The
+/// recipe is changed only if a wire moves.
 fn wire_levels(r: &mut Recipe, channel: &OutRef) {
     let Some(end) = r.end_of(channel) else { return };
-    let g = r.graph();
-    let route = g.route(end);
-    let Some(start) = route.start.clone() else { return };
-    let mut levels = vec![start];
-    let mut changes = Vec::new();
-    for row in &route.rows {
-        let Some(node) = g.node(row.node) else { continue };
-        if let Some(level) = filter_of(node).filter(|f| level_setting(f).is_some()).and_then(|f| f.second_input(&node.v)) {
-            let want = (level + 1 < levels.len()).then(|| levels[level].clone());
-            if want.as_ref() != g.wires_into(second_in(row.node)).first().map(|w| &w.from) {
-                changes.push((second_in(row.node), want));
-            }
-        }
-        if node.on {
-            levels.push(OutRef { node: row.node, output: row.leaves_by.clone() });
-        }
+    let changes = r.graph().level_changes(end);
+    if !changes.is_empty() {
+        r.edit(|g| g.rewire(changes));
     }
-    if changes.is_empty() {
-        return;
-    }
-    r.edit(|g| {
-        // Every wire that goes is taken out before one is put in, so that none is refused as a
-        // loop through a wire about to go.
-        for (to, _) in &changes {
-            g.disconnect(*to, 0);
-        }
-        for (to, want) in changes {
-            if let Some(from) = want {
-                let made = g.connect(from, DataKind::Image, to);
-                debug_assert!(made.is_ok(), "a wire from a lower row was refused");
-            }
-        }
-    });
 }
 
-/// After a change to a row's settings: the row leaves by the output its settings choose (Bragg's
-/// and Strain's Output), so the next row, or the channel's end, reads that one.
+/// After a change to a row's settings: the row leaves by the output its settings choose
+/// ([`Graph::leave_by_choice`]), so the next row, or the channel's end, reads that one.
 fn leave_by_choice(r: &mut Recipe, channel: &OutRef, id: BoxId) {
-    let Some(end) = r.end_of(channel) else { return };
-    let g = r.graph();
-    let route = g.route(end);
-    let Some(at) = route.rows.iter().position(|row| row.node == id) else { return };
-    let Some(node) = g.node(id) else { return };
-    let What::Box(def) = &node.what else { return };
-    let outs = def.outputs(&node.v, &[]);
-    let Some(key) = outs.get(def.default_output(&node.v)).or(outs.first()).map(|o| o.key.clone()) else { return };
-    if key == route.rows[at].leaves_by {
-        return;
-    }
-    let out = OutRef { node: id, output: key };
-    match route.rows.get(at + 1).map(|next| main_in(g, next.node)) {
-        Some(Some(next)) => drop(r.edit(|g| g.connect(out, DataKind::Image, next))),
-        Some(None) => {}
-        None => r.set_end(channel.clone(), out),
+    let Some(end) = r.end_of(channel).cloned() else { return };
+    if let Some(out) = r.edit(|g| g.leave_by_choice(&end, id)) {
+        r.set_end(channel.clone(), out);
     }
 }
 
@@ -172,6 +89,20 @@ impl LayerPanel {
     fn channel_out(&self, k: (u64, usize)) -> Option<OutRef> {
         let key = self.keys.get(&k.0)?.get(k.1)?;
         Some(OutRef::new(file_box(self.recipes.get(&k.0)?)?, key))
+    }
+
+    /// What a save of a file's channel works on: the file's graph and the end of the channel's
+    /// list (with no list, a graph of the file alone and the channel itself), and the keys of
+    /// the file's channels. `names` are the file's channel names, for a file with no keys yet.
+    pub(crate) fn for_saving(&self, k: (u64, usize), names: &[String]) -> (Arc<Graph>, OutRef, Vec<String>) {
+        let known = self.channel_keys(k.0);
+        let keys = if known.len() > k.1 { known.to_vec() } else { fsb_engine::graph::keys_for(names, k.1 + 1) };
+        if let Some((r, channel)) = self.recipes.get(&k.0).zip(self.channel_out(k)) {
+            let out = r.end_of(&channel).cloned().unwrap_or(channel);
+            return (Arc::new(r.graph().clone()), out, keys);
+        }
+        let (g, out) = Graph::of_list(FileSpec::Follow, &keys[k.1], &[]);
+        (Arc::new(g), out, keys)
     }
 
     /// A file's channel keys in its recipe, in the channels' order.
@@ -235,11 +166,9 @@ impl LayerPanel {
         let Some(channel) = self.open_list(k) else { return };
         let Some(r) = self.recipes.get_mut(&k.0) else { return };
         // The number each wire stands for now, into its box's settings: that is what is kept.
-        for l in list_of(r, &channel).unwrap_or_default() {
-            let Some(at) = level_setting(&l.filter) else { continue };
-            if r.graph().node(BoxId(l.id)).is_some_and(|n| n.v.get(at) != l.params.get(at)) {
-                r.edit(|g| g.set(BoxId(l.id), l.params));
-            }
+        let stale = r.end_of(&channel).map_or_else(Vec::new, |end| r.graph().stale_levels(end));
+        for l in stale {
+            r.edit(|g| g.set(BoxId(l.id), l.params));
         }
         change(r, &channel);
         wire_levels(r, &channel);
