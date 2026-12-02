@@ -105,7 +105,8 @@ The main screen has:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
   quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
   **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
-  (keyboard shortcuts);
+  (keyboard shortcuts), and at its right end **Undo** and **Redo** as two curved arrows, greyed
+  out when there is nothing to undo or redo;
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders,
   the order (Sort: Time, oldest first, by default; Name; Newest first), with ticked files a
   ✓ switch that shows only them (Image › Untick all clears them; ticks last until the program
