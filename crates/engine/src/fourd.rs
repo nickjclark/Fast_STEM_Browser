@@ -1389,30 +1389,21 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Run heavy 4D work (holding, PCA, NMF, SSB, the 4D filters) on worker threads of its own,
-/// two fewer than the cores, so the window's own parallel work (drawing patterns, detector
-/// images) never waits behind it. Everything parallel inside `work` stays on these threads.
+/// Run heavy 4D work (holding, PCA, NMF, SSB, the 4D filters) in the heavy lane, so the window's
+/// own parallel work (drawing patterns, detector images) never waits behind it. Everything
+/// parallel inside `work` stays on its threads.
 pub fn in_background<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     in_background_with(None, work)
 }
 
 /// As [`in_background`], reporting how far it has got into `progress` (see [`report`]).
 pub fn in_background_with<R: Send>(progress: Option<std::sync::Arc<Progress>>, work: impl FnOnce() -> R + Send) -> R {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).saturating_sub(2).max(1);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("4d-work-{i}")).build().ok()
-    });
-    let run = move || {
+    crate::lanes::install(crate::lanes::Lane::Heavy, move || {
         CURRENT.with(|c| *c.borrow_mut() = progress);
         let r = work();
         CURRENT.with(|c| *c.borrow_mut() = None);
         r
-    };
-    match pool {
-        Some(p) => p.install(run),
-        None => run(),
-    }
+    })
 }
 
 /// Run work the window is waiting to show (a detector's image, the centre of mass) on worker
