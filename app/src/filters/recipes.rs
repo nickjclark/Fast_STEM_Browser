@@ -1106,6 +1106,39 @@ mod tests {
     }
 
     #[test]
+    fn each_channel_wired_on_the_canvas_has_a_branch_of_its_own_and_a_mix_joins_them() {
+        use fsb_engine::graph::Mix;
+        let mut p = panel();
+        two_channel_file(&mut p, &["HAADF", "BF"]);
+        p.begin_list((1, 0));
+        let r = p.recipes.get_mut(&1).unwrap();
+        assert!(r.end_of(&OutRef::new(file_box(r).unwrap(), "BF")).is_none(), "the channel on screen has an end, the other has none yet");
+        let (gaussian, median) = (layer(&p, "gaussian"), layer(&p, "median"));
+        let (gaussian_id, median_id) = (gaussian.id, median.id);
+        let mix = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(0)]);
+        let mix_id = mix.id;
+        let r = p.recipes.get_mut(&1).unwrap();
+        let file = file_box(r).unwrap();
+        r.edit(|g| {
+            g.add_chain(OutRef::new(file, "HAADF"), &[gaussian]);
+            g.add_chain(OutRef::new(file, "BF"), &[median]);
+            g.add(mix);
+            g.connect(OutRef::new(BoxId(gaussian_id), FilterBox::RESULT), DataKind::Image, InRef { node: mix_id, input: Mix::IN }).unwrap();
+            g.connect(OutRef::new(BoxId(median_id), FilterBox::RESULT), DataKind::Image, InRef { node: mix_id, input: Mix::IN }).unwrap();
+        });
+        r.settle_ends();
+        // Each channel's list goes through its own box, and the other channel's box is not in it.
+        let rows = |ch: &str| r.graph().route(r.end_of(&OutRef::new(file, ch)).expect("an end")).rows.iter().map(|x| x.node.0).collect::<Vec<u64>>();
+        assert!(rows("HAADF").contains(&gaussian_id) && !rows("HAADF").contains(&median_id));
+        assert!(rows("BF").contains(&median_id) && !rows("BF").contains(&gaussian_id));
+        let before: Vec<(OutRef, OutRef)> = r.ends().iter().map(|e| (e.channel.clone(), e.out.clone())).collect();
+        r.settle_ends();
+        assert_eq!(r.ends().iter().map(|e| (e.channel.clone(), e.out.clone())).collect::<Vec<_>>(), before, "settling again changes nothing");
+        // The channel numbers are the picker's: the keys never change.
+        assert_eq!(p.channel_keys(1), ["HAADF", "BF"]);
+    }
+
+    #[test]
     fn the_list_on_screen_is_the_line_that_leads_to_the_box_looked_at() {
         let mut j = Joined::new();
         let k = (1, 0);

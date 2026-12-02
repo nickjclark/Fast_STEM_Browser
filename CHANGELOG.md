@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Graph: clicking a channel's name on the file's box picks that channel, as the channel list does, and a channel wired on the canvas has its own branch. A file whose channels differ in size (a spectrum file's images, some TIFFs) is worked on with each channel's own size and pixel size, and a Mix of channels reads nothing from disk twice that is already open.
 - Measurements belong to the line they were made on (a channel, or a Mix) and the picture size they were made at: they show on any box of that line with a picture of that size. A Crop, bin or rotate switched on hides them instead of deleting them, and switching it off shows them again. Undo covers measurements on every line.
 - Undo and Redo cover where boxes sit on the Graph canvas: moving boxes and Tidy are steps (moves one after another are one), and opening a box is not. A file with a graph has one history for the graph, the file's measurements and its pixel size; Undo past the step that made the graph gives the lines back and Redo goes forward again. The status line names what was undone, such as "Undo: Gaussian blur, Sigma" or "Redo: added Median".
 - Only one heavy job works at a time. A Run pressed while another is working says **Waiting**

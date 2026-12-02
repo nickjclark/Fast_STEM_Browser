@@ -232,6 +232,8 @@ pub struct LayerPanel {
     video_version: u64,
     /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
     source_stale: bool,
+    /// The file's other channels the loader holds, handed to the engine with the image on screen.
+    siblings: Vec<Arc<Source>>,
     /// Boxes that run on Run to start at the next chance.
     slow_want: HashSet<BoxId>,
     /// The request each such box was last started for, and on which frame.
@@ -264,6 +266,7 @@ impl LayerPanel {
             video_frame: None,
             video_version: 0,
             source_stale: false,
+            siblings: Vec::new(),
             slow_want: HashSet::new(),
             slow_issued: HashMap::new(),
             slow_frame: HashMap::new(),
