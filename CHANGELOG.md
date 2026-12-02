@@ -4,6 +4,9 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- A Noise2Void filter runs as soon as it is added, as other filters do, and on a series every
+  frame is done in the background: no Run button.
+- Info: the date is labelled Acquired.
 - Spectrum images on screen: Velox EELS and EDS, and DM EELS spectrum images (dual EELS as its
   two files). The spectrum beside the image: point or drag on the image for a position's or a
   rectangle's spectrum, drag an energy window on the spectrum for its image, live. PCA and NMF,

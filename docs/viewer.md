@@ -1103,8 +1103,10 @@ The first time the view opens it offers them, as an add-on downloaded once from 
 - **Use as filter** puts the model in the filter stack as a Noise2Void filter, with the view's
   Average flips and Output, and closes the view. It goes at the bottom of the stack, on the
   image as the model learnt it, or in the place of a Noise2Void filter already there (two would
-  denoise the image twice). It works like any slow filter: on the current frame, or **Run on all N frames**, and
-  its result saves like any other. The filter keeps its model for the session; a saved
+  denoise the image twice). It works like any other filter: it runs on the frame on screen
+  straight away, always at full size, and a series' frames are all done in the background, as
+  for other filters. The first use starts the trainer and loads the model, which takes a few
+  seconds. Its result saves like any other. The filter keeps its model for the session; a saved
   stack recalls it without the model.
 - The trainer is a separate program, so a crash on the graphics card can't take the viewer
   down, and Stop frees the card's memory.
@@ -1373,6 +1375,5 @@ the scan-line filter can't fix it.
   4096 × 4096: moving one of those sliders again takes a half to a quarter as long.
 - Stored results are limited to 4 GB, dropping the least recently used.
 
-**Slow filters** (Patch-PCA, Noise2Void) run in the background with Run, Stop and progress in
-their row; each step updates the view through the filters above, and Stop keeps the latest
+**Slow filters** (Patch-PCA) run in the background with Run, Stop and progress in their row; each step updates the view through the filters above, and Stop keeps the latest
 result.

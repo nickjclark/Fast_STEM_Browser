@@ -638,7 +638,8 @@ fn a_slow_filter_s_box_runs_on_run_and_shows_each_result_it_is_handed() {
     let Some(Data::Image(made)) = &made[0] else { panic!("no image") };
     assert_eq!(made.frame(0).data[0], plane.data[0] + 2.0);
     for d in &Boxes::builtin().defs {
-        let slow = ["patch_pca", "noise2void"].contains(&d.id());
+        // Noise2Void applies a trained model: quick, so it runs with the request.
+        let slow = d.id() == "patch_pca";
         assert_eq!(d.runs(&Vec::new()), if slow { Runs::OnRun } else { Runs::WithRequest }, "{}", d.id());
     }
 }

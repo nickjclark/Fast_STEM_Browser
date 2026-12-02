@@ -116,7 +116,9 @@ impl Filter for Noise2Void {
     fn group(&self) -> &'static str {
         "Denoise"
     }
-    fn slow(&self) -> bool {
+    /// Applying a trained model is quick: it runs as soon as it is asked for, as other filters do,
+    /// and joins the run over a series' frames. Never on a reduced preview (`full_only`).
+    fn full_only(&self, _: &Params) -> bool {
         true
     }
     fn model(&self) -> Option<Arc<Model>> {
@@ -147,20 +149,14 @@ impl Filter for Noise2Void {
     fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
         None
     }
-    /// A slow layer doesn't run here: see [`Filter::iterate`].
-    fn apply(&self, p: &Plane, _: &Params, _: &Cx) -> Result<Vec<f32>, FilterError> {
-        Ok(p.data.to_vec())
-    }
-    fn iterate(&self, input: &Plane, v: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
+    fn apply(&self, input: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
         let model = self.model.as_ref().ok_or_else(|| FilterError::Msg("No model: train one or load one in the Noise2Void view".into()))?;
         let nm = cx.info.nm_per_px().map(|n| n * cx.step);
         let output = if v.get(OUTPUT).map_or(0, Value::choice) == 1 { "deconvolved" } else { "denoised" };
         let flips = v.get(FLIPS).map_or(0, Value::choice) == 1;
         let frame = Frame { w: input.w, h: input.h, nm, data: &input.data };
         if let Some(s) = &self.via {
-            let d = s.denoise(&frame, Some(output), Some(flips), &|| cx.stop.stale()).map_err(|e| if cx.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) })?;
-            emit(d);
-            return Ok(());
+            return s.denoise(&frame, Some(output), Some(flips), &|| cx.stop.stale()).map_err(|e| if cx.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) });
         }
         cx.report(0.05);
         cx.say("Starting the trainer".into());
@@ -184,8 +180,7 @@ impl Filter for Noise2Void {
         match out {
             Ok(d) => {
                 cx.report(1.0);
-                emit(d);
-                Ok(())
+                Ok(d)
             }
             Err(_) if cx.stop.stale() => {
                 // The trainer goes on with a denoise given up on, and the next model load waited
