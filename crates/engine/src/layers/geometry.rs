@@ -291,7 +291,7 @@ impl Filter for Rotate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::{NoChannels, Stop, infos, video::process_plane, Layer};
+    use crate::layers::{NoChannels, Stop, video::tests::run_list, Layer};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;
@@ -410,9 +410,7 @@ mod tests {
         let mut rot = Layer::new(Arc::new(Rotate), &info);
         rot.params[ANGLE] = Value::Num(90.0);
         let layers = vec![crop, bin, rot];
-        let sizes: Vec<(usize, usize)> = infos(&layers, &info).iter().map(|i| (i.w, i.h)).collect();
-        assert_eq!(sizes, [(64, 48), (40, 32), (20, 16), (16, 20)]);
-        let (d, failure) = process_plane(ramp(64, 48), &info, &layers, &NoChannels, &Stop::never(), false, true).unwrap();
+        let (d, failure) = run_list(ramp(64, 48), &info, &layers, false);
         assert!(failure.is_none(), "{failure:?}");
         assert_eq!(d.len(), 16 * 20);
     }

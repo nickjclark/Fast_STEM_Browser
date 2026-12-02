@@ -1,12 +1,13 @@
 //! Channel mix on a series: the other channel's frame must be the same moment in time. A channel
 //! with fewer frames is reported, as Save does. A single-frame channel goes with every frame.
 
+mod list_engine;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::engine::{Engine, Published, Source};
-use fsb_engine::layers::video::{ChannelStore, VideoSource, process_frame};
+use list_engine::{Engine, Published, Source};
 use fsb_engine::layers::*;
 use rust_hdf5::H5File;
 
@@ -89,18 +90,25 @@ fn the_viewer_mixes_the_same_frame_or_says_it_cannot() {
 
 #[test]
 fn video_processing_mixes_the_same_frame_or_says_it_cannot() {
+    use fsb_engine::layers::video::process_output;
     let p = file("video");
     let data: Vec<f32> = (0..4).flat_map(|k| vec![pixel(0, k); W * H]).collect();
-    let src = VideoSource { file: (9, 0), info: info(), nframes: 4, data: Arc::new(data), path: p.clone() };
-    let store = ChannelStore::default();
+    let data = Arc::new(data);
     let stop = Stop::never();
-    let (d, fail) = process_frame(&src, &[mix(1)], 1, &store, &stop, false).unwrap();
+    // One frame of the video run's work: the list on frame `f`, the series held and the other
+    // channels read from the file.
+    let frame = |k: usize, f: usize| {
+        let job = list_engine::video_job(&p, &info(), 4, data.clone(), &[mix(k)]);
+        let (r, fail) = process_output(&job.graph, &job.files, Some(&job.file), &job.out, f, None, &stop, false, false).unwrap();
+        (r.unwrap().data.to_vec(), fail)
+    };
+    let (d, fail) = frame(1, 1);
     assert!(fail.is_none());
     assert_eq!(d[0], pixel(1, 1));
-    let (d, fail) = process_frame(&src, &[mix(2)], 3, &store, &stop, false).unwrap();
+    let (d, fail) = frame(2, 3);
     assert!(fail.is_none());
     assert_eq!(d[0], pixel(2, 0));
-    let (_, fail) = process_frame(&src, &[mix(1)], 3, &store, &stop, false).unwrap();
+    let (_, fail) = frame(1, 3);
     assert!(fail.expect("the frame should be reported").message.contains("only 2 frames"));
     std::fs::remove_dir_all(p.parent().unwrap()).ok();
 }

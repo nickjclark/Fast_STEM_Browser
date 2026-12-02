@@ -20,9 +20,12 @@ pub fn tune_memory() {
 }
 
 pub mod columns;
+pub mod contrast;
 pub mod export;
+pub mod fft;
 pub mod formats;
 pub mod fourd;
+pub mod graph;
 pub mod lattice;
 pub mod layers;
 pub mod listing;
@@ -36,7 +39,7 @@ pub mod spectrum;
 pub mod task;
 pub mod thumb;
 
-pub use fsb_colormaps::{Colormap, Family, GPU_WIDTH};
+pub use fsb_colormaps::{Colormap, Family, GPU_WIDTH, Look, Mode};
 
 /// A number given to a result when it is made, and never again while the program runs. Pictures
 /// and results made from a result are kept under its number, never under where it sits in memory:

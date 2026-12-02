@@ -44,7 +44,7 @@ its layer opens on (`opens_on`; After unless it says otherwise), how its result 
 (`links`), what happens to it when carried to another image (`carry`), outputs saved one file
 each (`outputs`), and a setting a new fit renumbers (`renumbers`). Window code of its own beyond
 its settings (Bragg's apertures, Strain's reference area, the view Noise2Void is added from) goes
-in a file of its own in `app/src/layers_ui/`, with one entry in `layers_ui/filter_ui.rs`. Shared
+in a file of its own in `app/src/filters/`, with one entry in `filters/filter_ui.rs`. Shared
 window code never checks a filter's id.
 
 ## Adding a file format
@@ -68,9 +68,10 @@ cargo test
 This builds and tests everything but `crates/devtools`. `cargo test --workspace` builds the
 timing and check programs there too. The MP4 tests need the `mp4` feature (Setup, above).
 
-Tests generate their own data. Two tests are marked `#[ignore]`: the real Noise2Void trainer
-(`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program) and the add-on's
-download (`crates/engine/tests/n2v_addon.rs`, about 200 MB). Run them with
+Tests generate their own data. Four tests are marked `#[ignore]`: two that run the real
+Noise2Void trainer (`crates/engine/tests/n2v.rs`, with `STEM_N2V_TRAINER` naming the program),
+the add-on's download (`crates/engine/tests/n2v_addon.rs`, about 200 MB) and a timing of video
+export (`crates/engine/tests/video_export.rs`). Run them with
 `cargo test -p fsb_engine -- --ignored`.
 
 The trainer is outside the workspace and has its own tests: see
@@ -95,8 +96,10 @@ test option stops the program with a message saying it needs the dev build. The 
 checks that the dev build and `crates/devtools` still build.
 
 The dev code is in `app/src/dev/`, except the checks that read a part of the window's own state,
-which sit beside that part (`layers_ui/scripts.rs`, `measure_ui/scripts.rs`,
-`save_ui/scripts.rs`, `fourd_ui/bench.rs`), each behind one `#[cfg(feature = "dev")]` line. The
+which sit beside that part (`filters/scripts.rs`, `tools/measure_ui/scripts.rs`,
+`out/save_ui/scripts.rs`, `fourd/bench.rs`, and what `--screenshot` asks before it takes its
+picture: `spectrum_settled`, `fourd_settled`, `video_settled`), each behind one
+`#[cfg(feature = "dev")]` line. The
 rest of the window reaches it only through a few hooks, which `app/src/dev/off.rs` replaces with
 ones that do nothing in the program people download:
 - `App::dev`, which holds every test run's state;
@@ -125,7 +128,8 @@ that use these options need `Start-Process -Wait`.
 | `--cache DIR`, `--clear-cache` | Save thumbnails in this folder, and first delete the viewer's own thumbnails from it (other files are left alone). Without it they stay in memory unless saving is turned on in Settings |
 | `--uncached` | Read pixels with Windows' file cache bypassed, for timing (every format, TIFF included) |
 | `--offscreen` | Open the window off-screen without taking the focus, for scripted runs |
-| `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit |
+| `--screenshot out.png` | Wait until the thumbnails on screen and the image are final, save the window as a PNG, quit. Final means nothing still being read or made: every frame of a selected series read and on the graphics card, the filters (on every frame of a series), the FFT and the profiles under it, the spectrum view, the 4D view; then 15 frames and 0.3 s more. After 60 s it is taken anyway, with a line saying what it was waiting for |
+| `--unpaced` | Draw frames as fast as they are made, not at the screen's rate (as with remote desktop disconnected), to check that a scripted run doesn't depend on it |
 | `--bench out.json` | Run the timing script, save the results, quit. Its jump to an image not read ahead first drops that image from memory and the graphics card, so it is read cold even in a short folder (from the file cache unless `--uncached`) |
 | `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
 | `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`, `crop`, `bin`, `rotate`) |

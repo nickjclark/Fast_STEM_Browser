@@ -15,8 +15,8 @@ use std::f64::consts::TAU;
 use rayon::prelude::*;
 
 use super::dsp::{Res, multiversion, np_median};
-use super::spectral;
 use super::{Cancelled, Stop};
+use crate::fft;
 
 /// Lines on each side in the reference a line is compared with.
 const R: usize = 6;
@@ -731,7 +731,7 @@ fn strongest_peaks(a: &[f32], w: usize, h: usize, min_kx: usize, copies: &[f64],
             c[y * n + x] = a[(y + y0) * w + x + x0] * hann[x] * hann[y];
         }
     }
-    let sp = spectral::rfft2(&c, n, n, stop)?;
+    let sp = fft::rfft2(&c, n, n, stop)?;
     let mut cand: Vec<(f32, usize, isize)> = Vec::new();
     let at = |kx: isize, ky: isize| -> f32 {
         let (kx, ky) = if kx < 0 { (-kx, -ky) } else { (kx, ky) };

@@ -198,7 +198,7 @@ impl Sink {
 /// Most memory for frames in hand at once (numbers, picture and compressed).
 const BATCH_BYTES: usize = 512 << 20;
 
-/// Save a series as a video. `r` says which image, the filters (`r.what` and `r.layers`), the
+/// Save a series as a video. `r` says which image, the filters (`r.what`, `r.graph` and `r.out`), the
 /// colour map, gamma and scale bar, and where (`r.path`, `r.if_exists`); its contrast is fixed
 /// from the percentiles `r.look.percentiles` of the first frame saved, or else is `r.look.lo` to
 /// `r.look.hi`. Runs until done, failed or cancelled; call it on a background thread.
@@ -219,7 +219,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
         im.frames.max(1)
     };
     // With filters, at the result's size and pixel size: a crop, bin or rotate changes them.
-    let (w, h, src) = if r.layers.is_empty() {
+    let (w, h, src) = if r.graph.route(&r.out).rows.is_empty() {
         (w, h, src)
     } else {
         let (out, k) = processed_info(r);
@@ -245,7 +245,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
     // Before any frame is made, so a name in use stops it at once.
     let mut sink = match o.format {
         VideoFormat::Gif => {
-            let palette = Palette::for_colormap(r.look.colormap.lut());
+            let palette = Palette::for_colormap(r.look.look.map.lut());
             let file = GifFile::create(&r.path, r.if_exists, w, h, &palette, gif_delay(o.fps)).map_err(err)?;
             let real = 100.0 / gif_delay(o.fps) as f64;
             if (real - o.fps).abs() > 0.05 * o.fps {
@@ -277,11 +277,10 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
     let say = |done: usize, what: &str| *status.lock().unwrap() = (done as f64 / list.len() as f64, what.to_string());
     say(0, "Making frame 1");
     let first = maker.frame(list[0])?;
-    let (lo, hi) = match r.look.percentiles {
-        Some((low, high)) => render::percentiles(&first, low, high).map_err(err)?,
-        None => (r.look.lo, r.look.hi),
-    };
-    let opt = RenderOptions { colormap: r.look.colormap, contrast: Contrast::Range { min: lo, max: hi }, gamma: r.look.gamma as f64, scale_bar: bar, frame: 0 };
+    // Every frame with the limits of the first.
+    let opt = r.look.options(bar);
+    let limits = opt.look(&first).map_err(err)?;
+    let opt = RenderOptions { contrast: Contrast::Range { min: limits.lo, max: limits.hi }, ..opt };
     let draw = |f: usize, d: &[f32]| -> Result<RgbaImage, String> {
         let mut s = Signal::image("frame", h, w, d);
         if !src.x.unit.is_empty() {

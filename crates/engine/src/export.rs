@@ -13,9 +13,10 @@ use fsb_save::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
 use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, RecipeValue, SaveError, Signal, Source, save_hdf5};
 use serde_json::{Value, json};
 
+use crate::graph::{BoxId, FileId, Files, Graph, OnDisk, OutRef, OutputDef, Shape};
 use crate::layers::video::{self, LayerFailure};
 pub use crate::layers::outputs_of;
-use crate::layers::{Channels, ImageInfo, Layer, Plane, Value as LayerValue};
+use crate::layers::{ImageInfo, Layer, Value as LayerValue};
 use crate::task::Stop;
 pub use crate::reader::Cal;
 use crate::reader::{self, Px};
@@ -95,14 +96,14 @@ pub fn tiff_choices(c: &Capture, what: What) -> Vec<TiffChoice> {
             "float64" => 8,
             _ => 4,
         };
-        let i = if what == What::Processed { crate::layers::infos(&c.layers, &c.info).pop().unwrap_or_else(|| c.info.clone()) } else { c.info.clone() };
+        let i = if what == What::Processed { result_info(&c.graph, c.files.as_ref(), c.following.as_ref(), &c.out).unwrap_or_else(|| c.info.clone()) } else { c.info.clone() };
         (i.w * i.h * c.total_frames.max(1) * per) as u64
     };
     let integer = own.contains("int");
     // The frame shown, as it would be saved.
     let n = c.info.w * c.info.h;
     let frame = c.frame.min(c.nframes.saturating_sub(1));
-    let processed = what == What::Processed && !c.layers.is_empty();
+    let processed = what == What::Processed && !c.graph.route(&c.out).rows.is_empty();
     let shown = processed.then(|| c.finished.get(frame).cloned().flatten()).flatten();
     let px: &[f32] = match &shown {
         Some(f) => f,
@@ -150,13 +151,25 @@ pub enum What {
 /// How a picture (PNG or clipboard) looks.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
-    pub colormap: Colormap,
-    pub lo: f32,
-    pub hi: f32,
-    pub gamma: f32,
+    /// Its colours: the map, the limits, gamma, and plain, log or about zero, as on screen.
+    pub look: fsb_colormaps::Look,
     pub scale_bar: bool,
-    /// Use these percentiles of the data instead of `lo` and `hi`.
+    /// Use these percentiles of the data instead of the look's limits.
     pub percentiles: Option<(f64, f64)>,
+}
+
+impl Look {
+    /// A plain look with its limits at these percentiles of the data.
+    pub fn at_percentiles(map: Colormap, gamma: f32, low: f64, high: f64, scale_bar: bool) -> Look {
+        Look { look: fsb_colormaps::Look { map, lo: 0.0, hi: 0.0, gamma, mode: fsb_colormaps::Mode::Plain }, scale_bar, percentiles: Some((low, high)) }
+    }
+
+    /// What the picture is drawn with.
+    pub(crate) fn options(&self, scale_bar: Option<ScaleBar>) -> RenderOptions {
+        let l = self.look;
+        let contrast = self.percentiles.map_or(Contrast::Range { min: l.lo, max: l.hi }, |(low, high)| Contrast::Percentile { low, high });
+        RenderOptions { colormap: l.map, contrast, gamma: l.gamma, mode: l.mode, scale_bar, frame: 0 }
+    }
 }
 
 /// Everything needed to save, copied from the window so it can keep working.
@@ -179,8 +192,14 @@ pub struct Request {
     pub info: ImageInfo,
     /// The frames as the viewer holds them.
     pub data: Arc<Vec<f32>>,
-    pub layers: Vec<Layer>,
-    /// Frames the viewer has already processed with these layers.
+    /// The graph, and the output of it saved: for the original, the file's channel itself.
+    pub graph: Arc<Graph>,
+    pub out: OutRef,
+    /// What the graph's files are read through, and the file a box that follows the browser
+    /// reads: this one.
+    pub files: Arc<dyn Files>,
+    pub following: Option<FileId>,
+    /// Frames the viewer has already processed with this graph.
     pub finished: Vec<Option<Arc<Vec<f32>>>>,
     pub look: Look,
     pub threads: usize,
@@ -203,18 +222,23 @@ pub struct Capture {
     pub nframes: usize,
     pub info: ImageInfo,
     pub data: Arc<Vec<f32>>,
-    pub layers: Vec<Layer>,
+    /// See [`Request::graph`]: `out` is the end of the channel's filters.
+    pub graph: Arc<Graph>,
+    pub out: OutRef,
+    pub files: Arc<dyn Files>,
+    pub following: Option<FileId>,
     pub finished: Vec<Option<Arc<Vec<f32>>>>,
     /// Frames in the file, which can be more than the viewer holds (`nframes`).
     pub total_frames: usize,
     /// The layers' result was on screen.
     pub shows_processed: bool,
-    /// Colour map, contrast limits on screen and gamma.
-    pub colormap: Colormap,
-    pub lo: f32,
-    pub hi: f32,
-    pub gamma: f32,
-    /// The contrast limits as percentiles, for saving what was not on screen.
+    /// How the image on screen is coloured: the map, the limits, gamma, and plain, log or about
+    /// zero.
+    pub look: fsb_colormaps::Look,
+    /// For saving what was not on screen (the original while the result shows, or the other way
+    /// round): the image's own map, gamma and scale, plain or log. Its limits are `percentiles`
+    /// of the data saved.
+    pub unseen: fsb_colormaps::Look,
     pub percentiles: (f64, f64),
     pub threads: usize,
     /// See [`Request::made`].
@@ -226,13 +250,29 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// The filters made a list of `layers` on the channel: for tools and tests.
+    pub fn set_list(&mut self, layers: &[Layer]) {
+        (self.graph, self.out, self.files, self.following) = list_on(&self.file, self.file_key, &self.info, self.info.channels.len(), self.total_frames, &self.data, layers);
+    }
+
+    /// The filters saved, as a list: the rows from the file's channel to `out`.
+    pub fn layers(&self) -> Vec<Layer> {
+        self.graph.list(&self.out)
+    }
+
+    /// How many filters are switched on between the file's channel and `out`: none, and the
+    /// processed image is the original.
+    pub fn filters_on(&self) -> usize {
+        self.graph.route(&self.out).rows.iter().filter(|r| self.graph.node(r.node).is_some_and(|n| n.on)).count()
+    }
+
     /// The save of this image with the options chosen in the dialog.
     pub fn request(&self, format: Format, what: What, all_channels: bool, path: PathBuf, if_exists: IfExists, scale_bar: bool) -> Request {
         let processed = what == What::Processed;
         // The contrast on screen if that is what is saved, otherwise the same percentiles of
         // the data being saved.
         let on_screen = self.shows_processed == processed;
-        let (lo, hi) = if on_screen { (self.lo, self.hi) } else { (0.0, 0.0) };
+        let look = if on_screen { self.look } else { self.unseen };
         Request {
             path,
             if_exists,
@@ -246,9 +286,13 @@ impl Capture {
             nframes: self.nframes,
             info: self.info.clone(),
             data: self.data.clone(),
-            layers: if processed { self.layers.clone() } else { Vec::new() },
+            graph: self.graph.clone(),
+            // The original is what the filters start from.
+            out: if processed { self.out.clone() } else { self.graph.route(&self.out).start.unwrap_or_else(|| self.out.clone()) },
+            files: self.files.clone(),
+            following: self.following.clone(),
             finished: if processed { self.finished.clone() } else { Vec::new() },
-            look: Look { colormap: self.colormap, lo, hi, gamma: self.gamma, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
+            look: Look { look, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
             threads: self.threads,
             made: self.made.clone(),
             pixel_size: self.pixel_size,
@@ -262,8 +306,9 @@ impl Capture {
     /// layer, the one save.
     pub fn each_output(&self, format: Format, path: PathBuf, if_exists: IfExists, scale_bar: bool) -> Vec<Request> {
         let r = self.request(format, What::Processed, false, path, if_exists, scale_bar);
-        let Some((i, outs)) = outputs_of(&r.layers) else { return vec![r] };
-        let now = r.layers[i].params[outs.setting].choice();
+        let layers = self.layers();
+        let Some((i, outs)) = outputs_of(&layers) else { return vec![r] };
+        let now = layers[i].params[outs.setting].choice();
         let stem = r.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = r.path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         // The file chosen was confirmed in the system's dialog; the others beside it are replaced
@@ -273,14 +318,19 @@ impl Capture {
             .into_iter()
             .map(|(out, tail)| {
                 let mut q = r.clone();
-                q.layers[i].params[outs.setting] = LayerValue::Choice(out);
+                // The row's Output changed as the Filters panel changes it.
+                let mut params = layers[i].params.clone();
+                params[outs.setting] = LayerValue::Choice(out);
+                let mut g = (*r.graph).clone();
+                q.out = g.set_row(&r.out, BoxId(layers[i].id), params);
+                q.graph = Arc::new(g);
                 if !tail.is_empty() {
                     q.path = r.path.with_file_name(format!("{stem}{tail}{ext}"));
                     q.if_exists = others;
                 }
                 if out != now {
                     q.finished = Vec::new();
-                    q.look = Look { lo: 0.0, hi: 0.0, percentiles: Some(self.percentiles), ..q.look };
+                    q.look = Look { look: self.unseen, percentiles: Some(self.percentiles), ..q.look };
                 }
                 q
             })
@@ -313,10 +363,12 @@ pub struct SourceInfo {
     pub beam_kv: Option<f64>,
 }
 
-/// The layer stack in the form stored in saved files, each setting under its name.
-pub fn recipe_of(layers: &[Layer], info: &ImageInfo) -> Result<Recipe, String> {
+/// The filters from the file's channel to `out`, in the form stored in saved files, each
+/// setting under its name.
+pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe, String> {
+    let layers = graph.list(out);
     let mut out = Vec::with_capacity(layers.len());
-    for l in layers {
+    for l in &layers {
         let defs = l.filter.params(info);
         if defs.len() != l.params.len() {
             return Err(format!("{}: {} settings for {} names, so they can't be stored safely", l.filter.name(), l.params.len(), defs.len()));
@@ -597,56 +649,70 @@ fn failure_text(e: &LayerFailure, frame: usize, total: usize) -> String {
     format!("{} could not run on {place}: {}. Nothing was saved.", e.layer, e.message)
 }
 
-/// Most memory for frames read ahead from the file, per channel.
-const FEED_BYTES: usize = 512 << 20;
+/// The files a save reads: the file as the viewer has it, each channel known by its key in
+/// `keys` and taken to be like `info` with `frames` frames, with the frames of the channel shown
+/// that the viewer holds (`data`) handed over. Anything else is read from disk, a batch of frames
+/// at a time.
+pub fn held_files(file: &FileId, keys: &[String], info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>) -> Arc<dyn Files> {
+    let mut disk = OnDisk::new().reading_ahead();
+    disk.tell_like(file, keys, info, frames);
+    if let Some(key) = keys.get(info.channel) {
+        disk.hold_series(file, key, info.w, info.h, data);
+    }
+    Arc::new(disk)
+}
+
+/// A Filters list on the channel shown of a file as the viewer has it: the graph, its end, the
+/// files ([`held_files`]) and the file followed.
+/// `channels`: how many the file has, at least.
+fn list_on(file: &Path, key: u64, info: &ImageInfo, channels: usize, frames: usize, data: &Arc<Vec<f32>>, layers: &[Layer]) -> (Arc<Graph>, OutRef, Arc<dyn Files>, Option<FileId>) {
+    let keys = crate::graph::keys_for(&info.channels, channels.max(info.channel + 1));
+    let id = FileId { key, path: file.to_path_buf(), version: 0 };
+    let (g, out) = Graph::of_list(crate::graph::FileSpec::Follow, &keys[info.channel], layers);
+    let files = held_files(&id, &keys, info, frames, data.clone());
+    (Arc::new(g), out, files, Some(id))
+}
+
+impl Request {
+    /// The filters saved made a list of `layers` on the channel: for tools and tests. The frames
+    /// in `data` are handed over; the file says how many more there are, and how many channels.
+    pub fn set_list(&mut self, layers: &[Layer]) {
+        let im = reader::open(&self.file, self.channel).ok();
+        let frames = im.as_ref().map_or(0, |im| im.frames).max(self.nframes).max(1);
+        let channels = im.as_ref().map_or(0, |im| im.channels.len());
+        (self.graph, self.out, self.files, self.following) = list_on(&self.file, self.file_key, &self.info, channels, frames, &self.data, layers);
+    }
+}
+
+/// What an output of a graph will be, if it is an image.
+fn result_info(graph: &Graph, files: &dyn Files, following: Option<&FileId>, out: &OutRef) -> Option<ImageInfo> {
+    graph.shapes(files, following).into_iter().find(|s| s.0 == *out).and_then(|s| match s.2 {
+        Shape::Image { info, .. } => Some(info),
+        _ => None,
+    })
+}
+
+/// The files of `files` with a pixel 1 long: what a graph makes of them says how many times
+/// larger its pixels are.
+struct UnitPixels<'a>(&'a dyn Files);
+
+impl Files for UnitPixels<'_> {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let mut outs = self.0.outputs(file);
+        for o in &mut outs {
+            if let Shape::Image { info, .. } = &mut o.1 {
+                info.scale = Some(1.0);
+            }
+        }
+        outs
+    }
+    fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<crate::layers::Plane, String> {
+        self.0.image(file, output, frame)
+    }
+}
+
 /// Most memory for processed frames waiting to be written.
 const READY_BYTES: usize = 1 << 30;
-
-/// Reads a channel's frames from the file, a limited batch at a time.
-struct FrameFeed {
-    im: reader::Image,
-    first: usize,
-    count: usize,
-    data: Vec<f32>,
-}
-
-impl FrameFeed {
-    fn new(im: reader::Image) -> Self {
-        FrameFeed { im, first: 0, count: 0, data: Vec::new() }
-    }
-
-    fn frame(&mut self, f: usize) -> Result<&[f32], String> {
-        let plane = self.im.w * self.im.h;
-        if f < self.first || f >= self.first + self.count {
-            let count = (FEED_BYTES / (plane * 4).max(1)).clamp(1, self.im.frames.max(1).saturating_sub(f).max(1));
-            self.data = self.im.frames_range(f, count)?;
-            (self.first, self.count) = (f, count);
-        }
-        let k = f - self.first;
-        Ok(&self.data[k * plane..(k + 1) * plane])
-    }
-}
-
-/// The file's other channels at the frame being saved.
-struct SaveChannels<'a> {
-    feeds: &'a Mutex<HashMap<usize, FrameFeed>>,
-    path: &'a Path,
-    frame: usize,
-}
-
-impl Channels for SaveChannels<'_> {
-    fn get(&self, ch: usize) -> Result<Plane, String> {
-        let mut feeds = self.feeds.lock().unwrap();
-        if !feeds.contains_key(&ch) {
-            feeds.insert(ch, FrameFeed::new(reader::open(self.path, ch)?));
-        }
-        let feed = feeds.get_mut(&ch).unwrap();
-        let f = reader::channel_frame(feed.im.frames, self.frame)?;
-        let (w, h) = (feed.im.w, feed.im.h);
-        let d = feed.frame(f)?.to_vec();
-        Ok(Plane::new(w, h, d))
-    }
-}
 
 /// Makes processed frames one at a time: from the viewer's finished frames where it has them,
 /// otherwise from its copy of the pixels or the file.
@@ -655,7 +721,6 @@ struct FrameMaker {
     total: usize,
     stop: Stop,
     pool: rayon::ThreadPool,
-    feeds: Mutex<HashMap<usize, FrameFeed>>,
 }
 
 impl FrameMaker {
@@ -666,7 +731,7 @@ impl FrameMaker {
             .start_handler(|_| crate::background_priority(2))
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(FrameMaker { r: r.clone(), total, stop: Stop::flag(stop), pool, feeds: Mutex::new(HashMap::new()) })
+        Ok(FrameMaker { r: r.clone(), total, stop: Stop::flag(stop), pool })
     }
 
     fn frame(&self, f: usize) -> Result<Arc<Vec<f32>>, String> {
@@ -674,21 +739,14 @@ impl FrameMaker {
         if let Some(d) = r.finished.get(f).cloned().flatten() {
             return Ok(d);
         }
-        let (w, h) = (r.info.w, r.info.h);
-        let input = if f < r.nframes {
-            r.data[f * w * h..(f + 1) * w * h].to_vec()
-        } else {
-            let mut feeds = self.feeds.lock().unwrap();
-            if !feeds.contains_key(&r.channel) {
-                feeds.insert(r.channel, FrameFeed::new(reader::open(&r.file, r.channel)?));
+        let done = self.pool.install(|| video::process_output(&r.graph, &r.files, r.following.as_ref(), &r.out, f, None, &self.stop, true, true)).map_err(|_| "Cancelled".to_string())?;
+        match done {
+            (_, Some(e)) => Err(failure_text(&e, f, self.total)),
+            (Ok(image), None) => Ok(image.data.to_arc()),
+            (Err(absent), None) => {
+                let message = if let crate::graph::Absent::Failed(m) = absent { m } else { "no result".into() };
+                Err(failure_text(&LayerFailure { layer: "Filters".into(), message }, f, self.total))
             }
-            feeds.get_mut(&r.channel).unwrap().frame(f)?.to_vec()
-        };
-        let chans = SaveChannels { feeds: &self.feeds, path: &r.file, frame: f };
-        let done = self.pool.install(|| video::process_plane(Plane::new(w, h, input), &r.info, &r.layers, &chans, &self.stop, true, true)).map_err(|_| "Cancelled".to_string())?;
-        match done.1 {
-            Some(e) => Err(failure_text(&e, f, self.total)),
-            None => Ok(done.0),
         }
     }
 }
@@ -868,8 +926,9 @@ fn hand_calibrated(mut info: SourceInfo, nm: Option<f64>) -> SourceInfo {
 /// The processed image's size and pixel size, which crop, bin and rotate change, and how many
 /// times larger its pixels are than the file's.
 fn processed_info(r: &Request) -> (ImageInfo, f64) {
-    let out = crate::layers::infos(&r.layers, &r.info).pop().unwrap_or_else(|| r.info.clone());
-    (out, crate::layers::pixel_growth(&r.layers, &r.info))
+    let out = result_info(&r.graph, r.files.as_ref(), r.following.as_ref(), &r.out).unwrap_or_else(|| r.info.clone());
+    let k = result_info(&r.graph, &UnitPixels(r.files.as_ref()), r.following.as_ref(), &r.out).and_then(|i| i.scale).unwrap_or(1.0);
+    (out, k)
 }
 
 /// `info` with pixels `k` times larger.
@@ -981,7 +1040,7 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 }
             }
         }
-        let recipe = (r.what == What::Processed).then(|| recipe_of(&r.layers, &r.info)).transpose()?;
+        let recipe = (r.what == What::Processed).then(|| recipe_of(&r.graph, &r.out, &r.info)).transpose()?;
         let signals: Vec<Signal> = channels
             .iter()
             .map(|c| {
@@ -1013,9 +1072,8 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 Ok(Outcome { path: Some(p), bytes, ..Default::default() })
             }
             Format::Png | Format::Clipboard => {
-                let l = r.look;
-                let scale_bar = (l.scale_bar && !src.x.unit.is_empty()).then_some(ScaleBar { corner: Corner::default(), colour: BarColour::default(), length: None });
-                let opt = RenderOptions { colormap: l.colormap, contrast: l.percentiles.map_or(Contrast::Range { min: l.lo, max: l.hi }, |(low, high)| Contrast::Percentile { low, high }), gamma: l.gamma as f64, scale_bar, frame: 0 };
+                let scale_bar = (r.look.scale_bar && !src.x.unit.is_empty()).then_some(ScaleBar { corner: Corner::default(), colour: BarColour::default(), length: None });
+                let opt = r.look.options(scale_bar);
                 if r.format == Format::Clipboard {
                     let image = render::clipboard_image(&signals[0], &opt).map_err(err)?;
                     return Ok(Outcome { image: Some(image), ..Default::default() });
@@ -1070,7 +1128,7 @@ mod tests {
     fn capture(name: &str, key: u64, channel: usize, frame: usize) -> Capture {
         let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into(), "B".into()], channel, ..Default::default() };
         let layers = vec![Layer::new(Registry::builtin().get("gaussian").unwrap(), &info)];
-        Capture {
+        let mut c = Capture {
             file: PathBuf::from(name),
             file_key: key,
             channel,
@@ -1078,20 +1136,23 @@ mod tests {
             nframes: 4,
             info,
             data: Arc::new(vec![key as f32; 8]),
-            layers,
+            graph: Arc::new(Graph::default()),
+            out: OutRef::new(BoxId(0), ""),
+            files: Arc::new(OnDisk::new()),
+            following: None,
             finished: vec![None; 4],
             total_frames: 4,
             shows_processed: true,
-            colormap: Colormap::INFERNO,
-            lo: 1.0,
-            hi: 2.0,
-            gamma: 1.0,
+            look: fsb_colormaps::Look::plain(Colormap::INFERNO, 1.0, 2.0),
+            unseen: fsb_colormaps::Look::plain(Colormap::INFERNO, 0.0, 0.0),
             percentiles: (1.0, 99.0),
             threads: 2,
             made: None,
             pixel_size: None,
             own_type: "uint16".into(),
-        }
+        };
+        c.set_list(&layers);
+        c
     }
 
     #[test]
@@ -1102,6 +1163,8 @@ mod tests {
         c.nframes = 1;
         c.total_frames = 1;
         c.data = Arc::new((0..64 * 64).map(|i| (i % 3000) as f32).collect());
+        let layers = c.layers();
+        c.set_list(&layers);
         // A 16-bit file as it is: its own type and 32-bit float, nothing lost by either.
         let ch = tiff_choices(&c, What::Original);
         assert_eq!(ch.iter().map(|c| (c.ty, c.type_name)).collect::<Vec<_>>(), [(TiffType::Own, "uint16"), (TiffType::Float32, "float32")]);
@@ -1131,7 +1194,8 @@ mod tests {
         assert!(ch[1].label().starts_with("uint16, scaled (0.00"), "{}", ch[1].label());
         // With no filtered result made yet, the loss isn't guessed from the unfiltered image.
         c.finished = vec![None];
-        c.layers = vec![Layer::new(Registry::builtin().get("gaussian").unwrap(), &c.info)];
+        let gaussian = Layer::new(Registry::builtin().get("gaussian").unwrap(), &c.info);
+        c.set_list(&[gaussian]);
         let ch = tiff_choices(&c, What::Processed);
         assert!(ch[1].loss_pct.is_nan() && ch[1].label() == "uint16, scaled (loss not known yet, 0.0 MB)", "{}", ch[1].label());
         let big = TiffChoice { ty: TiffType::Own, type_name: "float32", scaled: false, loss_pct: 2.345, bytes: 3_400_000_000 };
@@ -1146,7 +1210,7 @@ mod tests {
         let r = chosen.request(Format::Hspy, What::Processed, false, PathBuf::from("out.hspy"), IfExists::Replace, false);
         assert_eq!((r.file.to_str(), r.file_key, r.channel, r.frame), (Some("first.dm4"), 1, 1, 3));
         assert!(Arc::ptr_eq(&r.data, &chosen.data));
-        assert_eq!(r.layers.iter().map(|l| l.id).collect::<Vec<_>>(), chosen.layers.iter().map(|l| l.id).collect::<Vec<_>>());
+        assert!(Arc::ptr_eq(&r.graph, &chosen.graph) && r.out == chosen.out);
     }
 
     /// A layer that fails on the frame whose pixels hold this value.
@@ -1178,7 +1242,7 @@ mod tests {
     fn failing_request() -> Request {
         let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
         let layers = vec![Layer::new(Arc::new(FailsOn(2.0)), &info)];
-        let c = Capture {
+        let mut c = Capture {
             file: PathBuf::from("none.dm4"),
             file_key: 1,
             channel: 0,
@@ -1186,20 +1250,22 @@ mod tests {
             nframes: 3,
             info,
             data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]),
-            layers,
+            graph: Arc::new(Graph::default()),
+            out: OutRef::new(BoxId(0), ""),
+            files: Arc::new(OnDisk::new()),
+            following: None,
             finished: vec![None; 3],
             total_frames: 3,
             shows_processed: true,
-            colormap: Colormap::GREY,
-            lo: 0.0,
-            hi: 1.0,
-            gamma: 1.0,
+            look: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 1.0),
+            unseen: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 0.0),
             percentiles: (1.0, 99.0),
             threads: 1,
             made: None,
             pixel_size: None,
             own_type: "uint16".into(),
         };
+        c.set_list(&layers);
         c.request(Format::Hspy, What::Processed, false, PathBuf::from("never.hspy"), IfExists::Refuse, false)
     }
 
@@ -1237,7 +1303,8 @@ mod tests {
     fn saved_settings_are_stored_by_name_with_a_format_version() {
         let info = ImageInfo { w: 8, h: 8, channels: vec!["A".into()], ..Default::default() };
         let layers = vec![Layer::new(Registry::builtin().get("gaussian").unwrap(), &info)];
-        let v = recipe_of(&layers, &info).unwrap().to_json();
+        let (g, out) = Graph::of_list(crate::graph::FileSpec::Follow, "A", &layers);
+        let v = recipe_of(&g, &out, &info).unwrap().to_json();
         assert_eq!(v["recipe_version"], 2);
         let names: Vec<String> = layers[0].filter.params(&info).iter().map(|d| d.key()).collect();
         assert!(!names.is_empty() && names.iter().all(|k| v["layers"][0]["settings"].get(k).is_some()), "{v}");
@@ -1272,7 +1339,11 @@ mod tests {
         a.params = vec![LayerValue::Num(1.0), LayerValue::Num(2.0)];
         let mut b = Layer::new(Arc::new(TwoSettings(false)), &info);
         b.params = vec![LayerValue::Num(2.0), LayerValue::Num(1.0)];
-        assert_eq!(recipe_of(&[a], &info).unwrap(), recipe_of(&[b], &info).unwrap());
+        let record = |l: Layer| {
+            let (g, out) = Graph::of_list(crate::graph::FileSpec::Follow, "A", &[l]);
+            recipe_of(&g, &out, &info).unwrap()
+        };
+        assert_eq!(record(a), record(b));
     }
 
     #[test]
@@ -1283,30 +1354,51 @@ mod tests {
         let mut b = Layer::new(Registry::builtin().get("bragg").unwrap(), &c.info);
         let lattice = |g| bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true);
         b.params[bragg::OBJECTS] = bragg::to_value(&[lattice([[0.1, 0.0], [0.0, 0.1]]), bragg::Object::spot([0.2, 0.2], false), lattice([[0.15, 0.0], [0.0, 0.15]])]);
-        c.layers.push(b);
+        let mut layers = c.layers();
+        layers.push(b);
+        c.set_list(&layers);
         c.finished = vec![Some(Arc::new(vec![0.0; 2])); 4];
         let rs = c.each_output(Format::Tiff { ty: TiffType::Own }, PathBuf::from("dir/out.tif"), IfExists::Refuse, false);
         let names: Vec<String> = rs.iter().map(|r| r.path.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(names, ["dir/out.tif", "dir/out_lattice1.tif", "dir/out_lattice2.tif", "dir/out_rest.tif"]);
-        let outputs: Vec<usize> = rs.iter().map(|r| r.layers[1].params[bragg::OUTPUT].choice()).collect();
+        let outputs: Vec<usize> = rs.iter().map(|r| r.graph.list(&r.out)[1].params[bragg::OUTPUT].choice()).collect();
         assert_eq!(outputs, [0, 1, 2, bragg::OUTPUT_REST]);
+        // Each saves the output it chose: the list ends where the Bragg row now leaves.
+        let leaves: Vec<String> = rs.iter().map(|r| r.out.output.clone()).collect();
+        assert_eq!(leaves.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{leaves:?}");
         // The output on screen keeps the frames already made and the contrast; the others start
         // afresh, with the same percentiles.
-        assert!(rs[0].finished.iter().all(|f| f.is_some()) && rs[0].look.lo == 1.0);
+        assert!(rs[0].finished.iter().all(|f| f.is_some()) && rs[0].look.look.lo == 1.0);
         assert!(rs[1..].iter().all(|r| r.finished.is_empty() && r.look.percentiles == Some((1.0, 99.0))));
         // The chosen file was new; the others are never refused part way.
         assert_eq!(rs[0].if_exists, IfExists::Refuse);
         assert!(rs[1..].iter().all(|r| r.if_exists == IfExists::KeepBoth));
         // Switched off, or with only spots: the one save.
-        c.layers[1].on = false;
+        layers[1].on = false;
+        c.set_list(&layers);
         assert_eq!(c.each_output(Format::Hspy, PathBuf::from("o.hspy"), IfExists::Replace, false).len(), 1);
-        assert_eq!(outputs_of(&c.layers), None);
+        assert_eq!(outputs_of(&c.layers()), None);
+    }
+
+    #[test]
+    fn what_is_on_screen_is_saved_as_it_looks_and_anything_else_in_the_image_s_own_map() {
+        use fsb_colormaps::{Look, Mode};
+        let mut c = capture("a.dm4", 1, 0, 0);
+        // A signed result on screen, the image itself on a log scale.
+        c.look = Look { map: Colormap::ICEBURN, lo: -2.0, hi: 2.0, gamma: 0.5, mode: Mode::Diverging };
+        c.unseen = Look { map: Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 0.8, mode: Mode::Log };
+        let shown = c.request(Format::Png, What::Processed, false, PathBuf::from("o.png"), IfExists::Refuse, true);
+        assert!(shown.look.look == c.look && shown.look.percentiles.is_none());
+        let other = c.request(Format::Png, What::Original, false, PathBuf::from("o.png"), IfExists::Refuse, true);
+        assert!(other.look.look == c.unseen && other.look.percentiles == Some((1.0, 99.0)));
+        let opt = other.look.options(None);
+        assert!(opt.mode == Mode::Log && opt.gamma == 0.8 && opt.contrast == Contrast::Percentile { low: 1.0, high: 99.0 });
     }
 
     #[test]
     fn original_saves_carry_no_layers_and_use_percentile_contrast() {
         let r = capture("a.dm4", 1, 0, 0).request(Format::Png, What::Original, false, PathBuf::from("o.png"), IfExists::Refuse, true);
-        assert!(r.layers.is_empty() && r.finished.is_empty());
+        assert!(r.graph.list(&r.out).is_empty() && r.finished.is_empty());
         assert_eq!(r.look.percentiles, Some((1.0, 99.0)));
     }
 }

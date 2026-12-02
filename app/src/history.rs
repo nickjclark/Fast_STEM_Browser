@@ -10,7 +10,7 @@ use fsb_engine::layers::{Layer, Value};
 use eframe::egui;
 
 use crate::App;
-use crate::measure_ui::Item;
+use crate::tools::measure_ui::Item;
 
 /// The most steps kept for one image.
 const MOST: usize = 200;
@@ -105,7 +105,7 @@ fn print_of(layers: &[Layer], measures: &[(u8, &[Item])], scale: Option<(f64, bo
     for (on, items) in measures {
         on.hash(&mut h);
         for it in items.iter() {
-            crate::measure_ui::item_print(it, &mut h);
+            crate::tools::measure_ui::item_print(it, &mut h);
         }
     }
     scale.map(|(nm, rule)| (nm.to_bits(), rule)).hash(&mut h);
@@ -121,7 +121,7 @@ impl App {
 
     /// The image's state now, and its fingerprint, taken without copying the measurements.
     fn print_now(&self, image: (u64, usize)) -> (Vec<Layer>, Option<(f64, bool)>, u64) {
-        let layers = self.layers.current_layers(image.0, image.1);
+        let layers = self.layers.as_layers(image);
         let scale = self.loader.get(image.0, image.1).and_then(|r| r.ok()).and_then(|own| self.hand_scales.source(&own));
         let print = print_of(&layers, &self.measure_refs(image), scale);
         (layers, scale, print)

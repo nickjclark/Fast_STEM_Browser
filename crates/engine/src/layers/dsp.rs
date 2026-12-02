@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 use realfft::num_complex::Complex;
-use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use realfft::{ComplexToReal, RealToComplex};
 
 use super::{Cancelled, Stop};
 
@@ -998,14 +998,13 @@ struct DctBuf {
 
 impl Dct {
     fn get(n: usize) -> Arc<Dct> {
-        type Plans = (RealFftPlanner<f32>, HashMap<usize, Arc<Dct>>);
-        static PLANS: OnceLock<Mutex<Plans>> = OnceLock::new();
-        let mut g = PLANS.get_or_init(|| Mutex::new((RealFftPlanner::new(), HashMap::new()))).lock().unwrap();
-        if let Some(d) = g.1.get(&n) {
+        static KEPT: OnceLock<Mutex<HashMap<usize, Arc<Dct>>>> = OnceLock::new();
+        let mut g = KEPT.get_or_init(Default::default).lock().unwrap();
+        if let Some(d) = g.get(&n) {
             return d.clone();
         }
-        let r2c = g.0.plan_fft_forward(n);
-        let c2r = g.0.plan_fft_inverse(n);
+        let plans = crate::fft::real_plan(n);
+        let (r2c, c2r) = (plans.r2c.clone(), plans.c2r.clone());
         let tw = (0..=n / 2)
             .map(|k| {
                 let a = -std::f64::consts::PI * k as f64 / (2.0 * n as f64);
@@ -1013,7 +1012,7 @@ impl Dct {
             })
             .collect();
         let d = Arc::new(Dct { n, r2c, c2r, tw });
-        g.1.insert(n, d.clone());
+        g.insert(n, d.clone());
         d
     }
 
@@ -1104,36 +1103,6 @@ pub(crate) fn transpose<T: Copy + Default + Send + Sync>(src: &[T], w: usize, h:
         }
     });
     dst
-}
-
-/// Most threads a 2-D FFT runs on. Its stages wait on memory, and on a 16-core Ryzen 9950X more
-/// threads made it slower: a 2250 px FFT took 4.0 ms on 8 threads and 5.2 to 6.7 ms on 32, a
-/// 1024 px one 0.7 against 1.9 ms (`fft_speed` in crates/devtools). The cosine transforms (`dct2`) are
-/// not run this way: limited to 8 threads, the FFT filter took 24 ms instead of 17 at 2048 px.
-const FFT_THREADS: usize = 8;
-
-/// The FFTs' own threads: one set at the filters' priority, and one at the lowest for background
-/// work (a video's frames, saving), so that work never holds up the window's own FFTs.
-fn fft_pool(lowest: bool) -> Option<&'static rayon::ThreadPool> {
-    static POOLS: [OnceLock<Option<rayon::ThreadPool>>; 2] = [OnceLock::new(), OnceLock::new()];
-    let level = if lowest { 2 } else { 1 };
-    POOLS[lowest as usize]
-        .get_or_init(|| {
-            // STEM_FFT_THREADS sets another limit, for timing on other computers.
-            let most = std::env::var("STEM_FFT_THREADS").ok().and_then(|v| v.parse().ok()).filter(|n: &usize| *n > 0).unwrap_or(FFT_THREADS);
-            let n = std::thread::available_parallelism().map_or(4, |v| v.get()).min(most);
-            rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("fft{level}-{i}")).start_handler(move |_| crate::background_priority(level)).build().ok()
-        })
-        .as_ref()
-}
-
-/// `f` on the FFT threads of the caller's priority when the caller's pool has more threads than
-/// they do. A smaller pool, as when the user limits the threads, keeps its own.
-pub(crate) fn on_fft_threads<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    match fft_pool(crate::priority_level() >= 2) {
-        Some(p) if rayon::current_num_threads() > p.current_num_threads() => p.install(f),
-        _ => f(),
-    }
 }
 
 fn each_row(a: &mut [f32], n: usize, inverse: bool, stop: &Stop) -> Res<()> {
@@ -1570,39 +1539,5 @@ mod entropy_tests {
                 assert!((got[y * w + x] as f64 - e).abs() < 2e-6, "({x}, {y}): {} against {e}", got[y * w + x]);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod fft_pool_tests {
-    use super::on_fft_threads;
-
-    #[test]
-    fn background_work_gets_the_lowest_fft_threads_and_the_window_the_others() {
-        // A pool larger than the FFT pool, so its work moves over.
-        let big = rayon::ThreadPoolBuilder::new().num_threads(64).build().unwrap();
-        let name = |level: Option<i32>| {
-            big.install(|| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                rayon::scope(|s| {
-                    s.spawn(|_| {
-                        if let Some(l) = level {
-                            crate::background_priority(l);
-                        }
-                        let n = on_fft_threads(|| std::thread::current().name().map(String::from));
-                        tx.send(n).unwrap();
-                    })
-                });
-                rx.recv().unwrap()
-            })
-        };
-        let lowest = name(Some(2)).unwrap_or_default();
-        let normal = name(Some(1)).unwrap_or_default();
-        assert!(lowest.starts_with("fft2-"), "{lowest}");
-        assert!(normal.starts_with("fft1-"), "{normal}");
-        // A pool no larger than the FFT pool keeps its own threads.
-        let small = rayon::ThreadPoolBuilder::new().num_threads(2).thread_name(|i| format!("own-{i}")).build().unwrap();
-        let here = small.install(|| on_fft_threads(|| std::thread::current().name().map(String::from))).unwrap_or_default();
-        assert!(here.starts_with("own-"), "{here}");
     }
 }

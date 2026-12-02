@@ -72,7 +72,7 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
     let info = ImageInfo { w: W, h: H, channels: vec!["image".into()], ..Default::default() };
     let data: Vec<f32> = (0..held).flat_map(|k| (0..H).flat_map(move |y| (0..W).map(move |x| pixel(k, y, x)))).collect();
     let layers = vec![Layer::new(Arc::new(Plus100 { fail_on }), &info)];
-    Request {
+    let mut r = Request {
         path: out.to_path_buf(),
         if_exists: IfExists::Refuse,
         format,
@@ -85,13 +85,18 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
         nframes: held,
         info,
         data: Arc::new(data),
-        layers,
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: vec![None; held],
-        look: Look { colormap: fsb_engine::Colormap::GREY, lo: 0.0, hi: 1.0, gamma: 1.0, scale_bar: false, percentiles: None },
+        look: Look { look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0), scale_bar: false, percentiles: None },
         threads: 2,
         made: None,
         pixel_size: None,
-    }
+    };
+    r.set_list(&layers);
+    r
 }
 
 fn run(r: &Request) -> Result<export::Outcome, String> {
@@ -186,7 +191,8 @@ fn a_layer_using_another_channel_gets_the_same_frame_beyond_those_in_memory() {
     let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
     write_emd(&file, 5, false);
     let mut r = request(&file, &out, 2, Format::Hspy, None);
-    r.layers = vec![Layer::new(Arc::new(UsesOtherChannel), &r.info)];
+    let layers = vec![Layer::new(Arc::new(UsesOtherChannel), &r.info)];
+    r.set_list(&layers);
     run(&r).unwrap();
     let f = hdf5_pure::File::open(&out).unwrap();
     let raw = f.dataset("Experiments/000_image/data").unwrap().read_raw().unwrap();
@@ -251,7 +257,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
     let mut layer = Layer::new(Registry::builtin().get("bragg").unwrap(), &info);
     let lattice = |g, keep| bragg::Object::lattice(LatticeKind::Rectangular, g, 1, keep);
     layer.params[bragg::OBJECTS] = bragg::to_value(&[lattice([[8.0 / 64.0, 0.0], [0.0, 40.0 / 64.0]], true), lattice([[0.0, 12.0 / 64.0], [40.0 / 64.0, 0.0]], false)]);
-    let c = export::Capture {
+    let mut c = export::Capture {
         file: file.clone(),
         file_key: 1,
         channel: 0,
@@ -259,20 +265,22 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         nframes: 1,
         info,
         data: Arc::new(img),
-        layers: vec![layer],
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: vec![None],
         total_frames: 1,
         shows_processed: true,
-        colormap: fsb_engine::Colormap::GREY,
-        lo: 0.0,
-        hi: 1.0,
-        gamma: 1.0,
+        look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
+        unseen: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 0.0),
         percentiles: (1.0, 99.0),
         threads: 2,
         made: None,
         pixel_size: None,
         own_type: "uint16".into(),
     };
+    c.set_list(&[layer]);
     let rs = c.each_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
     assert_eq!(rs.len(), 4);
     for r in &rs {
@@ -303,7 +311,7 @@ fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
     let (lo, hi) = (100.0f32, 157.0f32);
     for m in [Colormap::GREY, Colormap::INFERNO, Colormap::TORCH, Colormap::TORCH.with_reversed(true), Colormap::from_key("ember_r").unwrap()] {
         let mut r = request(&file, &d.join("unused.png"), 1, Format::Clipboard, None);
-        r.look = Look { colormap: m, lo, hi, gamma: 1.0, scale_bar: false, percentiles: None };
+        r.look = Look { look: fsb_engine::Look::plain(m, lo, hi), scale_bar: false, percentiles: None };
         let im = run(&r).unwrap().image.expect("a picture for the clipboard");
         assert_eq!((im.width, im.height), (W, H));
         let row = &table[(m.gpu_row() * GPU_WIDTH * 4) as usize..][..(GPU_WIDTH * 4) as usize];
@@ -320,6 +328,41 @@ fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
 }
 
 #[test]
+fn a_saved_picture_follows_a_log_scale_and_a_signed_result_s_map() {
+    use fsb_engine::{Colormap, Mode};
+    let d = folder("modes");
+    let file = d.join("in.emd");
+    write_emd(&file, 1, false);
+    let picture = |look: fsb_engine::Look, percentiles: Option<(f64, f64)>| {
+        let mut r = request(&file, &d.join("unused.png"), 1, Format::Clipboard, None);
+        r.look = Look { look, scale_bar: false, percentiles };
+        run(&r).unwrap().image.expect("a picture for the clipboard")
+    };
+    // Every pixel in the colour the screen gives its value.
+    let same = |im: &fsb_save::render::RgbaImage, look: fsb_engine::Look, what: &str| {
+        for y in 0..H {
+            for x in 0..W {
+                assert_eq!(&im.rgba[(y * W + x) * 4..][..3], &look.rgb(pixel(0, y, x) + 100.0), "{what} at {x},{y}");
+            }
+        }
+    };
+    // A log scale on screen: the limits are log10 of black and white.
+    let log = fsb_engine::Look { map: Colormap::TORCH, lo: 2.0, hi: 2.2, gamma: 0.8, mode: Mode::Log };
+    let im = picture(log, None);
+    same(&im, log, "log");
+    let plain = picture(fsb_engine::Look { lo: 100.0, hi: 10f32.powf(2.2), mode: Mode::Plain, ..log }, None);
+    assert_ne!(im.rgba, plain.rgba, "a log picture is not the plain one");
+    // A signed result: about zero in its diverging map.
+    let signed = fsb_engine::Look { map: Colormap::ICEBURN, lo: -140.0, hi: 140.0, gamma: 1.0, mode: Mode::Diverging };
+    same(&picture(signed, None), signed, "about zero");
+    // Not on screen: the limits come from the data, on the log scale all the same.
+    let unseen = fsb_engine::Look { map: Colormap::TORCH, lo: 0.0, hi: 0.0, gamma: 1.0, mode: Mode::Log };
+    let (lo, hi) = fsb_engine::Look::log_limits(100.0, 157.0);
+    same(&picture(unseen, Some((0.0, 100.0))), fsb_engine::Look { lo, hi, ..unseen }, "log at percentiles");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn an_image_made_from_a_4d_file_saves_from_memory_under_its_name() {
     // The MIB file doesn't exist: nothing may be read from it.
     let d = folder("made");
@@ -328,13 +371,12 @@ fn an_image_made_from_a_4d_file_saves_from_memory_under_its_name() {
         let _ = std::fs::remove_file(&out);
         let mut r = request(&file, &out, 1, Format::Hspy, None);
         r.what = what;
-        if what == What::Original {
-            r.layers.clear();
-        }
         r.info.channels = vec!["Sum".into()];
         r.info.scale = Some(0.25);
         r.info.unit = "nm".into();
         r.made = Some("iDPC".into());
+        let layers = if what == What::Original { Vec::new() } else { r.graph.list(&r.out) };
+        r.set_list(&layers);
         run(&r).unwrap_or_else(|e| panic!("{what:?}: {e}"));
         let f = hdf5_pure::File::open(&out).unwrap();
         let ds = f.dataset("Experiments/000_iDPC/data").unwrap_or_else(|_| panic!("{what:?}: saved under its name"));
@@ -400,7 +442,8 @@ fn a_processed_save_is_at_the_result_s_size_and_pixel_size() {
     // Crop to 6 x 4 at (1, 2), then bin 2 x 2: 3 x 2 pixels twice the size.
     let mut crop = Layer::new(Arc::new(Crop), &r.info);
     crop.params = vec![Value::Num(1.0), Value::Num(2.0), Value::Num(6.0), Value::Num(4.0)];
-    r.layers = vec![crop, Layer::new(Arc::new(Bin), &r.info)];
+    let bin = Layer::new(Arc::new(Bin), &r.info);
+    r.set_list(&[crop, bin]);
     r.pixel_size = Some(0.1);
     run(&r).unwrap();
     let im = fsb_engine::reader::open(&out, 0).unwrap();

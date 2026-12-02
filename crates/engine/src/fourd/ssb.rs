@@ -25,10 +25,10 @@
 //! probe defocused by a known amount.
 
 use rayon::prelude::*;
-use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
 
 use super::Held;
+use crate::fft;
 use crate::task::Stop;
 
 /// What SSB needs to know about the experiment.
@@ -188,8 +188,7 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
     if disc.is_empty() {
         return Err("no pixels in the bright disc".into());
     }
-    let mut planner = FftPlanner::<f32>::new();
-    let (row_fft, col_fft) = (realfft::RealFftPlanner::<f32>::new().plan_fft_forward(sw), planner.plan_fft_forward(sh));
+    let (row_fft, col_fft) = (fft::real_plan(sw), fft::complex_plan(sh, false));
     let done = std::sync::atomic::AtomicUsize::new(0);
     super::report(0.0, "SSB");
     let report = super::reporter();
@@ -218,7 +217,7 @@ pub fn prepare(held: &Held, centre: [f64; 2], radius: f64, mask: Option<&[bool]>
             if k % 256 == 0 {
                 report(0.8 * k as f32 / disc.len() as f32, "SSB");
             }
-            fft2_into(run, sh, sw, &*row_fft, &*col_fft, work, d);
+            fft2_into(run, sh, sw, &*row_fft.r2c, &*col_fft, work, d);
             Ok(())
         })?;
     }
@@ -233,8 +232,7 @@ pub fn run(prep: &Prepared, optics: &Optics, stop: &Stop) -> Result<Vec<Complex<
     let [sh, sw] = prep.scan;
     let n = sh * sw;
     let spectrum = spectrum(prep, optics, stop)?;
-    let mut planner = FftPlanner::<f32>::new();
-    let (row_inv, col_inv) = (planner.plan_fft_inverse(sw), planner.plan_fft_inverse(sh));
+    let (row_inv, col_inv) = (fft::complex_plan(sw, true), fft::complex_plan(sh, true));
     let mut obj = spectrum;
     fft2_complex(&mut obj, sh, sw, &*row_inv, &*col_inv);
     let scale = 1.0 / n as f32;
@@ -663,11 +661,10 @@ mod tests {
     fn the_real_grid_fft_matches_complex_ffts_throughout() {
         for (h, w) in [(6, 8), (7, 5), (254, 255), (1, 4), (9, 1)] {
             let v: Vec<f32> = (0..h * w).map(|i| ((i * 7919) % 101) as f32 * 0.1 - 3.0).collect();
-            let mut planner = FftPlanner::<f32>::new();
-            let (rf, cf) = (planner.plan_fft_forward(w), planner.plan_fft_forward(h));
+            let (rf, cf) = (fft::complex_plan(w, false), fft::complex_plan(h, false));
             let mut want: Vec<Complex<f32>> = v.iter().map(|x| Complex::new(*x, 0.0)).collect();
             fft2_complex(&mut want, h, w, &*rf, &*cf);
-            let got = fft2(&v, h, w, &*realfft::RealFftPlanner::<f32>::new().plan_fft_forward(w), &*cf);
+            let got = fft2(&v, h, w, &*fft::real_plan(w).r2c, &*cf);
             let big = want.iter().map(|z| z.norm()).fold(0f32, f32::max);
             for (a, b) in got.iter().zip(&want) {
                 assert!((a - b).norm() <= 1e-5 * big, "{h} x {w}: {a} against {b}");
@@ -702,8 +699,7 @@ mod tests {
             0.1 * (bump(8.0, 9.0) + bump(22.0, 12.0) + 0.7 * bump(14.0, 25.0))
         }).collect();
         // The probe: a disc of radius 8 in Fourier space, centred, transformed to real space.
-        let mut planner = FftPlanner::<f32>::new();
-        let (f, inv) = (planner.plan_fft_forward(m), planner.plan_fft_inverse(m));
+        let (f, inv) = (fft::complex_plan(m, false), fft::complex_plan(m, true));
         let mut probe: Vec<Complex<f32>> = (0..m * m).map(|i| {
             let (ky, kx) = ((i / m) as f32, (i % m) as f32);
             let (ky, kx) = (if ky >= 16.0 { ky - 32.0 } else { ky }, if kx >= 16.0 { kx - 32.0 } else { kx });

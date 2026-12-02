@@ -1,50 +1,71 @@
-//! Processes a whole video through a layer stack in the background, so that scrolling and
-//! playback run through finished frames.
+//! Works out one output of a graph on every frame of a video in the background, so that scrolling
+//! and playback run through finished frames.
 //!
 //! One frame is worked on at a time: the unfinished frame nearest the current position, counting
 //! frames ahead as twice as near as frames behind, since people mostly watch forwards. Jumping to
 //! an unfinished frame abandons the frame in progress and does that one next. Memory is limited:
 //! if the whole video doesn't fit, only the frames around the current position are kept.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use super::engine::display_stats;
-use super::{Cancelled, Channels, Cx, FilterError, ImageInfo, Layer, Plane, Quality, Stop};
+use super::{Cancelled, Channels, Plane, Stop};
+use crate::contrast::display_stats;
+use crate::graph::{self, Absent, Data, FileId, FileSpec, Files, Graph, Image, Kept, Now, OutRef, Shape, What};
 
-/// Other channels of the file, read once.
-pub type ChannelStore = Arc<Mutex<HashMap<usize, Arc<(usize, usize, usize, Vec<f32>)>>>>;
-
-/// The video to process.
-pub struct VideoSource {
-    /// File key and channel.
-    pub file: (u64, usize),
-    pub info: ImageInfo,
-    pub nframes: usize,
-    /// All frames, one after another.
-    pub data: Arc<Vec<f32>>,
-    pub path: PathBuf,
+/// What a background run works out: one output of a graph, on each frame of the file a box that
+/// follows the browser reads.
+pub struct VideoJob {
+    pub graph: Arc<Graph>,
+    /// What the graph's files are read through. The window hands over the frames it holds, so
+    /// they aren't read again.
+    pub files: Arc<dyn Files>,
+    pub file: FileId,
+    pub out: OutRef,
+    /// How many frames, from the first.
+    pub frames: usize,
 }
 
-/// Identifies a video and the enabled layers with their settings.
-pub fn stack_key(file: (u64, usize), layers: &[Layer]) -> u64 {
-    let mut s = DefaultHasher::new();
-    file.hash(&mut s);
-    for l in layers.iter().filter(|l| l.on) {
-        l.hash_settings(&mut s);
+impl VideoJob {
+    /// What identifies the run: [`graph::output_content`] of its output.
+    pub fn key(&self) -> u64 {
+        graph::output_content(&self.graph, &self.files, Some(&self.file), &self.out)
     }
-    s.finish()
+
+    /// The file and output the list ending at the job's output starts from.
+    fn start(&self) -> Option<(FileId, String)> {
+        let start = self.graph.route(&self.out).start?;
+        let file = match &self.graph.node(start.node)?.what {
+            What::File(FileSpec::Follow) => self.file.clone(),
+            What::File(FileSpec::Fixed(f)) => f.clone(),
+            What::Box(_) => return None,
+        };
+        Some((file, start.output))
+    }
+
+    /// One frame of what the output starts from: what a frame that couldn't be worked out shows.
+    fn input(&self, f: usize) -> Option<Plane> {
+        let (file, output) = self.start()?;
+        self.files.image(&file, &output, f).ok()
+    }
+
+    /// Pixels in a frame of what the output starts from, for the memory a frame takes.
+    fn frame_pixels(&self) -> usize {
+        let shape = self.start().and_then(|(file, output)| self.files.outputs(&file).into_iter().find(|o| o.0.key == output).map(|o| o.1));
+        match shape {
+            Some(Shape::Image { info, .. }) => info.w * info.h,
+            _ => 1,
+        }
+    }
 }
 
-/// A layer that could not run on a frame. The frame then holds that layer's input, so it must
-/// not be treated as processed.
+/// A box that could not run on a frame. The frame then holds that box's input, so it must not be
+/// treated as processed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerFailure {
-    /// The layer's name, as shown in the layer list.
+    /// The box's name, as shown in the Filters list.
     pub layer: String,
     pub message: String,
 }
@@ -82,22 +103,21 @@ pub struct VideoStatus {
 struct Run {
     key: u64,
     id: u64,
-    src: Arc<VideoSource>,
-    layers: Vec<Layer>,
-    /// Run slow layers (patch-PCA) on every frame.
+    job: Arc<VideoJob>,
+    /// Bytes a finished frame takes.
+    frame_bytes: usize,
+    /// Run the boxes that run on Run (patch-PCA) on every frame.
     run_slow: bool,
     /// Stopped by the user: finished frames stay, nothing new is processed.
     paused: bool,
     frames: Vec<Option<Arc<Vec<f32>>>>,
-    /// Frames held in `frames` on which a layer failed. They are shown, but never saved.
+    /// Frames held in `frames` on which a box failed. They are shown, but never saved.
     failed: HashSet<usize>,
     focus: usize,
     in_flight: Option<usize>,
     frame_stop: Arc<AtomicBool>,
     keep: (usize, usize),
     done: usize,
-    channels: ChannelStore,
-    extra: usize,
     stats: Option<FrameStats>,
     started: Instant,
     finished_ms: Option<f64>,
@@ -106,11 +126,8 @@ struct Run {
 }
 
 impl Run {
-    fn frame_bytes(&self) -> usize {
-        (self.src.info.w * self.src.info.h * 4).max(1)
-    }
     fn capacity(&self, budget: usize) -> usize {
-        (budget.saturating_sub(self.extra) / self.frame_bytes()).clamp(1, self.frames.len().max(1))
+        (budget / self.frame_bytes).clamp(1, self.frames.len().max(1))
     }
     /// Update which frames are kept and drop the others.
     fn refit(&mut self, budget: usize) {
@@ -205,20 +222,23 @@ impl Video {
         Video { sh }
     }
 
-    /// Start processing, from frame `focus`. Replaces any earlier run.
-    pub fn start(&self, src: Arc<VideoSource>, layers: &[Layer], focus: usize, key: u64, run_slow: bool) {
+    /// Start working out `job`, from frame `focus`. Replaces any earlier run. Gives the run's
+    /// key ([`VideoJob::key`]), which a frame worked out elsewhere is offered with.
+    pub fn start(&self, job: VideoJob, focus: usize, run_slow: bool) -> u64 {
+        let key = job.key();
+        let frame_bytes = (job.frame_pixels() * 4).max(1);
+        let n = job.frames;
         let mut st = self.sh.m.lock().unwrap();
         if let Some(old) = &st.run {
             old.frame_stop.store(true, Ordering::Relaxed);
         }
         st.next_id += 1;
-        let n = src.nframes;
         let now = Instant::now();
         let mut run = Run {
             key,
             id: st.next_id,
-            src,
-            layers: layers.to_vec(),
+            job: Arc::new(job),
+            frame_bytes,
             run_slow,
             paused: false,
             frames: vec![None; n],
@@ -228,8 +248,6 @@ impl Video {
             frame_stop: Arc::new(AtomicBool::new(false)),
             keep: (0, 0),
             done: 0,
-            channels: Arc::new(Mutex::new(HashMap::new())),
-            extra: 0,
             stats: None,
             started: now,
             finished_ms: None,
@@ -241,6 +259,7 @@ impl Video {
         drop(st);
         self.sh.cv.notify_all();
         free_later(old);
+        key
     }
 
     /// Stop and forget the current run.
@@ -336,7 +355,7 @@ impl Video {
             done: r.done,
             finished: r.all_done(),
             limit: (cap < r.frames.len()).then_some(cap),
-            bytes: r.done * r.frame_bytes() + r.extra,
+            bytes: r.done * r.frame_bytes,
             budget: self.sh.budget,
             ms: r.finished_ms,
             error: r.error.clone(),
@@ -378,97 +397,52 @@ impl Drop for Video {
     }
 }
 
-/// The file's other channels, read once per run.
-struct FrameChannels {
-    store: ChannelStore,
-    path: PathBuf,
-    frame: usize,
+/// One frame of one output of a graph, worked out now, on this thread, at full size. A box that
+/// fails passes its main input on, and the first failure is returned. Boxes that run on Run run
+/// only if `run_slow` is set, and with
+/// `stop_at_failure` the work ends at the first box that fails. `chans` are the file's other
+/// channels at this frame where the caller holds them; without them a box that reads them gets
+/// them through `files`. Nothing is kept between calls.
+#[allow(clippy::too_many_arguments)]
+pub fn process_output(graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef, frame: usize, chans: Option<&dyn Channels>, stop: &Stop, run_slow: bool, stop_at_failure: bool) -> Result<(Result<Image, Absent>, Option<LayerFailure>), Cancelled> {
+    let how = Now { run_slow, stop_at_failure, stop, channels: chans };
+    let worked = graph::work_out(&Kept::new(usize::MAX), graph, files, following, out, frame, &how)?;
+    let name = |id| match graph.node(id).map(|n| &n.what) {
+        Some(What::Box(def)) => def.name().to_string(),
+        _ => String::new(),
+    };
+    let failure = worked.failed.map(|(id, message)| LayerFailure { layer: name(id), message });
+    let image = match worked.data {
+        Ok(Data::Image(image)) => Ok(image),
+        Ok(_) => Err(Absent::Failed("not an image".into())),
+        Err(absent) => Err(absent),
+    };
+    Ok((image, failure))
 }
 
-impl Channels for FrameChannels {
-    fn get(&self, ch: usize) -> Result<Plane, String> {
-        let mut g = self.store.lock().unwrap();
-        let entry = match g.get(&ch) {
-            Some(e) => e.clone(),
-            None => {
-                let im = crate::reader::open(&self.path, ch)?;
-                let n = im.frames.min((crate::loader::MAX_SERIES_BYTES / (im.w * im.h * 4).max(1)).max(1));
-                let e = Arc::new((im.w, im.h, n, im.frames_up_to(n)?));
-                g.insert(ch, e.clone());
-                e
-            }
-        };
-        let (w, h, n, d) = (entry.0, entry.1, entry.2, &entry.3);
-        let f = crate::reader::channel_frame(n, self.frame)?;
-        Ok(Plane::new(w, h, d[f * w * h..(f + 1) * w * h].to_vec()))
-    }
-}
-
-/// One frame through every enabled layer. A layer that fails passes its input on, and the first
-/// failure is returned. Slow layers run only if `run_slow` is set.
-pub fn process_frame(src: &VideoSource, layers: &[Layer], f: usize, store: &ChannelStore, stop: &Stop, run_slow: bool) -> Result<(Arc<Vec<f32>>, Option<LayerFailure>), Cancelled> {
-    let (w, h) = (src.info.w, src.info.h);
-    let input = Plane::frame_of(src.data.clone(), w, h, f);
-    let chans = FrameChannels { store: store.clone(), path: src.path.clone(), frame: f };
-    process_plane(input, &src.info, layers, &chans, stop, run_slow, false)
-}
-
-/// One image through every enabled layer, as [`process_frame`]. With `stop_at_failure` the work
-/// ends at the first layer that fails, since the result will not be used. The result is the size
-/// [`super::infos`] gives after the last layer.
-pub fn process_plane(input: Plane, info: &ImageInfo, layers: &[Layer], chans: &dyn Channels, stop: &Stop, run_slow: bool, stop_at_failure: bool) -> Result<(Arc<Vec<f32>>, Option<LayerFailure>), Cancelled> {
-    let infos = super::infos(layers, info);
-    let mut cur = input;
-    let progress = AtomicU32::new(0);
-    let mut error: Option<LayerFailure> = None;
-    // The image at each level so far: before any layer, then after each layer switched on. A
-    // layer may read one further down (see `Filter::second_input`).
-    let mut levels: Vec<Plane> = vec![cur.clone()];
-    for l in layers.iter().filter(|l| l.on) {
-        if !run_slow && l.filter.slow() {
-            levels.push(cur.clone());
-            continue;
+/// One frame of a job's output, at full size. A box that fails passes its input on, and the
+/// first failure is returned; an output that can't be worked out at all shows what it starts
+/// from.
+fn work_frame(job: &VideoJob, f: usize, stop: &Stop, run_slow: bool) -> Result<(Arc<Vec<f32>>, Option<LayerFailure>), Cancelled> {
+    let (result, failure) = process_output(&job.graph, &job.files, Some(&job.file), &job.out, f, None, stop, run_slow, false)?;
+    Ok(match result {
+        Ok(image) => (image.data.to_arc(), failure),
+        Err(absent) => {
+            let message = if let Absent::Failed(m) = absent { m } else { "no result".into() };
+            (input_or_blank(job, f), failure.or(Some(LayerFailure { layer: "Filters".into(), message })))
         }
-        stop.check()?;
-        let note = Mutex::new(None);
-        let here = levels.len() - 1;
-        let second = l.filter.second_input(&l.params).filter(|j| *j < here).map(|j| &levels[j]);
-        let cx = Cx { info: &infos[here], step: 1.0, stop, channels: chans, progress: &progress, note: &note, slow: None, second };
-        let result = if l.filter.slow() {
-            let mut last = None;
-            // Only a complete result counts; a quick one is never kept as this frame's result.
-            super::guarded(|| {
-                l.filter.iterate_marked(&cur, &l.params, &cx, &mut |d, q| {
-                    if q == Quality::Complete {
-                        last = Some(d);
-                    }
-                })
-            })
-            .and_then(|_| last.ok_or_else(|| FilterError::Msg("it produced no final result".into())))
-            .and_then(|d| super::whole(d, cur.w, cur.h))
-            .map(|d| Plane::new(cur.w, cur.h, d))
-        } else {
-            super::guarded(|| l.filter.apply_plane(&cur, &l.params, &cx))
-        };
-        match result.and_then(|p| super::sized(p, &infos[here + 1], l.filter.output_info(&l.params, &infos[here]).is_some())) {
-            Ok(p) => cur = p,
-            Err(FilterError::Cancelled) => return Err(Cancelled),
-            Err(FilterError::Msg(message)) => {
-                error.get_or_insert(LayerFailure { layer: l.filter.name().to_string(), message });
-                if stop_at_failure {
-                    break;
-                }
-            }
-        }
-        levels.push(cur.clone());
-    }
-    Ok((cur.data.to_arc(), error))
+    })
+}
+
+/// What a frame that couldn't be worked out shows: what the output starts from, or black.
+fn input_or_blank(job: &VideoJob, f: usize) -> Arc<Vec<f32>> {
+    job.input(f).map_or_else(|| Arc::new(vec![0.0; job.frame_pixels()]), |p| p.data.to_arc())
 }
 
 fn worker(sh: Arc<Shared>) {
     crate::background_priority(2);
     loop {
-        let (id, src, layers, f, stop, store, need_stats, run_slow) = {
+        let (id, job, f, stop, need_stats, run_slow) = {
             let mut st = sh.m.lock().unwrap();
             loop {
                 if st.quit {
@@ -478,7 +452,7 @@ fn worker(sh: Arc<Shared>) {
                     if let Some(f) = r.next() {
                         r.in_flight = Some(f);
                         r.frame_stop = Arc::new(AtomicBool::new(false));
-                        break (r.id, r.src.clone(), r.layers.clone(), f, r.frame_stop.clone(), r.channels.clone(), r.stats.is_none(), r.run_slow);
+                        break (r.id, r.job.clone(), f, r.frame_stop.clone(), r.stats.is_none(), r.run_slow);
                     }
                     if r.in_flight.is_none() && r.all_done() && r.finished_ms.is_none() {
                         r.finished_ms = Some(r.started.elapsed().as_secs_f64() * 1e3);
@@ -491,7 +465,7 @@ fn worker(sh: Arc<Shared>) {
         let flag = Stop::flag(stop);
         let work = std::panic::AssertUnwindSafe(|| {
             sh.pool.install(|| {
-                let res = process_frame(&src, &layers, f, &store, &flag, run_slow);
+                let res = work_frame(&job, f, &flag, run_slow);
                 let stats = match (&res, need_stats) {
                     (Ok((d, _)), true) => {
                         let (sorted, hist, hist_range) = display_stats(d, 1 << 18);
@@ -502,20 +476,11 @@ fn worker(sh: Arc<Shared>) {
                 (res, stats)
             })
         });
-        // A crash outside any one layer: the frame keeps its input and counts as failed.
-        let (res, stats) = std::panic::catch_unwind(work).unwrap_or_else(|_| {
-            let plane = src.info.w * src.info.h;
-            let input = Arc::new(src.data[f * plane..(f + 1) * plane].to_vec());
-            (Ok((input, Some(LayerFailure { layer: "Filters".into(), message: "crashed on this frame".into() }))), None)
-        });
-        let extra: usize = store.lock().unwrap().values().map(|e| e.3.len() * 4).sum();
+        // A crash outside any one box: the frame keeps its input and counts as failed.
+        let (res, stats) = std::panic::catch_unwind(work).unwrap_or_else(|_| (Ok((input_or_blank(&job, f), Some(LayerFailure { layer: "Filters".into(), message: "crashed on this frame".into() }))), None));
         let mut st = sh.m.lock().unwrap();
         let Some(r) = st.run.as_mut().filter(|r| r.id == id) else { continue };
         r.in_flight = None;
-        if extra != r.extra {
-            r.extra = extra;
-            r.refit(sh.budget);
-        }
         let mut show = false;
         if let Ok((d, err)) = res {
             if f >= r.keep.0 && f <= r.keep.1 && r.frames[f].is_none() {
@@ -542,8 +507,27 @@ fn worker(sh: Arc<Shared>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::graph::OnDisk;
+    use crate::layers::{ImageInfo, Layer};
+
+    /// For tests of the filters' maths: a list of layers on one image as a line of boxes, worked
+    /// out now, ending at the first failure. The result, or the image if there is none.
+    pub(crate) fn run_list(plane: Plane, info: &ImageInfo, layers: &[Layer], run_slow: bool) -> (Arc<Vec<f32>>, Option<LayerFailure>) {
+        let file = FileId { key: 1, path: Default::default(), version: 0 };
+        let info = ImageInfo { w: plane.w, h: plane.h, channels: vec!["image".into()], channel: 0, ..info.clone() };
+        let mut disk = OnDisk::new();
+        disk.tell_like(&file, &["image".to_string()], &info, 1);
+        disk.hold(&file, "image", 0, &plane);
+        let files: Arc<dyn Files> = Arc::new(disk);
+        let (graph, out) = Graph::of_list(FileSpec::Fixed(file), "image", layers);
+        let (result, failure) = process_output(&Arc::new(graph), &files, None, &out, 0, None, &Stop::never(), run_slow, true).unwrap();
+        match result {
+            Ok(image) => (image.data.to_arc(), failure),
+            Err(_) => (plane.data.to_arc(), failure),
+        }
+    }
 
     #[test]
     fn keeps_the_nearest_frames_with_more_ahead() {

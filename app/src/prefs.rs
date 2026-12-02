@@ -363,34 +363,34 @@ impl App {
         let view = &v["view"];
         let flag = |k: &str| view[k].as_bool();
         if !self.args.list {
-            self.grid = flag("grid").unwrap_or(self.grid);
+            self.browser.grid = flag("grid").unwrap_or(self.browser.grid);
         }
         if self.args.columns.is_none() {
-            self.grid_cols = view["columns"].as_u64().map_or(self.grid_cols, |n| (n as usize).clamp(1, crate::browser::MAX_COLUMNS));
+            self.browser.grid_cols = view["columns"].as_u64().map_or(self.browser.grid_cols, |n| (n as usize).clamp(1, crate::browse::browser::MAX_COLUMNS));
         }
         // "newest_first" from before the Sort choice (30 Nov).
-        self.sort = view["sort"].as_str().and_then(crate::browser::Sort::from_key)
-            .or_else(|| flag("newest_first").filter(|n| *n).map(|_| crate::browser::Sort::Newest))
-            .unwrap_or(self.sort);
+        self.browser.sort = view["sort"].as_str().and_then(crate::browse::browser::Sort::from_key)
+            .or_else(|| flag("newest_first").filter(|n| *n).map(|_| crate::browse::browser::Sort::Newest))
+            .unwrap_or(self.browser.sort);
         if !self.args.recursive {
-            self.recursive = flag("subfolders").unwrap_or(self.recursive);
+            self.browser.recursive = flag("subfolders").unwrap_or(self.browser.recursive);
         }
         self.show_side = flag("side_bar").unwrap_or(self.show_side);
         self.col.open = flag("right_column").unwrap_or(self.col.open);
         let map = |k: &str, family: Family| view[k].as_str().and_then(Colormap::from_key).filter(|c| c.family() == family);
         if self.args.cmap.is_none() {
             if let Some(c) = map("colormap", Family::Sequential) {
-                self.disp.image.cmap = c;
+                self.pic.disp.image.cmap = c;
             }
         }
         if let Some(c) = map("fft_colormap", Family::Sequential) {
-            self.disp.fft.cmap = c;
+            self.pic.disp.fft.cmap = c;
         }
         if let Some(c) = map("residual_colormap", Family::Diverging) {
-            self.disp.image.residual.cmap = c;
+            self.pic.disp.image.residual.cmap = c;
         }
         if let Some(c) = map("fft_residual_colormap", Family::Diverging) {
-            self.disp.fft.residual.cmap = c;
+            self.pic.disp.fft.residual.cmap = c;
         }
         if !self.args.light && flag("dark") == Some(false) {
             self.pal = style::LIGHT;
@@ -434,12 +434,12 @@ impl App {
 
     /// The image's look, as kept for a folder.
     fn look_json(&self) -> Value {
-        let l = &self.disp.image;
+        let l = &self.pic.disp.image;
         json!({"colormap": l.cmap.key(), "black": l.lo_pct, "white": l.hi_pct, "gamma": l.gamma, "log": l.log})
     }
 
     fn apply_look(&mut self, v: &Value) {
-        let l = &mut self.disp.image;
+        let l = &mut self.pic.disp.image;
         if self.args.cmap.is_none() {
             if let Some(c) = v["colormap"].as_str().and_then(Colormap::from_key).filter(|c| c.family() == Family::Sequential) {
                 l.cmap = c;
@@ -470,16 +470,16 @@ impl App {
             "layers": self.layers.saved_json(),
             "folder_looks": looks,
             "view": {
-                "grid": self.grid,
-                "columns": self.grid_cols,
-                "sort": self.sort.key(),
-                "subfolders": self.recursive,
+                "grid": self.browser.grid,
+                "columns": self.browser.grid_cols,
+                "sort": self.browser.sort.key(),
+                "subfolders": self.browser.recursive,
                 "side_bar": self.show_side,
                 "right_column": self.column_setting(),
-                "colormap": self.disp.image.cmap.key(),
-                "fft_colormap": self.disp.fft.cmap.key(),
-                "residual_colormap": self.disp.image.residual.cmap.key(),
-                "fft_residual_colormap": self.disp.fft.residual.cmap.key(),
+                "colormap": self.pic.disp.image.cmap.key(),
+                "fft_colormap": self.pic.disp.fft.cmap.key(),
+                "residual_colormap": self.pic.disp.image.residual.cmap.key(),
+                "fft_residual_colormap": self.pic.disp.fft.residual.cmap.key(),
                 "dark": self.pal.dark,
             },
         });

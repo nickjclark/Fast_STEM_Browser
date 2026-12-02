@@ -291,7 +291,7 @@ fn tiles(model: &PatchModel, channels: &[&[f32]], k: usize, out: &[usize]) -> Ve
             // Set by the rebuilt patch: a few noisy pixels would otherwise flatten it to one grey.
             let (lo, hi) = e.rebuilt.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
             let margin = 0.15 * (hi - lo);
-            [lo - margin, if hi > lo { hi + margin } else { super::engine::flat_top(lo) }]
+            [lo - margin, if hi > lo { hi + margin } else { crate::contrast::flat_top(lo) }]
         })
         .collect();
     let row = |name: &str, pick: fn(&fsb_pca::patch::ExamplePatch) -> &Vec<f32>| -> Vec<Tile> {
@@ -335,7 +335,7 @@ fn sample_patches(img: &Plane, peaks: &[[u32; 2]], side: usize, count: usize, ro
     };
     let mut picked: Vec<Vec<f32>> = (0..n).map(|j| cut(peaks[(2 * j + 1) * peaks.len() / (2 * n.max(1))])).collect();
     let (lo, hi) = picked.iter().flatten().filter(|v| !v.is_nan()).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
-    let range = if hi > lo { [lo, hi] } else { [lo, super::engine::flat_top(lo)] };
+    let range = if hi > lo { [lo, hi] } else { [lo, crate::contrast::flat_top(lo)] };
     picked.iter_mut().flatten().filter(|v| v.is_nan()).for_each(|v| *v = lo);
     TileGroup {
         title: format!("{side} × {side} px"),
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn patches_come_from_the_chosen_level_and_peaks_from_the_input() {
-        use crate::layers::video::process_plane;
+        use crate::layers::video::tests::run_list;
         use crate::layers::{Layer, NoChannels, Registry};
         let p = lattice(160);
         let info = ImageInfo { w: 160, h: 160, ..Default::default() };
@@ -783,7 +783,7 @@ mod tests {
         let mut pca = Layer::new(reg.get("patch_pca").unwrap(), &info);
         pca.params[PATCH] = Value::Num(11.0);
         pca.params[COMPONENTS] = Value::Num(3.0);
-        let run = |pca: &Layer| process_plane(p.clone(), &info, &[blur.clone(), pca.clone()], &NoChannels, &Stop::never(), true, true).unwrap().0;
+        let run = |pca: &Layer| run_list(p.clone(), &info, &[blur.clone(), pca.clone()], true).0;
         // By default the patches come from the original: the blur only guides the peak search.
         assert_eq!(pca.params[SOURCE], Value::Choice(0));
         let from_original = run(&pca);
@@ -791,7 +791,7 @@ mod tests {
         let mut from_blur = pca.clone();
         from_blur.params[SOURCE] = Value::Choice(1);
         let blurred = run(&from_blur);
-        let only_blurred = process_plane(p.clone(), &info, &[blur.clone()], &NoChannels, &Stop::never(), true, true).unwrap().0;
+        let only_blurred = run_list(p.clone(), &info, &[blur.clone()], true).0;
         let alone = PatchPca::default();
         let mut direct = None;
         let (stop, progress, note, slow) = (Stop::never(), AtomicU32::new(0), Mutex::new(None), Mutex::new(SlowReport::default()));

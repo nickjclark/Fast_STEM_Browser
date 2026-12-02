@@ -48,7 +48,7 @@ pub(crate) mod args {
         "--bench", "--bench-4d", "--bench-layers", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
         "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
         "--offscreen", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
-        "--columns", "--size",
+        "--columns", "--size", "--unpaced",
     ];
 
     pub(crate) const HELP_NOTE: &str = "";
@@ -66,10 +66,10 @@ pub(crate) mod args {
 }
 
 pub(crate) mod trace {
-    use fsb_engine::layers::engine::Published;
+    use crate::filters::asking::Arrived;
 
     pub(crate) fn sent(_: impl FnOnce() -> u64, _: bool) {}
-    pub(crate) fn got(_: &Published, _: u64) {}
+    pub(crate) fn got(_: &Arrived, _: u64) {}
     pub(crate) fn preview_drawn(_: u64) {}
     pub(crate) fn on_card(_: u64) {}
     pub(crate) fn image_drawn(_: u64) {}

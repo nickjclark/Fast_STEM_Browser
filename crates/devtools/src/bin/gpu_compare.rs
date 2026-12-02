@@ -5,7 +5,8 @@
 
 use std::time::Instant;
 
-use fsb_engine::layers::{Stop, dsp, spectral};
+use fsb_engine::fft;
+use fsb_engine::layers::{Stop, dsp};
 use eframe::egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 
@@ -255,8 +256,8 @@ fn main() {
     println!("(GPU FFT there and back: largest error {err:.3} on values around 1000)");
     let cpu = median((0..5).map(|_| {
         let t = Instant::now();
-        let s = spectral::rfft2(&img, n, n, &st).unwrap();
-        std::hint::black_box(spectral::irfft2(s, n, n, &st).unwrap());
+        let s = fft::rfft2(&img, n, n, &st).unwrap();
+        std::hint::black_box(fft::irfft2(s, n, n, &st).unwrap());
         t.elapsed().as_secs_f64() * 1e3
     }).collect());
     println!("FFT forward + inverse: GPU work {gpu:.1} ms, with copies {:.1} ms; CPU {cpu:.1} ms", gpu + up + down);

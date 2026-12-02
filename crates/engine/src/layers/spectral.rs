@@ -11,148 +11,12 @@
 //! the edge and everything else is reflected. One filter pass then refines the border, a second
 //! gives the result, and the border is cropped off.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
-
 use rayon::prelude::*;
 use realfft::num_complex::Complex;
-use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
-use rustfft::{Fft, FftPlanner};
 
-use super::dsp::{Res, crop, on_fft_threads, transpose, zeros};
+use super::dsp::{Res, crop, zeros};
 use super::{Cancelled, Stop};
-
-pub(crate) type C = Complex<f32>;
-
-struct Plans {
-    r2c: Arc<dyn RealToComplex<f32>>,
-    c2r: Arc<dyn ComplexToReal<f32>>,
-}
-
-fn real_plan(n: usize) -> Arc<Plans> {
-    type Store = (RealFftPlanner<f32>, HashMap<usize, Arc<Plans>>);
-    static P: OnceLock<Mutex<Store>> = OnceLock::new();
-    let mut g = P.get_or_init(|| Mutex::new((RealFftPlanner::new(), HashMap::new()))).lock().unwrap();
-    if let Some(p) = g.1.get(&n) {
-        return p.clone();
-    }
-    let p = Arc::new(Plans { r2c: g.0.plan_fft_forward(n), c2r: g.0.plan_fft_inverse(n) });
-    g.1.insert(n, p.clone());
-    p
-}
-
-pub(crate) fn complex_plan(n: usize, inverse: bool) -> Arc<dyn Fft<f32>> {
-    type Store = (FftPlanner<f32>, HashMap<(usize, bool), Arc<dyn Fft<f32>>>);
-    static P: OnceLock<Mutex<Store>> = OnceLock::new();
-    let mut g = P.get_or_init(|| Mutex::new((FftPlanner::new(), HashMap::new()))).lock().unwrap();
-    if let Some(p) = g.1.get(&(n, inverse)) {
-        return p.clone();
-    }
-    let p = if inverse { g.0.plan_fft_inverse(n) } else { g.0.plan_fft_forward(n) };
-    g.1.insert((n, inverse), p.clone());
-    p
-}
-
-/// The non-redundant half of a 2-D FFT of a real image, stored as `kx * h + ky` with
-/// kx in 0..=w/2 and ky in 0..h (above h/2 meaning negative frequencies).
-#[derive(Clone)]
-pub struct Spectrum {
-    pub nx: usize,
-    pub h: usize,
-    pub data: Vec<C>,
-}
-
-fn columns(a: &mut [C], h: usize, inverse: bool, stop: &Stop) -> Res<()> {
-    let f = complex_plan(h, inverse);
-    a.par_chunks_mut(h).try_for_each_init(
-        || vec![C::new(0.0, 0.0); f.get_inplace_scratch_len()],
-        |s, row| {
-            stop.check()?;
-            f.process_with_scratch(row, s);
-            Ok::<(), Cancelled>(())
-        },
-    )
-}
-
-pub fn rfft2(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Spectrum> {
-    on_fft_threads(|| rfft2_here(src, w, h, stop))
-}
-
-fn rfft2_here(src: &[f32], w: usize, h: usize, stop: &Stop) -> Res<Spectrum> {
-    let nx = w / 2 + 1;
-    let p = real_plan(w);
-    let mut rows = zeros::<C>(nx * h);
-    rows.par_chunks_mut(nx).enumerate().try_for_each_init(
-        || (vec![0f32; w], vec![C::new(0.0, 0.0); p.r2c.get_scratch_len()]),
-        |(t, s), (y, o)| {
-            stop.check()?;
-            t.copy_from_slice(&src[y * w..(y + 1) * w]);
-            p.r2c.process_with_scratch(t, o, s).expect("fft sizes");
-            Ok::<(), Cancelled>(())
-        },
-    )?;
-    let mut data = transpose(&rows, nx, h);
-    drop(rows);
-    columns(&mut data, h, false, stop)?;
-    Ok(Spectrum { nx, h, data })
-}
-
-/// As [`rfft2`], for a `w` x `h` image placed in the middle of an `n` x `n` square of zeros. Rows
-/// that are all zero are skipped.
-pub fn rfft2_padded(src: &[f32], w: usize, h: usize, n: usize, stop: &Stop) -> Res<Spectrum> {
-    on_fft_threads(|| rfft2_padded_here(src, w, h, n, stop))
-}
-
-fn rfft2_padded_here(src: &[f32], w: usize, h: usize, n: usize, stop: &Stop) -> Res<Spectrum> {
-    let nx = n / 2 + 1;
-    let (x0, y0) = ((n - w) / 2, (n - h) / 2);
-    let p = real_plan(n);
-    let mut rows = zeros::<C>(nx * n);
-    rows[y0 * nx..(y0 + h) * nx].par_chunks_mut(nx).enumerate().try_for_each_init(
-        || (vec![0f32; n], vec![C::new(0.0, 0.0); p.r2c.get_scratch_len()]),
-        |(t, s), (y, o)| {
-            stop.check()?;
-            t.fill(0.0);
-            t[x0..x0 + w].copy_from_slice(&src[y * w..(y + 1) * w]);
-            p.r2c.process_with_scratch(t, o, s).expect("fft sizes");
-            Ok::<(), Cancelled>(())
-        },
-    )?;
-    let mut data = transpose(&rows, nx, n);
-    drop(rows);
-    columns(&mut data, n, false, stop)?;
-    Ok(Spectrum { nx, h: n, data })
-}
-
-pub fn irfft2(sp: Spectrum, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
-    on_fft_threads(|| irfft2_here(sp, w, h, stop))
-}
-
-fn irfft2_here(mut sp: Spectrum, w: usize, h: usize, stop: &Stop) -> Res<Vec<f32>> {
-    let nx = sp.nx;
-    columns(&mut sp.data, h, true, stop)?;
-    let mut rows = transpose(&sp.data, h, nx);
-    drop(sp);
-    let p = real_plan(w);
-    let g = 1.0 / (w * h) as f32;
-    let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(w).zip(rows.par_chunks_mut(nx)).try_for_each_init(
-        || vec![C::new(0.0, 0.0); p.c2r.get_scratch_len()],
-        |s, (o, r)| {
-            stop.check()?;
-            r[0].im = 0.0;
-            if w % 2 == 0 {
-                r[nx - 1].im = 0.0;
-            }
-            p.c2r.process_with_scratch(r, o, s).expect("fft sizes");
-            for v in o.iter_mut() {
-                *v *= g;
-            }
-            Ok::<(), Cancelled>(())
-        },
-    )?;
-    Ok(out)
-}
+use crate::fft::{self, C, Spectrum, irfft2, rfft2};
 
 /// Mean power at each spatial frequency, from a Hann-windowed central crop of up to 1024 px, so
 /// that the highest frequencies are in it whatever the image size. Returns frequencies in
@@ -211,9 +75,9 @@ fn smooth_spectrum(src: &[f32], w: usize, h: usize) -> Spectrum {
     let nx = w / 2 + 1;
     let mut d: Vec<f32> = (0..w).map(|x| src[(h - 1) * w + x] - src[x]).collect();
     let mut dk = vec![C::new(0.0, 0.0); nx];
-    real_plan(w).r2c.process(&mut d, &mut dk).expect("fft sizes");
+    fft::real_plan(w).r2c.process(&mut d, &mut dk).expect("fft sizes");
     let mut ek: Vec<C> = (0..h).map(|y| C::new(src[y * w + w - 1] - src[y * w], 0.0)).collect();
-    complex_plan(h, false).process(&mut ek);
+    fft::complex_plan(h, false).process(&mut ek);
     let turn = |k: usize, n: usize| {
         let a = std::f64::consts::TAU * k as f64 / n as f64;
         (a.cos(), a.sin())

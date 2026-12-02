@@ -4,11 +4,15 @@
 //!
 //! Folders are searched (with subfolders) for square images. Online-only files are never opened.
 
+// The list of layers on one image, asked of the engine: shared with the engine's tests.
+#[path = "../../../engine/tests/list_engine/mod.rs"]
+mod list_engine;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::engine::{DEFAULT_BUDGET, Engine, Published, Source, ViewHint};
+use list_engine::{DEFAULT_BUDGET, Engine, Published, Source, ViewHint};
 use fsb_engine::layers::{ImageInfo, Kind, Layer, Plane, Registry, Value};
 use serde_json::json;
 

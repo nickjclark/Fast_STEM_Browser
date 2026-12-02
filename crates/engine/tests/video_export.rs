@@ -41,7 +41,7 @@ fn request(file: &Path, out: &Path, filtered: bool) -> Request {
     let l = fsb_engine::loader::read_file(file, 0).unwrap();
     let info = ImageInfo { w: l.meta.w, h: l.meta.h, scale: l.meta.scale, unit: l.meta.unit.clone(), channels: l.meta.channels.clone(), channel: 0, timing: l.meta.timing.clone() };
     let layers = if filtered { vec![Layer::new(Registry::builtin().get("gaussian").unwrap(), &info)] } else { Vec::new() };
-    Request {
+    let mut r = Request {
         path: out.to_path_buf(),
         if_exists: IfExists::Refuse,
         format: Format::Png,
@@ -54,13 +54,18 @@ fn request(file: &Path, out: &Path, filtered: bool) -> Request {
         nframes: l.nframes,
         info,
         data: l.data.clone(),
-        layers,
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: Vec::new(),
-        look: Look { colormap: fsb_engine::Colormap::INFERNO, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) },
+        look: Look::at_percentiles(fsb_engine::Colormap::INFERNO, 1.0, 0.5, 99.5, true),
         threads: 2,
         made: None,
         pixel_size: None,
-    }
+    };
+    r.set_list(&layers);
+    r
 }
 
 fn options(format: VideoFormat, from: usize, to: usize, step: usize) -> VideoOptions {
@@ -136,7 +141,8 @@ fn a_video_with_a_bin_is_at_the_binned_size() {
     write_series(&file);
     let out = d.join("out.gif");
     let mut r = request(&file, &out, true);
-    r.layers = vec![Layer::new(Registry::builtin().get("bin").unwrap(), &r.info)];
+    let bin = Layer::new(Registry::builtin().get("bin").unwrap(), &r.info);
+    r.set_list(&[bin]);
     run(&r, &options(VideoFormat::Gif, 0, 1, 1)).unwrap();
     let (frames, size, _) = read_gif(&out);
     assert_eq!((frames.len(), size), (2, ((W / 2) as u16, (H / 2) as u16)));
@@ -248,9 +254,12 @@ fn video_speed() {
         nframes: n,
         info,
         data: Arc::new(data),
-        layers: Vec::new(),
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: Vec::new(),
-        look: Look { colormap: fsb_engine::Colormap::INFERNO, lo: 0.0, hi: 0.0, gamma: 1.0, scale_bar: true, percentiles: Some((0.5, 99.5)) },
+        look: Look::at_percentiles(fsb_engine::Colormap::INFERNO, 1.0, 0.5, 99.5, true),
         threads: (threads / 2).max(1),
         made: Some("speed".into()),
         pixel_size: None,

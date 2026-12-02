@@ -23,9 +23,9 @@
 
 use rayon::prelude::*;
 
+use crate::fft;
 use crate::task::Stop;
 use crate::layers::fft_view::{Grid, Padding, Window};
-use crate::layers::spectral;
 use crate::measure::Scale;
 
 /// A pair of reciprocal basis vectors.
@@ -143,7 +143,7 @@ impl FftMap {
                 *o = (t / (bin * bin) as f64) as f32 * wx[x] * wy[y];
             }
         });
-        let sp = spectral::rfft2_padded(&src, bw, bh, n, stop).map_err(|_| "stopped".to_string())?;
+        let sp = fft::rfft2_padded(&src, bw, bh, n, stop).map_err(|_| "stopped".to_string())?;
         drop(src);
         let half = (n / 2) as isize;
         let norm = 1.0 / (bw * bh) as f32;

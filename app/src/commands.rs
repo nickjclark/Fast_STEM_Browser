@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Key, Modifiers, RichText};
 
-use crate::{App, save_ui, style};
+use crate::{App, out::save_ui, style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Command {
@@ -159,7 +159,7 @@ impl App {
             Command::Back => "Back",
             Command::Forward => "Forward",
             Command::Up => "Up",
-            Command::PlayPause if self.playing => "Pause",
+            Command::PlayPause if self.pic.playing => "Pause",
             Command::PlayPause => "Play",
             Command::PrevFrame => "Previous frame",
             Command::NextFrame => "Next frame",
@@ -172,7 +172,7 @@ impl App {
     fn ticked(&self, c: Command) -> Option<bool> {
         match c {
             Command::KeepLayers => Some(self.layers.follow.on),
-            Command::Tick => Some(self.sel_entry().is_some_and(|e| self.ticked.contains(&e.path))),
+            Command::Tick => Some(self.sel_entry().is_some_and(|e| self.browser.ticked.contains(&e.path))),
             _ => None,
         }
     }
@@ -186,15 +186,15 @@ impl App {
     pub(crate) fn can(&self, c: Command) -> bool {
         match c {
             Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers => true,
-            Command::Refresh => self.folder.is_some(),
+            Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
-            Command::UntickAll | Command::Batch => !self.ticked.is_empty(),
+            Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
             Command::Save | Command::ExportTiff | Command::ExportPng => !self.save.busy() && self.shown_for_save().is_some(),
             Command::Fit | Command::ActualPixels | Command::ExportFigure => self.shown.is_some(),
             Command::NextChannel => self.shown.as_ref().is_some_and(|s| s.meta.channels.len() > 1),
-            Command::Back => !self.back.is_empty() || self.from.is_some(),
-            Command::Forward => !self.forward.is_empty(),
-            Command::Up => self.can_up(),
+            Command::Back => self.browser.can_back(),
+            Command::Forward => self.browser.can_forward(),
+            Command::Up => self.browser.can_up(),
             Command::PlayPause | Command::PrevFrame | Command::NextFrame | Command::ExportVideo => self.video_frames().is_some(),
             Command::Undo => self.can_undo(false),
             Command::Redo => self.can_undo(true),
@@ -206,11 +206,11 @@ impl App {
             return;
         }
         match c {
-            Command::OpenFolder => self.pick_folder(),
-            Command::OpenFile => self.pick_file(),
+            Command::OpenFolder => self.browser.pick_folder(&self.ctx),
+            Command::OpenFile => self.browser.pick_file(&self.ctx),
             Command::TypePath => {
                 self.show_side = true;
-                self.focus_path = true;
+                self.browser.focus_path = true;
             }
             Command::Refresh => self.reload(),
             Command::Save => self.open_save(save_ui::Kind::Hspy),
@@ -226,14 +226,14 @@ impl App {
             Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
             Command::Tick => {
                 if let Some(p) = self.sel_entry().map(|e| e.path.clone()) {
-                    self.toggle_tick(p);
+                    self.browser.toggle_tick(p);
                 }
             }
             Command::Batch => self.open_batch(),
             Command::UntickAll => {
-                self.ticked.clear();
-                self.only_ticked = false;
-                self.reorder_keeping_selection();
+                self.browser.ticked.clear();
+                self.browser.only_ticked = false;
+                self.browser.reorder_keeping_selection();
             }
             Command::KeyboardShortcuts => self.show_keys = true,
             Command::CopyDiagnostics => ctx.copy_text(self.diagnostics()),
@@ -241,11 +241,11 @@ impl App {
             Command::Back => self.go_back(),
             Command::Forward => self.go_forward(),
             Command::Up => self.go_up(),
-            Command::PlayPause => self.playing = !self.playing,
+            Command::PlayPause => self.pic.playing = !self.pic.playing,
             Command::PrevFrame | Command::NextFrame => {
                 let n = self.video_frames().unwrap_or(1);
-                self.playing = false;
-                self.frame = (self.frame + if c == Command::NextFrame { 1 } else { n - 1 }) % n;
+                self.pic.playing = false;
+                self.pic.frame = (self.pic.frame + if c == Command::NextFrame { 1 } else { n - 1 }) % n;
             }
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),

@@ -282,6 +282,11 @@ impl Session {
         }
     }
 
+    /// Nothing is being read, prepared or made in the background.
+    pub fn settled(&self) -> bool {
+        self.reading.is_none() && self.prep_job.is_none() && self.twin_job.is_none() && self.totals_job.is_none() && self.premaking.is_none() && self.comp_job.is_none() && self.ssb_job.is_none() && self.guess_job.is_none() && self.again.is_empty()
+    }
+
     /// Stop everything running, at once: the file is being left.
     pub fn stop_all(&mut self) {
         if let Some(j) = self.reading.take() {

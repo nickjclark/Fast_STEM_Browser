@@ -56,7 +56,7 @@ Options:
 
 On Windows, when Vulkan offers a separate graphics card the viewer sets up only Vulkan, which
 starts 0.2 s sooner than setting up DirectX 12 too; it draws on the same card either way.
-Otherwise, and with `--integrated` or `--software`, both are set up as before. Setting
+Otherwise, and with `--integrated` or `--software`, both are set up. Setting
 `WGPU_BACKEND=dx12` before starting it uses DirectX 12 instead.
 
 On Windows, started from a Command Prompt or PowerShell, the text comes after the next prompt,
@@ -786,8 +786,9 @@ alone, to the clipboard.
   offered for any data that isn't 32-bit float already; `uint16, scaled` (the data's range spread over 0 to 65535) for data
   that isn't 8- or 16-bit already. The loss is the rounding error (root mean square) as a share of
   the image's spread of values, estimated from a sample of the frame shown (scaled to 16 bits, a
-  series uses the range of every frame, so it can lose more than shown). **PNG** and the clipboard use the colour map and contrast
-  on screen and the current frame. PNG can have a scale bar, drawn as on screen (below).
+  series uses the range of every frame, so it can lose more than shown). **PNG** and the clipboard use the colour map, contrast,
+  gamma and scale (linear or log) on screen and the current frame; Strain's strains and rotation
+  keep their own map, centred on zero. PNG can have a scale bar, drawn as on screen (below).
 - **The window keeps working.** A bar at the bottom shows progress and has Cancel. A cancelled
   save leaves nothing behind. Each output keeps the files it has already written, and says how
   many ("Cancelled (3 of 8 saved)").
@@ -845,6 +846,10 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
 
 - They show what the pane shows: its view, colour map, min, max, gamma, Normal or Log, Cartesian
   or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
+- What the selected filter draws is in them too: the FFT peak mask's apertures and moiré crosses
+  (not the removed apertures, which are crossed through on screen), the FFT filter's darkened
+  parts and rings unless hidden, and Strain (GPA)'s reference area. A log-polar FFT has none of
+  these, as on screen.
 - **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
   the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
 - **Copy image** copies the image in the main area alone, as on screen, with its scale bar: for a
@@ -1175,10 +1180,13 @@ changed.
 - Slow filters such as Patch-PCA have Run or Stop, and their progress, in the row.
 - The **eye** switches a filter off and on.
 - **Drag** a filter up or down to change the order. A line shows where it will land.
+- Mask's Apply to, Blend's With and Patch-PCA's Patches from name a filter below (or the
+  original), and keep reading that filter when filters are moved or switched off. Moved below the
+  filter it reads, or with that filter deleted, it reads its own input instead.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
 - **List or Nodes**, at the top: the same stack as boxes, the original at the bottom and the
-  result at the top. A wire on the left runs from each level a filter also reads (Mask's Apply
+  result at the top. A wire on the left runs from each box a filter also reads (Mask's Apply
   to, Blend's With, Patch-PCA's Patches from) into that filter. Click a box to select it, as a
   row; the eye and × work as in the list. The selected filter's main settings are under the
   boxes. Filters are moved in the list.
@@ -1235,8 +1243,8 @@ using, with their settings and on/off state.
 | | Sobel edges | None | Edge strength |
 | | Local entropy | Window size; square, circular or Gaussian-weighted; 32–256 grey levels | Shannon entropy in the window |
 | Channels | Channel mix | A weight for each channel of the file | Weighted sum of the filter below and the file's other channels. Only offered for files with several channels |
-| Combine | Mask | Apply to (a level of the stack: the original by default); Threshold, in % of the range, or Auto; Softness (%); Keep: Bright or Dark; Strength | Keeps the level chosen where the filter below is bright (or dark) and takes the rest away, by Strength. The filter below decides, so a blurred copy can mask the original: Gaussian, then Mask applied to the original. Auto splits the values in two (Otsu) |
-| | Blend | With (a level of the stack: the original by default); Amount | Mixes the filter below with the level chosen: Amount 0 is the filter below, 1 that level. With the original, how much of a filter to keep |
+| Combine | Mask | Apply to (the original or a filter below: the original by default); Threshold, in % of the range, or Auto; Softness (%); Keep: Bright or Dark; Strength | Keeps the level chosen where the filter below is bright (or dark) and takes the rest away, by Strength. The filter below decides, so a blurred copy can mask the original: Gaussian, then Mask applied to the original. Auto splits the values in two (Otsu) |
+| | Blend | With (the original or a filter below: the original by default); Amount | Mixes the filter below with the image chosen: Amount 0 is the filter below, 1 that image. With the original, how much of a filter to keep |
 | Size | Crop | Left, Top, Width, Height (pixels) | Keeps a rectangle of the image. A new crop keeps the whole image |
 | | Bin | Factor (2 to 16) | Averages blocks of factor × factor pixels: the image smaller by the factor, its pixels larger. A part block at the right or bottom edge is left out |
 | | Rotate | Angle (degrees, anticlockwise) | Turns the image and keeps the largest upright rectangle inside it, so no empty corners. Quarter turns move pixels exactly; other angles are interpolated (bicubic) |

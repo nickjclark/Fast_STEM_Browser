@@ -1,0 +1,127 @@
+//! A Filters list in a graph: its line of boxes as a list of layers, for what carries a list
+//! elsewhere (undo, Keep filters, a batch save), and how a row's change of Output moves the wire
+//! it leaves by.
+
+use std::sync::Arc;
+
+use super::data::DataKind;
+use super::def::FilterBox;
+use super::graph::{BoxId, Graph, InRef, Node, OutRef, What};
+use crate::layers::{Filter, ImageInfo, Kind, Layer, Params, Value};
+
+/// The filter a box holds.
+fn filter_of(node: &Node) -> Option<&Arc<dyn Filter>> {
+    match &node.what {
+        What::Box(def) => def.as_filter(),
+        What::File(_) => None,
+    }
+}
+
+/// Where among a filter's settings its "With", "Apply to" or "Patches from" is, if it has one.
+fn level_setting(f: &Arc<dyn Filter>) -> Option<usize> {
+    f.params(&ImageInfo::default()).iter().position(|d| matches!(d.kind, Kind::Level))
+}
+
+impl Graph {
+    /// The input a list follows back through a box.
+    pub fn main_in(&self, id: BoxId) -> Option<InRef> {
+        let What::Box(def) = &self.node(id)?.what else { return None };
+        let main = def.inputs().into_iter().nth(def.main_input()?)?;
+        Some(InRef { node: id, input: main.key })
+    }
+
+    /// The input of a filter's box that its "With", "Apply to" or "Patches from" reads, if it has
+    /// one. With no wire into it the filter reads its own input.
+    pub fn second_in(&self, id: BoxId) -> Option<InRef> {
+        let What::Box(def) = &self.node(id)?.what else { return None };
+        def.inputs().iter().any(|i| i.key == FilterBox::SECOND).then_some(InRef { node: id, input: FilterBox::SECOND })
+    }
+
+    /// The list ending at `end` as layers: the route back from it, each row a layer with its
+    /// box's number. A "With", "Apply to" or "Patches from" setting says what the box's wire
+    /// says: the level the wire comes from, counted as the list counts levels (0 the original, k
+    /// after the k-th row that is on; a row switched off gives the level it passes on). With no
+    /// wire the filter reads its own input, and the setting says so. [`Graph::add_chain`] makes
+    /// the boxes and wires back from such a list.
+    pub fn list(&self, end: &OutRef) -> Vec<Layer> {
+        let route = self.route(end);
+        // What the list starts from and each row's output so far, with the level it is.
+        let mut levels: Vec<(OutRef, usize)> = route.start.iter().map(|o| (o.clone(), 0)).collect();
+        let mut on = 0;
+        let mut out = Vec::with_capacity(route.rows.len());
+        for row in &route.rows {
+            let Some(node) = self.node(row.node) else { continue };
+            let Some(f) = filter_of(node) else { continue };
+            let mut params = node.v.clone();
+            if let Some(at) = level_setting(f).filter(|at| *at < params.len()) {
+                let level = match self.second_in(row.node).and_then(|i| self.wires_into(i).first().map(|w| w.from.clone())) {
+                    // A wire from somewhere that isn't a level of this list leaves the setting be.
+                    Some(from) => levels.iter().find(|l| l.0 == from).map(|l| l.1),
+                    // Its own input: any level from the one just below it up.
+                    None => Some(params[at].choice().max(on)),
+                };
+                if let Some(level) = level {
+                    params[at] = Value::Choice(level);
+                }
+            }
+            out.push(Layer { id: node.id.0, filter: f.clone(), params, on: node.on });
+            on += node.on as usize;
+            levels.push((OutRef { node: row.node, output: row.leaves_by.clone() }, on));
+        }
+        out
+    }
+
+    /// After a change to a row's settings: the row leaves by the output its settings choose
+    /// (Bragg's and Strain's Output), so the next row reads that one. When the row is the list's
+    /// last, the list's end moves instead: gives the new end.
+    pub fn leave_by_choice(&mut self, end: &OutRef, id: BoxId) -> Option<OutRef> {
+        let route = self.route(end);
+        let at = route.rows.iter().position(|row| row.node == id)?;
+        let node = self.node(id)?;
+        let What::Box(def) = &node.what else { return None };
+        let outs = def.outputs(&node.v, &[]);
+        let key = outs.get(def.default_output(&node.v)).or(outs.first()).map(|o| o.key.clone())?;
+        if key == route.rows[at].leaves_by {
+            return None;
+        }
+        let out = OutRef { node: id, output: key };
+        match route.rows.get(at + 1).map(|next| self.main_in(next.node)) {
+            Some(Some(next)) => drop(self.connect(out, DataKind::Image, next)),
+            Some(None) => {}
+            None => return Some(out),
+        }
+        None
+    }
+
+    /// Wires a row's second input to the level `level` names, as [`Graph::add_chain`] does for a
+    /// list of layers: 0 the list's start, k the output of the k-th row below it that is on. A
+    /// level that isn't below the row is its own input: no wire.
+    pub fn wire_level(&mut self, end: &OutRef, id: BoxId, level: usize) {
+        let Some(to) = self.second_in(id) else { return };
+        let route = self.route(end);
+        let below = route.rows.iter().take_while(|row| row.node != id).filter(|row| self.node(row.node).is_some_and(|n| n.on));
+        let levels: Vec<OutRef> = route.start.iter().cloned().chain(below.map(|row| OutRef { node: row.node, output: row.leaves_by.clone() })).collect();
+        self.disconnect(to, 0);
+        if level + 1 < levels.len() {
+            let made = self.connect(levels[level].clone(), DataKind::Image, to);
+            debug_assert!(made.is_ok(), "a wire from a lower row was refused");
+        }
+    }
+
+    /// Changes a row's settings in the list ending at `end` as the Filters panel does: the row
+    /// leaves by the output its settings choose. Gives the list's end, which moves if the last
+    /// row's output does.
+    pub fn set_row(&mut self, end: &OutRef, id: BoxId, v: Params) -> OutRef {
+        self.set(id, v);
+        self.leave_by_choice(end, id).unwrap_or_else(|| end.clone())
+    }
+}
+
+impl Graph {
+    /// A graph with one file box and a Filters list on its output `channel`: the list's end.
+    pub fn of_list(file: super::graph::FileSpec, channel: &str, layers: &[Layer]) -> (Graph, OutRef) {
+        let (mut g, id) = Graph::of_file(file);
+        let end = g.add_chain(OutRef::new(id, channel), layers);
+        (g, end)
+    }
+}

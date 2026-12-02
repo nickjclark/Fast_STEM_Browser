@@ -1,0 +1,947 @@
+//! The Layers section of the inspector, and what connects it to the image view. The stack and
+//! all image work live in `fsb_engine::layers`; this file only draws controls and shows results.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use fsb_engine::graph::{BoxId, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
+use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::layers::video::{self, Video};
+use fsb_engine::layers::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
+use fsb_engine::loader::Loaded;
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
+
+use crate::picture::compare::{Compare, Probe, Shows, ViewMode, Which, probe_for_level};
+use crate::{Args, picture::view};
+
+pub(crate) mod asking;
+pub(crate) mod follow;
+mod bragg_ui;
+mod controls;
+pub(crate) mod filter_ui;
+mod crop_ui;
+mod gpa_ui;
+mod nodes;
+mod recipes;
+mod results;
+mod rows;
+mod section;
+mod settings;
+mod step;
+pub(crate) mod saved;
+#[cfg(feature = "dev")]
+pub(crate) mod scripts;
+pub(crate) mod tool_plots;
+mod layer_tools;
+pub(crate) mod layer_views;
+
+use asking::{Asking, Profiles, Sent, Source};
+
+/// Which of a layer's settings to draw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Show {
+    /// Everything, as in its window.
+    All,
+    /// The one or two in the layer's row.
+    Main,
+    /// The rest, in the settings bar under the main view, side by side.
+    Bar,
+}
+
+/// What was done to a setting this frame: its value changed, it is being dragged, or it was let
+/// go (a click is let go at once). Every control returns one, and `|=` adds them up.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Touched {
+    pub changed: bool,
+    pub dragging: bool,
+    pub released: bool,
+}
+
+impl Touched {
+    /// A value set in one go, as by a click: changed and let go.
+    pub(crate) const SET: Touched = Touched { changed: true, dragging: false, released: true };
+}
+
+impl std::ops::BitOrAssign for Touched {
+    fn bitor_assign(&mut self, o: Touched) {
+        self.changed |= o.changed;
+        self.dragging |= o.dragging;
+        self.released |= o.released;
+    }
+}
+
+/// Width of each setting in the settings bar.
+const BAR_CELL: f32 = 230.0;
+/// The settings bar's plots are no wider than this.
+const BAR_PLOT: f32 = 620.0;
+
+/// The Original row at the bottom of the list: the file's own image. Layer ids start at 1.
+pub const ORIGINAL: u64 = 0;
+
+/// Marks results so their GPU copies are never confused with images from files.
+const RESULT_BIT: u64 = 1 << 63;
+
+/// The latest quick result, drawn over the image.
+struct Preview {
+    plane: Plane,
+    rect: [usize; 4],
+    step: usize,
+    version: u64,
+    stats: Stats,
+}
+
+/// A finished frame of a video, on screen.
+struct VideoFrame {
+    frame: usize,
+    data: Arc<Vec<f32>>,
+    version: u64,
+    /// A smaller copy to draw, if the frame is over the graphics card's texture limit.
+    reduced: Option<ReducedFrame>,
+}
+
+struct ReducedFrame {
+    data: Arc<Vec<f32>>,
+    w: usize,
+    h: usize,
+    step: usize,
+}
+
+
+/// Values behind the contrast limits and the histogram.
+#[derive(Clone)]
+pub struct Stats {
+    pub sorted: Arc<Vec<f32>>,
+    pub hist: Arc<Vec<u32>>,
+    pub hist_range: (f32, f32),
+}
+
+impl Stats {
+    pub fn percentile(&self, p: f64) -> f32 {
+        fsb_engine::contrast::percentile(&self.sorted, p)
+    }
+    /// The percentile of a value.
+    pub fn percent_of(&self, v: f32) -> f32 {
+        if self.sorted.len() < 2 {
+            return 0.0;
+        }
+        let i = self.sorted.partition_point(|x| *x < v).min(self.sorted.len() - 1);
+        100.0 * i as f32 / (self.sorted.len() - 1) as f32
+    }
+    fn of(l: &Loaded) -> Self {
+        Stats { sorted: Arc::new(l.sorted.clone()), hist: Arc::new(l.hist.clone()), hist_range: l.hist_range }
+    }
+}
+
+pub struct LayerPanel {
+    /// Works out what is asked of a file's recipe, in the background.
+    pub engine: Engine,
+    /// What is asked about the image on screen, as last made (`asking.rs`).
+    asking: RefCell<Option<Arc<Asking>>>,
+    /// The latest requests sent, newest first: results are read by the request they answer.
+    sent: Vec<Arc<Sent>>,
+    /// The radial FFT of a row's input, for its plot.
+    profiles: Arc<Profiles>,
+    pub reg: Registry,
+    /// One recipe per file, by file key: the file's box, and each channel's filters as a line of
+    /// boxes from it. Read and changed through the functions in `recipes.rs`.
+    recipes: HashMap<u64, Recipe>,
+    /// Each file's channel keys in its recipe, in the channels' order.
+    keys: HashMap<u64, Vec<String>>,
+    /// The one selected layer, whose row is open.
+    selected: Option<u64>,
+    /// The layers selected when there are several. Their settings aren't shown.
+    several: Vec<u64>,
+    /// Where a Shift-click extends from.
+    anchor: Option<u64>,
+    /// The Original row is selected: the file's own image is on screen.
+    original: bool,
+    /// The stack shown as nodes instead of the list.
+    nodes: bool,
+    /// Where the open row's settings are, so that a click there doesn't count as empty space.
+    open_area: Option<Rect>,
+    before: bool,
+    source: Option<Arc<Source>>,
+    /// Full-resolution result on screen, and the one still being copied to the GPU.
+    full: Option<Arc<Loaded>>,
+    full_stats: Option<Stats>,
+    pending: Option<Arc<Loaded>>,
+    /// The pending result has been handed to the GPU copier.
+    offered: bool,
+    preview: Option<Preview>,
+    raw_stats: Option<((u64, usize, u64), Stats)>,
+    version: u64,
+    /// The stack changed and has to be sent to the engine.
+    dirty: bool,
+    dragging_slider: bool,
+    released: bool,
+    /// An arrow key is held down on a setting (`nudge_held`).
+    nudging: bool,
+    /// Each Patch-PCA filter's left-out list as last taken from a refit (`refit_left_out`).
+    left_out_taken: HashMap<u64, Vec<usize>>,
+    view: Option<OnScreen>,
+    errors: HashMap<u64, String>,
+    notes: HashMap<u64, String>,
+    waiting_full: bool,
+    drag_row: Option<u64>,
+    start_with: Vec<String>,
+    /// Layers saved last time, waiting for their image.
+    waiting: Option<saved::Waiting>,
+    /// The view to start in once a layer is selected (`--view`).
+    start_view: Option<String>,
+    /// Processes whole videos in the background.
+    video: Video,
+    /// The background run's key: the list's end on every frame of the file (`Asking::whole`).
+    video_key: Option<u64>,
+    video_frame: Option<VideoFrame>,
+    video_version: u64,
+    /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
+    source_stale: bool,
+    /// Boxes that run on Run to start at the next chance.
+    slow_want: HashSet<BoxId>,
+    /// The request each such box was last started for, and on which frame.
+    slow_issued: HashMap<BoxId, u64>,
+    slow_frame: HashMap<BoxId, usize>,
+    /// The key of the run the user asked for on the whole video (`Asking::whole`).
+    whole: Option<u64>,
+    /// Each image's result size and pixel size when last seen: measurements made before a crop,
+    /// bin or rotate changed them are dropped.
+    result_frames: HashMap<(u64, usize), (usize, usize, Option<f64>)>,
+    /// The optional larger window for the selected layer.
+    /// What the selected layer adds outside its settings (`layer_tools.rs`).
+    extras: layer_tools::LayerTools,
+    /// A view the picture is to open, as a layer just selected asks (`Filters › opens_on`).
+    pub(crate) opens: Option<ViewMode>,
+    /// Filters > Keep filters when changing image.
+    pub follow: follow::Follow,
+}
+
+impl LayerPanel {
+    pub fn new(ctx: &egui::Context, args: &Args) -> Self {
+        let c = ctx.clone();
+        let c2 = ctx.clone();
+        // At most half the cores, so the window and everything else stay responsive.
+        let cores = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        LayerPanel {
+            video: Video::new((cores / 2).max(1), video::default_budget(), Box::new(move || c2.request_repaint())),
+            video_key: None,
+            video_frame: None,
+            video_version: 0,
+            source_stale: false,
+            slow_want: HashSet::new(),
+            slow_issued: HashMap::new(),
+            slow_frame: HashMap::new(),
+            whole: None,
+            result_frames: HashMap::new(),
+            extras: Default::default(),
+            opens: None,
+            follow: follow::Follow::new(),
+            nodes: false,
+            engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
+            asking: RefCell::new(None),
+            sent: Vec::new(),
+            profiles: Arc::default(),
+            reg: Registry::builtin(),
+            recipes: HashMap::new(),
+            keys: HashMap::new(),
+            selected: None,
+            several: Vec::new(),
+            anchor: None,
+            original: false,
+            open_area: None,
+            before: args.before,
+            source: None,
+            full: None,
+            full_stats: None,
+            pending: None,
+            offered: false,
+            preview: None,
+            raw_stats: None,
+            version: 0,
+            dirty: false,
+            dragging_slider: false,
+            nudging: false,
+            left_out_taken: HashMap::new(),
+            released: false,
+            view: None,
+            errors: HashMap::new(),
+            notes: HashMap::new(),
+            waiting_full: false,
+            drag_row: None,
+            start_with: args.layers.clone(),
+            waiting: None,
+            start_view: args.view.clone(),
+        }
+    }
+
+    /// What is known about the image the layers work on.
+    pub fn source_info(&self) -> Option<ImageInfo> {
+        self.source.as_ref().map(|s| s.info.clone())
+    }
+
+    /// Remember where a control is, for the scripted checks of the dev build; nothing without it.
+    /// A name made up from parts is best given as `format_args!`, which costs nothing then.
+    pub fn note_rect(&self, name: impl std::fmt::Display, r: Rect) {
+        crate::dev::note_rect(name, r);
+    }
+
+    /// The one selected layer, whose row is open.
+    pub fn selected_one(&self) -> Option<u64> {
+        self.selected
+    }
+
+    /// The selected layers, or [`ORIGINAL`] alone.
+    pub fn selection(&self) -> Vec<u64> {
+        if self.original {
+            return vec![ORIGINAL];
+        }
+        match self.selected {
+            Some(id) => vec![id],
+            None => self.several.clone(),
+        }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selected.is_some() || !self.several.is_empty() || self.original
+    }
+
+    /// The Original row is selected.
+    pub fn original_selected(&self) -> bool {
+        self.original
+    }
+
+    /// Select these layers: one opens its row, several show no settings. [`ORIGINAL`] alone shows
+    /// the file's own image; it is never selected together with layers.
+    pub fn set_selection(&mut self, mut ids: Vec<u64>) {
+        if ids.len() > 1 {
+            ids.retain(|x| *x != ORIGINAL);
+        }
+        let changed = ids != self.selection();
+        if changed {
+            self.before = false;
+        }
+        self.original = ids == [ORIGINAL];
+        if self.original {
+            self.selected = None;
+            self.several.clear();
+            self.open_area = None;
+            self.before = true;
+            self.opens = Some(ViewMode::After);
+            return;
+        }
+        if let [one] = ids.as_slice() {
+            self.selected = Some(*one);
+            self.several.clear();
+            // A layer just selected opens on the view that suits it.
+            if changed {
+                if let Some(mode) = self.active_rows().iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref())) {
+                    self.opens = Some(mode);
+                }
+            }
+        } else {
+            self.selected = None;
+            self.several = ids;
+        }
+        if self.selected.is_none() && self.several.is_empty() {
+            self.anchor = None;
+            self.open_area = None;
+            // Back to the final image, so that nobody is left in a split.
+            self.opens = Some(ViewMode::After);
+        }
+    }
+
+    pub fn deselect(&mut self) {
+        self.set_selection(Vec::new());
+    }
+
+    /// Which two outputs of this image's graph the selection and the view `mode` ask to compare.
+    fn wanted_probe(&self, file: (u64, usize), mode: ViewMode) -> Option<Probe> {
+        if !self.has_list(file) {
+            return None;
+        }
+        // As layers, a "With" says the level its wire comes from.
+        let layers = self.as_layers(file);
+        let sel = self.selection();
+        let on: Vec<bool> = layers.iter().map(|l| l.on).collect();
+        let selected: Vec<bool> = layers.iter().map(|l| sel.contains(&l.id)).collect();
+        // One selected layer may show a lower level as its Before (Patch-PCA: where its patches
+        // come from).
+        let level = match sel.as_slice() {
+            [one] => layers.iter().find(|l| l.id == *one).and_then(|l| l.filter.before_level(&l.params)),
+            _ => None,
+        };
+        // A layer worked on its input's FFT always needs its Before, even on After at the top.
+        let mode = if self.fft_beside() && mode == ViewMode::After { ViewMode::Before } else { mode };
+        let (before, after) = probe_for_level(&on, &selected, mode, level)?;
+        let a = self.asking(self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file)?)?;
+        Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0 })
+    }
+
+    /// A right-click on the FFT deleted a Bragg aperture this frame.
+    pub(crate) fn bragg_took_right(&self) -> bool {
+        self.extras.bragg.took_right
+    }
+
+    /// The one selected layer is worked on the FFT of its input (Bragg).
+    pub fn fft_beside(&self) -> bool {
+        let Some(id) = self.selected else { return false };
+        self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
+    }
+
+    /// The views of the one selected layer's own.
+    pub fn layer_views(&self) -> &'static [LayerView] {
+        let Some(id) = self.selected else { return &[] };
+        self.active_rows().iter().find(|l| l.id == id).map_or(&[], |l| l.filter.views())
+    }
+
+    /// Every view on the bar for the current selection, in order.
+    pub fn view_modes(&self) -> Vec<ViewMode> {
+        let kinds: Vec<ViewKind> = self.layer_views().iter().map(|v| v.kind).collect();
+        ViewMode::with_layer_views(&kinds)
+    }
+
+    /// Before and After share a contrast unless a selected layer's output is another quantity.
+    fn shares_contrast(&self, file: (u64, usize)) -> bool {
+        let sel = self.selection();
+        !self.rows(file).iter().any(|l| l.on && sel.contains(&l.id) && l.filter.output_is_other_quantity(&l.params))
+    }
+
+    /// The statistics a picture of this version takes its contrast from.
+    pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>, cmp: &Compare) -> Stats {
+        let own = |s: Option<&crate::picture::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
+        // Until a side's result comes, the image's own, from `raw_stats` (copying its 1 MB sample
+        // each time cost about 3 MB a frame in a comparison).
+        let found = match w {
+            Which::Final => return self.display_stats(image),
+            Which::Residual | Which::Before => own(cmp.side(w)),
+            Which::After => {
+                let from = if cmp.shared { Which::Before } else { Which::After };
+                own(cmp.side(from)).or_else(|| own(cmp.side(Which::After)))
+            }
+        };
+        found.unwrap_or_else(|| self.image_stats(image))
+    }
+
+    /// The rows of the current image, top to bottom, ending with the Original row.
+    pub fn row_order(&self) -> Vec<u64> {
+        if self.source.is_none() {
+            return Vec::new();
+        }
+        let mut rows: Vec<u64> = self.active_rows().iter().rev().map(|l| l.id).collect();
+        rows.push(ORIGINAL);
+        rows
+    }
+
+    fn showing_result(&self) -> bool {
+        !self.before && self.source.is_some() && self.active_rows().iter().any(|l| l.on)
+    }
+
+    /// How the image `w` shows is best coloured: as its filter says (`Filter::shading`). The end
+    /// of the stack is the top filter that is on; After is the highest selected one.
+    pub fn shading_for(&self, w: Which) -> fsb_engine::layers::Shading {
+        let none = fsb_engine::layers::Shading::Image;
+        let rows = self.active_rows();
+        let layer = match w {
+            Which::Final if self.showing_result() => rows.iter().rev().find(|l| l.on),
+            Which::After => {
+                let sel = self.selection();
+                rows.iter().rev().find(|l| l.on && sel.contains(&l.id))
+            }
+            _ => None,
+        };
+        layer.map_or(none, |l| l.filter.shading(&l.params))
+    }
+
+    /// The rows of the image the panel works on.
+    fn active_rows(&self) -> Vec<recipes::Row> {
+        self.source.as_ref().map_or_else(Vec::new, |s| self.rows((s.id.0, s.id.1)))
+    }
+
+    /// Results that must stay on the GPU.
+    pub fn gpu_ids(&self) -> Vec<(u64, usize)> {
+        self.full.iter().chain(self.pending.iter()).map(|l| (l.key, l.channel)).collect()
+    }
+
+    /// What is asked about the image the panel works on, if that is `raw`'s channel and it has a
+    /// list.
+    fn asking_for(&self, raw: &Loaded) -> Option<Arc<Asking>> {
+        let src = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == (raw.key, raw.channel))?;
+        self.asking(src)
+    }
+
+    /// What the picture is to show of the image the panel works on: the outputs of its graph,
+    /// with the list's result if that is on screen. None if its channel has no list.
+    pub fn shows(&self) -> Option<Shows> {
+        let a = self.asking(self.source.as_ref()?)?;
+        let end = self.showing_result().then(|| a.end().clone());
+        Some(a.shows(end))
+    }
+
+    /// The size and pixel size of the list's result of `raw` when it is on screen, else of `raw`.
+    fn final_info(&self, raw: &Loaded) -> ImageInfo {
+        let a = self.asking_for(raw).filter(|_| self.showing_result());
+        a.and_then(|a| a.info_of(a.end())).unwrap_or_else(|| ImageInfo::of(raw))
+    }
+
+    /// The image a layer of image `k` works on, at full size: `src`, or the result of a crop, bin
+    /// or rotate below it.
+    pub(crate) fn layer_input(&self, k: (u64, usize), id: u64, src: &ImageInfo) -> ImageInfo {
+        let a = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k).and_then(|s| self.asking(s));
+        a.and_then(|a| a.info_of(&a.input_of(id)?)).unwrap_or_else(|| src.clone())
+    }
+
+    /// The corners of what the selected layer keeps of its input (a crop, a rotate), in its
+    /// input's pixels, if it changes the size and `at`, the version on screen, is its input.
+    pub fn kept_outline(&self, at: &ImageInfo) -> Option<Vec<[f64; 2]>> {
+        let id = self.selected?;
+        let a = self.asking(self.source.as_ref()?)?;
+        // A row switched off has no place among the list's points.
+        let out = a.points.iter().find(|o| o.node == BoxId(id))?;
+        let input = a.input_of(id)?;
+        let (from, to) = (a.info_of(&input)?, a.info_of(out)?);
+        if !crate::picture::main_view::same_frame(&from, at) || crate::picture::main_view::same_frame(&from, &to) {
+            return None;
+        }
+        let (w, h) = (to.w as f64, to.h as f64);
+        [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].iter().map(|c| a.map(out, &input, *c)).collect()
+    }
+
+    /// A layer switched on in this stack changes the image's size or pixel size.
+    fn changes_size(layers: &[Layer], src: &ImageInfo) -> bool {
+        layers.iter().any(|l| l.on && l.filter.output_info(&l.params, src).is_some())
+    }
+
+    /// The image to draw underneath: the latest full result, or the original.
+    pub fn base_image(&self, raw: &Arc<Loaded>) -> Arc<Loaded> {
+        if self.showing_result() {
+            if let Some(f) = &self.full {
+                return f.clone();
+            }
+        }
+        raw.clone()
+    }
+
+    /// Contrast limits and histogram of what is on screen.
+    pub fn display_stats(&mut self, image: &Arc<Loaded>) -> Stats {
+        if self.showing_result() {
+            if self.video_frame.is_some() {
+                if let Some(v) = self.video.stats() {
+                    return Stats { sorted: v.sorted, hist: v.hist, hist_range: v.hist_range };
+                }
+            }
+            if let Some(p) = &self.preview {
+                return p.stats.clone();
+            }
+            if let (Some(_), Some(s)) = (&self.full, &self.full_stats) {
+                return s.clone();
+            }
+        }
+        self.image_stats(image)
+    }
+
+    /// The image's own statistics, made once for it.
+    fn image_stats(&mut self, image: &Arc<Loaded>) -> Stats {
+        // The version too: a 4D-STEM file's image changes with its detector.
+        let id = (image.key, image.channel, image.version);
+        if self.raw_stats.as_ref().is_none_or(|r| r.0 != id) {
+            self.raw_stats = Some((id, Stats::of(image)));
+        }
+        self.raw_stats.as_ref().unwrap().1.clone()
+    }
+
+    /// The preview, placed over the image by adjusting the image's own drawing numbers.
+    pub fn overlay(&self, u: &view::Uniforms, px_per_image_px: f32) -> Option<view::Overlay> {
+        if !self.showing_result() {
+            return None;
+        }
+        if let Some(v) = &self.video_frame {
+            let source = self.source.as_ref()?;
+            let (data, pw, ph, step) = match &v.reduced {
+                Some(r) => (r.data.clone(), r.w, r.h, r.step),
+                None => (v.data.clone(), source.info.w, source.info.h, 1),
+            };
+            let (w, h) = (pw as u32, ph as u32);
+            let mut o = *u;
+            o.pps = u.pps / step as f32;
+            o.ppsy = u.ppsy / step as f32;
+            o.w = w;
+            o.h = h;
+            o.ts = w.max(h).max(1);
+            o.ntx = 1;
+            o.frame = 0;
+            o.ntiles = 1;
+            o.sf = 0;
+            o.sw = 0;
+            o.sh = 0;
+            o.smooth = (step > 1) as u32;
+            return Some(view::Overlay { w: pw, h: ph, data: data.into(), version: v.version | 1 << 63, u: o });
+        }
+        let p = self.preview.as_ref()?;
+        let (w, h) = (p.plane.w as u32, p.plane.h as u32);
+        let mut o = *u;
+        o.origin = [u.origin[0] + p.rect[0] as f32 * px_per_image_px, u.origin[1] + p.rect[1] as f32 * px_per_image_px];
+        o.pps = u.pps / p.step as f32;
+        o.ppsy = u.ppsy / p.step as f32;
+        o.w = w;
+        o.h = h;
+        o.ts = w.max(h).max(1);
+        o.ntx = 1;
+        o.frame = 0;
+        o.ntiles = 1;
+        o.sf = 0;
+        o.sw = 0;
+        o.sh = 0;
+        o.smooth = (p.step > 1) as u32;
+        Some(view::Overlay { w: p.plane.w, h: p.plane.h, data: p.plane.data.clone(), version: p.version, u: o })
+    }
+
+    /// A layer's setting is being dragged.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging_slider
+    }
+
+    /// Once a frame, before the layers are worked out: an arrow key held on a setting is a drag,
+    /// so each repeat is only previewed; letting it go is the release, as for a slider. Without
+    /// this, every repeat (about 30 a second) started full-resolution work that the next stopped.
+    pub fn nudge_held(&mut self, held: bool) {
+        if held {
+            self.dragging_slider = true;
+        } else if self.nudging {
+            self.released = true;
+        }
+        self.nudging = held;
+    }
+
+    /// Once a frame, before any control is drawn. A drag lasts only while a control still reports
+    /// it, so it ends even if the control that started it is no longer drawn.
+    pub fn begin_controls(&mut self) {
+        self.dragging_slider = false;
+    }
+
+    /// The pixels of the final image of this frame, with an identity that changes when they do.
+    /// A quick preview counts if it covers the whole image.
+    pub fn final_pixels(&self, raw: &Arc<Loaded>, frame: usize) -> (u64, Pixels) {
+        // The result's own size and pixel size: a crop, bin or rotate changes them.
+        let at = self.final_info(raw);
+        let (w, h, nm_per_px) = (at.w, at.h, at.nm_per_px());
+        if self.showing_result() {
+            if let Some(v) = &self.video_frame {
+                return (v.version | 1 << 62, Pixels { data: v.data.clone(), offset: 0, w, h, step: 1, nm_per_px });
+            }
+            if let Some(q) = self.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
+                return (q.version | 1 << 61, Pixels { data: q.plane.data.buffer().0.clone(), offset: q.plane.data.buffer().1, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px });
+            }
+            if let Some(f) = &self.full {
+                return (f.key, Pixels { data: f.data.clone(), offset: 0, w: f.meta.w, h: f.meta.h, step: 1, nm_per_px: nm_of(f) });
+            }
+        }
+        crate::picture::compare::raw_pixels(raw, frame, nm_of(raw))
+    }
+
+    /// The real value under the pointer in what is on screen.
+    pub fn value_at(&self, x: usize, y: usize) -> Option<f32> {
+        if !self.showing_result() {
+            return None;
+        }
+        if let (Some(v), Some(source)) = (&self.video_frame, &self.source) {
+            return v.data.get(y * source.info.w + x).copied().filter(|_| x < source.info.w);
+        }
+        if let Some(p) = &self.preview {
+            if x >= p.rect[0] && x < p.rect[2] && y >= p.rect[1] && y < p.rect[3] {
+                let (px, py) = ((x - p.rect[0]) / p.step, (y - p.rect[1]) / p.step);
+                return p.plane.data.get(py * p.plane.w + px).copied();
+            }
+        }
+        let f = self.full.as_ref().filter(|f| x < f.meta.w && y < f.meta.h)?;
+        f.data.get(y * f.meta.w + x).copied()
+    }
+
+    /// A slow layer is working: its progress is redrawn a few times a second (nothing else wakes
+    /// the window while it works, so its line under the row moved only when the mouse did).
+    pub fn slow_running(&self) -> bool {
+        self.engine.running()
+    }
+
+    pub fn needs_repaint(&self) -> bool {
+        self.pending.is_some() || self.engine.progress().is_some()
+    }
+
+    /// A slow layer on this frame is still to start or still working, or its final result has
+    /// not reached the screen.
+    fn slow_pending(&self) -> bool {
+        let Some(src) = &self.source else { return false };
+        let rows = self.active_rows();
+        let slow: Vec<&recipes::Row> = rows.iter().filter(|l| l.on && l.filter.slow()).collect();
+        if slow.is_empty() || self.video_key.is_some() {
+            return false;
+        }
+        let waiting = slow.iter().any(|l| {
+            self.slow_want.contains(&BoxId(l.id)) || (self.slow_frame.get(&BoxId(l.id)) == Some(&src.id.2) && !self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running))
+        });
+        waiting || self.full.as_ref().is_none_or(|f| self.result_key(src).is_none_or(|key| f.key != key | RESULT_BIT))
+    }
+
+    /// Nothing is on its way: what is on screen is the final result.
+    pub fn settled(&self, cmp: &Compare) -> bool {
+        if self.video_key.is_some() {
+            let now = self.source.as_ref().map(|x| x.id.2);
+            return !self.showing_result() || self.video_frame.as_ref().map(|v| v.frame) == now;
+        }
+        !self.showing_result() || (!self.slow_pending() && self.full.is_some() && self.pending.is_none() && self.preview.is_none() && !self.waiting_full && !self.dirty && cmp.settled())
+    }
+
+    /// The result of the layers is what is on screen.
+    pub fn showing_processed(&self) -> bool {
+        self.showing_result()
+    }
+
+    /// The stack of an image.
+    /// Put back an image's filters, as the undo history had them.
+    pub(crate) fn set_layers(&mut self, image: (u64, usize), layers: Vec<Layer>) {
+        let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
+        self.replace_list(image, layers);
+        // A selection of a filter no longer there goes.
+        if self.selection().iter().any(|id| *id != ORIGINAL && !ids.contains(id)) {
+            self.deselect();
+        }
+        self.dirty = true;
+    }
+}
+
+/// What to say about a slow layer's result on this frame. A layer without one passes its input
+/// through, which would otherwise look as if it had removed nothing.
+fn slow_note(name: &str, status: Option<RunStatus>, wanted: bool) -> Option<String> {
+    match status {
+        Some(x) if x.current && x.running && x.iterations == 0 => Some(format!("{name}: running")),
+        Some(x) if x.current && x.running && !x.complete => Some(format!("{name}: preview, running")),
+        Some(x) if x.current && !x.complete && x.iterations > 0 => Some(format!("{name}: preview only")),
+        Some(x) if x.current && !x.running && x.iterations == 0 => Some(format!("{name}: no result")),
+        Some(x) if x.current => None,
+        _ if wanted => None,
+        _ => Some(format!("{name}: not run")),
+    }
+}
+
+fn draw_eye(painter: &egui::Painter, c: Pos2, on: bool, col: Color32) {
+    // Two arcs and a pupil.
+    let (w, h) = (8.0f32, 4.5f32);
+    let arc = |sign: f32| -> Vec<Pos2> { (0..=16).map(|i| { let t = i as f32 / 16.0 * 2.0 - 1.0; Pos2::new(c.x + t * w, c.y + sign * h * (1.0 - t * t)) }).collect() };
+    painter.add(egui::Shape::line(arc(1.0), Stroke::new(1.3, col)));
+    painter.add(egui::Shape::line(arc(-1.0), Stroke::new(1.3, col)));
+    if on {
+        painter.circle_filled(c, 2.3, col);
+    } else {
+        painter.line_segment([c + egui::vec2(-7.0, 6.0), c + egui::vec2(7.0, -6.0)], Stroke::new(1.5, col));
+    }
+}
+
+/// Nanometres per pixel, if the image is calibrated in a length.
+pub(crate) fn nm_of(s: &Loaded) -> Option<f64> {
+    ImageInfo::of(s).nm_per_px()
+}
+
+/// What Residual says across a crop, bin or rotate.
+pub(crate) const NO_RESIDUAL: &str = "none across a size change";
+
+/// The view a filter opens on when its layer is selected ([`Filter::opens_on`]).
+pub(crate) fn opens_on(f: &dyn Filter) -> ViewMode {
+    match f.opens_on() {
+        OpensOn::Beside => ViewMode::SplitImage,
+        OpensOn::BesideFft => ViewMode::SplitFft,
+        OpensOn::Removed => ViewMode::Residual,
+        OpensOn::After => ViewMode::After,
+    }
+}
+
+/// A filter's item in the Add menus: its name, with "…" when it opens a view of its own.
+pub(crate) fn add_label(f: &dyn Filter) -> String {
+    if f.added_from_view() { format!("{}…", f.name()) } else { f.name().to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LayerPanel, RunStatus, opens_on, slow_note};
+    use crate::picture::compare::ViewMode;
+
+    mod sizes {
+        use super::super::{LayerPanel, Which};
+        use fsb_engine::layers::ImageInfo;
+        use super::super::asking::{Arrived, Sent, Source, arrived};
+        use crate::picture::compare::{Compare, Probe};
+        use fsb_engine::graph::{Data, Image, Part, Results, Shown, Stats, Values};
+        use fsb_engine::layers::geometry::{Bin, Crop};
+        use fsb_engine::layers::{Filter, Layer, Plane, Value};
+        use fsb_engine::loader::Loaded;
+        use std::sync::Arc;
+
+        /// An 8 x 6 image of 0.1 nm pixels, 0 to 47, on screen with no layers yet.
+        fn panel(key: u64) -> (LayerPanel, Arc<Loaded>) {
+            let meta = fsb_engine::thumb::ThumbMeta { w: 8, h: 6, frames: 1, scale: Some(0.1), unit: "nm".into(), ..Default::default() };
+            let data: Vec<f32> = (0..48).map(|v| v as f32).collect();
+            let raw = Arc::new(Loaded { key, channel: 0, path: Default::default(), meta, data: Arc::new(data.clone()), nframes: 1, small: Vec::new(), small_wh: (0, 0), complete: true, shown_now: false, sorted: Vec::new(), hist: Vec::new(), hist_range: (0.0, 1.0), read_ms: 0.0, stats_ms: 0.0, version: 0 });
+            let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+            p.source = Some(Arc::new(Source { id: (key, 0, 0), version: 0, info: ImageInfo::of(&raw), plane: Plane::new(8, 6, data), path: Default::default(), frames: 1 }));
+            (p, raw)
+        }
+
+        /// After `before` and after `after` switched-on rows of the image's list.
+        fn probe(p: &LayerPanel, before: usize, after: usize) -> Probe {
+            let a = p.asking(p.source.as_ref().unwrap()).unwrap();
+            Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0 }
+        }
+
+        fn add(p: &mut LayerPanel, key: u64, f: Arc<dyn Filter>, params: Option<Vec<Value>>) -> u64 {
+            let info = p.source.as_ref().unwrap().info.clone();
+            let mut l = Layer::new(f, &info);
+            if let Some(v) = params {
+                l.params = v;
+            }
+            p.add_row((key, 0), l)
+        }
+
+        /// The engine's full result of a stack as it hands it over, read as the panel reads it.
+        fn result(p: &LayerPanel, plane: Plane) -> Arrived {
+            let src = p.source.clone().unwrap();
+            let rows = p.rows((src.id.0, 0));
+            let a = p.asking(&src).unwrap();
+            let info = a.info_of(a.end()).unwrap();
+            let image = Image { data: plane.data, w: plane.w, h: plane.h, frames: 1, part: Part::whole(plane.w, plane.h, 1), info: Arc::new(info), values: Values::counts() };
+            let stats = Stats { sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
+            let shown = Shown { picture: 0, ask: 0, key: 77, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 };
+            let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes: Vec::new(), ms: 0.0, at: std::time::Instant::now() };
+            arrived(&Sent { content: 0, plain: 0, src, rows, probe: None }, results).unwrap()
+        }
+
+        #[test]
+        fn a_binned_result_is_shown_measured_and_labelled_in_its_own_pixels() {
+            let (mut p, raw) = panel(1);
+            let bin = add(&mut p, 1, Arc::new(Bin), None);
+            let at = p.shows().unwrap().frame_info(Which::Final, None, &raw);
+            assert_eq!((at.w, at.h, at.scale), (4, 3, Some(0.2)));
+            // Until the result comes, the original's pixels go to the FFT and measuring, labelled as
+            // the original: never its buffer with the result's size.
+            let (_, px) = p.final_pixels(&raw, 0);
+            assert_eq!((px.w, px.h, px.nm_per_px), (8, 6, Some(0.1)));
+            // The result: its own size and pixel size, for the GPU copy, the view and the scale bar.
+            p.take(result(&p, Plane::new(4, 3, vec![5.0; 12])), &raw, &mut Compare::default());
+            let l = p.pending.take().unwrap();
+            assert_eq!((l.meta.w, l.meta.h, l.meta.scale, l.data.len()), (4, 3, Some(0.2), 12));
+            p.full = Some(l);
+            let (_, px) = p.final_pixels(&raw, 0);
+            assert_eq!((px.w, px.h, px.nm_per_px, px.frame().map(|f| f.len())), (4, 3, Some(0.2), Some(12)));
+            // The value under the pointer: inside the result, or nothing; never past its end.
+            assert_eq!(p.value_at(3, 2), Some(5.0));
+            assert_eq!(p.value_at(7, 5), None);
+            assert_eq!(p.value_at(4, 0), None);
+            // A layer added above works on the binned image; the bin itself on the original.
+            let src = p.source.as_ref().unwrap().info.clone();
+            let above = add(&mut p, 1, Arc::new(Crop), None);
+            assert_eq!(p.layer_input((1, 0), above, &src).w, 4);
+            assert_eq!(p.layer_input((1, 0), bin, &src).w, 8);
+            // A series with it is worked out frame by frame as shown, not as a whole video.
+            assert!(!p.runs_as_video((1, 0), &p.as_layers((1, 0))));
+        }
+
+        #[test]
+        fn split_halves_across_a_bin_show_the_same_place() {
+            let (mut p, raw) = panel(2);
+            add(&mut p, 2, Arc::new(Bin), None);
+            let (shows, pr) = (p.shows().unwrap(), probe(&p, 0, 1));
+            let info = |w| shows.frame_info(w, Some(&pr), &raw);
+            let (b, a) = (info(Which::Before), info(Which::After));
+            assert_eq!(((b.w, b.h), (a.w, a.h)), ((8, 6), (4, 3)));
+            assert_eq!(info(Which::Residual).w, 4);
+            // The After half follows the Before half: the same place, its pixels shown twice as large.
+            let first = crate::picture::pane::PanZoom { zoom: 2.0, center: eframe::egui::vec2(4.0, 2.0), fit: false };
+            let v = shows.split_view(first, &pr, &raw).unwrap();
+            assert_eq!((v.zoom, v.center, v.fit), (4.0, eframe::egui::vec2(2.0, 1.0), false));
+            assert_eq!(shows.map(&pr.before, &pr.after, [4.0, 2.0]), Some([2.0, 1.0]));
+            assert_eq!(shows.map(&pr.after, &pr.before, [2.0, 1.0]), Some([4.0, 2.0]));
+            // Halves of one size share the view as they always did.
+            assert!(shows.split_view(first, &probe(&p, 1, 1), &raw).is_none());
+        }
+
+        #[test]
+        fn a_selected_crop_shows_what_it_keeps_on_its_input() {
+            let (mut p, raw) = panel(3);
+            let crop = add(&mut p, 3, Arc::new(Crop), Some(vec![Value::Num(1.0), Value::Num(2.0), Value::Num(5.0), Value::Num(3.0)]));
+            p.selected = Some(crop);
+            let input = ImageInfo::of(&raw);
+            assert_eq!(p.kept_outline(&input), Some(vec![[1.0, 2.0], [6.0, 2.0], [6.0, 5.0], [1.0, 5.0]]));
+            // Not on a version of another size.
+            let out = p.shows().unwrap().frame_info(Which::Final, None, &raw);
+            assert_eq!((out.w, out.h), (5, 3));
+            assert_eq!(p.kept_outline(&out), None);
+        }
+    }
+
+    #[test]
+    fn every_filter_opens_on_a_view_and_its_choice_is_deliberate() {
+        let reg = fsb_engine::layers::Registry::builtin();
+        for (_, fs) in reg.grouped() {
+            for f in fs {
+                let m = opens_on(f.as_ref());
+                // Only these keep After: Bragg (its own layout) and outputs of another quantity.
+                if m == ViewMode::After {
+                    assert!(["bragg", "gpa", "sobel", "entropy", "mix"].contains(&f.id()), "{} opens on After", f.id());
+                }
+            }
+        }
+        // The list the window kept before each filter said for itself.
+        for f in &reg.filters {
+            let was = match f.id() {
+                "gaussian" | "median" | "local_wiener" | "nlm" | "despike" | "scanlines" | "mains" | "clahe" | "patch_pca" | "noise2void" | "mask" | "blend" | "crop" | "bin" | "rotate" => ViewMode::SplitImage,
+                "fft" | "fourier_noise" => ViewMode::SplitFft,
+                "flatten" => ViewMode::Residual,
+                _ => ViewMode::After,
+            };
+            assert_eq!(opens_on(f.as_ref()), was, "{}", f.id());
+        }
+    }
+
+    #[test]
+    fn a_slow_layer_without_a_final_result_is_named() {
+        let st = |running, iterations, current, complete| Some(RunStatus { running, iterations, current, complete });
+        assert_eq!(slow_note("PCA", None, false).unwrap(), "PCA: not run");
+        assert_eq!(slow_note("PCA", None, true), None);
+        assert_eq!(slow_note("PCA", st(true, 0, true, false), false).unwrap(), "PCA: running");
+        assert_eq!(slow_note("PCA", st(true, 3, true, false), false).unwrap(), "PCA: preview, running");
+        assert_eq!(slow_note("PCA", st(false, 3, true, false), false).unwrap(), "PCA: preview only");
+        // Stopped before its first result: it is passing its input through.
+        assert_eq!(slow_note("PCA", st(false, 0, true, false), false).unwrap(), "PCA: no result");
+        assert_eq!(slow_note("PCA", st(false, 3, true, true), false), None);
+        // Its result is for another frame.
+        assert_eq!(slow_note("PCA", st(false, 3, false, true), false).unwrap(), "PCA: not run");
+    }
+
+    #[test]
+    fn a_held_arrow_on_a_setting_is_a_drag_until_let_go() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        p.nudge_held(true);
+        assert!(p.is_dragging() && !p.released);
+        p.begin_controls();
+        // Still down, between repeats: still a drag.
+        p.nudge_held(true);
+        assert!(p.is_dragging());
+        p.begin_controls();
+        // Let go: the release, so the full result is worked out.
+        p.nudge_held(false);
+        assert!(!p.is_dragging() && p.released);
+        p.released = false;
+        // Nothing held: nothing happens.
+        p.nudge_held(false);
+        assert!(!p.released);
+            // A drag ends when no control reports it.
+        {
+            let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+            p.dragging_slider = true;
+            p.released = true;
+            p.begin_controls();
+            assert!(!p.is_dragging());
+            // A release still has to be acted on.
+            assert!(p.released);
+    
+        }
+    }
+
+}
