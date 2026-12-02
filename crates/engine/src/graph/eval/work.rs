@@ -318,7 +318,8 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             let st = Stop::flag(flag.clone());
             let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Wired { data: In::One(d.clone()), v }).collect()).collect();
             let channels: &dyn Channels = channels.as_ref().map_or(&NoChannels, |c| c);
-            let job = Job { inputs: &wired, v: &v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels };
+            let (slot, room) = (sh2.kept.slot(id), |n: u64| sh2.kept.fits(n));
+            let job = Job { inputs: &wired, v: &v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels, kept: &slot, room: &room };
             // What the box hands over, into its run: unless a newer run of the box has replaced it.
             let take = |made: Made, complete: bool, only_new: bool| {
                 if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
@@ -406,7 +407,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
             None => continue,
         };
         let top = walk.names.stored(lead, Level::Full);
-        if sh.kept.cache.lock().unwrap().map.contains_key(&top) {
+        if sh.kept.cache.lock().unwrap().has(top) {
             if let Some(part) = show(sh, req, pi, plan, (Level::Full, 0, (0, 0)), &runs, &stop, true)? {
                 sent.take(pi, plan, part);
                 publish(sh, req, &sent, gen_id);

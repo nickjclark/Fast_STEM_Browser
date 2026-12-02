@@ -3,6 +3,7 @@
 //! share (`Shared`); and the statistics of the sides of a comparison (`stats_of`).
 
 use super::*;
+use crate::graph::Slot;
 
 pub(super) struct Cached {
     pub(super) data: Data,
@@ -15,10 +16,19 @@ pub(super) struct Cache {
     pub(super) bytes: usize,
     tick: u64,
     pub(super) budget: usize,
+    /// Where 4D scans and spectrum images go ([`Store::big`]).
+    pub(super) big: Arc<Mutex<Big>>,
 }
 
 impl Cache {
+    /// Whether something is kept under the name, in either store.
+    pub(super) fn has(&self, k: u64) -> bool {
+        self.map.contains_key(&k) || self.big.lock().unwrap().map.contains_key(&k)
+    }
     pub(super) fn get(&mut self, k: u64) -> Option<Data> {
+        if let Some(d) = self.big.lock().unwrap().get(k) {
+            return Some(d);
+        }
         self.tick += 1;
         let t = self.tick;
         self.map.get_mut(&k).map(|e| {
@@ -26,7 +36,13 @@ impl Cache {
             e.data.clone()
         })
     }
-    pub(super) fn put(&mut self, k: u64, data: Data) {
+    /// Keep `data` under a name. `owner`: the file output or box it comes from, which a scan or
+    /// spectrum image is kept for as long as it is in the graph.
+    pub(super) fn put(&mut self, k: u64, data: Data, owner: BoxId) {
+        if Big::takes(&data) {
+            self.big.lock().unwrap().put(k, data, owner);
+            return;
+        }
         self.tick += 1;
         let b = bytes_of(&data);
         if let Some(old) = self.map.insert(k, Cached { data, used: self.tick }) {
@@ -41,6 +57,73 @@ impl Cache {
         }
     }
 }
+
+/// What a scan or spectrum image kept takes, and the number that says whether two are the same
+/// data.
+fn weight(d: &Data) -> Option<(usize, u64)> {
+    match d {
+        Data::FourD(s) => Some((Arc::as_ptr(&s.held) as *const u8 as usize, s.held.held_bytes())),
+        Data::SpectrumImage(s) => Some((Arc::as_ptr(s) as *const u8 as usize, s.memory_bytes() as u64)),
+        _ => None,
+    }
+}
+
+/// Let go of something big on another thread: freeing gigabytes takes a moment.
+fn drop_later<T: Send + 'static>(x: T) {
+    std::thread::spawn(move || drop(x));
+}
+
+struct BigEntry {
+    data: Data,
+    owner: BoxId,
+}
+
+/// The second store, for 4D scans and spectrum images: each is kept for as long as the box or
+/// file output that made it is in the graph, and nothing is let go to make room.
+#[derive(Default)]
+pub(super) struct Big {
+    map: HashMap<u64, BigEntry>,
+}
+
+impl Big {
+    /// Whether this kind of data is kept here.
+    pub(super) fn takes(d: &Data) -> bool {
+        weight(d).is_some()
+    }
+    fn get(&self, k: u64) -> Option<Data> {
+        self.map.get(&k).map(|e| e.data.clone())
+    }
+    fn put(&mut self, k: u64, data: Data, owner: BoxId) {
+        if let Some(old) = self.map.insert(k, BigEntry { data, owner }) {
+            drop_later(old);
+        }
+    }
+    /// What is kept takes this much: data under two names counts once.
+    pub(super) fn bytes(&self) -> u64 {
+        let mut seen = Vec::new();
+        let mut sum = 0;
+        for e in self.map.values() {
+            if let Some((at, b)) = weight(&e.data) {
+                if !seen.contains(&at) {
+                    seen.push(at);
+                    sum += b;
+                }
+            }
+        }
+        sum
+    }
+    /// Let go of every entry whose owner is not in the request's graph.
+    pub(super) fn sweep(&mut self, req: &Req) {
+        let gone: Vec<u64> = self.map.iter().filter(|(_, e)| req.graph.node(e.owner).is_none()).map(|(k, _)| *k).collect();
+        let dropped: Vec<BigEntry> = gone.iter().filter_map(|k| self.map.remove(k)).collect();
+        if !dropped.is_empty() {
+            drop_later(dropped);
+        }
+    }
+}
+
+/// The computer's free and total memory, as the store asks for them.
+type Memory = Box<dyn Fn() -> (Option<u64>, Option<u64>) + Send + Sync>;
 
 /// A run of a box that runs on Run.
 pub(super) struct RunJob {
@@ -98,12 +181,22 @@ pub(super) struct Store {
     /// progress of its own, which left the bar at 0 % until it finished.
     pub(super) rates: Mutex<HashMap<&'static str, f64>>,
     pub(super) timing: Mutex<Option<(Instant, Option<f64>)>>,
+    /// 4D scans and spectrum images, kept for as long as their owner is in the graph.
+    pub(super) big: Arc<Mutex<Big>>,
+    /// What each box keeps for itself, by box.
+    pub(super) slots: Mutex<HashMap<BoxId, Arc<Slot>>>,
+    /// The computer's free and total memory: swapped in the tests.
+    pub(super) memory: Mutex<Memory>,
 }
 
 impl Store {
     pub(super) fn new(budget: usize) -> Store {
+        let big = Arc::new(Mutex::new(Big::default()));
         Store {
-            cache: Mutex::new(Cache { budget, ..Default::default() }),
+            cache: Mutex::new(Cache { budget, big: big.clone(), ..Default::default() }),
+            big,
+            slots: Mutex::new(HashMap::new()),
+            memory: Mutex::new(Box::new(|| (crate::memory_free(0), crate::memory_total()))),
             errs: Mutex::new(HashMap::new()),
             notes: Mutex::new(HashMap::new()),
             failed: Mutex::new(HashMap::new()),
@@ -114,6 +207,45 @@ impl Store {
             rates: Mutex::new(HashMap::new()),
             timing: Mutex::new(None),
         }
+    }
+}
+
+impl Store {
+    /// The box's own slot, made when first asked for.
+    pub(super) fn slot(&self, id: BoxId) -> Arc<Slot> {
+        self.slots.lock().unwrap().entry(id).or_default().clone()
+    }
+
+    /// Let go of what is kept for boxes and file outputs that are not in the request's graph.
+    pub(super) fn sweep(&self, req: &Req) {
+        self.big.lock().unwrap().sweep(req);
+        let mut slots = self.slots.lock().unwrap();
+        let gone: Vec<BoxId> = slots.keys().filter(|id| req.graph.node(**id).is_none()).copied().collect();
+        let dropped: Vec<Arc<Slot>> = gone.iter().filter_map(|id| slots.remove(id)).collect();
+        drop(slots);
+        if !dropped.is_empty() {
+            drop_later(dropped);
+        }
+    }
+
+    /// Bytes of scans and spectrum images kept, and of what boxes keep for themselves.
+    pub(super) fn big_bytes(&self) -> u64 {
+        self.big.lock().unwrap().bytes() + self.slots.lock().unwrap().values().map(|s| s.bytes()).sum::<u64>()
+    }
+
+    /// Let go of all of it.
+    pub(super) fn forget_big(&self) {
+        let old = std::mem::take(&mut *self.big.lock().unwrap());
+        let slots = std::mem::take(&mut *self.slots.lock().unwrap());
+        drop_later((old, slots));
+    }
+
+    /// Whether `need` more bytes fit in memory with an eighth of it (at least 2 GB) left over.
+    pub(super) fn fits(&self, need: u64) -> bool {
+        let (free, total) = (self.memory.lock().unwrap())();
+        let Some(free) = free else { return true };
+        let reserve = (total.unwrap_or(0) / 8).max(2 << 30);
+        need <= free.saturating_sub(reserve)
     }
 }
 
@@ -217,5 +349,156 @@ mod stats_tests {
         drop(quick);
         stats_of(&sides, &before, true, 4);
         assert!(sides.lock().unwrap().iter().all(|k| k.full));
+    }
+}
+
+#[cfg(test)]
+mod big_tests {
+    use super::*;
+    use crate::fourd::{Held, Microscope};
+    use crate::graph::Scan;
+    use crate::layers::Params;
+
+    /// A Merlin file of 4 x 4 patterns of 8 x 8.
+    fn cube() -> Arc<crate::fourd::Cube> {
+        let dir = std::env::temp_dir().join(format!("stem_store_{}_{}", std::process::id(), BoxId::fresh().0));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan.mib");
+        let mut bytes = Vec::new();
+        for f in 0..16u32 {
+            let mut h = format!("MQ1,{:06},00064,01,0008,0008,U16,   1x1", f + 1).into_bytes();
+            h.resize(64, b' ');
+            bytes.extend(h);
+            for p in 0..64u32 {
+                bytes.extend(((f + p) as u16).to_be_bytes());
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        Arc::new(crate::fourd::open(&path).unwrap())
+    }
+
+    fn scan(cube: &Arc<crate::fourd::Cube>, size: usize) -> Data {
+        let held = Held::rank([4, 4], [8, 8], 1, vec![0.0; size], vec![vec![0.0; size]], vec![vec![0.0; 16]]);
+        Data::FourD(Scan { held: Arc::new(held), left_out: None, cube: cube.clone(), microscope: Arc::new(Microscope::default()) })
+    }
+
+    fn image(side: usize) -> Data {
+        Data::Image(Image { data: vec![1.0; side * side].into(), w: side, h: side, frames: 1, part: Part::whole(side, side, 1), info: Arc::new(ImageInfo::default()), values: Values::counts() })
+    }
+
+    struct NoFiles;
+    impl Files for NoFiles {
+        fn outputs(&self, _: &FileId) -> Vec<(OutputDef, Shape)> {
+            Vec::new()
+        }
+        fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+            Err("none".into())
+        }
+    }
+
+    /// A request whose graph has file boxes with these numbers.
+    fn req_with(ids: &[BoxId]) -> Req {
+        let mut graph = Graph::default();
+        for id in ids {
+            let mut n = Node::new(What::File(FileSpec::Follow), Params::default());
+            n.id = *id;
+            graph.add(n);
+        }
+        Req::new(Request { graph: Arc::new(graph), files: Arc::new(NoFiles), following: None, pictures: Vec::new(), small: Vec::new(), settled: false })
+    }
+
+    #[test]
+    fn a_scan_stays_while_images_far_over_the_budget_go_through() {
+        let store = Store::new(1 << 20);
+        let (cube, owner) = (cube(), BoxId::fresh());
+        let s = scan(&cube, 64);
+        store.cache.lock().unwrap().put(1, s.clone(), owner);
+        // Five times the budget of images, each put as the newest.
+        for k in 0..20u64 {
+            store.cache.lock().unwrap().put(100 + k, image(256), owner);
+        }
+        let mut c = store.cache.lock().unwrap();
+        assert!(c.bytes <= 1 << 20 && c.map.len() < 20, "the images were not let go");
+        assert!(c.has(1));
+        let Some(Data::FourD(got)) = c.get(1) else { panic!("the scan was dropped") };
+        let Data::FourD(put) = &s else { unreachable!() };
+        assert!(Arc::ptr_eq(&got.held, &put.held));
+        assert!(c.get(119).is_some() && c.get(100).is_none());
+    }
+
+    #[test]
+    fn data_under_two_names_is_counted_once() {
+        let store = Store::new(1 << 20);
+        let (cube, owner) = (cube(), BoxId::fresh());
+        let s = scan(&cube, 64);
+        let Data::FourD(inner) = &s else { unreachable!() };
+        let one = inner.held.held_bytes();
+        assert!(one > 0);
+        store.cache.lock().unwrap().put(1, s.clone(), owner);
+        store.cache.lock().unwrap().put(2, s.clone(), owner);
+        assert_eq!(store.big_bytes(), one);
+        store.cache.lock().unwrap().put(3, scan(&cube, 64), owner);
+        assert_eq!(store.big_bytes(), 2 * one);
+        // What a box keeps is counted too.
+        store.slot(owner).put(1000, 5u8);
+        assert_eq!(store.big_bytes(), 2 * one + 1000);
+    }
+
+    #[test]
+    fn a_sweep_lets_go_of_what_belongs_to_a_box_that_left_the_graph() {
+        let store = Store::new(1 << 20);
+        let (cube, stays, leaves) = (cube(), BoxId::fresh(), BoxId::fresh());
+        {
+            let mut c = store.cache.lock().unwrap();
+            // The box still there, under an old name and a new one; one that is gone.
+            c.put(1, scan(&cube, 64), stays);
+            c.put(2, scan(&cube, 64), stays);
+            c.put(3, scan(&cube, 64), leaves);
+        }
+        store.slot(stays).put(10, 1u32);
+        store.slot(leaves).put(10, 2u32);
+        store.sweep(&req_with(&[stays]));
+        let c = store.cache.lock().unwrap();
+        assert!(c.has(1) && c.has(2) && !c.has(3));
+        drop(c);
+        assert_eq!(store.slot(stays).get::<u32>().as_deref(), Some(&1));
+        assert!(store.slot(leaves).get::<u32>().is_none());
+        assert_eq!(store.slots.lock().unwrap().len(), 2, "the slot of a box that is gone was asked for again, so it is a new one");
+        store.sweep(&req_with(&[]));
+        assert!(store.cache.lock().unwrap().map.is_empty() && store.big.lock().unwrap().bytes() == 0);
+        assert!(store.slots.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_slot_keeps_its_value_by_type_until_cleared() {
+        let slot = Slot::default();
+        assert!(slot.get::<String>().is_none());
+        slot.put(7, String::from("last"));
+        assert_eq!(slot.get::<String>().as_deref().map(String::as_str), Some("last"));
+        assert!(slot.get::<u32>().is_none());
+        assert_eq!(slot.bytes(), 7);
+        slot.put(3, 9u32);
+        assert!(slot.get::<String>().is_none() && slot.bytes() == 3);
+        slot.clear();
+        assert!(slot.get::<u32>().is_none() && slot.bytes() == 0);
+    }
+
+    #[test]
+    fn a_job_fits_when_it_leaves_an_eighth_of_memory_and_at_least_2_gb() {
+        const GB: u64 = 1 << 30;
+        let store = Store::new(1 << 20);
+        let set = |free: Option<u64>, total: Option<u64>| *store.memory.lock().unwrap() = Box::new(move || (free, total));
+        // 64 GB: an eighth is 8 GB kept back.
+        set(Some(20 * GB), Some(64 * GB));
+        assert!(store.fits(12 * GB) && !store.fits(12 * GB + 1));
+        // 8 GB: an eighth is 1 GB, so 2 GB is kept back.
+        set(Some(5 * GB), Some(8 * GB));
+        assert!(store.fits(3 * GB) && !store.fits(3 * GB + 1));
+        // Less free than the reserve: nothing fits but nothing.
+        set(Some(GB), Some(8 * GB));
+        assert!(store.fits(0) && !store.fits(1));
+        // The system doesn't say: it is not refused.
+        set(None, None);
+        assert!(store.fits(100 * GB));
     }
 }

@@ -508,7 +508,7 @@ fn run_box(b: &FilterBox, v: &Params, image: &Image, second: Option<&Image>, wan
     let wire = |i: &Image| vec![Wired { data: In::One(Data::Image(i.clone())), v: &none }];
     let inputs = [wire(image), second.map_or_else(Vec::new, wire)];
     let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-    b.run(&Job { inputs: &inputs, v, wanted, pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels }, emit)
+    b.run(&Job { inputs: &inputs, v, wanted, pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels, kept: &Slot::default(), room: &|_| true }, emit)
 }
 
 fn bits(d: &[f32]) -> Vec<u32> {
