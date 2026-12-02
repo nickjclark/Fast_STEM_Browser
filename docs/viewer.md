@@ -805,11 +805,13 @@ alone, to the clipboard.
 - **With filters or Original.** With filters saves the result and stores the filter stack in the file
   as its recipe. Original saves the data as recorded, in its own pixel type. Original can include
   all the file's channels.
-- **This output or Each output**, with filters and an FFT peak mask (Bragg) that has a lattice:
+- **This output or Each output**, with filters and an FFT peak mask (Bragg) that has a lattice, or Strain:
   Each output writes one file per output, one after another: the result of the switches in the
   file chosen, then each lattice alone, `name_lattice1`, `name_lattice2`, ..., and the rest,
   `name_rest`, beside it. If several Bragg filters
-  are on, it is the top one's outputs.
+  are on, it is the top one's outputs. With Strain, Each output writes its eight maps, `name_spot1`,
+  `name_spot2`, `name_exx`, `name_eyy`, `name_exy`, `name_rotation`, `name_hydrostatic` and
+  `name_max_shear`.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
   Voltage, dwell time, magnification and the date and time acquired also go where HyperSpy
   keeps them (`Acquisition_instrument.TEM`, `General.date` and `General.time`), and the detector

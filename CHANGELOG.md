@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- File > Save's Each output is now offered for Strain: eight files, `name_spot1`, `name_spot2`, `name_exx`, `name_eyy`, `name_exy`, `name_rotation`, `name_hydrostatic` and `name_max_shear`.
 - Filters: Nodes is now **Graph** (Ctrl+E switches between List and Graph): the file's box with
   a dot for each channel and each filter a box with inputs down the left and outputs down the
   right, joined by wires coloured by what they carry. Drag the empty canvas to pan, wheel to zoom,

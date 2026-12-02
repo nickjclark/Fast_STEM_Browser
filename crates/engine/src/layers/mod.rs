@@ -1028,7 +1028,8 @@ mod tests {
         for f in &Registry::builtin().filters {
             assert_eq!(f.renumbers(), (f.id() == "patch_pca").then_some(pca_layer::LEAVE_OUT_PARAM), "{}", f.id());
             assert_eq!(f.added_from_view(), f.id() == "noise2void", "{}", f.id());
-            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()).filter(|o| o.save_each), None, "{}: no outputs to save one file each by default", f.id());
+            // Strain's eight maps are always there; Bragg's lattices come as they are drawn.
+            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()).filter(|o| o.save_each).map(|o| o.each.len()), (f.id() == "gpa").then_some(8), "{}: no outputs to save one file each by default", f.id());
         }
         assert_eq!(Value::Weights(vec![2.0, 0.0, 3.6, -1.0]).numbers(), vec![2, 4]);
     }

@@ -75,7 +75,7 @@ impl Graph {
     /// (Bragg's and Strain's Output), so the next row reads that one. When the row is the list's
     /// last, the list's end moves instead: gives the new end.
     pub fn leave_by_choice(&mut self, end: &OutRef, id: BoxId) -> Option<OutRef> {
-        let route = self.route(end);
+        let route = self.route_as_wired(end);
         let at = route.rows.iter().position(|row| row.node == id)?;
         let node = self.node(id)?;
         let What::Box(def) = &node.what else { return None };

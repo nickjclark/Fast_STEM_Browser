@@ -701,6 +701,36 @@ mod tests {
     }
 
     #[test]
+    fn a_strain_row_leaves_by_the_map_chosen_and_an_old_row_by_the_default() {
+        let mut p = panel();
+        let k = (3, 0);
+        p.replace_list(k, vec![layer(&p, "gpa"), layer(&p, "median")]);
+        let strain_id = p.rows(k)[0].id;
+        let next = BoxId(p.rows(k)[1].id);
+        let wired = |p: &LayerPanel| {
+            let g = p.recipes[&k.0].graph();
+            g.wires_into(g.main_in(next).unwrap())[0].from.clone()
+        };
+        assert_eq!(wired(&p), OutRef::new(BoxId(strain_id), "exx"));
+        for (choice, key) in [(4, "exy"), (5, "rotation"), (4, "exy")] {
+            p.set_param(k, strain_id, 0, Value::Choice(choice));
+            assert_eq!(wired(&p), OutRef::new(BoxId(strain_id), key));
+        }
+        // A wire from `result`, as a Strain row had before it had eight outputs, is read as leaving by the map chosen.
+        let old = OutRef::new(BoxId(strain_id), FilterBox::RESULT);
+        p.recipes.get_mut(&k.0).unwrap().edit(|g| {
+            drop(g.connect(old.clone(), DataKind::Image, g.main_in(next).unwrap()));
+        });
+        assert_eq!(wired(&p), old);
+        let end = p.recipes[&k.0].ends()[0].out.clone();
+        let leaves: Vec<String> = p.recipes[&k.0].graph().route(&end).rows.iter().map(|r| r.leaves_by.clone()).collect();
+        assert_eq!(leaves[0], "exy");
+        // The next change of settings puts the wire right.
+        p.set_param(k, strain_id, 0, Value::Choice(3));
+        assert_eq!(wired(&p), OutRef::new(BoxId(strain_id), "eyy"));
+    }
+
+    #[test]
     fn a_row_with_a_choice_of_outputs_leaves_by_the_one_chosen() {
         let mut p = panel();
         let k = (3, 0);

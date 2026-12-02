@@ -813,6 +813,13 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     let b = FilterBox(lattice.filter.clone());
     assert_eq!((b.default_output(&lattice.params), b.shapes(&lattice.params, &fed(1)).len(), b.shapes(&lattice.params, &[]).len()), (2, 3, 3));
     assert!(matches!(b.shapes(&lattice.params, &[])[0], Shape::Unknown(DataKind::Image)));
+    // Strain: eight outputs, none keyed result; a new row leaves by εxx.
+    let strain = layer("gpa");
+    let keys: Vec<String> = outputs(&strain).into_iter().map(|o| o.0).collect();
+    assert_eq!(keys, ["spot1", "spot2", "exx", "eyy", "exy", "rotation", "hydrostatic", "max_shear"]);
+    let names: Vec<String> = outputs(&strain).into_iter().map(|o| o.1).collect();
+    assert_eq!(names, ["Along spot 1", "Along spot 2", "εxx", "εyy", "εxy", "Rotation", "Hydrostatic", "Max shear"]);
+    assert_eq!(FilterBox(strain.filter.clone()).leaves_by(&strain.params), "exx");
     // A lattice is keyed by its own number: deleting the one before it changes its name, not its key.
     let mut two = bragg_with_a_lattice(0);
     let numbered = |id: u32| bragg::Object { id, ..bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.125]], 1, true) };

@@ -18,7 +18,7 @@
 use rayon::prelude::*;
 
 use super::tool_data::{Tile, TileGroup, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, Layer, LayerView, Offer, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, Layer, LayerView, Offer, Outputs, ParamDef, Params, Plane, Shading, Stop, Unit, Value, ViewKind, dsp, spectral};
 use crate::fft::{self, C};
 
 /// The settings.
@@ -34,6 +34,8 @@ pub const AXES: usize = 3;
 pub const REFERENCE: usize = 4;
 
 const OUTPUTS: &[&str] = &["Along spot 1", "Along spot 2", "εxx", "εyy", "εxy", "Rotation", "Hydrostatic", "Max shear"];
+/// What a saved file's name gains for each output.
+const ENDINGS: [&str; 8] = ["_spot1", "_spot2", "_exx", "_eyy", "_exy", "_rotation", "_hydrostatic", "_max_shear"];
 
 /// What a map is in.
 fn unit_of(output: usize) -> &'static str {
@@ -379,6 +381,14 @@ impl Filter for Gpa {
     }
     fn main_settings(&self) -> &'static [usize] {
         &[OUTPUT]
+    }
+    /// Each of the eight maps, saved one file each.
+    fn outputs(&self, v: &Params) -> Option<Outputs> {
+        if v.len() <= OUTPUT {
+            return None;
+        }
+        let each = OUTPUTS.iter().zip(ENDINGS).enumerate().map(|(k, (name, ending))| (k, ending.to_string(), name.to_string(), String::new())).collect();
+        Some(Outputs { setting: OUTPUT, each, save_each: true })
     }
     fn group(&self) -> &'static str {
         "FFT"
