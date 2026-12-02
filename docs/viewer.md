@@ -132,7 +132,7 @@ the FFT drags it taller or shorter. All of this lasts for the session; with "Rem
 settings" on, whether the browser and the right column are open is kept.
 
 **Info** shows pixel size, image size, field of view, voltage, dwell time, detector, and the date
-and time the image was taken. The last four are read from the file just after the image is on
+and time the image was acquired (Acquired). The last four are read from the file just after the image is on
 screen. A fact the file doesn't record is left out.
 
 **More** on Info's header lists everything the file records for the image (a few hundred values
