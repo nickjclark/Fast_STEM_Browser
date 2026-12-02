@@ -260,6 +260,11 @@ impl App {
             ctx.input(|i| ((i.key_down(ArrowRight) || (!video && i.key_down(ArrowDown))) && sel + 1 < n) || ((i.key_down(ArrowLeft) || (!video && i.key_down(ArrowUp))) && sel > 0))
         };
         let passing = self.layers.follow.passing(Instant::now(), key_held);
+        // Small pictures for the canvas only while it was drawn last frame, and not while a file is passed.
+        self.layers.small_on = !passing && self.layers.canvas_seen > 0 && self.layers.canvas_seen + 1 >= ctx.cumulative_frame_nr();
+        if !self.layers.small_on {
+            self.layers.small_seen.clear();
+        }
         let p = &mut self.layers;
         let src = p.source.clone().unwrap();
         // As layers: Keep filters and the background run of a video go by them.
@@ -371,8 +376,11 @@ impl App {
                 }
             }
         }
-        while let Some(r) = p.answer() {
+        while let Some(mut r) = p.answer() {
             if r.source == id && r.version == s.version && active > 0 {
+                if !r.small.is_empty() {
+                    p.canvas.keep_small(id.0, std::mem::take(&mut r.small));
+                }
                 // The window has just computed this frame: the background run needn't.
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
                     if r.errors.is_empty() && Some(r.content) == content {

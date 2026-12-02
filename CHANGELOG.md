@@ -8,7 +8,8 @@ What changes for the user in each version. The newest is at the top.
   a dot for each channel and each filter a box with inputs down the left and outputs down the
   right, joined by wires coloured by what they carry. Drag the empty canvas to pan, wheel to zoom,
   Fit and Tidy, an arrow on each box to show its title only or its picture, an eye and ×, and
-  boxes can be dragged. Click a box or an output's name and the picture shows it. After a click on
+  boxes can be dragged. Each box with its picture shows a small copy of its output, with a bar
+  along its title while it is worked out. Click a box or an output's name and the picture shows it. After a click on
   the canvas the arrow keys do not change the image.
 - Graph outputs are named as the manual names them: Background flatten's second output is
   Background; Scan-line correction and Mains noise have Corrected and Removed; Noise2Void with a

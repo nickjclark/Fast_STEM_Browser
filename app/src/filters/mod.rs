@@ -172,6 +172,12 @@ pub struct LayerPanel {
     /// The graph's boxes and wires on the canvas: its pan and zoom for each file, the order the
     /// boxes are drawn in, and a box being dragged.
     canvas: canvas::Canvas,
+    /// The frame the canvas was last drawn in.
+    canvas_seen: u64,
+    /// Small pictures are asked for with this request: the canvas was drawn last frame.
+    small_on: bool,
+    /// The small pictures the canvas last wanted (`small_wanted`), to ask again when they change.
+    small_seen: Vec<(fsb_engine::graph::OutRef, usize, u32)>,
     /// The files whose filters are a graph, with the stamps of the recipes it was worked out from
     /// (`graph_files`).
     graph_marks: RefCell<(Vec<(u64, u64)>, HashSet<u64>)>,
@@ -260,6 +266,9 @@ impl LayerPanel {
             follow: follow::Follow::new(),
             graph_face: args.graph,
             canvas: Default::default(),
+            canvas_seen: 0,
+            small_on: false,
+            small_seen: Vec::new(),
             graph_marks: RefCell::new((Vec::new(), HashSet::new())),
             #[cfg(feature = "dev")]
             demo: args.dev.graph_demo.clone(),
