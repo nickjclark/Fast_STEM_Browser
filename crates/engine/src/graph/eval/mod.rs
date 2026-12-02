@@ -226,15 +226,17 @@ impl Engine {
         Self::with_threads(budget, None, wake)
     }
 
-    /// As [`Engine::new`], using at most `threads` threads for image work.
+    /// As [`Engine::new`]; with `Some(n)` the engine has a pool of `n` threads of its own, else it
+    /// works in the picture lane.
     pub fn with_threads(budget: usize, threads: Option<usize>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
-        let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2)).max(1);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("layers{i}"))
-            .start_handler(|_| crate::background_priority(1))
-            .build()
-            .expect("thread pool");
+        let pool = threads.map(|n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n.max(1))
+                .thread_name(|i| format!("layers{i}"))
+                .start_handler(|_| crate::background_priority(1))
+                .build()
+                .expect("thread pool")
+        });
         let sh = Arc::new(Shared {
             m: Mutex::new(St::default()),
             cv: Condvar::new(),
@@ -359,9 +361,9 @@ impl Engine {
         self.sh.kept.cache.lock().unwrap().map.len()
     }
 
-    /// Runs `work` on the engine's threads, at their low priority.
+    /// Runs `work` on the engine's threads.
     pub fn spawn(&self, work: impl FnOnce() + Send + 'static) {
-        self.sh.pool.spawn(work);
+        self.sh.spawn(work);
     }
 
     /// What says that something is ready, as the engine was given it: for work handed to

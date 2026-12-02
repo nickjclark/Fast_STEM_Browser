@@ -270,7 +270,7 @@ impl LayerPanel {
             graph_marks: RefCell::new((Vec::new(), HashSet::new())),
             #[cfg(feature = "dev")]
             demo: args.dev.graph_demo.clone(),
-            engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
+            engine: Engine::with_threads(DEFAULT_BUDGET, None, Box::new(move || c.request_repaint())),
             asking: RefCell::new(None),
             sent: Vec::new(),
             profiles: Arc::default(),

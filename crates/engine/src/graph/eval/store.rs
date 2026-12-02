@@ -266,10 +266,29 @@ pub(super) struct Shared {
     pub(super) out: Mutex<Option<Results>>,
     /// A box is running at full size: the bar shows.
     pub(super) busy_full: AtomicBool,
-    pub(super) pool: rayon::ThreadPool,
+    /// The engine's own threads, if it was given a number; else the picture lane works.
+    pub(super) pool: Option<rayon::ThreadPool>,
     pub(super) wake: Box<dyn Fn() + Send + Sync>,
     /// The display statistics and shrunk copy last made for a few images (`stats_of`).
     pub(super) sides: Mutex<Vec<Arc<SideStats>>>,
+}
+
+impl Shared {
+    /// Run `f` on the engine's threads and wait for it.
+    pub(super) fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        match &self.pool {
+            Some(p) => p.install(f),
+            None => crate::lanes::install(crate::lanes::Lane::Picture, f),
+        }
+    }
+
+    /// Run `f` on one of the engine's threads without waiting.
+    pub(super) fn spawn(&self, f: impl FnOnce() + Send + 'static) {
+        match &self.pool {
+            Some(p) => p.spawn(f),
+            None => crate::lanes::spawn(crate::lanes::Lane::Picture, f),
+        }
+    }
 }
 
 /// An image's display statistics and, at full size, its 4 x 4 shrunk copy, kept for the image

@@ -342,7 +342,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
                 sh2.m.lock().unwrap().dirty = true;
                 sh2.cv.notify_all();
             };
-            let res = guarded(|| sh2.pool.install(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
+            let res = guarded(|| sh2.install(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
             // What it returns is its result, if that is not what it last handed over.
             let res = res.map(|made| take(made, true, true));
             if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
@@ -494,7 +494,7 @@ pub(super) fn worker(sh: Arc<Shared>) {
         let Some(req) = req else { continue };
         let (s2, r2) = (sh.clone(), req.clone());
         let work = std::panic::AssertUnwindSafe(|| {
-            let _ = sh.pool.install(move || run(&s2, &r2, gen_id, starts));
+            let _ = sh.install(move || run(&s2, &r2, gen_id, starts));
         });
         if std::panic::catch_unwind(work).is_err() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| show_after_crash(&sh, &req, gen_id)));

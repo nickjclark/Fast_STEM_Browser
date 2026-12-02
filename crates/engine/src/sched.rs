@@ -193,20 +193,11 @@ fn next_job(s: &mut State) -> Option<Job> {
     }
 }
 
-/// Run a thumbnail's work on threads of its own at the lowest priority, as many as the workers.
-/// Its parallel parts (a 4D file's first image reads 4096 patterns, twice for each file) would
-/// otherwise run on rayon's shared threads, at normal priority on every core, beside the
-/// window's own work.
+/// Run a thumbnail's work in the idle lane. Its parallel parts (a 4D file's first image reads
+/// 4096 patterns, twice for each file) would otherwise run on rayon's shared threads, at normal
+/// priority on every core, beside the window's own work.
 fn in_thumb_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).saturating_sub(2).max(2);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("thumb-{i}")).start_handler(|_| crate::background_priority(2)).build().ok()
-    });
-    match pool {
-        Some(p) => p.install(work),
-        None => work(),
-    }
+    crate::lanes::install(crate::lanes::Lane::Idle, work)
 }
 
 fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {

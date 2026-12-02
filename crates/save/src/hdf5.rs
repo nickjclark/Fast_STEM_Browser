@@ -119,10 +119,11 @@ pub fn save_hdf5(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job) 
 
 fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, notes: &mut Vec<String>) -> Result<u64, SaveError> {
     let total: u64 = signals.iter().map(Signal::total_bytes).sum();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(opt.threads.max(1))
-        .build()
-        .map_err(|e| SaveError::Hdf5(e.to_string()))?;
+    // Called from a pool's thread, the writing works in that pool; else in a pool made for it.
+    let pool = match rayon::current_thread_index() {
+        Some(_) => None,
+        None => Some(rayon::ThreadPoolBuilder::new().num_threads(opt.threads.max(1)).build().map_err(|e| SaveError::Hdf5(e.to_string()))?),
+    };
     let file = H5File::options().best_effort_locking().create(path)?;
     file.set_attr_string("file_format", "HyperSpy")?;
     file.set_attr_string("file_format_version", "3.3")?;
@@ -138,7 +139,7 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
         g.set_attr_string("package", "hyperspy")?;
         g.set_attr_string("package_version", "2.4.0")?;
         write_tree(&g, &format!("/Experiments/{name}"), s, &mut shared, notes)?;
-        write_data(&g, s, opt, &pool, job, &mut done, total)?;
+        write_data(&g, s, opt, pool.as_ref(), job, &mut done, total)?;
     }
     let recipes: Vec<Value> = signals.iter().enumerate()
         .filter_map(|(i, s)| s.recipe.as_ref().map(|r| json!({"index": i, "title": s.title, "recipe": r.to_json()})))
@@ -414,7 +415,7 @@ fn create_dataset(g: &H5Group, s: &Signal, chunk: &[usize], comp: Compression) -
     }?)
 }
 
-fn write_data(g: &H5Group, s: &Signal, opt: &Hdf5Options, pool: &rayon::ThreadPool, job: &Job,
+fn write_data(g: &H5Group, s: &Signal, opt: &Hdf5Options, pool: Option<&rayon::ThreadPool>, job: &Job,
               done: &mut u64, total: u64) -> Result<(), SaveError> {
     let elem = s.pixel_type.bytes();
     let chunk = choose_chunks(&s.shape, &s.axes, elem, opt.chunk_bytes.max(elem));
@@ -434,11 +435,15 @@ fn write_data(g: &H5Group, s: &Signal, opt: &Hdf5Options, pool: &rayon::ThreadPo
     while i < n_chunks {
         job.check()?;
         let end = (i + batch).min(n_chunks);
-        let prepared: Vec<Result<Prepared, SaveError>> = pool.install(|| {
+        let prepare = || {
             (i..end).into_par_iter()
                 .map(|idx| prepare_chunk(s, &coords_of(idx), &chunk, opt.compression))
-                .collect()
-        });
+                .collect::<Vec<Result<Prepared, SaveError>>>()
+        };
+        let prepared = match pool {
+            Some(p) => p.install(prepare),
+            None => prepare(),
+        };
         for (k, p) in prepared.into_iter().enumerate() {
             let p = p?;
             let coords = coords_of(i + k);

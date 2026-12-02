@@ -269,7 +269,7 @@ impl App {
         let st = status.clone();
         let spawned = Task::spawn_named("video", crate::repaint(&self.ctx), move |cx| {
             fsb_engine::background_priority(1);
-            fsb_engine::export::guarded(|| series::run(&r, &o, cx.flag(), st))
+            fsb_engine::export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Heavy, || series::run(&r, &o, cx.flag(), st)))
         });
         match spawned {
             Ok(task) => self.video_out.work = Some((task, status)),

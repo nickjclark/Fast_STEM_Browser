@@ -338,7 +338,7 @@ impl App {
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
             let c2 = cx.flag();
             fsb_engine::background_priority(1);
-            export::guarded(|| {
+            export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Picture, || {
                 let mut all = Outcome::default();
                 for r in &rs {
                     let mut o = export::run(r, c2.clone(), st.clone())?;
@@ -351,7 +351,7 @@ impl App {
                     s2.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(all)
-            })
+            }))
         });
         match spawned {
             Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved, unrecorded }),
@@ -367,7 +367,7 @@ impl App {
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
             let c2 = cx.flag();
             fsb_engine::background_priority(1);
-            export::guarded(|| {
+            export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Picture, || {
                 let im = if let [one] = panels.as_slice() { pane_export::draw_one(one) } else { pane_export::draw_all(&panels) };
                 if c2.load(Ordering::Relaxed) {
                     return Err("Cancelled".to_string());
@@ -383,7 +383,7 @@ impl App {
                         Ok(Outcome::default())
                     }
                 }
-            })
+            }))
         });
         match spawned {
             Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)), unrecorded: false }),

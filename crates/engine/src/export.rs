@@ -798,18 +798,11 @@ struct FrameMaker {
     r: Request,
     total: usize,
     stop: Stop,
-    pool: rayon::ThreadPool,
 }
 
 impl FrameMaker {
-    fn new(r: &Request, total: usize, stop: Arc<AtomicBool>) -> Result<Self, String> {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(r.threads.max(1))
-            .thread_name(|i| format!("save{i}"))
-            .start_handler(|_| crate::background_priority(2))
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(FrameMaker { r: r.clone(), total, stop: Stop::flag(stop), pool })
+    fn new(r: &Request, total: usize, stop: Arc<AtomicBool>) -> Self {
+        FrameMaker { r: r.clone(), total, stop: Stop::flag(stop) }
     }
 
     fn frame(&self, f: usize) -> Result<Arc<Vec<f32>>, String> {
@@ -817,7 +810,7 @@ impl FrameMaker {
         if let Some(d) = r.finished.get(f).cloned().flatten() {
             return Ok(d);
         }
-        let done = self.pool.install(|| video::process_output(&r.graph, &r.files, r.following.as_ref(), &r.out, f, None, &self.stop, true, true)).map_err(|_| "Cancelled".to_string())?;
+        let done = crate::lanes::install(crate::lanes::Lane::Heavy, || video::process_output(&r.graph, &r.files, r.following.as_ref(), &r.out, f, None, &self.stop, true, true)).map_err(|_| "Cancelled".to_string())?;
         match done {
             (_, Some(e)) => Err(failure_text(&e, f, self.total)),
             (Ok(image), None) => Ok(image.data.to_arc()),
@@ -831,7 +824,7 @@ impl FrameMaker {
 
 /// Some frames with the layers applied, in memory: for pictures, which are one frame.
 fn process_frames(r: &Request, frames: std::ops::Range<usize>, total: usize, cancel: &Arc<AtomicBool>, status: &Status, share: f64) -> Result<Vec<f32>, String> {
-    let maker = FrameMaker::new(r, total, cancel.clone())?;
+    let maker = FrameMaker::new(r, total, cancel.clone());
     let count = frames.len();
     let mut out = Vec::with_capacity(r.info.w * r.info.h * count);
     for (k, f) in frames.enumerate() {
@@ -872,7 +865,7 @@ struct ProcessedFrames {
 
 impl ProcessedFrames {
     fn start(r: &Request, total: usize, stop: Arc<AtomicBool>) -> Result<Self, String> {
-        let maker = FrameMaker::new(r, total, stop.clone())?;
+        let maker = FrameMaker::new(r, total, stop.clone());
         let keep = (READY_BYTES / (r.info.w * r.info.h * 4).max(1)).clamp(4, total.max(4));
         let stream = Arc::new(Stream { m: Mutex::new(StreamState::default()), cv: Condvar::new() });
         let s = stream.clone();
@@ -1134,7 +1127,7 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
         match r.format {
             Format::Hspy => {
                 let opt = Hdf5Options { compression: Compression::default(), if_exists: r.if_exists, threads: r.threads.clamp(1, 8), ..Default::default() };
-                let rep = save_hdf5(&r.path, &signals, &opt, &job).map_err(why)?;
+                let rep = crate::lanes::install(crate::lanes::Lane::Heavy, || save_hdf5(&r.path, &signals, &opt, &job)).map_err(why)?;
                 Ok(Outcome { path: Some(rep.path), bytes: rep.file_bytes, notes: rep.notes, image: None })
             }
             Format::Tiff { ty } => {

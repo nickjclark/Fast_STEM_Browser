@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use super::{Control, EelsSignal, EnergyAxis, EnergyIndex, LossKind, PcaRegion, Rect, Setting, SpectrumError, SpectrumFile, SpectrumSettings};
 use crate::fourd::reduce::Method;
+use crate::lanes::Lane;
 use crate::layers::Stop;
 use crate::task::{Bar, Cx, Poll, Task, Waker};
 
@@ -21,12 +22,14 @@ fn limit() -> usize {
     crate::memory_room(0).map_or(2 << 30, |r| (r / 2) as usize).clamp(256 << 20, 8 << 30)
 }
 
-/// Run `f` with a control wired to the task's stop and progress.
-fn with_control<T>(cx: &Cx, f: impl FnOnce(&Control) -> T) -> T {
-    let stop = || cx.stopped();
-    let report = |what: &'static str, frac: f64| cx.report(frac as f32, what);
-    let ctl = Control::new(&stop, &report);
-    f(&ctl)
+/// Run `f` in `lane` with a control wired to the task's stop and progress.
+fn with_control<T: Send>(lane: Lane, cx: &Cx, f: impl FnOnce(&Control) -> T + Send) -> T {
+    crate::lanes::install(lane, || {
+        let stop = || cx.stopped();
+        let report = |what: &'static str, frac: f64| cx.report(frac as f32, what);
+        let ctl = Control::new(&stop, &report);
+        f(&ctl)
+    })
 }
 
 /// One spectrum image the file holds: ready to read, or EDS still to be decoded.
@@ -284,7 +287,7 @@ impl Session {
             return true;
         }
         if let Some(file) = item.file {
-            self.load_job = Some(Task::spawn(self.wake.get(), move |cx| with_control(cx, |ctl| file.read_eds(limit(), ctl).map_err(|e| e.to_string()))));
+            self.load_job = Some(Task::spawn(self.wake.get(), move |cx| with_control(Lane::Picture, cx, |ctl| file.read_eds(limit(), ctl).map_err(|e| e.to_string()))));
         }
         false
     }
@@ -396,7 +399,7 @@ impl Session {
         // The whole image's spectrum, and the energy table when windows aren't quick without.
         if self.total.is_none() && self.total_job.is_none() {
             let s2 = sig.clone();
-            self.total_job = Some(Task::spawn(self.wake.get(), move |cx| with_control(cx, |ctl| s2.sum_spectrum(Rect::full(s2.nx, s2.ny), limit(), ctl).map_err(|e| e.to_string()))));
+            self.total_job = Some(Task::spawn(self.wake.get(), move |cx| with_control(Lane::Picture, cx, |ctl| s2.sum_spectrum(Rect::full(s2.nx, s2.ny), limit(), ctl).map_err(|e| e.to_string()))));
         }
         if let Some(t) = &mut self.total_job {
             if let Poll::Done(r) = t.poll() {
@@ -411,7 +414,7 @@ impl Session {
             let s2 = sig.clone();
             // The table in at most a quarter of the free memory.
             let lim = limit() / 2;
-            self.index_job = Some(Task::spawn(self.wake.get(), move |cx| with_control(cx, |ctl| EnergyIndex::build(&s2, lim, ctl).map_err(|e| e.to_string()))));
+            self.index_job = Some(Task::spawn(self.wake.get(), move |cx| with_control(Lane::Picture, cx, |ctl| EnergyIndex::build(&s2, lim, ctl).map_err(|e| e.to_string()))));
         }
         if let Some(t) = &mut self.index_job {
             match t.poll() {
@@ -446,7 +449,7 @@ impl Session {
                 }
                 if self.pick_job.is_none() && self.pick_sum.as_ref().is_none_or(|(pr, _)| *pr != r) {
                     let s2 = sig.clone();
-                    self.pick_job = Some((r, Task::spawn(self.wake.get(), move |cx| with_control(cx, |ctl| s2.sum_spectrum(r, limit(), ctl).map_err(|e| e.to_string())))));
+                    self.pick_job = Some((r, Task::spawn(self.wake.get(), move |cx| with_control(Lane::Picture, cx, |ctl| s2.sum_spectrum(r, limit(), ctl).map_err(|e| e.to_string())))));
                 }
             }
         }
@@ -494,7 +497,7 @@ impl Session {
         let (s2, ix, c2) = (sig.clone(), self.index.clone(), ch.clone());
         let quick = dragging && ix.is_some();
         let task = Task::spawn(self.wake.get(), move |cx| {
-            with_control(cx, |ctl| {
+            with_control(Lane::Picture, cx, |ctl| {
                 let full = Rect::full(s2.nx, s2.ny);
                 match ix {
                     Some(ix) if quick || ix.step() == 1 => ix.window(c2).map(|(img, info)| (img, info.exact)),
@@ -581,7 +584,7 @@ impl Session {
     pub fn decompose(&mut self, method: Method) {
         let Some((s, region)) = self.region() else { return };
         let task = match method {
-            Method::Pca => Task::spawn(self.wake.get(), move |cx| with_control(cx, |ctl| run_pca(&s, &region, ctl))),
+            Method::Pca => Task::spawn(self.wake.get(), move |cx| with_control(Lane::Heavy, cx, |ctl| run_pca(&s, &region, ctl))),
             Method::Nmf => {
                 let k = self.count;
                 Task::spawn(self.wake.get(), move |cx| {
