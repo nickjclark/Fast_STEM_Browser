@@ -219,6 +219,7 @@ impl Boxes {
     pub fn builtin() -> Self {
         let mut defs: Vec<Arc<dyn BoxDef>> = Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect();
         defs.push(Arc::new(super::boxes::Maths));
+        defs.push(Arc::new(super::boxes::Mix));
         Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {

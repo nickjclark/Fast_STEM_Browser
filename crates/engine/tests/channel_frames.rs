@@ -44,7 +44,7 @@ fn info() -> ImageInfo {
 /// A Channel mix that shows only channel `k`.
 fn mix(k: usize) -> Layer {
     let reg = Registry::builtin();
-    let mut l = Layer::new(reg.get("mix").unwrap(), &info());
+    let mut l = Layer::new(reg.get("channel_mix").unwrap(), &info());
     let mut w = vec![0.0; 3];
     w[k] = 1.0;
     l.params[0] = Value::Weights(w);

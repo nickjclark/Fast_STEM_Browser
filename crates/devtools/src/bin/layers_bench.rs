@@ -120,7 +120,7 @@ fn main() {
         let mix = multi.iter().find(|m| m.0 == *size).map(|m| load(&m.1, *size as u64 + 1));
         let mut table = serde_json::Map::new();
         for f in reg.filters.iter().filter(|f| ids.as_ref().is_none_or(|v| v.iter().any(|i| i == f.id()))) {
-            let s = if f.id() == "mix" {
+            let s = if f.id() == "channel_mix" {
                 match &mix {
                     Some(m) => m.clone(),
                     None => continue,
@@ -129,7 +129,7 @@ fn main() {
                 src.clone()
             };
             let mut layer = Layer::new(f.clone(), &s.info);
-            if f.id() == "mix" {
+            if f.id() == "channel_mix" {
                 // Half of this channel and half of the next.
                 if let Value::Weights(w) = &mut layer.params[0] {
                     w[0] = 0.5;

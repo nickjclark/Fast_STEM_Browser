@@ -751,3 +751,82 @@ fn maths_on_the_part_on_screen_gives_the_pixels_the_finished_result_has_there() 
     }
     assert_eq!(f.data[W + 5], ramp(10.0, W + 5) - ramp(3.0, W + 5));
 }
+
+impl Built {
+    /// A Mix box (Normalise as given) with every output of `from` wired into it.
+    fn mix_of(&mut self, normalise: bool, from: &[OutRef]) -> BoxId {
+        let node = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(normalise as usize)]);
+        let id = node.id;
+        self.graph.add(node);
+        for f in from {
+            self.graph.connect(f.clone(), DataKind::Image, InRef { node: id, input: "in" }).unwrap();
+        }
+        id
+    }
+}
+
+#[test]
+fn a_mix_on_its_own_range_is_worked_out_from_all_of_an_image_and_on_a_range_by_hand_from_the_part_on_screen() {
+    const W: usize = 2048;
+    let mut graph = Graph::default();
+    let (fa, fb) = (Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new()), Node::new(What::File(FileSpec::Fixed(FileId { key: 2, path: PathBuf::new(), version: 0 })), Vec::new()));
+    let (a, c) = (OutRef::new(fa.id, "A"), OutRef::new(fb.id, "B"));
+    graph.add(fa);
+    graph.add(fb);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 10.0), (2, "B", W, 40000.0)])) };
+    let auto = b.mix_of(true, &[a.clone(), c.clone()]);
+    let by_hand = b.mix_of(true, &[a.clone(), c.clone()]);
+    let to = InRef { node: by_hand, input: "in" };
+    b.graph.set_wire(to, 0, vec![Value::Num(1.0), Value::Choice(0), Value::Num(10.0), Value::Num(986.0)]);
+    b.graph.set_wire(to, 1, vec![Value::Num(1.0), Value::Choice(0), Value::Num(40000.0), Value::Num(40976.0)]);
+    let e = engine();
+    let on_screen = || Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 });
+    // Auto: the whole of the image, reduced, comes first, as a range from the part on screen would be wrong.
+    let mut r = b.request(vec![Asked::Output(result_of(auto))], on_screen());
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step >= 2 && q.part.rect == [0, 0, W, W], "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = image(&full.shown[0]);
+    assert_eq!((f.w, f.part.step), (W, 1));
+    // The reduced result is within 2 per cent of the finished one: by their means, against the range of the finished one.
+    let mean = |d: &[f32]| d.iter().map(|x| *x as f64).sum::<f64>() / d.len() as f64;
+    let (lo, hi) = f.data.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    assert!((mean(&q.data) - mean(&f.data)).abs() < 0.02 * (hi - lo) as f64, "{} against {}", mean(&q.data), mean(&f.data));
+    // Ranges by hand: the part on screen, at full size, with the finished result's own pixels.
+    let mut r = b.request(vec![Asked::Output(result_of(by_hand))], on_screen());
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step == 1 && q.w < W && q.part.rect[0] <= 500 && q.part.rect[2] >= 600, "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = image(&full.shown[0]);
+    let [x0, y0, x1, y1] = q.part.rect;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            assert_eq!(q.data[(y - y0) * q.w + (x - x0)], f.data[y * W + x]);
+        }
+    }
+}
+
+#[test]
+fn a_mix_s_wires_keep_their_own_settings_when_one_is_taken_off_or_two_are_swapped() {
+    let (mut b, files) = Built::new(vec![(1, "A", 8, 1.0), (1, "B", 8, 2.0), (1, "C", 8, 3.0)]);
+    let (a, c, d) = (OutRef::new(files[0], "A"), OutRef::new(files[0], "B"), OutRef::new(files[0], "C"));
+    let mix = b.mix_of(false, &[a.clone(), c.clone(), d.clone()]);
+    let to = InRef { node: mix, input: "in" };
+    for (place, weight) in [(0, 10.0), (1, 20.0), (2, 30.0)] {
+        b.graph.set_wire(to, place, vec![Value::Num(weight), Value::Choice(0), Value::Num(f64::NAN), Value::Num(f64::NAN)]);
+    }
+    let weights = |g: &Graph| g.wires_into(to).iter().map(|w| (w.from.output.clone(), w.v[0].num())).collect::<Vec<_>>();
+    b.graph.reorder(to, 0, 2);
+    assert_eq!(weights(&b.graph), vec![("B".to_string(), 20.0), ("C".to_string(), 30.0), ("A".to_string(), 10.0)]);
+    b.graph.disconnect(to, 1);
+    assert_eq!(weights(&b.graph), vec![("B".to_string(), 20.0), ("A".to_string(), 10.0)]);
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(result_of(mix))], None));
+    assert_eq!(value(&wait(&e, all_full(1)).shown[0]), 20.0 * 2.0 + 10.0 * 1.0);
+}

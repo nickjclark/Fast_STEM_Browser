@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn channel_weights_stay_only_on_the_same_channels() {
         let (a, same_names, other) = (channels(&["HAADF", "BF"]), channels(&["HAADF", "BF"]), channels(&["BF", "HAADF", "DF"]));
-        let mut l = layer("mix", &a);
+        let mut l = layer("channel_mix", &a);
         l.params[0] = Value::Weights(vec![0.5, 0.5]);
         assert_eq!(carried_layer(&l, &a, &same_names, false).0.params[0], Value::Weights(vec![0.5, 0.5]));
         assert_eq!(carried_layer(&l, &a, &other, false).0.params[0], Value::Weights(vec![1.0, 0.0, 0.0]));
@@ -632,13 +632,13 @@ mod tests {
     #[test]
     fn a_layer_this_image_cannot_run_is_off_and_comes_back_on_the_next_that_can() {
         let (two, one) = (channels(&["HAADF", "BF"]), channels(&["HAADF"]));
-        let l = layer("mix", &two);
+        let l = layer("channel_mix", &two);
         let (off, parks) = carried_layer(&l, &two, &one, false);
         assert!(!off.on && parks);
         let (back, parks) = carried_layer(&off, &one, &two, true);
         assert!(back.on && !parks);
         // Switched off by hand, it stays off.
-        let mut by_hand = layer("mix", &two);
+        let mut by_hand = layer("channel_mix", &two);
         by_hand.on = false;
         let (still, parks) = carried_layer(&by_hand, &two, &two, false);
         assert!(!still.on && !parks);
@@ -649,7 +649,7 @@ mod tests {
         let (mut f, mut stacks) = following();
         let (two, one) = (channels(&["HAADF", "BF"]), channels(&["HAADF"]));
         let mut st = Stack::default();
-        st.add(layer("mix", &two));
+        st.add(layer("channel_mix", &two));
         stacks.insert((1, 0), st);
         moved(&mut f, &mut stacks, &two, &one);
         let l = stacks[&(2, 0)].layers[0].clone();

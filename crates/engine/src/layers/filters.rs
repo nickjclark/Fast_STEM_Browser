@@ -1312,7 +1312,7 @@ impl Filter for ChannelMix {
         "Channels"
     }
     fn id(&self) -> &'static str {
-        "mix"
+        "channel_mix"
     }
     fn name(&self) -> &'static str {
         "Channel mix"

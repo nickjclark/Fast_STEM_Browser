@@ -132,7 +132,7 @@ that use these options need `Start-Process -Wait`.
 | `--unpaced` | Draw frames as fast as they are made, not at the screen's rate (as with remote desktop disconnected), to check that a scripted run doesn't depend on it |
 | `--bench out.json` | Run the timing script, save the results, quit. Its jump to an image not read ahead first drops that image from memory and the graphics card, so it is read cold even in a short folder (from the file cache unless `--uncached`) |
 | `--scroll-speed N` | Scroll speed for `--bench`, in points per second (default 3000) |
-| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `mix`, `mask`, `blend`, `crop`, `bin`, `rotate`) |
+| `--layers a,b,c` | Start with these filters on the first image (`gaussian`, `median`, `local_wiener`, `nlm`, `patch_pca`, `noise2void`, `fft`, `fourier_noise`, `bragg`, `gpa`, `flatten`, `scanlines`, `mains`, `despike`, `clahe`, `sobel`, `entropy`, `channel_mix`, `mask`, `blend`, `crop`, `bin`, `rotate`) |
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |

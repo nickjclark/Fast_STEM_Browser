@@ -742,8 +742,9 @@ pub struct Registry {
     pub filters: Vec<Arc<dyn Filter>>,
 }
 
-/// Filters that had another name: the old name, the filter now, and its Method then.
-const OLD_NAMES: &[(&str, &str, usize)] = &[("wiener", "fourier_noise", 0), ("absf", "fourier_noise", 1)];
+/// Filters that had another name: the old name, the filter now, and its Method then, if it had
+/// one.
+const OLD_NAMES: &[(&str, &str, Option<usize>)] = &[("wiener", "fourier_noise", Some(0)), ("absf", "fourier_noise", Some(1)), ("mix", "channel_mix", None)];
 
 impl Registry {
     /// Every built-in filter, in Add-menu order. A new filter is one more line here.
@@ -787,7 +788,7 @@ impl Registry {
             return Some((f, Vec::new()));
         }
         let &(_, id, choice) = OLD_NAMES.iter().find(|o| o.0 == name)?;
-        Some((self.get(id)?, vec![(filters::FOURIER_METHOD, Value::Choice(choice))]))
+        Some((self.get(id)?, choice.map(|c| vec![(filters::FOURIER_METHOD, Value::Choice(c))]).unwrap_or_default()))
     }
     /// The id a filter has now, for an id or an older name.
     pub fn id_now(name: &str) -> &str {

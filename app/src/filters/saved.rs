@@ -4,9 +4,10 @@
 //! what the filters take now means no layers at all, never some of them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use fsb_engine::layers::{ImageInfo, Kind, Layer, Registry, Value};
+use fsb_engine::layers::{Filter, ImageInfo, Kind, Layer, Registry, Value};
 use serde_json::json;
 
 use super::LayerPanel;
@@ -95,6 +96,11 @@ pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Optio
     Some(layers)
 }
 
+/// A filter by its id, or by an old id that stood for the same filter with the same settings.
+fn filter_named(reg: &Registry, name: &str) -> Option<Arc<dyn Filter>> {
+    reg.by_name(name).filter(|(_, renamed)| renamed.is_empty()).map(|(f, _)| f)
+}
+
 /// Each saved layer as it was saved, or `None` if any of them doesn't fit.
 fn layers_as_saved(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
     raw["layers"]
@@ -103,8 +109,8 @@ fn layers_as_saved(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<L
         .map(|l| {
             let filter = match l.get("model").filter(|m| !m.is_null()) {
                 // A model that has gone: the filter comes back without it, as before.
-                Some(m) => model_from(m).or_else(|| reg.get(l["filter"].as_str()?))?,
-                None => reg.get(l["filter"].as_str()?)?,
+                Some(m) => model_from(m).or_else(|| filter_named(reg, l["filter"].as_str()?))?,
+                None => filter_named(reg, l["filter"].as_str()?)?,
             };
             let defs = filter.params(info);
             let saved = l["settings"].as_array()?;
@@ -221,5 +227,20 @@ mod tests {
         let mut wide = raw.clone();
         wide["layers"][0]["settings"][1] = json!(1e9);
         assert!(layers_from(&wide, &reg, &info).is_none());
+    }
+
+    #[test]
+    fn a_list_saved_with_channel_mix_under_its_old_name_comes_back() {
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, channels: vec!["A".into(), "B".into()], ..Default::default() };
+        let mix = Layer::new(reg.get("channel_mix").unwrap(), &info);
+        let mut raw = layers_json(Path::new("x.emd"), &[mix], None);
+        assert_eq!(raw["layers"][0]["filter"], json!("channel_mix"));
+        raw["layers"][0]["filter"] = json!("mix");
+        let back = layers_from(&raw, &reg, &info).unwrap();
+        assert_eq!(back[0].filter.id(), "channel_mix");
+        // A name that stood for a setting of another filter is still refused.
+        raw["layers"][0]["filter"] = json!("wiener");
+        assert!(layers_from(&raw, &reg, &info).is_none());
     }
 }

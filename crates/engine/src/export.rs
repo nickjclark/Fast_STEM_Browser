@@ -1471,6 +1471,17 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_names_channel_mix_as_mix_comes_back_as_channel_mix() {
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, channels: vec!["A".into(), "B".into()], ..Default::default() };
+        let text = serde_json::json!({"recipe_version": 2, "layers": [
+            {"filter": "mix", "on": true, "settings": {"weights": {"weights": [0.25, 0.75]}}},
+        ]});
+        let layers = layers_of_recipe(&Recipe::from_json(&text).unwrap(), &reg, &info).unwrap();
+        assert_eq!((layers[0].filter.id(), layers[0].params.clone()), ("channel_mix", vec![LayerValue::Weights(vec![0.25, 0.75])]));
+    }
+
+    #[test]
     fn a_strain_record_without_spots_takes_them_from_the_lattice_in_its_list() {
         use crate::lattice::LatticeKind;
         use crate::layers::bragg::{self, Object};
