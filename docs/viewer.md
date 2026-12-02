@@ -1280,6 +1280,18 @@ changed.
   - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
     press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
     feeds it. **Add** lists the filters, as the Filters menu does.
+  - **Wiring.** Drag from an output's dot or name to an input to join them; onto an input that has
+    a wire, the new wire replaces it. While the wire is over an input it can't go into, it turns
+    red and says why beside the pointer ("Would make a loop", "Takes an image, not a spectrum").
+    A wire let go on a box but not on an input does nothing, and Esc drops a wire in hand. Drag
+    from an input that has no wire back to an output to make a wire the other way. Drag a wire
+    off its input to move it to another input; let go on empty canvas to remove it. Click a wire
+    and press Delete, or right-click it, to remove it; right-click an input to remove its wire,
+    or an output to remove all its wires. Delete with a box selected deletes the box. An input
+    that takes many wires (Mix) always shows one free dot below its wires: a wire let go on the
+    box's input area goes there, and dragging a wire's dot up or down among the dots changes
+    the order. Each change is one step of Undo and Redo. A box whose wire comes from a channel the
+    file lacks says, for example, **LAADF: not in this file**.
   - The arrow on a box's title steps it between its title only and its picture. The picture is a
     small copy of what the box makes, in the colours the main picture uses. A bar runs along the
     title while the box is being worked out, and the picture is dimmed while it is out of date. A

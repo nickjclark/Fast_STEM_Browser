@@ -18,6 +18,8 @@ pub(crate) struct DevArgs {
     /// Test switch: a distance, an angle and a line profile on the first image shown, and two marks on its FFT.
     pub(crate) colour_demo: bool,
     pub(crate) bench_layers: Option<PathBuf>,
+    /// Test run: wiring on the Graph face, played in with pointer and key events.
+    pub(crate) bench_graph: Option<PathBuf>,
     /// Test switch: a fixed graph (`mix`, `bands` or `branches`) put on the first image shown.
     pub(crate) graph_demo: Option<String>,
     pub(crate) bench_video: Option<PathBuf>,
@@ -35,17 +37,17 @@ pub(crate) struct DevArgs {
 impl DevArgs {
     /// A test or benchmark run, which must not use the person's saved settings.
     pub(crate) fn scripted(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.save_to.is_some() || self.shot.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.save_to.is_some() || self.shot.is_some()
     }
 
     /// A run that needs a folder or file to open.
     pub(crate) fn needs_file(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.save_to.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.save_to.is_some()
     }
 
     /// A timing run, which measures real frame times rather than the monitor's refresh.
     pub(crate) fn timed(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_video.is_some() || self.bench_4d.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_4d.is_some()
     }
 }
 
@@ -86,6 +88,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--measure-demo" => d.measure_demo = true,
         "--colour-demo" => d.colour_demo = true,
         "--bench-layers" => d.bench_layers = path(),
+        "--bench-graph" => d.bench_graph = path(),
         "--graph-demo" => d.graph_demo = Some(next.to_string()),
         "--bench-video" => d.bench_video = path(),
         "--bench-pca" => d.bench_pca = path(),

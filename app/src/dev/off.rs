@@ -45,7 +45,7 @@ pub(crate) mod args {
 
     /// The dev build's options, for a clear message when one is given here.
     const DEV_ONLY: &[&str] = &[
-        "--bench", "--bench-4d", "--bench-layers", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
+        "--bench", "--bench-4d", "--bench-layers", "--bench-graph", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
         "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
         "--offscreen", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
         "--columns", "--size", "--unpaced", "--graph", "--graph-demo", "--column",

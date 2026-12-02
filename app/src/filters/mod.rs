@@ -33,6 +33,8 @@ mod settings;
 mod step;
 pub(crate) mod saved;
 #[cfg(feature = "dev")]
+pub(crate) mod graph_script;
+#[cfg(feature = "dev")]
 pub(crate) mod scripts;
 pub(crate) mod tool_plots;
 mod layer_tools;

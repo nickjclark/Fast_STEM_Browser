@@ -18,6 +18,13 @@ pub(super) fn leaves_by(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: Bo
     outs.iter().find(|o| g.readers(o).iter().any(|r| g.main_in(r.node) == Some(*r))).or(outs.first()).map(|o| (*o).clone())
 }
 
+impl super::LayerPanel {
+    /// A wire is in hand on the canvas: Esc drops it.
+    pub(crate) fn wire_in_hand(&self) -> bool {
+        self.canvas.wire_in_hand()
+    }
+}
+
 impl App {
     /// Draws the canvas for the image `k` on screen in `rect`, and makes what was done on it to
     /// the file's graph.
@@ -162,7 +169,28 @@ impl App {
                 self.tidy(file, shapes);
                 self.layers.canvas.fit(file);
             }
+            CanvasEvent::Connect { from, kind, to, was } => self.edit_wires(file, |g| {
+                // The wire is made only if the graph takes it, so that a wire moved is never just cut.
+                if g.can_connect(&from, kind, to).is_ok() {
+                    if let Some((old, place)) = was {
+                        g.disconnect(old, place);
+                    }
+                    let _ = g.connect(from, kind, to);
+                }
+            }),
+            CanvasEvent::Disconnect(to, place) => self.edit_wires(file, |g| g.disconnect(to, place)),
+            CanvasEvent::DisconnectOutput(from) => self.edit_wires(file, |g| g.disconnect_from(&from)),
+            CanvasEvent::Reorder(to, place, new) => self.edit_wires(file, |g| g.reorder(to, place, new)),
         }
+    }
+
+    /// Makes a change to the wires of the file's graph: the channels' ends settle where their
+    /// branches now end, and the filters are worked out again.
+    fn edit_wires(&mut self, file: u64, change: impl FnOnce(&mut Graph)) {
+        let Some(r) = self.layers.recipes.get_mut(&file) else { return };
+        r.edit(change);
+        r.settle_ends();
+        self.layers.dirty = true;
     }
 
     /// The picture shows what `out` leads to, and its box is selected.
