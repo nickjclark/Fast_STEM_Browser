@@ -398,6 +398,11 @@ impl Shows {
         Shows { file, own, end, graph, shapes }
     }
 
+    /// This output is the file's own image.
+    pub fn is_own(&self, o: &OutRef) -> bool {
+        *o == self.own
+    }
+
     /// These are outputs of `raw`'s channel.
     pub fn is_of(&self, raw: &Loaded) -> bool {
         (raw.key, raw.channel) == self.file
@@ -434,7 +439,7 @@ impl Shows {
             (Which::After | Which::Residual, Some(p)) => Some(&p.after),
             _ => None,
         };
-        o.filter(|o| **o != self.own)
+        o.filter(|o| !self.is_own(o))
     }
 
     /// The whole image a pane of version `w` of `raw` shows, at full size: its size and pixel

@@ -353,6 +353,16 @@ impl Graph {
         }
     }
 
+    /// Where the line a box is on ends: from the output of the box that a main input reads (the
+    /// first if none is), on as [`Graph::end_from`] goes, with the boxes in `prefer` taken at a
+    /// fork. None if the box has no output.
+    pub fn end_through(&self, id: BoxId, prefer: &[BoxId]) -> Option<OutRef> {
+        let outs = self.outputs_of(id);
+        let of = |key: &str| OutRef { node: id, output: key.to_string() };
+        let by = outs.iter().find(|d| !self.main_readers(&of(&d.key)).is_empty()).or(outs.first())?;
+        Some(self.end_from(&of(&by.key), prefer))
+    }
+
     /// The boxes in an order where each comes after everything that feeds it.
     fn in_order(&self) -> Vec<BoxId> {
         let mut left: HashMap<BoxId, usize> = self.nodes.iter().map(|n| (n.id, self.wires.iter().filter(|w| w.to.node == n.id && self.node(w.from.node).is_some()).count())).collect();
@@ -1047,6 +1057,16 @@ impl Recipe {
     /// picture, whatever their boxes' numbers and places on the canvas: for undo and Keep filters
     /// to know whether anything changed.
     pub fn fingerprint(&self) -> u64 {
+        self.print(true)
+    }
+
+    /// [`Recipe::fingerprint`] with what the picture shows left out: looking at another box
+    /// changes no filter, so it is no step of undo.
+    pub fn fingerprint_of_work(&self) -> u64 {
+        self.print(false)
+    }
+
+    fn print(&self, with_shown: bool) -> u64 {
         let g = &self.graph;
         let mut memo = HashMap::new();
         // Each node with everything behind it, which takes in every wire; then the ends.
@@ -1054,8 +1074,9 @@ impl Recipe {
         nodes.sort_unstable();
         let mut ends: Vec<(u64, u64)> = self.ends.iter().map(|e| (g.fp_out(&e.channel, &mut memo), g.fp_out(&e.out, &mut memo))).collect();
         ends.sort_unstable();
+        let shown = self.shown.as_ref().filter(|_| with_shown).map(|o| g.fp_out(o, &mut memo));
         let mut s = DefaultHasher::new();
-        (nodes, ends, self.shown.as_ref().map(|o| g.fp_out(o, &mut memo))).hash(&mut s);
+        (nodes, ends, shown).hash(&mut s);
         s.finish()
     }
 

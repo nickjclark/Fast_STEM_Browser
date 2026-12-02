@@ -351,6 +351,19 @@ impl App {
     }
 }
 
+impl super::LayerPanel {
+    /// A filter's box anywhere in the file's graph, on the list on screen or not, with what
+    /// drawing its settings needs: its own input's size and pixel size come from the graph.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn box_at(&self, file: u64, id: u64) -> Option<OpenLayer> {
+        let src = self.source.as_ref().filter(|s| s.id.0 == file)?;
+        let k = (file, src.id.1);
+        let l = self.box_row(file, id)?;
+        let info = self.layer_input(k, id, &src.info);
+        Some(OpenLayer { k, id, filter: l.filter.clone(), defs: l.filter.params(&info), vals: l.params.clone(), info })
+    }
+}
+
 /// A layer and what drawing its settings needs.
 #[derive(Clone)]
 pub(crate) struct OpenLayer {

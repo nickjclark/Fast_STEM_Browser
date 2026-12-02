@@ -45,8 +45,17 @@ pub(super) struct Asking {
     graph: Arc<Graph>,
     files: Arc<dyn Files>,
     file: FileId,
-    /// The image after each switched-on row of the channel's list, the file's own first.
+    /// The image after each switched-on row of the list on screen, where it starts first.
     pub(super) points: Vec<OutRef>,
+    /// The file's own image of the channel on screen: the file box's output of that channel.
+    own: OutRef,
+    /// Whether the list starts somewhere, and it is not at the file's own image: at the output of
+    /// a box that joins. With nothing wired in, the list has no start.
+    pub(super) start_apart: bool,
+    /// The list's start is what the picture shows (it is selected, and is not the file's own).
+    pub(super) lead_start: bool,
+    /// Whether the list has a start: its first box has a wire.
+    has_start: bool,
     /// See [`Asking::plain`]. Worked out when first needed.
     plain: OnceCell<u64>,
     /// See [`Asking::whole`]. Worked out when first needed.
@@ -68,10 +77,26 @@ impl Asking {
         *self.whole.get_or_init(|| graph::output_content(&self.graph, &self.files, Some(&self.file), &self.points[self.points.len() - 1]))
     }
 
-    /// A request for the list's result and, with `probe`, the image at its two points and their
-    /// difference.
+    /// The image is the file's own channel on screen: where a list that starts at the file starts.
+    pub(super) fn is_own(&self, o: &OutRef) -> bool {
+        *o == self.own
+    }
+
+    /// The list starts at the file's own channel on screen.
+    pub(super) fn starts_at_own(&self) -> bool {
+        self.has_start && self.is_own(&self.points[0])
+    }
+
+    /// What the picture shows: the list's start when that is selected and is a box's output, else
+    /// the list's result.
+    pub(super) fn lead(&self) -> &OutRef {
+        if self.lead_start { &self.points[0] } else { self.end() }
+    }
+
+    /// A request for what the picture shows and, with `probe`, the image at the list's two points
+    /// and their difference.
     fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<&Probe>) -> Request {
-        let mut asks = vec![Asked::Output(self.end().clone())];
+        let mut asks = vec![Asked::Output(self.lead().clone())];
         if let Some(p) = probe {
             asks.extend([Asked::Output(p.before.clone()), Asked::Output(p.after.clone()), Asked::Difference(p.before.clone(), p.after.clone())]);
         }
@@ -81,7 +106,7 @@ impl Asking {
     /// The outputs of the graph with what each will be, `end` among them shown.
     pub(super) fn shows(&self, end: Option<OutRef>) -> Shows {
         let shapes = self.shapes.get_or_init(|| Arc::new(self.graph.shapes(&*self.files, Some(&self.file)))).clone();
-        Shows::new((self.src.id.0, self.src.id.1), self.points[0].clone(), end, self.graph.clone(), shapes)
+        Shows::new((self.src.id.0, self.src.id.1), self.own.clone(), end, self.graph.clone(), shapes)
     }
 
     /// The whole image an output will be, at full size ([`Shows::info_of`]).
@@ -112,8 +137,11 @@ impl Asking {
     }
 
     /// Where the row with this number is among the switched-on rows: its input is the point
-    /// there, and its output the next.
+    /// there, and its output the next. None if the list has no start, so that no row has an input.
     fn row(&self, layer: u64) -> Option<usize> {
+        if !self.has_start {
+            return None;
+        }
         self.points[1..].iter().position(|o| o.node == BoxId(layer))
     }
 }
@@ -191,7 +219,12 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let on: Vec<&super::recipes::Row> = sent.rows.iter().filter(|l| l.on).collect();
     let state = |l: &super::recipes::Row| r.boxes.iter().find(|b| b.node == BoxId(l.id));
     let passed_through = on.iter().any(|l| l.filter.slow() && state(l).is_some_and(|b| b.passed));
-    let notes = on.iter().filter_map(|l| state(l)?.note.clone().map(|m| (l.id, m))).collect();
+    // A box that is not a row of the list (one that joins, on the way to its start) has its
+    // errors and notes too.
+    let others: Vec<&graph::BoxState> = r.boxes.iter().filter(|b| !sent.rows.iter().any(|l| l.id == b.node.0)).collect();
+    let other_notes = others.iter().filter_map(|b| Some((b.node.0, b.note.clone()?)));
+    let notes: Vec<(u64, String)> = on.iter().filter_map(|l| state(l)?.note.clone().map(|m| (l.id, m))).chain(other_notes).collect();
+    let other_errors: Vec<(u64, String)> = others.iter().filter_map(|b| Some((b.node.0, b.error.clone()?))).collect();
     let of = |plane: Plane, info: ImageInfo, rect: [usize; 4], step: usize, stats: graph::Stats, errors: Vec<(u64, String)>, compare| Arrived {
         source: src.id,
         version: src.version,
@@ -231,7 +264,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         Some(Came { info: (*i.info).clone(), shown: s })
     };
     let compare = sent.probe.clone().and_then(|probe| Some((probe, [Some(side(before)?), Some(side(after)?), side(residual)])));
-    let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).collect();
+    let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).chain(other_errors).collect();
     Some(of(i.frame(0), (*i.info).clone(), i.part.rect, i.part.step, lead.stats?, errors, compare))
 }
 
@@ -275,15 +308,21 @@ impl LayerPanel {
         let r = self.recipes.get(&k.0)?;
         let keys = self.channel_keys(k.0);
         let last = self.asking.borrow().clone();
-        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len()) {
+        // The Original row selected on a list that starts at a box asks for that start.
+        let start_selected = |apart: bool| self.original && apart;
+        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.lead_start == start_selected(a.start_apart)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
+        let own = self.channel_out(k).unwrap_or_else(|| OutRef::new(BoxId(0), ""));
+        let has_start = self.end(k).is_some_and(|(r, end)| r.graph().route(end).start.is_some());
+        let start_apart = has_start && points[0] != own;
         // The graph is copied when the recipe has changed, not when only the image has.
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
         let files = on_screen(&file, keys, src);
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
+        let lead_start = start_selected(start_apart);
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, own, start_apart, lead_start, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -334,7 +373,7 @@ impl LayerPanel {
     /// slow rows have got.
     pub(super) fn result_key(&self, src: &Arc<Source>) -> Option<u64> {
         let a = self.asking(src)?;
-        Some(self.engine.name_of(&a.graph, &a.files, Some(&a.file), a.points.last()?, src.id.2))
+        Some(self.engine.name_of(&a.graph, &a.files, Some(&a.file), a.lead(), src.id.2))
     }
 
     /// The image at a point of the list, if the engine still keeps it: the file's own at 0.
@@ -515,5 +554,119 @@ mod tests {
         assert_eq!(changed.points.len(), 2);
         p.switch_row(k, id, false);
         assert_eq!(p.asking(&next).unwrap().points.len(), 1);
+    }
+
+    /// Channel BF of file 1 on screen, with a Maths box of it with itself and a Gaussian after
+    /// that, looked at. Gives the panel, the image, the Maths output and the Gaussian's number.
+    fn joined() -> (LayerPanel, Arc<Source>, OutRef, u64) {
+        use fsb_engine::graph::{DataKind, InRef, Maths, Node, What};
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(0);
+        p.know_channels(1, &src.info.channels);
+        p.begin_list((1, 1));
+        p.source = Some(src.clone());
+        let r = p.recipes.get_mut(&1).unwrap();
+        let file = r.graph().nodes()[0].id;
+        let maths = Node::new(What::Box(Arc::new(Maths)), vec![Value::Choice(0)]);
+        let maths_id = maths.id;
+        r.edit(|g| {
+            g.add(maths);
+            for input in [Maths::A, Maths::B] {
+                g.connect(OutRef::new(file, "BF"), DataKind::Image, InRef { node: maths_id, input }).unwrap();
+            }
+        });
+        let maths = OutRef::new(maths_id, Maths::RESULT);
+        let gaussian = Layer::new(p.reg.get("gaussian").unwrap(), &src.info);
+        let id = gaussian.id;
+        let end = p.recipes.get_mut(&1).unwrap().edit(|g| g.add_chain(maths.clone(), &[gaussian]));
+        p.look_at(1, Some(end));
+        (p, src, maths, id)
+    }
+
+    #[test]
+    fn a_list_that_starts_at_a_join_has_no_probe_from_the_file() {
+        use crate::picture::compare::ViewMode;
+        let (mut p, src, maths, gaussian) = joined();
+        let a = p.asking(&src).unwrap();
+        assert!(!a.is_own(a.point(0)) && !a.starts_at_own());
+        assert_eq!(a.point(0), &maths);
+        // The file's own channel on screen is the one a list from it starts at.
+        let own = OutRef::new(p.recipes[&1].graph().nodes()[0].id, "BF");
+        assert!(a.is_own(&own) && a.shows(None).is_own(&own) && !a.shows(None).is_own(&maths));
+        // The Gaussian selected: its Before is the Maths output, which is not the file's image.
+        p.set_selection(vec![gaussian]);
+        let probe = p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap();
+        assert_eq!(probe, Probe { before: maths.clone(), after: a.point(1).clone(), from_file: false });
+        // Rows read what is before them; the first reads the start.
+        assert_eq!(a.input_of(gaussian), Some(maths));
+        // From the file's own channel, a probe from the start is from the file.
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        q.know_channels(1, &src.info.channels);
+        let id = q.add_row((1, 1), Layer::new(q.reg.get("gaussian").unwrap(), &src.info));
+        q.source = Some(src.clone());
+        q.set_selection(vec![id]);
+        assert!(q.wanted_probe((1, 1), ViewMode::SplitImage).unwrap().from_file);
+    }
+
+    #[test]
+    fn a_list_from_a_join_is_not_worked_out_as_a_video() {
+        let (p, src, ..) = joined();
+        assert!(!p.runs_as_video((1, 1), &p.as_layers((1, 1))));
+        // Whereas the same filter from the file's own channel is.
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        q.know_channels(1, &src.info.channels);
+        q.add_row((1, 1), Layer::new(q.reg.get("gaussian").unwrap(), &src.info));
+        q.source = Some(src);
+        assert!(q.runs_as_video((1, 1), &q.as_layers((1, 1))));
+    }
+
+    #[test]
+    fn with_the_start_selected_the_engine_is_asked_for_it() {
+        let (mut p, src, ..) = joined();
+        let doubled = |frame: usize| {
+            let s = source(frame);
+            let data: Vec<f32> = s.plane.data.iter().map(|v| v * 2.0).collect();
+            Source { plane: Plane::new(W, H, data), ..(*s).clone() }
+        };
+        // The list's end: the Gaussian of the doubled image.
+        p.ask(&src, true, None).unwrap();
+        let end = full(&p);
+        let gaussian = Layer::new(p.reg.get("gaussian").unwrap(), &src.info);
+        assert_eq!(end.plane.data.to_vec(), by_list(&doubled(0), &[gaussian]));
+        assert!(p.showing_processed());
+        // The Original row, which for this list is the Maths output: the sum, not the file's image.
+        p.set_selection(vec![super::super::ORIGINAL]);
+        assert!(p.dirty && p.showing_processed());
+        let lead = p.asking(&src).unwrap().lead().clone();
+        assert_eq!(lead, p.asking(&src).unwrap().point(0).clone());
+        p.ask(&src, true, None).unwrap();
+        let start = full(&p);
+        assert_eq!(start.plane.data.to_vec(), doubled(0).plane.data.to_vec());
+        assert_eq!(p.result_key(&src), Some(start.key));
+        assert_ne!(start.key, end.key);
+        assert_eq!(p.shows().unwrap().end, Some(lead));
+        // Another row selected: the end again.
+        p.set_selection(Vec::new());
+        assert_eq!(p.asking(&src).unwrap().lead(), p.asking(&src).unwrap().end());
+        assert_eq!(p.result_key(&src), Some(end.key));
+    }
+
+    #[test]
+    fn a_box_off_the_list_has_its_error_and_its_note() {
+        use fsb_engine::graph::{Image, Part, Results, Shown, Values};
+        let (p, src, maths, gaussian) = joined();
+        let rows = p.rows((1, 1));
+        let a = p.asking(&src).unwrap();
+        let image = Image { data: src.plane.data.clone(), w: W, h: H, frames: 1, part: Part::whole(W, H, 1), info: Arc::new(src.info.clone()), values: Values::counts() };
+        let stats = graph::Stats { sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
+        let shown = Shown { picture: 0, ask: 0, key: 7, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 };
+        let boxes = vec![
+            graph::BoxState { node: maths.node, error: Some("sizes differ".into()), note: Some("a note".into()), passed: false },
+            graph::BoxState { node: BoxId(gaussian), error: None, note: Some("blurred".into()), passed: false },
+        ];
+        let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes, ms: 0.0, at: Instant::now() };
+        let got = arrived(&Sent { content: 0, plain: a.plain(), src: src.clone(), rows, probe: None }, results).unwrap();
+        assert_eq!(got.errors, vec![(maths.node.0, "sizes differ".to_string())]);
+        assert_eq!(got.notes, vec![(gaussian, "blurred".to_string()), (maths.node.0, "a note".to_string())]);
     }
 }

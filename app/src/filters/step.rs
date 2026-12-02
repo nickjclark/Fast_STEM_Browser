@@ -73,11 +73,20 @@ impl App {
                 let p = &mut self.layers;
                 let to = (id.0, id.1);
                 p.know_channels(to.0, &s.meta.channels);
+                p.arrived_at(to);
+                // Whether a file has a graph is told on leaving, as one can become a graph after
+                // it arrived. Keep filters copies lines onto lines: a file with a graph keeps it.
+                if let Some(left) = p.follow.last_image() {
+                    let graph = p.is_graph(left.0);
+                    p.follow.mark_graph(left, graph);
+                }
+                let to_graph = p.is_graph(to.0);
+                p.follow.mark_graph(to, to_graph);
                 // Keep filters works on lists: it is given the one it copies from and this
                 // image's own, and a copy it makes is put in this image's recipe.
                 let mut lists: HashMap<(u64, usize), Stack> = HashMap::new();
-                for im in p.follow.last_image().into_iter().chain([to]) {
-                    if p.has_list(im) {
+                for im in p.follow.copy_from().into_iter().chain([to]) {
+                    if p.has_list(im) && !p.is_graph(im.0) {
                         lists.insert(im, Stack { layers: p.as_layers(im) });
                     }
                 }
@@ -91,11 +100,13 @@ impl App {
                 for l in p.follow.take_leaving() {
                     p.engine.stop_run(BoxId(l));
                 }
-                let carried = self.layers.as_layers((id.0, id.1));
-                self.history.window_layers((id.0, id.1), carried);
+                if !to_graph {
+                    let carried = self.layers.as_layers((id.0, id.1));
+                    self.history.window_layers((id.0, id.1), carried);
+                }
             }
             let layers = self.layers.as_layers((id.0, id.1));
-            let active = layers.iter().filter(|l| l.on).count();
+            let active = self.layers.active_count((id.0, id.1), &layers);
             let runs_whole = self.layers.has_list((id.0, id.1)) && self.layers.runs_as_video((id.0, id.1), &layers);
             // A comparison needs this frame's pixels, unless the background run keeps what it shows.
             let comparing = compared_here(self.pic.cmp.probe.is_some(), self.pic.playing, self.layers.run_compares(self.pic.cmp.mode));
@@ -225,7 +236,7 @@ impl App {
         let src = p.source.clone().unwrap();
         // As layers: Keep filters and the background run of a video go by them.
         let stack: Vec<Layer> = p.as_layers((id.0, id.1));
-        let active = stack.iter().filter(|l| l.on).count();
+        let active = p.active_count((id.0, id.1), &stack);
         let stack = if active > 0 { stack } else { Vec::new() };
         if passing && active > 0 {
             ctx.request_repaint_after(follow::QUIET);

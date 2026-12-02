@@ -149,6 +149,11 @@ pub struct LayerPanel {
     recipes: HashMap<u64, Recipe>,
     /// Each file's channel keys in its recipe, in the channels' order.
     keys: HashMap<u64, Vec<String>>,
+    /// The channel each file's recipe was last looked at on (`look_at`): what it shows is of that
+    /// channel's list.
+    looked: HashMap<u64, usize>,
+    /// What was last written as the remembered filters (`saved_json`).
+    saved_last: RefCell<serde_json::Value>,
     /// The one selected layer: the views compare it, and the settings bar is for it.
     selected: Option<u64>,
     /// The layers selected when there are several. The settings bar isn't shown for them.
@@ -247,6 +252,8 @@ impl LayerPanel {
             reg: Registry::builtin(),
             recipes: HashMap::new(),
             keys: HashMap::new(),
+            looked: HashMap::new(),
+            saved_last: RefCell::new(serde_json::Value::Null),
             selected: None,
             several: Vec::new(),
             anchor: None,
@@ -338,7 +345,16 @@ impl LayerPanel {
     /// Select these layers: one newly selected opens its row (other open rows stay open), several
     /// show no settings bar. [`ORIGINAL`] alone shows the file's own image; it is never selected
     /// together with layers.
-    pub fn set_selection(&mut self, mut ids: Vec<u64>) {
+    pub fn set_selection(&mut self, ids: Vec<u64>) {
+        let was = self.original;
+        self.select_ids(ids);
+        // The start of a list that starts at a box is a result of its own to ask for.
+        if was != self.original && self.source.as_ref().and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart) {
+            self.dirty = true;
+        }
+    }
+
+    fn select_ids(&mut self, mut ids: Vec<u64>) {
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
         }
@@ -399,7 +415,7 @@ impl LayerPanel {
         let mode = if self.fft_beside() && mode == ViewMode::After { ViewMode::Before } else { mode };
         let (before, after) = probe_for_level(&on, &selected, mode, level)?;
         let a = self.asking(self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file)?)?;
-        Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0 })
+        Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: a.is_own(a.point(before)) })
     }
 
     /// A right-click on the FFT deleted a Bragg aperture this frame.
@@ -456,8 +472,12 @@ impl LayerPanel {
         rows
     }
 
+    /// What the picture shows is a result of the engine's, not the file's own image: the list's
+    /// end when that is not the file's own image, or the list's start when that is selected and
+    /// is a box's output.
     fn showing_result(&self) -> bool {
-        !self.before && self.source.is_some() && self.active_rows().iter().any(|l| l.on)
+        let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return false };
+        a.lead_start || (!self.before && !a.is_own(a.end()))
     }
 
     /// How the image `w` shows is best coloured: as its filter says (`Filter::shading`). The end
@@ -493,18 +513,26 @@ impl LayerPanel {
         self.asking(src)
     }
 
+    /// How many switched-on rows the list of an image has: when it has none but starts at a
+    /// box's output, that is something to work out, and counts as one.
+    pub(crate) fn active_count(&self, k: (u64, usize), layers: &[Layer]) -> usize {
+        let on = layers.iter().filter(|l| l.on).count();
+        let apart = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k).and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart);
+        if on == 0 && apart { 1 } else { on }
+    }
+
     /// What the picture is to show of the image the panel works on: the outputs of its graph,
     /// with the list's result if that is on screen. None if its channel has no list.
     pub fn shows(&self) -> Option<Shows> {
         let a = self.asking(self.source.as_ref()?)?;
-        let end = self.showing_result().then(|| a.end().clone());
+        let end = self.showing_result().then(|| a.lead().clone());
         Some(a.shows(end))
     }
 
     /// The size and pixel size of the list's result of `raw` when it is on screen, else of `raw`.
     fn final_info(&self, raw: &Loaded) -> ImageInfo {
         let a = self.asking_for(raw).filter(|_| self.showing_result());
-        a.and_then(|a| a.info_of(a.end())).unwrap_or_else(|| ImageInfo::of(raw))
+        a.and_then(|a| a.info_of(a.lead())).unwrap_or_else(|| ImageInfo::of(raw))
     }
 
     /// The image a layer of image `k` works on, at full size: `src`, or the result of a crop, bin

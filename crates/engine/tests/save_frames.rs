@@ -94,6 +94,7 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
         threads: 2,
         made: None,
         pixel_size: None,
+        record: true,
     };
     r.set_list(&layers);
     r
@@ -122,6 +123,24 @@ fn check_all_frames(chunked: bool, name: &str) {
     let got: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
     let want: Vec<f32> = (0..5).flat_map(|k| (0..H).flat_map(move |y| (0..W).map(move |x| pixel(k, y, x) + 100.0))).collect();
     assert_eq!(got, want);
+    drop(f);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_save_with_no_record_has_the_pixels_and_no_list_of_filters() {
+    let d = folder("record");
+    let file = d.join("in.emd");
+    write_emd(&file, 2, false);
+    let mut r = request(&file, &d.join("with.hspy"), 2, Format::Hspy, None);
+    run(&r).unwrap();
+    assert_eq!(fsb_save::read_recipes(&d.join("with.hspy")).unwrap().len(), 1);
+    r.record = false;
+    r.path = d.join("without.hspy");
+    run(&r).unwrap();
+    assert!(fsb_save::read_recipes(&d.join("without.hspy")).unwrap().is_empty());
+    let f = hdf5_pure::File::open(&d.join("without.hspy")).unwrap();
+    assert_eq!(f.dataset("Experiments/000_image/data").unwrap().shape().unwrap(), vec![2, H as u64, W as u64]);
     drop(f);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -278,6 +297,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         threads: 2,
         made: None,
         pixel_size: None,
+        record: true,
         own_type: "uint16".into(),
     };
     c.set_list(&[layer]);

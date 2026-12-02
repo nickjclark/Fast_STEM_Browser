@@ -1,7 +1,9 @@
 //! Filters > Keep filters when changing image. On by default, for the session, and nothing is
 //! written to disk. With it on, moving to another image gives that image copies of the layers
-//! you were just using. An image with a stack of its own keeps it. Slow layers that arrive with a
-//! copy start once the image has stayed on screen for a second, and stop if you move away first.
+//! you were just using. An image with a stack of its own keeps it, and so does one whose filters
+//! are a graph. A graph is not carried: leaving a file with one, the next file gets the lines of
+//! the last file left that had lines. Slow layers that arrive with a copy start once the image has
+//! stayed on screen for a second, and stop if you move away first.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -31,6 +33,10 @@ pub struct Follow {
     pub on: bool,
     /// The image the layers were last on.
     last: Option<(ImageId, ImageInfo)>,
+    /// The last image left whose filters were lines: where the next copy comes from.
+    source: Option<(ImageId, ImageInfo)>,
+    /// Images whose filters are a graph, as the window has told it ([`Follow::mark_graph`]).
+    graphs: HashSet<ImageId>,
     /// Copies made on arrival, and how they looked then. One that has changed since is the
     /// image's own.
     copies: HashMap<ImageId, u64>,
@@ -154,9 +160,27 @@ impl Follow {
         Follow { on: true, ..Default::default() }
     }
 
-    /// The image `arrive` was last told of: the one the next image's copies are made from.
+    /// The image `arrive` was last told of.
     pub fn last_image(&self) -> Option<ImageId> {
         self.last.as_ref().map(|x| x.0)
+    }
+
+    /// Says whether an image's filters are a graph, before an arrival that leaves or reaches it.
+    pub fn mark_graph(&mut self, image: ImageId, graph: bool) {
+        if graph {
+            self.graphs.insert(image);
+        } else {
+            self.graphs.remove(&image);
+        }
+    }
+
+    /// The image the next arrival copies the layers of: the one last told of if its filters are
+    /// lines, else the last one left that had lines.
+    pub fn copy_from(&self) -> Option<ImageId> {
+        match &self.last {
+            Some(l) if !self.graphs.contains(&l.0) => Some(l.0),
+            _ => self.source.as_ref().map(|x| x.0),
+        }
     }
 
     /// The image on screen has changed. With the option on, give it copies of the layers of the
@@ -174,10 +198,15 @@ impl Follow {
                 self.leaving.push(id);
             }
         }
-        if !self.on {
+        // An image left with lines is where the next copy comes from; one left with a graph is not.
+        let left = last.filter(|x| x.0 != to);
+        if let Some(l) = left.as_ref().filter(|l| !self.graphs.contains(&l.0)) {
+            self.source = Some(l.clone());
+        }
+        if !self.on || left.is_none() || self.graphs.contains(&to) {
             return;
         }
-        let Some((from, from_info)) = last.filter(|x| x.0 != to) else { return };
+        let Some((from, from_info)) = self.source.clone() else { return };
         let Some(source) = stacks.get(&from).filter(|s| !s.layers.is_empty()) else { return };
         if keeps_own(stacks.get(&to), self.copies.get(&to).copied(), has_run) {
             return;
@@ -701,5 +730,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What the window does before an arrival: says which of the two images have a graph.
+    fn arrive_at(f: &mut Follow, stacks: &mut HashMap<ImageId, Stack>, to: ImageId, info: &ImageInfo, graphs: &[ImageId]) {
+        if let Some(left) = f.last_image() {
+            f.mark_graph(left, graphs.contains(&left));
+        }
+        f.mark_graph(to, graphs.contains(&to));
+        f.arrive(stacks, to, info, Instant::now(), &never);
+    }
+
+    #[test]
+    fn a_graph_is_left_where_it_is_and_the_next_file_gets_the_lines_of_the_last_one_that_had_lines() {
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let (b, c, d) = ((1, 0), (2, 0), (3, 0));
+        let mut g = layer("gaussian", &a);
+        g.params[0] = Value::Num(3.5);
+        let mut st = Stack::default();
+        st.add(g);
+        stacks.insert(b, st);
+        arrive_at(&mut f, &mut stacks, b, &a, &[c]);
+        // Arriving at a file with a graph copies nothing, whatever it has no lines of.
+        arrive_at(&mut f, &mut stacks, c, &a, &[c]);
+        assert!(!stacks.contains_key(&c));
+        assert_eq!(f.copy_from(), Some(b), "a graph is not where the next copy comes from");
+        // Nor on another channel of it.
+        arrive_at(&mut f, &mut stacks, (2, 1), &a, &[c, (2, 1)]);
+        assert!(!stacks.contains_key(&(2, 1)));
+        // The next file gets b's lines, as if it came straight from there.
+        arrive_at(&mut f, &mut stacks, d, &a, &[c, (2, 1)]);
+        let got = &stacks[&d].layers;
+        assert_eq!((got.len(), got[0].filter.id(), &got[0].params[0]), (1, "gaussian", &Value::Num(3.5)));
+        // The lines left last are the next copy's.
+        assert_eq!(f.copy_from(), Some(d));
+    }
+
+    #[test]
+    fn a_file_that_became_a_graph_after_it_arrived_is_not_copied_from() {
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let mut st = Stack::default();
+        st.add(layer("median", &a));
+        stacks.insert((1, 0), st);
+        arrive_at(&mut f, &mut stacks, (1, 0), &a, &[]);
+        arrive_at(&mut f, &mut stacks, (2, 0), &a, &[]);
+        assert!(stacks.contains_key(&(2, 0)));
+        // Image 2 became a graph while on screen; leaving it replaces nothing.
+        arrive_at(&mut f, &mut stacks, (3, 0), &a, &[(2, 0)]);
+        let got = &stacks[&(3, 0)].layers;
+        assert_eq!(got.iter().map(|l| l.filter.id()).collect::<Vec<_>>(), ["median"]);
+    }
+
+    #[test]
+    fn nothing_changes_for_lines_when_no_graph_is_told() {
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let mut st = Stack::default();
+        st.add(layer("gaussian", &a));
+        stacks.insert((1, 0), st);
+        arrive_at(&mut f, &mut stacks, (1, 0), &a, &[]);
+        assert_eq!(f.copy_from(), Some((1, 0)));
+        arrive_at(&mut f, &mut stacks, (2, 0), &a, &[]);
+        assert_eq!(stacks[&(2, 0)].layers.len(), 1);
+        assert_eq!(f.copy_from(), Some((2, 0)));
     }
 }

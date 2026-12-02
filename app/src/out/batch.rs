@@ -107,6 +107,7 @@ pub(crate) fn save_file(file: &Path, channel: usize, graph: &dyn Fn(&ImageInfo) 
             threads: to.threads,
             made: None,
             pixel_size: None,
+            record: true,
         };
         let out = export::run(&r, cancel.clone(), status)?;
         Ok(out.path.unwrap_or(r.path))
@@ -133,6 +134,9 @@ pub(crate) fn line_on(info: &ImageInfo, layers: &[Layer]) -> (Graph, OutRef) {
     let keys = keys_for(&info.channels, info.channel + 1);
     Graph::of_list(FileSpec::Follow, &keys[info.channel], layers)
 }
+
+/// What Batch says for a file whose filters are a graph.
+const CANT_RUN_A_GRAPH: &str = "Batch can't run a graph";
 
 /// Save every file of the plan in turn, saying which one it is on, until done or stopped.
 fn run(plan: Plan, cx: &Cx) -> Ran {
@@ -203,7 +207,16 @@ impl App {
         v
     }
 
+    /// Batch runs a list of filters: the file on screen has a graph.
+    fn batch_refused(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| self.layers.is_graph(s.key))
+    }
+
     pub(crate) fn open_batch(&mut self) {
+        if self.batch_refused() {
+            self.save.say(CANT_RUN_A_GRAPH.to_string());
+            return;
+        }
         self.batch.show = true;
         if self.batch.folder.is_none() {
             self.batch.folder = self.browser.folder.clone();
@@ -264,7 +277,10 @@ impl App {
             }
         });
         self.batch.show = open;
-        if start {
+        if start && self.batch_refused() {
+            self.batch.show = false;
+            self.save.say(CANT_RUN_A_GRAPH.to_string());
+        } else if start {
             // With no image shown, a file's own channel alone.
             let (graph, out, _) = saving.unwrap_or_else(|| {
                 let (g, out) = Graph::of_list(FileSpec::Follow, "", &[]);
