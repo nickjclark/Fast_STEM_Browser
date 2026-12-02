@@ -693,31 +693,48 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     or polygon fades over Softness x Aperture. After placing, the tool goes back to + Spot.
   - **Moving**: drag an aperture to move it. Dragging any aperture of a lattice turns and
     stretches the whole lattice so that spot follows the pointer. Dragging an aperture's rim sets
-    the shared radius, or that spot's or lattice's own radius if it has one. A box moves by the
+    that spot's or lattice's own radius; the others keep theirs. Set aside: the rim setting the
+    shared radius for everything without one of its own, as with two lattices placed it resized
+    both. A box moves by the
     cross at its centre and changes size by its edges and corners; a polygon moves by the cross at
-    its centre. Inside either, clicks still place spots. Right-click an aperture to delete what it
-    belongs to.
-  - **The list** in the settings bar has a row for each spot, lattice and box: its colour, shape,
-    spacing and direction (a box's are of its centre), its aperture size (○, in FFT pixels:
-    changing it gives that row its own size; ↺ goes back to the shared Aperture; a box shows its
-    width and height instead, a polygon its number of points), the order for a lattice (− and +; + also refits it out to the new
-    order), **Keep** or **Remove**, **Fit** for a lattice (refits it to the FFT from where it is
-    now, up to its order) and × to delete it. With two lattices, a line gives the twist between
-    them, the difference in spacing, and their moiré period and direction; **+ Moiré** adds the
-    moiré as a lattice of its own, to keep or remove like the others. **Save CSV…** saves the
-    list (each spot or lattice: its spacings, in nm or px as the heading says, directions, order,
-    Keep or Remove). **Duplicate** adds a
-    second copy of the filter just above with Keep and Remove swapped, so two lattices can be
-    split into two images. **Clear** removes everything.
-  - **Keep and Remove**: with anything on Keep, only the kept apertures (and the image's mean)
-    pass, less anything on Remove. With everything on Remove, the image passes less the removed
-    apertures. A removed aperture is drawn crossed through. Mirror spots always go with their
-    spot.
-  - **Output**, in the settings bar: Keep/Remove (as above), **Lattice 1** to **4** (that lattice
-    alone, whatever its Keep or Remove), or **The rest** (everything outside every aperture: the
-    background and defects). **Outputs** on the view bar shows them all side by side, at up to
-    512 px. On a large image with a fine lattice it shows the middle of the image at full detail
-    ("Outputs, centre"), as shrinking the whole image would lose the lattice.
+    its centre. Inside either, clicks still place spots.
+  - **Right-click** an aperture of a lattice to leave that spot (and its mirror) out of the
+    lattice, for example to keep the 110 spots of a hexagon but not the 200 ones; the lattice
+    stays, and the spot stays out after Fit, after + and when the filter moves to the next image.
+    The lattice's row then says how many of its spots are left, mirrors counted ("8 of 12
+    spots"); Ctrl+Z puts a spot back. Right-click a single spot, a box or a polygon to delete it.
+  - **The list** in the settings bar has a row for each spot, lattice, box and polygon: its
+    switch, its colour, shape (lattices numbered: Hex 1, Rect 2, ...), spacing and direction (a
+    box's are of its centre), its aperture size (○, in FFT pixels: changing it gives that row its
+    own size; ↺ goes back to the shared Aperture; a box shows its width and height instead, a
+    polygon its number of points), the order for a lattice (− and +; + also refits it out to the
+    new order), how many of a lattice's spots are left when some are left out, **Fit** for a
+    lattice (refits it to the FFT from where it is now, up to its order) and × to delete it (a
+    lattice with all its spots). Under them, **The rest** with its switch: everything outside
+    every aperture, the background and defects. **Save CSV…** saves the list (each spot or
+    lattice: its spacings, in nm or px as the heading says, directions, order, on or off, and a
+    lattice's spots left out as h k). **Duplicate** adds a second copy of the filter just above
+    with every switch flipped, the rest's too, so two lattices, or the lattices and the rest, can
+    be split into two images. **Clear** removes everything.
+  - **The switches**: the result is what is switched on: the apertures switched on (with the
+    image's mean) and, with The rest on, everything outside every aperture. Everything on gives
+    the image unchanged, nothing on its mean alone. Where an aperture switched on overlaps one
+    switched off, the one on wins. An aperture switched off is drawn crossed through. Mirror
+    spots always go with their spot. Something new placed comes on, unless The rest is on with
+    other things placed, when it comes off (to be taken out).
+  - **Shortcuts** above the list set the switches, nothing more: **All**, **Apertures only**
+    (the usual Bragg filter), **Rest only**, and, with more than one thing placed, **Lattice 1
+    only**, **Lattice 2 only**, ... for each lattice. The one matching the switches is lit.
+  - Set aside: Keep and Remove for each row and an **Output** choice in the settings bar
+    (Keep/Remove, Lattice 1 to 4, The rest), as they were hard to follow and offered lattices
+    not placed. In the record of filters in a file saved with them, they mean the switches that
+    give the same image: what was on Keep on and The rest off, or, with everything on Remove,
+    only The rest on; Output Lattice k, that lattice alone on; Output The rest, The rest alone
+    on.
+  - **Outputs** on the view bar shows the result, each lattice alone (whatever its switch) and
+    the rest, side by side, at up to 512 px. On a large image with a fine lattice it shows the
+    middle of the image at full detail ("Outputs, centre"), as shrinking the whole image would
+    lose the lattice.
     Save, Export TIFF and Export PNG can write every output at once (Each output, below).
   - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
     filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
@@ -729,7 +746,10 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     outer ring of each aperture marks where it has faded to nothing.
   - **Colours**: each spot or lattice has its own colour, chosen together with the others to
     stand out from the FFT's colour map and from each other, with a thin black or white outline.
-    The moiré of the first two lattices is marked with small crosses in one more colour.
+  - Set aside, as the moiré needs a rethink: the moiré of the first two lattices marked with small
+    crosses in one more colour; a line under the list with the twist between the first two
+    lattices, the difference in spacing, and their moiré period and direction; and **+ Moiré**,
+    which added the moiré as a lattice of its own.
   - Pointing at an aperture, or at a spot a click would snap to, shows its spacing and direction.
   - **Find lattices** (an automatic search) is set aside: on real images it missed clear lattices
     whose FFTs have streaks from scan noise.
@@ -782,8 +802,9 @@ alone, to the clipboard.
   as its recipe. Original saves the data as recorded, in its own pixel type. Original can include
   all the file's channels.
 - **This output or Each output**, with filters and an FFT peak mask (Bragg) that has a lattice:
-  Each output writes one file per output, one after another: Keep/Remove in the file chosen,
-  then `name_lattice1`, `name_lattice2`, ... and `name_rest` beside it. If several Bragg filters
+  Each output writes one file per output, one after another: the result of the switches in the
+  file chosen, then each lattice alone, `name_lattice1`, `name_lattice2`, ..., and the rest,
+  `name_rest`, beside it. If several Bragg filters
   are on, it is the top one's outputs.
 - **Kept in the file:** calibration, the source file's metadata and, for videos, all frames.
   Voltage, dwell time, magnification and the date and time acquired also go where HyperSpy
@@ -879,8 +900,8 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
 
 - They show what the pane shows: its view, colour map, min, max, gamma, Normal or Log, Cartesian
   or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
-- What the selected filter draws is in them too: the FFT peak mask's apertures and moiré crosses
-  (not the removed apertures, which are crossed through on screen), the FFT filter's darkened
+- What the selected filter draws is in them too: the FFT peak mask's apertures (not those
+  switched off, which are crossed through on screen), the FFT filter's darkened
   parts and rings unless hidden, and Strain (GPA)'s reference area. A log-polar FFT has none of
   these, as on screen.
 - **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
@@ -1283,7 +1304,7 @@ using, with their settings and on/off state.
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
 | | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
-| | FFT peak mask (Bragg) | Aperture, Softness, Output; spots, lattices, boxes and polygons placed on the FFT | Keeps or removes soft-edged apertures round the spots placed and their mirror spots, or gives one lattice alone or the rest (Output). With nothing placed the image is unchanged |
+| | FFT peak mask (Bragg) | Aperture, Softness; spots, lattices, boxes and polygons placed on the FFT, each switched on or off, and the rest's switch | Soft-edged apertures round the spots placed and their mirror spots: the result is the apertures switched on and, with its switch on, everything outside them. Save's Each output and the Outputs view give each lattice alone and the rest too. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
 | | Mains noise | 50 or 60 Hz; harmonics; strength; sideways or sideways + vertical; show the result or what was removed; dwell, flyback, line sync | See below |
