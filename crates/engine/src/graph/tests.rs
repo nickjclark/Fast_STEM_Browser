@@ -206,7 +206,7 @@ fn a_list_of_layers_becomes_a_line_of_boxes_and_the_list_comes_back() {
     let mut off = layer("median");
     off.on = false;
     // Levels count the rows switched on: 1 is Gaussian, 2 Bragg, which leaves by its lattice.
-    let lattice = bragg_with_a_lattice(1);
+    let lattice = bragg_with_a_lattice(bragg::lattice_output(1));
     let blend = layer_with("blend", "With", Value::Choice(1));
     let mask = layer_with("mask", "Apply to", Value::Choice(0));
     let pca = layer_with("patch_pca", "Patches from", Value::Choice(2));
@@ -251,7 +251,7 @@ fn a_list_of_layers_becomes_a_line_of_boxes_and_the_list_comes_back() {
 
 #[test]
 fn removing_a_box_joins_its_neighbours() {
-    let layers = [layer("gaussian"), bragg_with_a_lattice(1), layer("median")];
+    let layers = [layer("gaussian"), bragg_with_a_lattice(bragg::lattice_output(1)), layer("median")];
     let id = |i: usize| BoxId(layers[i].id);
     let (mut g, channel, end) = listed(&layers);
     // Something else reads the Bragg box: its rest, and what it removed.
@@ -565,7 +565,7 @@ fn every_filter_s_box_gives_exactly_what_the_filter_gives() {
     let l = bragg_with_a_lattice(0);
     let got = run_box(&FilterBox(l.filter.clone()), &l.params, &image, None, &[false, true, true], &NoChannels, &mut |_, _| {}).unwrap();
     assert!(got.len() == 3 && got[0].is_none());
-    for (place, choice) in [(1, 1), (2, bragg::OUTPUT_REST)] {
+    for (place, choice) in [(1, bragg::lattice_output(1)), (2, bragg::OUTPUT_REST)] {
         let mut v = l.params.clone();
         v[bragg::OUTPUT] = Value::Choice(choice);
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
@@ -695,7 +695,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     // keeps its key, so a wire from it stays.
     assert_eq!(outputs(&layer("bragg")), one);
     let lattice = bragg_with_a_lattice(bragg::OUTPUT_REST);
-    let keys = [("result", "Keep/Remove"), ("lattice1", "Lattice 1"), ("rest", "The rest")];
+    let keys = [("result", "Result"), ("lattice1", "Lattice 1"), ("rest", "The rest")];
     assert_eq!(outputs(&lattice), keys.iter().map(|k| (k.0.to_string(), k.1.to_string(), DataKind::Image)).collect::<Vec<_>>());
     let b = FilterBox(lattice.filter.clone());
     assert_eq!((b.default_output(&lattice.params), b.shapes(&lattice.params, &fed(1)).len(), b.shapes(&lattice.params, &[]).len()), (2, 3, 3));

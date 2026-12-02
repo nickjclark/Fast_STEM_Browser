@@ -88,9 +88,9 @@ pub struct Link {
 pub struct Outputs {
     /// The choice setting that picks which output the layer gives.
     pub setting: usize,
-    /// Each output: its choice, and what is added to the file name for it (nothing for the first,
-    /// which keeps the name chosen).
-    pub each: Vec<(usize, String)>,
+    /// Each output: its choice, what is added to the file name for it (nothing for the first,
+    /// which keeps the name chosen), and its name.
+    pub each: Vec<(usize, String, String)>,
 }
 
 /// The finest spacing of a lattice given by its reciprocal basis, in pixels, if it has one.
@@ -583,6 +583,9 @@ pub trait Filter: Send + Sync {
     fn carry(&self, _from: &Params, _to: &mut Params, _info: &ImageInfo) -> bool {
         false
     }
+    /// Settings stored by an earlier version (a saved file's record of its filters, a remembered
+    /// list), made into what they mean now.
+    fn upgrade(&self, _v: &mut Params) {}
     /// With these settings, results it can save one file each ("Each output" when saving).
     fn outputs(&self, _v: &Params) -> Option<Outputs> {
         None
