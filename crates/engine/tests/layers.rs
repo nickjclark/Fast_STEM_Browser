@@ -272,7 +272,9 @@ fn stale_work_is_dropped_and_submit_never_blocks() {
     }
     e.submit(s.clone(), &st.layers, None, true);
     wait_full(&e, |p| value(p) == 209.0);
-    assert!(worst < Duration::from_millis(20), "submit took {worst:?}");
+    // Each run takes 200 ms: a submit that waited for one would take at least that long. Under
+    // a busy machine a submit that doesn't wait still takes some milliseconds now and then.
+    assert!(worst < Duration::from_millis(100), "submit took {worst:?}");
     assert_eq!(done.load(Ordering::SeqCst), 1, "only the newest request should finish");
 }
 
