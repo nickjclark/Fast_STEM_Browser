@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use fsb_engine::graph::{value_from, value_json};
-use fsb_engine::layers::{Filter, ImageInfo, Layer, Registry, Value};
+use fsb_engine::layers::{Filter, ImageInfo, Layer, Registry};
 use serde_json::json;
 
 use super::LayerPanel;
@@ -141,6 +141,7 @@ impl LayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fsb_engine::layers::Value;
 
     #[test]
     fn a_strain_kept_before_it_picked_its_own_spots_takes_the_lattice_in_its_list() {
