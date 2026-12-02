@@ -516,7 +516,7 @@ impl App {
         });
         let action = pressed.map_or(Action::None, |a| route(a, false, on, video.is_some()));
         match action {
-            Action::PrevView | Action::NextView => self.pic.cmp.mode = self.pic.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes()),
+            Action::PrevView | Action::NextView => self.show_view(self.pic.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes())),
             Action::NudgeLess(pi) => self.nudge_setting(pi, false),
             Action::NudgeMore(pi) => self.nudge_setting(pi, true),
             Action::LayerAbove | Action::LayerBelow => {

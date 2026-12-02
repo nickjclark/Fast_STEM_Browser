@@ -235,7 +235,7 @@ impl App {
             }
             12 if sc.events.is_empty() && el > 0.2 => {
                 sc.res.insert("before_button".into(), json!({"ok": self.pic.cmp.mode == ViewMode::Before}));
-                self.pic.cmp.mode = ViewMode::After;
+                self.show_view(ViewMode::After);
                 places::forget_if(|n| n.starts_with("add_"));
                 sc.value0 = self.layers.list(k).layers.len() as f64;
                 sc.events = click_events_stay(places::at("filters_menu").center());
@@ -611,7 +611,7 @@ impl App {
                     return false;
                 };
                 // Back to After, so that the drag has to open Peaks by itself.
-                self.pic.cmp.mode = ViewMode::After;
+                self.show_view(ViewMode::After);
                 // Well to the right: a larger distance, so fewer peaks.
                 sc.events = drag_events(Pos2::new(r.left() + r.width() * 0.45, r.center().y), Pos2::new(r.left() + r.width() * 0.8, r.center().y), 12);
                 sc.next(29);
@@ -625,7 +625,7 @@ impl App {
                 let ok = opened && !distance.is_nan() && n.as_ref().is_some_and(|(c, _)| (*c as f64) < sc.value0);
                 sc.res.insert("pca_peaks_follow_distance".into(), json!({"peaks_before": sc.value0, "distance_after": distance, "peaks_after": n.as_ref().map(|x| x.0), "label": n.map(|x| x.1), "peaks_view_opened": opened, "ok": ok}));
                 // Split image: the pointer over the left half, echoed in the right.
-                self.pic.cmp.mode = ViewMode::SplitImage;
+                self.show_view(ViewMode::SplitImage);
                 sc.next(45);
             }
             45 if el > 0.5 => {
@@ -645,7 +645,7 @@ impl App {
                 let e = places::get("cursor_echo").filter(|r| r.is_positive());
                 let ok = e.is_some_and(|r| (r.center().x as f64 - sc.value0).abs() < 1.5 && (r.center().y as f64 - sc.value1).abs() < 1.5);
                 sc.res.insert("cursor_echo".into(), json!({"echo": e.map(|r| [r.center().x, r.center().y]), "expected": [sc.value0, sc.value1], "ok": ok}));
-                self.pic.cmp.mode = ViewMode::After;
+                self.show_view(ViewMode::After);
                 // Run Patch-PCA, for its component bar.
                 let id = self.layers.selected_one().unwrap_or(0);
                 self.layers.slow_want.insert(BoxId(id));
@@ -688,7 +688,7 @@ impl App {
                 let maps = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Maps);
                 let c = self.layers.extras.map_component;
                 sc.res.insert("component_bar_click".into(), json!({"maps_view": maps, "component": c, "ok": maps && c == 1}));
-                self.pic.cmp.mode = ViewMode::After;
+                self.show_view(ViewMode::After);
                 sc.next(31);
             }
             31 => {
