@@ -156,7 +156,11 @@ of settings for images and one for FFTs. The FFT's right-click menu also has its
 gets, and two handles: dark for black (min) and light for white (max). Drag a handle, or anywhere
 nearer it than the other, to move it. Drag one past the other to invert the map; the image, the
 FFT, PNG files and copies all show it inverted. Double-click the histogram to go back to the
-defaults. A residual's two handles both set its one limit either side of zero. There are no Min and
+defaults. A line over the histogram is the response: how bright each value is drawn, from black at
+the dark handle to white at the light one, bent by gamma. Right-click the histogram to show
+**Counts** (on a log scale) or **Cumulative** (the share of pixels at or below each value), and to
+hide or show the **Response curve**; the choice is the same for every histogram and lasts for the
+session. A residual's two handles both set its one limit either side of zero. There are no Min and
 Max sliders.
 
 **Auto** (under the histogram, with More open) sets black and white so 0.1 % of the pixels are

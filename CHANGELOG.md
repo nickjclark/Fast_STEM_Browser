@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- The histograms show the response curve (black to white, bent by gamma); right-click for
+  Counts or Cumulative.
 - Zoomed out, each screen pixel is the average of the image area it covers: a noisy residual at
   Fit no longer shows a checkerboard.
 - A saved .hspy file keeps the dwell time, detector, magnification and date and time acquired
