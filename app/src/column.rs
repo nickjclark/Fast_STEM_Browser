@@ -26,11 +26,14 @@ pub(crate) struct Column {
     pub small_h: Option<f32>,
     /// The Display section's height last frame, so the small pane leaves room for it.
     display_h: f32,
+    /// Where the Swap handle goes on the strip beside the column: the small pane's middle, this
+    /// frame, while there is an image to swap with the FFT.
+    pub swap_y: Option<f32>,
 }
 
 impl Default for Column {
     fn default() -> Self {
-        Column { open: true, info: true, info_full: false, small: true, display: true, display_full: false, layers: true, small_h: None, display_h: 110.0 }
+        Column { open: true, info: true, info_full: false, small: true, display: true, display_full: false, layers: true, small_h: None, display_h: 110.0, swap_y: None }
     }
 }
 
@@ -96,8 +99,9 @@ fn header(ui: &mut egui::Ui, p: &Pal, name: &str, note: &str, open: &mut bool, f
 
 /// The strip along the window's left or right edge. The small arrow in its middle folds the panel
 /// beside it away, or brings it back. Only the arrow responds, so a stray click near the edge does
-/// nothing.
-pub(crate) fn edge_strip(ui: &mut egui::Ui, p: &Pal, left: bool, open: &mut bool) {
+/// nothing. With `swap` (a height), a second button there, a double arrow, exchanges the image and
+/// the FFT; whether it was clicked is returned.
+pub(crate) fn edge_strip(ui: &mut egui::Ui, p: &Pal, left: bool, open: &mut bool, swap: Option<f32>) -> bool {
     let r = ui.max_rect();
     let painter = ui.painter();
     painter.rect_filled(r, 0.0, p.bg3);
@@ -118,6 +122,23 @@ pub(crate) fn edge_strip(ui: &mut egui::Ui, p: &Pal, left: bool, open: &mut bool
     if resp.clicked() {
         *open = !*open;
     }
+    let Some(y) = swap else { return false };
+    // Kept clear of the fold button.
+    let y = if (y - r.center().y).abs() < 48.0 { r.center().y - 48.0 } else { y }.clamp(r.top() + 24.0, r.bottom() - 24.0);
+    let at = Pos2::new(r.center().x, y);
+    let hit = Rect::from_center_size(at, vec2(EDGE_W + 8.0, 40.0));
+    let resp = ui.interact(hit, ui.scope_id().with("swap handle"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Swap");
+    top.rect_filled(hit, 6.0, if resp.hovered() { p.hover } else { p.bg3 });
+    top.rect_stroke(hit, 6.0, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    // One arrow pointing both ways: to the image on the left and the pane on the right.
+    let c = if resp.hovered() { p.text } else { p.text2 };
+    let stroke = Stroke::new(1.5, c);
+    top.line_segment([at + vec2(-7.0, 0.0), at + vec2(7.0, 0.0)], stroke);
+    for s in [-1.0, 1.0] {
+        top.line_segment([at + vec2(7.5 * s, 0.0), at + vec2(3.5 * s, -4.0)], stroke);
+        top.line_segment([at + vec2(7.5 * s, 0.0), at + vec2(3.5 * s, 4.0)], stroke);
+    }
+    resp.clicked()
 }
 
 impl App {
@@ -153,6 +174,9 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             ui.painter().rect_filled(r, 0.0, p.bgv);
             ui.scope_builder(UiBuilder::new().max_rect(r), |ui| self.small_pane(ui));
+            if self.shown_is_selected() {
+                c.swap_y = Some(r.center().y);
+            }
             self.arrow_area(r, ArrowsOn::Images);
             // The handle under the pane: drag to make it taller or shorter.
             let (g, grip) = ui.allocate_exact_size(vec2(ui.available_width(), GRIP_H), Sense::drag());

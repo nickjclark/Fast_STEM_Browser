@@ -111,10 +111,6 @@ impl App {
             }
             }
         }
-        // Nothing to swap without an image.
-        if self.shown_is_selected() {
-            self.swap_button(ui, rect);
-        }
     }
 
     /// Where a pointer at `q` over one half of a split of images, `a` (Before) or `b` (After),

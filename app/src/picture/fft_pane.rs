@@ -669,15 +669,6 @@ impl App {
         }
     }
 
-    /// A small button in a pane's corner that exchanges the image and the FFT.
-    pub(crate) fn swap_button(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let r = Rect::from_min_size(Pos2::new(rect.right() - 50.0, rect.top() + 5.0), egui::vec2(44.0, 20.0));
-        let b = egui::Button::new(RichText::new("Swap").size(11.0)).fill(Color32::from_black_alpha(170));
-        if ui.put(r, b).clicked() {
-            self.swap_views();
-        }
-    }
-
     pub(crate) fn fft_menu(&mut self, resp: &egui::Response, m: Option<&Arc<FftImage>>, which: Which) {
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         config.show(|ui| {

@@ -219,7 +219,9 @@ Changing the map runs no filter again, so arrowing through maps keeps up even wi
   Log-polar), FFT from (Whole image, Rectangle, Circle), Rulers on image, Lines across the whole image, Clear
   marks, Reset view, Swap. These change the display only and last for the session. The same menu
   has **Copy FFT**, **Export FFT PNG…** and **Copy all panels** (see Saving).
-- **Swap** in a pane's corner, or in either pane's right-click menu, exchanges the image and the FFT.
+- **Swap**, the double arrow on the strip between the image and the right column, level with the
+  small pane, or Swap in either pane's right-click menu, exchanges the image and the FFT. Set
+  aside: a Swap button in each pane's corner, which looked out of place.
 
 **Spot marks and rulers.** A click on the FFT marks the strongest spot nearby and its mirror, if
 its power is at least 10 times the background at that frequency. A click on a mark removes it.

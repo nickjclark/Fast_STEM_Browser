@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Swap is a double arrow on the strip beside the FFT, in place of the Swap buttons in the panes'
+  corners.
 - Blend's, Mask's and Patch-PCA's rows name the filter they read.
 - Image › Tick all shown (Ctrl+A) ticks every file the browser shows, so a metadata filter (one
   pixel size, say) and Batch apply the filters to all of them.
