@@ -4,6 +4,10 @@
 //! `App::dev`.
 
 use super::*;
+use std::time::Instant;
+use fsb_engine::layers::{Kind, ParamDef, Value, pca_layer};
+use eframe::egui::Vec2;
+use crate::App;
 use crate::dev::{places, stats_json, trace};
 use serde_json::json;
 
