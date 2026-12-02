@@ -1127,7 +1127,7 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
         match r.format {
             Format::Hspy => {
                 let opt = Hdf5Options { compression: Compression::default(), if_exists: r.if_exists, threads: r.threads.clamp(1, 8), ..Default::default() };
-                let rep = save_hdf5(&r.path, &signals, &opt, &job).map_err(why)?;
+                let rep = crate::lanes::install(crate::lanes::Lane::Heavy, || save_hdf5(&r.path, &signals, &opt, &job)).map_err(why)?;
                 Ok(Outcome { path: Some(rep.path), bytes: rep.file_bytes, notes: rep.notes, image: None })
             }
             Format::Tiff { ty } => {
