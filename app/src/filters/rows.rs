@@ -137,7 +137,17 @@ impl App {
                 (Some(e), _, _) => (e.clone(), p.warn),
                 (None, Some(t), _) => (t.to_string(), p.warn),
                 (None, None, Some((stage, f, took))) => (run_text(stage.as_deref(), f, took), p.text2),
-                (None, None, None) => (l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info)), p.text3),
+                (None, None, None) => {
+                    let mut text = l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info));
+                    // Blend's With, Mask's Apply to, Patch-PCA's Patches from: the filter read.
+                    if let Some(w) = &l.with {
+                        if let Some((name, _)) = self.layers.with_choices(k, *id).into_iter().find(|c| &c.1 == w) {
+                            let name = name.trim_start_matches("After ").trim_end_matches(" (this filter's input)");
+                            text = if text.is_empty() { name.to_string() } else { format!("{text} · {name}") };
+                        }
+                    }
+                    (text, p.text3)
+                }
             };
             clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), col);
             if row.clicked() {

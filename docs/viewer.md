@@ -1187,7 +1187,8 @@ changed.
 - The **eye** switches a filter off and on.
 - **Drag** a filter up or down to change the order. A line shows where it will land.
 - Mask's Apply to, Blend's With and Patch-PCA's Patches from name a filter below (or the
-  original), and keep reading that filter when filters are moved or switched off. Moved below the
+  original), and keep reading that filter when filters are moved or switched off. The row names
+  it after its summary, as in "50 % mixed in · Gaussian blur". Moved below the
   filter it reads, or with that filter deleted, it reads its own input instead.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).

@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Blend's, Mask's and Patch-PCA's rows name the filter they read.
 - Image › Tick all shown (Ctrl+A) ticks every file the browser shows, so a metadata filter (one
   pixel size, say) and Batch apply the filters to all of them.
 - 4D-STEM: BF and HAADF are the detectors placed when a file opens; the Detectors menu lists the
