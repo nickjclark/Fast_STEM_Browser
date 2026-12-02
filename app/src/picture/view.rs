@@ -1,8 +1,9 @@
 //! The main image view, drawn on the GPU: the raw float32 pixels are uploaded once as a
 //! texture, and the colour map, contrast and gamma are applied per screen pixel in a shader.
 //! Changing contrast or colour map only changes a few numbers sent to the GPU, so it costs
-//! nothing however big the image is. When zoomed out, each screen pixel averages the image
-//! pixels under it (up to 6 x 6 samples) so the lattice does not alias.
+//! nothing however big the image is. When zoomed out, each screen pixel is the average of the
+//! image area under it, each pixel weighted by how much of it is covered, so the lattice and fine
+//! noise do not alias (further out than 6 image pixels a screen pixel, 6 x 6 samples).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

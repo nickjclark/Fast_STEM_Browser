@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Zoomed out, each screen pixel is the average of the image area it covers: a noisy residual at
+  Fit no longer shows a checkerboard.
 - A saved .hspy file keeps the dwell time, detector, magnification and date and time acquired
   where Info and HyperSpy read them; Info showed them missing before.
 - Swap is a double arrow on the strip beside the FFT, in place of the Swap buttons in the panes'

@@ -55,22 +55,23 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var v = 0.0;
     if (u.sf > 0u && u.pps > 4.0) {
         // Far out: average over the shrunk copy instead (each of its pixels is 4 x 4 already).
-        let pps = u.pps / f32(u.sf);
-        let ps = p0 / f32(u.sf);
+        // Each pixel of it weighted by how much of the footprint it covers.
+        let ps0 = p0 / f32(u.sf);
+        let ps1 = ps0 + min(pp / f32(u.sf), vec2<f32>(12.0, 12.0));
         let swh = vec2<f32>(f32(u.sw), f32(u.sh));
-        let k = i32(clamp(ceil(pps), 1.0, 12.0));
+        let a = max(vec2<i32>(floor(ps0)), vec2<i32>(0, 0));
+        let b = min(vec2<i32>(ceil(ps1)), vec2<i32>(swh));
         var acc = 0.0;
         var n = 0.0;
-        for (var j = 0; j < k; j++) {
-            for (var i = 0; i < k; i++) {
-                let q = ps + (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(k) * pps;
-                if (q.x >= 0.0 && q.y >= 0.0 && q.x < swh.x && q.y < swh.y) {
-                    acc += textureLoad(small, vec2<i32>(floor(q)), u.frame, 0).x;
-                    n += 1.0;
-                }
+        for (var y = a.y; y < b.y; y++) {
+            let wy = min(ps1.y, f32(y + 1)) - max(ps0.y, f32(y));
+            for (var x = a.x; x < b.x; x++) {
+                let w = wy * (min(ps1.x, f32(x + 1)) - max(ps0.x, f32(x)));
+                acc += w * textureLoad(small, vec2<i32>(x, y), u.frame, 0).x;
+                n += w;
             }
         }
-        if (n == 0.0) { discard; }
+        if (n <= 0.0) { discard; }
         v = acc / n;
     } else if (max(u.pps, u.ppsy) <= 1.0) {
         let q = (pos.xy - u.origin) * pp;
@@ -87,20 +88,39 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             v = px(vec2<i32>(floor(q)));
         }
     } else {
-        let kx = i32(clamp(ceil(u.pps), 1.0, f32(u.kmax)));
-        let ky = i32(clamp(ceil(u.ppsy), 1.0, f32(u.kmax)));
         var acc = 0.0;
         var n = 0.0;
-        for (var j = 0; j < ky; j++) {
-            for (var i = 0; i < kx; i++) {
-                let q = p0 + (vec2<f32>(f32(i), f32(j)) + 0.5) / vec2<f32>(f32(kx), f32(ky)) * pp;
-                if (q.x >= 0.0 && q.y >= 0.0 && q.x < wh.x && q.y < wh.y) {
-                    acc += px(vec2<i32>(floor(q)));
-                    n += 1.0;
+        if (max(u.pps, u.ppsy) <= f32(u.kmax)) {
+            // The image pixels under the screen pixel's footprint, each weighted by how much of
+            // it they cover: an area average, so fine detail such as a residual's noise doesn't
+            // beat against the screen's pixels. Set aside: kmax x kmax point samples, evenly
+            // spaced, which made a checkerboard of a noisy residual at Fit.
+            let p1 = p0 + pp;
+            let a = max(vec2<i32>(floor(p0)), vec2<i32>(0, 0));
+            let b = min(vec2<i32>(ceil(p1)), vec2<i32>(wh));
+            for (var y = a.y; y < b.y; y++) {
+                let wy = min(p1.y, f32(y + 1)) - max(p0.y, f32(y));
+                for (var x = a.x; x < b.x; x++) {
+                    let w = wy * (min(p1.x, f32(x + 1)) - max(p0.x, f32(x)));
+                    acc += w * px(vec2<i32>(x, y));
+                    n += w;
+                }
+            }
+        } else {
+            // Further out than that (a picture with no shrunk copy): kmax x kmax samples spread
+            // over the footprint.
+            let k = i32(u.kmax);
+            for (var j = 0; j < k; j++) {
+                for (var i = 0; i < k; i++) {
+                    let q = p0 + (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(k) * pp;
+                    if (q.x >= 0.0 && q.y >= 0.0 && q.x < wh.x && q.y < wh.y) {
+                        acc += px(vec2<i32>(floor(q)));
+                        n += 1.0;
+                    }
                 }
             }
         }
-        if (n == 0.0) { discard; }
+        if (n <= 0.0) { discard; }
         v = acc / n;
     }
     // From here on, the same sums as `Look::index` in crates/colormaps/src/look.rs.
