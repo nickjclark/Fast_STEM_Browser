@@ -10,6 +10,10 @@ What changes for the user in each version. The newest is at the top.
   Fit and Tidy, an arrow on each box to show its title only or its picture, an eye and ×, and
   boxes can be dragged. Click a box or an output's name and the picture shows it. After a click on
   the canvas the arrow keys do not change the image.
+- Graph outputs are named as the manual names them: Background flatten's second output is
+  Background; Scan-line correction and Mains noise have Corrected and Removed; Noise2Void with a
+  deconvolving model has Denoised and Deconvolved; Mask has Masked and Mask (0 to 1), and its
+  first input is Mask from. Blend, CLAHE and Mask have no Removed.
 - A file whose filters are a branch or a box that joins shows as Graph with List greyed, and its
   thumbnail carries a small graph mark.
 - The right column can be dragged as wide as the window allows. With Graph and 640 points of

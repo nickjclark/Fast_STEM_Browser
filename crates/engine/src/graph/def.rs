@@ -4,6 +4,7 @@
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
+use super::graph::REMOVED;
 use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
 use crate::layers::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, LayerView, OpensOn, ParamDef, Params, Plane, Quality, Registry, Shading, SlowReport, Stop, Value};
 
@@ -149,8 +150,7 @@ pub trait BoxDef: Send + Sync {
         None
     }
     /// The input its Removed is taken against: that input minus its first output. None if that
-    /// would mean nothing (edges, strain, a changed size), or if it has a Removed output of its
-    /// own (scan lines, mains). Patch-PCA's is "Patches from" when that is wired, else its image.
+    /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.
     fn removed_from(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {
         None
     }
@@ -174,6 +174,16 @@ pub trait BoxDef: Send + Sync {
     /// (Strain's is εxx, its third).
     fn default_output(&self, _v: &Params) -> usize {
         0
+    }
+    /// The key of the output a new row of a Filters list leaves by: the one at `default_output`,
+    /// unless it says otherwise (a row showing what was removed leaves by the engine's `removed`).
+    fn leaves_by(&self, v: &Params) -> String {
+        let outs = self.outputs(v, &[]);
+        outs.get(self.default_output(v)).or(outs.first()).map_or_else(|| FilterBox::RESULT.to_string(), |o| o.key.clone())
+    }
+    /// What its Removed output is called.
+    fn removed_name(&self) -> &'static str {
+        "Removed"
     }
     /// How many pixels around a pixel affect its result, for working on the part on screen; None
     /// if the whole image does.
@@ -254,6 +264,9 @@ impl FilterBox {
     /// when the filter gains outputs (a lattice drawn in Bragg); the others are keyed by what a
     /// saved file's name gains for them.
     fn outs(&self, v: &Params) -> Vec<(OutputDef, Params)> {
+        let mut v = v.clone();
+        self.0.as_box_settings(&mut v);
+        let v = &v;
         let image = |key: &str, name: &str| OutputDef { key: key.to_string(), name: name.to_string(), kind: DataKind::Image };
         let Some(o) = self.0.outputs(v).filter(|o| o.setting < v.len() && !o.each.is_empty()) else {
             return vec![(image(Self::RESULT, "Result"), v.clone())];
@@ -322,7 +335,7 @@ impl BoxDef for FilterBox {
         self.0.group()
     }
     fn inputs(&self) -> Vec<InputDef> {
-        let mut out = vec![InputDef { key: Self::IMAGE, name: "Image", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }];
+        let mut out = vec![InputDef { key: Self::IMAGE, name: self.0.input_name(), kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }];
         if let Some((_, label)) = self.level_setting() {
             out.push(InputDef { key: Self::SECOND, name: label, kind: DataKind::Image, optional: true, many: false, per_wire: Vec::new() });
         }
@@ -388,6 +401,9 @@ impl BoxDef for FilterBox {
         Some(0)
     }
     fn removed_from(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
+        if self.0.no_removed() {
+            return None;
+        }
         let outs = self.outs(v);
         let first = &outs[0].1;
         if self.0.output_is_other_quantity(first) || self.0.output_info(first, &info_of(inputs)).is_some() {
@@ -407,6 +423,16 @@ impl BoxDef for FilterBox {
         let Some(o) = self.0.outputs(v) else { return 0 };
         let now = v.get(o.setting).map_or(0, |c| c.choice());
         o.each.iter().position(|e| e.0 == now).unwrap_or(0)
+    }
+    fn leaves_by(&self, v: &Params) -> String {
+        if self.0.leaves_by_removed(v) {
+            return REMOVED.to_string();
+        }
+        let outs = self.outputs(v, &[]);
+        outs.get(self.default_output(v)).or(outs.first()).map_or_else(|| Self::RESULT.to_string(), |o| o.key.clone())
+    }
+    fn removed_name(&self) -> &'static str {
+        self.0.removed_name()
     }
     fn reach(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
         self.0.reach(v, &info_of(inputs))

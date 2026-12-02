@@ -590,6 +590,115 @@ fn every_filter_s_box_gives_exactly_what_the_filter_gives() {
     assert_eq!((bits(&got.frame(0).data), got.part), (bits(&want.data), half.part));
 }
 
+/// The outputs of every filter's box, by key and name, and what they are.
+#[test]
+fn every_filter_s_box_names_its_outputs_as_the_boxes_document_does() {
+    let boxes = Boxes::builtin();
+    let fed = |n: usize| -> Vec<Vec<Feed>> { (0..n).map(|_| vec![Feed { shape: Shape::Image { info: info(), frames: 1, values: Values::counts() }, v: Vec::new() }]).collect() };
+    let names = |id: &str| -> Vec<(String, String)> {
+        let l = layer(id);
+        let b = FilterBox(l.filter.clone());
+        let mut out: Vec<_> = b.outputs(&l.params, &[]).into_iter().map(|o| (o.key, o.name)).collect();
+        if b.removed_from(&l.params, &fed(1)).is_some() {
+            out.push((REMOVED.to_string(), b.removed_name().to_string()));
+        }
+        out
+    };
+    let pair = |k: &str, n: &str| (k.to_string(), n.to_string());
+    // Every filter has a Removed, but those that make another quantity or size, and the three that join.
+    for d in boxes.defs.iter().filter(|d| d.as_filter().is_some()) {
+        let id = d.id();
+        let got = names(id);
+        let removed = match id {
+            "sobel" | "entropy" | "gpa" | "crop" | "bin" | "rotate" | "channel_mix" | "blend" | "mask" | "clahe" => None,
+            "flatten" => Some("Background"),
+            "bragg" => continue,
+            _ => Some("Removed"),
+        };
+        assert_eq!(got.iter().find(|o| o.0 == REMOVED).map(|o| o.1.as_str()), removed, "{id}: {got:?}");
+    }
+    assert_eq!(names("flatten"), vec![pair("result", "Result"), pair("removed", "Background")]);
+    // Scan lines and mains have Corrected and Removed: the engine's.
+    for id in ["scanlines", "mains"] {
+        assert_eq!(names(id), vec![pair("result", "Result"), pair("removed", "Removed")], "{id}");
+    }
+    assert_eq!(names("blend"), vec![pair("result", "Result")]);
+    assert_eq!(names("clahe"), vec![pair("result", "Result")]);
+    assert_eq!(names("mask"), vec![pair("result", "Masked"), pair("mask", "Mask")]);
+    // Mask's first input is what the mask is made from, its second the level it is applied to.
+    let ins = |id: &str| boxes.get(id).unwrap().inputs().iter().map(|i| i.name).collect::<Vec<_>>();
+    assert_eq!(ins("mask"), ["Mask from", "Apply to"]);
+    assert_eq!(ins("blend"), ["Image", "With"]);
+    assert_eq!(ins("gaussian"), ["Image"]);
+}
+
+#[test]
+fn noise2void_with_a_deconvolving_model_has_denoised_and_deconvolved() {
+    use crate::n2v::filter::{Model, Noise2Void};
+    let plain = Noise2Void::default();
+    let v: Params = plain.params(&info()).into_iter().map(|d| d.default).collect();
+    assert_eq!(FilterBox(Arc::new(plain)).outputs(&v, &[]).len(), 1);
+    let meta = serde_json::json!({ "settings": { "deco": true } });
+    let deco = Noise2Void::with(Model::new("m".into(), Vec::new(), meta));
+    let v: Params = deco.params(&info()).into_iter().map(|d| d.default).collect();
+    let b = FilterBox(Arc::new(deco));
+    assert_eq!(b.outputs(&v, &[]).iter().map(|o| (o.key.as_str(), o.name.as_str())).collect::<Vec<_>>(), [("result", "Denoised"), ("deconvolved", "Deconvolved")]);
+    assert!(!b.0.outputs(&v).unwrap().save_each);
+}
+
+#[test]
+fn mask_gives_the_mask_as_0_to_1_and_the_image_masked_by_it() {
+    let info = ImageInfo { w: 32, h: 24, scale: Some(0.1), unit: "nm".into(), ..Default::default() };
+    let plane = made_up(32, 24);
+    let image = on_wire(&plane, &info);
+    let other = Plane::new(32, 24, plane.data.iter().map(|x| 200.0 - x).collect());
+    let second = on_wire(&other, &info);
+    let mut l = Layer::new(Registry::builtin().get("mask").unwrap(), &info);
+    l.params[4] = Value::Num(0.6);
+    let got = run_box(&FilterBox(l.filter.clone()), &l.params, &image, Some(&second), &[true, true], &NoChannels, &mut |_, _| {}).unwrap();
+    let (Some(Data::Image(masked)), Some(Data::Image(mask))) = (&got[0], &got[1]) else { panic!("no images") };
+    let mask = mask.frame(0).data.to_vec();
+    assert!(mask.iter().all(|k| (0.0..=1.0).contains(k)));
+    assert!(mask.iter().any(|k| *k > 0.0 && *k < 1.0) && mask.iter().any(|k| *k == 1.0) && mask.iter().any(|k| *k == 0.0));
+    let s = 0.6f32;
+    let want: Vec<f32> = other.data.iter().zip(&mask).map(|(a, k)| a * (1.0 - s * (1.0 - k))).collect();
+    assert_eq!(bits(&masked.frame(0).data), bits(&want));
+}
+
+#[test]
+fn a_row_showing_what_was_removed_leaves_by_the_engine_s_removed_and_its_pixels_are_unchanged() {
+    let info = ImageInfo { w: 32, h: 24, scale: Some(0.1), unit: "nm".into(), ..Default::default() };
+    let plane = made_up(32, 24);
+    let image = on_wire(&plane, &info);
+    let mut l = Layer::new(Registry::builtin().get("scanlines").unwrap(), &info);
+    l.params[2] = Value::Choice(1);
+    let corrected = l.params.clone();
+    l.params[4] = Value::Choice(1);
+    let b = FilterBox(l.filter.clone());
+    assert_eq!(b.leaves_by(&corrected), "result");
+    assert_eq!(b.leaves_by(&l.params), REMOVED);
+    // The box works out the corrected image whatever Show says, and its Removed is against its input.
+    let feed = vec![vec![Feed { shape: Shape::Image { info: info.clone(), frames: 1, values: Values::counts() }, v: Vec::new() }]];
+    assert_eq!(b.removed_from(&l.params, &feed), Some(0));
+    let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+    let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+    let before = l.filter.apply(&plane, &l.params, &cx).unwrap();
+    let made = run_box(&b, &l.params, &image, None, &[true], &NoChannels, &mut |_, _| {}).unwrap();
+    let Some(Data::Image(result)) = &made[0] else { panic!("no image") };
+    let want = l.filter.apply(&plane, &corrected, &cx).unwrap();
+    assert_eq!(bits(&result.frame(0).data), bits(&want));
+    let removed: Vec<f32> = plane.data.iter().zip(result.frame(0).data.iter()).map(|(a, b)| a - b).collect();
+    assert_eq!(bits(&removed), bits(&before));
+
+    // In a list: the row leaves by `removed`, and moves back when Show does.
+    let (mut g, end) = Graph::of_list(FileSpec::Fixed(file(1)), "image", &[l.clone()]);
+    assert_eq!(end.output, REMOVED);
+    let id = BoxId(l.id);
+    let end = g.set_row(&end, id, corrected.clone());
+    assert_eq!(end.output, "result");
+    assert_eq!(g.set_row(&end, id, l.params.clone()).output, REMOVED);
+}
+
 /// A slow filter that hands over a quick result and then its finished one.
 struct TwoSteps;
 impl Filter for TwoSteps {
@@ -666,6 +775,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
             "patch_pca" => Some("Patches from"),
             _ => None,
         };
+        let image = if d.id() == "mask" { ("image", "Mask from", DataKind::Image, false, false) } else { image };
         let want: Vec<_> = std::iter::once(image).chain(second.map(|name| ("second", name, DataKind::Image, true, false))).collect();
         assert_eq!(inputs(d.id()), want, "{}", d.id());
         assert_eq!(d.main_input(), Some(0));
@@ -679,7 +789,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     assert_eq!((gaussian.removed_from(&v, &fed(1)), gaussian.default_output(&v), gaussian.frames(&v, &fed(1))), (Some(0), 0, Frames::Each));
     assert!(gaussian.reach(&v, &fed(1)).is_some() && !gaussian.summary(&v, &fed(1)).is_empty());
     assert_eq!(outputs(&layer("blend")), one);
-    assert_eq!(outputs(&layer("mask")), one);
+    assert_eq!(outputs(&layer("mask")), vec![("result".to_string(), "Masked".to_string(), DataKind::Image), ("mask".to_string(), "Mask".to_string(), DataKind::Image)]);
 
     // Patch-PCA: what it removed is taken against the image its patches are cut from.
     let pca = layer("patch_pca");
@@ -687,7 +797,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     assert_eq!(outputs(&pca), one);
     assert_eq!((b.removed_from(&pca.params, &fed(1)), b.removed_from(&pca.params, &fed(2))), (Some(0), Some(1)));
     let blend = layer("blend");
-    assert_eq!(FilterBox(blend.filter.clone()).removed_from(&blend.params, &fed(2)), Some(0));
+    assert_eq!(FilterBox(blend.filter.clone()).removed_from(&blend.params, &fed(2)), None);
     // Edges are another quantity and a crop another size: nothing was removed.
     for id in ["sobel", "crop", "bin", "gpa"] {
         let l = layer(id);

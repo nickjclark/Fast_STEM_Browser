@@ -450,9 +450,7 @@ impl Graph {
                     self.wires.push(Wire { from: levels[level].clone(), to: InRef { node: id, input: FilterBox::SECOND }, v: Vec::new() });
                 }
             }
-            let outs = def.outputs(&l.params, &[]);
-            let leaves_by = outs.get(def.default_output(&l.params)).or(outs.first()).map_or_else(|| FilterBox::RESULT.to_string(), |o| o.key.clone());
-            at = OutRef { node: id, output: leaves_by };
+            at = OutRef { node: id, output: def.leaves_by(&l.params) };
             if l.on {
                 levels.push(at.clone());
             }
@@ -742,7 +740,7 @@ impl Graph {
                 if let Some(from) = def.removed_from(&node.v, &feeds) {
                     if let Some(input) = def.inputs().get(from) {
                         let shape = feeds.get(from).and_then(|f| f.first()).map_or(Shape::Unknown(input.kind), |f| f.shape.clone());
-                        out.push((OutputDef { key: REMOVED.to_string(), name: "Removed".to_string(), kind: input.kind }, shape));
+                        out.push((OutputDef { key: REMOVED.to_string(), name: def.removed_name().to_string(), kind: input.kind }, shape));
                     }
                 }
                 out

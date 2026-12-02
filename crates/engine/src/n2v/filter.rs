@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value as Json;
 
 use super::client::{Frame, Session};
-use crate::layers::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Value};
+use crate::layers::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, Outputs, ParamDef, Params, Plane, Value};
 
 /// A trained model, in memory: the bytes of its `.safetensors` file and its header.
 pub struct Model {
@@ -136,6 +136,13 @@ impl Filter for Noise2Void {
             out.push(ParamDef { label: "Output", kind: Kind::Choice(&["Denoised", "Deconvolved"]), default: Value::Choice(0), show_if: None });
         }
         out
+    }
+    /// With a model that deconvolves: the denoised image and the deconvolved one.
+    fn outputs(&self, v: &Params) -> Option<Outputs> {
+        if !self.deco() || v.len() <= OUTPUT {
+            return None;
+        }
+        Some(Outputs { setting: OUTPUT, each: vec![(0, String::new(), "Denoised".to_string()), (1, "_deconvolved".to_string(), "Deconvolved".to_string())], save_each: false })
     }
     fn main_settings(&self) -> &'static [usize] {
         if self.deco() { &[FLIPS, OUTPUT] } else { &[FLIPS] }

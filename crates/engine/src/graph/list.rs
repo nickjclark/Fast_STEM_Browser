@@ -79,8 +79,7 @@ impl Graph {
         let at = route.rows.iter().position(|row| row.node == id)?;
         let node = self.node(id)?;
         let What::Box(def) = &node.what else { return None };
-        let outs = def.outputs(&node.v, &[]);
-        let key = outs.get(def.default_output(&node.v)).or(outs.first()).map(|o| o.key.clone())?;
+        let key = def.leaves_by(&node.v);
         if key == route.rows[at].leaves_by {
             return None;
         }

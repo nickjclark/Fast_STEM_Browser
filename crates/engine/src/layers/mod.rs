@@ -657,6 +657,27 @@ pub trait Filter: Send + Sync {
     fn output_is_other_quantity(&self, _v: &Params) -> bool {
         false
     }
+    /// What its box calls its Removed output: the engine makes it as its input less its result.
+    fn removed_name(&self) -> &'static str {
+        "Removed"
+    }
+    /// With these settings its row in a Filters list shows what was removed: the row then leaves
+    /// by the box's Removed, and the box itself always works out the corrected image
+    /// ([`Filter::as_box_settings`]).
+    fn leaves_by_removed(&self, _v: &Params) -> bool {
+        false
+    }
+    /// The settings its box runs with: a filter whose own choice of what to show is the engine's
+    /// Removed sets that choice to its result.
+    fn as_box_settings(&self, _v: &mut Params) {}
+    /// What its box calls its first input.
+    fn input_name(&self) -> &'static str {
+        "Image"
+    }
+    /// Its box has no Removed output (a blend, a mask, local contrast).
+    fn no_removed(&self) -> bool {
+        false
+    }
     /// A plot of the filter's response, if it has one.
     fn plot(&self, _v: &Params, _info: &ImageInfo) -> Option<Plot> {
         None
