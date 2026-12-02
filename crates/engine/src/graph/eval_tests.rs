@@ -886,3 +886,114 @@ fn the_fft_filter_s_parts_and_what_it_removed_are_worked_out_from_one_box() {
     e.submit(b.request(vec![alone], None));
     assert_eq!(image(&wait(&e, all_full(1)).shown[0]).data.to_vec(), result);
 }
+
+/// A box whose quick result differs from its full one: the setting plus the pixel, and 1000 more
+/// on the quick pass. It logs the setting and the pass of each run.
+struct Rough {
+    log: Arc<Mutex<Vec<(f32, Pass)>>>,
+    differs: bool,
+}
+
+impl BoxDef for Rough {
+    fn id(&self) -> &'static str {
+        "rough"
+    }
+    fn name(&self) -> &'static str {
+        "Rough"
+    }
+    fn group(&self) -> &'static str {
+        "Test"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: "image", name: "image", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: "out".into(), name: "out".into(), kind: DataKind::Image }]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![inputs.first().and_then(|w| w.first()).map_or(Shape::Unknown(DataKind::Image), |f| f.shape.clone())]
+    }
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let by = job.v.first().map_or(0.0, |v| v.num()) as f32;
+        self.log.lock().unwrap().push((by, job.pass));
+        let In::One(Data::Image(i)) = &job.inputs[0][0].data else { return Err(FilterError::Msg("not an image".into())) };
+        let more = if self.differs && job.pass == Pass::Quick { 1000.0 } else { 0.0 };
+        let data: Vec<f32> = i.data.iter().map(|x| x + by + more).collect();
+        Ok(vec![Some(Data::Image(Image { data: data.into(), ..i.clone() }))])
+    }
+    fn main_input(&self) -> Option<usize> {
+        Some(0)
+    }
+    fn quick_differs(&self) -> bool {
+        self.differs
+    }
+}
+
+impl Built {
+    fn rough(&mut self, differs: bool, by: f64, from: &OutRef) -> (BoxId, Arc<Mutex<Vec<(f32, Pass)>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let node = Node::new(What::Box(Arc::new(Rough { log: log.clone(), differs })), vec![Value::Num(by)]);
+        let id = node.id;
+        self.graph.add(node);
+        self.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input: "image" }).unwrap();
+        (id, log)
+    }
+}
+
+#[test]
+fn a_small_image_behind_a_box_with_a_rougher_quick_result_has_a_quick_pass_and_a_full_one() {
+    let (mut b, files) = Built::new(vec![(1, "A", 16, 10.0)]);
+    let (rough, rough_log) = b.rough(true, 1.0, &OutRef::new(files[0], "A"));
+    let (after, after_log) = b.plus(5.0, &out(rough));
+    let e = engine();
+    let mut r = b.request(vec![Asked::Output(out(after)), Asked::Output(out(rough))], None);
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 2);
+    assert!(quick.shown.iter().all(|s| !s.full));
+    assert_eq!((value(&quick.shown[0]), value(&quick.shown[1])), (1016.0, 1011.0));
+    assert_eq!(image(&quick.shown[0]).w, 16);
+    let full = wait(&e, all_full(2));
+    assert_eq!((value(&full.shown[0]), value(&full.shown[1])), (16.0, 11.0));
+    assert_eq!(*rough_log.lock().unwrap(), vec![(1.0, Pass::Quick), (1.0, Pass::Full)]);
+    assert_eq!(after_log.lock().unwrap().len(), 2);
+    // The box and the filter after it each have a quick name and a full one; the file has one.
+    let file = OutRef::new(files[0], "A");
+    assert_eq!(eval::quick_names_differ(b.request(vec![Asked::Output(out(after))], None), &[out(rough), out(after), file]), vec![true, true, false]);
+}
+
+#[test]
+fn a_change_before_the_wait_ends_drops_the_full_pass() {
+    let (mut b, files) = Built::new(vec![(1, "A", 16, 10.0)]);
+    let (rough, log) = b.rough(true, 1.0, &OutRef::new(files[0], "A"));
+    let e = engine();
+    let mut r = b.request(vec![Asked::Output(out(rough))], None);
+    r.settled = false;
+    e.submit(r);
+    wait(&e, |r| r.shown.len() == 1);
+    // Changed again at once, still being changed.
+    let (mut b2, files2) = Built::new(vec![(1, "A", 16, 10.0)]);
+    let (rough2, log2) = b2.rough(true, 2.0, &OutRef::new(files2[0], "A"));
+    let mut r = b2.request(vec![Asked::Output(out(rough2))], None);
+    r.settled = false;
+    e.submit(r);
+    assert_eq!(value(&wait(&e, |r| r.shown.len() == 1 && !r.shown[0].full && value(&r.shown[0]) == 1012.0).shown[0]), 1012.0);
+    assert_eq!(value(&wait(&e, all_full(1)).shown[0]), 12.0);
+    assert!(log.lock().unwrap().iter().all(|r| r.1 == Pass::Quick), "{:?}", log.lock().unwrap());
+    assert_eq!(*log2.lock().unwrap(), vec![(2.0, Pass::Quick), (2.0, Pass::Full)]);
+}
+
+#[test]
+fn with_no_box_that_differs_a_small_image_has_one_result() {
+    let (mut b, files) = Built::new(vec![(1, "A", 16, 10.0)]);
+    let (rough, log) = b.rough(false, 1.0, &OutRef::new(files[0], "A"));
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(out(rough))], None));
+    let r = wait(&e, |r| !r.shown.is_empty());
+    assert!(r.shown[0].full);
+    assert_eq!(value(&r.shown[0]), 11.0);
+    assert_eq!(*log.lock().unwrap(), vec![(1.0, Pass::Full)]);
+}

@@ -698,6 +698,11 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// A box among `outs` makes a rougher result on the quick pass than on the full one.
+    pub(super) fn differs(&self, outs: &[OutRef]) -> bool {
+        self.boxes(outs).into_iter().any(|(_, def, _)| def.quick_differs())
+    }
+
     /// A box among `outs` that runs on Run has only a quick result so far.
     pub(super) fn interim(&mut self, outs: &[OutRef]) -> bool {
         self.boxes(outs).into_iter().any(|(node, def, _)| def.runs(&node.v) == Runs::OnRun && self.names.run_of(node, def).is_some_and(|r| !r.complete))
