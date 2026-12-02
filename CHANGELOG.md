@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Strain (GPA) picks its own two spots on the FFT (+ Spots, + Hexagon, + Rectangle), shown beside
+  the image; it no longer needs an FFT peak mask below it. Old lists take that mask's lattice.
 - FFT peak mask (Bragg): every lattice, spot and box has an on/off switch, and so has The rest
   (everything outside the circles), with shortcuts (All, Apertures only, Rest only, one lattice
   only) in place of Keep/Remove and Output; any number of lattices; dragging a circle's rim sizes
