@@ -977,7 +977,9 @@ impl App {
         let frame = self.pic.frame.min(raw.nframes.saturating_sub(1));
         let nm = crate::filters::nm_of(&raw);
         let (image, pixels) = match self.pic.cmp.side(which) {
-            Some(_) if self.pic.cmp.is_source(which) => (raw.clone(), compare::raw_pixels(&raw, frame, nm).1),
+            // The file's own image, or a video's frame from the background run: on the frame the
+            // comparison shows.
+            Some(_) if self.pic.cmp.is_source(which) || self.pic.cmp.from_pair(which) => (raw.clone(), self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1),
             Some(q) => {
                 let image = q.full.clone().ok_or(STILL_WORKING)?;
                 (image, self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1)

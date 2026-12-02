@@ -291,6 +291,16 @@ The original never stands in for a result that hasn't arrived. The label on each
 it is still working, is a quick preview, is still the previous result, or when a slow filter hasn't
 run on this frame.
 
+**On a video**, every part of the picture shows the same frame. Stepping through the frames or
+playing moves the picture to a frame only once all its parts for that frame are ready, Before as
+well as After; until then the previous frame's stay on screen, and the label at the top right says
+which frame is coming. When the video is processed in the background (see Videos with filters),
+the versions compared are processed with it, so a comparison keeps going while the video plays,
+and the FFT panes follow as fast as they are worked out. A filter's own views, and a video
+processed as it is shown (with a crop, bin or rotate, or Patch-PCA not run on the whole video),
+show the final image while it plays. Set aside: no comparison at all while a video plays, as each
+frame's comparison was worked out only once it was on screen.
+
 ### Files it reads
 
 - **Velox EMD**: every image in the file is a channel; series as frames.
@@ -745,6 +755,12 @@ a crop, bin or rotate on: then each frame is worked out as it is shown).
 - **Jumping** to an unfinished frame puts it first in the queue. Until it is ready, the last
   processed frame stays on screen and a label at the top right says which frame is coming. If
   nothing has been processed yet, the label says the original is showing.
+- **Comparing.** With a comparison on screen (Before, Residual, Split image, Split FFT, or After
+  on a filter below the top one), the work also keeps what it compares for each frame: the
+  selected filter's input and output when they aren't the original or the final image, and with
+  Residual their difference. A frame counts as finished once all of these are; scrolling and
+  playback wait for them as for the final image. Changing the view or the selected filter keeps
+  what is still compared and works out the rest.
 - **Progress** is the thin line under the frame slider: blue frames are finished. Hover over the
   slider for the count. The Filters section also shows it.
 - **Changing a filter.** While a filter's slider is dragged, the current frame stays live and the
@@ -752,9 +768,9 @@ a crop, bin or rotate on: then each frame is worked out as it is shown).
   file, the channel or the stack cancels it.
 - **Keeping the window smooth.** The work runs on at most half the cores, at the lowest priority on
   Windows.
-- **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller. If
-  the whole video doesn't fit, the frames around the current position are kept, and the frame
-  counter and Filters section say how many.
+- **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller,
+  counting the versions a comparison keeps. If the whole video doesn't fit, the frames around the
+  current position are kept, and the frame counter and Filters section say how many.
 
 ### Saving
 

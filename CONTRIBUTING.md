@@ -137,7 +137,7 @@ that use these options need `Start-Process -Wait`.
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |
 | `--bench-layers out.json` | Drag a slider on every filter and time each result to the screen (below, "Timing"), then test the Filters controls, the measuring tools, Patch-PCA's Peaks view and the Original row with scripted pointer input. Save the results, quit; ends with code 1 if a timing is missing or impossible |
-| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), save the results, quit |
+| `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), then play it comparing the lowest filter in Split FFT, save the results, quit |
 | `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |
 | `--bench-4d out.json` | Open the 4D file given and time each tool from asking to the binned result and to the full-size one (once, when the scan is held whole): the summed image, a bright-field disc, a rectangle's sum, the centre of mass, PCA, NMF, SSB, then centring and binning 2 × 2. Save the results, quit. `STEM_4D_BIN=4` holds a small file binned 4 × 4, to test the full-size copy beside it |
 | `--save-to FILE` | Save the image through the normal save code, then quit. The extension picks the format. Saves the filters' result, or with `--save-original` the original (`--save-all` for every channel) |

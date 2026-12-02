@@ -428,10 +428,7 @@ impl App {
         let hist = if fft {
             self.fft.shown_of(Which::Residual).map(|m| (m.hist[0].clone(), m.levels.limit, (-m.levels.limit, m.levels.limit)))
         } else {
-            self.pic.cmp.side(Which::Residual).and_then(|s| {
-                let q = s.preview.as_ref().map(|x| &x.stats).or(s.stats.as_ref())?;
-                Some(((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
-            })
+            self.pic.cmp.stats_of(Which::Residual).map(|q| ((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
         };
         let look = if fft { &mut self.pic.disp.fft.residual } else { &mut self.pic.disp.image.residual };
         if let Some((h, auto, range)) = hist {

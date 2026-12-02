@@ -100,11 +100,11 @@ struct VideoFrame {
     reduced: Option<ReducedFrame>,
 }
 
-struct ReducedFrame {
-    data: Arc<Vec<f32>>,
-    w: usize,
-    h: usize,
-    step: usize,
+pub(crate) struct ReducedFrame {
+    pub(crate) data: Arc<Vec<f32>>,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) step: usize,
 }
 
 
@@ -432,15 +432,14 @@ impl LayerPanel {
 
     /// The statistics a picture of this version takes its contrast from.
     pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>, cmp: &Compare) -> Stats {
-        let own = |s: Option<&crate::picture::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
         // Until a side's result comes, the image's own, from `raw_stats` (copying its 1 MB sample
         // each time cost about 3 MB a frame in a comparison).
         let found = match w {
             Which::Final => return self.display_stats(image),
-            Which::Residual | Which::Before => own(cmp.side(w)),
+            Which::Residual | Which::Before => cmp.stats_of(w),
             Which::After => {
                 let from = if cmp.shared { Which::Before } else { Which::After };
-                own(cmp.side(from)).or_else(|| own(cmp.side(Which::After)))
+                cmp.stats_of(from).or_else(|| cmp.stats_of(Which::After))
             }
         };
         found.unwrap_or_else(|| self.image_stats(image))
@@ -584,21 +583,7 @@ impl LayerPanel {
                 Some(r) => (r.data.clone(), r.w, r.h, r.step),
                 None => (v.data.clone(), source.info.w, source.info.h, 1),
             };
-            let (w, h) = (pw as u32, ph as u32);
-            let mut o = *u;
-            o.pps = u.pps / step as f32;
-            o.ppsy = u.ppsy / step as f32;
-            o.w = w;
-            o.h = h;
-            o.ts = w.max(h).max(1);
-            o.ntx = 1;
-            o.frame = 0;
-            o.ntiles = 1;
-            o.sf = 0;
-            o.sw = 0;
-            o.sh = 0;
-            o.smooth = (step > 1) as u32;
-            return Some(view::Overlay { w: pw, h: ph, data: data.into(), version: v.version | 1 << 63, u: o });
+            return Some(crate::picture::compare::whole_overlay(u, data, pw, ph, step, v.version | 1 << 63));
         }
         let p = self.preview.as_ref()?;
         let (w, h) = (p.plane.w as u32, p.plane.h as u32);
@@ -709,6 +694,10 @@ impl LayerPanel {
     pub fn settled(&self, cmp: &Compare) -> bool {
         if self.video_key.is_some() {
             let now = self.source.as_ref().map(|x| x.id.2);
+            // A comparison taken from the background run: its versions of this frame.
+            if cmp.probe.is_some() && self.run_compares(cmp.mode) {
+                return cmp.pair.as_ref().map(|p| p.frame) == now;
+            }
             return !self.showing_result() || self.video_frame.as_ref().map(|v| v.frame) == now;
         }
         !self.showing_result() || (!self.slow_pending() && self.full.is_some() && self.pending.is_none() && self.preview.is_none() && !self.waiting_full && !self.dirty && cmp.settled())

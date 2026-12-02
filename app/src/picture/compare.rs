@@ -11,7 +11,7 @@ use fsb_engine::layers::{ImageInfo, Plane, ViewKind};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 
-use crate::filters::Stats;
+use crate::filters::{ReducedFrame, Stats};
 use crate::picture::{pane, view};
 
 /// The views on the bar, in order.
@@ -310,6 +310,65 @@ impl Side {
     }
 }
 
+/// A whole frame drawn over the picture, by adjusting the picture's drawing numbers: `data` is
+/// `w` x `h`, each pixel `step` of the image's.
+pub fn whole_overlay(u: &view::Uniforms, data: Arc<Vec<f32>>, w: usize, h: usize, step: usize, version: u64) -> view::Overlay {
+    let mut o = *u;
+    o.pps = u.pps / step as f32;
+    o.ppsy = u.ppsy / step as f32;
+    o.w = w as u32;
+    o.h = h as u32;
+    o.ts = o.w.max(o.h).max(1);
+    o.ntx = 1;
+    o.frame = 0;
+    o.ntiles = 1;
+    o.sf = 0;
+    o.sw = 0;
+    o.sh = 0;
+    o.smooth = (step > 1) as u32;
+    view::Overlay { w, h, data: data.into(), version, u: o }
+}
+
+/// One version of a comparison on one frame of a video, kept by the background run.
+pub struct PairPlane {
+    pub data: Arc<Vec<f32>>,
+    pub w: usize,
+    pub h: usize,
+    /// A smaller copy to draw, if the frame is over the graphics card's texture limit.
+    pub reduced: Option<ReducedFrame>,
+}
+
+/// What a comparison shows of one frame of a video, from the background run. All of it is
+/// taken at once, so that the picture moves to a frame only when every part of it is there.
+pub struct FramePair {
+    pub frame: usize,
+    /// What it was made for: the run, the two outputs compared and whether a residual is kept.
+    pub tag: u64,
+    /// Before, After and Residual. Before is None when it is the file's own image.
+    pub planes: [Option<PairPlane>; 3],
+    /// Their contrast statistics, the same on every frame of the run.
+    pub stats: [Option<Stats>; 3],
+}
+
+impl FramePair {
+    /// The identity of one of its versions' pixels.
+    fn id(&self, i: usize) -> u64 {
+        let mut h = DefaultHasher::new();
+        (self.tag, self.frame, i, "pair").hash(&mut h);
+        h.finish()
+    }
+}
+
+/// Which of Before, After and Residual a version is.
+fn side_index(w: Which) -> Option<usize> {
+    match w {
+        Which::Final => None,
+        Which::Before => Some(0),
+        Which::After => Some(1),
+        Which::Residual => Some(2),
+    }
+}
+
 /// Two outputs of a file's graph to compare, and their difference.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Probe {
@@ -425,6 +484,12 @@ pub struct Compare {
     version: u64,
     /// The frame and selection the latest result was for.
     answered: Option<((u64, usize, usize), Probe)>,
+    /// The frame of a video the comparison is being shown on, from the background run. While it
+    /// is there, the versions are its own.
+    pub pair: Option<FramePair>,
+    /// The frame the results on screen are of, and the frame of those on their way to the GPU.
+    on_screen: Option<usize>,
+    landing: Option<usize>,
 }
 
 impl Compare {
@@ -440,10 +505,14 @@ impl Compare {
     pub fn set_probe(&mut self, probe: Option<Probe>) {
         let none = probe.is_none();
         self.probe = probe;
+        // The video's versions were of the two outputs compared before.
+        self.pair = None;
         if none {
             self.sides = Default::default();
             self.answered = None;
             self.no_residual = false;
+            self.on_screen = None;
+            self.landing = None;
         }
     }
 
@@ -452,6 +521,9 @@ impl Compare {
         self.sides = Default::default();
         self.answered = None;
         self.no_residual = false;
+        self.pair = None;
+        self.on_screen = None;
+        self.landing = None;
     }
 
     /// This version is the file's own image, which is always there for any frame.
@@ -459,18 +531,73 @@ impl Compare {
         w == Which::Before && self.probe.as_ref().is_some_and(|p| p.from_file)
     }
 
+    /// The frame the comparison on screen is of: the background run's, or that of the latest
+    /// results shown. None before any came. The file's own image is shown on that frame too, so
+    /// that every version moves to a frame together.
+    pub fn shown_frame(&self) -> Option<usize> {
+        self.pair.as_ref().map(|p| p.frame).or(self.on_screen)
+    }
+
+    /// The background run's pixels of this version on the frame shown.
+    fn pair_plane(&self, w: Which) -> Option<(&FramePair, usize, &PairPlane)> {
+        let i = side_index(w)?;
+        let p = self.pair.as_ref()?;
+        Some((p, i, p.planes[i].as_ref()?))
+    }
+
+    /// This version is the background run's.
+    pub fn from_pair(&self, w: Which) -> bool {
+        self.pair_plane(w).is_some()
+    }
+
+    /// The background run's pixels of this version, and their identity.
+    pub fn pair_pixels(&self, w: Which, nm_per_px: Option<f64>) -> Option<(u64, Pixels)> {
+        let (p, i, q) = self.pair_plane(w)?;
+        Some((p.id(i), Pixels { data: q.data.clone(), offset: 0, w: q.w, h: q.h, step: 1, nm_per_px }))
+    }
+
+    /// The background run's pixels of this version, to draw over the picture.
+    pub fn pair_overlay(&self, w: Which, u: &view::Uniforms) -> Option<view::Overlay> {
+        let (p, i, q) = self.pair_plane(w)?;
+        let (data, pw, ph, step) = match &q.reduced {
+            Some(r) => (r.data.clone(), r.w, r.h, r.step),
+            None => (q.data.clone(), q.w, q.h, 1),
+        };
+        Some(whole_overlay(u, data, pw, ph, step, p.id(i) | 1 << 57))
+    }
+
+    /// The value at an image pixel of a version, from what is on screen.
+    pub fn value_at(&self, w: Which, x: usize, y: usize) -> Option<f32> {
+        if let Some((_, _, q)) = self.pair_plane(w) {
+            return q.data.get(y * q.w + x).copied().filter(|_| x < q.w);
+        }
+        self.side(w)?.value_at(x, y)
+    }
+
+    /// The statistics a version's contrast is taken from, if it has its own yet.
+    pub fn stats_of(&self, w: Which) -> Option<Stats> {
+        if let Some(st) = self.pair.as_ref().zip(side_index(w)).and_then(|(p, i)| p.stats[i].clone()) {
+            return Some(st);
+        }
+        let s = self.side(w)?;
+        s.preview.as_ref().map(|q| q.stats.clone()).or_else(|| s.stats.clone())
+    }
+
     /// The pixels of a version on this frame, if it has any yet. The original never stands in for
     /// a result that hasn't arrived.
     pub fn pixels_of(&self, w: Which, raw: &Arc<Loaded>, frame: usize, nm_per_px: Option<f64>) -> Option<(u64, Pixels)> {
         if self.is_source(w) {
-            return Some(raw_pixels(raw, frame, nm_per_px));
+            return Some(raw_pixels(raw, self.shown_frame().unwrap_or(frame), nm_per_px));
+        }
+        if let Some(p) = self.pair_pixels(w, nm_per_px) {
+            return Some(p);
         }
         self.side(w)?.pixels(raw, nm_per_px)
     }
 
     /// How far this version is from the finished result for `source`.
     pub fn state_of(&self, w: Which, source: (u64, usize, usize)) -> SideState {
-        if self.is_source(w) {
+        if self.is_source(w) || self.from_pair(w) {
             return SideState::Finished;
         }
         let Some(s) = self.side(w) else { return SideState::Finished };
@@ -502,6 +629,11 @@ impl Compare {
         }
         let from_source = probe.from_file;
         self.answered = Some(((template.key, template.channel, frame), probe));
+        // A quick result is on screen at once; a full one when all of it is on the GPU.
+        if !full {
+            self.on_screen = Some(frame);
+            self.landing = None;
+        }
         self.no_residual = sides[2].is_none();
         for (i, side) in sides.into_iter().enumerate() {
             self.version += 1;
@@ -563,19 +695,48 @@ impl Compare {
             s.pending_stats = Some(stats);
             s.preview_replaced = true;
         }
-    }
-
-    /// Send new results to the GPU, and show each once its copy is there.
-    pub fn step(&mut self, gpu: &view::Gpu) {
-        for s in &mut self.sides {
-            let Some(l) = s.pending.clone() else { continue };
-            if gpu.on_gpu((l.key, l.channel)) {
-                s.land(l);
-            } else if !s.offered {
-                s.offered = true;
-                gpu.offer_first(&l);
+        if full {
+            if self.sides.iter().any(|s| s.pending.is_some()) {
+                self.landing = Some(frame);
+            } else {
+                self.on_screen = Some(frame);
             }
         }
+    }
+
+    /// Send new results to the GPU, and show them once all their copies are there.
+    pub fn step(&mut self, gpu: &view::Gpu) {
+        for l in self.land_ready(&|id| gpu.on_gpu(id)) {
+            gpu.offer_first(&l);
+        }
+    }
+
+    /// Show the new results once every one of them is on the GPU (`on_gpu`), so that the
+    /// versions move to a frame together. Gives those still to be sent there.
+    fn land_ready(&mut self, on_gpu: &dyn Fn((u64, usize)) -> bool) -> Vec<Arc<Loaded>> {
+        let mut send = Vec::new();
+        let mut all = true;
+        for s in &mut self.sides {
+            let Some(l) = &s.pending else { continue };
+            if !on_gpu((l.key, l.channel)) {
+                all = false;
+                if !s.offered {
+                    s.offered = true;
+                    send.push(l.clone());
+                }
+            }
+        }
+        if all {
+            for s in &mut self.sides {
+                if let Some(l) = s.pending.clone() {
+                    s.land(l);
+                }
+            }
+            if let Some(f) = self.landing.take() {
+                self.on_screen = Some(f);
+            }
+        }
+        send
     }
 }
 
@@ -697,6 +858,41 @@ mod tests {
         let l = s.pending.clone().unwrap();
         s.land(l);
         assert!(s.preview.is_some());
+    }
+
+    #[test]
+    fn every_version_moves_to_a_new_frame_together() {
+        let raw = loaded(5, 0);
+        let mut c = Compare::default();
+        c.set_probe(Some(at(P.0, P.1)));
+        c.take(at(P.0, P.1), compared(), true, &raw, 0, 1 << 63);
+        assert_eq!(c.land_ready(&|_| true).len(), 0);
+        assert_eq!(c.shown_frame(), Some(0));
+        // Frame 1's results: none shown until all of them are on the GPU.
+        let next = [side(11), side(12), side(13)];
+        c.take(at(P.0, P.1), next, true, &raw, 1, 1 << 63);
+        let before = c.sides[0].pending.as_ref().unwrap().key;
+        assert_eq!(c.land_ready(&|id| id.0 == before).len(), 2, "the two still to go are sent");
+        assert!(c.sides[0].pending.is_some(), "Before waits for After");
+        assert_eq!(c.sides[0].full.as_ref().unwrap().key, 1 | 1 << 63);
+        assert_eq!(c.shown_frame(), Some(0));
+        assert!(c.land_ready(&|id| id.0 == before).is_empty(), "each is sent once");
+        c.land_ready(&|_| true);
+        assert_eq!((c.sides[0].full.as_ref().unwrap().key, c.sides[1].full.as_ref().unwrap().key), (11 | 1 << 63, 12 | 1 << 63));
+        assert_eq!(c.shown_frame(), Some(1));
+        // The file's own image as Before is shown on the frame of the results on screen.
+        let mut c = Compare::default();
+        let own = Probe { from_file: true, ..at(0, 1) };
+        c.set_probe(Some(own.clone()));
+        c.take(own.clone(), compared(), true, &raw, 0, 1 << 63);
+        c.land_ready(&|_| true);
+        c.take(own.clone(), [side(11), side(12), side(13)], true, &raw, 1, 1 << 63);
+        assert_eq!(c.pixels_of(Which::Before, &raw, 1, None).unwrap().0, raw_id(&raw, 0), "not before After's result for frame 1 is shown");
+        c.land_ready(&|_| true);
+        assert_eq!(c.pixels_of(Which::Before, &raw, 1, None).unwrap().0, raw_id(&raw, 1));
+        // A quick result is on screen at once, and moves it at once.
+        c.take(own, compared(), false, &raw, 0, 1 << 63);
+        assert_eq!(c.shown_frame(), Some(0));
     }
 
     #[test]

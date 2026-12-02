@@ -16,6 +16,7 @@ use crate::App;
 
 use super::{ReducedFrame, Stats, VideoFrame, follow, saved};
 use super::asking::Source;
+use super::results::{from_run, offered_versions, pair_asks};
 
 /// The left-out list a Patch-PCA refit renumbered, if the settings should take it now: each list
 /// a refit hands back is taken once. The report keeps its list until the next refit, so taking it
@@ -96,8 +97,8 @@ impl App {
             let layers = self.layers.as_layers((id.0, id.1));
             let active = layers.iter().filter(|l| l.on).count();
             let runs_whole = self.layers.has_list((id.0, id.1)) && self.layers.runs_as_video((id.0, id.1), &layers);
-            // A comparison needs this frame's pixels.
-            let comparing = self.pic.cmp.probe.is_some() && !self.pic.playing;
+            // A comparison needs this frame's pixels, unless the background run keeps what it shows.
+            let comparing = compared_here(self.pic.cmp.probe.is_some(), self.pic.playing, self.layers.run_compares(self.pic.cmp.mode));
             if same_image && !comparing && frame_copy_avoidable(active, s.complete, self.layers.dragging_slider, runs_whole) {
                 // Moving through a video with no layers on, or with a background run that has the
                 // frames: don't copy this one. It is copied if a layer needs it later.
@@ -192,8 +193,9 @@ impl App {
                 self.show_view(ViewMode::After);
             }
         }
-        // Which two points of the stack to compare. Not while a video plays.
-        let probe = if self.pic.playing { None } else { self.layers.wanted_probe((id.0, id.1), self.pic.cmp.mode) };
+        // Which two points of the stack to compare. While a video plays, only if the background run
+        // keeps them for each frame.
+        let probe = if compares_now(self.pic.playing, self.layers.run_compares(self.pic.cmp.mode)) { self.layers.wanted_probe((id.0, id.1), self.pic.cmp.mode) } else { None };
         if probe != self.pic.cmp.probe {
             self.pic.cmp.set_probe(probe);
             self.pic.cmp.shared = self.layers.shares_contrast((id.0, id.1));
@@ -292,6 +294,15 @@ impl App {
         } else {
             p.stop_video();
         }
+        // What the run keeps of each frame besides the list's end: what the comparison shows.
+        if p.video_key.is_some() {
+            let end = p.asking(&src).map(|a| a.end().clone());
+            let also = match (&self.pic.cmp.probe, end) {
+                (Some(probe), Some(end)) if from_run(self.pic.cmp.mode) => pair_asks(probe, &end, self.pic.cmp.mode == ViewMode::Residual),
+                _ => Vec::new(),
+            };
+            p.video.set_also(also);
+        }
         // Settings layers take from others in the stack (a Bragg lattice gives Strain (GPA) its
         // two spots and Patch-PCA its automatic peak distance).
         if p.has_list((id.0, id.1)) {
@@ -327,7 +338,9 @@ impl App {
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
                     if r.errors.is_empty() && Some(r.content) == content {
                         let st = video::FrameStats { sorted: Arc::new(r.stats.sorted.clone()), hist: Arc::new(r.stats.hist.clone()), hist_range: r.stats.hist_range };
-                        p.video.offer(key, f, r.plane.data.to_arc(), st);
+                        // And the comparison's versions, which the run may keep too.
+                        let also = r.compare.as_ref().map_or_else(Vec::new, |(probe, sides)| offered_versions(probe, sides));
+                        p.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }
                 p.take(r, &s, &mut self.pic.cmp);
@@ -342,6 +355,7 @@ impl App {
                 }
             }
         }
+        p.update_pair(f, &s, &mut self.pic.cmp, self.pic.gpu.max_side as usize);
         self.pic.cmp.step(&self.pic.gpu);
         // Measurements are in the result's pixels: a crop, bin or rotate added, changed or
         // switched off moves them, so they go.
@@ -386,6 +400,18 @@ impl App {
     }
 }
 
+/// Whether a comparison is shown: while a video plays, only when the background run keeps what
+/// it shows (`from_run`).
+fn compares_now(playing: bool, from_run: bool) -> bool {
+    !playing || from_run
+}
+
+/// Whether the window works out a comparison for the frame on screen, which needs that frame's
+/// pixels: not while a video plays, nor when the background run keeps what it shows.
+fn compared_here(comparing: bool, playing: bool, from_run: bool) -> bool {
+    comparing && !playing && !from_run
+}
+
 /// Whether the open tool window needs the pixels of the frame on screen now.
 fn tool_needs_frame(open: bool, playing: bool) -> bool {
     open && !playing
@@ -397,7 +423,7 @@ fn frame_copy_avoidable(active: usize, complete: bool, dragging: bool, runs_whol
 }
 
 /// A copy of a frame small enough for one texture, if it needs one.
-fn reduced_for_gpu(data: &[f32], w: usize, h: usize, max_side: usize) -> Option<ReducedFrame> {
+pub(super) fn reduced_for_gpu(data: &[f32], w: usize, h: usize, max_side: usize) -> Option<ReducedFrame> {
     let step = w.max(h).div_ceil(max_side.max(1));
     if step <= 1 {
         return None;
@@ -408,7 +434,7 @@ fn reduced_for_gpu(data: &[f32], w: usize, h: usize, max_side: usize) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_copy_avoidable, reduced_for_gpu, refit_left_out};
+    use super::{compared_here, compares_now, frame_copy_avoidable, reduced_for_gpu, refit_left_out};
     use std::collections::HashMap;
 
     #[test]
@@ -436,6 +462,18 @@ mod tests {
         assert_eq!(refit_left_out(&mut taken, 7, Some(vec![2, 4]), &[2, 4, 5]), Some(vec![2, 4]));
         // The settings already right: nothing to do.
         assert_eq!(refit_left_out(&mut taken, 9, Some(vec![2]), &[2]), None);
+    }
+
+    #[test]
+    fn a_video_plays_with_a_comparison_when_the_background_run_keeps_it() {
+        // Paused, a comparison is shown; worked out here unless the run keeps it.
+        assert!(compares_now(false, false) && compares_now(false, true));
+        assert!(compared_here(true, false, false));
+        assert!(!compared_here(true, false, true));
+        // Playing, only from the run, and never worked out here.
+        assert!(compares_now(true, true) && !compares_now(true, false));
+        assert!(!compared_here(true, true, true) && !compared_here(true, true, false));
+        assert!(!compared_here(false, false, false));
     }
 
     #[test]

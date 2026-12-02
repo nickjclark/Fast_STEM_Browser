@@ -834,11 +834,13 @@ pub(crate) struct VideoBench {
     pub(crate) wrong: usize,
     pub(crate) badge: bool,
     pub(crate) target: usize,
+    /// Frames played through while comparing.
+    pub(crate) moved: usize,
 }
 
 impl VideoBench {
     pub(crate) fn new(out: std::path::PathBuf) -> Self {
-        VideoBench { out, step: 0, t: Instant::now(), events: vec![], res: Default::default(), frames: vec![], wrong: 0, badge: false, target: 0 }
+        VideoBench { out, step: 0, t: Instant::now(), events: vec![], res: Default::default(), frames: vec![], wrong: 0, badge: false, target: 0, moved: 0 }
     }
     pub(crate) fn next(&mut self, s: u32) {
         self.step = s;
@@ -956,7 +958,7 @@ impl App {
                 b.step = 7;
             }
             7 => {
-                b.badge |= self.layers.video_badge(self.pic.frame).is_some();
+                b.badge |= self.layers.video_badge(self.pic.frame, &self.pic.cmp).is_some();
                 if on_screen == Some(b.target) {
                     b.res.insert("jump_to_unfinished_frame".into(), json!({"ms_until_on_screen": el * 1e3, "said_it_was_processing": b.badge}));
                     self.pic.playing = true;
@@ -981,6 +983,46 @@ impl App {
                 let st = self.layers.video.status();
                 if st.as_ref().is_some_and(|x| x.finished) || el > 15.0 {
                     b.res.insert("second_run_ms".into(), st.and_then(|x| x.ms).into());
+                    // Compare the lowest filter, in Split FFT, from the first frame.
+                    let k = self.layers.source.as_ref().map(|x| (x.id.0, x.id.1));
+                    let Some(id) = k.and_then(|k| self.layers.rows(k).first().map(|l| l.id)) else { return true };
+                    self.layers.set_selection(vec![id]);
+                    b.next(10);
+                }
+            }
+            10 if el > 0.1 => {
+                self.show_view(ViewMode::SplitFft);
+                self.pic.frame = 0;
+                b.next(11);
+            }
+            11 => {
+                if self.layers.settled(&self.pic.cmp) && self.pic.cmp.pair.is_some() {
+                    b.res.insert("comparison_first_frame_ms".into(), (el * 1e3).into());
+                    self.pic.fps = 0.0;
+                    self.pic.playing = true;
+                    b.target = self.pic.frame;
+                    b.moved = 0;
+                    b.next(12);
+                } else if el > 15.0 {
+                    b.res.insert("playback_comparing".into(), json!({"error": "the comparison never came"}));
+                    return true;
+                }
+            }
+            12 => {
+                // Every picture on screen of one frame, the one asked for.
+                if self.pic.cmp.shown_frame() != Some(self.pic.frame) && b.frames.len() > 2 {
+                    b.wrong += 1;
+                }
+                if self.pic.frame != b.target {
+                    b.moved += 1;
+                    b.target = self.pic.frame;
+                }
+                b.frames.push(frame_ms);
+                if el > 1.5 {
+                    self.pic.playing = false;
+                    let v: Vec<f64> = b.frames.iter().skip(2).copied().collect();
+                    let from_run = self.pic.cmp.pair.is_some();
+                    b.res.insert("playback_comparing".into(), json!({"view": "Split FFT", "frame_ms": stats_json(&v), "frames_moved": b.moved, "frames_not_together": b.wrong, "from_background_run": from_run}));
                     return true;
                 }
             }
@@ -1089,7 +1131,7 @@ impl App {
             }
             3 if el > 0.6 => {
                 let st = self.layers.engine.run_status(BoxId(id));
-                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame)}));
+                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame, &self.pic.cmp)}));
                 // The button: run on the whole video.
                 self.layers.engine.stop_run(BoxId(id));
                 self.layers.whole = self.layers.whole_key(k);
