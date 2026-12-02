@@ -186,15 +186,15 @@ pub struct Recipe {
     pub(super) graph: Graph,
     /// For each channel of a file, the output its Filters list ends at: what is shown and saved
     /// for that channel.
-    ends: Vec<End>,
+    pub(super) ends: Vec<End>,
     /// What the picture shows when that is not a channel's end: a Mix, a Compare box.
-    shown: Option<OutRef>,
+    pub(super) shown: Option<OutRef>,
     /// The outputs each file box had when the recipe was last fitted to its file, in order: how
     /// a channel's place is known when the next file has none of its name.
-    fitted: Vec<(BoxId, Vec<String>)>,
+    pub(super) fitted: Vec<(BoxId, Vec<String>)>,
     /// Whether a box has been put where it is by hand. Until one has, the window lays the boxes
     /// out itself after each change.
-    arranged: bool,
+    pub(super) arranged: bool,
     /// See [`Recipe::stamp`].
     stamp: u64,
 }

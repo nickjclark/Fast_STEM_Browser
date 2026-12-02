@@ -10,7 +10,7 @@ use openreadout_em::dm::DmDataset;
 use rayon::prelude::*;
 use fsb_save::render::{self, BarColour, Colormap, Contrast, Corner, RenderOptions, RgbaImage, ScaleBar};
 use fsb_save::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
-use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, RecipeValue, SaveError, Signal, Source, save_hdf5};
+use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, SaveError, Signal, Source, save_hdf5};
 use serde_json::{Value, json};
 
 use crate::graph::{BoxId, FileId, Files, Graph, OnDisk, OutRef, OutputDef, Shape};
@@ -410,12 +410,7 @@ pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe
         }
         let mut settings = BTreeMap::new();
         for (d, p) in defs.iter().zip(&l.params) {
-            let value = match p {
-                LayerValue::Num(v) => RecipeValue::Num(*v),
-                LayerValue::Choice(c) => RecipeValue::Choice(*c),
-                LayerValue::Weights(w) => RecipeValue::Weights(w.clone()),
-            };
-            if settings.insert(d.key(), value).is_some() {
+            if settings.insert(d.key(), crate::graph::recipe_value(p)).is_some() {
                 return Err(format!("{}: two settings share the name \"{}\", so they can't be stored safely", l.filter.name(), d.key()));
             }
         }
@@ -439,12 +434,7 @@ pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &I
         }
         for (d, p) in filter.params(info).iter().zip(layer.params.iter_mut()) {
             let Some(v) = r.settings.get(&d.key()) else { continue };
-            *p = match (v, &*p) {
-                (RecipeValue::Num(x), LayerValue::Num(_)) => LayerValue::Num(*x),
-                (RecipeValue::Choice(c), LayerValue::Choice(_)) => LayerValue::Choice(*c),
-                (RecipeValue::Weights(w), LayerValue::Weights(_)) => LayerValue::Weights(w.clone()),
-                _ => return Err(format!("{}: \"{}\" is not the kind of setting it was", filter.name(), d.key())),
-            };
+            *p = crate::graph::value_of_recipe(v, p).ok_or_else(|| format!("{}: \"{}\" is not the kind of setting it was", filter.name(), d.key()))?;
         }
         filter.upgrade(&mut layer.params);
         layer.on = r.on;
@@ -1190,6 +1180,7 @@ fn bytemuck_bytes(d: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fsb_save::RecipeValue;
     use crate::layers::Registry;
 
     #[test]
