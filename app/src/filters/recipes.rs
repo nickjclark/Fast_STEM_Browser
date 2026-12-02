@@ -808,6 +808,69 @@ mod tests {
         }
     }
 
+    /// File 1 with these channels, as a window sees it, and the image left of it.
+    fn two_channel_file(p: &mut LayerPanel, names: &[&str]) -> ImageInfo {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        p.know_channels(1, &names);
+        ImageInfo { w: 8, h: 6, scale: Some(0.1), unit: "nm".into(), channels: names, ..Default::default() }
+    }
+
+    /// What the file's Mix box is wired to, by channel name.
+    fn mix_sources(p: &LayerPanel, file: u64) -> Vec<String> {
+        let g = p.recipe(file).unwrap().graph();
+        let mix = g.nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_none() && d.inputs().iter().any(|i| i.key == fsb_engine::graph::Mix::IN))).unwrap().id;
+        g.wires_into(InRef { node: mix, input: fsb_engine::graph::Mix::IN }).iter().map(|w| w.from.output.clone()).collect()
+    }
+
+    #[test]
+    fn a_carried_mix_follows_the_channel_names_and_a_box_that_cannot_run_is_switched_off_and_listed() {
+        use fsb_engine::graph::Mix;
+        let mut p = panel();
+        let from_info = two_channel_file(&mut p, &["HAADF", "BF"]);
+        p.begin_list((1, 0));
+        let mix = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(0)]);
+        let mix_id = mix.id;
+        let channel_mix = layer(&p, "channel_mix");
+        let cm = channel_mix.id;
+        p.recipes.get_mut(&1).unwrap().edit(|g| {
+            let file = g.nodes().iter().find(|n| matches!(n.what, What::File(_))).unwrap().id;
+            g.add(mix);
+            for key in ["HAADF", "BF"] {
+                g.connect(OutRef::new(file, key), DataKind::Image, InRef { node: mix_id, input: Mix::IN }).unwrap();
+            }
+            g.add_chain(OutRef::new(file, "HAADF"), &[channel_mix]);
+        });
+        assert_eq!(mix_sources(&p, 1), ["HAADF", "BF"]);
+        let to = |key: u64| FileId { key, path: PathBuf::new(), version: 0 };
+        // The same channels in the other order: the wires follow the names.
+        p.know_channels(2, &["BF".to_string(), "HAADF".to_string()]);
+        let info = ImageInfo { channels: vec!["BF".into(), "HAADF".into()], ..from_info.clone() };
+        let (print, off, slow) = p.carry_graph(1, &from_info, &to(2), &info, 1, &HashSet::new()).unwrap();
+        assert!(off.is_empty() && slow.is_empty());
+        assert_eq!(print, p.recipe(2).unwrap().fingerprint());
+        assert_eq!(mix_sources(&p, 2), ["HAADF", "BF"], "the same names, not the same places");
+        assert!(p.is_graph(2));
+        // The file left is as it was.
+        assert_eq!(mix_sources(&p, 1), ["HAADF", "BF"]);
+        // A file with one channel can't run Channel mix: that box is off and listed.
+        p.know_channels(3, &["HAADF".to_string()]);
+        let one = ImageInfo { channels: vec!["HAADF".into()], ..from_info.clone() };
+        let (_, off, _) = p.carry_graph(1, &from_info, &to(3), &one, 1, &HashSet::new()).unwrap();
+        assert_eq!(off.len(), 1);
+        let carried = p.recipe(3).unwrap().graph().nodes().iter().find(|n| n.id == off[0]).unwrap();
+        assert!(!carried.on);
+        assert!(matches!(&carried.what, What::Box(d) if d.as_filter().is_some_and(|f| f.id() == "channel_mix")));
+        assert!(p.recipe(1).unwrap().graph().node(BoxId(cm)).unwrap().on, "the file left keeps it on");
+        // Carried again to a file that can run it, the box parked comes back on.
+        p.know_channels(4, &["HAADF".to_string(), "BF".to_string()]);
+        let two = ImageInfo { channels: vec!["HAADF".into(), "BF".into()], ..from_info.clone() };
+        let (_, off4, _) = p.carry_graph(3, &one, &to(4), &two, 1, &off.iter().copied().collect()).unwrap();
+        assert!(off4.is_empty());
+        assert!(p.recipe(4).unwrap().graph().nodes().iter().filter(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_some())).all(|n| n.on));
+        // Nothing to carry from a file with no recipe.
+        assert!(p.carry_graph(99, &from_info, &to(5), &info, 1, &HashSet::new()).is_none());
+    }
+
     #[test]
     fn the_list_on_screen_is_the_line_that_leads_to_the_box_looked_at() {
         let mut j = Joined::new();
