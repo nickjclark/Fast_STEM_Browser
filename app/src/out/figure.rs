@@ -38,7 +38,7 @@ impl Default for Figure {
 impl App {
     /// The main area's image as it is on screen now, ready to draw at any size.
     fn figure_panel(&mut self) -> Result<Panel, String> {
-        let part = self.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0).ok_or("No image on screen")?;
+        let part = self.pic.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0).ok_or("No image on screen")?;
         let mut p = self.panel_of(part)?;
         p.label = None;
         Ok(p)

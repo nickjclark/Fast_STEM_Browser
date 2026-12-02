@@ -131,11 +131,11 @@ impl App {
                         // The layer's own views, after a gap.
                         ui.add_space(10.0);
                     }
-                    let b = ui.selectable_label(self.layers.cmp.mode == m, RichText::new(name).size(12.0));
+                    let b = ui.selectable_label(self.pic.cmp.mode == m, RichText::new(name).size(12.0));
                     self.layers.note_rect(format_args!("view_{}", name.replace(' ', "_")), b.rect);
                     all = all.union(b.rect);
                     if b.clicked() {
-                        self.layers.cmp.mode = m;
+                        self.pic.cmp.mode = m;
                     }
                 }
                 all
@@ -154,7 +154,7 @@ impl App {
         if self.measure_on_fft() {
             self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Fit);
         } else {
-            self.im.fit = true;
+            self.pic.im.fit = true;
         }
     }
 
@@ -163,16 +163,16 @@ impl App {
         if self.measure_on_fft() {
             self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Actual);
         } else {
-            self.im.actual_pixels(ppp);
+            self.pic.im.actual_pixels(ppp);
         }
     }
 
     /// Exchange the image and the FFT. A split exchanges with the other split.
     pub(crate) fn swap_views(&mut self) {
-        match self.layers.cmp.mode {
-            ViewMode::SplitImage if self.layers.cmp.probe.is_some() => self.layers.cmp.mode = ViewMode::SplitFft,
-            ViewMode::SplitFft if self.layers.cmp.probe.is_some() => self.layers.cmp.mode = ViewMode::SplitImage,
-            _ => self.swapped = !self.swapped,
+        match self.pic.cmp.mode {
+            ViewMode::SplitImage if self.pic.cmp.probe.is_some() => self.pic.cmp.mode = ViewMode::SplitFft,
+            ViewMode::SplitFft if self.pic.cmp.probe.is_some() => self.pic.cmp.mode = ViewMode::SplitImage,
+            _ => self.pic.swapped = !self.pic.swapped,
         }
     }
 
@@ -234,7 +234,7 @@ impl App {
     pub(crate) fn small_pane(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let (_, small) = self.parts();
-        let slot = self.slots.slot("small pane");
+        let slot = self.pic.slots.slot("small pane");
         self.draw_part(ui, rect, small, false, slot, 0);
         if self.shown_is_selected() {
             self.swap_button(ui, rect);

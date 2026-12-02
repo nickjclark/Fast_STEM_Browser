@@ -689,7 +689,7 @@ impl App {
             Some(nm) => l.with_pixel_size(nm),
             None => l,
         });
-        self.gpu.offer_first(&l);
+        self.pic.gpu.offer_first(&l);
         self.shown = Some(l);
     }
 

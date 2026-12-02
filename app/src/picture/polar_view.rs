@@ -159,7 +159,7 @@ impl App {
         let (Some(m), Some(polar)) = (m, polar) else {
             let resp = ui.allocate_rect(rect, Sense::click());
             if resp.is_pointer_button_down_on() {
-                self.disp.active = Active::Fft;
+                self.pic.disp.active = Active::Fft;
             }
             let text = if impossible { "Image too narrow" } else { "Working…" };
             ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), p.text3);
@@ -245,7 +245,7 @@ impl App {
             }
         }
         if pressed {
-            self.disp.active = Active::Fft;
+            self.pic.disp.active = Active::Fft;
         }
         v = v.clamped(full);
         self.fft.polar.view = Some(v);
@@ -274,12 +274,12 @@ impl App {
         let zy = pic.height() / (v.y[1] - v.y[0]) as f32 * (polar.span() / POLAR_RADII as f64) as f32;
         let origin = Pos2::new(v.x_of(pic, 0.0), v.y_of(pic, (polar.r_max * unit).ln()));
         // Before and After share their limits, unless the output is another quantity.
-        let shared = which == Which::After && self.layers.cmp.shared;
+        let shared = which == Which::After && self.pic.cmp.shared;
         let before = if shared { self.fft.current_before().and_then(|b| b.polar()) } else { None };
         let levels = before.map_or(polar.levels, |b| b.levels);
         let l = self.fft_limits(levels, polar.signed);
-        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.shown(l.slot), mode: l.mode };
-        let mut u = pane::uniforms(&self.gpu, &polar.picture, 0, origin, [zx, zy], ppp, c, if self.args.software { 2 } else { 6 });
+        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.pic.disp.shown(l.slot), mode: l.mode };
+        let mut u = pane::uniforms(&self.pic.gpu, &polar.picture, 0, origin, [zx, zy], ppp, c, if self.args.software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, pic, slot, &polar.picture, u, None, false);
     }
@@ -405,7 +405,7 @@ impl App {
             self.fft.polar.angle_band = b;
         }
         if input.pressed {
-            self.disp.active = Active::Fft;
+            self.pic.disp.active = Active::Fft;
         }
         let bands = [self.fft.polar.angle_band, self.fft.polar.radius_band];
         let fresh = self.fft.polar.profiles[side].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);

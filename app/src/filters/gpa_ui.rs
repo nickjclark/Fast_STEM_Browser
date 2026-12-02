@@ -130,7 +130,7 @@ impl App {
             (None, Some(r)) => ([[r[0] * w, r[1] * h], [r[2] * w, r[3] * h]], true),
             (None, None) => return None,
         };
-        let colour = crate::filters::layer_views::contrast_colour(self.disp.shown(Slot::Image));
+        let colour = crate::filters::layer_views::contrast_colour(self.pic.disp.shown(Slot::Image));
         let mut out = Marks::default();
         out.add(kept, scene::shape(ShapeKind::Rect, &corners, colour, 1.4, false));
         // Its name, over the top-left corner.

@@ -208,7 +208,7 @@ impl App {
             }
             9 if sc.events.is_empty() && el > 0.8 => {
                 let v = self.layers.list(k).layers[1].params[0].num();
-                let full = self.layers.settled();
+                let full = self.layers.settled(&self.pic.cmp);
                 sc.res.insert("slider_drag_with_pointer".into(), json!({"sigma_before": sc.value0, "sigma_after": v, "ok": v != sc.value0, "full_result_after_release": full}));
                 let group = self.layers.reg.grouped().into_iter().find(|g| g.1.iter().any(|f| f.id() == "sobel")).map(|g| g.0);
                 let a = group.and_then(|g| places::get(&format!("menu_{g}"))).unwrap_or_else(|| places::at("add")).center();
@@ -234,8 +234,8 @@ impl App {
                 sc.next(12);
             }
             12 if sc.events.is_empty() && el > 0.2 => {
-                sc.res.insert("before_button".into(), json!({"ok": self.layers.cmp.mode == ViewMode::Before}));
-                self.layers.cmp.mode = ViewMode::After;
+                sc.res.insert("before_button".into(), json!({"ok": self.pic.cmp.mode == ViewMode::Before}));
+                self.pic.cmp.mode = ViewMode::After;
                 places::forget_if(|n| n.starts_with("add_"));
                 sc.value0 = self.layers.list(k).layers.len() as f64;
                 sc.events = click_events_stay(places::at("filters_menu").center());
@@ -278,7 +278,7 @@ impl App {
             18 if sc.events.is_empty() && el > 0.6 => {
                 let v = self.layers.list(k).layers[0].params[2].num();
                 let profile = self.layers.profile_for(&src, self.layers.list(k).layers[0].id).is_some_and(|q| !q.power.is_empty());
-                sc.res.insert("fft_plot_cutoff_drag".into(), json!({"period_before": sc.value0, "period_after": v, "ok": v > sc.value0, "radial_fft_drawn": profile, "full_result_after_release": self.layers.settled()}));
+                sc.res.insert("fft_plot_cutoff_drag".into(), json!({"period_before": sc.value0, "period_after": v, "ok": v > sc.value0, "radial_fft_drawn": profile, "full_result_after_release": self.layers.settled(&self.pic.cmp)}));
                 // The band's slider: its upper handle dragged right, past the end of the track. The
                 // sections above the filters are folded, as a user would, so that it is in view.
                 (self.col.info, self.col.small, self.col.display) = (false, false, false);
@@ -345,8 +345,8 @@ impl App {
                 sc.next(22);
             }
             22 if el > 0.4 => {
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
-                sc.value0 = self.im.zoom as f64;
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
+                sc.value0 = self.pic.im.zoom as f64;
                 sc.events = drag_events(r.center() - Vec2::new(100.0, 0.0), r.center() + Vec2::new(100.0, 0.0), 10);
                 sc.next(23);
             }
@@ -365,7 +365,7 @@ impl App {
                 sc.res.insert("measure_delete_key".into(), json!({"left": left, "ok": left == 0}));
                 // Angle: the first arm dragged, then a click for the second.
                 self.measure.tool = Some(crate::tools::measure_ui::Tool::Angle);
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 let mut ev = drag_events(r.center(), r.center() + Vec2::new(120.0, 0.0), 8);
                 ev.pop();
                 ev.extend(click_events_stay(r.center() + Vec2::new(0.0, -120.0)));
@@ -378,7 +378,7 @@ impl App {
                 sc.res.insert("measure_angle".into(), json!({"measurements": list.len(), "angle_deg": angle, "ok": list.len() == 1 && angle.is_some_and(|a| (a - 90.0).abs() < 5.0)}));
                 // A line profile dragged slowly: the panel under the image keeps its height.
                 self.measure.tool = Some(crate::tools::measure_ui::Tool::Profile);
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 sc.value0 = places::get("measure_panel").map_or(0.0, |r| r.height() as f64);
                 sc.events = drag_events(r.center() + Vec2::new(-150.0, 60.0), r.center() + Vec2::new(150.0, 60.0), 60);
                 sc.next(36);
@@ -389,7 +389,7 @@ impl App {
                 sc.res.insert("measure_panel_keeps_height".into(), json!({"before": sc.value0, "after": h, "profiles": profiles, "ok": profiles == 1 && sc.value0 > 0.0 && (h - sc.value0).abs() < 2.0}));
                 // Right-click on the profile's line: its menu, then Delete.
                 sc.value0 = self.measure_list().len() as f64;
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { return false };
                 let at = r.center() + Vec2::new(20.0, 60.0);
                 let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
                 sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
@@ -420,7 +420,7 @@ impl App {
                 sc.next(40);
             }
             40 if el > 0.8 => {
-                let Some(&(part, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))) else {
+                let Some(&(part, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))) else {
                     sc.res.insert("measure_on_fft".into(), json!({"ok": false, "why": "no FFT in the main area"}));
                     self.swap_views();
                     self.measure.tool = None;
@@ -460,7 +460,7 @@ impl App {
                 sc.next(43);
             }
             43 if sc.events.is_empty() && el > 0.3 => {
-                let small = self.drawn.iter().find(|d| !d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))).map(|d| d.1);
+                let small = self.pic.drawn.iter().find(|d| !d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))).map(|d| d.1);
                 let m = self.fft.shown_of(crate::picture::compare::Which::Final);
                 let (Some(rect), Some(m)) = (small, m) else {
                     sc.res.insert("fft_zoom_buttons".into(), json!({"ok": false, "why": "no FFT in the small pane"}));
@@ -491,7 +491,7 @@ impl App {
                 use crate::tools::overlays::shapes::ShapeKind;
                 self.measure_clear_for_script();
                 self.measure.tool = Some(Tool::Region(ShapeKind::Rect));
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let c = r.center();
                 sc.events = drag_events(c + Vec2::new(-200.0, -150.0), c + Vec2::new(-60.0, -50.0), 8);
                 sc.next(61);
@@ -500,7 +500,7 @@ impl App {
                 use crate::tools::measure_ui::Tool;
                 use crate::tools::overlays::shapes::ShapeKind;
                 self.measure.tool = Some(Tool::Region(ShapeKind::Circle));
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let c = r.center();
                 // From the centre out to the rim.
                 sc.events = drag_events(c + Vec2::new(110.0, -100.0), c + Vec2::new(180.0, -100.0), 8);
@@ -512,7 +512,7 @@ impl App {
                 use crate::tools::measure_ui::Tool;
                 use crate::tools::overlays::shapes::ShapeKind;
                 self.measure.tool = Some(Tool::Region(ShapeKind::Polygon));
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let c = r.center();
                 let corners = [Vec2::new(-200.0, 40.0), Vec2::new(-60.0, 40.0), Vec2::new(-200.0, 140.0), Vec2::new(-200.0, 40.0)];
                 sc.events = click_events_stay(c + corners[(sc.step - 62) as usize]);
@@ -539,9 +539,9 @@ impl App {
                 sc.res.insert("shape_regions".into(), json!({"regions": regions.len(), "image_px_per_counted_px": per, "circle_count_over_area": rc, "polygon_count_over_area": rp, "polygon_corners": poly_corners, "ok": ok}));
                 // Drag the rectangle's far corner further out.
                 self.measure.tool = None;
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let Some((_, pts, _)) = rect else { sc.next(26); return false };
-                let to_scr = |q: [f64; 2]| self.im.to_screen(r, Vec2::new(q[0] as f32, q[1] as f32));
+                let to_scr = |q: [f64; 2]| self.pic.im.to_screen(r, Vec2::new(q[0] as f32, q[1] as f32));
                 let corner = to_scr(pts[1]);
                 sc.value0 = (pts[1][0] - pts[0][0]).abs();
                 sc.events = drag_events(corner, corner + Vec2::new(40.0, 30.0), 6);
@@ -554,7 +554,7 @@ impl App {
                 let grew = width.is_some_and(|w| w > sc.value0 * 1.05);
                 sc.res.insert("shape_handle".into(), json!({"width_before": sc.value0, "width_after": width, "ok": grew}));
                 // Right-click inside the circle, then Delete.
-                let Some(&(_, r, _)) = self.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
+                let Some(&(_, r, _)) = self.pic.drawn.iter().find(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Image(_))) else { sc.next(26); return false };
                 let at = r.center() + Vec2::new(110.0, -100.0);
                 let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
                 sc.events = vec![vec![egui::Event::PointerMoved(at)], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
@@ -602,7 +602,7 @@ impl App {
             28 if sc.events.is_empty() && el > 1.0 => {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| m.points.len()));
-                let view = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
+                let view = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
                 sc.res.insert("pca_peaks_view".into(), json!({"peaks": n, "ok": view && n.is_some_and(|n| n > 0)}));
                 sc.value0 = n.unwrap_or(0) as f64;
                 let Some(r) = places::get("slider1") else {
@@ -611,7 +611,7 @@ impl App {
                     return false;
                 };
                 // Back to After, so that the drag has to open Peaks by itself.
-                self.layers.cmp.mode = ViewMode::After;
+                self.pic.cmp.mode = ViewMode::After;
                 // Well to the right: a larger distance, so fewer peaks.
                 sc.events = drag_events(Pos2::new(r.left() + r.width() * 0.45, r.center().y), Pos2::new(r.left() + r.width() * 0.8, r.center().y), 12);
                 sc.next(29);
@@ -621,15 +621,15 @@ impl App {
                 let st = self.layers.list(k);
                 let distance = st.layers[st.index(id).unwrap()].params[1].num();
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| (m.points.len(), m.text.clone())));
-                let opened = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
+                let opened = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
                 let ok = opened && !distance.is_nan() && n.as_ref().is_some_and(|(c, _)| (*c as f64) < sc.value0);
                 sc.res.insert("pca_peaks_follow_distance".into(), json!({"peaks_before": sc.value0, "distance_after": distance, "peaks_after": n.as_ref().map(|x| x.0), "label": n.map(|x| x.1), "peaks_view_opened": opened, "ok": ok}));
                 // Split image: the pointer over the left half, echoed in the right.
-                self.layers.cmp.mode = ViewMode::SplitImage;
+                self.pic.cmp.mode = ViewMode::SplitImage;
                 sc.next(45);
             }
             45 if el > 0.5 => {
-                let halves: Vec<Rect> = self.drawn.iter().filter(|d| d.2).map(|d| d.1).collect();
+                let halves: Vec<Rect> = self.pic.drawn.iter().filter(|d| d.2).map(|d| d.1).collect();
                 let [a, b] = halves.as_slice() else {
                     sc.res.insert("cursor_echo".into(), json!({"ok": false, "why": "no split", "panes": halves.len()}));
                     sc.next(31);
@@ -645,7 +645,7 @@ impl App {
                 let e = places::get("cursor_echo").filter(|r| r.is_positive());
                 let ok = e.is_some_and(|r| (r.center().x as f64 - sc.value0).abs() < 1.5 && (r.center().y as f64 - sc.value1).abs() < 1.5);
                 sc.res.insert("cursor_echo".into(), json!({"echo": e.map(|r| [r.center().x, r.center().y]), "expected": [sc.value0, sc.value1], "ok": ok}));
-                self.layers.cmp.mode = ViewMode::After;
+                self.pic.cmp.mode = ViewMode::After;
                 // Run Patch-PCA, for its component bar.
                 let id = self.layers.selected_one().unwrap_or(0);
                 self.layers.slow_want.insert(BoxId(id));
@@ -685,10 +685,10 @@ impl App {
                 sc.next(49);
             }
             49 if sc.events.is_empty() && el > 0.3 => {
-                let maps = self.layers.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Maps);
+                let maps = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Maps);
                 let c = self.layers.extras.map_component;
                 sc.res.insert("component_bar_click".into(), json!({"maps_view": maps, "component": c, "ok": maps && c == 1}));
-                self.layers.cmp.mode = ViewMode::After;
+                self.pic.cmp.mode = ViewMode::After;
                 sc.next(31);
             }
             31 => {
@@ -878,7 +878,7 @@ impl App {
                     b.res.insert("whole_video_ms".into(), st.ms.into());
                     b.res.insert("memory_mb".into(), (st.bytes as f64 / (1u64 << 20) as f64).into());
                     b.res.insert("memory_limit_gb".into(), (st.budget as f64 / (1u64 << 30) as f64).into());
-                    self.frame = 0;
+                    self.pic.frame = 0;
                     // With a layer selected the Up and Down keys belong to the layers.
                     self.layers.deselect();
                     b.next(1);
@@ -890,16 +890,16 @@ impl App {
             1 if on_screen == Some(0) && el > 0.1 => b.next(2),
             2 => {
                 // Step through every frame with the Down key, one per window frame.
-                if b.frames.len() > 2 && on_screen != Some(self.frame) {
+                if b.frames.len() > 2 && on_screen != Some(self.pic.frame) {
                     b.wrong += 1;
                 }
                 b.frames.push(frame_ms);
-                if self.frame + 1 >= nf {
+                if self.pic.frame + 1 >= nf {
                     let v: Vec<f64> = b.frames.iter().skip(3).copied().collect();
                     b.res.insert("step_with_down_key".into(), json!({"frame_ms": stats_json(&v), "frames_not_on_screen": b.wrong}));
-                    self.frame = 0;
-                    self.fps = 0.0;
-                    self.playing = true;
+                    self.pic.frame = 0;
+                    self.pic.fps = 0.0;
+                    self.pic.playing = true;
                     b.next(3);
                 } else if b.events.is_empty() {
                     b.events.push(vec![key_event(egui::Key::ArrowDown, true), key_event(egui::Key::ArrowDown, false)]);
@@ -907,15 +907,15 @@ impl App {
             }
             3 => {
                 b.frames.push(frame_ms);
-                if on_screen != Some(self.frame) && b.frames.len() > 2 {
+                if on_screen != Some(self.pic.frame) && b.frames.len() > 2 {
                     b.wrong += 1;
                 }
                 if el > 1.5 {
-                    self.playing = false;
+                    self.pic.playing = false;
                     let v: Vec<f64> = b.frames.iter().skip(2).copied().collect();
                     b.res.insert("playback_every_refresh".into(), json!({"frame_ms": stats_json(&v), "frames_not_on_screen": b.wrong}));
-                    self.fps = 30.0;
-                    self.frame = 0;
+                    self.pic.fps = 30.0;
+                    self.pic.frame = 0;
                     b.events.push(vec![key_event(egui::Key::ArrowDown, true)]);
                     b.next(4);
                 }
@@ -923,7 +923,7 @@ impl App {
             4 if el > 1.25 => {
                 b.events.push(vec![key_event(egui::Key::ArrowDown, false)]);
                 // One press, then 30 per second after the 0.25 s delay.
-                b.res.insert("hold_down_key_1_25_s".into(), json!({"frames_moved": self.frame, "expected_about": 31}));
+                b.res.insert("hold_down_key_1_25_s".into(), json!({"frames_moved": self.pic.frame, "expected_about": 31}));
                 b.next(5);
             }
             5 if el > 0.2 => {
@@ -943,15 +943,15 @@ impl App {
                 b.next(6);
             }
             6 => {
-                self.frame = b.target;
+                self.pic.frame = b.target;
                 b.t = Instant::now();
                 b.step = 7;
             }
             7 => {
-                b.badge |= self.layers.video_badge(self.frame).is_some();
+                b.badge |= self.layers.video_badge(self.pic.frame).is_some();
                 if on_screen == Some(b.target) {
                     b.res.insert("jump_to_unfinished_frame".into(), json!({"ms_until_on_screen": el * 1e3, "said_it_was_processing": b.badge}));
-                    self.playing = true;
+                    self.pic.playing = true;
                     b.next(8);
                 } else if el > 10.0 {
                     b.res.insert("jump_to_unfinished_frame".into(), json!({"error": "never arrived"}));
@@ -959,12 +959,12 @@ impl App {
                 }
             }
             8 => {
-                if on_screen != Some(self.frame) {
+                if on_screen != Some(self.pic.frame) {
                     b.wrong += 1;
                 }
                 b.frames.push(frame_ms);
                 if el > 1.0 {
-                    self.playing = false;
+                    self.pic.playing = false;
                     b.res.insert("playback_during_processing".into(), json!({"window_frames": b.frames.len(), "frames_showing_something_else": b.wrong}));
                     b.next(9);
                 }
@@ -1045,7 +1045,7 @@ impl App {
                     b.res.insert("error".into(), e.into());
                     return true;
                 }
-                if !status.as_ref().is_some_and(|x| x.running) && self.layers.settled() {
+                if !status.as_ref().is_some_and(|x| x.running) && self.layers.settled(&self.pic.cmp) {
                     let d = detail.unwrap().0;
                     b.res.insert("image".into(), format!("{} x {}, {} frames", s.meta.w, s.meta.h, frames).into());
                     b.res.insert("first_result_s".into(), b.first.into());
@@ -1065,13 +1065,13 @@ impl App {
             }
             2 if el > 0.01 => {
                 let used = detail.as_ref().map_or(0, |d| d.0.used);
-                if used == b.done && !status.as_ref().is_some_and(|x| x.running) && self.layers.settled() {
+                if used == b.done && !status.as_ref().is_some_and(|x| x.running) && self.layers.settled(&self.pic.cmp) {
                     b.res.insert("new_component_count".into(), json!({"components": used, "seconds": el}));
                     if frames < 2 {
                         return true;
                     }
                     // Another frame: nothing may start by itself.
-                    self.frame = (self.frame + 1) % frames;
+                    self.pic.frame = (self.pic.frame + 1) % frames;
                     b.t = Instant::now();
                     b.step = 3;
                 } else if el > 15.0 {
@@ -1081,7 +1081,7 @@ impl App {
             }
             3 if el > 0.6 => {
                 let st = self.layers.engine.run_status(BoxId(id));
-                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.frame)}));
+                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame)}));
                 // The button: run on the whole video.
                 self.layers.engine.stop_run(BoxId(id));
                 self.layers.whole = self.layers.whole_key(k);

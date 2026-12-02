@@ -279,7 +279,7 @@ impl App {
     /// How Batch saves pictures: the image's colour map, gamma and scale (plain or log), with
     /// each file's limits at the percentiles on screen.
     pub(crate) fn batch_look(&self) -> Look {
-        Look { look: self.unseen_look(), scale_bar: true, percentiles: Some((self.disp.image.lo_pct as f64, self.disp.image.hi_pct as f64)) }
+        Look { look: self.unseen_look(), scale_bar: true, percentiles: Some((self.pic.disp.image.lo_pct as f64, self.pic.disp.image.hi_pct as f64)) }
     }
 
     /// Threads for saving: half the processor's.

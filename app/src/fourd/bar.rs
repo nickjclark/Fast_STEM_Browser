@@ -43,7 +43,7 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         if pattern {
             ui.toggle_value(&mut self.fourd.profiles, "Profiles").on_hover_text("Radial and angle profiles");
-            ui.toggle_value(&mut self.disp.pattern.log, "Log");
+            ui.toggle_value(&mut self.pic.disp.pattern.log, "Log");
             if ui.small_button("1:1").clicked() {
                 self.fourd.pz.actual_pixels(ppp);
             }

@@ -829,7 +829,7 @@ impl App {
             let typed = self.measure.scale_text.trim().replace(',', ".").parse::<f64>().ok();
             let nm = typed.and_then(|t| pixel_size_from(self.measure.scale_how, measured, t));
             // A spot or a line measured on a binned result: its pixels are larger than the file's.
-            let nm = if self.measure.scale_how < 2 { nm.map(|n| n / self.layers.result_growth(&own)) } else { nm };
+            let nm = if self.measure.scale_how < 2 { nm.map(|n| n / self.pic.result_growth(&own)) } else { nm };
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.add_enabled(nm.is_some(), egui::Button::new("Set")).clicked() || enter) && nm.is_some() {
                 set = nm;
@@ -1169,7 +1169,7 @@ impl App {
         let mut copy: Option<String> = None;
         let tool = self.measure.tool;
         // In Split image both halves are measured: Before on the left, After on the right.
-        let split = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == crate::picture::compare::ViewMode::SplitImage;
+        let split = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == crate::picture::compare::ViewMode::SplitImage;
         let mut clear = false;
         let mut table: Option<(&'static str, String)> = None;
         if let Some(t) = (image.1 == ON_IMAGE).then(|| self.lattice_line(image.0 .0, &s)).flatten() {

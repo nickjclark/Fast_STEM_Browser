@@ -27,7 +27,7 @@ impl App {
             self.fourd_profiles(ui, s);
         }
         let p = self.pal;
-        let (look, map) = (self.disp.pattern, self.disp.shown(Slot::Pattern));
+        let (look, map) = (self.pic.disp.pattern, self.pic.disp.shown(Slot::Pattern));
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
@@ -313,7 +313,7 @@ impl App {
     fn fourd_profiles(&mut self, ui: &egui::Ui, strip: Rect) {
         let p = self.pal;
         let k = self.fourd_mrad_per_px();
-        let log = self.disp.pattern.log;
+        let log = self.pic.disp.pattern.log;
         let f = &mut self.fourd;
         ui.painter_at(strip).rect_filled(strip, 0.0, p.bg);
         let (Some((pat, det, signed, from)), Some(held)) = (f.shown_pat.clone(), f.s.held.clone()) else { return };
@@ -366,7 +366,7 @@ impl App {
     /// While the patterns are being read: the pattern at the one scan position picked, read
     /// from the file off the window's thread. False when there is none to show yet.
     fn fourd_early_pattern(&mut self, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) -> bool {
-        let (look, map) = (self.disp.pattern, self.disp.shown(Slot::Pattern));
+        let (look, map) = (self.pic.disp.pattern, self.pic.disp.shown(Slot::Pattern));
         let f = &mut self.fourd;
         let (Some(cube), Some([y, x, y1, x1])) = (f.s.cube.clone(), f.pick) else { return false };
         if y1.saturating_sub(y) * x1.saturating_sub(x) != 1 {
@@ -430,21 +430,21 @@ impl App {
             ui.label(RichText::new("Contrast").size(11.0).color(p.text3));
             self.pattern_display(ui, true, false);
             ui.label(RichText::new("Colour map").size(11.0).color(p.text3));
-            let now = self.disp.pattern.cmap;
+            let now = self.pic.disp.pattern.cmap;
             egui::ComboBox::from_id_salt("pattern colour map").selected_text(now.name()).show_ui(ui, |ui| {
                 for (group, maps) in fsb_engine::Colormap::grouped(Slot::Pattern.family()) {
                     ui.label(RichText::new(group).size(11.0).color(p.text3));
                     for m in maps {
                         let m = m.with_reversed(now.is_reversed());
                         if ui.selectable_label(m == now, m.name()).clicked() {
-                            self.disp.pattern.cmap = m;
+                            self.pic.disp.pattern.cmap = m;
                         }
                     }
                 }
             });
-            let mut inverted = self.disp.inverted(Slot::Pattern);
+            let mut inverted = self.pic.disp.inverted(Slot::Pattern);
             if ui.checkbox(&mut inverted, "Reverse").changed() {
-                self.disp.toggle_reverse(Slot::Pattern);
+                self.pic.disp.toggle_reverse(Slot::Pattern);
             }
             ui.separator();
             if ui.button("Reset view").clicked() {
@@ -460,25 +460,25 @@ impl App {
     pub(crate) fn pattern_display(&mut self, ui: &mut egui::Ui, full: bool, with_map: bool) {
         let p = self.pal;
         if with_map {
-            crate::picture::cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Pattern);
+            crate::picture::cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, Slot::Pattern);
             ui.add_space(4.0);
         }
         if full {
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.disp.pattern.log, "Normal").clicked() {
-                    self.disp.pattern.log = false;
+                if ui.selectable_label(!self.pic.disp.pattern.log, "Normal").clicked() {
+                    self.pic.disp.pattern.log = false;
                 }
-                if ui.selectable_label(self.disp.pattern.log, "Log").clicked() {
-                    self.disp.pattern.log = true;
+                if ui.selectable_label(self.pic.disp.pattern.log, "Log").clicked() {
+                    self.pic.disp.pattern.log = true;
                 }
             });
         }
         if !self.fourd.pat_hist.is_empty() {
-            let l = self.disp.pattern.limits();
-            let strip = crate::picture::display::Strip { map: self.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::picture::display::even };
-            let id = if self.disp.pattern.log { "pattern log" } else { "pattern" };
+            let l = self.pic.disp.pattern.limits();
+            let strip = crate::picture::display::Strip { map: self.pic.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::picture::display::even };
+            let id = if self.pic.disp.pattern.log { "pattern log" } else { "pattern" };
             let e = crate::picture::display::histogram(ui, &p, id, &self.fourd.pat_hist, [l.lo, l.hi], Some(strip));
-            let t = self.disp.pattern.limits_mut();
+            let t = self.pic.disp.pattern.limits_mut();
             if e.reset {
                 (t.lo, t.hi) = (0.0, 1.0);
             } else if let Some(q) = e.moved {
@@ -488,7 +488,7 @@ impl App {
         if !full {
             return;
         }
-        let t = self.disp.pattern.limits_mut();
+        let t = self.pic.disp.pattern.limits_mut();
         let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
         ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
         crate::picture::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);

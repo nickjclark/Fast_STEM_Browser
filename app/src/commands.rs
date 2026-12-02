@@ -159,7 +159,7 @@ impl App {
             Command::Back => "Back",
             Command::Forward => "Forward",
             Command::Up => "Up",
-            Command::PlayPause if self.playing => "Pause",
+            Command::PlayPause if self.pic.playing => "Pause",
             Command::PlayPause => "Play",
             Command::PrevFrame => "Previous frame",
             Command::NextFrame => "Next frame",
@@ -241,11 +241,11 @@ impl App {
             Command::Back => self.go_back(),
             Command::Forward => self.go_forward(),
             Command::Up => self.go_up(),
-            Command::PlayPause => self.playing = !self.playing,
+            Command::PlayPause => self.pic.playing = !self.pic.playing,
             Command::PrevFrame | Command::NextFrame => {
                 let n = self.video_frames().unwrap_or(1);
-                self.playing = false;
-                self.frame = (self.frame + if c == Command::NextFrame { 1 } else { n - 1 }) % n;
+                self.pic.playing = false;
+                self.pic.frame = (self.pic.frame + if c == Command::NextFrame { 1 } else { n - 1 }) % n;
             }
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),

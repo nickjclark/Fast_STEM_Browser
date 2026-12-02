@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use fsb_engine::graph::{BoxId, DEFAULT_BUDGET, Engine, OnScreen, OutRef, Recipe, RunStatus};
+use fsb_engine::graph::{BoxId, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::filters::{show_len, show_period};
 use fsb_engine::layers::video::{self, Video};
@@ -14,7 +14,7 @@ use fsb_engine::layers::{self, Filter, ImageInfo, Kind, Layer, LayerView, OpensO
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::picture::compare::{Compare, Probe, ViewMode, Which, probe_for_level, side_note};
+use crate::picture::compare::{Compare, Probe, Shows, ViewMode, Which, probe_for_level, side_note};
 use crate::routing::{ArrowsOn, nudged};
 use crate::style::Pal;
 use crate::{App, Args, picture::view};
@@ -222,8 +222,8 @@ pub struct LayerPanel {
     /// The optional larger window for the selected layer.
     /// What the selected layer adds outside its settings (`layer_tools.rs`).
     extras: layer_tools::LayerTools,
-    /// What the selected layers are compared with.
-    pub cmp: Compare,
+    /// A view the picture is to open, as a layer just selected asks (`Filters › opens_on`).
+    pub(crate) opens: Option<ViewMode>,
     /// Filters > Keep filters when changing image.
     pub follow: follow::Follow,
 }
@@ -246,7 +246,7 @@ impl LayerPanel {
             whole: None,
             result_frames: HashMap::new(),
             extras: Default::default(),
-            cmp: Compare::default(),
+            opens: None,
             follow: follow::Follow::new(),
             nodes: false,
             engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
@@ -340,7 +340,7 @@ impl LayerPanel {
             self.several.clear();
             self.open_area = None;
             self.before = true;
-            self.cmp.mode = ViewMode::After;
+            self.opens = Some(ViewMode::After);
             return;
         }
         if let [one] = ids.as_slice() {
@@ -349,7 +349,7 @@ impl LayerPanel {
             // A layer just selected opens on the view that suits it.
             if changed {
                 if let Some(mode) = self.active_stack().and_then(|st| st.layers.iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref()))) {
-                    self.cmp.mode = mode;
+                    self.opens = Some(mode);
                 }
             }
         } else {
@@ -360,7 +360,7 @@ impl LayerPanel {
             self.anchor = None;
             self.open_area = None;
             // Back to the final image, so that nobody is left in a split.
-            self.cmp.mode = ViewMode::After;
+            self.opens = Some(ViewMode::After);
         }
     }
 
@@ -368,8 +368,8 @@ impl LayerPanel {
         self.set_selection(Vec::new());
     }
 
-    /// Which two points of this image's stack the selection and view ask to compare.
-    fn wanted_probe(&self, file: (u64, usize)) -> Option<Probe> {
+    /// Which two outputs of this image's graph the selection and the view `mode` ask to compare.
+    fn wanted_probe(&self, file: (u64, usize), mode: ViewMode) -> Option<Probe> {
         let st = self.stack(file)?;
         let sel = self.selection();
         let on: Vec<bool> = st.layers.iter().map(|l| l.on).collect();
@@ -381,8 +381,10 @@ impl LayerPanel {
             _ => None,
         };
         // A layer worked on its input's FFT always needs its Before, even on After at the top.
-        let mode = if self.fft_beside() && self.cmp.mode == ViewMode::After { ViewMode::Before } else { self.cmp.mode };
-        probe_for_level(&on, &selected, mode, level)
+        let mode = if self.fft_beside() && mode == ViewMode::After { ViewMode::Before } else { mode };
+        let (before, after) = probe_for_level(&on, &selected, mode, level)?;
+        let a = self.asking(self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file)?)?;
+        Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0 })
     }
 
     /// A right-click on the FFT deleted a Bragg aperture this frame.
@@ -415,16 +417,16 @@ impl LayerPanel {
     }
 
     /// The statistics a picture of this version takes its contrast from.
-    pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>) -> Stats {
+    pub fn stats_for(&mut self, w: Which, image: &Arc<Loaded>, cmp: &Compare) -> Stats {
         let own = |s: Option<&crate::picture::compare::Side>| s.and_then(|x| x.preview.as_ref().map(|q| q.stats.clone()).or_else(|| x.stats.clone()));
         // Until a side's result comes, the image's own, from `raw_stats` (copying its 1 MB sample
         // each time cost about 3 MB a frame in a comparison).
         let found = match w {
             Which::Final => return self.display_stats(image),
-            Which::Residual | Which::Before => own(self.cmp.side(w)),
+            Which::Residual | Which::Before => own(cmp.side(w)),
             Which::After => {
-                let from = if self.cmp.shared { Which::Before } else { Which::After };
-                own(self.cmp.side(from)).or_else(|| own(self.cmp.side(Which::After)))
+                let from = if cmp.shared { Which::Before } else { Which::After };
+                own(cmp.side(from)).or_else(|| own(cmp.side(Which::After)))
             }
         };
         found.unwrap_or_else(|| self.image_stats(image))
@@ -467,7 +469,7 @@ impl LayerPanel {
 
     /// Results that must stay on the GPU.
     pub fn gpu_ids(&self) -> Vec<(u64, usize)> {
-        self.full.iter().chain(self.pending.iter()).map(|l| (l.key, l.channel)).chain(self.cmp.gpu_ids()).collect()
+        self.full.iter().chain(self.pending.iter()).map(|l| (l.key, l.channel)).collect()
     }
 
     /// What is asked about the image the panel works on, if that is `raw`'s channel and it has a
@@ -477,24 +479,18 @@ impl LayerPanel {
         self.asking(src)
     }
 
-    /// The output a pane of version `w` shows: None for the file's own image.
-    fn output_of(&self, w: Which, a: &Asking) -> Option<OutRef> {
-        let level = match (w, self.cmp.probe) {
-            (Which::Final, _) if self.showing_result() => usize::MAX,
-            (Which::Before, Some(p)) => p.before,
-            (Which::After | Which::Residual, Some(p)) => p.after,
-            _ => 0,
-        };
-        (level > 0).then(|| a.point(level).clone())
+    /// What the picture is to show of the image the panel works on: the outputs of its graph,
+    /// with the list's result if that is on screen. None if its channel has no list.
+    pub fn shows(&self) -> Option<Shows> {
+        let a = self.asking(self.source.as_ref()?)?;
+        let end = self.showing_result().then(|| a.end().clone());
+        Some(a.shows(end))
     }
 
-    /// The whole image a pane of version `w` shows, at full size: its size and pixel size, which
-    /// a crop, bin or rotate in the stack changes. The pane is fitted, measured and labelled in
-    /// these pixels.
-    pub fn frame_info(&self, w: Which, raw: &Loaded) -> ImageInfo {
-        let own = ImageInfo::of(raw);
-        let Some(a) = self.asking_for(raw) else { return own };
-        self.output_of(w, &a).and_then(|o| a.info_of(&o)).unwrap_or(own)
+    /// The size and pixel size of the list's result of `raw` when it is on screen, else of `raw`.
+    fn final_info(&self, raw: &Loaded) -> ImageInfo {
+        let a = self.asking_for(raw).filter(|_| self.showing_result());
+        a.and_then(|a| a.info_of(a.end())).unwrap_or_else(|| ImageInfo::of(raw))
     }
 
     /// The image a layer of image `k` works on, at full size: `src`, or the result of a crop, bin
@@ -502,32 +498,6 @@ impl LayerPanel {
     pub(crate) fn layer_input(&self, k: (u64, usize), id: u64, src: &ImageInfo) -> ImageInfo {
         let a = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k).and_then(|s| self.asking(s));
         a.and_then(|a| a.info_of(&a.input_of(id)?)).unwrap_or_else(|| src.clone())
-    }
-
-    /// The view of the second half of a split, when Before and After are of different sizes or
-    /// pixel sizes: `first`, the first half's, moved to the same place through the layers
-    /// between and zoomed to the same scale on screen. `None` when both are in the same pixels.
-    pub fn split_view(&self, first: crate::picture::pane::PanZoom, raw: &Loaded) -> Option<crate::picture::pane::PanZoom> {
-        let p = self.cmp.probe?;
-        let (a, b) = (self.frame_info(Which::Before, raw), self.frame_info(Which::After, raw));
-        if crate::picture::main_view::same_frame(&a, &b) {
-            return None;
-        }
-        let ask = self.asking_for(raw)?;
-        let (from, to) = (ask.point(p.before), ask.point(p.after));
-        let c = ask.map(from, to, [first.center.x as f64, first.center.y as f64])?;
-        // Pixels a bin made larger are shown larger, so that both halves show the same area.
-        let grow = ask.growth(from, to) as f32;
-        Some(crate::picture::pane::PanZoom { zoom: first.zoom * grow, center: Vec2::new(c[0] as f32, c[1] as f32), fit: first.fit })
-    }
-
-    /// A point of Before at the same place of After, or with `back` the other way, through the
-    /// layers between.
-    pub fn map_split(&self, p: [f64; 2], raw: &Loaded, back: bool) -> Option<[f64; 2]> {
-        let pr = self.cmp.probe?;
-        let a = self.asking_for(raw)?;
-        let (before, after) = (a.point(pr.before), a.point(pr.after));
-        if back { a.map(after, before, p) } else { a.map(before, after, p) }
     }
 
     /// The corners of what the selected layer keeps of its input (a crop, a rotate), in its
@@ -544,15 +514,6 @@ impl LayerPanel {
         }
         let (w, h) = (to.w as f64, to.h as f64);
         [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].iter().map(|c| a.map(out, &input, *c)).collect()
-    }
-
-    /// How many times larger the result's pixels are than the file's (a bin), when the result is
-    /// on screen.
-    pub fn result_growth(&self, raw: &Loaded) -> f64 {
-        match self.asking_for(raw) {
-            Some(a) if self.showing_result() => a.growth(a.point(0), a.end()),
-            _ => 1.0,
-        }
     }
 
     /// A layer switched on in this stack changes the image's size or pixel size.
@@ -671,7 +632,7 @@ impl LayerPanel {
     /// A quick preview counts if it covers the whole image.
     pub fn final_pixels(&self, raw: &Arc<Loaded>, frame: usize) -> (u64, Pixels) {
         // The result's own size and pixel size: a crop, bin or rotate changes them.
-        let at = self.frame_info(Which::Final, raw);
+        let at = self.final_info(raw);
         let (w, h, nm_per_px) = (at.w, at.h, at.nm_per_px());
         if self.showing_result() {
             if let Some(v) = &self.video_frame {
@@ -730,12 +691,12 @@ impl LayerPanel {
     }
 
     /// Nothing is on its way: what is on screen is the final result.
-    pub fn settled(&self) -> bool {
+    pub fn settled(&self, cmp: &Compare) -> bool {
         if self.video_key.is_some() {
             let now = self.source.as_ref().map(|x| x.id.2);
             return !self.showing_result() || self.video_frame.as_ref().map(|v| v.frame) == now;
         }
-        !self.showing_result() || (!self.slow_pending() && self.full.is_some() && self.pending.is_none() && self.preview.is_none() && !self.waiting_full && !self.dirty && self.cmp.settled())
+        !self.showing_result() || (!self.slow_pending() && self.full.is_some() && self.pending.is_none() && self.preview.is_none() && !self.waiting_full && !self.dirty && cmp.settled())
     }
 
     /// The result of the layers is what is on screen.
@@ -846,14 +807,16 @@ impl LayerPanel {
 
     /// What a comparison's label should add for this version: that it is waiting, is a quick
     /// preview, or that a slow layer in it hasn't run.
-    pub fn compare_note(&self, w: Which) -> Option<String> {
+    pub fn compare_note(&self, w: Which, cmp: &Compare) -> Option<String> {
         let source = self.source.as_ref()?;
-        let probe = self.cmp.probe?;
-        if w == Which::Residual && self.cmp.no_residual {
+        let probe = cmp.probe.as_ref()?;
+        if w == Which::Residual && cmp.no_residual {
             return Some(NO_RESIDUAL.to_string());
         }
-        let upto = if w == Which::Before { probe.before } else { probe.after };
-        side_note(self.cmp.state_of(w, source.id), self.waiting_full || self.dirty, self.slow_note_upto(upto))
+        // How many switched-on rows are below the version.
+        let out = if w == Which::Before { &probe.before } else { &probe.after };
+        let upto = self.asking(source).and_then(|a| a.points.iter().position(|o| o == out)).unwrap_or(0);
+        side_note(cmp.state_of(w, source.id), self.waiting_full || self.dirty, self.slow_note_upto(upto))
     }
 
     /// Finished frames, marked under the frame slider like a video buffer bar.
@@ -891,9 +854,9 @@ impl LayerPanel {
     }
 
     /// Takes in a request's results: the list's result, what its rows said, and a comparison.
-    fn take(&mut self, mut p: Arrived, template: &Arc<Loaded>) {
+    fn take(&mut self, mut p: Arrived, template: &Arc<Loaded>, cmp: &mut Compare) {
         if let Some((probe, sides)) = p.compare.take() {
-            self.cmp.take(probe, sides, p.full, template, p.source.2, RESULT_BIT);
+            cmp.take(probe, sides, p.full, template, p.source.2, RESULT_BIT);
         }
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
@@ -955,7 +918,7 @@ fn refit_left_out(taken: &mut HashMap<u64, Vec<usize>>, layer: u64, report: Opti
 
 impl App {
     fn layer_source(&self, s: &Arc<Loaded>) -> Arc<Source> {
-        let f = self.frame.min(s.nframes.saturating_sub(1));
+        let f = self.pic.frame.min(s.nframes.saturating_sub(1));
         let (w, h) = (s.meta.w, s.meta.h);
         // A frame of a series is handed over where it lies in the series' pixels: never copied
         // here, on the window's thread (7 ms at 4096 x 4096).
@@ -981,7 +944,7 @@ impl App {
             }
             return;
         };
-        let f = self.frame.min(s.nframes.saturating_sub(1));
+        let f = self.pic.frame.min(s.nframes.saturating_sub(1));
         // A new version (a 4D detector, a pixel size set by hand) is a new image to work on, of
         // the same frame. It used to be added to the frame number, and the comparisons then read
         // that "frame" from the image's pixels, past their end: the viewer closed.
@@ -1016,7 +979,7 @@ impl App {
             let active = self.layers.stack((id.0, id.1)).map_or(0, |x| x.active());
             let runs_whole = self.layers.stack((id.0, id.1)).is_some_and(|x| self.layers.runs_as_video((id.0, id.1), &x.layers));
             // A comparison needs this frame's pixels.
-            let comparing = self.layers.cmp.probe.is_some() && !self.playing;
+            let comparing = self.pic.cmp.probe.is_some() && !self.pic.playing;
             if same_image && !comparing && frame_copy_avoidable(active, s.complete, self.layers.dragging_slider, runs_whole) {
                 // Moving through a video with no layers on, or with a background run that has the
                 // frames: don't copy this one. It is copied if a layer needs it later.
@@ -1031,7 +994,7 @@ impl App {
             }
             if !same_image {
                 self.layers.clear_results();
-                self.layers.cmp.clear();
+                self.pic.cmp.clear();
                 self.layers.stop_video();
                 self.layers.deselect();
                 if self.layers.follow.on {
@@ -1091,27 +1054,33 @@ impl App {
                         _ => m.name(),
                     };
                     if n.to_lowercase() == wanted {
-                        self.layers.cmp.mode = m;
+                        self.pic.cmp.mode = m;
                     }
                 }
             }
         }
+        // The view a layer just selected opens on.
+        if let Some(m) = self.layers.opens.take() {
+            self.pic.cmp.mode = m;
+        }
         // A view of a layer's own that the selected layer doesn't offer goes back to After.
-        if let ViewMode::Layer(k) = self.layers.cmp.mode {
+        if let ViewMode::Layer(k) = self.pic.cmp.mode {
             if !self.layers.layer_views().iter().any(|v| v.kind == k) {
-                self.layers.cmp.mode = ViewMode::After;
+                self.pic.cmp.mode = ViewMode::After;
             }
         }
         // Which two points of the stack to compare. Not while a video plays.
-        let probe = if self.playing { None } else { self.layers.wanted_probe((id.0, id.1)) };
-        if probe != self.layers.cmp.probe {
-            self.layers.cmp.set_probe(probe);
-            self.layers.cmp.shared = self.layers.shares_contrast((id.0, id.1));
+        let probe = if self.pic.playing { None } else { self.layers.wanted_probe((id.0, id.1), self.pic.cmp.mode) };
+        if probe != self.pic.cmp.probe {
+            self.pic.cmp.set_probe(probe);
+            self.pic.cmp.shared = self.layers.shares_contrast((id.0, id.1));
             self.layers.dirty = true;
         }
+        // What the picture shows, with what each output will be.
+        self.pic.shows = self.layers.shows();
         // The selected layer's extras use this frame's pixels and what the layer makes of them.
         // While a video plays they wait instead, as copying every frame would hold up playback.
-        let tool_wants_frame = tool_needs_frame(self.layer_tools_active(), self.playing);
+        let tool_wants_frame = tool_needs_frame(self.layer_tools_active(), self.pic.playing);
         if (self.layers.dirty || self.layers.released || tool_wants_frame) && self.layers.source_stale {
             self.layers.source = Some(self.layer_source(&s));
             self.layers.source_stale = false;
@@ -1141,8 +1110,8 @@ impl App {
                 p.stop_slow_of((id.0, id.1));
             } else {
                 let settled = !p.dragging_slider;
-                p.cmp.shared = p.shares_contrast((id.0, id.1));
-                if let Some(content) = p.ask(&src, settled) {
+                self.pic.cmp.shared = p.shares_contrast((id.0, id.1));
+                if let Some(content) = p.ask(&src, settled, self.pic.cmp.probe.clone()) {
                     crate::dev::trace::sent(|| content, settled);
                     p.waiting_full = true;
                 }
@@ -1235,19 +1204,19 @@ impl App {
                         p.video.offer(key, f, r.plane.data.to_arc(), st);
                     }
                 }
-                p.take(r, &s);
+                p.take(r, &s, &mut self.pic.cmp);
             }
         }
         if p.video_key.is_some() {
             if let Some(d) = p.video.frame(f) {
                 if p.video_frame.as_ref().is_none_or(|v| v.frame != f || !Arc::ptr_eq(&v.data, &d)) {
                     p.video_version += 1;
-                    let reduced = reduced_for_gpu(&d, s.meta.w, s.meta.h, self.gpu.max_side as usize);
+                    let reduced = reduced_for_gpu(&d, s.meta.w, s.meta.h, self.pic.gpu.max_side as usize);
                     p.video_frame = Some(VideoFrame { frame: f, data: d, version: p.video_version, reduced });
                 }
             }
         }
-        p.cmp.step(&self.gpu);
+        self.pic.cmp.step(&self.pic.gpu);
         // Measurements are in the result's pixels: a crop, bin or rotate added, changed or
         // switched off moves them, so they go.
         let fin = p.asking(&src).and_then(|a| a.info_of(a.end())).unwrap_or_else(|| src.info.clone());
@@ -1260,7 +1229,7 @@ impl App {
         // Show a full result once its copy on the GPU is complete.
         if let Some(l) = p.pending.clone() {
             let lid = (l.key, l.channel);
-            if self.gpu.on_gpu(lid) {
+            if self.pic.gpu.on_gpu(lid) {
                 crate::dev::trace::on_card(l.key);
                 p.full_stats = Some(Stats::of(&l));
                 p.full = Some(l);
@@ -1270,7 +1239,7 @@ impl App {
                 }
             } else if !p.offered {
                 p.offered = true;
-                self.gpu.offer(&l);
+                self.pic.gpu.offer(&l);
                 ctx.request_repaint();
             }
         }
@@ -1411,7 +1380,7 @@ impl App {
         self.layers.before = false;
         self.layers.dirty = true;
         if let Some(v) = f.views().first() {
-            self.layers.cmp.mode = ViewMode::Layer(v.kind);
+            self.pic.cmp.mode = ViewMode::Layer(v.kind);
         }
         if f.slow() {
             self.layers.slow_want.insert(BoxId(id));
@@ -1496,7 +1465,7 @@ impl App {
         }
         if filter.slow() && show != Show::Main {
             let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
-            let frame = self.frame.min(frames.saturating_sub(1));
+            let frame = self.pic.frame.min(frames.saturating_sub(1));
             t |= self.layers.slow_controls(ui, &p, frames, frame, k, id, &filter.name().to_string(), vals, show == Show::All);
         }
         if show != Show::Bar {
@@ -1595,7 +1564,7 @@ impl App {
             return;
         }
         if let Some(v) = filter.views().iter().find(|v| v.follows.contains(&pi)) {
-            self.layers.cmp.mode = ViewMode::Layer(v.kind);
+            self.pic.cmp.mode = ViewMode::Layer(v.kind);
         }
     }
 
@@ -2144,7 +2113,7 @@ mod tests {
         use super::super::{LayerPanel, Which};
         use fsb_engine::layers::ImageInfo;
         use super::super::asking::{Arrived, Sent, Source, arrived};
-        use crate::picture::compare::Probe;
+        use crate::picture::compare::{Compare, Probe};
         use fsb_engine::graph::{Data, Image, Part, Results, Shown, Stats, Values};
         use fsb_engine::layers::geometry::{Bin, Crop};
         use fsb_engine::layers::{Filter, Layer, Plane, Value};
@@ -2159,6 +2128,12 @@ mod tests {
             let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
             p.source = Some(Arc::new(Source { id: (key, 0, 0), version: 0, info: ImageInfo::of(&raw), plane: Plane::new(8, 6, data), path: Default::default(), frames: 1 }));
             (p, raw)
+        }
+
+        /// After `before` and after `after` switched-on rows of the image's list.
+        fn probe(p: &LayerPanel, before: usize, after: usize) -> Probe {
+            let a = p.asking(p.source.as_ref().unwrap()).unwrap();
+            Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0 }
         }
 
         fn add(p: &mut LayerPanel, key: u64, f: Arc<dyn Filter>, params: Option<Vec<Value>>) -> u64 {
@@ -2187,14 +2162,14 @@ mod tests {
         fn a_binned_result_is_shown_measured_and_labelled_in_its_own_pixels() {
             let (mut p, raw) = panel(1);
             let bin = add(&mut p, 1, Arc::new(Bin), None);
-            let at = p.frame_info(Which::Final, &raw);
+            let at = p.shows().unwrap().frame_info(Which::Final, None, &raw);
             assert_eq!((at.w, at.h, at.scale), (4, 3, Some(0.2)));
             // Until the result comes, the original's pixels go to the FFT and measuring, labelled as
             // the original: never its buffer with the result's size.
             let (_, px) = p.final_pixels(&raw, 0);
             assert_eq!((px.w, px.h, px.nm_per_px), (8, 6, Some(0.1)));
             // The result: its own size and pixel size, for the GPU copy, the view and the scale bar.
-            p.take(result(&p, Plane::new(4, 3, vec![5.0; 12])), &raw);
+            p.take(result(&p, Plane::new(4, 3, vec![5.0; 12])), &raw, &mut Compare::default());
             let l = p.pending.take().unwrap();
             assert_eq!((l.meta.w, l.meta.h, l.meta.scale, l.data.len()), (4, 3, Some(0.2), 12));
             p.full = Some(l);
@@ -2218,19 +2193,19 @@ mod tests {
         fn split_halves_across_a_bin_show_the_same_place() {
             let (mut p, raw) = panel(2);
             add(&mut p, 2, Arc::new(Bin), None);
-            p.cmp.set_probe(Some(Probe { before: 0, after: 1 }));
-            let (b, a) = (p.frame_info(Which::Before, &raw), p.frame_info(Which::After, &raw));
+            let (shows, pr) = (p.shows().unwrap(), probe(&p, 0, 1));
+            let info = |w| shows.frame_info(w, Some(&pr), &raw);
+            let (b, a) = (info(Which::Before), info(Which::After));
             assert_eq!(((b.w, b.h), (a.w, a.h)), ((8, 6), (4, 3)));
-            assert_eq!(p.frame_info(Which::Residual, &raw).w, 4);
+            assert_eq!(info(Which::Residual).w, 4);
             // The After half follows the Before half: the same place, its pixels shown twice as large.
             let first = crate::picture::pane::PanZoom { zoom: 2.0, center: eframe::egui::vec2(4.0, 2.0), fit: false };
-            let v = p.split_view(first, &raw).unwrap();
+            let v = shows.split_view(first, &pr, &raw).unwrap();
             assert_eq!((v.zoom, v.center, v.fit), (4.0, eframe::egui::vec2(2.0, 1.0), false));
-            assert_eq!(p.map_split([4.0, 2.0], &raw, false), Some([2.0, 1.0]));
-            assert_eq!(p.map_split([2.0, 1.0], &raw, true), Some([4.0, 2.0]));
+            assert_eq!(shows.map(&pr.before, &pr.after, [4.0, 2.0]), Some([2.0, 1.0]));
+            assert_eq!(shows.map(&pr.after, &pr.before, [2.0, 1.0]), Some([4.0, 2.0]));
             // Halves of one size share the view as they always did.
-            p.cmp.set_probe(Some(Probe { before: 1, after: 1 }));
-            assert!(p.split_view(first, &raw).is_none());
+            assert!(shows.split_view(first, &probe(&p, 1, 1), &raw).is_none());
         }
 
         #[test]
@@ -2241,7 +2216,7 @@ mod tests {
             let input = ImageInfo::of(&raw);
             assert_eq!(p.kept_outline(&input), Some(vec![[1.0, 2.0], [6.0, 2.0], [6.0, 5.0], [1.0, 5.0]]));
             // Not on a version of another size.
-            let out = p.frame_info(Which::Final, &raw);
+            let out = p.shows().unwrap().frame_info(Which::Final, None, &raw);
             assert_eq!((out.w, out.h), (5, 3));
             assert_eq!(p.kept_outline(&out), None);
         }

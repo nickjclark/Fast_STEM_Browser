@@ -897,7 +897,7 @@ pub(crate) struct Limits {
 impl App {
     /// The FFT's limits, for the FFT pane, the log-polar view and export.
     pub(crate) fn fft_limits(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Limits {
-        let look = self.disp.fft;
+        let look = self.pic.disp.fft;
         let l = look.limits();
         if signed {
             let limit = levels.limit * look.residual.limit;
@@ -913,7 +913,7 @@ impl App {
 
     /// The image's limits from its statistics, for the main area and export.
     pub(crate) fn image_limits(&self, d: &crate::filters::Stats, which: Which) -> Limits {
-        let look = self.disp.image;
+        let look = self.pic.disp.image;
         if which == Which::Residual {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
             Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: None }
@@ -937,7 +937,7 @@ impl App {
 
     /// The colouring export draws with.
     pub(crate) fn colours(&self, l: Limits) -> Look {
-        Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.disp.map(l.slot)), mode: l.mode }
+        Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.pic.disp.map(l.slot)), mode: l.mode }
     }
 
     /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
@@ -948,7 +948,7 @@ impl App {
     fn fft_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
         let waiting = which != Which::Final && !self.fft.has_target(which);
         let m = self.fft.shown_of(which).filter(|_| !waiting && self.fft.is_current(which)).ok_or(STILL_WORKING)?;
-        let shared = which == Which::After && self.layers.cmp.shared;
+        let shared = which == Which::After && self.pic.cmp.shared;
         let label = panel_label(which);
         if self.fft.polar.on {
             let (m, polar) = self.fft.polar_shown(which).ok_or(STILL_WORKING)?;
@@ -972,33 +972,33 @@ impl App {
     fn image_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
         let e = self.sel_entry().cloned().ok_or(STILL_WORKING)?;
         let raw = self.shown.clone().filter(|s| s.key == e.key && s.channel == self.channel).ok_or(STILL_WORKING)?;
-        if !self.layers.settled() {
+        if !self.layers.settled(&self.pic.cmp) {
             return Err(STILL_WORKING.to_string());
         }
-        let frame = self.frame.min(raw.nframes.saturating_sub(1));
+        let frame = self.pic.frame.min(raw.nframes.saturating_sub(1));
         let nm = crate::filters::nm_of(&raw);
-        let (image, pixels) = match self.layers.cmp.side(which) {
-            Some(_) if self.layers.cmp.is_source(which) => (raw.clone(), compare::raw_pixels(&raw, frame, nm).1),
+        let (image, pixels) = match self.pic.cmp.side(which) {
+            Some(_) if self.pic.cmp.is_source(which) => (raw.clone(), compare::raw_pixels(&raw, frame, nm).1),
             Some(q) => {
                 let image = q.full.clone().ok_or(STILL_WORKING)?;
-                (image, self.layers.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1)
+                (image, self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1)
             }
             None => (self.layers.base_image(&raw), self.layers.final_pixels(&raw, frame).1),
         };
-        let d = self.layers.stats_for(which, &image);
+        let d = self.layers.stats_for(which, &image, &self.pic.cmp);
         let colours = self.colours(self.image_limits(&d, which));
         // This version's own size and pixel size, which a crop, bin or rotate changes.
-        let at = self.layers.frame_info(which, &raw);
+        let at = self.pic.frame_info(which, &raw);
         let (iw, ih) = (at.w, at.h);
         // The second half of a split across a size change follows the first, as on screen.
         let second = in_main && which == Which::After && self.parts().0.contains(&Part::Image(Which::Before));
-        let view = match self.layers.split_view(self.im, &raw).filter(|_| second) {
+        let view = match self.pic.split_view(self.pic.im, &raw).filter(|_| second) {
             Some(mut v) => {
                 v.apply_fit(rect, iw as f32, ih as f32);
                 v
             }
-            None if in_main => self.im,
-            None => self.im_small,
+            None if in_main => self.pic.im,
+            None => self.pic.im_small,
         };
         let (a, b) = (view.to_image(rect, rect.min), view.to_image(rect, rect.max));
         let crop = [(a.x as f64).max(0.0), (a.y as f64).max(0.0), (b.x as f64).min(iw as f64), (b.y as f64).min(ih as f64)];
@@ -1006,7 +1006,7 @@ impl App {
             return Err("Image out of view".to_string());
         }
         // Measuring and rulers are in the result's pixels: not on a version of another size.
-        let tools = crate::picture::main_view::same_frame(&at, &self.layers.frame_info(Which::Final, &raw));
+        let tools = crate::picture::main_view::same_frame(&at, &self.pic.frame_info(Which::Final, &raw));
         let scale = at.scale.map(|s| (s, at.unit.clone()));
         let measures = if tools { self.measure_shots(&pixels, pixels.nm_per_px) } else { Default::default() };
         // What the tools draw, in the screen's order: the FFT region, Strain's reference area,
@@ -1021,7 +1021,7 @@ impl App {
     }
 
     pub(crate) fn panel_of(&mut self, part: Part) -> Result<Panel, String> {
-        let &(_, rect, in_main) = self.drawn.iter().find(|d| d.0 == part).ok_or(STILL_WORKING)?;
+        let &(_, rect, in_main) = self.pic.drawn.iter().find(|d| d.0 == part).ok_or(STILL_WORKING)?;
         match part {
             Part::Image(w) => self.image_panel(w, rect, in_main),
             Part::Fft(w) => self.fft_panel(w, rect, in_main),
@@ -1034,7 +1034,7 @@ impl App {
     /// copy fail with "Still working".
     fn panels_on_screen(&mut self) -> Result<Vec<Panel>, String> {
         let (parts, small) = self.parts();
-        let list: Vec<Part> = order_panels(&parts, small).into_iter().filter(|p| self.drawn.iter().any(|d| d.0 == *p)).collect();
+        let list: Vec<Part> = order_panels(&parts, small).into_iter().filter(|p| self.pic.drawn.iter().any(|d| d.0 == *p)).collect();
         if list.is_empty() {
             return Err("Nothing on screen to copy".to_string());
         }
@@ -1057,7 +1057,7 @@ impl App {
                 vec![p]
             }),
             Wanted::CopyAll => self.panels_on_screen(),
-            Wanted::CopyImage => match self.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0) {
+            Wanted::CopyImage => match self.pic.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0) {
                 None => Err("Nothing on screen to copy".to_string()),
                 Some(part) => self.panel_of(part).map(|mut p| {
                     p.label = None;

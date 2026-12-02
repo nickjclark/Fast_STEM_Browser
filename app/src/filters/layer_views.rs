@@ -153,7 +153,7 @@ impl App {
 
     /// The label over the main area in a view of the layer's own, if it is one.
     pub(crate) fn layer_view_label(&self) -> Option<String> {
-        let ViewMode::Layer(k) = self.layers.cmp.mode else { return None };
+        let ViewMode::Layer(k) = self.pic.cmp.mode else { return None };
         let id = self.layers.selected_one()?;
         if self.selected_off() {
             return Some("Filter off".to_string());
@@ -171,7 +171,7 @@ impl App {
 
     /// Over the main area's Before picture: the peaks or a component map, in those views.
     pub(crate) fn layer_view_draw(&mut self, ui: &egui::Ui, rect: Rect, origin: Pos2, zoom: f32) {
-        let ViewMode::Layer(kind) = self.layers.cmp.mode else { return };
+        let ViewMode::Layer(kind) = self.pic.cmp.mode else { return };
         let Some(id) = self.layers.selected_one() else { return };
         if self.selected_off() {
             return;
@@ -197,7 +197,7 @@ impl App {
         match kind {
             ViewKind::Marks => {
                 let Some(m) = &shown.data.marks else { return };
-                let colour = contrast_colour(self.disp.shown(Slot::Image));
+                let colour = contrast_colour(self.pic.disp.shown(Slot::Image));
                 let inside: Vec<Pos2> = m.points.iter().map(|p| at(*p)).filter(|q| rect.expand(20.0).contains(*q)).collect();
                 let r = m.radius * zoom;
                 if r < RING_SMALLEST {
@@ -243,7 +243,7 @@ impl App {
                 let c = self.layers.extras.map_component.min(n - 1);
                 let w = &maps.weights[c];
                 let top = w.iter().fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
-                let map = self.disp.shown(Slot::ImageResidual);
+                let map = self.pic.disp.shown(Slot::ImageResidual);
                 // Zero in the middle of the map, the largest weight at one end.
                 let look = fsb_engine::Look { map, lo: -top, hi: top, gamma: 1.0, mode: fsb_engine::Mode::Diverging };
                 painter.rect_filled(rect, 0.0, Color32::from_black_alpha(120));
@@ -269,7 +269,7 @@ impl App {
 
     /// The controls over a component map: which component, and its picture.
     pub(crate) fn map_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        if self.layers.cmp.mode != ViewMode::Layer(ViewKind::Maps) {
+        if self.pic.cmp.mode != ViewMode::Layer(ViewKind::Maps) {
             return;
         }
         let Some(id) = self.layers.selected_one() else { return };

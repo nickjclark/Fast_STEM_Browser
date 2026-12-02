@@ -300,7 +300,7 @@ impl App {
                 // That component, large, with where it is in the image.
                 self.layers.extras.map_component = c;
                 if o.filter.views().iter().any(|v| v.kind == ViewKind::Maps) {
-                    self.layers.cmp.mode = ViewMode::Layer(ViewKind::Maps);
+                    self.pic.cmp.mode = ViewMode::Layer(ViewKind::Maps);
                 }
             }
             None => {}

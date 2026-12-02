@@ -149,7 +149,7 @@ impl App {
         // EDS counts at the lowest energies (the detector's noise peak) dwarf the X-ray lines.
         f.log = f.s.sig.as_ref().is_some_and(|s| s.kind == LossKind::Eds);
         f.view = None;
-        self.im.fit = true;
+        self.pic.im.fit = true;
     }
 
     /// Show `data` (one value per scan position) as the file's image.
@@ -166,7 +166,7 @@ impl App {
         meta.frames = 1;
         (meta.scale, meta.unit) = if s.spatial.unit == "nm" { (Some(s.spatial.dx), "nm".into()) } else { (None, String::new()) };
         let l = Arc::new(loaded_from(base.key, base.channel, base.path.clone(), meta, data, 1, f.version));
-        self.gpu.offer_first(&l);
+        self.pic.gpu.offer_first(&l);
         self.shown = Some(l);
     }
 
@@ -189,7 +189,7 @@ impl App {
             if s.key == k {
                 match self.loader.get(k, self.channel) {
                     Some(Ok(l)) => {
-                        self.im.fit = true;
+                        self.pic.im.fit = true;
                         self.replace_shown(l);
                     }
                     _ => self.shown = None,
