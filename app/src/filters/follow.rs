@@ -351,6 +351,34 @@ mod tests {
     }
 
     #[test]
+    fn strain_s_spots_come_along_switched_off_until_fit_and_its_reference_stays_behind() {
+        use fsb_engine::layers::gpa;
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let mut s = layer("gpa", &a);
+        s.params[gpa::SPOTS] = gpa::spots_value([[0.1, 0.0], [0.02, 0.12]]);
+        s.params[gpa::REFERENCE] = Value::Weights(vec![0.1, 0.1, 0.5, 0.5]);
+        s.params[gpa::MASK] = Value::Num(0.2);
+        let mut st = Stack::default();
+        st.add(s);
+        stacks.insert((1, 0), st);
+        moved(&mut f, &mut stacks, &a, &a);
+        let l = &stacks[&(2, 0)].layers[0];
+        assert_eq!(gpa::spots(&l.params), Some([[0.1, 0.0], [0.02, 0.12]]));
+        assert!(!l.on, "off until Fit puts them on this image's spots");
+        assert_eq!(l.params[gpa::REFERENCE], Value::Weights(vec![]), "an area of the last image means nothing here");
+        assert_eq!(l.params[gpa::MASK], Value::Num(0.2));
+        // Without spots, it comes as it was: on, waiting for them to be picked.
+        let (mut f, mut stacks) = following();
+        let mut st = Stack::default();
+        st.add(layer("gpa", &a));
+        stacks.insert((1, 0), st);
+        moved(&mut f, &mut stacks, &a, &a);
+        let l = &stacks[&(2, 0)].layers[0];
+        assert!(gpa::spots(&l.params).is_none() && l.on);
+    }
+
+    #[test]
     fn a_slow_layer_arrives_waiting_and_says_so() {
         let (mut f, mut stacks) = following();
         let a = image(256, Some(0.02));

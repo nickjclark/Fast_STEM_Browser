@@ -21,6 +21,7 @@ mod bragg_ui;
 mod controls;
 pub(crate) mod filter_ui;
 mod crop_ui;
+mod fft_spots;
 mod gpa_ui;
 mod nodes;
 mod recipes;

@@ -1,7 +1,7 @@
 //! Undo and Redo (Nick, 28 Nov). Each image (file and channel) has its own history for as long as
-//! the viewer is open: its filters with their settings (so Bragg's spots and lattices too), its
-//! measurements on the image and its FFT, and a pixel size set by hand. A change is recorded once
-//! it is finished: not while a slider or anything else is being dragged.
+//! the viewer is open: its filters with their settings (so Bragg's spots and lattices and Strain's
+//! spots too), its measurements on the image and its FFT, and a pixel size set by hand. A change
+//! is recorded once it is finished: not while a slider or anything else is being dragged.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -48,8 +48,8 @@ pub(crate) struct History {
 /// takes them in. They were steps, so Undo brought back a left-out list numbered for an earlier
 /// Patch-PCA fit, and the window then made its change again, which cleared Redo.
 impl History {
-    /// The window set a layer's setting (a refit's renumbered left-out list, a lattice handed from
-    /// Bragg to Patch-PCA or Strain).
+    /// The window set a layer's setting (a refit's renumbered left-out list, a lattice's spacing
+    /// handed from Bragg to Patch-PCA).
     pub(crate) fn window_set(&mut self, image: (u64, usize), layer: u64, index: usize, v: &Value) {
         let Some(now) = self.lines.get_mut(&image).and_then(|l| l.now.as_mut()) else { return };
         if let Some(p) = now.layers.iter_mut().find(|l| l.id == layer).and_then(|l| l.params.get_mut(index)) {

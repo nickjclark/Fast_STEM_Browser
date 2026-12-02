@@ -124,4 +124,27 @@ impl Graph {
         let end = g.add_chain(OutRef::new(id, channel), layers);
         (g, end)
     }
+
+    /// How a point moves between the levels of a list of layers on an image like `info` (the
+    /// image after that many switched-on layers, 0 the list's input), through the crops, bins and
+    /// rotations between, as [`crate::layers::MapLevels`] asks: for a list read back, before it
+    /// is in the window. A point that can't be carried stays where it is.
+    pub fn levels_of_list(layers: &[Layer], info: &ImageInfo) -> Box<dyn Fn(usize, usize, [f64; 2]) -> [f64; 2]> {
+        use super::{FileId, FileSpec, OnDisk};
+        let file = FileId { key: 1, path: Default::default(), version: 0 };
+        let mut disk = OnDisk::new();
+        disk.tell_like(&file, &["image".to_string()], info, 1);
+        let (g, end) = Graph::of_list(FileSpec::Fixed(file), "image", layers);
+        let shapes = g.shapes(&disk, None);
+        let route = g.route(&end);
+        let on = route.rows.into_iter().filter(|r| g.node(r.node).is_some_and(|n| n.on)).map(|r| OutRef { node: r.node, output: r.leaves_by });
+        let points: Vec<OutRef> = route.start.into_iter().chain(on).collect();
+        Box::new(move |from, to, p| {
+            let n = points.len().saturating_sub(1);
+            match (points.get(from.min(n)), points.get(to.min(n))) {
+                (Some(a), Some(b)) => g.map_point(&shapes, a, b, p).unwrap_or(p),
+                _ => p,
+            }
+        })
+    }
 }

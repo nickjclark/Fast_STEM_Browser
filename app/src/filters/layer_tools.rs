@@ -367,14 +367,18 @@ impl App {
         }
     }
 
-    /// Over an FFT: the selected layer's mask and cut-offs, or its Bragg apertures.
+    /// Over an FFT: the selected layer's mask and cut-offs, or what it places on the FFT (Bragg's
+    /// apertures, Strain's spots).
     pub(crate) fn layer_tools_fft_draw(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, v: &FftView) {
+        let unit = unit_of(m);
+        let to = OnScreen { point: &|p| v.to_screen(rect, [p[0] * unit, p[1] * unit]), length: &|u| (u * unit / v.per_point(rect)) as f32, pane: rect };
         if let Some(marks) = self.fft_mask_marks() {
-            let unit = unit_of(m);
-            let to = OnScreen { point: &|p| v.to_screen(rect, [p[0] * unit, p[1] * unit]), length: &|u| (u * unit / v.per_point(rect)) as f32, pane: rect };
             scene::paint_on_screen(&ui.painter_at(rect), &to, marks.all());
         }
-        self.bragg_draw_fft(ui, rect, m, v);
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|q| rect.contains(*q));
+        if let Some(marks) = self.filter_fft_marks(rect, m, v, pointer) {
+            scene::paint_on_screen(&ui.painter_at(rect), &to, marks.all());
+        }
     }
 
     /// The selected layer's mask over an FFT and its cut-offs as rings, in cycles per image

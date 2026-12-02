@@ -753,6 +753,9 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
   - Pointing at an aperture, or at a spot a click would snap to, shows its spacing and direction.
   - **Find lattices** (an automatic search) is set aside: on real images it missed clear lattices
     whose FFTs have streaks from scan noise.
+- **Strain (GPA):** while it is selected, the main area holds the FFT of its input on the left and
+  the image on the right, as for the FFT peak mask; its two spots are picked on that FFT (Strain
+  (GPA), below).
 - **Patch-PCA:** after a run, the component bar at the top (see Choosing components below), then
   the settings, six example patches as measured and as rebuilt, and how many peaks the settings
   find. The peaks themselves are in the Peaks view.
@@ -902,8 +905,8 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
   or log-polar, and a residual's diverging map, with spot marks, rulers and the FFT region if on.
 - What the selected filter draws is in them too: the FFT peak mask's apertures (not those
   switched off, which are crossed through on screen), the FFT filter's darkened
-  parts and rings unless hidden, and Strain (GPA)'s reference area. A log-polar FFT has none of
-  these, as on screen.
+  parts and rings unless hidden, and Strain (GPA)'s two spots and reference area. A log-polar FFT
+  has none of these, as on screen.
 - **An FFT on its own** is 1400 pixels along its longer side and has a scale bar in 1/nm (1/px if
   the image is uncalibrated). Log-polar has no single scale, so it has |g| and angle axes instead.
 - **Copy image** copies the image in the main area alone, as on screen, with its scale bar: for a
@@ -1278,9 +1281,9 @@ using, with their settings and on/off state.
 - **Channel weights** go only to a file with the same channels, otherwise they reset. A filter the
   image can't run, such as Channel mix on a single channel, arrives switched off, with "off: can't
   run here" in its row. It comes back on at the next image that can run it.
-- **Hand-picked FFT spots stay with their own image.** The peak mask's lattices come along with
-  the filter switched off until Fit; spots placed one by one don't. Going back to an image shows
-  the spots and lattices picked there.
+- **Hand-picked FFT spots stay with their own image.** The peak mask's lattices, and Strain
+  (GPA)'s two spots, come along with the filter switched off until Fit; the peak mask's spots
+  placed one by one don't. Going back to an image shows the spots and lattices picked there.
 - **Slow filters start once you stay.** Patch-PCA arrives without running, and its row says
   "waiting". It starts after the image has been on screen for a second. If you
   move away before it finishes, it stops, and starts again if you come back. A slow filter you
@@ -1303,7 +1306,7 @@ using, with their settings and on/off state.
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
-| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy) | Geometric phase analysis of two spots of a lattice fitted in an FFT peak mask in the same stack (on or off). Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
+| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy); two spots picked on the FFT | Geometric phase analysis of two spots picked on the FFT of its input. Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots, lattices, boxes and polygons placed on the FFT, each switched on or off, and the rest's switch | Soft-edged apertures round the spots placed and their mirror spots: the result is the apertures switched on and, with its switch on, everything outside them. Save's Each output and the Outputs view give each lattice alone and the rest too. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
@@ -1337,8 +1340,8 @@ image.
 - **Saving** with filters writes the result at its size and pixel size.
 - **Videos.** A series with one of them on is worked out frame by frame as it is shown, not in the
   background; saving still covers every frame.
-- **Lattices** fitted in an FFT peak mask (Bragg) reach Strain (GPA) and Patch-PCA scaled and
-  turned by any bin or rotate between them.
+- **Lattices** fitted in an FFT peak mask (Bragg) reach Patch-PCA scaled and turned by any bin or
+  rotate between them.
 - **Not yet:** Noise2Void trains on the file's own frames whatever is below it.
 
 Window shapes are offered where they change the result in a useful way. Median and despike have
@@ -1346,12 +1349,33 @@ no Gaussian-weighted window, because a weighted median would be many times slowe
 stay rectangular, because it blends between neighbouring tiles on a grid.
 
 **Strain (GPA).**
-- Needs a lattice fitted in an FFT peak mask (Bragg) in the same stack; its first two spots are
-  used.
-- **Mask** is the Gaussian round each spot, as a fraction of the spot's distance from the centre:
-  smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a twisted
-  bilayer, 0.08 to 0.1 shows the network of domain walls; 0.2 is swamped by noise where the
-  fringes fade.
+- **Its two spots** are picked on the FFT of its input, on the left of the main area while the
+  filter is selected (drag the line between the FFT and the image to give either more room). The
+  settings bar chooses what a click places: **+ Spots** (the usual), two clicks, spot 1 then spot
+  2, not in one line through the centre; **+ Hexagon**, one click, the hexagon fitted from that
+  spot as in the FFT peak mask, its first two spots used; **+ Rectangle**, two clicks on any two
+  spots of the lattice, the shortest basis they make used. A click snaps to the spot under it, to
+  a fraction of a pixel; "Second spot" shows under the tools until the second click. Placing
+  replaces both spots, and the tool goes back to + Spots.
+- On the FFT each spot has a circle the size of the mask round it, numbered 1 and 2; the settings
+  bar lists each with its spacing and direction. Drag a spot to move it: let go and it snaps to
+  the spot under it. Pointing at a spot, or at one a click would snap to, shows its spacing and
+  direction.
+- **Fit** snaps both onto the image's spots: fitted as two spots of one lattice, using many of its
+  spots, or failing that each to the spot nearest it.
+- **Moving to the next image** with Keep filters on: the spots come along, the filter switched
+  off, and Fit shows in the accent colour; Fit snaps them onto the new image's spots and switches
+  the filter on. The reference area stays with its image.
+- Without spots it shows "Pick two spots on the FFT".
+- Remembered lists and saved files' records of filters from when Strain took its spots from an
+  FFT peak mask come back with that mask's first lattice's first two spots as Strain's own.
+- Set aside: taking the two spots from the first lattice fitted in an FFT peak mask (Bragg) in
+  the same stack, as it was a hidden dependency on another filter: without one, Strain did
+  nothing useful.
+- **Mask** is the Gaussian round each spot, as a fraction of the nearer spot's distance from the
+  centre: smaller is smoother and less noisy, larger shows finer detail. 0.1 by default. On a
+  twisted bilayer, 0.08 to 0.1 shows the network of domain walls; 0.2 is swamped by noise where
+  the fringes fade.
 - **Axes** turns x and y (degrees, towards y) for εxx, εyy and εxy; the other maps don't depend
   on it.
 - **Colours:** εxx, εyy, εxy and hydrostatic show in iceburn and rotation in watermelon, centred on

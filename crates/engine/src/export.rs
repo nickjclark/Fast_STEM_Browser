@@ -420,7 +420,8 @@ pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe
 
 /// The filters in a saved file's record ([`recipe_of`]) as layers for an image `info`: each
 /// setting by its name, one the record lacks at its default, and settings stored by an earlier
-/// version made into what they mean now ([`Filter::upgrade`](crate::layers::Filter::upgrade)).
+/// version made into what they mean now ([`Filter::upgrade`](crate::layers::Filter::upgrade),
+/// and Strain's spots from a lattice in the list, [`spots_from_old_lattice`](crate::layers::gpa::spots_from_old_lattice)).
 /// A filter that is no longer there, or a setting of the wrong kind, is refused.
 pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &ImageInfo) -> Result<Vec<Layer>, String> {
     let mut out = Vec::with_capacity(recipe.layers.len());
@@ -443,6 +444,8 @@ pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &I
         layer.on = r.on;
         out.push(layer);
     }
+    // Strain (GPA) took its spots from a lattice in the list then.
+    crate::layers::gpa::spots_from_old_lattice(&mut out, info);
     Ok(out)
 }
 
@@ -1465,6 +1468,28 @@ mod tests {
         let mut wrong = recipe;
         wrong.layers[0].settings.insert("sigma".into(), RecipeValue::Choice(1));
         assert!(layers_of_recipe(&wrong, &reg, &info).is_err());
+    }
+
+    #[test]
+    fn a_strain_record_without_spots_takes_them_from_the_lattice_in_its_list() {
+        use crate::lattice::LatticeKind;
+        use crate::layers::bragg::{self, Object};
+        use crate::layers::gpa;
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let mut b = Layer::new(reg.get("bragg").unwrap(), &info);
+        b.params[bragg::OBJECTS] = bragg::to_value(&[Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.05]], 1, true)]);
+        let strain = Layer::new(reg.get("gpa").unwrap(), &info);
+        let (g, end) = Graph::of_list(crate::graph::FileSpec::Follow, "HAADF", &[b, strain]);
+        let mut recipe = recipe_of(&g, &end, &info).unwrap();
+        // A record saved before Strain picked its own spots, with none stored.
+        assert!(recipe.layers[1].settings.remove("spots").is_some());
+        let back = layers_of_recipe(&recipe, &reg, &info).unwrap();
+        assert_eq!(gpa::spots(&back[1].params), Some([[0.1, 0.0], [0.0, 0.05]]));
+        // Spots of its own come back as they were.
+        recipe.layers[1].settings.insert("spots".into(), RecipeValue::Weights(vec![0.2, 0.0, 0.0, 0.25]));
+        let back = layers_of_recipe(&recipe, &reg, &info).unwrap();
+        assert_eq!(gpa::spots(&back[1].params), Some([[0.2, 0.0], [0.0, 0.25]]));
     }
 
     #[test]

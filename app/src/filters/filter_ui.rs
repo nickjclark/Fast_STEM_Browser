@@ -1,13 +1,16 @@
 //! The window's own code for particular filters, beyond what the engine's `Filter` methods say:
-//! Bragg's apertures and spot list, Strain (GPA)'s reference area, the view Noise2Void is added
-//! from. Each entry is written in that filter's own file; shared code asks here, and never checks
+//! Bragg's apertures and spot list, Strain (GPA)'s spots and reference area, the view Noise2Void
+//! is added from. Each entry is written in that filter's own file; shared code asks here, and never checks
 //! a filter's id.
 
+use fsb_engine::layers::fft_view::FftImage;
 use fsb_engine::layers::{Filter, Plane};
-use eframe::egui;
+use eframe::egui::{self, Pos2, Rect};
 
 use super::rows::OpenLayer;
 use crate::App;
+use crate::picture::fft_pane::FftView;
+use crate::tools::overlays::scene::Marks;
 
 /// What the window adds for one filter.
 pub(crate) struct FilterUi {
@@ -26,10 +29,17 @@ pub(crate) struct FilterUi {
     /// A press or drag on its input (Before) while it is selected: true if it took it, so that
     /// the image doesn't pan (Crop's rectangle).
     pub input: Option<fn(&mut App, &egui::Ui, &egui::Response, &crate::tools::overlays::ImagePane) -> bool>,
+    /// A press, drag or click on the FFT of its input while it is selected, in the pane `rect`:
+    /// true if it took it, so that the FFT doesn't pan or take a mark (Bragg's apertures,
+    /// Strain's spots).
+    pub fft_input: Option<fn(&mut App, &egui::Ui, &egui::Response, Rect, &FftImage, &FftView) -> bool>,
+    /// What it draws over an FFT while it is selected, in cycles per image pixel; `pointer` is
+    /// where the pointer is over the pane.
+    pub fft_marks: Option<fn(&App, Rect, &FftImage, &FftView, Option<Pos2>) -> Option<Marks>>,
 }
 
 impl FilterUi {
-    pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, open_view: None, input: None };
+    pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, open_view: None, input: None, fft_input: None, fft_marks: None };
 }
 
 const ALL: &[FilterUi] = &[super::bragg_ui::FILTER_UI, super::gpa_ui::FILTER_UI, crate::n2v::n2v_ui::FILTER_UI, super::crop_ui::FILTER_UI];
@@ -47,6 +57,22 @@ impl App {
             Some(take) => take(self, ui, resp, pane),
             None => false,
         }
+    }
+
+    /// A press, drag or click on the FFT of the selected layer's input, for a filter that takes
+    /// one there.
+    pub(crate) fn filter_fft_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
+        let Some(o) = self.open_layer() else { return false };
+        match of(o.filter.as_ref()).and_then(|x| x.fft_input) {
+            Some(take) => take(self, ui, resp, rect, m, v),
+            None => false,
+        }
+    }
+
+    /// What the selected layer draws over an FFT in the pane `rect`.
+    pub(crate) fn filter_fft_marks(&self, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
+        let o = self.open_layer()?;
+        of(o.filter.as_ref()).and_then(|x| x.fft_marks).and_then(|marks| marks(self, rect, m, v, pointer))
     }
 }
 

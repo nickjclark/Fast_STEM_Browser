@@ -961,9 +961,10 @@ impl App {
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         let colours = self.fft_colours(levels, m.signed);
         let view = self.fft.view_of(&m);
-        // The selected layer's mask and Bragg's apertures, which every FFT on screen has.
+        // The selected layer's mask, Bragg's apertures and Strain's spots, which every FFT on
+        // screen has.
         let mut overlay = self.fft_mask_marks().map_or_else(Vec::new, |k| k.kept());
-        overlay.extend(self.bragg_marks(rect, &m, &view, None).map_or_else(Vec::new, |k| k.kept()));
+        overlay.extend(self.filter_fft_marks(rect, &m, &view, None).map_or_else(Vec::new, |k| k.kept()));
         overlay.extend(self.spot_marks(m.nm_per_px).kept());
         Ok(Panel { picture: Picture::Fft(FftPanel { m, view, pane: [rect.width(), rect.height()], colours, overlay }), label })
     }

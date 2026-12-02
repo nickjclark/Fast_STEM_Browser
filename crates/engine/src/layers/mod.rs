@@ -67,7 +67,9 @@ pub enum OpensOn {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offer {
     /// The first lattice in any layer, switched on or off, as its reciprocal basis
-    /// (`[g1x, g1y, g2x, g2y]`, cycles per pixel), or an empty list when there is none.
+    /// (`[g1x, g1y, g2x, g2y]`, cycles per pixel), or an empty list when there is none. No
+    /// filter takes it now: Strain (GPA) did, and a list stored then is read back with it
+    /// ([`gpa::spots_from_old_lattice`]).
     Lattice,
     /// The finest spacing, in pixels, of the first lattice in a layer that is switched on, or NaN
     /// when there is none.
@@ -75,8 +77,7 @@ pub enum Offer {
 }
 
 /// A setting a filter takes from the other layers in its stack, which the window keeps up to
-/// date (`Filter::links`): Strain (GPA) takes its spots from a Bragg lattice, Patch-PCA its peak
-/// distance.
+/// date (`Filter::links`): Patch-PCA takes its peak distance from a Bragg lattice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Link {
     pub setting: usize,
@@ -881,19 +882,7 @@ mod tests {
     /// How a point moves between two levels of a list on an image like `info`, as the graph the
     /// list is a line of carries it.
     pub(crate) fn levels_of(layers: &[Layer], info: &ImageInfo) -> impl Fn(usize, usize, [f64; 2]) -> [f64; 2] {
-        use crate::graph::{FileId, FileSpec, Graph, OnDisk, OutRef};
-        let file = FileId { key: 1, path: Default::default(), version: 0 };
-        let mut disk = OnDisk::new();
-        disk.tell_like(&file, &["image".to_string()], info, 1);
-        let (g, end) = Graph::of_list(FileSpec::Fixed(file), "image", layers);
-        let shapes = g.shapes(&disk, None);
-        let route = g.route(&end);
-        let on = route.rows.into_iter().filter(|r| g.node(r.node).is_some_and(|n| n.on)).map(|r| OutRef { node: r.node, output: r.leaves_by });
-        let points: Vec<OutRef> = route.start.into_iter().chain(on).collect();
-        move |from, to, p| {
-            let n = points.len() - 1;
-            g.map_point(&shapes, &points[from.min(n)], &points[to.min(n)], p).unwrap()
-        }
+        crate::graph::Graph::levels_of_list(layers, info)
     }
 
     fn bragg_with(objects: &[bragg::Object]) -> Layer {
@@ -923,27 +912,39 @@ mod tests {
         let info = ImageInfo { w: 64, h: 64, ..Default::default() };
         let g = [[0.1, 0.0], [0.0, 0.05]];
         let mut st = vec![bragg_with(&[bragg::Object::spot([0.2, 0.2], true), bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]), layer("gpa"), layer("patch_pca")];
-        // Switched off, a Bragg layer still gives Strain its spots, but not Patch-PCA its spacing.
+        // Switched off, a Bragg layer gives Patch-PCA no spacing: its hint is NaN and stays so, a
+        // NaN being the same as a NaN. Strain picks its own spots and takes nothing.
         st[0].on = false;
-        let due = links_due(&st, &levels_of(&st, &info));
-        assert_eq!(due.len(), 1);
-        assert_eq!((due[0].0, due[0].1), (1, gpa::SPOTS));
-        assert_eq!(due[0].2, Value::Weights(vec![0.1, 0.0, 0.0, 0.05]));
-        for (i, s, v) in due {
-            st[i].params[s] = v;
-        }
-        // Patch-PCA's hint is NaN and stays so: a NaN is the same as a NaN.
         assert!(st[2].params[pca_layer::LATTICE_HINT].num().is_nan());
         assert!(links_due(&st, &levels_of(&st, &info)).is_empty());
         st[0].on = true;
         let due = links_due(&st, &levels_of(&st, &info));
         assert_eq!(due.len(), 1);
         assert_eq!((due[0].0, due[0].1, due[0].2.clone()), (2, pca_layer::LATTICE_HINT, Value::Num(10.0)));
-        // No lattice: Strain's spots are emptied.
-        st[0] = bragg_with(&[bragg::Object::spot([0.2, 0.2], true)]);
-        assert!(links_due(&st, &levels_of(&st, &info)).iter().any(|d| d.0 == 1 && d.2 == Value::Weights(vec![])));
-        // Only the filters that ask take anything.
-        assert!(Registry::builtin().filters.iter().filter(|f| !f.links().is_empty()).all(|f| ["gpa", "patch_pca"].contains(&f.id())));
+        assert_eq!(st[1].params[gpa::SPOTS], Value::Weights(vec![]));
+        // Only Patch-PCA takes anything.
+        assert!(Registry::builtin().filters.iter().filter(|f| !f.links().is_empty()).all(|f| f.id() == "patch_pca"));
+    }
+
+    #[test]
+    fn a_strain_read_back_without_spots_takes_them_from_the_lattice_it_used_to_take() {
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let g = [[0.1, 0.0], [0.0, 0.05]];
+        let lattice = || bragg_with(&[bragg::Object::spot([0.2, 0.2], true), bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]);
+        // From a Bragg layer switched off as well as on, as Strain took them then.
+        let mut st = vec![lattice(), layer("gpa")];
+        st[0].on = false;
+        gpa::spots_from_old_lattice(&mut st, &info);
+        assert_eq!(st[1].params[gpa::SPOTS], Value::Weights(vec![0.1, 0.0, 0.0, 0.05]));
+        // Spots of its own are kept.
+        let mut st = vec![lattice(), layer("gpa")];
+        st[1].params[gpa::SPOTS] = gpa::spots_value([[0.2, 0.0], [0.0, 0.2]]);
+        gpa::spots_from_old_lattice(&mut st, &info);
+        assert_eq!(gpa::spots(&st[1].params), Some([[0.2, 0.0], [0.0, 0.2]]));
+        // No lattice in the list: none to take.
+        let mut st = vec![bragg_with(&[bragg::Object::spot([0.2, 0.2], true)]), layer("gpa")];
+        gpa::spots_from_old_lattice(&mut st, &info);
+        assert_eq!(st[1].params[gpa::SPOTS], Value::Weights(vec![]));
     }
 
     #[test]
@@ -953,9 +954,11 @@ mod tests {
         let bin = Layer::new(Arc::new(geometry::Bin), &info);
         let mut rot = Layer::new(Arc::new(geometry::Rotate), &info);
         rot.params[geometry::ANGLE] = Value::Num(90.0);
-        let st = vec![bragg_with(&[bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]), bin, rot, layer("gpa"), layer("patch_pca")];
+        let mut st = vec![bragg_with(&[bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true)]), bin, rot, layer("gpa"), layer("patch_pca")];
         let due = links_due(&st, &levels_of(&st, &info));
-        let Value::Weights(spots) = due.iter().find(|d| d.0 == 3).unwrap().2.clone() else { panic!("no spots") };
+        // Strain read back from a list stored when it took its spots from the lattice.
+        gpa::spots_from_old_lattice(&mut st, &info);
+        let Value::Weights(spots) = st[3].params[gpa::SPOTS].clone() else { panic!("no spots") };
         // Twice the cycles per pixel after the bin; a quarter turn anticlockwise: x along -y
         // turns to x, y to -x... as the image turns.
         let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
