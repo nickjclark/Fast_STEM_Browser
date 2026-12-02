@@ -7,6 +7,8 @@
 //! read through [`Files`]; [`OnDisk`] reads them from disk, with what the caller holds handed over.
 
 mod ask;
+#[cfg(test)]
+mod bg_tests;
 mod boxes;
 mod carry;
 mod data;

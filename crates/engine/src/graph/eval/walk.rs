@@ -10,6 +10,16 @@ pub(super) fn run_matches(req: &Req, id: BoxId, j: &RunJob, runs: &HashMap<BoxId
     node.on && def.runs(&node.v) == Runs::OnRun && Names::new(req, req.frame_of(id), Some(runs)).base(node, def, Level::Full) == j.key
 }
 
+/// What a box that runs in the background answers with.
+pub(super) enum BgAnswer {
+    /// Results by output, their number, and whether they are the finished ones for the name.
+    Made(Vec<(String, Data)>, u64, bool),
+    Failed(String),
+    Working,
+    /// Stopped with nothing.
+    Ended,
+}
+
 /// A file's output at full size: kept from before, or read and kept.
 fn file_full(sh: &Store, req: &Req, o: &OutRef, frame: usize) -> Got {
     let Some((file, shape, at)) = req.file_output(o, frame) else { return Err(Miss::Gone) };
@@ -185,6 +195,12 @@ pub(super) struct Walk<'a> {
 impl<'a> Walk<'a> {
     pub(super) fn new(sh: &'a Arc<Store>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
         sh.sweep(req);
+        Self::bare(sh, req, frame, lv, stop, runs, wanted)
+    }
+
+    /// As [`Walk::new`], without letting go of what is kept for boxes not in `req`: for a walk on
+    /// a request that may be an old one by now.
+    pub(super) fn bare(sh: &'a Arc<Store>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
         Walk { sh, req, frame, lv, stop, names: Names::new(req, frame, Some(runs)), runs, wanted, to_run: 0, ran: 0, got: HashMap::new(), inline: false, quiet: false, told: None, channels: None }
     }
 
@@ -294,7 +310,101 @@ impl<'a> Walk<'a> {
             Runs::OnRun if self.inline => self.work(node, def, o, at),
             Runs::OnRun if kind == Frames::Each => self.ran(node, def, o, at),
             Runs::OnRun => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
-            Runs::Background => Ok(Err(Miss::Absent(Absent::Failed("Boxes that run in the background can't be run yet".into())))),
+            Runs::Background if self.inline => self.work(node, def, o, at),
+            Runs::Background if kind == Frames::Each => self.background(node, def, o, at),
+            Runs::Background => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
+        }
+    }
+
+    /// What a box that has not been run gives: what its main input brings, or nothing.
+    fn unrun(&mut self, node: &Node, def: &Arc<dyn BoxDef>) -> Result<Got, Cancelled> {
+        let Some(main) = def.main_input() else { return Ok(Err(Miss::Absent(Absent::NotRun))) };
+        let Some(from) = self.req.wired(node, def, main) else { return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id }))) };
+        Ok(self.get(&from)?.map_err(|m| Miss::Absent(m.read_by(node.id, from.node))))
+    }
+
+    /// Looks at the run of a box that runs in the background for its name now, and the answer it
+    /// gives with that answer's number. A name with no run gets one, started once the run for an
+    /// older name has stopped (that one is stopped here). The store must have a starter.
+    pub(super) fn bg_look(&mut self, node: &Node, def: &Arc<dyn BoxDef>) -> (BgAnswer, u64) {
+        let key = self.names.base(node, def, Level::Full);
+        let mut bg = self.sh.bg.lock().unwrap();
+        let mut begin: Option<Option<Standing>> = None;
+        let answer = match bg.get_mut(&node.id) {
+            Some(e) if e.key == key => {
+                if !e.latest.is_empty() {
+                    BgAnswer::Made(e.latest.clone(), e.revision, e.complete)
+                } else if let Some(m) = &e.error {
+                    BgAnswer::Failed(m.clone())
+                } else if let Some((d, r)) = &e.last {
+                    BgAnswer::Made(d.clone(), *r, false)
+                } else if e.running {
+                    BgAnswer::Working
+                } else {
+                    BgAnswer::Ended
+                }
+            }
+            // An older name: it is stopped, and the new one starts when it has stopped.
+            Some(e) => {
+                let stand = e.stand();
+                if e.running {
+                    e.replaced = true;
+                    e.stop.store(true, Ordering::Relaxed);
+                } else {
+                    begin = Some(stand.clone());
+                }
+                stand.map_or(BgAnswer::Working, |(d, r)| BgAnswer::Made(d, r, false))
+            }
+            None => {
+                begin = Some(None);
+                BgAnswer::Working
+            }
+        };
+        let number = match &answer {
+            BgAnswer::Made(_, r, _) => *r,
+            BgAnswer::Failed(_) => BG_FAILED,
+            BgAnswer::Working => 0,
+            BgAnswer::Ended => BG_ENDED,
+        };
+        let start = begin.map(|last| begin_bg(&mut bg, self.req, node.id, def.name().to_string(), self.frame, key, last));
+        drop(bg);
+        if let (Some(s), Some(starter)) = (start, self.sh.starter.get()) {
+            starter(s);
+        }
+        (answer, number)
+    }
+
+    /// What a box that runs in the background answers with: the result of its run for this name;
+    /// else the last it finished under any name; else nothing yet. A name with no run gets one,
+    /// started once the run for an older name has stopped.
+    fn background(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
+        for input in def.inputs() {
+            if !input.optional && self.req.graph.wires_into(InRef { node: node.id, input: input.key }).is_empty() {
+                return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id })));
+            }
+        }
+        if self.sh.starter.get().is_none() {
+            return self.unrun(node, def);
+        }
+        let expected = self.names.bg_revision(node, def, self.frame);
+        let (answer, number) = self.bg_look(node, def);
+        // Something arrived after the names were worked out: its arrival starts a new pass.
+        if number != expected {
+            return Err(Cancelled);
+        }
+        match answer {
+            BgAnswer::Made(data, _, complete) => {
+                let Some(d) = data.iter().find(|l| l.0 == o.output).map(|l| derive(&l.1, self.lv)) else { return Ok(Err(Miss::Absent(Absent::Failed("It gave no result".into())))) };
+                // A scan or spectrum image is answered from the run each time: kept under every
+                // number it would stay as long as the box.
+                if complete && !Big::takes(&d) {
+                    self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
+                }
+                Ok(Ok(d))
+            }
+            BgAnswer::Failed(m) => self.passes(node, def, m),
+            BgAnswer::Working => Ok(Err(Miss::Absent(Absent::Working))),
+            BgAnswer::Ended => self.unrun(node, def),
         }
     }
 
@@ -484,7 +594,7 @@ impl<'a> Walk<'a> {
             *self.sh.timing.lock().unwrap() = Some((started, expected));
         }
         let note = Mutex::new(None);
-        let on_run = def.runs(&node.v) == Runs::OnRun;
+        let on_run = def.runs(&node.v) != Runs::WithRequest;
         let result = {
             let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(b, v)| Wired { data: b.handed(), v }).collect()).collect();
             let of_file = if self.channels.is_none() { self.file_channels(node.id) } else { None };
@@ -705,7 +815,17 @@ impl<'a> Walk<'a> {
 
     /// A box among `outs` that runs on Run has only a quick result so far.
     pub(super) fn interim(&mut self, outs: &[OutRef]) -> bool {
-        self.boxes(outs).into_iter().any(|(node, def, _)| def.runs(&node.v) == Runs::OnRun && self.names.run_of(node, def).is_some_and(|r| !r.complete))
+        self.boxes(outs).into_iter().any(|(node, def, _)| match def.runs(&node.v) {
+            Runs::OnRun => self.names.run_of(node, def).is_some_and(|r| !r.complete),
+            Runs::Background => {
+                let key = self.names.base(node, def, Level::Full);
+                match self.runs.get(&node.id) {
+                    Some(r) if r.key == key => !r.complete && (r.running || r.revision != 0),
+                    _ => true,
+                }
+            }
+            Runs::WithRequest => false,
+        })
     }
 
     /// How many pixels around a pixel of `o` affect it, through everything behind it: the
@@ -741,7 +861,18 @@ impl<'a> Walk<'a> {
     pub(super) fn states(&mut self, outs: &[OutRef]) -> Vec<BoxState> {
         let mut out = Vec::new();
         for (node, def, its) in self.boxes(outs) {
-            let state = if def.runs(&node.v) == Runs::OnRun {
+            let state = if def.runs(&node.v) == Runs::Background {
+                let key = self.names.base(node, def, Level::Full);
+                let bg = self.sh.bg.lock().unwrap();
+                let run = bg.get(&node.id).filter(|j| j.key == key);
+                let empty = run.is_some_and(|j| j.latest.is_empty());
+                BoxState {
+                    node: node.id,
+                    error: run.and_then(|j| j.error.clone()),
+                    note: run.filter(|j| j.stopped && !j.running).map(|_| "Stopped".to_string()),
+                    passed: def.main_input().is_some() && run.is_some_and(|j| empty && (j.error.is_some() || (!j.running && j.last.is_none()))),
+                }
+            } else if def.runs(&node.v) == Runs::OnRun {
                 let error = self.sh.jobs.lock().unwrap().get(&node.id).and_then(|j| j.error.clone());
                 BoxState { node: node.id, error, note: None, passed: self.names.run_of(node, def).is_none() }
             } else {

@@ -260,11 +260,14 @@ fn sync_runs(sh: &Shared, req: &Req) {
 /// thread of its own.
 fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result<(), Cancelled> {
     let Some((node, def)) = req.boxed(id) else { return Ok(()) };
+    if node.on && def.runs(&node.v) == Runs::Background && req.kind(id) == Frames::Each {
+        return restart_bg(sh, req, id);
+    }
     if !node.on || def.runs(&node.v) != Runs::OnRun || req.kind(id) != Frames::Each {
         return Ok(());
     }
     let frame = req.frame_of(id);
-    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
+    let runs = sh.kept.ran();
     // Every output of the box that anything asked for has behind it.
     let mut behind = Vec::new();
     for p in &req.pictures {
@@ -319,6 +322,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             stage: stage.clone(),
             error: None,
             started: Instant::now(),
+            label: def.name().to_string(),
         });
         (report, progress, stage)
     };
@@ -389,6 +393,157 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
     Ok(())
 }
 
+/// Every box that runs in the background behind what the request asks for has a run for its
+/// name, or is stopped for the new one: a result made from what stood in is kept under its own
+/// name, so a walk may never reach the box.
+fn ensure_bg(sh: &Arc<Shared>, req: &Arc<Req>, stop: &Stop) -> Result<(), Cancelled> {
+    if sh.kept.starter.get().is_none() {
+        return Ok(());
+    }
+    let runs = sh.kept.ran();
+    let mut asked: Vec<(usize, Vec<OutRef>)> = req.pictures.iter().map(|p| (p.frame, Plan::of(req, p).all)).collect();
+    for (o, frame, _) in &req.small {
+        let mut behind = Vec::new();
+        req.behind(o, &mut behind);
+        asked.push((*frame, behind));
+    }
+    for (frame, outs) in &asked {
+        let mut walk = Walk::new(&sh.kept, req, *frame, Level::Full, stop, &runs, outs);
+        for (node, def, _) in walk.boxes(outs) {
+            if def.runs(&node.v) == Runs::Background && req.kind(node.id) == Frames::Each && def.inputs().iter().all(|i| i.optional || !req.graph.wires_into(InRef { node: node.id, input: i.key }).is_empty()) {
+                walk.bg_look(node, def);
+            }
+        }
+        stop.check()?;
+    }
+    Ok(())
+}
+
+/// Start the run of a box that runs in the background again, if none is running for it: for a
+/// box the user stopped, or to run it afresh.
+fn restart_bg(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId) -> Result<(), Cancelled> {
+    let Some((node, def)) = req.boxed(id) else { return Ok(()) };
+    if def.inputs().iter().any(|i| !i.optional && req.graph.wires_into(InRef { node: id, input: i.key }).is_empty()) {
+        return Ok(());
+    }
+    let frame = req.frame_of(id);
+    let runs = sh.kept.ran();
+    let key = Names::new(req, frame, Some(&runs)).base(node, def, Level::Full);
+    let start = {
+        let mut bg = sh.kept.bg.lock().unwrap();
+        if bg.get(&id).is_some_and(|e| e.running) {
+            return Ok(());
+        }
+        let last = bg.get(&id).and_then(|e| e.stand());
+        begin_bg(&mut bg, req, id, def.name().to_string(), frame, key, last)
+    };
+    start_bg(sh, start);
+    Ok(())
+}
+
+/// What a run in the background has done, as a line in the list of work going on.
+pub(super) fn bar_of(label: &str, queued: bool, progress: &AtomicU32, stage: &Mutex<Option<String>>, stop: &Arc<AtomicBool>) -> crate::task::Bar {
+    let said = stage.lock().unwrap().clone();
+    let (frac, what) = match (queued, said) {
+        (true, _) => (-1.0, format!("{label}: Waiting")),
+        (false, Some(s)) => (progress.load(Ordering::Relaxed) as f32 / 1000.0, format!("{label}: {s}")),
+        (false, None) => (progress.load(Ordering::Relaxed) as f32 / 1000.0, label.to_string()),
+    };
+    crate::task::Bar { frac, what, stop: Some(stop.clone()) }
+}
+
+/// A run of a box in the background ends: it is no longer running, stopped by the user if its
+/// stop was set and the box was not given a new name, and failed with `error` unless it was
+/// stopped before it had anything.
+fn end_bg(sh: &Shared, id: BoxId, flag: &Arc<AtomicBool>, error: Option<String>) {
+    let stale = flag.load(Ordering::Relaxed);
+    if let Some(j) = sh.kept.bg.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, flag)) {
+        j.running = false;
+        j.queued = false;
+        j.stopped = stale && !j.replaced;
+        if !(stale && j.latest.is_empty()) {
+            j.error = error;
+        }
+    }
+    sh.m.lock().unwrap().dirty = true;
+    sh.cv.notify_all();
+    (sh.wake)();
+}
+
+/// Run a box in the background on a thread of its own: its inputs at full size, then its turn,
+/// then the box. Its results go into its entry in the table as it hands them over.
+pub(super) fn start_bg(sh: &Arc<Shared>, s: BgStart) {
+    let sh2 = sh.clone();
+    std::thread::Builder::new()
+        .name("background box".into())
+        .spawn(move || {
+            crate::background_priority(1);
+            let BgStart { req, id, frame, flag, report, progress, stage, label } = s;
+            let st = Stop::flag(flag.clone());
+            let Some((node, def)) = req.boxed(id) else { return end_bg(&sh2, id, &flag, None) };
+            let runs = sh2.kept.ran();
+            let mut behind = Vec::new();
+            for i in def.inputs() {
+                for w in req.graph.wires_into(InRef { node: id, input: i.key }) {
+                    req.behind(&w.from, &mut behind);
+                }
+            }
+            let home_file = req.homes(&behind, frame).first().map(|h| h.0);
+            // What is wired into it, at full size. Not there yet (an input that runs in the
+            // background too): it ends, and starts again when its name has changed with that one.
+            let (brought, channels) = {
+                let mut walk = Walk::bare(&sh2.kept, &req, frame, Level::Full, &st, &runs, &behind);
+                let got = walk.inputs(node, def, false);
+                let channels = walk.file_channels(id);
+                match got {
+                    Ok(Ok(b)) => (b.into_iter().map(|wires| wires.into_iter().filter_map(|(b, v)| if let Brought::One(d) = b { Some((d, v)) } else { None }).collect()).collect::<Vec<Vec<(Data, Params)>>>(), channels),
+                    _ => return end_bg(&sh2, id, &flag, None),
+                }
+            };
+            let feeds: Vec<Vec<Feed>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Feed { shape: shape_of(d), v: v.clone() }).collect()).collect();
+            let outs: Vec<String> = def.outputs(&node.v, &feeds).into_iter().map(|d| d.key).collect();
+            let wanted = vec![true; outs.len()];
+            // Its turn: one heavy job at a time. Stopped or replaced while it waits, it never runs.
+            let turn = sh2.queue.enter(crate::lanes::Ticket { file: home_file, quick: false, bulk: false, beside: false, label, stop: st.clone() });
+            let Ok(_turn) = turn else { return end_bg(&sh2, id, &flag, None) };
+            if let Some(j) = sh2.kept.bg.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                j.queued = false;
+            }
+            (sh2.wake)();
+            let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Wired { data: In::One(d.clone()), v }).collect()).collect();
+            let channels: &dyn Channels = channels.as_ref().map_or(&NoChannels, |c| c);
+            let (slot, room) = (sh2.kept.slot(id), |n: u64| sh2.kept.fits(n));
+            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels, kept: &slot, room: &room };
+            // What the box hands over, into its entry: unless a newer run has replaced it.
+            let take = |made: Made, complete: bool, only_new: bool| {
+                if let Some(j) = sh2.kept.bg.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                    let mut any = false;
+                    for (k, d) in outs.iter().zip(made) {
+                        let Some(d) = d else { continue };
+                        match j.latest.iter_mut().find(|l| l.0 == *k) {
+                            Some(l) if only_new && same_data(&l.1, &d) => continue,
+                            Some(l) => l.1 = d,
+                            None => j.latest.push((k.clone(), d)),
+                        }
+                        any = true;
+                    }
+                    if any {
+                        j.complete = complete;
+                        j.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                sh2.m.lock().unwrap().dirty = true;
+                sh2.cv.notify_all();
+                (sh2.wake)();
+            };
+            let res = guarded(|| sh2.install_heavy(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
+            // What it returns is its result, if that is not what it last handed over.
+            let res = res.map(|made| take(made, true, true));
+            end_bg(&sh2, id, &flag, if let Err(FilterError::Msg(m)) = res { Some(m) } else { None });
+        })
+        .unwrap();
+}
+
 /// The small pictures of a request: each from a reduced copy where it can be.
 fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop) -> Result<Vec<(OutRef, u64, Image)>, Cancelled> {
     let mut made = Vec::new();
@@ -412,6 +567,7 @@ fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, 
 pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<BoxId>) -> Result<(), Cancelled> {
     let stop = Stop::generation(sh.generation.clone(), gen_id);
     sync_runs(sh, req);
+    sh.kept.sweep_bg(req);
     for (n, id) in starts.iter().enumerate() {
         if start_run(sh, req, *id, &stop).is_err() {
             // Overtaken by a newer request: start it from that one.
@@ -421,7 +577,8 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
             return Err(Cancelled);
         }
     }
-    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
+    ensure_bg(sh, req, &stop)?;
+    let runs = sh.kept.ran();
     let plans: Vec<Plan> = req.pictures.iter().map(|p| Plan::of(req, p)).collect();
     let mut sent = Sent::default();
     // The pictures still to work out at full size, and whether any had a quick result first.
@@ -492,7 +649,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
 /// that the view doesn't stay on "working".
 fn show_after_crash(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64) {
     sh.busy_full.store(false, Ordering::Relaxed);
-    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
+    let runs = sh.kept.ran();
     let mut sent = Sent::default();
     for (pi, p) in req.pictures.iter().enumerate() {
         let mut names = Names::new(req, p.frame, Some(&runs));

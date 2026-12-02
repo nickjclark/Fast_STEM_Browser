@@ -223,10 +223,20 @@ pub(super) struct Ran {
     pub(super) key: u64,
     pub(super) revision: u64,
     pub(super) complete: bool,
+    /// For a box that runs in the background: the number of the result that stands in for a name
+    /// with none, whether the run failed, and whether it is working.
+    pub(super) stand: u64,
+    pub(super) failed: bool,
+    pub(super) running: bool,
 }
 
+/// What a box that runs in the background is named by while it has failed, or has ended with
+/// nothing (the numbers of results begin at 1).
+pub(super) const BG_FAILED: u64 = u64::MAX - 2;
+pub(super) const BG_ENDED: u64 = u64::MAX - 1;
+
 pub(super) fn snapshot(jobs: &HashMap<BoxId, RunJob>) -> HashMap<BoxId, Ran> {
-    jobs.iter().filter(|(_, j)| !j.latest.is_empty()).map(|(id, j)| (*id, Ran { key: j.key, revision: j.revision, complete: j.complete })).collect()
+    jobs.iter().filter(|(_, j)| !j.latest.is_empty()).map(|(id, j)| (*id, Ran { key: j.key, revision: j.revision, complete: j.complete, stand: 0, failed: false, running: j.running })).collect()
 }
 
 /// The names of results: numbers made from what produces them.
@@ -316,11 +326,37 @@ impl<'a> Names<'a> {
 
     /// A box's name with, for a box that runs on Run, its own number and its run's.
     fn with_run(&mut self, k: u64, node: &Node, def: &Arc<dyn BoxDef>, frame: Option<usize>) -> u64 {
-        if def.runs(&node.v) != Runs::OnRun {
+        let way = def.runs(&node.v);
+        if way == Runs::WithRequest {
             return k;
         }
-        let revision = if self.inline { u64::MAX } else { frame.and_then(|f| self.run_at(node, def, f)).map_or(0, |r| r.revision) };
+        let revision = match (self.inline, way, frame) {
+            (true, _, _) => u64::MAX,
+            (_, Runs::OnRun, f) => f.and_then(|f| self.run_at(node, def, f)).map_or(0, |r| r.revision),
+            (_, _, Some(f)) => self.bg_revision(node, def, f),
+            (_, _, None) => 0,
+        };
         h((k, node.id.0, revision))
+    }
+
+    /// The number of the result a box that runs in the background answers with for its name now:
+    /// its own latest, else what stands in from an earlier name, else 0.
+    pub(super) fn bg_revision(&mut self, node: &Node, def: &Arc<dyn BoxDef>, frame: usize) -> u64 {
+        let key = self.base_at(node, def, Level::Full, Some(frame));
+        let Some(r) = self.runs.and_then(|m| m.get(&node.id)).copied() else { return 0 };
+        if r.key != key {
+            r.stand
+        } else if r.revision != 0 {
+            r.revision
+        } else if r.failed {
+            BG_FAILED
+        } else if r.stand != 0 {
+            r.stand
+        } else if r.running {
+            0
+        } else {
+            BG_ENDED
+        }
     }
 
     /// A box's name without its output or its run: its kind, settings and what is wired in.
