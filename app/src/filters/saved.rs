@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use fsb_engine::layers::{Filter, ImageInfo, Kind, Layer, Registry, Value};
+use fsb_engine::graph::{value_from, value_json};
+use fsb_engine::layers::{Filter, ImageInfo, Layer, Registry, Value};
 use serde_json::json;
 
 use super::LayerPanel;
@@ -26,42 +27,6 @@ pub(crate) struct Waiting {
     pub file: PathBuf,
     /// As saved, to write back unchanged until they are put back.
     pub raw: Json,
-}
-
-fn value_json(v: &Value) -> Json {
-    match v {
-        Value::Num(x) if x.is_nan() => json!("auto"),
-        Value::Num(x) => json!(x),
-        Value::Choice(c) => json!({ "choice": c }),
-        Value::Weights(w) => json!({ "weights": w }),
-    }
-}
-
-/// A saved setting, if it is one the filter takes now.
-fn value_from(j: &Json, kind: &Kind, default: &Value) -> Option<Value> {
-    let v = match default {
-        Value::Num(_) if j.as_str() == Some("auto") => Value::Num(f64::NAN),
-        Value::Num(_) => Value::Num(j.as_f64()?),
-        Value::Choice(_) => Value::Choice(usize::try_from(j["choice"].as_u64()?).ok()?),
-        Value::Weights(d) => {
-            let w: Vec<f64> = j["weights"].as_array()?.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
-            // Picked points are any number; weights are one per channel.
-            if !matches!(kind, Kind::Points) && w.len() != d.len() {
-                return None;
-            }
-            Value::Weights(w)
-        }
-    };
-    let fits = match (kind, &v) {
-        (Kind::Num { min, max, .. } | Kind::Typed { min, max, .. }, Value::Num(x)) => (*min..=*max).contains(x),
-        (Kind::Auto { min, max, .. }, Value::Num(x)) => x.is_nan() || (*min..=*max).contains(x),
-        (Kind::Choice(names), Value::Choice(c)) => *c < names.len(),
-        (Kind::Flags(names), Value::Choice(c)) => *c >> names.len() == 0,
-        (Kind::Level, Value::Choice(_)) => true,
-        (Kind::Weights | Kind::Points, Value::Weights(_)) => true,
-        _ => false,
-    };
-    fits.then_some(v)
 }
 
 /// Where Noise2Void models kept with the remembered layers go: beside the settings file.
