@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, DataKind, FileId, FileSpec, Files, Graph, Image, OnScreen, OutRef, OutputDef, Picture, Request, Results, Shape, Shown, Values};
-use fsb_engine::layers::engine::display_stats;
+use fsb_engine::contrast::display_stats;
 use fsb_engine::layers::{self, ImageInfo, Layer, Plane, SlowReport};
 
 pub use fsb_engine::graph::DEFAULT_BUDGET;
@@ -200,6 +200,38 @@ struct Sent {
 
 /// How many requests are kept: those not yet answered differ only in what they compare.
 const SENT_KEPT: usize = 8;
+
+/// A file at `path` whose channel `info.channel` the caller holds: `frames` frames one after
+/// another in `data`, each like `info`. Any other channel is read from the file.
+pub fn held_file(path: &std::path::Path, info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>) -> (FileId, String, Arc<dyn Files>) {
+    let file = FileId { key: 1, path: path.to_path_buf(), version: 0 };
+    let keys = graph::keys_for(&info.channels, info.channel + 1);
+    let mut disk = graph::OnDisk::new().reading_ahead();
+    disk.tell_like(&file, &keys, info, frames);
+    disk.hold_series(&file, &keys[info.channel], info.w, info.h, data);
+    (file, keys[info.channel].clone(), Arc::new(disk))
+}
+
+/// A list of layers on every frame of a series held in `data`, as a job for the background video
+/// run.
+pub fn video_job(path: &std::path::Path, info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>, layers: &[Layer]) -> fsb_engine::layers::video::VideoJob {
+    let (file, key, files) = held_file(path, info, frames, data);
+    let (graph, out) = Graph::of_list(FileSpec::Follow, &key, layers);
+    fsb_engine::layers::video::VideoJob { graph: Arc::new(graph), files, file, out, frames }
+}
+
+/// A list of layers on one image, worked out now: the result and the first layer that failed.
+/// With `stop_at_failure` nothing runs after a failure.
+pub fn run_list(plane: Plane, info: &ImageInfo, layers: &[Layer], run_slow: bool, stop_at_failure: bool) -> (Vec<f32>, Option<fsb_engine::layers::video::LayerFailure>) {
+    let info = ImageInfo { w: plane.w, h: plane.h, channels: if info.channels.is_empty() { vec!["image".into()] } else { info.channels.clone() }, ..info.clone() };
+    let (file, key, files) = held_file(std::path::Path::new(""), &info, 1, Arc::new(plane.data.to_vec()));
+    let (graph, out) = Graph::of_list(FileSpec::Fixed(file), &key, layers);
+    let (result, failure) = fsb_engine::layers::video::process_output(&Arc::new(graph), &files, None, &out, 0, None, &fsb_engine::layers::Stop::never(), run_slow, stop_at_failure).unwrap();
+    match result {
+        Ok(image) => (image.data.to_vec(), failure),
+        Err(absent) => (plane.data.to_vec(), failure.or(Some(fsb_engine::layers::video::LayerFailure { layer: "Filters".into(), message: format!("{absent:?}") }))),
+    }
+}
 
 pub struct Engine {
     graph: graph::Engine,

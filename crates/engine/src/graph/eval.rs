@@ -34,7 +34,7 @@ use super::ask::{Absent, Asked, BoxState, Picture, Request, Results, RunStatus, 
 use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
 use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
-use crate::layers::engine::display_stats;
+use crate::contrast::display_stats;
 use crate::layers::{Cancelled, Channels, FilterError, ImageInfo, NoChannels, Params, Plane, Quality, SlowReport, Stop, WeakData, dsp, guarded, hash_params};
 
 /// Images up to this many pixels skip the quick result: the full one is about as quick.
@@ -746,6 +746,14 @@ static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 /// boxes, settings, wires and files behind the same asks, whatever the part on screen.
 pub fn content_of(r: Request) -> u64 {
     Req::new(r).content
+}
+
+/// What identifies one output of a graph on a file, whatever frame: the content number of a
+/// request for that output alone, named at the first frame. The background video run goes by it,
+/// and so does whatever hands it a frame worked out elsewhere.
+pub fn output_content(graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef) -> u64 {
+    let picture = Picture { asks: vec![Asked::Output(out.clone())], frame: 0, on_screen: None };
+    content_of(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: vec![picture], small: Vec::new(), settled: true })
 }
 
 impl Engine {

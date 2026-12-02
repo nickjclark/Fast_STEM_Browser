@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use list_engine::{Engine, Published, Source};
-use fsb_engine::layers::video::{Video, VideoSource};
+use fsb_engine::layers::video::{Video, VideoJob};
 use fsb_engine::layers::*;
 
 const W: usize = 8;
@@ -109,14 +109,14 @@ fn a_crashing_slow_layer_stops_with_an_error() {
     assert_eq!(wait(&e, &src, &good).plane.data[0], 11.0);
 }
 
-fn video(n: usize) -> Arc<VideoSource> {
-    Arc::new(VideoSource { file: (70 + n as u64, 0), info: info(), nframes: n, data: Arc::new(vec![10.0; n * W * H]), path: PathBuf::new() })
+fn video(n: usize, layers: &[Layer]) -> VideoJob {
+    list_engine::video_job(std::path::Path::new(""), &info(), n, Arc::new(vec![10.0; n * W * H]), layers)
 }
 
 #[test]
 fn a_crash_on_a_video_frame_is_reported_and_processing_carries_on() {
     let v = Video::new(1, 1 << 22, Box::new(|| {}));
-    v.start(video(3), &[layer(true, false)], 0, 1, false);
+    v.start(video(3, &[layer(true, false)]), 0, false);
     let t = Instant::now();
     while !v.status().is_some_and(|s| s.finished) {
         assert!(t.elapsed() < Duration::from_secs(15), "the video thread stopped");
@@ -125,7 +125,7 @@ fn a_crash_on_a_video_frame_is_reported_and_processing_carries_on() {
     assert!(v.frame(0).is_some(), "the frame is still shown");
     assert!(v.finished_frame(0).is_none(), "but never saved as processed");
     assert!(v.status().unwrap().error.is_some_and(|m| m.contains("crashed")));
-    v.start(video(2), &[layer(false, false)], 0, 2, false);
+    v.start(video(2, &[layer(false, false)]), 0, false);
     let t = Instant::now();
     while !v.status().is_some_and(|s| s.finished) {
         assert!(t.elapsed() < Duration::from_secs(15), "the video thread stopped");

@@ -128,7 +128,7 @@ impl App {
             (v.from, v.to) = (1, total.map_or(1, |t| t.1));
         }
         let n = total.map_or(1, |t| t.1);
-        let on = self.shown.as_ref().map(|s| self.layers.current_layers(s.key, s.channel).iter().filter(|l| l.on).count()).unwrap_or(0);
+        let on = self.shown.as_ref().and_then(|s| self.layers.points((s.key, s.channel))).map_or(0, |p| p.len() - 1);
         let unit = self.shown.as_ref().is_some_and(|s| s.meta.scale.is_some());
         let mut open = true;
         let mut save = false;
@@ -244,7 +244,7 @@ impl App {
         };
         let v = &self.video_out;
         let o = v.options();
-        let processed = v.filtered && c.layers().iter().any(|l| l.on);
+        let processed = v.filtered && c.filters_on() > 0;
         let r = video_request(&c, processed, v.scale_bar);
         let stem = c.file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
         let tail = if processed { "_processed" } else { "" };

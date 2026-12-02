@@ -20,6 +20,7 @@ pub fn tune_memory() {
 }
 
 pub mod columns;
+pub mod contrast;
 pub mod export;
 pub mod fft;
 pub mod formats;

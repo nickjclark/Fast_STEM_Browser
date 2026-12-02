@@ -25,7 +25,7 @@ pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
         return c.clone();
     }
     let (lo, hi) = match t.range {
-        Some([a, b]) => (a, if b > a { b } else { fsb_engine::layers::engine::flat_top(a) }),
+        Some([a, b]) => (a, if b > a { b } else { fsb_engine::contrast::flat_top(a) }),
         None => {
             let m = t.data.iter().filter(|v| v.is_finite()).fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
             (-m, m)

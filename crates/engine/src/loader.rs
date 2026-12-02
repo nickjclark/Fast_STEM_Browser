@@ -54,7 +54,7 @@ impl Loaded {
     }
 
     pub fn percentile(&self, p: f64) -> f32 {
-        crate::layers::engine::percentile(&self.sorted, p)
+        crate::contrast::percentile(&self.sorted, p)
     }
     pub fn bytes(&self) -> usize {
         self.data.len() * 4
@@ -223,7 +223,7 @@ fn load(key: u64, channel: usize, path: PathBuf, all: bool, shown: bool, progres
 pub fn loaded_from(key: u64, channel: usize, path: PathBuf, meta: ThumbMeta, data: Vec<f32>, nframes: usize, version: u64) -> Loaded {
     let (w, h) = (meta.w, meta.h);
     let t = Instant::now();
-    let (sorted, hist, (lo, hi)) = crate::layers::engine::display_stats(&data, 1 << 18);
+    let (sorted, hist, (lo, hi)) = crate::contrast::display_stats(&data, 1 << 18);
     let stats_ms = t.elapsed().as_secs_f64() * 1e3;
     let (small, small_wh) = shrink4(&data, w, h, nframes);
     Loaded { key, channel, path, meta, data: Arc::new(data), nframes, complete: true, shown_now: true, small, small_wh, sorted, hist, hist_range: (lo, hi), read_ms: 0.0, stats_ms, version }

@@ -258,7 +258,7 @@ impl App {
             self.say_if_still_reading();
             return;
         };
-        let what = if capture.layers().iter().any(|l| l.on) { What::Processed } else { What::Original };
+        let what = if capture.filters_on() > 0 { What::Processed } else { What::Original };
         self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
     }
 
@@ -551,7 +551,7 @@ impl App {
         // The options.
         if let Some(mut d) = self.save.dialog.take() {
             let (mut go, mut close) = (false, false);
-            let active = d.capture.layers().iter().any(|l| l.on);
+            let active = d.capture.filters_on() > 0;
             let (nf, nch) = (d.capture.total_frames, d.capture.info.channels.len().max(1));
             let file_name = d.capture.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let channel_name = d.capture.info.channels.get(d.capture.channel).filter(|_| nch > 1).cloned();

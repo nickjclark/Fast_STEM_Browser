@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use list_engine::{Engine, Probe, Published, Source};
-use fsb_engine::layers::video::process_plane;
 use fsb_engine::layers::*;
 
 /// Bins 2 x 2: half the size, twice the pixel size.
@@ -113,7 +112,7 @@ fn every_layer_after_a_bin_is_told_the_new_size_and_pixel_size() {
     let sizes: Vec<(usize, usize, f64)> = infos(&layers, &i).iter().map(|x| (x.w, x.h, x.px_len())).collect();
     assert_eq!(sizes, [(64, 48, 0.1), (64, 48, 0.1), (32, 24, 0.2), (32, 24, 0.2)]);
     // Frame by frame, as for video and saving.
-    let (d, failure) = process_plane(Plane::new(64, 48, vec![1.0; 64 * 48]), &i, &layers, &NoChannels, &Stop::never(), false, true).unwrap();
+    let (d, failure) = list_engine::run_list(Plane::new(64, 48, vec![1.0; 64 * 48]), &i, &layers, false, true);
     assert!(failure.is_none());
     assert_eq!(d.len(), 32 * 24);
     assert_eq!(d[0], 32.0 * 1000.0 + 200.0);
@@ -121,7 +120,7 @@ fn every_layer_after_a_bin_is_told_the_new_size_and_pixel_size() {
     let mut off = layers.clone();
     off[1].on = false;
     assert_eq!(infos(&off, &i).last().unwrap().w, 64);
-    let (d, _) = process_plane(Plane::new(64, 48, vec![1.0; 64 * 48]), &i, &off, &NoChannels, &Stop::never(), false, true).unwrap();
+    let (d, _) = list_engine::run_list(Plane::new(64, 48, vec![1.0; 64 * 48]), &i, &off, false, true);
     assert_eq!((d.len(), d[0]), (64 * 48, 64.0 * 1000.0 + 100.0));
 }
 
@@ -129,7 +128,7 @@ fn every_layer_after_a_bin_is_told_the_new_size_and_pixel_size() {
 fn a_layer_that_gives_another_size_than_it_said_fails() {
     let i = info(16, 16);
     let layers = stack(vec![Arc::new(Liar)], &i);
-    let (_, failure) = process_plane(Plane::new(16, 16, vec![1.0; 256]), &i, &layers, &NoChannels, &Stop::never(), false, true).unwrap();
+    let (_, failure) = list_engine::run_list(Plane::new(16, 16, vec![1.0; 256]), &i, &layers, false, true);
     assert!(failure.is_some_and(|f| f.message.contains("3 x 1")));
 }
 

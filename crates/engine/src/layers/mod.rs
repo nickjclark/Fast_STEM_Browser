@@ -6,7 +6,6 @@
 
 pub mod bragg;
 pub mod dsp;
-pub mod engine;
 
 /// A filter's result, if it is one value per pixel of a `w` x `h` image. Otherwise its own
 /// error: taken as it is, it would fail the whole stack and be blamed on the first layer.
@@ -860,10 +859,6 @@ impl Layer {
     pub fn new(filter: Arc<dyn Filter>, info: &ImageInfo) -> Self {
         let params = filter.params(info).into_iter().map(|d| d.default).collect();
         Layer { id: NEXT_LAYER.fetch_add(1, Ordering::Relaxed), filter, params, on: true }
-    }
-    pub(crate) fn hash_settings<H: Hasher>(&self, s: &mut H) {
-        self.filter.id().hash(s);
-        hash_params(&self.params, s);
     }
 }
 

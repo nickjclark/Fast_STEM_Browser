@@ -9,7 +9,7 @@ use std::time::Instant;
 use fsb_engine::graph::{BoxId, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::filters::{show_len, show_period};
-use fsb_engine::layers::video::{self, Video, VideoSource};
+use fsb_engine::layers::video::{self, Video};
 use fsb_engine::layers::{self, Filter, ImageInfo, Kind, Layer, LayerView, OpensOn, ParamDef, Params, Plane, Plot, Registry, Stack, Unit, Value, ViewKind, pca_layer};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -126,7 +126,7 @@ pub struct Stats {
 
 impl Stats {
     pub fn percentile(&self, p: f64) -> f32 {
-        fsb_engine::layers::engine::percentile(&self.sorted, p)
+        fsb_engine::contrast::percentile(&self.sorted, p)
     }
     /// The percentile of a value.
     pub fn percent_of(&self, v: f32) -> f32 {
@@ -203,18 +203,18 @@ pub struct LayerPanel {
     start_view: Option<String>,
     /// Processes whole videos in the background.
     video: Video,
-    /// The stack the background run is for.
+    /// The background run's key: the list's end on every frame of the file (`Asking::whole`).
     video_key: Option<u64>,
     video_frame: Option<VideoFrame>,
     video_version: u64,
     /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
     source_stale: bool,
-    /// Slow layers to start at the next chance.
-    slow_want: HashSet<u64>,
-    /// The request each slow layer was last started for, and on which frame.
-    slow_issued: HashMap<u64, u64>,
-    slow_frame: HashMap<u64, usize>,
-    /// The stack the user asked to run on the whole video.
+    /// Boxes that run on Run to start at the next chance.
+    slow_want: HashSet<BoxId>,
+    /// The request each such box was last started for, and on which frame.
+    slow_issued: HashMap<BoxId, u64>,
+    slow_frame: HashMap<BoxId, usize>,
+    /// The key of the run the user asked for on the whole video (`Asking::whole`).
     whole: Option<u64>,
     /// Each image's result size and pixel size when last seen: measurements made before a crop,
     /// bin or rotate changed them are dropped.
@@ -723,7 +723,7 @@ impl LayerPanel {
             return false;
         }
         let waiting = slow.iter().any(|l| {
-            self.slow_want.contains(&l.id) || (self.slow_frame.get(&l.id) == Some(&src.id.2) && !self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running))
+            self.slow_want.contains(&BoxId(l.id)) || (self.slow_frame.get(&BoxId(l.id)) == Some(&src.id.2) && !self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running))
         });
         waiting || self.full.as_ref().is_none_or(|f| self.result_key(src).is_none_or(|key| f.key != key | RESULT_BIT))
     }
@@ -796,7 +796,7 @@ impl LayerPanel {
         if Self::changes_size(layers, &src) {
             return false;
         }
-        !layers.iter().any(|l| l.on && l.filter.slow()) || self.whole == Some(video::stack_key(file, layers))
+        !layers.iter().any(|l| l.on && l.filter.slow()) || self.whole.is_some_and(|w| self.whole_key(file) == Some(w))
     }
 
     /// Stop the background run and forget its frames.
@@ -840,7 +840,7 @@ impl LayerPanel {
     /// What the first of the lowest `upto` layers with something to say about its slow run says.
     fn slow_note_upto(&self, upto: usize) -> Option<String> {
         let st = self.active_stack()?;
-        st.layers.iter().filter(|l| l.on).take(upto).filter(|l| l.filter.slow()).find_map(|l| slow_note(l.filter.name(), self.engine.run_status(BoxId(l.id)), self.slow_want.contains(&l.id)))
+        st.layers.iter().filter(|l| l.on).take(upto).filter(|l| l.filter.slow()).find_map(|l| slow_note(l.filter.name(), self.engine.run_status(BoxId(l.id)), self.slow_want.contains(&BoxId(l.id))))
     }
 
     /// What a comparison's label should add for this version: that it is waiting, is a quick
@@ -1060,7 +1060,7 @@ impl App {
                 let lid = self.layers.add_row((id.0, id.1), layer);
                 self.layers.selected = Some(lid);
                 if slow {
-                    self.layers.slow_want.insert(lid);
+                    self.layers.slow_want.insert(BoxId(lid));
                 }
             }
             self.layers.dirty = true;
@@ -1074,7 +1074,7 @@ impl App {
                     self.layers.begin_list((id.0, id.1));
                     for l in list {
                         if l.on && l.filter.slow() {
-                            self.layers.slow_want.insert(l.id);
+                            self.layers.slow_want.insert(BoxId(l.id));
                         }
                         self.layers.add_row((id.0, id.1), l);
                     }
@@ -1157,26 +1157,26 @@ impl App {
         let has_slow = stack.iter().any(|l| l.on && l.filter.slow());
         // What a request for this image's rows as they are now is identified by.
         let content = if active > 0 { p.asking(&src).map(|a| a.plain()) } else { None };
-        if !passing && !p.dragging_slider && !(has_slow && p.whole == Some(video::stack_key((id.0, id.1), &stack))) {
+        if !passing && !p.dragging_slider && !(has_slow && p.whole.is_some_and(|w| p.whole_key((id.0, id.1)) == Some(w))) {
             // Keep a slow layer's result in step with its settings and the layers below it, on
             // the frame it was run on. It never starts by itself on another frame.
             // Slow layers that came with this image's copy start once it has stayed on screen.
             let now = Instant::now();
             let engine = &p.engine;
             for l in p.follow.slow_due((id.0, id.1), &stack, now, &|l| engine.run_status(BoxId(l)).is_some_and(|x| x.complete)) {
-                p.slow_want.insert(l);
+                p.slow_want.insert(BoxId(l));
             }
             if let Some(wait) = p.follow.slow_wait(&stack, now) {
                 ctx.request_repaint_after(wait);
             }
             for l in stack.iter().filter(|l| l.on && l.filter.slow()) {
-                let want = p.slow_want.remove(&l.id);
+                let want = p.slow_want.remove(&BoxId(l.id));
                 let Some(content) = content else { continue };
-                let follow = p.slow_frame.get(&l.id) == Some(&f) && p.slow_issued.get(&l.id) != Some(&content);
+                let follow = p.slow_frame.get(&BoxId(l.id)) == Some(&f) && p.slow_issued.get(&BoxId(l.id)) != Some(&content);
                 if want || follow {
                     p.engine.run(BoxId(l.id));
-                    p.slow_issued.insert(l.id, content);
-                    p.slow_frame.insert(l.id, f);
+                    p.slow_issued.insert(BoxId(l.id), content);
+                    p.slow_frame.insert(BoxId(l.id), f);
                 }
             }
         }
@@ -1185,14 +1185,14 @@ impl App {
         } else if s.nframes > 1 && s.complete && active > 0 && p.runs_as_video((id.0, id.1), &stack) && p.video_key.is_none() && p.follow.video_waits(Instant::now()) {
             ctx.request_repaint_after(follow::VIDEO_QUIET);
         } else if s.nframes > 1 && s.complete && active > 0 && p.runs_as_video((id.0, id.1), &stack) {
-            let key = video::stack_key((id.0, id.1), &stack);
+            let key = p.whole_key((id.0, id.1));
             if p.dragging_slider {
                 p.stop_video();
-            } else if p.video_key != Some(key) {
+            } else if key.is_some() && p.video_key != key {
                 p.stop_video();
-                let vs = VideoSource { file: (id.0, id.1), info: src.info.clone(), nframes: s.nframes, data: s.data.clone(), path: s.path.clone() };
-                p.video.start(Arc::new(vs), &stack, f, key, has_slow);
-                p.video_key = Some(key);
+                if let Some(job) = p.video_job(&src, s.data.clone(), s.nframes) {
+                    p.video_key = Some(p.video.start(job, f, has_slow));
+                }
             }
             if p.video_key.is_some() {
                 p.video.set_focus(f);
@@ -1363,7 +1363,7 @@ impl App {
         self.layers.dirty = true;
         if slow {
             // One click gives a fully automatic result, on the current frame.
-            self.layers.slow_want.insert(id);
+            self.layers.slow_want.insert(BoxId(id));
         }
         true
     }
@@ -1391,7 +1391,7 @@ impl App {
         self.layers.set_selection(vec![id]);
         self.layers.before = false;
         self.layers.dirty = true;
-        self.layers.slow_want.insert(id);
+        self.layers.slow_want.insert(BoxId(id));
         true
     }
 
@@ -1412,7 +1412,7 @@ impl App {
             self.layers.cmp.mode = ViewMode::Layer(v.kind);
         }
         if f.slow() {
-            self.layers.slow_want.insert(id);
+            self.layers.slow_want.insert(BoxId(id));
         }
     }
 
@@ -1663,9 +1663,8 @@ impl LayerPanel {
         let (mut changed, mut released) = (false, false);
         let status = self.engine.run_status(BoxId(id));
         let detail = self.engine.run_detail(BoxId(id));
-        let layers = self.list(k).layers.clone();
-        let stack_key = video::stack_key(k, &layers);
-        let whole = self.whole == Some(stack_key);
+        let whole_key = self.whole_key(k);
+        let whole = whole_key.is_some() && self.whole == whole_key;
         ui.add_space(3.0);
         let running = status.as_ref().is_some_and(|x| x.running && x.current);
         if !with_run {
@@ -1682,8 +1681,8 @@ impl LayerPanel {
             ui.horizontal(|ui| {
                 let label = if frames > 1 { format!("Run on frame {}", frame + 1) } else { "Run".to_string() };
                 if ui.small_button(label).clicked() {
-                    self.slow_issued.remove(&id);
-                    self.slow_want.insert(id);
+                    self.slow_issued.remove(&BoxId(id));
+                    self.slow_want.insert(BoxId(id));
                 }
             });
         }
@@ -1692,7 +1691,7 @@ impl LayerPanel {
                 if !whole {
                     if ui.small_button(format!("Run on all {frames} frames")).clicked() {
                         self.engine.stop_run(BoxId(id));
-                        self.whole = Some(stack_key);
+                        self.whole = whole_key;
                         self.dirty = true;
                     }
                 } else if self.video.status().is_some_and(|x| !x.finished) {
