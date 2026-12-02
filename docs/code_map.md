@@ -65,7 +65,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Saving and exporting | `out/save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `out/pane_export.rs`; File › Export video in `out/video_out.rs`, File › Export figure in `out/figure.rs` |
 | What the windows that work in the background share: the system's file dialogs (`ask`, `ask_then`) and the progress bar with Cancel (`progress_row`) | `jobs.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
-| The layers kept with the remembered settings; a file with a graph writes nothing new | `filters/saved.rs` |
+| The file on screen's recipe (lines or graph) kept with the remembered settings, and put back on its first image | `filters/saved.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
 | Help › About, Help › Copy diagnostics, and the message when the program stops on an error | `about.rs` |
 | The program's name and the name of its settings folder | `identity.rs` |

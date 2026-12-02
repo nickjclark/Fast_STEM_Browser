@@ -14,7 +14,7 @@ use eframe::egui::{self, Pos2, Rect};
 use crate::picture::compare::ViewMode;
 use crate::App;
 
-use super::{ReducedFrame, Stats, VideoFrame, follow, saved};
+use super::{ReducedFrame, Stats, VideoFrame, follow};
 use super::asking::Source;
 use super::results::{from_run, offered_versions, pair_asks};
 
@@ -189,21 +189,13 @@ impl App {
         if let Some(name) = self.layers.demo.take() {
             self.layers.graph_demo(&name, (id.0, id.1));
         }
-        // Layers saved last time go back on their image, if it is the first one on screen.
+        // Filters saved last time go back on their image, if it is the first one on screen.
         if let Some(w) = self.layers.waiting.take() {
             let src = self.layers.source.clone().unwrap();
-            let fresh = self.layers.rows((id.0, id.1)).is_empty();
-            if fresh && src.path == w.file {
-                if let Some(list) = saved::layers_from(&w.raw, &self.layers.reg, &src.info) {
-                    self.layers.begin_list((id.0, id.1));
-                    for l in list {
-                        if l.on && l.filter.slow() {
-                            self.layers.slow_want.insert(BoxId(l.id));
-                        }
-                        self.layers.add_row((id.0, id.1), l);
-                    }
-                    self.layers.dirty = true;
-                }
+            let fresh = self.layers.rows((id.0, id.1)).is_empty() && !self.layers.is_graph(id.0);
+            if fresh && src.path == w.file && self.layers.put_back(id.0, &w.raw, &src.info.channels) {
+                let graph = self.layers.is_graph(id.0);
+                self.layers.follow.mark_graph((id.0, id.1), graph);
             }
         }
         // The view asked for on the command line, once there is a layer to show it for.
