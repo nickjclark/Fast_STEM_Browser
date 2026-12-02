@@ -174,11 +174,15 @@ pub trait BoxDef: Send + Sync {
     fn available(&self, _inputs: &[Vec<Feed>]) -> bool {
         true
     }
-    /// The input it passes through when it is switched off or fails, and that a Filters list
-    /// follows back through it. None for a box that joins things (Mix, Maths, Compare, Overlay)
-    /// or makes another kind of thing (a virtual detector).
+    /// The input it passes through when it is switched off or fails. None for a box that joins
+    /// things (Mix, Maths, Compare, Overlay) or makes another kind of thing (a virtual detector).
     fn main_input(&self) -> Option<usize> {
         None
+    }
+    /// The input a list follows back through the box. The main input unless the box says
+    /// otherwise: a box that makes another kind of thing has a `follows` input and no main one.
+    fn follows(&self) -> Option<usize> {
+        self.main_input()
     }
     /// The input its Removed is taken against: that input minus its first output. None if that
     /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.

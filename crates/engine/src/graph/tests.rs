@@ -1625,3 +1625,208 @@ fn fitting_a_recipe_again_to_the_same_file_changes_nothing() {
     assert!(r.refit(&files, Some(&file(1))).is_empty());
     assert_eq!(r.stamp(), stamp, "nothing changed");
 }
+
+/// A box that changes the kind of what it reads: its one input is followed by a list. With
+/// `passes` it is also the input it passes through when off, as a filter's is.
+struct Change {
+    from: DataKind,
+    to: DataKind,
+    passes: bool,
+}
+
+impl BoxDef for Change {
+    fn id(&self) -> &'static str {
+        "change"
+    }
+    fn name(&self) -> &'static str {
+        "Change"
+    }
+    fn group(&self) -> &'static str {
+        "Test"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: "in", name: "In", kind: self.from, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: "out".into(), name: "Out".into(), kind: self.to }]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn shapes(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![Shape::Unknown(self.to)]
+    }
+    fn run(&self, _: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        Err(FilterError::Msg("a test box".into()))
+    }
+    fn main_input(&self) -> Option<usize> {
+        self.passes.then_some(0)
+    }
+    fn follows(&self) -> Option<usize> {
+        Some(0)
+    }
+}
+
+/// "Scan to image": follows its input and passes nothing through.
+fn scan_to_image() -> Node {
+    Node::new(What::Box(Arc::new(Change { from: DataKind::FourD, to: DataKind::Image, passes: false })), Vec::new())
+}
+/// "Scan to scan": the same kind in and out.
+fn scan_to_scan() -> Node {
+    Node::new(What::Box(Arc::new(Change { from: DataKind::FourD, to: DataKind::FourD, passes: true })), Vec::new())
+}
+fn out_of(node: BoxId) -> OutRef {
+    OutRef::new(node, "out")
+}
+fn in_of(node: BoxId) -> InRef {
+    InRef { node, input: "in" }
+}
+
+/// A file with one scan, "Scan".
+struct Scans;
+
+impl Files for Scans {
+    fn outputs(&self, _: &FileId) -> Vec<(OutputDef, Shape)> {
+        vec![(OutputDef { key: "Scan".into(), name: "Scan".into(), kind: DataKind::FourD }, Shape::Unknown(DataKind::FourD))]
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Err("no pixels".into())
+    }
+}
+
+/// The file's scan, read by a scan to scan, then a scan to image, then a Gaussian.
+struct Through {
+    g: Graph,
+    scan: OutRef,
+    to_scan: BoxId,
+    to_image: BoxId,
+    gauss: BoxId,
+}
+
+fn through() -> Through {
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let scan = OutRef::new(f, "Scan");
+    let (a, b, c) = (scan_to_scan(), scan_to_image(), boxed("gaussian"));
+    let ids = (a.id, b.id, c.id);
+    for n in [a, b, c] {
+        g.add(n);
+    }
+    let (a, b, c) = ids;
+    g.connect(scan.clone(), DataKind::FourD, in_of(a)).unwrap();
+    g.connect(out_of(a), DataKind::FourD, in_of(b)).unwrap();
+    g.connect(out_of(b), DataKind::Image, image_of(c)).unwrap();
+    Through { g, scan, to_scan: a, to_image: b, gauss: c }
+}
+
+#[test]
+fn a_list_follows_back_through_a_box_that_changes_the_kind() {
+    let t = through();
+    let end = result(t.gauss);
+    let route = t.g.route(&end);
+    assert_eq!(route.start, Some(t.scan.clone()));
+    assert_eq!(route.rows.iter().map(|r| r.node).collect::<Vec<_>>(), vec![t.to_scan, t.to_image, t.gauss]);
+    // It is still a line, and the end is found forward from the channel.
+    let mut r = Recipe::new(t.g.clone());
+    assert!(!r.is_graph());
+    assert_eq!(t.g.end_from(&t.scan, &[]), end);
+    // A second box that reads the scan makes a branch.
+    let second = scan_to_image();
+    let second_id = second.id;
+    r.edit(|g| {
+        g.add(second);
+        g.connect(out_of(t.to_scan), DataKind::FourD, in_of(second_id)).unwrap();
+    });
+    assert!(r.is_graph());
+    // A box with no input a list follows is a graph too; a box that changes the kind cannot be switched off.
+    let mut g = t.g.clone();
+    g.set_on(t.to_image, false);
+    assert!(g.node(t.to_image).unwrap().on);
+    g.set_on(t.to_scan, false);
+    assert!(!g.node(t.to_scan).unwrap().on);
+}
+
+#[test]
+fn a_row_that_changes_the_kind_is_not_moved() {
+    let mut t = through();
+    let end = result(t.gauss);
+    let before = wires(&t.g);
+    assert!(t.g.move_row(&end, 1, 0).is_empty());
+    assert!(t.g.move_row(&end, 1, 2).is_empty());
+    assert!(t.g.move_row(&end, 0, 1).is_empty());
+    assert_eq!(wires(&t.g), before);
+}
+
+#[test]
+fn the_nearest_output_of_a_kind_is_found_back_along_the_line() {
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let end = result(t.gauss);
+    assert_eq!(t.g.nearest(&end, DataKind::Image, &shapes), Some(end.clone()));
+    assert_eq!(t.g.nearest(&end, DataKind::FourD, &shapes), Some(out_of(t.to_scan)));
+    assert_eq!(t.g.nearest(&out_of(t.to_scan), DataKind::FourD, &shapes), Some(out_of(t.to_scan)));
+    assert_eq!(t.g.nearest(&end, DataKind::Spectrum, &shapes), None);
+    // A line that starts at a box that joins stops there.
+    let mut g = t.g.clone();
+    let (j, after) = (join(), boxed("median"));
+    let (j_id, after_id) = (j.id, after.id);
+    g.add(j);
+    g.add(after);
+    g.connect(end.clone(), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(OutRef::new(j_id, "out"), DataKind::Image, image_of(after_id)).unwrap();
+    let shapes = g.shapes(&Scans, Some(&file(1)));
+    assert_eq!(g.nearest(&result(after_id), DataKind::Image, &shapes), Some(result(after_id)));
+    assert_eq!(g.nearest(&result(after_id), DataKind::FourD, &shapes), None);
+}
+
+#[test]
+fn a_box_added_to_read_a_line_goes_after_it_on_it_beside_it_or_nowhere() {
+    // After the end of the line: wired on, and the line's end, and the picture, move to it.
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let mut r = Recipe::new(t.g.clone());
+    r.set_end(t.scan.clone(), out_of(t.to_scan));
+    r.show(Some(out_of(t.to_scan)));
+    let n = scan_to_scan();
+    let n_id = n.id;
+    assert_eq!(r.add_reading(&out_of(t.to_scan), n, &shapes), Added::After);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), Some(out_of(t.to_scan)));
+    assert_eq!(r.end_of(&t.scan), Some(&out_of(n_id)));
+    assert_eq!(r.shown(), Some(&out_of(n_id)));
+
+    // On the line: the kind it makes is the kind it reads, so it goes between.
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let mut r = Recipe::new(t.g.clone());
+    let n = scan_to_scan();
+    let n_id = n.id;
+    assert_eq!(r.add_reading(&result(t.gauss), n, &shapes), Added::Between);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), Some(out_of(t.to_scan)));
+    assert_eq!(read_by(r.graph(), in_of(t.to_image)), Some(out_of(n_id)));
+    assert_eq!(rows(r.graph(), &result(t.gauss)), vec![t.to_scan, n_id, t.to_image, t.gauss]);
+    assert!(!r.is_graph());
+
+    // Beside the line: it makes another kind, so it reads the scan as a second reader and is shown.
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let mut r = Recipe::new(t.g.clone());
+    let n = scan_to_image();
+    let n_id = n.id;
+    assert_eq!(r.add_reading(&result(t.gauss), n, &shapes), Added::Reader);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), Some(out_of(t.to_scan)));
+    assert_eq!(rows(r.graph(), &result(t.gauss)), vec![t.to_scan, t.to_image, t.gauss]);
+    assert_eq!(r.shown(), Some(&out_of(n_id)));
+    assert!(r.is_graph());
+
+    // Nothing along the line makes what it reads: added with no wire.
+    let (g, channel, end) = listed(&[layer("gaussian")]);
+    let mut r = Recipe::new(g);
+    let shapes = r.graph().shapes(&Named(vec![(1, vec!["HAADF"])]), Some(&file(1)));
+    let n = scan_to_image();
+    let n_id = n.id;
+    let wires_before = r.graph().wires().len();
+    assert_eq!(r.add_reading(&end, n, &shapes), Added::Unwired);
+    assert!(r.graph().node(n_id).is_some());
+    assert_eq!(r.graph().wires().len(), wires_before);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), None);
+    let _ = channel;
+}

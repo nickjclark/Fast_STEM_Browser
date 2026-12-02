@@ -171,6 +171,19 @@ pub struct Route {
     pub rows: Vec<Row>,
 }
 
+/// What [`Recipe::add_reading`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    /// Wired after the end of the line: it is the line's new end.
+    After,
+    /// Put on the wire along the line, between the box that makes what it reads and the next.
+    Between,
+    /// Wired to the box that makes what it reads, as a second reader: the file is a graph now.
+    Reader,
+    /// Nothing along the line makes what it reads: added with no wire.
+    Unwired,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub node: BoxId,
@@ -257,13 +270,13 @@ impl Graph {
     fn input_of(&self, to: InRef) -> Option<InputDef> {
         self.def(to.node)?.inputs().into_iter().find(|i| i.key == to.input)
     }
-    /// A box's main input, and its kind.
+    /// The input a list follows back through a box, and its kind.
     fn main_of(&self, id: BoxId) -> Option<(InRef, DataKind)> {
         let def = self.def(id)?;
-        let main = def.inputs().into_iter().nth(def.main_input()?)?;
+        let main = def.inputs().into_iter().nth(def.follows()?)?;
         Some((InRef { node: id, input: main.key }, main.kind))
     }
-    /// What a box reads by its main input.
+    /// What a box reads by the input a list follows.
     fn main_read(&self, id: BoxId) -> Option<OutRef> {
         let (main, _) = self.main_of(id)?;
         self.places(main).first().map(|&i| self.wires[i].from.clone())
@@ -314,6 +327,12 @@ impl Graph {
         }
         let (_, kind) = self.main_of(node)?;
         (self.kind_of(o) == Some(kind) && o.output != REMOVED).then(|| self.main_read(node)).flatten()
+    }
+
+    /// Whether a box's first output is not the kind of the input a list follows through it.
+    fn changes_kind(&self, id: BoxId) -> bool {
+        let (Some((_, kind)), Some(first)) = (self.main_of(id), self.outputs_of(id).into_iter().next()) else { return false };
+        first.kind != kind
     }
 
     /// The inputs the wires from an output go into, in the order the wires were made.
@@ -460,7 +479,16 @@ impl Graph {
         at
     }
 
-    /// The list for an endpoint: back along main inputs until a file or a joining box.
+    /// The first output of a kind going back along the list that ends at `end`, the end itself
+    /// counting, as far back as the list's start. `shapes` is what [`Graph::shapes`] gave.
+    pub fn nearest(&self, end: &OutRef, kind: DataKind, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<OutRef> {
+        let route = self.route(end);
+        let is_kind = |o: &OutRef| shapes.iter().find(|s| s.0 == *o).map(|s| s.1.kind).or_else(|| self.kind_of(o)) == Some(kind);
+        let back = route.rows.iter().rev().map(|r| OutRef { node: r.node, output: r.leaves_by.clone() });
+        std::iter::once(end.clone()).chain(back.skip(1)).chain(route.start).find(is_kind)
+    }
+
+    /// The list for an endpoint: back along the inputs a list follows until a file or a joining box.
     pub fn route(&self, end: &OutRef) -> Route {
         let mut rows = Vec::new();
         let mut at = end.clone();
@@ -522,9 +550,10 @@ impl Graph {
             self.wires[i].v = v;
         }
     }
-    /// Switches a box on or off. Only a box with a main input can be switched off.
+    /// Switches a box on or off. Only a box with a main input can be switched off, and one
+    /// with none is left as it is.
     pub fn set_on(&mut self, node: BoxId, on: bool) {
-        let can = on || self.main_of(node).is_some();
+        let can = self.def(node).is_none_or(|d| d.main_input().is_some()) && (on || self.main_of(node).is_some());
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node && can) {
             n.on = on;
         }
@@ -614,7 +643,7 @@ impl Graph {
     /// from the box's first output, where it was. False if the box has no main input.
     fn splice(&mut self, at: usize, input: &InputDef, id: BoxId, def: &Arc<dyn BoxDef>, v: &Params) -> Result<bool, Refused> {
         let inputs = def.inputs();
-        let Some(main) = def.main_input().and_then(|m| inputs.get(m)) else { return Ok(false) };
+        let Some(main) = def.follows().and_then(|m| inputs.get(m)) else { return Ok(false) };
         let Some(first) = def.outputs(v, &vec![Vec::new(); inputs.len()]).into_iter().next() else { return Ok(false) };
         if main.kind != input.kind {
             return Err(Refused::Kind { from: input.kind, to: main.kind });
@@ -638,6 +667,10 @@ impl Graph {
         let route = self.route(end);
         let n = route.rows.len();
         if row >= n || to.min(n - 1) == row {
+            return Vec::new();
+        }
+        // A row that makes another kind of thing stays where it is.
+        if self.changes_kind(route.rows[row].node) {
             return Vec::new();
         }
         let mut order: Vec<&Row> = route.rows.iter().collect();
@@ -933,8 +966,9 @@ impl Recipe {
     }
 
     /// Whether the recipe is more than lines: lines are what the Filters list can hold, one line
-    /// of filters from each channel of the following file. A branch, a box that joins, a second
-    /// file, a wire from another channel or a box with nothing wired in makes it a graph.
+    /// from each channel of the following file, through boxes that each have an input a list
+    /// follows. A branch, a box that joins, a second file, a wire from another channel or a box
+    /// with nothing wired in makes it a graph.
     pub fn is_graph(&self) -> bool {
         let g = &self.graph;
         if g.nodes.iter().filter(|n| matches!(n.what, What::File(_))).count() > 1 {
@@ -944,8 +978,8 @@ impl Recipe {
             match &n.what {
                 What::File(FileSpec::Follow) => {}
                 What::File(FileSpec::Fixed(_)) => return true,
-                What::Box(def) => {
-                    let Some((main, _)) = def.as_filter().and(g.main_of(n.id)) else { return true };
+                What::Box(_) => {
+                    let Some((main, _)) = g.main_of(n.id) else { return true };
                     if g.places(main).is_empty() {
                         return true;
                     }
@@ -971,6 +1005,63 @@ impl Recipe {
             }
         }
         false
+    }
+
+    /// Adds a box that reads a line, by the Add menu's rule. `src` is the nearest output on the
+    /// line, back from its end, of the kind the box's followed input takes.
+    /// After the line's end: wired after it, and the new end. Else, if the box's first output is
+    /// the kind of `src`: put on the wire that leaves `src` along the line. Else wired to `src`
+    /// as a second reader, and shown. With no `src` the box is added with no wire.
+    pub fn add_reading(&mut self, line_end: &OutRef, node: Node, shapes: &[(OutRef, OutputDef, Shape)]) -> Added {
+        let g = &self.graph;
+        let id = node.id;
+        let What::Box(def) = &node.what else { return Added::Unwired };
+        let inputs = def.inputs();
+        let follows = def.follows().and_then(|f| inputs.get(f));
+        let first = def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).into_iter().next();
+        let src = follows.and_then(|f| g.nearest(line_end, f.kind, shapes).map(|s| (s, f.clone())));
+        let Some((src, follows)) = src else {
+            self.edit(|g| g.add(node));
+            return Added::Unwired;
+        };
+        let to = InRef { node: id, input: follows.key };
+        if src == *line_end {
+            let ok = self.edit(|g| {
+                g.add(node);
+                g.connect(src.clone(), follows.kind, to).is_ok()
+            });
+            if ok {
+                if let Some(first) = first {
+                    let new_end = OutRef { node: id, output: first.key };
+                    for e in self.ends.iter_mut().filter(|e| e.out == *line_end) {
+                        e.out = new_end.clone();
+                    }
+                    if self.shown.as_ref() == Some(line_end) {
+                        self.shown = Some(new_end);
+                    }
+                }
+            }
+            return Added::After;
+        }
+        if first.as_ref().is_some_and(|f| f.kind == follows.kind) {
+            // The row that reads `src` along the line, by the input its list follows.
+            let route = g.route(line_end);
+            let after = if route.start.as_ref() == Some(&src) { Some(0) } else { route.rows.iter().position(|r| r.node == src.node && r.leaves_by == src.output).map(|k| k + 1) };
+            if let Some((into, _)) = after.and_then(|k| route.rows.get(k)).and_then(|r| g.main_of(r.node)) {
+                if self.edit(|g| g.insert_on(into, 0, node.clone())).is_ok() {
+                    return Added::Between;
+                }
+            }
+        }
+        let shown = first.map(|f| OutRef { node: id, output: f.key });
+        self.edit(|g| {
+            g.add(node);
+            let _ = g.connect(src, follows.kind, to);
+        });
+        if shown.is_some() {
+            self.show(shown);
+        }
+        Added::Reader
     }
 
     pub fn ends(&self) -> &[End] {
