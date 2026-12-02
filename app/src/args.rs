@@ -33,6 +33,10 @@ pub(crate) struct Args {
     pub(crate) columns: Option<usize>,
     /// Filters to start with on the first image, by id.
     pub(crate) layers: Vec<String>,
+    /// The right column's width when the window opens, in points.
+    pub(crate) column: Option<f32>,
+    /// Open the Filters section as Graph.
+    pub(crate) graph: bool,
     /// Show the original (the "before" side) at start.
     pub(crate) before: bool,
     /// The view on the comparison bar to start in, by its name.

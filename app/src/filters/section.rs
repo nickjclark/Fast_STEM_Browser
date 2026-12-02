@@ -11,7 +11,7 @@ use crate::picture::compare::ViewMode;
 use crate::routing::ArrowsOn;
 use crate::App;
 
-use super::{add_label, filter_ui};
+use super::{CANVAS_MIN, add_label, filter_ui};
 
 impl App {
     pub(crate) fn layers_section(&mut self, ui: &mut egui::Ui) {
@@ -21,11 +21,13 @@ impl App {
         // Behind the rows: a click on empty space deselects.
         let area = ui.max_rect();
         let empty = ui.interact(area, ui.scope_id().with("layers background"), Sense::click());
-        if matches!(self.arrows_now(), ArrowsOn::Layers | ArrowsOn::Slider(..)) {
+        if matches!(self.arrows_now(), ArrowsOn::Layers | ArrowsOn::Slider(..) | ArrowsOn::Canvas) {
             // The arrow keys are on the layers.
             ui.painter().line_segment([area.left_top() - Vec2::new(4.0, 0.0), area.left_bottom() - Vec2::new(4.0, 0.0)], Stroke::new(2.0, p.accent));
         }
-        if empty.clicked() {
+        // On the canvas, empty space is the canvas's: a click there leaves the selection alone.
+        let on_canvas = self.layers.graph_on_screen();
+        if empty.clicked() && !on_canvas {
             let inside = empty.interact_pointer_pos().is_some_and(|q| self.layers.open_areas.iter().any(|r| r.contains(q)));
             if !inside {
                 self.layers.deselect();
@@ -35,19 +37,29 @@ impl App {
         self.layers.open_areas.clear();
         ui.add_space(6.0);
         let (Some(k), Some(info)) = (key, info) else { return };
-        // The same stack two ways: the list, or nodes with the levels a filter also reads.
+        // The filters as a list, or as a graph of boxes. A file whose filters are a graph can only
+        // be shown as one.
+        let graph = self.layers.graph_shown(k.0);
+        let forced = self.layers.is_graph(k.0);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(self.layers.nodes, RichText::new("Nodes").size(11.0)).clicked() {
-                    self.layers.nodes = true;
+                if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
+                    self.layers.graph_face = true;
                 }
-                if ui.selectable_label(!self.layers.nodes, RichText::new("List").size(11.0)).clicked() {
-                    self.layers.nodes = false;
+                let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
+                if list.clicked() {
+                    self.layers.graph_face = false;
                 }
+                self.layers.note_rect("graph_switch", list.rect);
             });
         });
-        if self.layers.nodes {
-            self.layer_nodes(ui, k, &info);
+        if graph {
+            // The canvas has the room the lines under it leave.
+            let lines = [self.layers.video_key.and_then(|_| self.layers.video.status()).is_some(), self.layers.engine.progress().is_some() && self.layers.waiting_full];
+            let below = 3.0 + if lines[0] { 16.0 } else { 0.0 } + if lines[1] { 16.0 } else { 0.0 };
+            let free = ui.available_rect_before_wrap();
+            let rect = egui::Rect::from_min_size(free.min, egui::vec2(free.width(), (free.height() - below).max(CANVAS_MIN)));
+            self.layer_graph(ui, k, rect);
         } else {
             self.layer_rows(ui, k, &info);
         }

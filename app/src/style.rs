@@ -1,6 +1,7 @@
 //! Colours, spacing and fonts.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
+use fsb_engine::graph::DataKind;
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)] // some colours are not used by the prototype yet
@@ -64,6 +65,22 @@ pub const LIGHT: Pal = Pal {
     warn: hex(0xb7800f),
     err: hex(0xd4434c),
 };
+
+impl Pal {
+    /// The colour of a wire and of its ends, by the kind of data it carries.
+    pub fn kind(&self, k: DataKind) -> Color32 {
+        let (dark, light) = match k {
+            DataKind::Image => ((210, 190, 110), (150, 118, 20)),
+            DataKind::Colour => ((205, 130, 205), (150, 60, 160)),
+            DataKind::SpectrumImage => ((110, 205, 165), (30, 140, 100)),
+            DataKind::FourD => ((240, 150, 100), (200, 90, 30)),
+            DataKind::Spectrum => ((120, 180, 230), (40, 110, 190)),
+            DataKind::Model => ((160, 160, 240), (90, 90, 200)),
+        };
+        let (r, g, b) = if self.dark { dark } else { light };
+        Color32::from_rgb(r, g, b)
+    }
+}
 
 /// A shortcut as this platform names it: Ctrl is Cmd on a Mac, Alt is Option, Backspace is Delete.
 pub fn keys(s: &str) -> String {

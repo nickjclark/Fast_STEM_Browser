@@ -107,7 +107,9 @@ pub struct Results {
     /// Identifies the request: the graph's boxes that matter and what was wanted.
     pub content: u64,
     pub shown: Vec<Shown>,
-    pub small: Vec<(OutRef, Image)>,
+    /// Each with the name of the result it is of (the one the same output has at full size), so
+    /// that a caller keeps a picture until the name changes.
+    pub small: Vec<(OutRef, u64, Image)>,
     pub boxes: Vec<BoxState>,
     /// From the request to this result, and when.
     pub ms: f64,

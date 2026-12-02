@@ -15,6 +15,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use crate::picture::compare::{Compare, Probe, Shows, ViewMode, Which, probe_for_level};
 use crate::{Args, picture::view};
 
+mod canvas;
 pub(crate) mod asking;
 pub(crate) mod follow;
 mod bragg_ui;
@@ -23,7 +24,7 @@ pub(crate) mod filter_ui;
 mod crop_ui;
 mod fft_spots;
 mod gpa_ui;
-mod nodes;
+mod graph_face;
 mod recipes;
 mod results;
 mod rows;
@@ -76,6 +77,9 @@ impl std::ops::BitOrAssign for Touched {
 const BAR_CELL: f32 = 230.0;
 /// The settings bar's plots are no wider than this.
 const BAR_PLOT: f32 = 620.0;
+
+/// The canvas is never shorter than this.
+pub(crate) const CANVAS_MIN: f32 = 240.0;
 
 /// The Original row at the bottom of the list: the file's own image. Layer ids start at 1.
 pub const ORIGINAL: u64 = 0;
@@ -162,8 +166,18 @@ pub struct LayerPanel {
     anchor: Option<u64>,
     /// The Original row is selected: the file's own image is on screen.
     original: bool,
-    /// The stack shown as nodes instead of the list.
-    nodes: bool,
+    /// The switch at the top of the Filters section says Graph, not List. One choice for the
+    /// program: a file whose filters are a graph shows as Graph whatever it says.
+    graph_face: bool,
+    /// The graph's boxes and wires on the canvas: its pan and zoom for each file, the order the
+    /// boxes are drawn in, and a box being dragged.
+    canvas: canvas::Canvas,
+    /// The files whose filters are a graph, with the stamps of the recipes it was worked out from
+    /// (`graph_files`).
+    graph_marks: RefCell<(Vec<(u64, u64)>, HashSet<u64>)>,
+    /// A fixed graph to put on the first image (`--graph-demo`).
+    #[cfg(feature = "dev")]
+    demo: Option<String>,
     /// The rows whose settings are open in the list, apart from the selection.
     open_rows: rows::OpenRows,
     /// Where the open rows' settings are, so that a click there doesn't count as empty space.
@@ -244,7 +258,11 @@ impl LayerPanel {
             extras: Default::default(),
             opens: None,
             follow: follow::Follow::new(),
-            nodes: false,
+            graph_face: args.graph,
+            canvas: Default::default(),
+            graph_marks: RefCell::new((Vec::new(), HashSet::new())),
+            #[cfg(feature = "dev")]
+            demo: args.dev.graph_demo.clone(),
             engine: Engine::with_threads(DEFAULT_BUDGET, args.threads, Box::new(move || c.request_repaint())),
             asking: RefCell::new(None),
             sent: Vec::new(),

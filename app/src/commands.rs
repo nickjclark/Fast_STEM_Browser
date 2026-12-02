@@ -26,6 +26,7 @@ pub(crate) enum Command {
     ActualPixels,
     NextChannel,
     KeepLayers,
+    GraphFace,
     Tick,
     TickAllShown,
     UntickAll,
@@ -68,6 +69,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     sc(Command::Undo, Modifiers::COMMAND, Key::Z, "Ctrl+Z", false),
     sc(Command::Redo, Modifiers::COMMAND, Key::Y, "Ctrl+Y", false),
     sc(Command::TickAllShown, Modifiers::COMMAND, Key::A, "Ctrl+A", false),
+    sc(Command::GraphFace, Modifiers::COMMAND, Key::E, "Ctrl+E", false),
     sc(Command::Back, Modifiers::ALT, Key::ArrowLeft, "Alt+←", false),
     sc(Command::Back, Modifiers::NONE, Key::Backspace, "Backspace", false),
     sc(Command::Forward, Modifiers::ALT, Key::ArrowRight, "Alt+→", false),
@@ -109,6 +111,7 @@ impl Command {
             Command::ActualPixels => "actual pixels",
             Command::NextChannel => "the file's next channel",
             Command::KeepLayers => "keep filters when changing image",
+            Command::GraphFace => "switch the Filters between the list and the graph",
             Command::Tick => "tick or untick the image (Ctrl+click a thumbnail too), for Batch",
             Command::TickAllShown => "tick every file the browser shows (after the filter box or the metadata filter), for Batch",
             Command::UntickAll => "untick every file",
@@ -153,6 +156,7 @@ impl App {
             Command::ActualPixels => "Actual pixels",
             Command::NextChannel => "Next channel",
             Command::KeepLayers => "Keep filters when changing image",
+            Command::GraphFace => "List / Graph",
             Command::Tick => "Tick",
             Command::TickAllShown => "Tick all shown",
             Command::UntickAll => "Untick all",
@@ -189,7 +193,7 @@ impl App {
     /// Whether it can run now. A menu item that can't is greyed out, and its shortcut does nothing.
     pub(crate) fn can(&self, c: Command) -> bool {
         match c {
-            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers => true,
+            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers | Command::GraphFace => true,
             Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
@@ -229,6 +233,7 @@ impl App {
             Command::ActualPixels => self.zoom_actual(ctx.pixels_per_point()),
             Command::NextChannel => self.next_channel(),
             Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
+            Command::GraphFace => self.layers.toggle_graph_face(),
             Command::Tick => {
                 if let Some(p) = self.sel_entry().map(|e| e.path.clone()) {
                     self.browser.toggle_tick(p);

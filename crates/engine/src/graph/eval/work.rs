@@ -182,7 +182,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
 pub(super) struct Sent {
     pub(super) shown: Vec<Ready>,
     pub(super) boxes: Vec<BoxState>,
-    pub(super) small: Vec<(OutRef, Image)>,
+    pub(super) small: Vec<(OutRef, u64, Image)>,
 }
 
 impl Sent {
@@ -360,7 +360,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
 }
 
 /// The small pictures of a request: each from a reduced copy where it can be.
-fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop) -> Result<Vec<(OutRef, Image)>, Cancelled> {
+fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop) -> Result<Vec<(OutRef, u64, Image)>, Cancelled> {
     let mut made = Vec::new();
     for (o, frame, px) in &req.small {
         stop.check()?;
@@ -374,7 +374,7 @@ fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, 
         let Ok(Data::Image(i)) = Walk::new(&sh.kept, req, *frame, lv, stop, runs, &behind).get(o)? else { continue };
         let k = i.w.max(i.h).div_ceil(px);
         let Data::Image(i) = (if k >= 2 { derive(&Data::Image(i), Level::Reduced(k as u32)) } else { own(Data::Image(i)) }) else { continue };
-        made.push((o.clone(), i));
+        made.push((o.clone(), Names::new(req, *frame, Some(runs)).name(o, Level::Full), i));
     }
     Ok(made)
 }

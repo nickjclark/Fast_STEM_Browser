@@ -48,7 +48,7 @@ pub(crate) mod args {
         "--bench", "--bench-4d", "--bench-layers", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
         "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
         "--offscreen", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
-        "--columns", "--size", "--unpaced",
+        "--columns", "--size", "--unpaced", "--graph", "--graph-demo", "--column",
     ];
 
     pub(crate) const HELP_NOTE: &str = "";

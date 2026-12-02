@@ -119,6 +119,9 @@ that use these options need `Start-Process -Wait`.
 | `--open DIR` | Folder to open at start |
 | `--recursive` | Include subfolders (same as the "Subfolders" tick box) |
 | `--list` | List view instead of the thumbnail grid |
+| `--graph` | Open the Filters section as Graph |
+| `--graph-demo NAME` | Put a fixed graph on the first image shown: `mix` (its first two channels into a Mix), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, all into a Mix that adds them as they are) or `branches` (a Gaussian, a Median and a Wiener filter, each off the channel) |
+| `--column N` | The right column's width when the window opens, in points |
 | `--light` | Light theme |
 | `--cmap ember` | The image's colour map, by name. Add `_r` to reverse it (`ember_r`). The default is torch |
 | `--select N` | Start on the N-th image |

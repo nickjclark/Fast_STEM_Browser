@@ -29,6 +29,20 @@ fn tick_badge(pt: &egui::Painter, c: Pos2, r: f32, p: &crate::style::Pal) {
     pt.line_segment([c + egui::vec2(-r * 0.1, r * 0.38), c + egui::vec2(r * 0.5, -r * 0.35)], s);
 }
 
+/// The mark on a file whose filters are a graph: three dots joined by lines, on a dark patch so
+/// that it shows on any picture.
+fn graph_mark(pt: &egui::Painter, r: Rect) {
+    pt.rect_filled(r, 3.0, Color32::from_black_alpha(160));
+    let c = r.center();
+    let dots = [c + egui::vec2(-6.0, 3.0), c + egui::vec2(0.0, -3.5), c + egui::vec2(6.0, 3.0)];
+    let s = Stroke::new(1.0, Color32::WHITE);
+    pt.line_segment([dots[0], dots[1]], s);
+    pt.line_segment([dots[1], dots[2]], s);
+    for d in dots {
+        pt.circle_filled(d, 1.8, Color32::WHITE);
+    }
+}
+
 /// A 4D-STEM file's tile before its picture is made: "4D" in a rounded frame, `size` the text's.
 fn fourd_icon(pt: &egui::Painter, at: Pos2, size: f32, c: Color32) {
     let g = pt.layout_no_wrap("4D".into(), egui::FontId::proportional(size), c);
@@ -94,7 +108,7 @@ impl Sort {
 
 impl Browser {
     /// The browser's panel: the folder bar, the filters, then the grid or the list.
-    pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev) -> Events {
+    pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev, graphs: &HashSet<u64>) -> Events {
         let mut ev = Events::default();
         ui.horizontal(|ui| {
             ev.add(self.nav_buttons(ui));
@@ -148,7 +162,7 @@ impl Browser {
         }
         ui.add_space(2.0);
         if !self.list_message(ui, p) {
-            ev.add(if self.grid { self.grid_view(ui, p, dev) } else { self.list_view(ui, p, dev) });
+            ev.add(if self.grid { self.grid_view(ui, p, dev, graphs) } else { self.list_view(ui, p, dev, graphs) });
         }
         ev
     }
@@ -259,7 +273,7 @@ impl Browser {
         ev
     }
 
-    fn grid_view(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev) -> Events {
+    fn grid_view(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev, graphs: &HashSet<u64>) -> Events {
         let gap = 6.0;
         let w = ui.available_width();
         let cols = self.grid_cols.clamp(1, MAX_COLUMNS);
@@ -329,11 +343,16 @@ impl Browser {
                         } else if t.is_none_or(|t| t.tex.is_none()) && self.atlas.uv(e.key).is_none() && self.sched.is_4d(&e) {
                             fourd_icon(pt, img_r.center(), 26.0, p.text3);
                         }
+                        let mut mark_right = img_r.right() - 4.0;
                         if let Some(b) = badge {
                             let g = pt.layout_no_wrap(b, egui::FontId::proportional(10.5), Color32::WHITE);
                             let br = Rect::from_min_size(img_r.right_top() + egui::vec2(-g.size().x - 10.0, 4.0), g.size() + egui::vec2(6.0, 2.0));
                             pt.rect_filled(br, 3.0, Color32::from_black_alpha(160));
                             pt.galley(br.min + egui::vec2(3.0, 1.0), g, Color32::WHITE);
+                            mark_right = br.left() - 4.0;
+                        }
+                        if graphs.contains(&e.key) {
+                            graph_mark(pt, Rect::from_min_size(Pos2::new(mark_right - 20.0, img_r.top() + 4.0), egui::vec2(20.0, 16.0)));
                         }
                         let ticked = self.ticked.contains(&e.path);
                         if ticked {
@@ -372,7 +391,7 @@ impl Browser {
         self.rows_shown(ui.ctx(), out, asked, dirs, clicks, dev)
     }
 
-    fn list_view(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev) -> Events {
+    fn list_view(&mut self, ui: &mut egui::Ui, p: Pal, dev: &mut Dev, graphs: &HashSet<u64>) -> Events {
         let rh = 34.0;
         let dirs = std::mem::take(&mut self.dirs);
         let extra = dirs.len();
@@ -434,6 +453,9 @@ impl Browser {
                     info = format!("online only  {info}");
                 }
                 pt.text(Pos2::new(ic.right() + 8.0, rect.top() + 24.0), egui::Align2::LEFT_CENTER, info, egui::FontId::proportional(11.0), p.text3);
+                if graphs.contains(&e.key) {
+                    graph_mark(pt, Rect::from_min_size(Pos2::new(rect.right() - 26.0, rect.top() + 3.0), egui::vec2(20.0, 16.0)));
+                }
                 if self.ticked.contains(&e.path) {
                     tick_badge(pt, ic.left_top() + egui::vec2(5.0, 5.0), 5.5, &p);
                 }

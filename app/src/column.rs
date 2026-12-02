@@ -43,6 +43,12 @@ const GRIP_H: f32 = 7.0;
 const SMALL_MIN: f32 = 120.0;
 /// Room kept for the layers under everything else.
 const LAYERS_MIN: f32 = 110.0;
+/// The same for the graph: its header, the switch and the canvas at its least.
+const GRAPH_MIN: f32 = HEADER_H + 40.0 + crate::filters::CANVAS_MIN;
+/// With the Graph face, the column at least this wide puts the canvas beside Info, the FFT and
+/// Display, which then stand in a strip this wide.
+const WIDE_MIN: f32 = 640.0;
+const STRIP_W: f32 = 300.0;
 /// Width of the strips beside the browser and the right column.
 pub(crate) const EDGE_W: f32 = 13.0;
 
@@ -142,11 +148,35 @@ pub(crate) fn edge_strip(ui: &mut egui::Ui, p: &Pal, left: bool, open: &mut bool
 }
 
 impl App {
-    /// The right column's sections, in the space given.
+    /// The right column's sections, in the space given. With the Graph face and room (the column
+    /// at least `WIDE_MIN` wide), the canvas takes the column's whole height on the left and Info,
+    /// the FFT and Display stand in a strip on the right; otherwise they are stacked, with the
+    /// canvas in the place of the list.
     pub(crate) fn right_column(&mut self, ui: &mut egui::Ui) {
         let p = self.pal;
         let normal = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut c = self.col;
+        let hidden = self.filters_hidden();
+        let graph = !hidden && self.layers.graph_on_screen();
+        if graph && c.layers && ui.available_width() >= WIDE_MIN {
+            let full = ui.available_rect_before_wrap();
+            let split = full.right() - STRIP_W;
+            let (left, strip) = (Rect::from_min_max(full.min, Pos2::new(split, full.bottom())), Rect::from_min_max(Pos2::new(split, full.top()), full.max));
+            ui.painter().line_segment([strip.left_top(), strip.left_bottom()], Stroke::new(1.0, p.line));
+            ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| self.column_top(ui, &mut c, normal, 0.0));
+            ui.scope_builder(UiBuilder::new().max_rect(left), |ui| self.column_filters(ui, &mut c, normal, hidden, graph));
+        } else {
+            self.column_top(ui, &mut c, normal, if graph { GRAPH_MIN } else { LAYERS_MIN });
+            self.column_filters(ui, &mut c, normal, hidden, graph);
+        }
+        c.display_h = c.display_h.max(HEADER_H);
+        self.col = c;
+    }
+
+    /// Info, the small pane and Display. `below` is the room kept under them.
+    fn column_top(&mut self, ui: &mut egui::Ui, c: &mut Column, normal: egui::Vec2, below: f32) {
+        let p = self.pal;
         let margin = egui::Margin { left: 10, right: 10, top: 6, bottom: 8 };
         let inside = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
             egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
@@ -155,7 +185,6 @@ impl App {
                 add(ui);
             });
         };
-        let mut c = self.col;
 
         header(ui, &p, "INFO", "", &mut c.info, Some(&mut c.info_full));
         if c.info {
@@ -168,7 +197,7 @@ impl App {
         header(ui, &p, name, "", &mut c.small, None);
         if c.small {
             let display_h = if c.display { c.display_h } else { HEADER_H };
-            let room = (ui.available_height() - GRIP_H - display_h - HEADER_H - LAYERS_MIN).max(60.0);
+            let room = (ui.available_height() - GRIP_H - display_h - HEADER_H - below).max(60.0);
             let want = c.small_h.unwrap_or_else(|| ui.available_width().min(ui.available_height() * 0.45));
             let h = want.max(SMALL_MIN).min(room);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
@@ -206,24 +235,30 @@ impl App {
         }
         self.pic.picker.end_frame(&mut self.pic.disp, ui.ctx().cumulative_frame_nr());
         c.display_h = ui.cursor().top() - top;
+    }
 
+    /// The Filters section: its header and, unless it is folded, the list or the graph.
+    fn column_filters(&mut self, ui: &mut egui::Ui, c: &mut Column, normal: egui::Vec2, hidden: bool, graph: bool) {
+        let p = self.pal;
         let layers_top = ui.cursor().top();
-        let hidden = self.filters_hidden();
         if !hidden {
             header(ui, &p, "FILTERS", "", &mut c.layers, None);
         }
         if c.layers && !hidden {
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 0)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = normal;
-                egui::ScrollArea::vertical().id_salt("layers column").auto_shrink([false, false]).show(ui, |ui| {
+                if graph {
+                    // The canvas pans and zooms with the wheel, so it is not in a scroll area.
                     self.layers_section(ui);
-                });
+                } else {
+                    egui::ScrollArea::vertical().id_salt("layers column").auto_shrink([false, false]).show(ui, |ui| {
+                        self.layers_section(ui);
+                    });
+                }
             });
         }
         // A click anywhere from the Layers header down gives the arrows to the layers.
         let all = ui.max_rect();
         self.arrow_area(Rect::from_min_max(Pos2::new(all.left(), layers_top), all.right_bottom()), ArrowsOn::Layers);
-        c.display_h = c.display_h.max(HEADER_H);
-        self.col = c;
     }
 }

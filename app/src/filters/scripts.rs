@@ -837,6 +837,68 @@ impl App {
 }
 
 impl LayerPanel {
+    /// Puts a fixed graph on the image `k` (`--graph-demo`): `mix` (the first two channels into a
+    /// Mix), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, and all of them
+    /// into a Mix that adds them as they are) or `branches` (a Gaussian, a Median and a Wiener
+    /// filter, each off the channel).
+    pub(crate) fn graph_demo(&mut self, name: &str, k: (u64, usize)) {
+        use fsb_engine::graph::{DataKind, InRef, Mix, Node, OutRef, What};
+        let Some(info) = self.source.as_ref().map(|s| s.info.clone()) else { return };
+        self.begin_list(k);
+        let Some(channel) = self.channel_out(k) else { return };
+        let keys = self.channel_keys(k.0).to_vec();
+        let layer = |p: &LayerPanel, id: &str| Layer::new(p.reg.get(id).expect("a filter of that name"), &info);
+        let (gaussian, median, wiener, fft) = (layer(self, "gaussian"), layer(self, "median"), layer(self, "local_wiener"), layer(self, "fft"));
+        let mix = |normalise: bool| Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(usize::from(normalise))]);
+        let Some(r) = self.recipes.get_mut(&k.0) else { return };
+        let file = channel.node;
+        let shows = match name {
+            "mix" => {
+                let node = mix(true);
+                let id = node.id;
+                let second = keys.get(1).or(keys.first()).cloned().unwrap_or_default();
+                r.edit(|g| {
+                    g.add(node);
+                    for key in [keys.first().cloned().unwrap_or_default(), second] {
+                        let _ = g.connect(OutRef::new(file, &key), DataKind::Image, InRef { node: id, input: Mix::IN });
+                    }
+                });
+                Some(OutRef::new(id, Mix::RESULT))
+            }
+            "bands" => {
+                let node = mix(false);
+                let id = node.id;
+                let (fft_id, gaussian_id) = (BoxId(fft.id), BoxId(gaussian.id));
+                r.edit(|g| {
+                    g.add_chain(channel.clone(), std::slice::from_ref(&fft));
+                    g.add_chain(OutRef::new(fft_id, "high"), std::slice::from_ref(&gaussian));
+                    g.add(node);
+                    for from in [OutRef::new(fft_id, "low"), OutRef::new(fft_id, "band"), OutRef::new(gaussian_id, "result")] {
+                        let _ = g.connect(from, DataKind::Image, InRef { node: id, input: Mix::IN });
+                    }
+                });
+                Some(OutRef::new(id, Mix::RESULT))
+            }
+            "branches" => {
+                r.edit(|g| {
+                    for l in [&gaussian, &median, &wiener] {
+                        g.add_chain(channel.clone(), std::slice::from_ref(l));
+                    }
+                });
+                None
+            }
+            other => {
+                eprintln!("No graph called {other}");
+                return;
+            }
+        };
+        r.settle_ends();
+        self.dirty = true;
+        if shows.is_some() {
+            self.look_at(k.0, shows);
+        }
+    }
+
     /// The selected layer's extras are still being worked out.
     pub(crate) fn tool_busy(&self) -> bool {
         self.extras.bragg.fft.busy() || self.extras.gpa.fft.busy() || self.extras.data_job.is_some()

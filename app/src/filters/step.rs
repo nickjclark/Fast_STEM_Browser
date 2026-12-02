@@ -93,9 +93,14 @@ impl App {
                 let own = |lists: &HashMap<(u64, usize), Stack>| lists.get(&to).map(|st| st.layers.iter().map(|l| l.id).collect::<Vec<u64>>());
                 let had = own(&lists);
                 let engine = &p.engine;
+                let copied_from = p.follow.copy_from().map(|im| im.0);
                 p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.run_status(BoxId(l)).is_some());
                 if own(&lists) != had {
                     p.replace_list(to, lists.remove(&to).map_or_else(Vec::new, |st| st.layers));
+                    // Its filters came from another file: the canvas shows them where they were.
+                    if let Some(from) = copied_from {
+                        p.canvas.carry_view(from, to.0);
+                    }
                 }
                 for l in p.follow.take_leaving() {
                     p.engine.stop_run(BoxId(l));
@@ -133,6 +138,10 @@ impl App {
                 }
             }
         }
+        // The Graph face draws the file's own box, which a file with no filters has no recipe for.
+        if self.layers.graph_face && !self.layers.has_list((id.0, id.1)) {
+            self.layers.begin_list((id.0, id.1));
+        }
         // Filters asked for on the command line go on the first image.
         if !self.layers.start_with.is_empty() {
             let names = std::mem::take(&mut self.layers.start_with);
@@ -160,6 +169,10 @@ impl App {
                 self.layers.select_quietly(lid);
             }
             self.layers.dirty = true;
+        }
+        #[cfg(feature = "dev")]
+        if let Some(name) = self.layers.demo.take() {
+            self.layers.graph_demo(&name, (id.0, id.1));
         }
         // Layers saved last time go back on their image, if it is the first one on screen.
         if let Some(w) = self.layers.waiting.take() {

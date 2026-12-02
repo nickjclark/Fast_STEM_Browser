@@ -350,7 +350,8 @@ impl App {
 
     /// The browser's panel.
     pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui) {
-        let ev = self.browser.side_bar(ui, self.pal, &mut self.dev);
+        let graphs = self.layers.graph_files();
+        let ev = self.browser.side_bar(ui, self.pal, &mut self.dev, &graphs);
         self.browser_events(ev);
     }
 
@@ -730,7 +731,12 @@ fn curved_arrow(centre: egui::Pos2, r: f32, back: bool) -> (Vec<egui::Pos2>, [eg
 impl App {
     /// What the arrow keys act on now.
     pub(crate) fn arrows_now(&self) -> ArrowsOn {
-        self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id))
+        let on = self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id));
+        // With no canvas on screen the arrows can't be on it.
+        match on {
+            ArrowsOn::Canvas if !self.layers.graph_on_screen() => ArrowsOn::Images,
+            on => on,
+        }
     }
 
     /// Record where a place the arrows can belong to is drawn this frame.
