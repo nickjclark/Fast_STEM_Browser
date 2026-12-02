@@ -135,7 +135,7 @@ impl App {
                     self.layers.note_rect(format_args!("view_{}", name.replace(' ', "_")), b.rect);
                     all = all.union(b.rect);
                     if b.clicked() {
-                        self.pic.cmp.mode = m;
+                        self.show_view(m);
                     }
                 }
                 all
@@ -170,8 +170,8 @@ impl App {
     /// Exchange the image and the FFT. A split exchanges with the other split.
     pub(crate) fn swap_views(&mut self) {
         match self.pic.cmp.mode {
-            ViewMode::SplitImage if self.pic.cmp.probe.is_some() => self.pic.cmp.mode = ViewMode::SplitFft,
-            ViewMode::SplitFft if self.pic.cmp.probe.is_some() => self.pic.cmp.mode = ViewMode::SplitImage,
+            ViewMode::SplitImage if self.pic.cmp.probe.is_some() => self.show_view(ViewMode::SplitFft),
+            ViewMode::SplitFft if self.pic.cmp.probe.is_some() => self.show_view(ViewMode::SplitImage),
             _ => self.pic.swapped = !self.pic.swapped,
         }
     }

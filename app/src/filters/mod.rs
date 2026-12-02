@@ -1054,7 +1054,7 @@ impl App {
                         _ => m.name(),
                     };
                     if n.to_lowercase() == wanted {
-                        self.pic.cmp.mode = m;
+                        self.show_view(m);
                     }
                 }
             }
@@ -1066,7 +1066,7 @@ impl App {
         // A view of a layer's own that the selected layer doesn't offer goes back to After.
         if let ViewMode::Layer(k) = self.pic.cmp.mode {
             if !self.layers.layer_views().iter().any(|v| v.kind == k) {
-                self.pic.cmp.mode = ViewMode::After;
+                self.show_view(ViewMode::After);
             }
         }
         // Which two points of the stack to compare. Not while a video plays.
@@ -1319,6 +1319,13 @@ impl App {
         }
     }
 
+    /// Show view `m` of the picture. It wins over a view a layer selected earlier asked to open,
+    /// which would otherwise replace it at the next update.
+    pub(crate) fn show_view(&mut self, m: ViewMode) {
+        self.layers.opens = None;
+        self.pic.cmp.mode = m;
+    }
+
     /// Add this filter on top of the current image's stack and select it. False if there is no
     /// image to add it to.
     pub(crate) fn add_layer(&mut self, f: Arc<dyn Filter>) -> bool {
@@ -1380,7 +1387,7 @@ impl App {
         self.layers.before = false;
         self.layers.dirty = true;
         if let Some(v) = f.views().first() {
-            self.pic.cmp.mode = ViewMode::Layer(v.kind);
+            self.show_view(ViewMode::Layer(v.kind));
         }
         if f.slow() {
             self.layers.slow_want.insert(BoxId(id));
@@ -1564,7 +1571,7 @@ impl App {
             return;
         }
         if let Some(v) = filter.views().iter().find(|v| v.follows.contains(&pi)) {
-            self.pic.cmp.mode = ViewMode::Layer(v.kind);
+            self.show_view(ViewMode::Layer(v.kind));
         }
     }
 
