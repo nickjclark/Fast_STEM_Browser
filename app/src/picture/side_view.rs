@@ -58,7 +58,7 @@ impl App {
         };
         let strip = if comps { STRIP_H } else { 0.0 };
         let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
-        let mid = crate::picture::main_view::beside_mid(panes, self.beside_split);
+        let mid = crate::picture::main_view::beside_mid(panes, self.pic.beside_split);
         let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
         let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
         match view {
@@ -79,10 +79,10 @@ impl App {
                 self.spec.s.hover = None;
             }
         }
-        let slot = self.slots.slot("main right");
-        self.drawn.push((Part::Image(w), b, true));
+        let slot = self.pic.slots.slot("main right");
+        self.pic.drawn.push((Part::Image(w), b, true));
         self.image_in(ui, b, true, w, slot, 0, Some(view));
-        let pz = self.im;
+        let pz = self.pic.im;
         let name = match view {
             SideView::FourD => {
                 self.fourd_scan_draw(ui, b, &pz);
@@ -133,10 +133,10 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             if !left {
                 if ui.small_button("1:1").clicked() {
-                    self.im.actual_pixels(ppp);
+                    self.pic.im.actual_pixels(ppp);
                 }
                 if ui.small_button("Fit").clicked() {
-                    self.im.fit = true;
+                    self.pic.im.fit = true;
                 }
             }
             match view {

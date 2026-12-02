@@ -31,13 +31,13 @@ impl App {
 
     /// What the main area and the small pane show now.
     pub(crate) fn parts(&self) -> (Vec<Part>, Part) {
-        compare::layout_beside(self.layers.cmp.probe.is_some(), self.layers.cmp.mode, self.swapped, self.layers.fft_beside())
+        compare::layout_beside(self.pic.cmp.probe.is_some(), self.pic.cmp.mode, self.pic.swapped, self.layers.fft_beside())
     }
 
     pub(crate) fn main_area(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let (parts, _) = self.parts();
-        if self.layers.cmp.probe.is_some() && self.layers.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
+        if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
             self.tiles_view(ui, rect);
             return;
         }
@@ -47,12 +47,12 @@ impl App {
             self.side_by_side(ui, rect, view, *w);
         } else if let [fft, left, right] = parts.as_slice() {
             // The FFT beside a split (Bragg): the FFT on the left, the two halves sharing the right.
-            let mid = beside_mid(rect, self.beside_split);
+            let mid = beside_mid(rect, self.pic.beside_split);
             let f = Rect::from_min_max(rect.min, Pos2::new(mid - 1.0, rect.bottom()));
             let rest = Rect::from_min_max(Pos2::new(mid + 1.0, rect.top()), rect.max);
             let m2 = rest.center().x;
             let (a, b) = (Rect::from_min_max(rest.min, Pos2::new(m2 - 1.0, rest.bottom())), Rect::from_min_max(Pos2::new(m2 + 1.0, rest.top()), rest.max));
-            let (sf, sa, sb) = (self.slots.slot("main left"), self.slots.slot("main right"), self.slots.slot("main third"));
+            let (sf, sa, sb) = (self.pic.slots.slot("main left"), self.pic.slots.slot("main right"), self.pic.slots.slot("main third"));
             self.draw_part(ui, f, *fft, true, sf, 0);
             self.draw_part(ui, a, *left, true, sa, 0);
             self.draw_part(ui, b, *right, true, sb, 1);
@@ -70,9 +70,9 @@ impl App {
             // An FFT beside an image (Bragg): the divider can be dragged, and the right half says
             // which version it is. Two of the same kind always get equal halves.
             let beside = matches!((left, right), (Part::Fft(_), Part::Image(_)));
-            let mid = if beside { beside_mid(rect, self.beside_split) } else { rect.center().x };
+            let mid = if beside { beside_mid(rect, self.pic.beside_split) } else { rect.center().x };
             let (a, b) = (Rect::from_min_max(rect.min, Pos2::new(mid - 1.0, rect.bottom())), Rect::from_min_max(Pos2::new(mid + 1.0, rect.top()), rect.max));
-            let (sa, sb) = (self.slots.slot("main left"), self.slots.slot("main right"));
+            let (sa, sb) = (self.pic.slots.slot("main left"), self.pic.slots.slot("main right"));
             self.draw_part(ui, a, *left, true, sa, 0);
             self.draw_part(ui, b, *right, true, sb, 1);
             if beside {
@@ -95,7 +95,7 @@ impl App {
                 self.layers.note_rect("cursor_echo", Rect::NOTHING);
             }
         } else {
-            let s = self.slots.slot("main left");
+            let s = self.pic.slots.slot("main left");
             self.draw_part(ui, rect, parts[0], true, s, 0);
             if self.layers.original_selected() {
                 self.part_label(ui, rect, Which::Final, "Original");
@@ -121,15 +121,15 @@ impl App {
     /// falls in the other: the same place of the image, through a crop, bin or rotate between.
     fn echo(&self, q: Pos2, a: Rect, b: Rect) -> Option<Pos2> {
         let s = self.shown.as_ref()?;
-        let Some(right) = self.layers.split_view(self.im, s) else { return echo_point(q, a, b) };
-        let (fa, fb) = (self.layers.frame_info(Which::Before, s), self.layers.frame_info(Which::After, s));
-        let mut left = self.im;
+        let Some(right) = self.pic.split_view(self.pic.im, s) else { return echo_point(q, a, b) };
+        let (fa, fb) = (self.pic.frame_info(Which::Before, s), self.pic.frame_info(Which::After, s));
+        let mut left = self.pic.im;
         left.apply_fit(a, fa.w as f32, fa.h as f32);
         let mut right = right;
         right.apply_fit(b, fb.w as f32, fb.h as f32);
         let (from, to, there, here, back) = if a.contains(q) { (left, right, b, a, false) } else if b.contains(q) { (right, left, a, b, true) } else { return None };
         let p = from.to_image(here, q);
-        let m = self.layers.map_split([p.x as f64, p.y as f64], s, back)?;
+        let m = self.pic.map_split([p.x as f64, p.y as f64], s, back)?;
         let e = to.to_screen(there, egui::vec2(m[0] as f32, m[1] as f32));
         there.contains(e).then_some(e)
     }
@@ -155,13 +155,13 @@ impl App {
         let grip = Rect::from_x_y_ranges(mid - 4.0..=mid + 4.0, rect.y_range());
         let r = ui.interact(grip, ui.scope_id().with("beside divider"), Sense::click_and_drag());
         if let (true, Some(q)) = (r.dragged(), r.interact_pointer_pos()) {
-            self.beside_split = beside_share(rect, q.x);
+            self.pic.beside_split = beside_share(rect, q.x);
         }
         if r.hovered() || r.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         if r.double_clicked() {
-            self.beside_split = 0.5;
+            self.pic.beside_split = 0.5;
         }
         let c = if r.hovered() || r.dragged() { Color32::from_gray(200) } else { Color32::from_gray(90) };
         ui.painter().line_segment([Pos2::new(mid, rect.top()), Pos2::new(mid, rect.bottom())], egui::Stroke::new(2.0, c));
@@ -170,7 +170,7 @@ impl App {
     /// A small label saying which version a picture is, and if it isn't the finished result, what
     /// it is instead. It sits below the caption row.
     pub(crate) fn part_label(&self, ui: &egui::Ui, rect: Rect, which: Which, name: &str) {
-        let text = match self.layers.compare_note(which) {
+        let text = match self.layers.compare_note(which, &self.pic.cmp) {
             Some(note) => format!("{name}  ·  {note}"),
             None => name.to_string(),
         };
@@ -183,7 +183,7 @@ impl App {
 
     /// One picture: an image or an FFT, in `rect`. `side` is the half of a split.
     pub(crate) fn draw_part(&mut self, ui: &mut egui::Ui, rect: Rect, part: Part, in_main: bool, slot: usize, side: usize) {
-        self.drawn.push((part, rect, in_main));
+        self.pic.drawn.push((part, rect, in_main));
         // An FFT newly on screen (its section opened, say): ask for it on the next frame.
         if let Part::Fft(w) = part {
             if self.fft.asked.as_ref().is_some_and(|a| !a.contains(&w)) {
@@ -203,7 +203,7 @@ impl App {
         let sel = self.sel_entry().cloned();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         if resp.is_pointer_button_down_on() {
-            self.disp.active = Active::Image;
+            self.pic.disp.active = Active::Image;
         }
         let ppp = ui.ctx().pixels_per_point();
         let Some(s) = self.image_placeholder(ui, rect, sel) else { return };
@@ -214,13 +214,13 @@ impl App {
         if which == Which::Final || in_main {
             self.layers_view_changed(&s, rect, origin, zoom);
         }
-        let frame_now = self.frame.min(s.nframes.saturating_sub(1));
+        let frame_now = self.pic.frame.min(s.nframes.saturating_sub(1));
         let pick = self.pick_pixels(which, &s, frame_now, &v.at);
         let painted = self.paint_version(ui, rect, slot, which, &s, &pick, origin, zoom, ppp);
         // The frame really on screen.
-        let want = self.frame.min(pick.image.nframes.saturating_sub(1));
-        let held = self.gpu.frames_held(&pick.image);
-        let drawn = if painted.past { want } else { self.gpu.drawn_frame(view::gpu_id(&pick.image), want).min(held - 1) };
+        let want = self.pic.frame.min(pick.image.nframes.saturating_sub(1));
+        let held = self.pic.gpu.frames_held(&pick.image);
+        let drawn = if painted.past { want } else { self.pic.gpu.drawn_frame(view::gpu_id(&pick.image), want).min(held - 1) };
         self.hover_value(&resp, which, &s, &pick, &v.at, origin, zoom, drawn);
         if which == Which::Before && in_main {
             self.layer_view_draw(ui, rect, origin, zoom);
@@ -277,13 +277,13 @@ impl App {
     /// its pan and zoom, fitted to `rect`.
     fn version_view(&self, s: &Arc<Loaded>, rect: Rect, in_main: bool, which: Which, side: usize) -> VersionView {
         // The pane's own pixels: this version's, which a crop, bin or rotate changes.
-        let at = self.layers.frame_info(which, s);
+        let at = self.pic.frame_info(which, s);
         let (w, h) = (at.w as f32, at.h as f32);
         // Measuring and rulers are in the result's pixels: not on a version of another size.
-        let tools_here = same_frame(&at, &self.layers.frame_info(Which::Final, s));
+        let tools_here = same_frame(&at, &self.pic.frame_info(Which::Final, s));
         // The second half of a split across a size change follows the first.
-        let follower = if side == 1 && in_main { self.layers.split_view(self.im, s) } else { None };
-        let mut view = follower.unwrap_or(if in_main { self.im } else { self.im_small });
+        let follower = if side == 1 && in_main { self.pic.split_view(self.pic.im, s) } else { None };
+        let mut view = follower.unwrap_or(if in_main { self.pic.im } else { self.pic.im_small });
         view.apply_fit(rect, w, h);
         VersionView { at, tools_here, follower: follower.is_some(), view }
     }
@@ -311,9 +311,9 @@ impl App {
             v.view.input(ui, resp, rect, !held && !scan);
             v.view.apply_fit(rect, w, h);
             if in_main {
-                self.im = v.view;
+                self.pic.im = v.view;
             } else {
-                self.im_small = v.view;
+                self.pic.im_small = v.view;
             }
         }
     }
@@ -322,14 +322,14 @@ impl App {
     /// is still handed over, undrawn, so that GPU copies keep moving. `at`: this version's size.
     fn pick_pixels(&self, which: Which, raw: &Arc<Loaded>, frame_now: usize, at: &ImageInfo) -> Picked {
         let nm = crate::filters::nm_of(raw);
-        let is_source = self.layers.cmp.is_source(which);
-        let (image, frame, plane, pixels, hide_base) = match self.layers.cmp.side(which) {
+        let is_source = self.pic.cmp.is_source(which);
+        let (image, frame, plane, pixels, hide_base) = match self.pic.cmp.side(which) {
             Some(_) if is_source => {
                 let (plane, pixels) = compare::raw_pixels(raw, frame_now, nm);
                 (raw.clone(), frame_now, plane, pixels, false)
             }
             Some(q) => {
-                let found = self.layers.cmp.pixels_of(which, raw, frame_now, nm);
+                let found = self.pic.cmp.pixels_of(which, raw, frame_now, nm);
                 let hide = q.full.is_none();
                 let (plane, pixels) = found.unwrap_or_else(|| compare::raw_pixels(raw, frame_now, nm));
                 let (img, fr) = match &q.full {
@@ -341,7 +341,7 @@ impl App {
             }
             None => {
                 let (plane, pixels) = self.layers.final_pixels(raw, frame_now);
-                (self.layers.base_image(raw), self.frame, plane, pixels, false)
+                (self.layers.base_image(raw), self.pic.frame, plane, pixels, false)
             }
         };
         // A result of another size than this version's (the stack has changed since) isn't
@@ -357,21 +357,21 @@ impl App {
         let (s, hide_base) = (&pick.image, pick.hide_base);
         // A frame past what the card holds is drawn on its own.
         let mut past = false;
-        let d = self.layers.stats_for(which, s);
+        let d = self.layers.stats_for(which, s, &self.pic.cmp);
         let l = self.image_limits(&d, which);
-        let shown_map = l.map.unwrap_or_else(|| self.disp.shown(l.slot));
+        let shown_map = l.map.unwrap_or_else(|| self.pic.disp.shown(l.slot));
         let colouring = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: shown_map, mode: l.mode };
         // How values become colours here, to pick the scale bar label's colour.
         let looks_like = colouring;
-        let u = pane::uniforms(&self.gpu, s, pick.frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
-        let overlay = match self.layers.cmp.side(which) {
+        let u = pane::uniforms(&self.pic.gpu, s, pick.frame, origin, [zoom, zoom], ppp, colouring, if self.args.software { 2 } else { 6 });
+        let overlay = match self.pic.cmp.side(which) {
             // The file's own image is already exact on any frame.
             Some(_) if pick.is_source => None,
             Some(q) => q.overlay(&u, zoom * ppp),
             None => self.layers.overlay(&u, zoom * ppp),
         };
         // Nothing larger than the card allows is ever asked of it.
-        let overlay = overlay.filter(|o| self.gpu.fits(o.w, o.h));
+        let overlay = overlay.filter(|o| self.pic.gpu.fits(o.w, o.h));
         let overlay = match overlay {
             None if !hide_base && Arc::ptr_eq(s, raw) => {
                 let o = self.frame_past_gpu(raw, pick.frame, &u);
@@ -381,11 +381,11 @@ impl App {
             o => o,
         };
         let nothing = hide_base && overlay.is_none();
-        let primary = !self.primary_drawn;
-        self.primary_drawn = true;
+        let primary = !self.pic.primary_drawn;
+        self.pic.primary_drawn = true;
         pane::paint_part(ui, rect, slot, s, u, overlay, primary, hide_base);
         if nothing {
-            let note = self.layers.compare_note(which);
+            let note = self.layers.compare_note(which, &self.pic.cmp);
             let text = match note.as_deref() {
                 Some(crate::filters::NO_RESIDUAL) => "No residual: Before and After differ in size",
                 Some(n) if n.contains("stopped") => "Stopped",
@@ -405,13 +405,13 @@ impl App {
             let q = (ptr - origin) / zoom;
             if q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h {
                 let (x, y) = (q.x as usize, q.y as usize);
-                let v = match self.layers.cmp.side(which) {
+                let v = match self.pic.cmp.side(which) {
                     Some(_) if pick.is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
                     Some(q) => q.value_at(x, y),
                     None => self.layers.value_at(x, y).or_else(|| if (s.meta.w, s.meta.h) == (at.w, at.h) { s.data.get(drawn * s.meta.w * s.meta.h + y * s.meta.w + x).copied() } else { None }),
                 };
                 if let Some(v) = v {
-                    self.hover = Some((x, y, v));
+                    self.pic.hover = Some((x, y, v));
                 }
             }
         }
@@ -427,7 +427,7 @@ impl App {
                 format!("Frame {} loading  ·  showing {}", want + 1, drawn + 1)
             }
         });
-        if let Some(t) = self.layers.video_badge(self.frame).or(arriving) {
+        if let Some(t) = self.layers.video_badge(self.pic.frame).or(arriving) {
             let g = ui.painter().layout_no_wrap(t, egui::FontId::proportional(12.0), Color32::WHITE);
             let br = Rect::from_min_size(Pos2::new(rect.right() - g.size().x - 24.0, rect.top() + 10.0), g.size() + egui::vec2(12.0, 6.0));
             ui.painter().rect_filled(br, 10.0, Color32::from_black_alpha(180));
@@ -461,15 +461,15 @@ impl App {
     fn frame_past_gpu(&mut self, raw: &Arc<Loaded>, frame: usize, u: &view::Uniforms) -> Option<view::Overlay> {
         let f = frame.min(raw.nframes.saturating_sub(1));
         let (w, h) = (raw.meta.w, raw.meta.h);
-        if f < self.gpu.frames_held(raw) || !self.gpu.fits(w, h) {
+        if f < self.pic.gpu.frames_held(raw) || !self.pic.gpu.fits(w, h) {
             return None;
         }
         let id = (raw.key, raw.channel, f);
-        if self.past_frame.as_ref().is_none_or(|x| x.0 != id) {
+        if self.pic.past_frame.as_ref().is_none_or(|x| x.0 != id) {
             // Where it lies in the series: not copied on the window's thread.
-            self.past_frame = Some((id, fsb_engine::layers::PlaneData::frame(raw.data.clone(), f * w * h, w * h)));
+            self.pic.past_frame = Some((id, fsb_engine::layers::PlaneData::frame(raw.data.clone(), f * w * h, w * h)));
         }
-        let data = self.past_frame.as_ref()?.1.clone();
+        let data = self.pic.past_frame.as_ref()?.1.clone();
         let mut o = *u;
         o.w = w as u32;
         o.h = h as u32;
@@ -500,13 +500,13 @@ impl App {
                     });
                 }
                 // The result's size and pixel size, which a crop, bin or rotate changes.
-                let at = self.shown.as_ref().map(|s| self.layers.frame_info(Which::Final, s));
+                let at = self.shown.as_ref().map(|s| self.pic.frame_info(Which::Final, s));
                 if let (Some(_), Some(at)) = (self.shown.as_ref().filter(|s| sel.as_ref().is_some_and(|e| e.key == s.key)), &at) {
                     ui.label(small(format!("{} × {} px", at.w, at.h), p.text2));
                     let pixel = at.scale.map_or("not calibrated".to_string(), |sc| format!("{} per pixel", fmt_len(sc, &at.unit)));
                     ui.label(small(pixel, p.text2));
                 }
-                if let (Some(at), Some((x, y, v))) = (&at, self.hover) {
+                if let (Some(at), Some((x, y, v))) = (&at, self.pic.hover) {
                     let mut t = format!("x {x}  y {y}");
                     if let Some(sc) = at.scale {
                         t += &format!("   {} , {}", fmt_len(x as f64 * sc, &at.unit), fmt_len(y as f64 * sc, &at.unit));
@@ -517,7 +517,7 @@ impl App {
                 if let Some(h) = self.fft.hover {
                     ui.label(small(reciprocal_text(h.g, h.calibrated), p.text));
                 }
-                if self.gpu.refused.load(std::sync::atomic::Ordering::Relaxed) {
+                if self.pic.gpu.refused.load(std::sync::atomic::Ordering::Relaxed) {
                     ui.label(small("The graphics card couldn't show all of the image".into(), p.warn));
                 }
             });
@@ -532,13 +532,13 @@ impl App {
         ui.spacing_mut().item_spacing.x = 6.0;
         if s.meta.frames > 1 {
             let fps_name = |v: f32| if v == 0.0 { "every refresh".to_string() } else { format!("{v:.0} fps") };
-            egui::ComboBox::from_id_salt("fps").selected_text(fps_name(self.fps)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("fps").selected_text(fps_name(self.pic.fps)).show_ui(ui, |ui| {
                 for v in [5.0, 10.0, 30.0, 60.0, 0.0] {
-                    ui.selectable_value(&mut self.fps, v, fps_name(v));
+                    ui.selectable_value(&mut self.pic.fps, v, fps_name(v));
                 }
             });
             let nf = s.nframes.max(1);
-            let mut f = self.frame.min(nf - 1);
+            let mut f = self.pic.frame.min(nf - 1);
             let read = match self.loader.reading() {
                 // The rest of the series on its way.
                 Some((k, c, done, of)) if k == s.key && c == s.channel => format!("  (reading {done} of {of})"),
@@ -549,13 +549,13 @@ impl App {
             ui.spacing_mut().slider_width = 170.0;
             let frames = ui.add(egui::Slider::new(&mut f, 0..=nf - 1).show_value(false));
             if frames.changed() {
-                self.frame = f;
-                self.playing = false;
+                self.pic.frame = f;
+                self.pic.playing = false;
                 self.layers_step(&ui.ctx().clone());
             }
             self.layers.draw_frame_bar(ui, &frames, nf, &p);
-            if ui.small_button(if self.playing { "Pause" } else { "Play" }).clicked() {
-                self.playing = !self.playing;
+            if ui.small_button(if self.pic.playing { "Pause" } else { "Play" }).clicked() {
+                self.pic.playing = !self.pic.playing;
             }
         }
     }

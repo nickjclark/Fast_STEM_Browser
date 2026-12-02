@@ -199,9 +199,9 @@ impl App {
         // The selected file's image on screen: a series with every frame read and on the
         // graphics card, and its filters run on all of them.
         let shown = self.shown.as_ref().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel);
-        let on_card = |s: &Arc<Loaded>| !self.gpu.busy.load(Ordering::Relaxed) && self.gpu.cache.lock().unwrap().get(&picture::view::gpu_id(s)).is_some_and(|g| g.nframes == s.nframes);
+        let on_card = |s: &Arc<Loaded>| !self.pic.gpu.busy.load(Ordering::Relaxed) && self.pic.gpu.cache.lock().unwrap().get(&picture::view::gpu_id(s)).is_some_and(|g| g.nframes == s.nframes);
         // The profiles under an FFT in the main area are made after it, in the background.
-        let profiles = self.drawn.iter().all(|(part, rect, in_main)| match part {
+        let profiles = self.pic.drawn.iter().all(|(part, rect, in_main)| match part {
             picture::compare::Part::Fft(w) if picture::fft_pane::picture_and_strip(*rect, *in_main).1.is_some() => self.fft.shown_of(*w).is_none_or(|m| m.polar().is_some() || m.polar_impossible()),
             _ => true,
         });
@@ -210,7 +210,7 @@ impl App {
             (self.pending.is_none() && !self.browser.order.is_empty(), "the image"),
             (shown.is_none_or(|s| s.complete), "the series' frames to be read"),
             (shown.is_none_or(on_card), "the copy to the graphics card"),
-            (self.layers.settled() && !self.layers.tool_busy(), "the filters"),
+            (self.layers.settled(&self.pic.cmp) && !self.layers.tool_busy(), "the filters"),
             (shown.is_none_or(|s| self.layers.video_settled(s)), "the filters on the series' frames"),
             (self.fft.settled() && !self.fft.worker.busy(), "the FFT"),
             (profiles, "the profiles under the FFT"),
@@ -487,7 +487,7 @@ impl App {
                     if Some(to) != self.browser.sel {
                         if let Some(k) = self.browser.entry_at(to).map(|e| e.key) {
                             self.loader.forget(k);
-                            self.gpu.forget(k);
+                            self.pic.gpu.forget(k);
                         }
                     }
                     self.select(to);
@@ -551,9 +551,9 @@ impl App {
                     b.slow.push(serde_json::json!({"at_ms": el, "frame_ms": frame_ms, "ui_ms": ui_ms, "parts": self.parts}));
                 }
                 let t = el / 1000.0;
-                self.disp.image.lo_pct = (2.0 + 2.0 * (t * 3.0).sin()) as f32;
-                self.disp.image.hi_pct = (98.0 + 1.5 * (t * 2.0).cos()) as f32;
-                self.disp.image.gamma = (1.0 + 0.5 * (t * 1.3).sin()) as f32;
+                self.pic.disp.image.lo_pct = (2.0 + 2.0 * (t * 3.0).sin()) as f32;
+                self.pic.disp.image.hi_pct = (98.0 + 1.5 * (t * 2.0).cos()) as f32;
+                self.pic.disp.image.gamma = (1.0 + 0.5 * (t * 1.3).sin()) as f32;
                 if el > 3000.0 {
                     let fr: Vec<f64> = b.frame_log.iter().skip(2).map(|f| f.0).collect();
                     let um: Vec<f64> = b.frame_log.iter().skip(2).map(|f| f.1).collect();
@@ -572,8 +572,8 @@ impl App {
                         b.i = 1;
                         b.t_step = Instant::now();
                         b.frame_log.clear();
-                        self.fps = 0.0;
-                        self.playing = true;
+                        self.pic.fps = 0.0;
+                        self.pic.playing = true;
                         b.res.insert("series_read".into(), serde_json::json!({"frames": s.nframes, "size": format!("{}x{}", s.meta.w, s.meta.h), "read_ms": s.read_ms, "wait_ms": el}));
                         b.switch_base = self.frames_played as usize;
                     } else if el > 60_000.0 {
@@ -583,7 +583,7 @@ impl App {
                 } else {
                     b.frame_log.push((frame_ms, ui_ms, 0, 0, 0));
                     if el > 3000.0 {
-                        self.playing = false;
+                        self.pic.playing = false;
                         let fr: Vec<f64> = b.frame_log.iter().skip(2).map(|f| f.0).collect();
                         let played = self.frames_played as usize - b.switch_base;
                         b.res.insert("play_every_refresh".into(), serde_json::json!({"frames_shown_per_s": played as f64 / (el / 1000.0), "frame_ms": stats_json(&fr)}));

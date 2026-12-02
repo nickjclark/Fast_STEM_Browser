@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use list_engine::{Engine, Probe, Published, Source};
+use list_engine::{Engine, Levels, Probe, Published, Source};
 use fsb_engine::layers::*;
 
 /// Bins 2 x 2: half the size, twice the pixel size.
@@ -109,7 +109,7 @@ fn stack(filters: Vec<Arc<dyn Filter>>, i: &ImageInfo) -> Vec<Layer> {
 fn every_layer_after_a_bin_is_told_the_new_size_and_pixel_size() {
     let i = info(64, 48);
     let layers = stack(vec![Arc::new(Tell), Arc::new(Bin2), Arc::new(Tell)], &i);
-    let sizes: Vec<(usize, usize, f64)> = infos(&layers, &i).iter().map(|x| (x.w, x.h, x.px_len())).collect();
+    let sizes: Vec<(usize, usize, f64)> = Levels::of(&layers, &i).infos().iter().map(|x| (x.w, x.h, x.px_len())).collect();
     assert_eq!(sizes, [(64, 48, 0.1), (64, 48, 0.1), (32, 24, 0.2), (32, 24, 0.2)]);
     // Frame by frame, as for video and saving.
     let (d, failure) = list_engine::run_list(Plane::new(64, 48, vec![1.0; 64 * 48]), &i, &layers, false, true);
@@ -119,7 +119,7 @@ fn every_layer_after_a_bin_is_told_the_new_size_and_pixel_size() {
     // Switched off, it changes nothing.
     let mut off = layers.clone();
     off[1].on = false;
-    assert_eq!(infos(&off, &i).last().unwrap().w, 64);
+    assert_eq!(Levels::of(&off, &i).infos().last().unwrap().w, 64);
     let (d, _) = list_engine::run_list(Plane::new(64, 48, vec![1.0; 64 * 48]), &i, &off, false, true);
     assert_eq!((d.len(), d[0]), (64 * 48, 64.0 * 1000.0 + 100.0));
 }
@@ -213,19 +213,21 @@ fn a_point_maps_through_the_layers_between_two_levels() {
     let mut layers = stack(vec![Arc::new(Crop), Arc::new(Tell), Arc::new(Bin), Arc::new(Rotate)], &i);
     layers[0].params = vec![Value::Num(8.0), Value::Num(4.0), Value::Num(40.0), Value::Num(32.0)];
     layers[3].params = vec![Value::Num(90.0)];
+    let levels = Levels::of(&layers, &i);
     // Crop moves it, the filter in between leaves it, the bin halves it.
-    assert_eq!(map_between(&layers, &i, 0, 3, [18.0, 14.0]), [5.0, 5.0]);
+    assert_eq!(levels.map(0, 3, [18.0, 14.0]), [5.0, 5.0]);
     // A quarter turn anticlockwise: x becomes y, y counts back from the width.
-    let sizes = infos(&layers, &i);
+    let sizes = levels.infos();
     assert_eq!((sizes[4].w, sizes[4].h), (16, 20));
     let close = |a: [f64; 2], b: [f64; 2]| assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{a:?} {b:?}");
-    close(map_between(&layers, &i, 3, 4, [5.0, 5.0]), [5.0, 20.0 - 5.0]);
+    close(levels.map(3, 4, [5.0, 5.0]), [5.0, 20.0 - 5.0]);
     // And back again.
-    close(map_between(&layers, &i, 4, 0, [5.0, 15.0]), [18.0, 14.0]);
+    close(levels.map(4, 0, [5.0, 15.0]), [18.0, 14.0]);
     // A layer switched off is not in the way.
     layers[2].on = false;
-    assert_eq!(map_between(&layers, &i, 0, 2, [18.0, 14.0]), [10.0, 10.0]);
-    assert_eq!(pixel_growth(&layers, &i), 1.0);
+    let levels = Levels::of(&layers, &i);
+    assert_eq!(levels.map(0, 2, [18.0, 14.0]), [10.0, 10.0]);
+    assert_eq!(levels.infos().last().unwrap().scale, Some(0.1));
     layers[2].on = true;
-    assert_eq!(pixel_growth(&layers, &i), 2.0);
+    assert_eq!(Levels::of(&layers, &i).infos().last().unwrap().scale, Some(0.2));
 }

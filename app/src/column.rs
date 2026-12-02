@@ -167,8 +167,8 @@ impl App {
         }
 
         let top = ui.cursor().top();
-        let residual = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == ViewMode::Residual;
-        let note = match (self.disp.active, residual) {
+        let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Residual;
+        let note = match (self.pic.disp.active, residual) {
             _ if self.fourd_on() && self.fourd.on_pattern => "pattern",
             (Active::Image, false) => "image",
             (Active::Fft, false) => "FFT",
@@ -180,7 +180,7 @@ impl App {
             let full = c.display_full;
             inside(ui, &mut |ui| self.display_section(ui, full));
         }
-        self.picker.end_frame(&mut self.disp, ui.ctx().cumulative_frame_nr());
+        self.pic.picker.end_frame(&mut self.pic.disp, ui.ctx().cumulative_frame_nr());
         c.display_h = ui.cursor().top() - top;
 
         let layers_top = ui.cursor().top();

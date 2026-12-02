@@ -6,13 +6,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use fsb_engine::graph::{Data, Shown};
+use fsb_engine::graph::{Data, Graph, OutRef, OutputDef, Shape, Shown};
 use fsb_engine::layers::{ImageInfo, Plane, ViewKind};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 
 use crate::filters::Stats;
-use crate::picture::view;
+use crate::picture::{pane, view};
 
 /// The views on the bar, in order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -117,16 +117,17 @@ pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: boo
     }
 }
 
-/// Which two points of the stack to compare, or `None` when the final image is all that's needed.
-/// `on` says which layers are switched on, bottom first, and `selected` which are selected.
+/// Which two points of the stack to compare, as levels (after this many switched-on layers, 0 the
+/// file's own image), or `None` when the final image is all that's needed. `on` says which
+/// layers are switched on, bottom first, and `selected` which are selected.
 #[cfg(test)]
-pub fn probe_for(on: &[bool], selected: &[bool], mode: ViewMode) -> Option<Probe> {
+pub fn probe_for(on: &[bool], selected: &[bool], mode: ViewMode) -> Option<(usize, usize)> {
     probe_for_level(on, selected, mode, None)
 }
 
 /// As [`probe_for`], with `before_level` the level of the stack the selected layer's Before shows
 /// when that isn't its input (see `Filter::before_level`). The Peaks view always shows the input.
-pub fn probe_for_level(on: &[bool], selected: &[bool], mode: ViewMode, before_level: Option<usize>) -> Option<Probe> {
+pub fn probe_for_level(on: &[bool], selected: &[bool], mode: ViewMode, before_level: Option<usize>) -> Option<(usize, usize)> {
     let lo = selected.iter().position(|s| *s)?;
     let hi = selected.iter().rposition(|s| *s)?;
     let active = on.iter().filter(|x| **x).count();
@@ -144,7 +145,7 @@ pub fn probe_for_level(on: &[bool], selected: &[bool], mode: ViewMode, before_le
     if mode == ViewMode::After && after == active {
         return None;
     }
-    Some(Probe { before, after })
+    Some((before, after))
 }
 
 /// The limit either side of zero for a residual: from the near-largest size, so that a few
@@ -309,12 +310,97 @@ impl Side {
     }
 }
 
-/// Two points of a channel's list to compare: after this many switched-on rows. 0 is the file's
-/// own image.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Two outputs of a file's graph to compare, and their difference.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Probe {
-    pub before: usize,
-    pub after: usize,
+    pub before: OutRef,
+    pub after: OutRef,
+    /// Before is the file's own image, which is always there for any frame.
+    pub from_file: bool,
+}
+
+/// What the picture shows, as the Filters panel tells it: outputs of the graph of a file's
+/// channel, with what each will be.
+#[derive(Clone)]
+pub struct Shows {
+    /// The file's key and channel.
+    pub file: (u64, usize),
+    /// The file's own image: where the channel's list starts.
+    pub own: OutRef,
+    /// The list's result when that is what the picture shows; None for the file's own image.
+    pub end: Option<OutRef>,
+    graph: Arc<Graph>,
+    /// What every output of the graph will be ([`Graph::shapes`]).
+    shapes: Arc<Vec<(OutRef, OutputDef, Shape)>>,
+}
+
+impl Shows {
+    pub fn new(file: (u64, usize), own: OutRef, end: Option<OutRef>, graph: Arc<Graph>, shapes: Arc<Vec<(OutRef, OutputDef, Shape)>>) -> Shows {
+        Shows { file, own, end, graph, shapes }
+    }
+
+    /// These are outputs of `raw`'s channel.
+    pub fn is_of(&self, raw: &Loaded) -> bool {
+        (raw.key, raw.channel) == self.file
+    }
+
+    /// The whole image an output will be, at full size: its size and pixel size, which a crop,
+    /// bin or rotate before it changes.
+    pub fn info_of(&self, o: &OutRef) -> Option<ImageInfo> {
+        match &self.shapes.iter().find(|s| s.0 == *o)?.2 {
+            Shape::Image { info, .. } => Some(info.clone()),
+            _ => None,
+        }
+    }
+
+    /// A point of one output at the same place of another, through the crops, bins and
+    /// rotations between.
+    pub fn map(&self, from: &OutRef, to: &OutRef, p: [f64; 2]) -> Option<[f64; 2]> {
+        self.graph.map_point(&self.shapes, from, to, p)
+    }
+
+    /// How many times larger the pixels of `to` are than those of `from` (a bin between them).
+    pub fn growth(&self, from: &OutRef, to: &OutRef) -> f64 {
+        let (Some(a), Some(b)) = (self.map(from, to, [0.0, 0.0]), self.map(from, to, [1.0, 0.0])) else { return 1.0 };
+        let step = (b[0] - a[0]).hypot(b[1] - a[1]);
+        if step > 0.0 && step.is_finite() { 1.0 / step } else { 1.0 }
+    }
+
+    /// The output a pane of version `w` shows, with `probe` compared: None for the file's own
+    /// image.
+    pub fn output_of<'a>(&'a self, w: Which, probe: Option<&'a Probe>) -> Option<&'a OutRef> {
+        let o = match (w, probe) {
+            (Which::Final, _) => self.end.as_ref(),
+            (Which::Before, Some(p)) => Some(&p.before),
+            (Which::After | Which::Residual, Some(p)) => Some(&p.after),
+            _ => None,
+        };
+        o.filter(|o| **o != self.own)
+    }
+
+    /// The whole image a pane of version `w` of `raw` shows, at full size: its size and pixel
+    /// size. The file's own image is as `raw` is.
+    pub fn frame_info(&self, w: Which, probe: Option<&Probe>, raw: &Loaded) -> ImageInfo {
+        let own = ImageInfo::of(raw);
+        if !self.is_of(raw) {
+            return own;
+        }
+        self.output_of(w, probe).and_then(|o| self.info_of(o)).unwrap_or(own)
+    }
+
+    /// The view of the second half of a split, when Before and After are of different sizes or
+    /// pixel sizes: `first`, the first half's, moved to the same place through what is between
+    /// them and zoomed to the same scale on screen. `None` when both are in the same pixels.
+    pub fn split_view(&self, first: pane::PanZoom, probe: &Probe, raw: &Loaded) -> Option<pane::PanZoom> {
+        let (a, b) = (self.frame_info(Which::Before, Some(probe), raw), self.frame_info(Which::After, Some(probe), raw));
+        if !self.is_of(raw) || crate::picture::main_view::same_frame(&a, &b) {
+            return None;
+        }
+        let c = self.map(&probe.before, &probe.after, [first.center.x as f64, first.center.y as f64])?;
+        // Pixels a bin made larger are shown larger, so that both halves show the same area.
+        let grow = self.growth(&probe.before, &probe.after) as f32;
+        Some(pane::PanZoom { zoom: first.zoom * grow, center: eframe::egui::Vec2::new(c[0] as f32, c[1] as f32), fit: first.fit })
+    }
 }
 
 /// One version of a comparison as the engine showed it.
@@ -352,8 +438,9 @@ impl Compare {
     }
 
     pub fn set_probe(&mut self, probe: Option<Probe>) {
+        let none = probe.is_none();
         self.probe = probe;
-        if probe.is_none() {
+        if none {
             self.sides = Default::default();
             self.answered = None;
             self.no_residual = false;
@@ -369,7 +456,7 @@ impl Compare {
 
     /// This version is the file's own image, which is always there for any frame.
     pub fn is_source(&self, w: Which) -> bool {
-        w == Which::Before && self.probe.is_some_and(|p| p.before == 0)
+        w == Which::Before && self.probe.as_ref().is_some_and(|p| p.from_file)
     }
 
     /// The pixels of a version on this frame, if it has any yet. The original never stands in for
@@ -389,7 +476,7 @@ impl Compare {
         let Some(s) = self.side(w) else { return SideState::Finished };
         if s.full.is_none() && s.preview.is_none() {
             SideState::Nothing
-        } else if self.probe.is_none_or(|p| self.answered != Some((source, p))) {
+        } else if self.probe.as_ref().is_none_or(|p| self.answered.as_ref().is_none_or(|(at, q)| (*at, q) != (source, p))) {
             SideState::Previous
         } else if s.preview.is_some() {
             SideState::Preview
@@ -408,15 +495,13 @@ impl Compare {
     }
 
     /// Take in a comparison from the engine: Before, After and their difference, each an image
-    /// with its statistics. `rect` is the region a preview covers, `None` for the whole image
-    /// (each version's own, whatever its size).
-    #[allow(clippy::too_many_arguments)]
-    pub fn take(&mut self, probe: Probe, sides: [Option<Came>; 3], full: bool, rect: Option<[usize; 4]>, step: usize, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
-        if Some(probe) != self.probe {
+    /// with its statistics and the part of itself it covers.
+    pub fn take(&mut self, probe: Probe, sides: [Option<Came>; 3], full: bool, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
+        if self.probe.as_ref() != Some(&probe) {
             return;
         }
+        let from_source = probe.from_file;
         self.answered = Some(((template.key, template.channel, frame), probe));
-        let from_source = probe.before == 0;
         self.no_residual = sides[2].is_none();
         for (i, side) in sides.into_iter().enumerate() {
             self.version += 1;
@@ -427,7 +512,7 @@ impl Compare {
             };
             let plane = image.frame(0);
             let stats = Stats { sorted: Arc::new(st.sorted), hist: Arc::new(st.hist), hist_range: st.hist_range };
-            let rect = rect.unwrap_or([0, 0, info.w, info.h]);
+            let (rect, step) = (image.part.rect, image.part.step);
             let s = &mut self.sides[i];
             s.info = Some(info.clone());
             if !full {
@@ -497,7 +582,7 @@ impl Compare {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fsb_engine::graph::{self, Values};
+    use fsb_engine::graph::{self, BoxId, Values};
 
     /// A two-frame image of 2 x 2 pixels.
     pub(crate) fn loaded(key: u64, channel: usize) -> Arc<Loaded> {
@@ -534,20 +619,24 @@ mod tests {
         [side(1), side(2), side(3)]
     }
 
-    const P: Probe = Probe { before: 1, after: 2 };
+    /// After one row and after another.
+    fn at(before: u64, after: u64) -> Probe {
+        Probe { before: OutRef::new(BoxId(before), "result"), after: OutRef::new(BoxId(after), "result"), from_file: false }
+    }
+    const P: (u64, u64) = (1, 2);
     const HERE: (u64, usize, usize) = (5, 0, 0);
 
     #[test]
     fn each_version_is_labelled_with_its_own_size_and_a_size_change_has_no_residual() {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
-        c.set_probe(Some(P));
+        c.set_probe(Some(at(P.0, P.1)));
         // Before a bin, 2 x 2 at 0.1 nm; after it, 1 x 1 at 0.2 nm.
         let small = |key: u64| came(key, 7.0, ImageInfo { w: 1, h: 1, scale: Some(0.2), unit: "nm".into(), ..Default::default() });
         let both = || [side(1), small(2), None];
-        c.take(P, both(), false, None, 1, &raw, 0, 1 << 63);
+        c.take(at(P.0, P.1), both(), false, &raw, 0, 1 << 63);
         assert_eq!(c.sides[1].preview.as_ref().unwrap().rect, [0, 0, 1, 1], "a whole preview in its own pixels");
-        c.take(P, both(), true, None, 1, &raw, 0, 1 << 63);
+        c.take(at(P.0, P.1), both(), true, &raw, 0, 1 << 63);
         assert!(c.no_residual);
         for s in &mut c.sides[..2] {
             let l = s.pending.clone().unwrap();
@@ -567,13 +656,13 @@ mod tests {
     fn the_original_never_stands_in_for_a_result() {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
-        c.set_probe(Some(P));
+        c.set_probe(Some(at(P.0, P.1)));
         for w in [Which::Before, Which::After, Which::Residual] {
             assert!(c.pixels_of(w, &raw, 0, None).is_none(), "{w:?}");
             assert_eq!(c.state_of(w, HERE), SideState::Nothing);
         }
         // The lowest layer's input is the file's own image, on any frame, straight away.
-        c.set_probe(Some(Probe { before: 0, after: 1 }));
+        c.set_probe(Some(Probe { from_file: true, ..at(0, 1) }));
         assert_eq!(c.pixels_of(Which::Before, &raw, 1, None).unwrap().0, raw_id(&raw, 1));
         assert_eq!(c.state_of(Which::Before, HERE), SideState::Finished);
         assert!(c.pixels_of(Which::After, &raw, 1, None).is_none());
@@ -583,10 +672,10 @@ mod tests {
     fn a_preview_stays_until_the_full_result_is_on_the_gpu() {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
-        c.set_probe(Some(P));
-        c.take(P, compared(), false, None, 1, &raw, 0, 1 << 63);
+        c.set_probe(Some(at(P.0, P.1)));
+        c.take(at(P.0, P.1), compared(), false, &raw, 0, 1 << 63);
         assert_eq!(c.state_of(Which::After, HERE), SideState::Preview);
-        c.take(P, compared(), true, None, 1, &raw, 0, 1 << 63);
+        c.take(at(P.0, P.1), compared(), true, &raw, 0, 1 << 63);
         let s = &mut c.sides[1];
         assert!(s.preview.is_some(), "dropped before the result reached the GPU");
         assert!(s.full.is_none());
@@ -601,9 +690,9 @@ mod tests {
     fn a_newer_preview_survives_an_older_full_result_landing() {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
-        c.set_probe(Some(P));
-        c.take(P, compared(), true, None, 1, &raw, 0, 1 << 63);
-        c.take(P, compared(), false, None, 1, &raw, 0, 1 << 63);
+        c.set_probe(Some(at(P.0, P.1)));
+        c.take(at(P.0, P.1), compared(), true, &raw, 0, 1 << 63);
+        c.take(at(P.0, P.1), compared(), false, &raw, 0, 1 << 63);
         let s = &mut c.sides[1];
         let l = s.pending.clone().unwrap();
         s.land(l);
@@ -614,10 +703,10 @@ mod tests {
     fn a_picture_from_another_frame_or_selection_counts_as_previous() {
         let raw = loaded(5, 0);
         let mut c = Compare::default();
-        c.set_probe(Some(P));
-        c.take(P, compared(), false, None, 1, &raw, 0, 1 << 63);
+        c.set_probe(Some(at(P.0, P.1)));
+        c.take(at(P.0, P.1), compared(), false, &raw, 0, 1 << 63);
         assert_eq!(c.state_of(Which::After, (5, 0, 1)), SideState::Previous);
-        c.set_probe(Some(Probe { before: 2, after: 3 }));
+        c.set_probe(Some(at(2, 3)));
         assert_eq!(c.state_of(Which::After, HERE), SideState::Previous);
     }
 
@@ -648,26 +737,26 @@ mod tests {
     #[test]
     fn one_layer_compares_its_input_and_output() {
         let on = [true, true, true];
-        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some(Probe { before: 1, after: 2 }));
+        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some((1, 2)));
         // On After, the top layer is simply the final image.
         assert_eq!(probe_for(&on, &[false, false, true], ViewMode::After), None);
-        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::After), Some(Probe { before: 1, after: 2 }));
+        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::After), Some((1, 2)));
         assert_eq!(probe_for(&on, &[false, false, false], ViewMode::Before), None);
     }
 
     #[test]
     fn several_layers_compare_below_the_lowest_with_above_the_highest() {
         let on = [true, true, true, true];
-        assert_eq!(probe_for(&on, &[false, true, false, true], ViewMode::Residual), Some(Probe { before: 1, after: 4 }));
-        assert_eq!(probe_for(&on, &[true, false, true, false], ViewMode::After), Some(Probe { before: 0, after: 3 }));
+        assert_eq!(probe_for(&on, &[false, true, false, true], ViewMode::Residual), Some((1, 4)));
+        assert_eq!(probe_for(&on, &[true, false, true, false], ViewMode::After), Some((0, 3)));
     }
 
     #[test]
     fn layers_switched_off_do_not_count() {
         let on = [true, false, true];
-        assert_eq!(probe_for(&on, &[false, false, true], ViewMode::Before), Some(Probe { before: 1, after: 2 }));
+        assert_eq!(probe_for(&on, &[false, false, true], ViewMode::Before), Some((1, 2)));
         // A selected layer that is off: its input and output are the same point.
-        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some(Probe { before: 1, after: 1 }));
+        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some((1, 1)));
         assert_eq!(probe_for(&[false, false], &[true, false], ViewMode::Before), None);
     }
 
@@ -676,11 +765,11 @@ mod tests {
         // Blur, then Patch-PCA cutting its patches from the original (level 0).
         let on = [true, true];
         let sel = [false, true];
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(0)), Some(Probe { before: 0, after: 2 }));
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Residual, Some(0)), Some(Probe { before: 0, after: 2 }));
+        assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(0)), Some((0, 2)));
+        assert_eq!(probe_for_level(&on, &sel, ViewMode::Residual, Some(0)), Some((0, 2)));
         // The peaks are on its input, after the blur.
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Layer(ViewKind::Marks), Some(0)), Some(Probe { before: 1, after: 2 }));
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Layer(ViewKind::Maps), Some(0)), Some(Probe { before: 0, after: 2 }));
+        assert_eq!(probe_for_level(&on, &sel, ViewMode::Layer(ViewKind::Marks), Some(0)), Some((1, 2)));
+        assert_eq!(probe_for_level(&on, &sel, ViewMode::Layer(ViewKind::Maps), Some(0)), Some((0, 2)));
         // Peaks and maps go on the image in the main area even with the FFT swapped in.
         assert_eq!(layout(true, ViewMode::Layer(ViewKind::Marks), true).0, vec![Part::Image(Which::Before)]);
         // Bragg: the FFT of its input on the left, swapped or not, beside Split image too.
@@ -691,7 +780,7 @@ mod tests {
         assert_eq!(layout_beside(true, ViewMode::SplitImage, false, true).0, vec![Part::Fft(Which::Before), Part::Image(Which::Before), Part::Image(Which::After)]);
         assert_eq!(layout_beside(true, ViewMode::SplitFft, false, true), layout(true, ViewMode::SplitFft, false));
         // A level at or above the layer means its input.
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(5)), Some(Probe { before: 1, after: 2 }));
+        assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(5)), Some((1, 2)));
         // Its own views step after the usual five.
         let modes = ViewMode::with_layer_views(&[ViewKind::Marks, ViewKind::Tiles]);
         assert_eq!(ViewMode::SplitFft.step_among(true, &modes), ViewMode::Layer(ViewKind::Marks));

@@ -78,8 +78,8 @@ struct App {
     args: Args,
     ctx: egui::Context,
     loader: Loader,
-    uploaded: picture::view::Uploaded,
-    gpu: picture::view::Gpu,
+    /// The picture: how it is viewed, the frame on screen, and what it shows.
+    pic: picture::panel::Picture,
 
     /// The file browser: the folder open, its files, their small pictures and the selection.
     browser: browse::Browser,
@@ -95,18 +95,7 @@ struct App {
     /// Frames drawn with the image of `pending` shown: its timing is dropped after a few.
     pending_frames: u32,
     last_switch: Option<Switch>,
-    /// Pan and zoom of the main image, and of the image when it is in the small pane.
-    im: picture::pane::PanZoom,
-    im_small: picture::pane::PanZoom,
-    /// The FFT is in the main area and the image in the small pane.
-    swapped: bool,
-    /// Where the divider between the FFT and the image sits (Bragg), as a share of the width.
-    beside_split: f32,
-    /// The picture that also moves read-ahead along has been drawn this frame.
-    primary_drawn: bool,
     fft: picture::fft_pane::FftPane,
-    /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
-    past_frame: Option<((u64, usize, usize), fsb_engine::layers::PlaneData)>,
     /// Spots marked on the FFT, per image.
     marks: tools::marks::Spots,
     measure: tools::measure_ui::Measure,
@@ -122,18 +111,12 @@ struct App {
     n2v: n2v::n2v_ui::N2vUi,
     /// The square the FFT can be taken from.
     region: tools::region::Region,
-    /// Colour map, limits and gamma of images and of FFTs, and which is being edited.
-    disp: picture::display::Display,
-    picker: picture::cmap_picker::Picker,
-    hover: Option<(usize, usize, f32)>,
 
     // panels
     show_side: bool,
     /// Image details and speed figures, under the layers.
     /// The right column's sections.
     col: column::Column,
-    /// Which GPU drawing place each image pane has.
-    slots: picture::pane::PaneSlots,
     /// The Info section: what has been read from files, and the pins.
     info: browse::info::InfoState,
     show_keys: bool,
@@ -158,31 +141,16 @@ struct App {
     dev: dev::Dev,
     /// The window's title as last set: the selected file's name, then the program's.
     title: String,
-    /// Series: frame shown, playing, frames per second (0 = one per screen refresh), clock.
-    frame: usize,
-    playing: bool,
-    fps: f32,
-    play_clock: f64,
+    /// Frames of a series stepped on while playing.
     frames_played: u64,
     /// ms spent this frame in: background results, menu+status, side bar, inspector+image, scheduling.
     parts: [f64; 5],
     layers: filters::LayerPanel,
-    /// An Up or Down key being held on a video.
-    hold: Option<FrameHold>,
     /// What the arrow keys act on: whatever was clicked last.
     arrows: ArrowsOn,
     /// Where each place the arrows can belong to is on screen this frame.
     arrow_areas: Vec<([f32; 4], ArrowsOn)>,
     save: out::save_ui::SavePanel,
-    /// What each pane drew this frame, and where, for pictures of the panes.
-    drawn: Vec<(picture::compare::Part, egui::Rect, bool)>,
-}
-
-/// How soon playback looks again when the next frame isn't ready. A frame still being copied to
-/// the GPU is moments away. A frame being processed wakes the window when it is done, and one
-/// from a stopped or failed run may never come, so that case only needs a slow check.
-fn play_retry(on_gpu: bool) -> Duration {
-    Duration::from_millis(if on_gpu { 250 } else { 8 })
 }
 
 /// The channel to show on selecting a file: the one on screen if this is the same file, as after
@@ -193,18 +161,6 @@ fn channel_on_select(shown: Option<(u64, usize)>, key: Option<u64>) -> usize {
         _ => 0,
     }
 }
-
-/// Holding Up or Down: which way, when it started and when the last frame was stepped.
-#[derive(Clone, Copy)]
-struct FrameHold {
-    dir: isize,
-    start: Instant,
-    last: Instant,
-}
-
-/// Frames per second while Up or Down is held, after a short delay.
-const HOLD_FPS: f64 = 30.0;
-const HOLD_DELAY: Duration = Duration::from_millis(250);
 
 impl App {
     fn new(ctx: egui::Context, args: Args, cache: Cache, thumbs_dir: PathBuf, uploaded: picture::view::Uploaded, gpu: picture::view::Gpu, t_main: Instant) -> Self {
@@ -227,8 +183,6 @@ impl App {
             pal,
             ctx,
             loader,
-            uploaded,
-            gpu,
             browser,
             prefs,
             batch: Default::default(),
@@ -239,13 +193,7 @@ impl App {
             pending: None,
             pending_frames: 0,
             last_switch: None,
-            im: picture::pane::PanZoom::default(),
-            im_small: picture::pane::PanZoom::default(),
-            swapped: false,
-            beside_split: 0.5,
-            primary_drawn: false,
             fft: picture::fft_pane::FftPane::new(&ctx_for_fft, args.threads),
-            past_frame: None,
             marks: tools::marks::Spots::new(),
             measure: Default::default(),
             hand_scales: Default::default(),
@@ -255,12 +203,9 @@ impl App {
             spec: Default::default(),
             n2v: Default::default(),
             region: tools::region::Region::default(),
-            disp: picture::display::Display::new(args.cmap.unwrap_or(Colormap::TORCH)),
-            picker: Default::default(),
-            hover: None,
+            pic: picture::panel::Picture::new(uploaded, gpu, picture::display::Display::new(args.cmap.unwrap_or(Colormap::TORCH))),
             show_side: true,
             col: Default::default(),
-            slots: Default::default(),
             info: Default::default(),
             show_keys: false,
             show_about: false,
@@ -277,18 +222,12 @@ impl App {
             ui_ms: VecDeque::new(),
             dev: dev::Dev::new(&args.dev),
             title: String::new(),
-            frame: 0,
-            playing: false,
-            fps: 30.0,
-            play_clock: 0.0,
             frames_played: 0,
             parts: [0.0; 5],
             layers: layer_panel,
-            hold: None,
             arrows: ArrowsOn::Images,
             arrow_areas: Vec::new(),
             save: Default::default(),
-            drawn: Vec::new(),
             args,
         };
         app.apply_saved();
@@ -351,7 +290,7 @@ impl App {
                 Event::Cleared => {
                     self.shown = None;
                     self.pending = None;
-                    self.playing = false;
+                    self.pic.playing = false;
                     self.loader.want(Vec::new());
                 }
             }
@@ -367,7 +306,7 @@ impl App {
     /// The selection moved to a file: start showing it, in the channel on screen if it is the
     /// same file.
     fn show_selected(&mut self, forward: bool, same_file: bool) {
-        self.gpu.refused.store(false, Ordering::Relaxed);
+        self.pic.gpu.refused.store(false, Ordering::Relaxed);
         if !same_file {
             let key = self.sel_entry().map(|e| e.key);
             self.channel = channel_on_select(self.shown.as_ref().map(|s| (s.key, s.channel)), key);
@@ -427,84 +366,12 @@ impl App {
 
     /// Step a playing series on by the time since the last frame (or one frame per refresh).
     fn advance_play(&mut self, ctx: &egui::Context) {
-        let Some(s) = self.shown.as_ref().filter(|s| s.nframes > 1) else { return };
-        if !self.playing {
-            return;
+        let Some(s) = self.shown.clone() else { return };
+        let ms = self.frame_ms.back().copied().unwrap_or(16.0);
+        let layers = &self.layers;
+        if self.pic.advance_play(ctx, &s, ms, &|f| layers.frame_ready(f)) {
+            self.frames_played += 1;
         }
-        let nf = s.nframes;
-        let steps = if self.fps == 0.0 {
-            1
-        } else {
-            self.play_clock += self.frame_ms.back().copied().unwrap_or(16.0) / 1000.0 * self.fps as f64;
-            let steps = self.play_clock.floor();
-            self.play_clock -= steps;
-            steps as usize
-        };
-        // With layers on, play only through finished frames and wait at the edge.
-        for _ in 0..steps {
-            let next = (self.frame + 1) % nf;
-            let on_gpu = self.frame_on_gpu(next);
-            if !self.layers.frame_ready(next) || !on_gpu {
-                self.play_clock = 0.0;
-                ctx.request_repaint_after(play_retry(on_gpu));
-                return;
-            }
-            self.frame = next;
-        }
-        self.frames_played += 1;
-        ctx.request_repaint();
-    }
-
-    /// False while this frame of the series on screen is still on its way to the GPU.
-    fn frame_on_gpu(&self, f: usize) -> bool {
-        self.shown.as_ref().is_none_or(|s| self.gpu.drawn_frame(picture::view::gpu_id(s), f) == f)
-    }
-
-    /// Up and Down on a video: one frame per press; holding scrolls at a steady rate, waiting at
-    /// the edge of what has been processed.
-    fn frame_keys(&mut self, ctx: &egui::Context, nf: usize) {
-        let first = |k: Key| ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == k)));
-        let (fd, fu) = (first(Key::ArrowDown), first(Key::ArrowUp));
-        let now = Instant::now();
-        if fd || fu {
-            let dir = if fd { 1 } else { -1 };
-            self.playing = false;
-            let next = self.frame as isize + dir;
-            if next >= 0 && (next as usize) < nf {
-                self.frame = next as usize;
-            }
-            self.hold = Some(FrameHold { dir, start: now, last: now });
-            ctx.request_repaint();
-            return;
-        }
-        let Some(mut h) = self.hold else { return };
-        if !ctx.input(|i| i.key_down(if h.dir > 0 { Key::ArrowDown } else { Key::ArrowUp })) {
-            self.hold = None;
-            return;
-        }
-        ctx.request_repaint_after(Duration::from_millis(8));
-        if now - h.start < HOLD_DELAY {
-            h.last = now;
-            self.hold = Some(h);
-            return;
-        }
-        let due = ((now - h.last).as_secs_f64() * HOLD_FPS).floor() as usize;
-        if due == 0 {
-            return;
-        }
-        h.last += Duration::from_secs_f64(due as f64 / HOLD_FPS);
-        for _ in 0..due {
-            let next = self.frame as isize + h.dir;
-            if next < 0 || next as usize >= nf {
-                break;
-            }
-            if !self.layers.frame_ready(next as usize) || !self.frame_on_gpu(next as usize) {
-                h.last = now;
-                break;
-            }
-            self.frame = next as usize;
-        }
-        self.hold = Some(h);
     }
 
     // ------------------------------------------------------------ per-frame work
@@ -526,14 +393,15 @@ impl App {
 
     /// GPU copies: keep the ones the loader still holds (read-ahead) and the one shown.
     fn trim_gpu_copies(&mut self) {
-        if self.gpu.cache.lock().unwrap().len() > 8 || self.gpu.has_ready() {
+        if self.pic.gpu.cache.lock().unwrap().len() > 8 || self.pic.gpu.has_ready() {
             let mut keep: HashSet<(u64, usize)> = self.loader.held().into_iter().collect();
             if let Some(s) = &self.shown {
                 keep.insert(picture::view::gpu_id(s));
             }
             keep.extend(self.layers.gpu_ids());
+            keep.extend(self.pic.cmp.gpu_ids());
             keep.extend(self.fft.gpu_ids());
-            self.gpu.retain(&keep);
+            self.pic.gpu.retain(&keep);
         }
     }
 
@@ -548,11 +416,11 @@ impl App {
                 if let Some(Ok(l)) = self.loader.get(e.key, ch) {
                     let same_size = self.shown.as_ref().is_some_and(|s| s.meta.w == l.meta.w && s.meta.h == l.meta.h);
                     if !same_size {
-                        self.im.fit = true;
+                        self.pic.im.fit = true;
                     }
                     self.replace_shown(l);
-                    self.frame = 0;
-                    self.playing = false;
+                    self.pic.frame = 0;
+                    self.pic.playing = false;
                 }
             } else if let Some(Ok(l)) = self.loader.get(e.key, ch) {
                 // The rest of a series has arrived.
@@ -566,7 +434,7 @@ impl App {
     /// Image switch timing: from the key press to the frame that drew the new image.
     fn time_switch(&mut self) {
         if let Some((k, ch, t0, pre)) = self.pending {
-            let up = *self.uploaded.lock().unwrap();
+            let up = *self.pic.uploaded.lock().unwrap();
             if let Some((uk, uch, tu, ums)) = up {
                 if uk == k && uch == ch && tu >= t0 {
                     let s = self.shown.as_ref().unwrap();
@@ -609,14 +477,14 @@ impl App {
             if esc {
                 ctx.memory_mut(|m| m.stop_text_input());
             }
-            self.hold = None;
+            self.pic.hold = None;
             return;
         }
         if let Some(id) = ctx.memory(|m| m.focused()) {
             // A control just used keeps no hold on the arrows: one key does one thing.
             let wanted = ctx.input(|i| [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Escape].iter().any(|k| i.key_down(*k)));
             if !wanted {
-                self.hold = None;
+                self.pic.hold = None;
                 return;
             }
             ctx.memory_mut(|m| m.surrender_focus(id));
@@ -632,8 +500,11 @@ impl App {
         // On a video, Up and Down step through its frames, while the arrows are on the images.
         let video = self.shown.clone().filter(|s| s.meta.frames > 1 && self.sel_entry().is_some_and(|e| e.key == s.key));
         match &video {
-            Some(v) if on == ArrowsOn::Images => self.frame_keys(ctx, v.nframes),
-            _ => self.hold = None,
+            Some(v) if on == ArrowsOn::Images => {
+                let layers = &self.layers;
+                self.pic.frame_keys(ctx, self.shown.as_deref(), v.nframes, &|f| layers.frame_ready(f))
+            }
+            _ => self.pic.hold = None,
         }
         // Left or Right held on a setting: previews while it repeats, the full result once let go.
         let nudges = |a| matches!(route(a, false, on, video.is_some()), Action::NudgeLess(_) | Action::NudgeMore(_));
@@ -645,7 +516,7 @@ impl App {
         });
         let action = pressed.map_or(Action::None, |a| route(a, false, on, video.is_some()));
         match action {
-            Action::PrevView | Action::NextView => self.layers.cmp.mode = self.layers.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes()),
+            Action::PrevView | Action::NextView => self.pic.cmp.mode = self.pic.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes()),
             Action::NudgeLess(pi) => self.nudge_setting(pi, false),
             Action::NudgeMore(pi) => self.nudge_setting(pi, true),
             Action::LayerAbove | Action::LayerBelow => {
@@ -820,11 +691,11 @@ impl App {
     /// Called by the layout once the menu, status line and browser are drawn, before anything that
     /// draws an image. The status line therefore shows what was under the pointer last frame.
     pub(crate) fn start_drawing_images(&mut self) {
-        self.slots.begin_frame();
-        self.hover = None;
+        self.pic.slots.begin_frame();
+        self.pic.hover = None;
         self.fft.hover = None;
-        self.primary_drawn = false;
-        self.drawn.clear();
+        self.pic.primary_drawn = false;
+        self.pic.drawn.clear();
         self.layers.begin_controls();
     }
 }
@@ -832,7 +703,7 @@ impl App {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.dev_input(raw);
-        self.picker.take_keys(raw);
+        self.pic.picker.take_keys(raw);
     }
 
     fn on_exit(&mut self) {
@@ -905,8 +776,8 @@ impl eframe::App for App {
         }
         // Keep drawing while read-ahead images are still being copied to the GPU; with no main
         // image drawn, the copies are moved along here.
-        let busy = self.gpu.busy.load(Ordering::Relaxed);
-        if busy && !self.primary_drawn {
+        let busy = self.pic.gpu.busy.load(Ordering::Relaxed);
+        if busy && !self.pic.primary_drawn {
             picture::pane::pump(&ctx);
         }
         // Waiting for an image to be read needs no redraws: the reader wakes the window.

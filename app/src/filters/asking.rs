@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, FileId, Files, Graph, Image, OnDisk, OnScreen, OutRef, Picture, Request, Results, Shown};
+use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, FileId, Files, Graph, OnDisk, OnScreen, OutRef, OutputDef, Picture, Request, Results, Shape, Shown};
 use fsb_engine::contrast::display_stats;
 use fsb_engine::layers::video::VideoJob;
 use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack};
 
 use super::LayerPanel;
-use crate::picture::compare::{Came, Probe};
+use crate::picture::compare::{Came, Probe, Shows};
 
 /// The image the filters work on: the frame on screen of one channel of a file.
 #[derive(Clone)]
@@ -46,11 +46,13 @@ pub(super) struct Asking {
     files: Arc<dyn Files>,
     file: FileId,
     /// The image after each switched-on row of the channel's list, the file's own first.
-    points: Vec<OutRef>,
+    pub(super) points: Vec<OutRef>,
     /// See [`Asking::plain`]. Worked out when first needed.
     plain: OnceCell<u64>,
     /// See [`Asking::whole`]. Worked out when first needed.
     whole: OnceCell<u64>,
+    /// What every output of the graph will be ([`Graph::shapes`]). Worked out when first needed.
+    shapes: OnceCell<Arc<Vec<(OutRef, OutputDef, Shape)>>>,
 }
 
 impl Asking {
@@ -68,14 +70,45 @@ impl Asking {
 
     /// A request for the list's result and, with `probe`, the image at its two points and their
     /// difference.
-    fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<Probe>) -> Request {
-        let n = self.points.len() - 1;
-        let mut asks = vec![Asked::Output(self.points[n].clone())];
+    fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<&Probe>) -> Request {
+        let mut asks = vec![Asked::Output(self.end().clone())];
         if let Some(p) = probe {
-            let (before, after) = (&self.points[p.before.min(n)], &self.points[p.after.min(n)]);
-            asks.extend([Asked::Output(before.clone()), Asked::Output(after.clone()), Asked::Difference(before.clone(), after.clone())]);
+            asks.extend([Asked::Output(p.before.clone()), Asked::Output(p.after.clone()), Asked::Difference(p.before.clone(), p.after.clone())]);
         }
         Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures: vec![Picture { asks, frame: self.src.id.2, on_screen }], small: Vec::new(), settled }
+    }
+
+    /// The outputs of the graph with what each will be, `end` among them shown.
+    pub(super) fn shows(&self, end: Option<OutRef>) -> Shows {
+        let shapes = self.shapes.get_or_init(|| Arc::new(self.graph.shapes(&*self.files, Some(&self.file)))).clone();
+        Shows::new((self.src.id.0, self.src.id.1), self.points[0].clone(), end, self.graph.clone(), shapes)
+    }
+
+    /// The whole image an output will be, at full size ([`Shows::info_of`]).
+    pub(super) fn info_of(&self, o: &OutRef) -> Option<ImageInfo> {
+        self.shows(None).info_of(o)
+    }
+
+    /// A point of one output at the same place of another ([`Shows::map`]).
+    pub(super) fn map(&self, from: &OutRef, to: &OutRef, p: [f64; 2]) -> Option<[f64; 2]> {
+        self.shows(None).map(from, to, p)
+    }
+
+    /// The image after this many switched-on rows of the list, the file's own at 0, the list's
+    /// result past its end.
+    pub(super) fn point(&self, level: usize) -> &OutRef {
+        &self.points[level.min(self.points.len() - 1)]
+    }
+
+    /// The list's result.
+    pub(super) fn end(&self) -> &OutRef {
+        self.point(usize::MAX)
+    }
+
+    /// What a row reads: what its main input is wired to. A row switched off has one too.
+    pub(super) fn input_of(&self, layer: u64) -> Option<OutRef> {
+        let into = self.graph.main_in(BoxId(layer))?;
+        Some(self.graph.wires_into(into).first()?.from.clone())
     }
 
     /// Where the row with this number is among the switched-on rows: its input is the point
@@ -141,12 +174,6 @@ pub(crate) struct Arrived {
     pub compare: Option<(Probe, [Option<Came>; 3])>,
 }
 
-/// `info` with the size of a full-size image `i`, if a row that should have changed the size
-/// failed and passed its input on. A quick result's size depends on rounding.
-fn own_size(info: ImageInfo, i: &Image, full: bool) -> ImageInfo {
-    if full && (i.w, i.h) != (info.w, info.h) { ImageInfo { w: i.w, h: i.h, ..info } } else { info }
-}
-
 /// The engine's results for a request, as the panel takes them. The first thing shown is the
 /// list's result, and with a comparison the next three are its two points and their difference.
 /// None when the list's result isn't there yet.
@@ -162,11 +189,6 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let lead = lead?;
     let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
     let on: Vec<&Layer> = sent.stack.layers.iter().filter(|l| l.on).collect();
-    let infos = layers::infos(&sent.stack.layers, &src.info);
-    // Whether an image is a whole one at full size, not a region of it: a region is only worked
-    // on where no row changes the size, and is then smaller than the file's image.
-    let resized = infos.iter().any(|i| (i.w, i.h, i.scale) != (src.info.w, src.info.h, src.info.scale));
-    let at_full = |i: &Image| i.part.step == 1 && (resized || (i.w, i.h) == (src.plane.w, src.plane.h));
     let state = |l: &Layer| r.boxes.iter().find(|b| b.node == BoxId(l.id));
     let passed_through = on.iter().any(|l| l.filter.slow() && state(l).is_some_and(|b| b.passed));
     let notes = on.iter().filter_map(|l| state(l)?.note.clone().map(|m| (l.id, m))).collect();
@@ -201,23 +223,16 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         }
         _ => return None,
     };
-    // A version of a comparison is an image with its statistics.
-    let side = |s: Option<Shown>, info: &ImageInfo| {
+    // A version of a comparison is an image with its statistics. Each image carries its own
+    // size and pixel size, and which part of itself it is.
+    let side = |s: Option<Shown>| {
         let s = s?;
         let (Ok(Data::Image(i)), Some(_)) = (&s.data, &s.stats) else { return None };
-        Some(Came { info: own_size(info.clone(), i, at_full(i)), shown: s })
+        Some(Came { info: (*i.info).clone(), shown: s })
     };
-    let compare = sent.probe.and_then(|probe| {
-        let (b, a) = (probe.before.min(on.len()), probe.after.min(on.len()));
-        Some((probe, [Some(side(before, &infos[b])?), Some(side(after, &infos[a])?), side(residual, &infos[a])]))
-    });
-    // The result's own size and pixel size, and the whole of it in its own pixels. A region is
-    // in the file's pixels, which are then the result's.
-    let info = own_size(infos.last().cloned().unwrap_or_else(|| src.info.clone()), &i, at_full(&i));
-    let whole = i.part.step != 1 || at_full(&i);
-    let rect = if whole { [0, 0, info.w, info.h] } else { i.part.rect };
+    let compare = sent.probe.clone().and_then(|probe| Some((probe, [Some(side(before)?), Some(side(after)?), side(residual)])));
     let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).collect();
-    Some(of(i.frame(0), info, rect, i.part.step, lead.stats?, errors, compare))
+    Some(of(i.frame(0), (*i.info).clone(), i.part.rect, i.part.step, lead.stats?, errors, compare))
 }
 
 /// Rotationally averaged power spectrum of a row's input.
@@ -264,7 +279,7 @@ impl LayerPanel {
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
         let files = on_screen(&file, keys, src);
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new(), whole: OnceCell::new() });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -292,10 +307,9 @@ impl LayerPanel {
     /// difference. `settled`: the settings have stopped changing, so the full-size result can
     /// start at once. Gives what identifies the request without its comparison; None, and
     /// nothing is asked, if the channel has no list.
-    pub(super) fn ask(&mut self, src: &Arc<Source>, settled: bool) -> Option<u64> {
+    pub(super) fn ask(&mut self, src: &Arc<Source>, settled: bool, probe: Option<Probe>) -> Option<u64> {
         let a = self.asking(src)?;
-        let probe = self.cmp.probe;
-        let content = self.engine.submit(a.request(self.view, settled, probe));
+        let content = self.engine.submit(a.request(self.view, settled, probe.as_ref()));
         // With nothing compared, the request is the one for the list's end alone.
         let plain = if probe.is_none() { *a.plain.get_or_init(|| content) } else { a.plain() };
         self.sent.retain(|s| s.content != content);
@@ -430,7 +444,7 @@ mod tests {
         let src = source(2);
         let k = (src.id.0, src.id.1);
         p.know_channels(k.0, &src.info.channels);
-        assert!(p.asking(&src).is_none() && p.ask(&src, true).is_none(), "a channel with no list has nothing to ask");
+        assert!(p.asking(&src).is_none() && p.ask(&src, true, None).is_none(), "a channel with no list has nothing to ask");
         // Gaussian, Median switched off, Sobel, and a Blend with Gaussian's result.
         let layer = |id: &str| Layer::new(p.reg.get(id).unwrap(), &src.info);
         let (gaussian, mut median, sobel, mut blend) = (layer("gaussian"), layer("median"), layer("sobel"), layer("blend"));
@@ -443,7 +457,7 @@ mod tests {
             p.add_row(k, l.clone());
         }
         // The list's result alone.
-        let content = p.ask(&src, true).unwrap();
+        let content = p.ask(&src, true, None).unwrap();
         let r = full(&p);
         assert_eq!((r.source, r.version, r.content, r.step, r.rect), (src.id, 0, content, 1, [0, 0, W, H]));
         assert_eq!(r.plane.data.to_vec(), by_list(&src, &layers));
@@ -451,9 +465,9 @@ mod tests {
         assert_eq!(p.result_key(&src), Some(r.key));
         assert_eq!(content, graph::content_of(p.asking(&src).unwrap().request(None, false, None)));
         // With a comparison: after one switched-on row and after all three, and their difference.
-        let probe = Probe { before: 1, after: 3 };
-        p.cmp.set_probe(Some(probe));
-        assert_eq!(p.ask(&src, true), Some(content), "what is compared is not part of what identifies the rows");
+        let a = p.asking(&src).unwrap();
+        let probe = Probe { before: a.point(1).clone(), after: a.point(3).clone(), from_file: false };
+        assert_eq!(p.ask(&src, true, Some(probe.clone())), Some(content), "what is compared is not part of what identifies the rows");
         let r = full(&p);
         let (came, sides) = r.compare.unwrap();
         let (before, after) = (by_list(&src, &layers[..1]), by_list(&src, &layers));

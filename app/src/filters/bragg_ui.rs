@@ -623,7 +623,7 @@ impl App {
         let mut out = Marks::default();
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let list = bragg::objects(&o.vals[OBJECTS]);
-        let colours = contrast_colours(self.disp.shown(Slot::Fft), list.len() + 1);
+        let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
         let rs_all = radii(&list, &o.vals, &o.info);
         let soft = o.vals.get(bragg::SOFT).map_or(0.5, |s| s.num());
         let centre = |at: [f64; 2], c: Color32| Mark::Cross { at, arm: 4.0, diagonal: false, pen: Pen::plain(1.0, c) };
@@ -726,7 +726,7 @@ impl App {
     pub(crate) fn bragg_rows(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> bool {
         let p = self.pal;
         let mut list = bragg::objects(&o.vals[OBJECTS]);
-        let colours = contrast_colours(self.disp.shown(Slot::Fft), list.len() + 1);
+        let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
         let (mut edited, mut remove, mut fit) = (false, None, None);
         let mut fit_all = false;
         let small = |t: String| RichText::new(t).size(12.0);

@@ -222,6 +222,40 @@ pub fn video_job(path: &std::path::Path, info: &ImageInfo, frames: usize, data: 
 
 /// A list of layers on one image, worked out now: the result and the first layer that failed.
 /// With `stop_at_failure` nothing runs after a failure.
+/// The size and pixel size of the image after each switched-on layer of a list on an image like
+/// `info`, the image itself first, as the graph the list is a line of says; and how a point
+/// moves from one of those levels to another.
+pub struct Levels {
+    graph: Graph,
+    shapes: Vec<(OutRef, OutputDef, Shape)>,
+    points: Vec<OutRef>,
+}
+
+impl Levels {
+    pub fn of(layers: &[Layer], info: &ImageInfo) -> Levels {
+        let file = FileId { key: 1, path: PathBuf::new(), version: 0 };
+        let mut disk = graph::OnDisk::new();
+        disk.tell_like(&file, &["image".to_string()], info, 1);
+        let (graph, end) = Graph::of_list(FileSpec::Fixed(file), "image", layers);
+        let shapes = graph.shapes(&disk, None);
+        let route = graph.route(&end);
+        let on = route.rows.into_iter().filter(|r| graph.node(r.node).is_some_and(|n| n.on)).map(|r| OutRef { node: r.node, output: r.leaves_by });
+        let points = route.start.into_iter().chain(on).collect();
+        Levels { graph, shapes, points }
+    }
+
+    pub fn infos(&self) -> Vec<ImageInfo> {
+        self.points.iter().map(|o| match &self.shapes.iter().find(|s| s.0 == *o).unwrap().2 {
+            Shape::Image { info, .. } => info.clone(),
+            s => panic!("not an image: {s:?}"),
+        }).collect()
+    }
+
+    pub fn map(&self, from: usize, to: usize, p: [f64; 2]) -> [f64; 2] {
+        self.graph.map_point(&self.shapes, &self.points[from], &self.points[to], p).unwrap()
+    }
+}
+
 pub fn run_list(plane: Plane, info: &ImageInfo, layers: &[Layer], run_slow: bool, stop_at_failure: bool) -> (Vec<f32>, Option<fsb_engine::layers::video::LayerFailure>) {
     let info = ImageInfo { w: plane.w, h: plane.h, channels: if info.channels.is_empty() { vec!["image".into()] } else { info.channels.clone() }, ..info.clone() };
     let (file, key, files) = held_file(std::path::Path::new(""), &info, 1, Arc::new(plane.data.to_vec()));
@@ -354,12 +388,6 @@ impl Engine {
     }
 }
 
-/// `info` with the size of a full-size `plane`, if a layer that should have changed the size
-/// failed and passed its input on. A preview's size depends on rounding.
-fn own_size(info: ImageInfo, plane: &Plane, full: bool) -> ImageInfo {
-    if full && (plane.w, plane.h) != (info.w, info.h) { ImageInfo { w: plane.w, h: plane.h, ..info } } else { info }
-}
-
 /// A graph's results as a stack's: the first thing shown is the stack's result, and with a
 /// comparison the next three are its two points and their difference.
 fn published(sent: &Sent, r: Results) -> Option<Published> {
@@ -374,11 +402,6 @@ fn published(sent: &Sent, r: Results) -> Option<Published> {
     let lead = lead?;
     let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
     let on: Vec<&Layer> = sent.layers.iter().filter(|l| l.on).collect();
-    let infos = layers::infos(&sent.layers, &src.info);
-    // Whether an image is a whole one at full size, not a region of it: a region is only worked
-    // on where no layer changes the size, and is then smaller than the source.
-    let resized = infos.iter().any(|i| (i.w, i.h, i.scale) != (src.info.w, src.info.h, src.info.scale));
-    let at_full = |i: &Image| i.part.step == 1 && (resized || (i.w, i.h) == (src.plane.w, src.plane.h));
     let state = |l: &Layer| r.boxes.iter().find(|b| b.node == BoxId(l.id));
     let of = |plane: Plane, info: ImageInfo, rect: [usize; 4], step: usize, stats: graph::Stats, errors: Vec<(u64, String)>, compare: Option<Compared>| Published {
         source: src.id,
@@ -415,22 +438,17 @@ fn published(sent: &Sent, r: Results) -> Option<Published> {
         }
         _ => return None,
     };
-    let side = |s: Option<Shown>, info: &ImageInfo| {
+    // Each image carries its own size and pixel size.
+    let side = |s: Option<Shown>| {
         let s = s?;
         let (Ok(Data::Image(i)), Some(stats)) = (s.data, s.stats) else { return None };
         let plane = i.frame(0);
-        Some(CompareSide { key: s.key, info: own_size(info.clone(), &plane, at_full(&i)), plane, sorted: stats.sorted, hist: stats.hist, hist_range: stats.hist_range, small: stats.small })
+        Some(CompareSide { key: s.key, info: (*i.info).clone(), plane, sorted: stats.sorted, hist: stats.hist, hist_range: stats.hist_range, small: stats.small })
     };
     let compare = sent.probe.and_then(|probe| {
-        let (b, a) = (probe.before.min(on.len()), probe.after.min(on.len()));
-        Some(Compared { probe, before: side(before, &infos[b])?, after: side(after, &infos[a])?, residual: side(residual, &infos[a]) })
+        Some(Compared { probe, before: side(before)?, after: side(after)?, residual: side(residual) })
     });
     let plane = i.frame(0);
-    // The result's own size and pixel size, and the whole of it in its own pixels. A region is
-    // in the source's pixels, which are then the result's.
-    let info = own_size(infos.last().cloned().unwrap_or_else(|| src.info.clone()), &plane, at_full(&i));
-    let whole = i.part.step != 1 || at_full(&i);
-    let rect = if whole { [0, 0, info.w, info.h] } else { i.part.rect };
     let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).collect();
-    Some(of(plane, info, rect, i.part.step, lead.stats?, errors, compare))
+    Some(of(plane, (*i.info).clone(), i.part.rect, i.part.step, lead.stats?, errors, compare))
 }

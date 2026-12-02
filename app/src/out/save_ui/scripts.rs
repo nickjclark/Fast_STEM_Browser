@@ -30,7 +30,7 @@ impl App {
     /// Once a frame, while the test waits: save once the image is ready, or after 40 s anyway.
     pub(crate) fn save_test_step(&mut self, ctx: &egui::Context) {
         if self.dev.save.is_some() && self.save.task.is_none() {
-            let ready = self.shown_for_save().is_some() && self.layers.settled();
+            let ready = self.shown_for_save().is_some() && self.layers.settled(&self.pic.cmp);
             let late = self.dev.save.as_ref().is_some_and(|t| t.t.elapsed() > Duration::from_secs(40));
             if ready || late {
                 let t = self.dev.save.take().unwrap();

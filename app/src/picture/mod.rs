@@ -8,6 +8,7 @@ pub(crate) mod display;
 pub(crate) mod fft_pane;
 pub(crate) mod main_view;
 pub(crate) mod pane;
+pub(crate) mod panel;
 pub(crate) mod polar_view;
 pub(crate) mod side_view;
 pub(crate) mod view;

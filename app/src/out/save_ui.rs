@@ -278,14 +278,14 @@ impl App {
     /// How an image that isn't on screen is coloured when saved: the image's own map, gamma and
     /// scale, plain or log. Its limits come from the data saved.
     pub(crate) fn unseen_look(&self) -> fsb_engine::Look {
-        let l = self.disp.image;
+        let l = self.pic.disp.image;
         fsb_engine::Look { map: l.cmap, lo: 0.0, hi: 0.0, gamma: l.gamma, mode: if l.log { fsb_engine::Mode::Log } else { fsb_engine::Mode::Plain } }
     }
 
     /// Copy what is selected now: the image, frame, channel, layers and how it looks.
     pub(crate) fn capture(&mut self) -> Option<Capture> {
         let s = self.shown_for_save()?;
-        let frame = self.frame.min(s.nframes.saturating_sub(1));
+        let frame = self.pic.frame.min(s.nframes.saturating_sub(1));
         let info = ImageInfo::of(&s);
         let base = self.layers.base_image(&s);
         let d = self.layers.display_stats(&base);
@@ -314,7 +314,7 @@ impl App {
             shows_processed: self.layers.showing_processed(),
             look,
             unseen: self.unseen_look(),
-            percentiles: (self.disp.image.lo_pct as f64, self.disp.image.hi_pct as f64),
+            percentiles: (self.pic.disp.image.lo_pct as f64, self.pic.disp.image.hi_pct as f64),
             threads: (cores / 2).max(1),
             // A 4D file's image is made from its patterns: saved from memory, under its name.
             made: if self.fourd_on() { self.fourd_image_name() } else if self.spectrum_on() { self.spectrum_image_name() } else { None },

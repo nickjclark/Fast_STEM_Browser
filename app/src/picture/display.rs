@@ -348,14 +348,14 @@ impl App {
         if self.fourd_on() && self.fourd.on_pattern {
             return self.pattern_display(ui, full, full);
         }
-        let residual = self.layers.cmp.probe.is_some() && self.layers.cmp.mode == ViewMode::Residual;
-        match (self.disp.active, residual) {
+        let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Residual;
+        match (self.pic.disp.active, residual) {
             (Active::Image, false) => self.image_display(ui, full),
             (Active::Image, true) => self.residual_display(ui, false, full),
             (Active::Fft, true) => self.residual_display(ui, true, full),
             (Active::Fft, false) => {
                 if full {
-                    cmap_picker::show(ui, &self.pal, &mut self.picker, &mut self.disp, Slot::Fft);
+                    cmap_picker::show(ui, &self.pal, &mut self.pic.picker, &mut self.pic.disp, Slot::Fft);
                 }
                 let shown = self.fft.current();
                 self.fft_display(ui, shown.as_deref(), full);
@@ -368,19 +368,19 @@ impl App {
     fn residual_display(&mut self, ui: &mut egui::Ui, fft: bool, full: bool) {
         let p = self.pal;
         if full {
-            cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, if fft { Slot::FftResidual } else { Slot::ImageResidual });
+            cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, if fft { Slot::FftResidual } else { Slot::ImageResidual });
         }
         // The histogram, the automatic limit, and the range the histogram really covers: an FFT
         // residual's is plus and minus its limit, an image residual's is its own, often lopsided.
         let hist = if fft {
             self.fft.shown_of(Which::Residual).map(|m| (m.hist[0].clone(), m.levels.limit, (-m.levels.limit, m.levels.limit)))
         } else {
-            self.layers.cmp.side(Which::Residual).and_then(|s| {
+            self.pic.cmp.side(Which::Residual).and_then(|s| {
                 let q = s.preview.as_ref().map(|x| &x.stats).or(s.stats.as_ref())?;
                 Some(((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
             })
         };
-        let look = if fft { &mut self.disp.fft.residual } else { &mut self.disp.image.residual };
+        let look = if fft { &mut self.pic.disp.fft.residual } else { &mut self.pic.disp.image.residual };
         if let Some((h, auto, range)) = hist {
             let marks = residual_marks(look.limit, auto, range);
             let e = histogram(ui, &p, "residual", &h, marks, None);
@@ -400,7 +400,7 @@ impl App {
     fn image_display(&mut self, ui: &mut egui::Ui, full: bool) {
         let p = self.pal;
         if full {
-            cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Image);
+            cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, Slot::Image);
             ui.add_space(4.0);
         }
         // Only the selected file's image: the last file's stays on screen while the next is read.
@@ -408,13 +408,13 @@ impl App {
         if let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel && s.channel == self.channel) {
             let (parts, small) = self.parts();
             let which = parts.iter().chain([&small]).find_map(|q| if let Part::Image(w) = q { Some(*w) } else { None }).unwrap_or(Which::Final);
-            let d = self.layers.stats_for(which, &s);
+            let d = self.layers.stats_for(which, &s, &self.pic.cmp);
             let (h0, h1) = d.hist_range;
             let frac = |v: f32| (v - h0) / (h1 - h0);
-            let look = &mut self.disp.image;
+            let look = &mut self.pic.disp.image;
             let marks = [frac(d.percentile(look.lo_pct as f64)), frac(d.percentile(look.hi_pct as f64))];
-            let e = histogram(ui, &p, "image", &d.hist, marks, Some(Strip { map: self.disp.shown(Slot::Image), gamma: self.disp.image.gamma, value: even }));
-            let look = &mut self.disp.image;
+            let e = histogram(ui, &p, "image", &d.hist, marks, Some(Strip { map: self.pic.disp.shown(Slot::Image), gamma: self.pic.disp.image.gamma, value: even }));
+            let look = &mut self.pic.disp.image;
             if e.reset {
                 (look.lo_pct, look.hi_pct) = (IMAGE_LO_PCT, IMAGE_HI_PCT);
             } else if let Some(m) = e.moved {
@@ -425,7 +425,7 @@ impl App {
             ui.label(RichText::new("No image").size(11.5).color(p.text3));
         }
         if full {
-            let look = &mut self.disp.image;
+            let look = &mut self.pic.disp.image;
             let inverted = if look.hi_pct < look.lo_pct { "  ·  inverted" } else { "" };
             let scale = if look.log { "  ·  log" } else { "" };
             ui.horizontal(|ui| {

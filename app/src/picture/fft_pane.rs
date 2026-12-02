@@ -298,11 +298,11 @@ impl App {
     fn fft_sources(&self) -> Option<(u64, Vec<Which>, Vec<(Which, u64, Pixels)>)> {
         let e = self.sel_entry()?;
         let s = self.shown.as_ref().filter(|s| s.key == e.key && s.channel == self.channel)?;
-        let frame = self.frame.min(s.nframes.saturating_sub(1));
+        let frame = self.pic.frame.min(s.nframes.saturating_sub(1));
         let place = hash_of((s.key, s.channel, frame, s.version));
         let (parts, small) = self.parts();
         let wanted: Vec<Which> = parts.iter().chain([&small]).filter_map(|q| if let Part::Fft(w) = q { Some(*w) } else { None }).collect();
-        let mut wanted = on_screen(wanted, &self.drawn);
+        let mut wanted = on_screen(wanted, &self.pic.drawn);
         wanted.dedup();
         let mut plain: Vec<Which> = Vec::new();
         for w in &wanted {
@@ -311,7 +311,7 @@ impl App {
             } else {
                 plain.push(*w);
                 // After takes its contrast from Before, so that has to be of this image too.
-                if *w == Which::After && self.layers.cmp.shared {
+                if *w == Which::After && self.pic.cmp.shared {
                     plain.push(Which::Before);
                 }
             }
@@ -324,8 +324,8 @@ impl App {
         let sources = plain
             .into_iter()
             .filter_map(|w| {
-                let (id, p) = match self.layers.cmp.side(w) {
-                    Some(_) => self.layers.cmp.pixels_of(w, s, frame, nm)?,
+                let (id, p) = match self.pic.cmp.side(w) {
+                    Some(_) => self.pic.cmp.pixels_of(w, s, frame, nm)?,
                     None => self.layers.final_pixels(s, frame),
                 };
                 Some((w, id, p))
@@ -337,10 +337,10 @@ impl App {
     /// Once a frame: take in finished FFTs and ask for what is needed.
     pub(crate) fn fft_step(&mut self, ctx: &egui::Context) {
         for (k, m) in self.fft.worker.take() {
-            self.gpu.offer_first(&m.picture);
+            self.pic.gpu.offer_first(&m.picture);
             self.fft.cache.retain(|c| c.0 != k);
             // While a video plays, an FFT of a frame already passed is still the latest there is.
-            let (place, playing) = (self.fft.place, self.playing);
+            let (place, playing) = (self.fft.place, self.pic.playing);
             for j in self.fft.job_places.iter().filter(|j| j.0 == k && (j.1 == place || playing)) {
                 self.fft.tracks[j.2].latest = Some(m.clone());
             }
@@ -375,7 +375,7 @@ impl App {
                 t.latest = None;
             }
             // Playing, each frame's FFT is let finish and shown when it comes: never cancelled.
-            if !self.playing {
+            if !self.pic.playing {
                 self.fft.job_places.clear();
                 if !self.fft.sent.is_empty() {
                     self.fft.worker.want(Vec::new());
@@ -386,7 +386,7 @@ impl App {
         let held = ctx.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k)));
         // While a video plays the FFT follows it as fast as it is worked out, frames skipped as
         // needed (Nick, 28 Nov). Its threads are few and at low priority, so playback keeps its speed.
-        let quiet = self.playing || (!held && now.duration_since(self.fft.changed) >= QUIET);
+        let quiet = self.pic.playing || (!held && now.duration_since(self.fft.changed) >= QUIET);
         self.fft.moving = held;
         // So that the note appears even if nothing else redraws the window.
         if now.duration_since(self.fft.changed) < OUT_OF_DATE_AFTER {
@@ -406,7 +406,7 @@ impl App {
             }
         }
         // Across a crop, bin or rotate there is no residual, nor an FFT of one.
-        if wanted.contains(&Which::Residual) && !self.layers.cmp.no_residual {
+        if wanted.contains(&Which::Residual) && !self.pic.cmp.no_residual {
             let of = |x: Which| keys.iter().find(|k| k.0 == x).map(|k| k.1);
             if let (Some(b), Some(a)) = (of(Which::Before), of(Which::After)) {
                 let key = hash_of((b, a, "difference"));
@@ -435,7 +435,7 @@ impl App {
                 }
                 let work: Vec<Job> = jobs.into_iter().map(|j| Job { key: j.0, work: j.2 }).collect();
                 // While a region or a setting is dragged, or a video plays, let each FFT finish.
-                if self.region.held() || self.layers.is_dragging() || self.playing {
+                if self.region.held() || self.layers.is_dragging() || self.pic.playing {
                     self.fft.worker.want_live(work);
                 } else {
                     self.fft.worker.want(work);
@@ -451,7 +451,7 @@ impl App {
             let current = self.fft.tracks[t].shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &m));
             if current {
                 self.fft.tracks[t].shown_place = place;
-            } else if self.gpu.on_gpu((m.picture.key, 0)) {
+            } else if self.pic.gpu.on_gpu((m.picture.key, 0)) {
                 crate::dev::trace::fft_shown(key);
                 self.fft.tracks[t].shown = Some(m);
                 self.fft.tracks[t].shown_place = place;
@@ -476,7 +476,7 @@ impl App {
     fn polar_step(&mut self, ctx: &egui::Context) {
         let mut images: Vec<Arc<FftImage>> = self.fft.tracks.iter().filter(|t| t.target.is_some()).filter_map(|t| t.shown.clone()).collect();
         // After takes its limits from the log-polar form of the current Before.
-        if self.layers.cmp.shared && self.fft.tracks[Which::After.index()].target.is_some() {
+        if self.pic.cmp.shared && self.fft.tracks[Which::After.index()].target.is_some() {
             images.extend(self.fft.current_before());
         }
         let missing: Vec<Arc<FftImage>> = images.iter().filter(|m| m.polar().is_none()).cloned().collect();
@@ -490,7 +490,7 @@ impl App {
             let Some(m) = self.fft.tracks[t].shown.clone() else { continue };
             let Some(q) = m.polar() else { continue };
             let id = (q.picture.key, 0);
-            if self.gpu.on_gpu(id) {
+            if self.pic.gpu.on_gpu(id) {
                 self.fft.polar.shown[t] = Some(q);
                 self.fft.polar.from[t] = Some(m);
             } else {
@@ -499,7 +499,7 @@ impl App {
                     if self.fft.polar_sent.len() > 32 {
                         self.fft.polar_sent.remove(0);
                     }
-                    self.gpu.offer_first(&q.picture);
+                    self.pic.gpu.offer_first(&q.picture);
                 }
                 // Hold on to it until it is on the GPU.
                 if self.fft.polar.shown[t].is_none() {
@@ -518,12 +518,12 @@ impl App {
         let (rect, under) = picture_and_strip(rect, in_main);
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         if resp.is_pointer_button_down_on() {
-            self.disp.active = Active::Fft;
+            self.pic.disp.active = Active::Fft;
         }
         // A comparison's FFT with nothing to work from yet shows no old picture in its place.
         let waiting = which != Which::Final && !self.fft.has_target(which);
         let Some(m) = self.fft.shown_of(which).filter(|_| !waiting) else {
-            let none = which == Which::Residual && self.layers.cmp.no_residual;
+            let none = which == Which::Residual && self.pic.cmp.no_residual;
             let text = if none { "No residual: Before and After differ in size" } else if waiting { "Working…" } else { "" };
             ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), p.text3);
             self.pane_outline(ui, rect, Active::Fft);
@@ -573,7 +573,7 @@ impl App {
         }
         self.fft.set_view(&m, v);
         // Before and After share one set of limits, unless the filter's output is another quantity.
-        let shared = which == Which::After && self.layers.cmp.shared;
+        let shared = which == Which::After && self.pic.cmp.shared;
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         self.draw_fft(ui, rect, slot, &m, &v, levels);
         self.fft_tools_draw(ui, rect, &m, &v);
@@ -599,8 +599,8 @@ impl App {
         let zoom = (m.df * m.reduce as f64 * unit / k) as f32;
         let origin = v.to_screen(rect, { let f = m.freq_at([0.0, 0.0]); [f[0] * unit, f[1] * unit] });
         let l = self.fft_limits(levels, m.signed);
-        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.shown(l.slot), mode: l.mode };
-        let mut u = pane::uniforms(&self.gpu, &m.picture, 0, origin, [zoom, zoom], ppp, c, if self.args.software { 2 } else { 6 });
+        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.pic.disp.shown(l.slot), mode: l.mode };
+        let mut u = pane::uniforms(&self.pic.gpu, &m.picture, 0, origin, [zoom, zoom], ppp, c, if self.args.software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, rect, slot, &m.picture, u, None, false);
     }
@@ -664,7 +664,7 @@ impl App {
 
     /// A thin line round the active view. It is drawn inside the pane, so nothing moves.
     pub(crate) fn pane_outline(&self, ui: &egui::Ui, rect: Rect, kind: Active) {
-        if self.disp.active == kind {
+        if self.pic.disp.active == kind {
             ui.painter_at(rect).rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, self.pal.accent), StrokeKind::Inside);
         }
     }
@@ -760,26 +760,26 @@ impl App {
         let p = self.pal;
         if full {
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.disp.fft.log, "Normal").clicked() {
-                    self.disp.fft.log = false;
+                if ui.selectable_label(!self.pic.disp.fft.log, "Normal").clicked() {
+                    self.pic.disp.fft.log = false;
                 }
-                if ui.selectable_label(self.disp.fft.log, "Log").clicked() {
-                    self.disp.fft.log = true;
+                if ui.selectable_label(self.pic.disp.fft.log, "Log").clicked() {
+                    self.pic.disp.fft.log = true;
                 }
             });
         }
         if let Some(m) = m {
             use fsb_engine::layers::fft_view::HIST_POWER;
-            let log = self.disp.fft.log;
-            let l = self.disp.fft.limits();
+            let log = self.pic.disp.fft.log;
+            let l = self.pic.disp.fft.limits();
             let to_mark = |f: f32| if log { f } else { f.clamp(0.0, 1.0).powf(HIST_POWER) };
             let from_mark = |x: f32| if log { x } else { x.powf(1.0 / HIST_POWER) };
             let id = if log { "fft log" } else { "fft" };
             // The normal histogram is spaced by a power of the value; the log one evenly.
             let value: fn(f32) -> f32 = if log { crate::picture::display::even } else { |x| x.max(0.0).powf(1.0 / HIST_POWER) };
-            let strip = crate::picture::display::Strip { map: self.disp.shown(crate::picture::display::Slot::Fft), gamma: l.gamma, value };
+            let strip = crate::picture::display::Strip { map: self.pic.disp.shown(crate::picture::display::Slot::Fft), gamma: l.gamma, value };
             let e = crate::picture::display::histogram(ui, &p, id, &m.hist[log as usize], [to_mark(l.lo), to_mark(l.hi)], Some(strip));
-            let t = self.disp.fft.limits_mut();
+            let t = self.pic.disp.fft.limits_mut();
             if e.reset {
                 (t.lo, t.hi) = (0.0, 1.0);
             } else if let Some(q) = e.moved {
@@ -789,7 +789,7 @@ impl App {
         if !full {
             return;
         }
-        let t = self.disp.fft.limits_mut();
+        let t = self.pic.disp.fft.limits_mut();
         let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
         ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
         crate::picture::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);

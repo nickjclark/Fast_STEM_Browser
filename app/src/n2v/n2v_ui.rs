@@ -411,7 +411,7 @@ impl App {
     pub(crate) fn n2v_shown(&self) -> Option<(Arc<Loaded>, usize)> {
         let sel = self.sel_entry().map(|e| e.key);
         let s = self.shown.clone().filter(|s| s.channel == self.channel && Some(s.key) == sel)?;
-        let f = self.frame.min(s.nframes.saturating_sub(1));
+        let f = self.pic.frame.min(s.nframes.saturating_sub(1));
         Some((s, f))
     }
 
@@ -426,7 +426,7 @@ impl App {
         };
         let (w, h) = (s.meta.w, s.meta.h);
         let id = (s.key, s.channel, f, s.version);
-        let map = self.disp.shown(Slot::Image);
+        let map = self.pic.disp.shown(Slot::Image);
         let fold = shrink(ui.ctx(), w, h);
         let u = &mut self.n2v;
         // Black and white levels from the original frame, for both halves.

@@ -380,17 +380,17 @@ impl App {
         let map = |k: &str, family: Family| view[k].as_str().and_then(Colormap::from_key).filter(|c| c.family() == family);
         if self.args.cmap.is_none() {
             if let Some(c) = map("colormap", Family::Sequential) {
-                self.disp.image.cmap = c;
+                self.pic.disp.image.cmap = c;
             }
         }
         if let Some(c) = map("fft_colormap", Family::Sequential) {
-            self.disp.fft.cmap = c;
+            self.pic.disp.fft.cmap = c;
         }
         if let Some(c) = map("residual_colormap", Family::Diverging) {
-            self.disp.image.residual.cmap = c;
+            self.pic.disp.image.residual.cmap = c;
         }
         if let Some(c) = map("fft_residual_colormap", Family::Diverging) {
-            self.disp.fft.residual.cmap = c;
+            self.pic.disp.fft.residual.cmap = c;
         }
         if !self.args.light && flag("dark") == Some(false) {
             self.pal = style::LIGHT;
@@ -434,12 +434,12 @@ impl App {
 
     /// The image's look, as kept for a folder.
     fn look_json(&self) -> Value {
-        let l = &self.disp.image;
+        let l = &self.pic.disp.image;
         json!({"colormap": l.cmap.key(), "black": l.lo_pct, "white": l.hi_pct, "gamma": l.gamma, "log": l.log})
     }
 
     fn apply_look(&mut self, v: &Value) {
-        let l = &mut self.disp.image;
+        let l = &mut self.pic.disp.image;
         if self.args.cmap.is_none() {
             if let Some(c) = v["colormap"].as_str().and_then(Colormap::from_key).filter(|c| c.family() == Family::Sequential) {
                 l.cmap = c;
@@ -476,10 +476,10 @@ impl App {
                 "subfolders": self.browser.recursive,
                 "side_bar": self.show_side,
                 "right_column": self.column_setting(),
-                "colormap": self.disp.image.cmap.key(),
-                "fft_colormap": self.disp.fft.cmap.key(),
-                "residual_colormap": self.disp.image.residual.cmap.key(),
-                "fft_residual_colormap": self.disp.fft.residual.cmap.key(),
+                "colormap": self.pic.disp.image.cmap.key(),
+                "fft_colormap": self.pic.disp.fft.cmap.key(),
+                "residual_colormap": self.pic.disp.image.residual.cmap.key(),
+                "fft_residual_colormap": self.pic.disp.fft.residual.cmap.key(),
                 "dark": self.pal.dark,
             },
         });
