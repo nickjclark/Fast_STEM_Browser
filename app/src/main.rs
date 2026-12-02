@@ -104,6 +104,8 @@ struct App {
     hand_scales: tools::measure_ui::HandScales,
     /// Undo and Redo, per image.
     history: history::History,
+    /// What the last Undo or Redo did, for the status line, and when.
+    undone: Option<(String, Instant)>,
     /// A table being saved as CSV.
     csv_jobs: Vec<out::csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
@@ -199,6 +201,7 @@ impl App {
             measure: Default::default(),
             hand_scales: Default::default(),
             history: Default::default(),
+            undone: None,
             csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
