@@ -29,7 +29,7 @@ fn run_text(stage: Option<&str>, fraction: f32, took: std::time::Duration) -> St
 impl App {
     pub(super) fn layer_rows(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
-        let ids = self.layers.stack(k).map_or_else(Vec::new, |s| s.layers.iter().rev().map(|l| l.id).collect::<Vec<_>>());
+        let ids: Vec<u64> = self.layers.rows(k).iter().rev().map(|l| l.id).collect();
         ui.spacing_mut().item_spacing.y = 2.0;
         if ids.is_empty() {
             self.original_row(ui, info);
@@ -39,8 +39,7 @@ impl App {
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
         let (mut toggled, mut deleted, mut chosen) = (None, None, None);
         for (d, id) in ids.iter().enumerate() {
-            let st = self.layers.list(k);
-            let l = st.layers[st.index(*id).unwrap()].clone();
+            let Some(l) = self.layers.row(k, *id) else { continue };
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
             rows.push(rect);
             self.layers.note_rect(format_args!("row{d}"), rect);
@@ -109,7 +108,7 @@ impl App {
             let name_w = name.size().x;
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
             let has_run = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some();
-            let arrival = self.layers.follow.row_note(&l, has_run, self.layers.slow_want.contains(&BoxId(*id)));
+            let arrival = self.layers.follow.row_note(l.id, l.on, l.filter.slow(), has_run, self.layers.slow_want.contains(&BoxId(*id)));
             let running = l.filter.slow().then(|| self.layers.engine.run_stage(BoxId(*id))).flatten();
             let (sub, col) = match (self.layers.errors.get(id), arrival, running) {
                 (Some(e), _, _) => (e.clone(), p.warn),
@@ -217,8 +216,7 @@ impl App {
         let id = self.layers.selected?;
         let src = self.layers.source.as_ref()?;
         let k = (src.id.0, src.id.1);
-        let st = self.layers.stack(k)?;
-        let l = &st.layers[st.index(id)?];
+        let l = self.layers.row(k, id)?;
         // Its own input's size and pixel size: a crop, bin or rotate below it changes them.
         let info = self.layers.layer_input(k, id, &src.info);
         Some(OpenLayer { k, id, filter: l.filter.clone(), defs: l.filter.params(&info), vals: l.params.clone(), info })
@@ -249,7 +247,7 @@ impl App {
     /// Keep settings changed in the row or the bar.
     pub(super) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
         if t.changed {
-            if self.layers.stack(o.k).is_some_and(|st| st.index(o.id).is_some()) {
+            if self.layers.row(o.k, o.id).is_some() {
                 self.layers.set_params(o.k, o.id, o.vals.clone());
                 self.layers.dirty = true;
             }

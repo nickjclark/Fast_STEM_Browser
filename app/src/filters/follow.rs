@@ -241,11 +241,11 @@ impl Follow {
     }
 
     /// What a layer's row should say instead of its settings, if anything.
-    pub fn row_note(&self, l: &Layer, has_run: bool, wanted: bool) -> Option<&'static str> {
-        if !l.on && self.parked.contains(&l.id) {
+    pub fn row_note(&self, id: u64, on: bool, slow: bool, has_run: bool, wanted: bool) -> Option<&'static str> {
+        if !on && self.parked.contains(&id) {
             return Some("off: can't run here");
         }
-        (l.filter.slow() && !has_run && !wanted && self.not_run.contains(&l.id)).then_some("waiting")
+        (slow && !has_run && !wanted && self.not_run.contains(&id)).then_some("waiting")
     }
 }
 
@@ -359,9 +359,9 @@ mod tests {
         stacks.insert((1, 0), st);
         moved(&mut f, &mut stacks, &a, &a);
         let l = stacks[&(2, 0)].layers[0].clone();
-        assert_eq!(f.row_note(&l, false, false), Some("waiting"));
-        assert_eq!(f.row_note(&l, true, false), None, "once it has run");
-        assert_eq!(f.row_note(&l, false, true), None, "once Run has been pressed");
+        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), false, false), Some("waiting"));
+        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), true, false), None, "once it has run");
+        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), false, true), None, "once Run has been pressed");
     }
 
     #[test]
@@ -626,7 +626,7 @@ mod tests {
         moved(&mut f, &mut stacks, &two, &one);
         let l = stacks[&(2, 0)].layers[0].clone();
         assert!(!l.on);
-        assert_eq!(f.row_note(&l, false, false), Some("off: can't run here"));
+        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), false, false), Some("off: can't run here"));
     }
 
     #[test]

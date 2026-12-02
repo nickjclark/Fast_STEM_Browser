@@ -9,6 +9,8 @@ What changes for the user in each version. The newest is at the top.
   rectangle's spectrum, drag an energy window on the spectrum for its image, live. PCA and NMF,
   on the whole image or a rectangle and all energies or the energy window, with each component's
   map and spectrum (and PCA's scree plot), and the data rebuilt from a chosen number.
+- Mask's Apply to, Blend's With and Patch-PCA's Patches from stay on the filter they name when
+  filters are moved or switched off; they no longer slide to another level of the stack.
 - Crop, Bin and Rotate filters (Filters › Size). Filters above them work on the smaller or turned
   image; the view, scale bar, FFT, measuring and saving use the result's own size and pixel size.
 - 4D-STEM:

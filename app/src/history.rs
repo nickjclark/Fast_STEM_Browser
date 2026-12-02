@@ -121,7 +121,7 @@ impl App {
 
     /// The image's state now, and its fingerprint, taken without copying the measurements.
     fn print_now(&self, image: (u64, usize)) -> (Vec<Layer>, Option<(f64, bool)>, u64) {
-        let layers = self.layers.current_layers(image.0, image.1);
+        let layers = self.layers.as_layers(image);
         let scale = self.loader.get(image.0, image.1).and_then(|r| r.ok()).and_then(|own| self.hand_scales.source(&own));
         let print = print_of(&layers, &self.measure_refs(image), scale);
         (layers, scale, print)
