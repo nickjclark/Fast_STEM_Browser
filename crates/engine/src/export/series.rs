@@ -273,7 +273,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
             Sink::Png { paths, scale: src.x.scale, unit: src.x.unit.clone(), written: Written(Mutex::new(Vec::new())) }
         }
     };
-    let maker = FrameMaker::new(r, total, cancel.clone())?;
+    let maker = FrameMaker::new(r, total, cancel.clone());
     let say = |done: usize, what: &str| *status.lock().unwrap() = (done as f64 / list.len() as f64, what.to_string());
     say(0, "Making frame 1");
     let first = maker.frame(list[0])?;
@@ -311,7 +311,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
                 None => maker.frame(f)?,
             });
         }
-        let drawn: Vec<Result<Drawn, String>> = maker.pool.install(|| {
+        let drawn: Vec<Result<Drawn, String>> = crate::lanes::install(crate::lanes::Lane::Heavy, || {
             frames.par_iter().zip(&list[k..end]).enumerate().map(|(j, (d, &f))| {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Cancelled".to_string());
