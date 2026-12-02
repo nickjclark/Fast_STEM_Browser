@@ -26,7 +26,7 @@ impl Graph {
     /// The input a list follows back through a box.
     pub fn main_in(&self, id: BoxId) -> Option<InRef> {
         let What::Box(def) = &self.node(id)?.what else { return None };
-        let main = def.inputs().into_iter().nth(def.main_input()?)?;
+        let main = def.inputs().into_iter().nth(def.follows()?)?;
         Some(InRef { node: id, input: main.key })
     }
 
