@@ -114,10 +114,11 @@ fn layers_as_saved(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<L
             };
             let defs = filter.params(info);
             let saved = l["settings"].as_array()?;
-            if saved.len() != defs.len() {
+            // A filter that has gained settings at its end since: the list has them at their defaults.
+            if saved.len() > defs.len() || saved.len() + filter.added_settings() < defs.len() {
                 return None;
             }
-            let params = saved.iter().zip(&defs).map(|(j, d)| value_from(j, &d.kind, &d.default)).collect::<Option<Vec<_>>>()?;
+            let params = saved.iter().zip(&defs).map(|(j, d)| value_from(j, &d.kind, &d.default)).chain(defs[saved.len()..].iter().map(|d| Some(d.default.clone()))).collect::<Option<Vec<_>>>()?;
             let mut layer = Layer::new(filter.clone(), info);
             layer.params = params;
             filter.upgrade(&mut layer.params);
@@ -227,6 +228,26 @@ mod tests {
         let mut wide = raw.clone();
         wide["layers"][0]["settings"][1] = json!(1e9);
         assert!(layers_from(&wide, &reg, &info).is_none());
+    }
+
+    #[test]
+    fn a_list_saved_before_the_fft_filter_had_its_output_comes_back_with_the_result() {
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let mut fft = Layer::new(reg.get("fft").unwrap(), &info);
+        fft.params[0] = Value::Choice(1);
+        let mut raw = layers_json(Path::new("x.emd"), &[fft.clone()], None);
+        assert_eq!(raw["layers"][0]["settings"].as_array().unwrap().len(), 5);
+        raw["layers"][0]["settings"].as_array_mut().unwrap().pop();
+        let back = layers_from(&raw, &reg, &info).unwrap();
+        assert_eq!(back[0].params, fft.params);
+        assert_eq!(back[0].params[4], Value::Choice(0));
+        // Two settings short, or one too many: not read.
+        raw["layers"][0]["settings"].as_array_mut().unwrap().pop();
+        assert!(layers_from(&raw, &reg, &info).is_none());
+        let mut long = layers_json(Path::new("x.emd"), &[fft], None);
+        long["layers"][0]["settings"].as_array_mut().unwrap().push(json!(0));
+        assert!(layers_from(&long, &reg, &info).is_none());
     }
 
     #[test]

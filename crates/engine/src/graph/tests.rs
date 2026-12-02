@@ -1231,3 +1231,38 @@ fn a_recipe_is_lines_until_something_makes_it_a_graph() {
     c.remove(j);
     assert!(!c.is_graph());
 }
+
+#[test]
+fn the_fft_filter_s_box_has_low_band_and_high_and_a_wire_on_band_breaks_when_keep_leaves_band_pass() {
+    let fft = layer("fft");
+    let (mut g, channel, _) = listed(&[fft.clone()]);
+    let id = BoxId(fft.id);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(id, "band"), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(OutRef::new(id, "high"), DataKind::Image, images_of(j_id)).unwrap();
+    let files = Named(vec![(1, vec!["HAADF"])]);
+    let outputs = |g: &Graph| g.shapes(&files, Some(&file(1))).into_iter().filter(|s| s.0.node == id).map(|s| (s.0.output, s.1.name)).collect::<Vec<_>>();
+    let named = |k: &[(&str, &str)]| k.iter().map(|k| (k.0.to_string(), k.1.to_string())).collect::<Vec<_>>();
+    // Band-pass: two cut-offs and three parts, and what was removed.
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("low", "Low"), ("band", "Band"), ("high", "High"), ("removed", "Removed")]));
+    assert!(g.broken(&g.shapes(&files, Some(&file(1)))).is_empty());
+    // Low-pass: one cut-off, two parts. The wire on Band is left, to an output that isn't there.
+    let mut v = g.node(id).unwrap().v.clone();
+    v[0] = Value::Choice(0);
+    g.set(id, v.clone());
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("low", "Low"), ("high", "High"), ("removed", "Removed")]));
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(1)))), vec![1]);
+    assert_eq!(g.wires()[1].from, OutRef::new(id, "band"));
+    // Band-pass again: the wire is there as it was.
+    v[0] = Value::Choice(2);
+    g.set(id, v);
+    assert!(g.broken(&g.shapes(&files, Some(&file(1)))).is_empty());
+    // A list with the filter's four settings of before has the one output.
+    let mut old = layer("fft").params;
+    old.truncate(4);
+    g.set(id, old);
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("removed", "Removed")]));
+    let _ = channel;
+}

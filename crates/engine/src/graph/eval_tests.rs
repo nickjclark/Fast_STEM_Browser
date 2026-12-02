@@ -830,3 +830,39 @@ fn a_mix_s_wires_keep_their_own_settings_when_one_is_taken_off_or_two_are_swappe
     e.submit(b.request(vec![Asked::Output(result_of(mix))], None));
     assert_eq!(value(&wait(&e, all_full(1)).shown[0]), 20.0 * 2.0 + 10.0 * 1.0);
 }
+
+#[test]
+fn the_fft_filter_s_parts_and_what_it_removed_are_worked_out_from_one_box() {
+    const W: usize = 64;
+    let mut graph = Graph::default();
+    let file = Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new());
+    let a = OutRef::new(file.id, "A");
+    graph.add(file);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 10.0)])) };
+    let def = Boxes::builtin().get("fft").unwrap();
+    let mut v: Params = def.params(&[]).into_iter().map(|d| d.default).collect();
+    v[0] = Value::Choice(2);
+    v[2] = Value::Num(4.0);
+    v[3] = Value::Num(16.0);
+    let node = Node::new(What::Box(def), v);
+    let id = node.id;
+    b.graph.add(node);
+    b.graph.connect(a, DataKind::Image, InRef { node: id, input: "image" }).unwrap();
+    let e = engine();
+    let asks = ["result", "low", "band", "high", REMOVED].map(|k| Asked::Output(OutRef::new(id, k))).to_vec();
+    e.submit(b.request(asks, None));
+    let r = wait(&e, all_full(5));
+    let [result, low, band, high, removed] = [0, 1, 2, 3, 4].map(|k| image(&r.shown[k]).data.to_vec());
+    let input: Vec<f32> = (0..W * W).map(|at| ramp(10.0, at)).collect();
+    let range = 976.0f32;
+    for k in 0..W * W {
+        assert!((low[k] + band[k] + high[k] - input[k]).abs() < 1e-5 * range, "pixel {k}");
+        // What it removed is the input less the result.
+        assert!((removed[k] - (input[k] - result[k])).abs() < 1e-5 * range, "pixel {k}");
+    }
+    assert_ne!(low, high);
+    // The result is the filter's, whichever other parts are asked for.
+    let alone = Asked::Output(OutRef::new(id, "result"));
+    e.submit(b.request(vec![alone], None));
+    assert_eq!(image(&wait(&e, all_full(1)).shown[0]).data.to_vec(), result);
+}
