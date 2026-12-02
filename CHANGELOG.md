@@ -4,6 +4,11 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Only one heavy job works at a time. A Run pressed while another is working says **Waiting**
+  (in its row, its settings and on its box in the Graph) with **Stop**, and starts when the other
+  ends; the file on screen goes first, and a Batch, Export video or Noise2Void's Each on its own
+  gives way between files. The status line names a job working on another file, with a small
+  **Stop**. A video's frames are not filtered ahead while a heavy job works or waits.
 - Remember my folders and settings now keeps a file's graph as well as its list: the boxes come back where they were, and a second file that has gone keeps its box, which says "File not found".
 - Measurements, spot marks and their rulers take colours that stand out from the colour map in use
   and from each other (measurements on the image by the image's map, those on the FFT, spot marks

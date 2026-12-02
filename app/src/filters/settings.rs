@@ -255,11 +255,12 @@ impl LayerPanel {
             // The row itself has Run, Stop and the progress.
         } else if running {
             let fraction = detail.as_ref().map_or(0.0, |d| d.1);
+            let label = if status.as_ref().is_some_and(|x| x.queued) { "Waiting" } else { name };
             ui.horizontal(|ui| {
                 if ui.small_button("Stop").clicked() {
                     self.engine.stop_run(BoxId(id));
                 }
-                ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(name).size(10.0)));
+                ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(label).size(10.0)));
             });
         } else if !whole {
             ui.horizontal(|ui| {

@@ -96,7 +96,7 @@ impl App {
                 let status = engine.run_status(id);
                 let current = self.layers.canvas.name_of(&out) == Some(name);
                 let working = if status.is_some_and(|s| s.running) { Some(0.0) } else if !current { progress } else { None };
-                (id, BoxLook { out, name, working, not_run: slow && status.is_none() })
+                (id, BoxLook { out, name, working, not_run: slow && status.is_none(), waiting: status.is_some_and(|s| s.queued) })
             })
             .collect()
     }

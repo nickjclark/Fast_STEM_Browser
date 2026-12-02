@@ -1080,7 +1080,13 @@ image's measurements without picking any out.
 - **Channels.** A file with several channels also offers All together, which denoises them with
   shared patch positions.
 - **Running.** It works in the background with a progress bar and Stop, which keeps the latest
-  result. On large images a quick result appears first.
+  result. On large images a quick result appears first. Only one heavy job works at a time: a
+  Run pressed while another is working says **Waiting** where the progress would show, with
+  **Stop** to take it out, and starts when the other ends. The file on screen goes first; a
+  Batch, an export or Noise2Void's Each on its own gives way between two files. When the job
+  working is on another file, the status line at the bottom says `Running: Patch-PCA, a.emd`
+  with a small **Stop**. A video's frames are not filtered ahead while a heavy job works or
+  waits.
 - **Choosing components.** After a run, the top of the settings bar holds the component bar:
   - **The plot** shows each component's share of the variance as a bar on a log scale. A thin line marks the automatic choice, and a white handle with the
     count at the top right marks the number kept.
@@ -1262,7 +1268,7 @@ changed.
 - The list always ends with an **Original** row: the image as it is in the file, which every filter
   starts from. It can't be switched off, moved or deleted. Click it to see the original; click it
   again or press Esc to go back.
-- Slow filters such as Patch-PCA have Run or Stop, and their progress, in the row.
+- Slow filters such as Patch-PCA have Run or Stop, and their progress, in the row; a run waiting for another to end says Waiting.
 - The **eye** switches a filter off and on.
 - **Drag** a filter up or down to change the order. A line shows where it will land.
 - Mask's Apply to, Blend's With and Patch-PCA's Patches from name a filter below (or the

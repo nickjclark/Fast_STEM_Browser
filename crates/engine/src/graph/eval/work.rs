@@ -283,6 +283,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
         }
     }
     let home = req.homes(&home, frame);
+    let home_file = home.first().map(|h| h.0);
     let channels = walk.file_channels(id);
     let flag = Arc::new(AtomicBool::new(false));
     let (report, progress, stage) = {
@@ -298,6 +299,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             key,
             stop: flag.clone(),
             running: true,
+            queued: true,
             iterations: 0,
             latest: Vec::new(),
             complete: false,
@@ -311,11 +313,28 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
         (report, progress, stage)
     };
     let (sh2, def, v) = (sh.clone(), def.clone(), node.v.clone());
+    let (file, label) = (home_file, def.name().to_string());
     std::thread::Builder::new()
         .name("slow layer".into())
         .spawn(move || {
             crate::background_priority(1);
             let st = Stop::flag(flag.clone());
+            // Its turn: one heavy job at a time. Stopped or replaced while it waits, it never runs.
+            let turn = sh2.queue.enter(crate::lanes::Ticket { file, quick: false, bulk: false, beside: false, label, stop: st.clone() });
+            let Ok(_turn) = turn else {
+                if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                    j.running = false;
+                    j.queued = false;
+                }
+                sh2.m.lock().unwrap().dirty = true;
+                sh2.cv.notify_all();
+                (sh2.wake)();
+                return;
+            };
+            if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                j.queued = false;
+            }
+            (sh2.wake)();
             let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Wired { data: In::One(d.clone()), v }).collect()).collect();
             let channels: &dyn Channels = channels.as_ref().map_or(&NoChannels, |c| c);
             let (slot, room) = (sh2.kept.slot(id), |n: u64| sh2.kept.fits(n));
@@ -342,7 +361,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
                 sh2.m.lock().unwrap().dirty = true;
                 sh2.cv.notify_all();
             };
-            let res = guarded(|| sh2.install(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
+            let res = guarded(|| sh2.install_heavy(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
             // What it returns is its result, if that is not what it last handed over.
             let res = res.map(|made| take(made, true, true));
             if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {

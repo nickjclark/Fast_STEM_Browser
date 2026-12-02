@@ -69,6 +69,8 @@ struct Plan {
     /// The name of the image they were set up on, to find the same one in each file.
     channel: Option<String>,
     to: SaveTo,
+    /// Gives each file its turn among the heavy jobs; none in tests.
+    queue: Option<Arc<fsb_engine::lanes::Queue>>,
 }
 
 /// Save one file's image (channel `channel`) through the graph `graph` gives for it, as `to`
@@ -147,6 +149,20 @@ fn run(plan: Plan, cx: &Cx) -> Ran {
             break;
         }
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // One turn for each file: a Run pressed meanwhile starts between two files.
+        let _turn = match &plan.queue {
+            Some(q) => {
+                if q.busy() {
+                    cx.report(i as f32 / total.max(1) as f32, "Waiting");
+                }
+                let ticket = fsb_engine::lanes::Ticket { file: None, quick: false, bulk: true, beside: false, label: "Batch".into(), stop: fsb_engine::task::Stop::flag(cx.flag()) };
+                match q.enter(ticket) {
+                    Ok(t) => Some(t),
+                    Err(_) => break,
+                }
+            }
+            None => None,
+        };
         cx.report(i as f32 / total.max(1) as f32, &format!("{} of {total}  {name}", i + 1));
         let layers = plan.graph.list(&plan.out);
         let carry = |to: &ImageInfo| carried_to(&layers, &plan.from, to);
@@ -313,7 +329,7 @@ impl App {
         let Some(folder) = self.batch.folder.clone() else { return };
         let from = self.shown.as_ref().map(|s| ImageInfo::of(s)).unwrap_or_default();
         let to = SaveTo { kind: self.batch.kind, folder, suffix: self.batch.suffix.clone(), look: self.batch_look(), threads: self.batch_threads() };
-        let plan = Plan { files, graph, out, from, channel: self.shown_channel_name(), to };
+        let plan = Plan { files, graph, out, from, channel: self.shown_channel_name(), to, queue: Some(self.layers.queue.clone()) };
         match Task::spawn_named("batch", crate::repaint(&self.ctx), move |cx| run(plan, cx)) {
             Ok(t) => {
                 self.batch.run = Some(t);
@@ -358,7 +374,7 @@ mod tests {
         let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
         let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
-        let plan = Plan { files, graph: Arc::new(graph), out: out_ref, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 } };
+        let plan = Plan { files, graph: Arc::new(graph), out: out_ref, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 }, queue: None };
         let p = run_to_end(plan);
         assert_eq!((p.done, p.total), (3, 3));
         assert_eq!(p.failed.len(), 1, "{:?}", p.failed);
@@ -407,7 +423,7 @@ mod tests {
         let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
         let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
-        let plan = Plan { files, graph: Arc::new(graph), out: out_ref, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 } };
+        let plan = Plan { files, graph: Arc::new(graph), out: out_ref, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 }, queue: None };
         let p = run_to_end(plan);
         let cmds = stand_in::commands(&log);
         set_starter(None);

@@ -228,7 +228,8 @@ impl App {
         self.n2v.each.problem = None;
         // The view's live image is of its own run, not of these.
         self.n2v.forget_live();
-        let task = Task::spawn_named("n2v queue", crate::repaint(ctx), move |cx| queue::run_each(work, &settings, &session, cx, &|out, cx| save_out(out, &settings, &to, cx)));
+        let turns = self.layers.queue.clone();
+        let task = Task::spawn_named("n2v queue", crate::repaint(ctx), move |cx| queue::run_each_in(work, &settings, &session, cx, Some(&turns), &|out, cx| save_out(out, &settings, &to, cx)));
         match task {
             Ok(t) => self.n2v.each.task = Some(t),
             Err(e) => self.n2v.each.problem = Some(e.to_string()),

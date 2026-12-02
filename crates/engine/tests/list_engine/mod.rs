@@ -117,6 +117,8 @@ pub struct Published {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlowStatus {
     pub running: bool,
+    /// Waiting for its turn.
+    pub queued: bool,
     pub iterations: u64,
     /// The result still matches the layers below and the layer's settings.
     pub current: bool,
@@ -283,6 +285,11 @@ impl Engine {
         Engine { graph: graph::Engine::with_threads(budget, threads, wake), sent: Mutex::new(Vec::new()) }
     }
 
+    /// As [`Engine::with_threads`], taking its turns from `queue`.
+    pub fn with_queue(budget: usize, queue: Arc<fsb_engine::lanes::Queue>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Engine { graph: graph::Engine::with_queue(budget, None, queue, wake), sent: Mutex::new(Vec::new()) }
+    }
+
     /// Ask for this stack on this image. `settled` means the settings have stopped changing
     /// (a slider was released), so the full-resolution result can start at once. Returns
     /// straight away; work for any older request is abandoned.
@@ -384,7 +391,7 @@ impl Engine {
     }
 
     pub fn slow_status(&self, layer: u64) -> Option<SlowStatus> {
-        self.graph.run_status(BoxId(layer)).map(|s| SlowStatus { running: s.running, iterations: s.iterations, current: s.current, complete: s.complete })
+        self.graph.run_status(BoxId(layer)).map(|s| SlowStatus { running: s.running, queued: s.queued, iterations: s.iterations, current: s.current, complete: s.complete })
     }
 }
 

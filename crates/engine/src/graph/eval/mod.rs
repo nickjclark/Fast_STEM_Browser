@@ -229,6 +229,12 @@ impl Engine {
     /// As [`Engine::new`]; with `Some(n)` the engine has a pool of `n` threads of its own, else it
     /// works in the picture lane.
     pub fn with_threads(budget: usize, threads: Option<usize>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_queue(budget, threads, crate::lanes::Queue::new(), wake)
+    }
+
+    /// As [`Engine::with_threads`], with the queue that gives heavy jobs their turns: given, so that
+    /// other heavy work of the program shares it.
+    pub fn with_queue(budget: usize, threads: Option<usize>, queue: Arc<crate::lanes::Queue>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let pool = threads.map(|n| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(n.max(1))
@@ -245,6 +251,7 @@ impl Engine {
             out: Mutex::new(None),
             busy_full: AtomicBool::new(false),
             pool,
+            queue,
             wake,
             sides: Mutex::new(Vec::new()),
         });
@@ -416,6 +423,18 @@ impl Engine {
         Some((r, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.error.clone()))
     }
 
+    /// A box that runs on Run has its turn and is working, on any image.
+    pub fn holding(&self) -> bool {
+        self.sh.kept.jobs.lock().unwrap().values().any(|j| j.running && !j.queued)
+    }
+
+    /// Stop the box that has its turn, on any image. Runs waiting for theirs go on to start.
+    pub fn stop_holding(&self) {
+        for j in self.sh.kept.jobs.lock().unwrap().values().filter(|j| j.running && !j.queued) {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// A box that runs on Run is working, on any image.
     pub fn running(&self) -> bool {
         self.sh.kept.jobs.lock().unwrap().values().any(|j| j.running)
@@ -426,7 +445,7 @@ impl Engine {
         let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node)?;
         let current = req.as_ref().is_some_and(|r| run_matches(r, node, j, &snapshot(&jobs)));
-        Some(RunStatus { running: j.running, iterations: j.iterations, current, complete: !j.latest.is_empty() && j.complete })
+        Some(RunStatus { running: j.running, queued: j.running && j.queued, iterations: j.iterations, current, complete: !j.latest.is_empty() && j.complete })
     }
 }
 

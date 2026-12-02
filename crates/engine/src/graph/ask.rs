@@ -120,6 +120,8 @@ pub struct Results {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RunStatus {
     pub running: bool,
+    /// Waiting for its turn (`running` is true too).
+    pub queued: bool,
     /// How many results it has handed over.
     pub iterations: u64,
     /// Its result still goes with its settings and what is wired into it.

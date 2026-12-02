@@ -233,6 +233,8 @@ struct Shared {
     cv: Condvar,
     pool: rayon::ThreadPool,
     budget: usize,
+    /// While a heavy job holds its turn or waits for it, no new frame is taken.
+    queue: Arc<crate::lanes::Queue>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -249,13 +251,18 @@ pub fn default_budget() -> usize {
 impl Video {
     /// `threads`: most threads to use. `wake` is called when there is something new to show.
     pub fn new(threads: usize, budget: usize, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_queue(threads, budget, crate::lanes::Queue::new(), wake)
+    }
+
+    /// As [`Video::new`], giving way to the heavy jobs of `queue`.
+    pub fn with_queue(threads: usize, budget: usize, queue: Arc<crate::lanes::Queue>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.max(1))
             .thread_name(|i| format!("video{i}"))
             .start_handler(|_| crate::background_priority(2))
             .build()
             .expect("thread pool");
-        let sh = Arc::new(Shared { m: Mutex::new(State::default()), cv: Condvar::new(), pool, budget, wake });
+        let sh = Arc::new(Shared { m: Mutex::new(State::default()), cv: Condvar::new(), pool, budget, queue, wake });
         let s2 = sh.clone();
         std::thread::Builder::new().name("video".into()).spawn(move || worker(s2)).unwrap();
         Video { sh }
@@ -563,6 +570,10 @@ fn worker(sh: Arc<Shared>) {
                     return;
                 }
                 if let Some(r) = &mut st.run {
+                    if sh.queue.busy() {
+                        st = sh.cv.wait_timeout(st, std::time::Duration::from_millis(50)).unwrap().0;
+                        continue;
+                    }
                     if let Some(f) = r.next() {
                         r.in_flight = Some(f);
                         r.frame_stop = Arc::new(AtomicBool::new(false));
