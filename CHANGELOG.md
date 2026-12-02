@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Comparing (Before, After, Residual, the splits) works while a video plays, and a comparison's
+  parts move to a new frame together.
 - Filters: each row has an arrow that opens or closes its settings, and several can be open; a
   slider in an open row changes that filter without changing what the picture shows. Filters
   whose settings are only sliders and choices have them all in their row, with no settings bar.
