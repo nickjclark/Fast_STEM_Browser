@@ -1090,10 +1090,10 @@ mod tests {
         assert_eq!(bin_factor(100, 80, Some(f64::MAX)), 1);
         // One value everywhere: a range f32 can tell apart, even above 2^24.
         for lo in [0.0f32, -5.0, 3.0e9, 1.0e-9] {
-            let hi = crate::layers::engine::flat_top(lo);
+            let hi = crate::contrast::flat_top(lo);
             assert!(hi > lo && (hi - lo).is_finite(), "{lo}");
         }
-        assert_eq!(crate::layers::engine::flat_top(0.0), 1.0);
+        assert_eq!(crate::contrast::flat_top(0.0), 1.0);
         // A result of the wrong size is the filter's own error.
         assert!(crate::layers::whole(vec![0.0; 6], 3, 2).is_ok());
         assert!(crate::layers::whole(vec![0.0; 5], 3, 2).is_err());

@@ -88,8 +88,8 @@ impl App {
                     if running {
                         self.layers.engine.stop_run(BoxId(*id));
                     } else {
-                        self.layers.slow_issued.remove(id);
-                        self.layers.slow_want.insert(*id);
+                        self.layers.slow_issued.remove(&BoxId(*id));
+                        self.layers.slow_want.insert(BoxId(*id));
                     }
                 }
                 right = b.left() - 3.0;
@@ -109,7 +109,7 @@ impl App {
             let name_w = name.size().x;
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
             let has_run = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some();
-            let arrival = self.layers.follow.row_note(&l, has_run, self.layers.slow_want.contains(id));
+            let arrival = self.layers.follow.row_note(&l, has_run, self.layers.slow_want.contains(&BoxId(*id)));
             let running = l.filter.slow().then(|| self.layers.engine.run_stage(BoxId(*id))).flatten();
             let (sub, col) = match (self.layers.errors.get(id), arrival, running) {
                 (Some(e), _, _) => (e.clone(), p.warn),

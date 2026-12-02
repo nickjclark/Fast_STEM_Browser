@@ -1,6 +1,8 @@
 //! Numerical checks of the image filters on small synthetic images. Each test prints the
 //! numbers it checks (run with `--nocapture`).
 
+mod list_engine;
+
 use std::f64::consts::{PI, TAU};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
@@ -348,7 +350,7 @@ fn bragg_gives_a_saved_result_equal_to_the_one_on_screen() {
     let mut layer = Layer::new(Registry::builtin().get("bragg").unwrap(), &info);
     layer.params[bragg::OBJECTS] = spots_value(&[30.0, 0.0], n, n);
     let (on_screen, _) = run("bragg", &Plane::new(n, n, a.clone()), (n, n), 1.0, select(&[30.0, 0.0], n, n));
-    let (saved, failure) = video::process_plane(Plane::new(n, n, a), &info, &[layer], &NoChannels, &Stop::never(), false, true).unwrap();
+    let (saved, failure) = list_engine::run_list(Plane::new(n, n, a), &info, &[layer], false, true);
     assert!(failure.is_none());
     assert_eq!(saved.as_slice(), on_screen.unwrap().as_slice());
 }

@@ -113,7 +113,7 @@ impl LayerPanel {
     /// The image after each switched-on row of a channel's list, the file's own first: where the
     /// list's result and the two sides of a comparison are asked for. None if the channel has no
     /// list.
-    pub(super) fn points(&self, k: (u64, usize)) -> Option<Vec<OutRef>> {
+    pub(crate) fn points(&self, k: (u64, usize)) -> Option<Vec<OutRef>> {
         let channel = self.channel_out(k)?;
         let r = self.recipes.get(&k.0)?;
         let g = r.graph();

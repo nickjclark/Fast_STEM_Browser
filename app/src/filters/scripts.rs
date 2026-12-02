@@ -112,7 +112,7 @@ impl App {
                     // A slow layer (Patch-PCA) runs only when asked: the check asks, as its button does.
                     sc.slow = self.layers.reg.filters[sc.filter].slow();
                     if sc.slow {
-                        self.layers.slow_want.insert(id);
+                        self.layers.slow_want.insert(BoxId(id));
                     }
                     sc.next(70);
                 }
@@ -648,7 +648,7 @@ impl App {
                 self.layers.cmp.mode = ViewMode::After;
                 // Run Patch-PCA, for its component bar.
                 let id = self.layers.selected_one().unwrap_or(0);
-                self.layers.slow_want.insert(id);
+                self.layers.slow_want.insert(BoxId(id));
                 places::forget("component_plot");
                 sc.next(47);
             }
@@ -750,7 +750,7 @@ impl LayerPanel {
         if s.nframes < 2 || !s.complete || !self.runs_as_video(file, &st.layers) {
             return true;
         }
-        self.video_key == Some(video::stack_key(file, &st.layers)) && self.video.status().is_some_and(|x| x.finished)
+        self.video_key.is_some() && self.video_key == self.whole_key(file) && self.video.status().is_some_and(|x| x.finished)
     }
 }
 
@@ -1027,7 +1027,7 @@ impl App {
         match b.step {
             0 => {
                 // The clock starts when the layer has been sent off.
-                if !self.layers.slow_want.contains(&id) && status.is_some() {
+                if !self.layers.slow_want.contains(&BoxId(id)) && status.is_some() {
                     b.t0 = Instant::now();
                     b.t = Instant::now();
                     b.step = 1;
@@ -1083,9 +1083,8 @@ impl App {
                 let st = self.layers.engine.run_status(BoxId(id));
                 b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.frame)}));
                 // The button: run on the whole video.
-                let layers = self.layers.list(k).layers.clone();
                 self.layers.engine.stop_run(BoxId(id));
-                self.layers.whole = Some(video::stack_key(k, &layers));
+                self.layers.whole = self.layers.whole_key(k);
                 self.layers.dirty = true;
                 b.t = Instant::now();
                 b.step = 4;

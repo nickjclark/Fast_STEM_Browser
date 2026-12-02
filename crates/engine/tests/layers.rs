@@ -498,10 +498,24 @@ fn the_mains_layer_asks_for_a_dwell_time_when_the_file_has_none() {
     assert_eq!(value(&p), 10.0, "the image passes through unchanged");
 }
 
-fn video(n: usize, w: usize) -> Arc<fsb_engine::layers::video::VideoSource> {
+/// A series held in memory: `frames` frames one after another in `data`, each like `info`.
+struct Series {
+    info: ImageInfo,
+    frames: usize,
+    data: Arc<Vec<f32>>,
+}
+
+impl Series {
+    /// A list of layers on every frame, for the background video run.
+    fn job(&self, layers: &[Layer]) -> fsb_engine::layers::video::VideoJob {
+        list_engine::video_job(std::path::Path::new(""), &self.info, self.frames, self.data.clone(), layers)
+    }
+}
+
+fn video(n: usize, w: usize) -> Arc<Series> {
     let info = ImageInfo { w, h: w, channels: vec!["A".into()], ..Default::default() };
     let data: Vec<f32> = (0..n).flat_map(|f| std::iter::repeat_n(f as f32, w * w)).collect();
-    Arc::new(fsb_engine::layers::video::VideoSource { file: (500 + n as u64, 0), info, nframes: n, data: Arc::new(data), path: PathBuf::new() })
+    Arc::new(Series { info, frames: n, data: Arc::new(data) })
 }
 
 /// Records the order frames are finished in (their value is the frame number). While `hold` is
@@ -557,13 +571,13 @@ fn wait_video(v: &fsb_engine::layers::video::Video) -> fsb_engine::layers::video
 
 #[test]
 fn a_video_is_processed_from_the_current_frame_outward() {
-    use fsb_engine::layers::video::{Video, stack_key};
+    use fsb_engine::layers::video::Video;
     let src = video(21, 8);
     let order = Order::default();
     let log = order.log.clone();
     let l = Layer::new(Arc::new(order), &src.info);
     let v = Video::new(2, 1 << 30, Box::new(|| {}));
-    v.start(src.clone(), std::slice::from_ref(&l), 10, stack_key(src.file, std::slice::from_ref(&l)), false);
+    v.start(src.job(std::slice::from_ref(&l)), 10, false);
     let s = wait_video(&v);
     assert_eq!((s.done, s.total, s.limit), (21, 21, None));
     let order = log.lock().unwrap().clone();
@@ -575,7 +589,7 @@ fn a_video_is_processed_from_the_current_frame_outward() {
 
 #[test]
 fn jumping_to_an_unfinished_frame_puts_it_first() {
-    use fsb_engine::layers::video::{Video, stack_key};
+    use fsb_engine::layers::video::Video;
     let src = video(200, 8);
     // Each frame waits until let go, so that what is tested is the order, not how fast it goes.
     let order = Order::default();
@@ -583,7 +597,7 @@ fn jumping_to_an_unfinished_frame_puts_it_first() {
     hold.store(true, Ordering::SeqCst);
     let l = Layer::new(Arc::new(order), &src.info);
     let v = Video::new(2, 1 << 30, Box::new(|| {}));
-    v.start(src.clone(), std::slice::from_ref(&l), 0, stack_key(src.file, std::slice::from_ref(&l)), false);
+    v.start(src.job(std::slice::from_ref(&l)), 0, false);
     // The jump comes while the first frame is under way and the others are queued behind it.
     let t = Instant::now();
     while started.load(Ordering::SeqCst) == 0 {
@@ -604,12 +618,12 @@ fn jumping_to_an_unfinished_frame_puts_it_first() {
 
 #[test]
 fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
-    use fsb_engine::layers::video::{Video, stack_key};
+    use fsb_engine::layers::video::Video;
     let src = video(100, 16);
     let frame = 16 * 16 * 4;
     let l = Layer::new(Arc::new(Order::default()), &src.info);
     let v = Video::new(2, 12 * frame, Box::new(|| {}));
-    v.start(src.clone(), std::slice::from_ref(&l), 50, stack_key(src.file, std::slice::from_ref(&l)), false);
+    v.start(src.job(std::slice::from_ref(&l)), 50, false);
     let s = wait_video(&v);
     assert_eq!((s.done, s.limit), (12, Some(12)));
     assert!(s.bytes <= s.budget);
@@ -662,12 +676,12 @@ impl Filter for FailsOn {
 
 #[test]
 fn a_frame_a_layer_failed_on_is_never_offered_for_saving() {
-    use fsb_engine::layers::video::{Video, VideoSource};
+    use fsb_engine::layers::video::Video;
     let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
     let layers = vec![Layer::new(Arc::new(FailsOn(1.0)), &info)];
-    let src = VideoSource { file: (7, 0), info, nframes: 3, data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]), path: PathBuf::new() };
+    let src = Series { info, frames: 3, data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]) };
     let v = Video::new(1, 1 << 20, Box::new(|| {}));
-    v.start(Arc::new(src), &layers, 0, 1, false);
+    v.start(src.job(&layers), 0, false);
     let t = Instant::now();
     while !v.status().is_some_and(|s| s.finished) {
         assert!(t.elapsed() < Duration::from_secs(20), "timed out");
@@ -816,7 +830,6 @@ fn a_quick_result_is_shown_as_a_preview_and_never_as_final() {
 
 #[test]
 fn a_quick_result_is_not_kept_as_a_frame_of_a_saved_video() {
-    use fsb_engine::layers::video::{ChannelStore, VideoSource, process_frame};
     struct QuickThenStop;
     impl Filter for QuickThenStop {
         fn id(&self) -> &'static str { "quick_then_stop" }
@@ -833,8 +846,7 @@ fn a_quick_result_is_not_kept_as_a_frame_of_a_saved_video() {
     }
     let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
     let layers = vec![Layer::new(Arc::new(QuickThenStop), &info)];
-    let src = VideoSource { file: (9, 0), info, nframes: 1, data: Arc::new(vec![5.0, 5.0]), path: PathBuf::new() };
-    let (_, failure) = process_frame(&src, &layers, 0, &ChannelStore::default(), &Stop::never(), true).unwrap();
+    let (_, failure) = list_engine::run_list(Plane::new(2, 1, vec![5.0, 5.0]), &info, &layers, true, false);
     assert!(failure.is_some_and(|e| e.layer == "quick then stop"));
 }
 

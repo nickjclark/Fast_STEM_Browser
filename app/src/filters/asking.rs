@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, FileId, Files, Graph, Image, OnDisk, OnScreen, OutRef, Picture, Request, Results, Shown};
-use fsb_engine::layers::engine::display_stats;
+use fsb_engine::contrast::display_stats;
+use fsb_engine::layers::video::VideoJob;
 use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack};
 
 use super::LayerPanel;
@@ -48,6 +49,8 @@ pub(super) struct Asking {
     points: Vec<OutRef>,
     /// See [`Asking::plain`]. Worked out when first needed.
     plain: OnceCell<u64>,
+    /// See [`Asking::whole`]. Worked out when first needed.
+    whole: OnceCell<u64>,
 }
 
 impl Asking {
@@ -55,6 +58,12 @@ impl Asking {
     /// rows, whatever is compared.
     pub(super) fn plain(&self) -> u64 {
         *self.plain.get_or_init(|| graph::content_of(self.request(None, false, None)))
+    }
+
+    /// What identifies the list's end on every frame of the file: the key of the background
+    /// video run of it.
+    pub(super) fn whole(&self) -> u64 {
+        *self.whole.get_or_init(|| graph::output_content(&self.graph, &self.files, Some(&self.file), &self.points[self.points.len() - 1]))
     }
 
     /// A request for the list's result and, with `probe`, the image at its two points and their
@@ -255,9 +264,28 @@ impl LayerPanel {
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
         let files = on_screen(&file, keys, src);
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new() });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new(), whole: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
+    }
+
+    /// The key of the background video run of a channel's list, for the image on screen if it
+    /// is of that channel ([`Asking::whole`]).
+    pub(super) fn whole_key(&self, k: (u64, usize)) -> Option<u64> {
+        let src = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k)?;
+        Some(self.asking(src)?.whole())
+    }
+
+    /// The background video run of this image's list: the list's end on each of the first
+    /// `frames` frames, with the frames the window holds of the channel (`series`) handed over
+    /// and the file's other channels read from it a batch at a time.
+    pub(super) fn video_job(&self, src: &Arc<Source>, series: Arc<Vec<f32>>, frames: usize) -> Option<VideoJob> {
+        let a = self.asking(src)?;
+        let keys = self.channel_keys(src.id.0);
+        let mut disk = OnDisk::new().reading_ahead();
+        disk.tell_like(&a.file, keys, &src.info, src.frames);
+        disk.hold_series(&a.file, keys.get(src.id.1)?, src.plane.w, src.plane.h, series);
+        Some(VideoJob { graph: a.graph.clone(), files: Arc::new(disk), file: a.file.clone(), out: a.points.last()?.clone(), frames })
     }
 
     /// Asks the engine for this image's list and, with a comparison on, its two points and their
@@ -351,8 +379,9 @@ impl LayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fsb_engine::layers::video::process_plane;
-    use fsb_engine::layers::{NoChannels, Stop, Value};
+    use fsb_engine::graph::FileSpec;
+    use fsb_engine::layers::video::process_output;
+    use fsb_engine::layers::{Stop, Value};
     use std::time::Duration;
 
     const W: usize = 64;
@@ -364,9 +393,16 @@ mod tests {
         Arc::new(Source { id: (1, 1, frame), version: 0, info, plane: Plane::new(W, H, data), path: PathBuf::new(), frames: 3 })
     }
 
-    /// The list run as a line of boxes on the image, with no engine.
+    /// The list run as a line of boxes on the image, worked out now, with no engine.
     fn by_list(src: &Source, layers: &[Layer]) -> Vec<f32> {
-        process_plane(src.plane.clone(), &src.info, layers, &NoChannels, &Stop::never(), false, true).unwrap().0.to_vec()
+        let file = FileId { key: 99, path: PathBuf::new(), version: 0 };
+        let mut disk = OnDisk::new();
+        disk.tell_like(&file, &["image".to_string()], &src.info, 1);
+        disk.hold(&file, "image", 0, &src.plane);
+        let files: Arc<dyn Files> = Arc::new(disk);
+        let (graph, out) = Graph::of_list(FileSpec::Fixed(file), "image", layers);
+        let (result, _) = process_output(&Arc::new(graph), &files, None, &out, 0, None, &Stop::never(), false, true).unwrap();
+        result.map_or_else(|_| src.plane.data.to_vec(), |i| i.data.to_vec())
     }
 
     fn pixels(c: &Option<Came>) -> Vec<f32> {

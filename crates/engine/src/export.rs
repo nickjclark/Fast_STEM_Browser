@@ -260,6 +260,12 @@ impl Capture {
         self.graph.list(&self.out)
     }
 
+    /// How many filters are switched on between the file's channel and `out`: none, and the
+    /// processed image is the original.
+    pub fn filters_on(&self) -> usize {
+        self.graph.route(&self.out).rows.iter().filter(|r| self.graph.node(r.node).is_some_and(|n| n.on)).count()
+    }
+
     /// The save of this image with the options chosen in the dialog.
     pub fn request(&self, format: Format, what: What, all_channels: bool, path: PathBuf, if_exists: IfExists, scale_bar: bool) -> Request {
         let processed = what == What::Processed;
