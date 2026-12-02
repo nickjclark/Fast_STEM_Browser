@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Patch-PCA on a series: All N, beside Run in its row, runs it on every frame (it was only in the
+  settings bar).
 - A Noise2Void filter runs as soon as it is added, as other filters do, and on a series every
   frame is done in the background: no Run button.
 - Info: the date is labelled Acquired.

@@ -1022,8 +1022,9 @@ image's measurements without picking any out.
 
   The Components view has a larger plot.
 - **Videos.** It runs on the current frame only. Moving to another frame shows a label saying it
-  has not run there. **Run on frame N** does that frame, and **Run on all N frames** does the whole
-  video in the background, with Stop and Resume. Finished frames are kept when stopped.
+  has not run there. **Run**, in its row, does the frame on screen, and **All N** beside it does
+  the whole video in the background, with Pause and Resume in its place. Finished frames are
+  kept when paused.
 
 ### Noise2Void
 

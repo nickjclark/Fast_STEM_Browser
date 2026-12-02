@@ -244,7 +244,8 @@ impl LayerPanel {
                 }
             });
         }
-        if frames > 1 {
+        // In the settings bar the row has these (`rows.rs`): only where Run is drawn too.
+        if frames > 1 && with_run {
             ui.horizontal(|ui| {
                 if !whole {
                     if ui.small_button(format!("Run on all {frames} frames")).clicked() {

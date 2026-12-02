@@ -92,6 +92,29 @@ impl App {
                     }
                 }
                 right = b.left() - 3.0;
+                // On a series: the whole run, beside Run (Run is this frame).
+                let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
+                if frames > 1 {
+                    let whole_key = self.layers.whole_key(k);
+                    let whole = whole_key.is_some() && self.layers.whole == whole_key;
+                    let going = whole && self.layers.video.status().is_some_and(|x| !x.finished);
+                    let text = if !whole { format!("All {frames}") } else if self.layers.video.is_paused() { "Resume".to_string() } else { "Pause".to_string() };
+                    if !whole || going {
+                        let w = if whole { 52.0 } else { 46.0 };
+                        let b = Rect::from_min_max(Pos2::new(right - w, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
+                        if ui.put(b, egui::Button::new(RichText::new(text).size(11.0))).clicked() {
+                            if !whole {
+                                self.layers.engine.stop_run(BoxId(*id));
+                                self.layers.whole = whole_key;
+                                self.layers.dirty = true;
+                            } else {
+                                let paused = self.layers.video.is_paused();
+                                self.layers.video.set_paused(!paused);
+                            }
+                        }
+                        right = b.left() - 3.0;
+                    }
+                }
                 if running {
                     // Moving while it runs: it redrew only when the mouse moved.
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
