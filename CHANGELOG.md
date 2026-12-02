@@ -4,6 +4,9 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Filters: each row has an arrow that opens or closes its settings, and several can be open; a
+  slider in an open row changes that filter without changing what the picture shows. Filters
+  whose settings are only sliders and choices have them all in their row, with no settings bar.
 - Noise2Void, training on several frames: the live result follows the frame on screen.
 - Text in saved and copied pictures (scale bars, labels, measurements) is drawn smoothly in the
   window's font, not in blocky pixel letters.
