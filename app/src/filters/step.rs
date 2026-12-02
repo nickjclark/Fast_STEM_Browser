@@ -45,6 +45,27 @@ impl App {
         Arc::new(Source { id: (s.key, s.channel, f), version: s.version, info, plane, path: s.path.clone(), frames: s.meta.frames.max(s.nframes) })
     }
 
+    /// The file's other channels the loader holds, as the engine is handed them: each at the frame
+    /// `f`, or whole if it is one image. A series of fewer frames than `f` is left out.
+    fn sibling_sources(&self, s: &Arc<Loaded>, f: usize) -> Vec<Arc<Source>> {
+        (0..s.meta.channels.len())
+            .filter(|ch| *ch != s.channel)
+            .filter_map(|ch| {
+                let Some(Ok(l)) = self.loader.get(s.key, ch) else { return None };
+                let l = self.with_hand_scale(l);
+                let (w, h) = (l.meta.w, l.meta.h);
+                let plane = if l.nframes == 1 && l.meta.frames <= 1 {
+                    Plane { w, h, data: l.data.clone().into() }
+                } else if f < l.nframes {
+                    Plane::frame_of(l.data.clone(), w, h, f)
+                } else {
+                    return None;
+                };
+                Some(Arc::new(Source { id: (l.key, l.channel, f), version: l.version, info: ImageInfo::of(&l), plane, path: l.path.clone(), frames: l.meta.frames.max(l.nframes) }))
+            })
+            .collect()
+    }
+
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
     pub(crate) fn layers_step(&mut self, ctx: &egui::Context) {
         // A 4D file's image with its filters off is shown as it is.
@@ -154,6 +175,8 @@ impl App {
                 }
             }
         }
+        let siblings = self.sibling_sources(&s, id.2);
+        self.layers.set_siblings(siblings);
         // The Graph face draws the file's own box, which a file with no filters has no recipe for.
         if self.layers.graph_face && !self.layers.has_list((id.0, id.1)) {
             self.layers.begin_list((id.0, id.1));

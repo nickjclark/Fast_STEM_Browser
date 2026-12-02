@@ -960,7 +960,15 @@ impl Recipe {
     pub fn settle_ends(&mut self) {
         let g = &self.graph;
         let mut moved: Vec<(OutRef, OutRef)> = Vec::new();
-        let ends: Vec<End> = self
+        // A channel of the file that has a box wired from it and no end yet gets one where its branch ends.
+        let mut fresh: Vec<End> = Vec::new();
+        for w in g.wires() {
+            let from_file = g.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(FileSpec::Follow)));
+            if from_file && !self.ends.iter().chain(&fresh).any(|e| e.channel == w.from) {
+                fresh.push(End { channel: w.from.clone(), out: g.end_from(&w.from, &[]) });
+            }
+        }
+        let mut ends: Vec<End> = self
             .ends
             .iter()
             .map(|e| {
@@ -973,10 +981,11 @@ impl Recipe {
                 End { channel: e.channel.clone(), out }
             })
             .collect();
-        if moved.is_empty() {
+        if moved.is_empty() && fresh.is_empty() {
             return;
         }
         self.touch();
+        ends.extend(fresh);
         self.ends = ends;
         if let Some(shown) = &self.shown {
             if let Some((_, new)) = moved.iter().find(|(old, _)| old == shown) {

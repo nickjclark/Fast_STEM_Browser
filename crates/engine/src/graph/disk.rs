@@ -101,6 +101,22 @@ impl OnDisk {
         self.tell(file, outs);
     }
 
+    /// A file as the window has it, each channel told from what is known of it: its size, pixel
+    /// size and frames in `known` (by place, `None` for a channel nothing is known of). A channel
+    /// nothing is known of is taken to be like `like` with `frames` frames, as in [`tell_like`].
+    pub fn tell_each(&mut self, file: &FileId, keys: &[String], known: &[Option<(ImageInfo, usize)>], like: &ImageInfo, frames: usize) {
+        let outs = keys
+            .iter()
+            .enumerate()
+            .map(|(ch, key)| {
+                let (info, frames) = known.get(ch).and_then(|k| k.as_ref()).map_or((like, frames), |k| (&k.0, k.1));
+                let name = like.channels.get(ch).unwrap_or(key).clone();
+                (OutputDef { key: key.clone(), name, kind: DataKind::Image }, Shape::Image { info: info.clone(), frames, values: Values::counts() })
+            })
+            .collect();
+        self.tell(file, outs);
+    }
+
     /// One frame of a file's output that the caller holds: handed over as it is, never read.
     pub fn hold(&mut self, file: &FileId, output: &str, frame: usize, plane: &Plane) {
         let (buf, at) = plane.data.buffer();

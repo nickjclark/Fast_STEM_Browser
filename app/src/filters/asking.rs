@@ -42,6 +42,8 @@ pub(super) struct Asking {
     stamp: u64,
     src: Arc<Source>,
     keys: usize,
+    /// The file's other channels the window held ([`LayerPanel::siblings`]).
+    siblings: Vec<Arc<Source>>,
     graph: Arc<Graph>,
     files: Arc<dyn Files>,
     file: FileId,
@@ -303,16 +305,42 @@ const PROFILES_KEPT: usize = 8;
 /// The file on screen, as the engine reads it: each channel known by the key the file's recipe
 /// knows it by, the frame the window holds handed over as it is, and anything else of the file
 /// read from it.
-fn on_screen(file: &FileId, keys: &[String], src: &Source) -> Arc<dyn Files> {
+fn on_screen(file: &FileId, keys: &[String], src: &Source, siblings: &[Arc<Source>]) -> Arc<dyn Files> {
     let mut disk = OnDisk::new();
-    disk.tell_like(file, keys, &src.info, src.frames);
-    if let Some(key) = keys.get(src.id.1) {
-        disk.hold(file, key, src.id.2, &src.plane);
+    tell_channels(&mut disk, file, keys, src, siblings);
+    for s in std::iter::once(src).chain(siblings.iter().map(|s| &**s)) {
+        if let Some(key) = keys.get(s.id.1) {
+            disk.hold(file, key, s.id.2, &s.plane);
+        }
     }
     Arc::new(disk)
 }
 
+/// Tells `disk` what each channel of the file is: the one on screen and each of `siblings` (the
+/// file's other channels the window holds) from what is known of it, any other like the one on
+/// screen.
+fn tell_channels(disk: &mut OnDisk, file: &FileId, keys: &[String], src: &Source, siblings: &[Arc<Source>]) {
+    let known: Vec<Option<(ImageInfo, usize)>> = (0..keys.len())
+        .map(|ch| {
+            let own = if ch == src.id.1 { Some(src) } else { siblings.iter().map(|s| &**s).find(|s| s.id.1 == ch) };
+            own.map(|s| (s.info.clone(), s.frames))
+        })
+        .collect();
+    disk.tell_each(file, keys, &known, &src.info, src.frames);
+}
+
 impl LayerPanel {
+    /// The file's other channels the loader holds now. One that is the same as before is kept as
+    /// it was, so that nothing asked is made again for it.
+    pub(super) fn set_siblings(&mut self, now: Vec<Arc<Source>>) {
+        let same = |o: &Arc<Source>, n: &Arc<Source>| o.id == n.id && o.version == n.version && o.plane.data.same(&n.plane.data);
+        let kept: Vec<Arc<Source>> = now.into_iter().map(|n| self.siblings.iter().find(|o| same(o, &n)).cloned().unwrap_or(n)).collect();
+        if kept.len() != self.siblings.len() || kept.iter().zip(&self.siblings).any(|(a, b)| !Arc::ptr_eq(a, b)) {
+            self.siblings = kept;
+            self.dirty = true;
+        }
+    }
+
     /// What to ask about this image, or None if its channel has no list.
     pub(super) fn asking(&self, src: &Arc<Source>) -> Option<Arc<Asking>> {
         let k = (src.id.0, src.id.1);
@@ -321,7 +349,7 @@ impl LayerPanel {
         let last = self.asking.borrow().clone();
         // The Original row selected on a list that starts at a box asks for that start.
         let start_selected = |apart: bool| self.original && apart;
-        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.lead_start == start_selected(a.start_apart)) {
+        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -331,9 +359,9 @@ impl LayerPanel {
         // The graph is copied when the recipe has changed, not when only the image has.
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
-        let files = on_screen(&file, keys, src);
+        let files = on_screen(&file, keys, src, &self.siblings);
         let lead_start = start_selected(start_apart);
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, own, start_apart, lead_start, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, points, own, start_apart, lead_start, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -352,7 +380,7 @@ impl LayerPanel {
         let a = self.asking(src)?;
         let keys = self.channel_keys(src.id.0);
         let mut disk = OnDisk::new().reading_ahead();
-        disk.tell_like(&a.file, keys, &src.info, src.frames);
+        tell_channels(&mut disk, &a.file, keys, src, &self.siblings);
         disk.hold_series(&a.file, keys.get(src.id.1)?, src.plane.w, src.plane.h, series);
         Some(VideoJob { graph: a.graph.clone(), files: Arc::new(disk), file: a.file.clone(), out: a.points.last()?.clone(), frames })
     }
@@ -527,6 +555,36 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(30), "no full result");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn the_request_s_files_hold_each_channel_the_loader_has_and_tell_each_its_own_size() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(1);
+        let names: Vec<String> = ["HAADF", "BF", "DF"].iter().map(|n| n.to_string()).collect();
+        p.know_channels(1, &names);
+        p.add_row((1, 1), Layer::new(p.reg.get("gaussian").unwrap(), &src.info));
+        // The loader holds HAADF, a smaller image; DF it does not hold.
+        let info = ImageInfo { w: 16, h: 12, scale: Some(0.4), unit: "nm".into(), channels: names.clone(), channel: 0, ..Default::default() };
+        let data: Vec<f32> = (0..16 * 12).map(|i| i as f32 + 0.5).collect();
+        let held = Arc::new(Source { id: (1, 0, 1), version: 0, info, plane: Plane::new(16, 12, data.clone()), path: PathBuf::new(), frames: 1 });
+        p.set_siblings(vec![held]);
+        let a = p.asking(&src).unwrap();
+        let size = |key: &str| match a.files.outputs(&a.file).into_iter().find(|o| o.0.key == key).unwrap().1 {
+            Shape::Image { info, frames, .. } => (info.w, info.h, info.scale, frames),
+            _ => panic!("not an image"),
+        };
+        assert_eq!(size("HAADF"), (16, 12, Some(0.4), 1));
+        assert_eq!(size("BF"), (W, H, Some(0.1), 3));
+        assert_eq!(size("DF"), (W, H, Some(0.1), 3), "a channel nothing is known of is like the one on screen");
+        // Held, not read: the file has no path.
+        assert_eq!(a.files.image(&a.file, "HAADF", 1).unwrap().data.to_vec(), data);
+        assert_eq!(a.files.image(&a.file, "BF", 1).unwrap().data.to_vec(), src.plane.data.to_vec());
+        assert!(a.files.image(&a.file, "DF", 1).is_err());
+        // The same channels held again: the same request is kept.
+        let again = Arc::new(Source { ..(*p.siblings[0]).clone() });
+        p.set_siblings(vec![again]);
+        assert!(Arc::ptr_eq(&a, &p.asking(&src).unwrap()));
     }
 
     #[test]

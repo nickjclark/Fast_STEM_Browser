@@ -53,6 +53,13 @@ pub(super) fn settings_on_first_wire(def: &dyn BoxDef, v: &Params, was: &[Vec<Fe
     (same_bits(&loose, v) && !same_bits(&fitted, v)).then_some(fitted)
 }
 
+/// The channel's number if `out` is an output of the file's own box: where its key is among the
+/// file's `keys`.
+pub(super) fn channel_clicked(g: &Graph, keys: &[String], out: &OutRef) -> Option<usize> {
+    g.node(out.node).filter(|n| matches!(n.what, What::File(_)))?;
+    keys.iter().position(|k| *k == out.output)
+}
+
 impl super::LayerPanel {
     /// A wire is in hand on the canvas: Esc drops it.
     pub(crate) fn wire_in_hand(&self) -> bool {
@@ -189,7 +196,17 @@ impl App {
                 };
                 self.look_at_output(file, out);
             }
-            CanvasEvent::Output(out) => self.look_at_output(file, Some(out)),
+            CanvasEvent::Output(out) => {
+                let g = self.layers.recipes.get(&file).map(|r| r.graph());
+                match g.and_then(|g| channel_clicked(g, self.layers.channel_keys(file), &out)) {
+                    // A channel of the file's box: the same as picking it in the channel picker.
+                    Some(ch) => {
+                        self.set_channel(ch);
+                        self.layers.dirty = true;
+                    }
+                    None => self.look_at_output(file, Some(out)),
+                }
+            }
             CanvasEvent::Moved(id, pos) => self.layers.move_box(file, id.0, pos),
             CanvasEvent::Size(id, size) => self.layers.set_box_size(file, id.0, size),
             CanvasEvent::Switch(id, on) => {
@@ -305,6 +322,16 @@ mod tests {
             assert!(settings_on_first_wire(&def, &nothing, &wired, &wired).is_none(), "{}", def.id());
         }
         assert!(tried > 0, "some filter has defaults that depend on the image");
+    }
+
+    #[test]
+    fn clicking_a_channel_on_the_file_s_box_picks_that_channel_and_a_filter_s_output_does_not() {
+        let s = sample();
+        let keys: Vec<String> = ["HAADF", "BF"].iter().map(|k| k.to_string()).collect();
+        assert_eq!(channel_clicked(&s.graph, &keys, &OutRef::new(s.file, "HAADF")), Some(0));
+        assert_eq!(channel_clicked(&s.graph, &keys, &OutRef::new(s.file, "BF")), Some(1));
+        assert_eq!(channel_clicked(&s.graph, &keys, &OutRef::new(s.file, "DF")), None);
+        assert_eq!(channel_clicked(&s.graph, &keys, &OutRef::new(s.gaussian, "result")), None);
     }
 
     #[test]

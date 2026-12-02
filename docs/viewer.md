@@ -1286,6 +1286,9 @@ changed.
   carries. A series has a second ring on its dot. A wire from an output the file no longer has is
   dashed. A box says **Not wired** where an input it needs has no wire, and a box that could not
   run gives the reason in red.
+  - **The file's box** names each channel as the channel list does. Drag from any channel's dot
+    to wire it: its filters are a branch of their own. Click a channel's name to pick that
+    channel, as in the channel list, which still shows each channel's own branch.
   - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
     press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
     feeds it. **Add** lists every box under its group, with a search line: type `med` and press
