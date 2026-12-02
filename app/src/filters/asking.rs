@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, DataKind, FileId, Files, Graph, Image, OnScreen, OutRef, OutputDef, Picture, Request, Results, Shape, Shown, Values};
+use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, FileId, Files, Graph, Image, OnDisk, OnScreen, OutRef, Picture, Request, Results, Shown};
 use fsb_engine::layers::engine::display_stats;
 use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack};
 
@@ -32,32 +32,6 @@ pub(crate) struct Source {
     pub path: PathBuf,
     /// How many frames the channel has.
     pub frames: usize,
-}
-
-/// The file on screen, as the engine reads it: the channel and frame the window holds are handed
-/// over as they are, and anything else of the file is read from it. A channel's key is the one
-/// the file's recipe knows it by.
-struct Held {
-    src: Arc<Source>,
-    keys: Vec<String>,
-}
-
-impl Files for Held {
-    fn outputs(&self, _: &FileId) -> Vec<(OutputDef, Shape)> {
-        let src = &self.src;
-        let name = |ch: usize, key: &String| src.info.channels.get(ch).unwrap_or(key).clone();
-        self.keys.iter().enumerate().map(|(ch, key)| (OutputDef { key: key.clone(), name: name(ch, key), kind: DataKind::Image }, Shape::Image { info: src.info.clone(), frames: src.frames, values: Values::counts() })).collect()
-    }
-    fn image(&self, _: &FileId, output: &str, frame: usize) -> Result<Plane, String> {
-        let src = &self.src;
-        let ch = self.keys.iter().position(|k| k == output).ok_or_else(|| format!("no channel {output}"))?;
-        if (ch, frame) == (src.id.1, src.id.2) {
-            return Ok(src.plane.clone());
-        }
-        let im = fsb_engine::reader::open(&src.path, ch)?;
-        let data = im.frames_range(fsb_engine::reader::channel_frame(im.frames, frame)?, 1)?;
-        Ok(Plane::new(im.w, im.h, data))
-    }
 }
 
 /// What is asked about the image on screen. Made again when the file's recipe or the image
@@ -254,6 +228,18 @@ pub(super) struct Profiles {
     busy: AtomicBool,
 }
 
+/// The file on screen, as the engine reads it: each channel known by the key the file's recipe
+/// knows it by, the frame the window holds handed over as it is, and anything else of the file
+/// read from it.
+fn on_screen(file: &FileId, keys: &[String], src: &Source) -> Arc<dyn Files> {
+    let mut disk = OnDisk::new();
+    disk.tell_like(file, keys, &src.info, src.frames);
+    if let Some(key) = keys.get(src.id.1) {
+        disk.hold(file, key, src.id.2, &src.plane);
+    }
+    Arc::new(disk)
+}
+
 impl LayerPanel {
     /// What to ask about this image, or None if its channel has no list.
     pub(super) fn asking(&self, src: &Arc<Source>) -> Option<Arc<Asking>> {
@@ -268,7 +254,7 @@ impl LayerPanel {
         // The graph is copied when the recipe has changed, not when only the image has.
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
-        let files: Arc<dyn Files> = Arc::new(Held { src: src.clone(), keys: keys.to_vec() });
+        let files = on_screen(&file, keys, src);
         let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), graph, files, file, points, plain: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)

@@ -52,7 +52,7 @@ impl Each {
 /// view's Average flips and Output.
 fn save_out(out: Out, s: &Settings, to: &SaveTo, cx: &Cx) -> Result<PathBuf, String> {
     let f: Arc<dyn Filter> = out.filter;
-    let layers = |info: &ImageInfo| {
+    let graph = |info: &ImageInfo| {
         let mut l = Layer::new(f.clone(), info);
         if let Some(p) = l.params.get_mut(n2v::filter::FLIPS) {
             *p = Value::Choice(usize::from(s.average_flips));
@@ -60,9 +60,9 @@ fn save_out(out: Out, s: &Settings, to: &SaveTo, cx: &Cx) -> Result<PathBuf, Str
         if let Some(p) = l.params.get_mut(n2v::filter::OUTPUT) {
             *p = Value::Choice(usize::from(s.output == "deconvolved"));
         }
-        Ok(vec![l])
+        Ok(batch::line_on(info, &[l]))
     };
-    batch::save_file(&out.file, out.channel, &layers, out.finished, to, cx.flag())
+    batch::save_file(&out.file, out.channel, &graph, out.finished, to, cx.flag())
 }
 
 impl App {

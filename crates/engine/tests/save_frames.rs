@@ -72,7 +72,7 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
     let info = ImageInfo { w: W, h: H, channels: vec!["image".into()], ..Default::default() };
     let data: Vec<f32> = (0..held).flat_map(|k| (0..H).flat_map(move |y| (0..W).map(move |x| pixel(k, y, x)))).collect();
     let layers = vec![Layer::new(Arc::new(Plus100 { fail_on }), &info)];
-    Request {
+    let mut r = Request {
         path: out.to_path_buf(),
         if_exists: IfExists::Refuse,
         format,
@@ -85,13 +85,18 @@ fn request(file: &Path, out: &Path, held: usize, format: Format, fail_on: Option
         nframes: held,
         info,
         data: Arc::new(data),
-        layers,
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: vec![None; held],
         look: Look { look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0), scale_bar: false, percentiles: None },
         threads: 2,
         made: None,
         pixel_size: None,
-    }
+    };
+    r.set_list(&layers);
+    r
 }
 
 fn run(r: &Request) -> Result<export::Outcome, String> {
@@ -186,7 +191,8 @@ fn a_layer_using_another_channel_gets_the_same_frame_beyond_those_in_memory() {
     let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
     write_emd(&file, 5, false);
     let mut r = request(&file, &out, 2, Format::Hspy, None);
-    r.layers = vec![Layer::new(Arc::new(UsesOtherChannel), &r.info)];
+    let layers = vec![Layer::new(Arc::new(UsesOtherChannel), &r.info)];
+    r.set_list(&layers);
     run(&r).unwrap();
     let f = hdf5_pure::File::open(&out).unwrap();
     let raw = f.dataset("Experiments/000_image/data").unwrap().read_raw().unwrap();
@@ -251,7 +257,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
     let mut layer = Layer::new(Registry::builtin().get("bragg").unwrap(), &info);
     let lattice = |g, keep| bragg::Object::lattice(LatticeKind::Rectangular, g, 1, keep);
     layer.params[bragg::OBJECTS] = bragg::to_value(&[lattice([[8.0 / 64.0, 0.0], [0.0, 40.0 / 64.0]], true), lattice([[0.0, 12.0 / 64.0], [40.0 / 64.0, 0.0]], false)]);
-    let c = export::Capture {
+    let mut c = export::Capture {
         file: file.clone(),
         file_key: 1,
         channel: 0,
@@ -259,7 +265,10 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         nframes: 1,
         info,
         data: Arc::new(img),
-        layers: vec![layer],
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: vec![None],
         total_frames: 1,
         shows_processed: true,
@@ -271,6 +280,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         pixel_size: None,
         own_type: "uint16".into(),
     };
+    c.set_list(&[layer]);
     let rs = c.each_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
     assert_eq!(rs.len(), 4);
     for r in &rs {
@@ -361,13 +371,12 @@ fn an_image_made_from_a_4d_file_saves_from_memory_under_its_name() {
         let _ = std::fs::remove_file(&out);
         let mut r = request(&file, &out, 1, Format::Hspy, None);
         r.what = what;
-        if what == What::Original {
-            r.layers.clear();
-        }
         r.info.channels = vec!["Sum".into()];
         r.info.scale = Some(0.25);
         r.info.unit = "nm".into();
         r.made = Some("iDPC".into());
+        let layers = if what == What::Original { Vec::new() } else { r.graph.list(&r.out) };
+        r.set_list(&layers);
         run(&r).unwrap_or_else(|e| panic!("{what:?}: {e}"));
         let f = hdf5_pure::File::open(&out).unwrap();
         let ds = f.dataset("Experiments/000_iDPC/data").unwrap_or_else(|_| panic!("{what:?}: saved under its name"));
@@ -433,7 +442,8 @@ fn a_processed_save_is_at_the_result_s_size_and_pixel_size() {
     // Crop to 6 x 4 at (1, 2), then bin 2 x 2: 3 x 2 pixels twice the size.
     let mut crop = Layer::new(Arc::new(Crop), &r.info);
     crop.params = vec![Value::Num(1.0), Value::Num(2.0), Value::Num(6.0), Value::Num(4.0)];
-    r.layers = vec![crop, Layer::new(Arc::new(Bin), &r.info)];
+    let bin = Layer::new(Arc::new(Bin), &r.info);
+    r.set_list(&[crop, bin]);
     r.pixel_size = Some(0.1);
     run(&r).unwrap();
     let im = fsb_engine::reader::open(&out, 0).unwrap();

@@ -50,13 +50,18 @@ fn main() {
         nframes: im.frames,
         info,
         data,
-        layers,
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
         finished: vec![],
         look,
         threads: 8,
         made: None,
         pixel_size: None,
     };
+    let mut r = r;
+    r.set_list(&layers);
     let t = std::time::Instant::now();
     let cancel = Arc::new(AtomicBool::new(false));
     if rest.contains(&"cancel") {

@@ -244,7 +244,7 @@ impl App {
         };
         let v = &self.video_out;
         let o = v.options();
-        let processed = v.filtered && c.layers.iter().any(|l| l.on);
+        let processed = v.filtered && c.layers().iter().any(|l| l.on);
         let r = video_request(&c, processed, v.scale_bar);
         let stem = c.file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
         let tail = if processed { "_processed" } else { "" };

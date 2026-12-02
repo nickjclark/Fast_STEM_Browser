@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, RichText};
 use fsb_engine::export::{self, Look, Request, What};
+use fsb_engine::graph::{FileId, FileSpec, Graph, OutRef, keys_for};
 use fsb_engine::layers::{ImageInfo, Layer};
 use fsb_engine::task::{Cx, Poll, Task};
 use fsb_save::IfExists;
@@ -60,27 +61,35 @@ fn out_path(dir: &Path, file: &Path, suffix: &str, ext: &str) -> PathBuf {
 /// What one batch run is given, copied when Start is pressed.
 struct Plan {
     files: Vec<PathBuf>,
-    /// The filters, and the image they were set up on.
-    layers: Vec<Layer>,
+    /// The shown file's graph and the end of the channel's filters, and the image they were set
+    /// up on.
+    graph: Arc<Graph>,
+    out: OutRef,
     from: ImageInfo,
     /// The name of the image they were set up on, to find the same one in each file.
     channel: Option<String>,
     to: SaveTo,
 }
 
-/// Save one file's image (channel `channel`) through the layers `layers` gives for it, as
-/// `to` says. Frames given in `finished` are already done. Gives where it was saved.
-pub(crate) fn save_file(file: &Path, channel: usize, layers: &dyn Fn(&ImageInfo) -> Result<Vec<Layer>, String>, finished: Vec<Option<Arc<Vec<f32>>>>, to: &SaveTo, cancel: Arc<AtomicBool>) -> Result<PathBuf, String> {
+/// Save one file's image (channel `channel`) through the graph `graph` gives for it, as `to`
+/// says: the graph's file box follows the file, and the output given is saved (the original if
+/// it is the file's channel itself). Frames given in `finished` are already done. Gives where it
+/// was saved.
+pub(crate) fn save_file(file: &Path, channel: usize, graph: &dyn Fn(&ImageInfo) -> Result<(Graph, OutRef), String>, finished: Vec<Option<Arc<Vec<f32>>>>, to: &SaveTo, cancel: Arc<AtomicBool>) -> Result<PathBuf, String> {
     export::guarded(|| {
         let l = fsb_engine::loader::read_file(file, channel)?;
         let info = ImageInfo::of(&l);
-        let layers = layers(&info)?;
+        let (g, out) = graph(&info)?;
+        let keys = keys_for(&info.channels, channel + 1);
+        let id = FileId { key: 0, path: file.to_path_buf(), version: 0 };
+        let files = export::held_files(&id, &keys, &info, l.meta.frames.max(l.nframes), l.data.clone());
+        let what = if g.route(&out).rows.is_empty() { What::Original } else { What::Processed };
         let status: export::Status = Arc::new(Mutex::new((0.0, String::new())));
         let r = Request {
             path: out_path(&to.folder, file, &to.suffix, to.kind.ext()),
             if_exists: IfExists::KeepBoth,
             format: to.kind.format(Default::default()),
-            what: if layers.is_empty() { What::Original } else { What::Processed },
+            what,
             all_channels: false,
             file: file.to_path_buf(),
             file_key: 0,
@@ -89,7 +98,10 @@ pub(crate) fn save_file(file: &Path, channel: usize, layers: &dyn Fn(&ImageInfo)
             nframes: l.nframes,
             info,
             data: l.data.clone(),
-            layers,
+            graph: Arc::new(g),
+            out,
+            files,
+            following: Some(id),
             finished,
             look: to.look,
             threads: to.threads,
@@ -99,6 +111,27 @@ pub(crate) fn save_file(file: &Path, channel: usize, layers: &dyn Fn(&ImageInfo)
         let out = export::run(&r, cancel.clone(), status)?;
         Ok(out.path.unwrap_or(r.path))
     })
+}
+
+/// A graph for a file: its channel `info.channel`, with the filters of a list carried to it as
+/// Keep filters carries them (lengths in nm, Auto settings worked out again). A filter switched
+/// on that can't run on the file stops it.
+fn carried_to(layers: &[Layer], from: &ImageInfo, to: &ImageInfo) -> Result<(Graph, OutRef), String> {
+    let mut carried = Vec::with_capacity(layers.len());
+    for src in layers {
+        let (layer, cant) = crate::filters::follow::carried_layer(src, from, to, false);
+        if cant && src.on {
+            return Err(format!("{} can't run on it", src.filter.name()));
+        }
+        carried.push(layer);
+    }
+    Ok(line_on(to, &carried))
+}
+
+/// A graph of a file whose channel `info.channel` goes through `layers`, and the list's end.
+pub(crate) fn line_on(info: &ImageInfo, layers: &[Layer]) -> (Graph, OutRef) {
+    let keys = keys_for(&info.channels, info.channel + 1);
+    Graph::of_list(FileSpec::Follow, &keys[info.channel], layers)
 }
 
 /// Save every file of the plan in turn, saying which one it is on, until done or stopped.
@@ -111,18 +144,8 @@ fn run(plan: Plan, cx: &Cx) -> Ran {
         }
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         cx.report(i as f32 / total.max(1) as f32, &format!("{} of {total}  {name}", i + 1));
-        // Carried as Keep filters carries them: lengths in nm, Auto settings worked out again.
-        let carry = |to: &ImageInfo| {
-            let mut layers = Vec::new();
-            for src in &plan.layers {
-                let (layer, cant) = crate::filters::follow::carried_layer(src, &plan.from, to, false);
-                if cant && src.on {
-                    return Err(format!("{} can't run on it", src.filter.name()));
-                }
-                layers.push(layer);
-            }
-            Ok(layers)
-        };
+        let layers = plan.graph.list(&plan.out);
+        let carry = |to: &ImageInfo| carried_to(&layers, &plan.from, to);
         let channel = fsb_engine::loader::channel_named(file, plan.channel.as_deref());
         let outcome = save_file(file, channel, &carry, Vec::new(), &plan.to, cx.flag());
         if let Err(e) = outcome {
@@ -205,7 +228,8 @@ impl App {
         }
         let p = self.pal;
         let files = self.ticked_files();
-        let layers = self.shown.as_ref().map(|s| self.layers.current_layers(s.key, s.channel)).unwrap_or_default();
+        let saving = self.shown.as_ref().map(|s| self.layers.for_saving((s.key, s.channel), &s.meta.channels));
+        let layers = saving.as_ref().map(|(g, out, _)| g.list(out)).unwrap_or_default();
         let mut open = true;
         let mut start = false;
         egui::Window::new("Batch").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
@@ -241,7 +265,14 @@ impl App {
         });
         self.batch.show = open;
         if start {
-            self.start_batch(files, if self.batch.filtered { layers } else { Vec::new() });
+            // With no image shown, a file's own channel alone.
+            let (graph, out, _) = saving.unwrap_or_else(|| {
+                let (g, out) = Graph::of_list(FileSpec::Follow, "", &[]);
+                (Arc::new(g), out, Vec::new())
+            });
+            // The original: the channel the filters start from.
+            let out = if self.batch.filtered { out } else { graph.route(&out).start.unwrap_or(out) };
+            self.start_batch(files, graph, out);
         }
     }
 
@@ -262,11 +293,11 @@ impl App {
         self.shown.as_ref().and_then(|s| s.meta.channels.get(s.channel).cloned())
     }
 
-    fn start_batch(&mut self, files: Vec<PathBuf>, layers: Vec<Layer>) {
+    fn start_batch(&mut self, files: Vec<PathBuf>, graph: Arc<Graph>, out: OutRef) {
         let Some(folder) = self.batch.folder.clone() else { return };
         let from = self.shown.as_ref().map(|s| ImageInfo::of(s)).unwrap_or_default();
         let to = SaveTo { kind: self.batch.kind, folder, suffix: self.batch.suffix.clone(), look: self.batch_look(), threads: self.batch_threads() };
-        let plan = Plan { files, layers, from, channel: self.shown_channel_name(), to };
+        let plan = Plan { files, graph, out, from, channel: self.shown_channel_name(), to };
         match Task::spawn_named("batch", crate::repaint(&self.ctx), move |cx| run(plan, cx)) {
             Ok(t) => {
                 self.batch.run = Some(t);
@@ -310,7 +341,8 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
-        let plan = Plan { files, layers, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 } };
+        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
+        let plan = Plan { files, graph: Arc::new(graph), out: out_ref, from, channel: None, to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 } };
         let p = run_to_end(plan);
         assert_eq!((p.done, p.total), (3, 3));
         assert_eq!(p.failed.len(), 1, "{:?}", p.failed);
@@ -358,7 +390,8 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
-        let plan = Plan { files, layers, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 } };
+        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
+        let plan = Plan { files, graph: Arc::new(graph), out: out_ref, from, channel: Some("HAADF".into()), to: SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 } };
         let p = run_to_end(plan);
         let cmds = stand_in::commands(&log);
         set_starter(None);

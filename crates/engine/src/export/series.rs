@@ -198,7 +198,7 @@ impl Sink {
 /// Most memory for frames in hand at once (numbers, picture and compressed).
 const BATCH_BYTES: usize = 512 << 20;
 
-/// Save a series as a video. `r` says which image, the filters (`r.what` and `r.layers`), the
+/// Save a series as a video. `r` says which image, the filters (`r.what`, `r.graph` and `r.out`), the
 /// colour map, gamma and scale bar, and where (`r.path`, `r.if_exists`); its contrast is fixed
 /// from the percentiles `r.look.percentiles` of the first frame saved, or else is `r.look.lo` to
 /// `r.look.hi`. Runs until done, failed or cancelled; call it on a background thread.
@@ -219,7 +219,7 @@ pub fn run(r: &Request, o: &VideoOptions, cancel: Arc<AtomicBool>, status: Statu
         im.frames.max(1)
     };
     // With filters, at the result's size and pixel size: a crop, bin or rotate changes them.
-    let (w, h, src) = if r.layers.is_empty() {
+    let (w, h, src) = if r.graph.route(&r.out).rows.is_empty() {
         (w, h, src)
     } else {
         let (out, k) = processed_info(r);
