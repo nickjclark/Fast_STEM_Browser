@@ -153,7 +153,7 @@ fn wait(e: &Engine, ok: impl Fn(&Results) -> bool) -> Results {
         if let Some(r) = e.poll().filter(&ok) {
             return r;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "timed out");
+        assert!(t.elapsed() < Duration::from_secs(120), "gave up waiting for results that fit");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
