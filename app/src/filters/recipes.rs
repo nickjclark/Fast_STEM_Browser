@@ -222,6 +222,18 @@ impl LayerPanel {
         Some((r, r.end_of(&self.channel_out(k)?)?))
     }
 
+    /// The size of the picture the image shows, as last seen: width, height and pixel size.
+    pub(crate) fn picture_size(&self, k: (u64, usize)) -> Option<(usize, usize, Option<f64>)> {
+        self.result_frames.get(&k).copied()
+    }
+
+    /// The box the image's line starts at, if it starts at a box (a Mix) and not at the file's channel.
+    pub(crate) fn line_start(&self, k: (u64, usize)) -> Option<u64> {
+        let (r, end) = self.end(k)?;
+        let start = r.graph().route(end).start?;
+        (Some(&start) != self.channel_out(k).as_ref()).then_some(start.node.0)
+    }
+
     /// The image has a list, if only an empty one.
     pub(crate) fn has_list(&self, k: (u64, usize)) -> bool {
         self.end(k).is_some()

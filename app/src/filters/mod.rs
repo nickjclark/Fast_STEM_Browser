@@ -236,8 +236,8 @@ pub struct LayerPanel {
     slow_frame: HashMap<BoxId, usize>,
     /// The key of the run the user asked for on the whole video (`Asking::whole`).
     whole: Option<u64>,
-    /// Each image's result size and pixel size when last seen: measurements made before a crop,
-    /// bin or rotate changed them are dropped.
+    /// Each image's result size and pixel size when last seen: measurements are kept with the
+    /// size they were made at, and shown only on a picture of that size.
     result_frames: HashMap<(u64, usize), (usize, usize, Option<f64>)>,
     /// The optional larger window for the selected layer.
     /// What the selected layer adds outside its settings (`layer_tools.rs`).

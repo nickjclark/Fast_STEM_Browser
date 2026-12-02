@@ -103,8 +103,32 @@ pub struct Item {
     pub spans: Vec<[f64; 2]>,
 }
 
-/// Whose measurements: an image (file key, channel), and whether on its FFT.
-type SetKey = ((u64, usize), u8);
+/// Where a line of boxes starts: the file's own channel, or a box (a Mix) that the line starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Start {
+    Channel(usize),
+    Box(u64),
+}
+
+/// A picture's size: width, height and pixel size (as bits), which a crop, bin or rotate changes.
+pub(crate) type Size = (usize, usize, Option<u64>);
+
+/// What measurements belong to: the line they were made on, and the picture size they were made at.
+/// They are drawn on any box of the line whose picture has that size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Where {
+    pub start: Start,
+    pub size: Size,
+}
+
+/// A line of a file: file key, and where it is.
+pub(crate) type Image = (u64, Where);
+
+/// A file's measurement lists, for the undo history: each with where it is and whether it is on the image or its FFT.
+pub(crate) type Lists<T> = Vec<(Where, u8, T)>;
+
+/// Whose measurements: a line of a file at a size, and whether on its FFT.
+type SetKey = (Image, u8);
 
 /// Where a set of measurements is: the image, its FFT, or a 4D file's patterns.
 const ON_IMAGE: u8 = 0;
@@ -659,9 +683,12 @@ impl App {
         }
     }
 
-    fn measure_image(&self) -> Option<(u64, usize)> {
+    fn measure_image(&self) -> Option<Image> {
         let e = self.sel_entry()?;
-        Some((e.key, self.channel))
+        let k = (e.key, self.channel);
+        let (w, h, scale) = self.layers.picture_size(k)?;
+        let start = self.layers.line_start(k).map_or(Start::Channel(self.channel), Start::Box);
+        Some((e.key, Where { start, size: (w, h, scale.map(f64::to_bits)) }))
     }
 
     /// An angle or polygon is being placed: one point follows the pointer.
@@ -768,45 +795,47 @@ impl App {
     }
 
     /// This image's measurements on itself and on its FFT, for the undo history.
-    pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Vec<(u8, Vec<Item>)> {
-        [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.iter().map(Item::bare).collect()))).collect()
-    }
-
-    /// The same, without copying them, for its fingerprint.
-    pub(crate) fn measure_refs(&self, image: (u64, usize)) -> Vec<(u8, &[Item])> {
-        [ON_IMAGE, ON_FFT].into_iter().filter_map(|on| self.measure.sets.get(&(image, on)).filter(|l| !l.is_empty()).map(|l| (on, l.as_slice()))).collect()
-    }
-
-    /// Every measurement list of a file, by channel and by image or FFT, for the undo history.
-    pub(crate) fn measure_snapshot_file(&self, file: u64) -> Vec<(usize, u8, Vec<Item>)> {
-        let mut out: Vec<(usize, u8, Vec<Item>)> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
-        out.sort_by_key(|(c, on, _)| (*c, *on));
+    pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Lists<Vec<Item>> {
+        let mut out: Lists<Vec<Item>> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
+        out.sort_by_key(|(w, on, _)| (*w, *on));
         out
     }
 
     /// The same, without copying them, for its fingerprint.
-    pub(crate) fn measure_refs_file(&self, file: u64) -> Vec<(usize, u8, &[Item])> {
-        let mut out: Vec<(usize, u8, &[Item])> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
-        out.sort_by_key(|(c, on, _)| (*c, *on));
+    pub(crate) fn measure_refs(&self, image: (u64, usize)) -> Lists<&[Item]> {
+        let mut out: Lists<&[Item]> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
+        out.sort_by_key(|(w, on, _)| (*w, *on));
+        out
+    }
+
+    /// Every measurement list of a file, by line, size and image or FFT, for the undo history.
+    pub(crate) fn measure_snapshot_file(&self, file: u64) -> Lists<Vec<Item>> {
+        let mut out: Lists<Vec<Item>> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
+        out.sort_by_key(|(w, on, _)| (*w, *on));
+        out
+    }
+
+    /// The same, without copying them, for its fingerprint.
+    pub(crate) fn measure_refs_file(&self, file: u64) -> Lists<&[Item]> {
+        let mut out: Lists<&[Item]> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
+        out.sort_by_key(|(w, on, _)| (*w, *on));
         out
     }
 
     /// Put back a file's measurements from the undo history.
-    pub(crate) fn measure_restore_file(&mut self, file: u64, sets: Vec<(usize, u8, Vec<Item>)>) {
+    pub(crate) fn measure_restore_file(&mut self, file: u64, sets: Lists<Vec<Item>>) {
         self.measure.sets.retain(|k, _| k.0.0 != file);
-        for (c, on, l) in sets {
-            self.measure.sets.insert(((file, c), on), l);
+        for (w, on, l) in sets {
+            self.measure.sets.insert(((file, w), on), l);
         }
         self.measure_idle();
     }
 
-    /// Put back measurements from the undo history.
-    pub(crate) fn measure_restore(&mut self, image: (u64, usize), sets: Vec<(u8, Vec<Item>)>) {
-        for on in [ON_IMAGE, ON_FFT] {
-            self.measure.sets.remove(&(image, on));
-        }
-        for (on, l) in sets {
-            self.measure.sets.insert((image, on), l);
+    /// Put back a channel's measurements from the undo history.
+    pub(crate) fn measure_restore(&mut self, image: (u64, usize), sets: Lists<Vec<Item>>) {
+        self.measure.sets.retain(|k, _| !(k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN));
+        for (w, on, l) in sets {
+            self.measure.sets.insert(((image.0, w), on), l);
         }
         self.measure_idle();
     }
@@ -863,8 +892,8 @@ impl App {
                 (g, g.map_or("Click an FFT spot".to_string(), |g| format!("Spot: {} px", number(1.0 / g))), "Spacing")
             }
             1 => {
-                let lines: Vec<&Item> = self.measure.sets.get(&((sel, self.channel), ON_IMAGE)).map_or(vec![], |l| l.iter().filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).collect());
-                let pick = self.measure.chosen.and_then(|c| self.measure.sets.get(&((sel, self.channel), ON_IMAGE))?.get(c)).filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).or(lines.last().copied());
+                let lines: Vec<&Item> = self.measure_image().and_then(|im| self.measure.sets.get(&(im, ON_IMAGE))).map_or(vec![], |l| l.iter().filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).collect());
+                let pick = self.measure.chosen.and_then(|c| self.measure_image().and_then(|im| self.measure.sets.get(&(im, ON_IMAGE)))?.get(c)).filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).or(lines.last().copied());
                 let len = pick.map(|i| (i.pts[1][0] - i.pts[0][0]).hypot(i.pts[1][1] - i.pts[0][1]));
                 (len, len.map_or("Draw a Distance".to_string(), |l| format!("Line: {} px", number(l))), "Length")
             }
@@ -1757,7 +1786,7 @@ mod tests {
         // Asked for off the window's thread, it comes the same, and isn't asked for again.
         let mut fresh = region.bare();
         let (mut asked, ctx) = (HashMap::new(), egui::Context::default());
-        let at = (((1, 0), ON_IMAGE), 0, 0);
+        let at = (((1, Where { start: Start::Channel(0), size: (4, 4, None) }), ON_IMAGE), 0, 0);
         ask(&mut asked, at, &mut fresh, 7, &px, &s, &ctx);
         let t = std::time::Instant::now();
         while fresh.stale(0, 7) && t.elapsed() < std::time::Duration::from_secs(10) {

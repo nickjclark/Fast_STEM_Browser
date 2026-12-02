@@ -934,7 +934,8 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
 **Measure** on the tools bar offers six tools and Set scale. With one chosen, dragging on the image measures
 instead of panning. Esc, choosing the tool again, or a right-click away from any measurement
 gives panning back. A right-click on a measurement (its line, edge or an end) picks it and offers
-**Colour** and **Delete**.
+**Colour** and **Delete**. Measurements stay with the line they were made on and the picture's
+size: a crop, bin or rotate hides them, and they come back when the picture is that size again.
 
 **Colours.** The first measurement on an image takes the first of a set of colours that stand out
 from the image's colour map and from each other, the second the second, and so on; measurements on
@@ -1387,9 +1388,12 @@ image.
   same place of the image, zoomed so a binned pixel is shown larger. The crosshair marks the same
   place in both. Panning is done in the left half.
 - **Residual** needs Before and After of one size, so it is empty across a crop, bin or rotate.
-- **Measurements** and FFT marks on an image are removed when its result changes size or pixel
-  size (a crop added, changed or switched off, say), as they would no longer be in the right
-  place. Measuring and rulers show only on views of the result's size.
+- **Measurements** belong to the line they were made on (a channel of the file, or a Mix and the
+  boxes after it) and to the picture size they were made at. They are drawn on any box of that
+  line whose picture is the same size, and hidden, not deleted, on a cropped, binned or rotated
+  one: switching the Crop off shows them again. Measurements made on a Mix's line are not on the
+  channel's. FFT marks are removed when the result changes size or pixel size, as they would no
+  longer be in the right place. Measuring and rulers show only on views of the result's size.
 - **Set scale** from an FFT spot or a line on a binned result sets the file's own pixel size.
 - **Saving** with filters writes the result at its size and pixel size.
 - **Videos.** A series with one of them on is worked out frame by frame as it is shown, not in the

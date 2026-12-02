@@ -653,6 +653,16 @@ mod tests {
     }
 
     #[test]
+    fn a_line_starts_at_the_join_or_at_the_channel() {
+        let (p, src, maths, _) = joined();
+        assert_eq!(p.line_start((1, 1)), Some(maths.node.0));
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        q.know_channels(1, &src.info.channels);
+        q.add_row((1, 1), Layer::new(q.reg.get("gaussian").unwrap(), &src.info));
+        assert_eq!(q.line_start((1, 1)), None);
+    }
+
+    #[test]
     fn a_list_from_a_join_is_not_worked_out_as_a_video() {
         let (p, src, ..) = joined();
         assert!(!p.runs_as_video((1, 1), &p.as_layers((1, 1))));
