@@ -22,7 +22,7 @@ use fsb_engine::layers::{ImageInfo, Layer, Value};
 use eframe::egui;
 
 use crate::App;
-use crate::tools::measure_ui::Item;
+use crate::tools::measure_ui::{Item, Lists, Where};
 
 /// The most steps kept for one image.
 const MOST: usize = 200;
@@ -68,7 +68,7 @@ fn classify(same: bool, moved: bool, arranged: bool, tidied: bool) -> Change {
 #[derive(Clone)]
 pub(crate) struct Snap {
     layers: Vec<Layer>,
-    measures: Vec<(u8, Vec<Item>)>,
+    measures: Lists<Vec<Item>>,
     /// A pixel size set by hand, and whether by a rule for images alike (`HandScales::source`).
     scale: Option<(f64, bool)>,
     /// Every box of the file, not the line's alone: any line on the canvas can be dragged whichever
@@ -81,7 +81,7 @@ pub(crate) struct Snap {
 
 impl Snap {
     fn reprint(&mut self) {
-        let refs: Vec<(u8, &[Item])> = self.measures.iter().map(|(o, v)| (*o, v.as_slice())).collect();
+        let refs: Lists<&[Item]> = self.measures.iter().map(|(w, o, v)| (*w, *o, v.as_slice())).collect();
         self.print = print_of(&self.layers, &refs, self.scale);
     }
 }
@@ -101,7 +101,7 @@ struct Line {
 pub(crate) struct GraphSnap {
     recipe: Recipe,
     channel: usize,
-    measures: Vec<(usize, u8, Vec<Item>)>,
+    measures: Lists<Vec<Item>>,
     scale: Option<(f64, bool)>,
     places: Places,
     tidy: bool,
@@ -109,7 +109,7 @@ pub(crate) struct GraphSnap {
 }
 
 impl GraphSnap {
-    fn new(recipe: Recipe, channel: usize, measures: Vec<(usize, u8, Vec<Item>)>, scale: Option<(f64, bool)>) -> GraphSnap {
+    fn new(recipe: Recipe, channel: usize, measures: Lists<Vec<Item>>, scale: Option<(f64, bool)>) -> GraphSnap {
         let places = recipe_places(&recipe);
         let mut s = GraphSnap { recipe, channel, measures, scale, places, tidy: false, print: 0 };
         s.reprint();
@@ -117,7 +117,7 @@ impl GraphSnap {
     }
 
     fn reprint(&mut self) {
-        let refs: Vec<(usize, u8, &[Item])> = self.measures.iter().map(|(c, o, v)| (*c, *o, v.as_slice())).collect();
+        let refs: Lists<&[Item]> = self.measures.iter().map(|(w, o, v)| (*w, *o, v.as_slice())).collect();
         self.print = graph_print(self.recipe.fingerprint_of_work(), &refs, self.scale);
     }
 }
@@ -289,17 +289,17 @@ fn waits(dragging: bool, pointer_down: bool, placing: bool) -> bool {
 
 /// A graph's fingerprint: its work ([`Recipe::fingerprint_of_work`]), the measurements and the
 /// pixel size. Where the boxes sit is not in it.
-fn graph_print(work: u64, measures: &[(usize, u8, &[Item])], scale: Option<(f64, bool)>) -> u64 {
+fn graph_print(work: u64, measures: &[(Where, u8, &[Item])], scale: Option<(f64, bool)>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     work.hash(&mut h);
-    for (c, on, items) in measures {
-        (c, print_of(&[], &[(*on, items)], None)).hash(&mut h);
+    for (w, on, items) in measures {
+        (w, print_of(&[], &[(*w, *on, items)], None)).hash(&mut h);
     }
     scale.map(|(nm, rule)| (nm.to_bits(), rule)).hash(&mut h);
     h.finish()
 }
 
-fn print_of(layers: &[Layer], measures: &[(u8, &[Item])], scale: Option<(f64, bool)>) -> u64 {
+fn print_of(layers: &[Layer], measures: &[(Where, u8, &[Item])], scale: Option<(f64, bool)>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for l in layers {
         (l.id, l.filter.id(), l.on).hash(&mut h);
@@ -314,8 +314,8 @@ fn print_of(layers: &[Layer], measures: &[(u8, &[Item])], scale: Option<(f64, bo
             }
         }
     }
-    for (on, items) in measures {
-        on.hash(&mut h);
+    for (w, on, items) in measures {
+        (w, on).hash(&mut h);
         for it in items.iter() {
             crate::tools::measure_ui::item_print(it, &mut h);
         }
@@ -621,6 +621,17 @@ mod tests {
         assert_ne!(print_of(&a, &[], None), print_of(&a, &[], Some((0.02, false))));
         assert_ne!(print_of(&a, &[], Some((0.02, true))), print_of(&a, &[], Some((0.02, false))));
         assert_ne!(print_of(&[], &[], None), print_of(&a, &[], None));
+    }
+
+    #[test]
+    fn measurements_made_on_another_line_or_size_change_the_fingerprint() {
+        use crate::tools::measure_ui::Start;
+        let at = |start, w| Where { start, size: (w, 8, None) };
+        let print = |w: Where| graph_print(1, &[(w, 0, &[][..])], None);
+        assert_eq!(print(at(Start::Channel(0), 8)), print(at(Start::Channel(0), 8)));
+        assert_ne!(print(at(Start::Channel(0), 8)), print(at(Start::Box(5), 8)));
+        assert_ne!(print(at(Start::Channel(0), 8)), print(at(Start::Channel(0), 4)));
+        assert_ne!(print(at(Start::Channel(0), 8)), graph_print(1, &[], None));
     }
 
     fn snap(layers: Vec<Layer>, scale: Option<(f64, bool)>) -> Snap {

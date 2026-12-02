@@ -11,7 +11,7 @@ impl App {
             return;
         }
         let Some(s) = self.shown.clone() else { return };
-        let Some(image) = self.measure_image().filter(|k| *k == (s.key, s.channel)) else { return };
+        let Some(image) = self.measure_image().filter(|k| k.0 == s.key && k.1.start == Start::Channel(s.channel)) else { return };
         let colours = self.args.dev.colour_demo;
         self.args.dev.measure_demo = false;
         self.args.dev.colour_demo = false;
@@ -31,8 +31,8 @@ impl App {
             .collect(),
         );
         if colours {
-            self.marks.add(image, [0.081, 0.012]);
-            self.marks.add(image, [0.036, -0.074]);
+            self.marks.add((s.key, s.channel), [0.081, 0.012]);
+            self.marks.add((s.key, s.channel), [0.036, -0.074]);
         }
         self.measure.chosen = Some(2);
     }

@@ -396,12 +396,11 @@ impl App {
         }
         p.update_pair(f, &s, &mut self.pic.cmp, self.pic.gpu.max_side as usize);
         self.pic.cmp.step(&self.pic.gpu);
-        // Measurements are in the result's pixels: a crop, bin or rotate added, changed or
-        // switched off moves them, so they go.
+        // Measurements are in the result's pixels and are kept with the size they were made at: a
+        // crop, bin or rotate added, changed or switched off hides them, and the spot marks go.
         let fin = p.asking(&src).and_then(|a| a.info_of(a.end())).unwrap_or_else(|| src.info.clone());
         let now = (fin.w, fin.h, fin.scale);
         if p.result_frames.insert((id.0, id.1), now).is_some_and(|was| was != now) {
-            self.measure_restore((id.0, id.1), Vec::new());
             self.marks.clear((id.0, id.1));
         }
         let p = &mut self.layers;
