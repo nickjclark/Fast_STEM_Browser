@@ -215,9 +215,11 @@ pub struct Boxes {
 }
 
 impl Boxes {
-    /// Every built-in filter as a box, in Add-menu order.
+    /// Every built-in filter as a box, in Add-menu order, then the boxes that are not filters.
     pub fn builtin() -> Self {
-        Boxes { defs: Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect() }
+        let mut defs: Vec<Arc<dyn BoxDef>> = Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect();
+        defs.push(Arc::new(super::boxes::Maths));
+        Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {
         self.defs.iter().find(|d| d.id() == id).cloned()

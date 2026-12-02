@@ -641,3 +641,113 @@ fn a_run_of_every_frame_behind_a_box_that_asks_from_several_threads_is_made_once
     assert_eq!(image(&shown_at(&e, &b, &out(sum), 0)).data.to_vec(), by_hand);
     assert_eq!((doubled_log.lock().unwrap().len(), plus_log.lock().unwrap().len()), (1, 6));
 }
+
+/// Files held in memory that differ from pixel to pixel: each file's output by name, its size and
+/// its base value; the pixel at `at` is the base plus `at` taken modulo 977.
+struct Ramps(Vec<(u64, &'static str, usize, f32)>);
+
+fn ramp(base: f32, at: usize) -> f32 {
+    base + (at % 977) as f32
+}
+
+impl Files for Ramps {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let image = |&(_, name, w, _): &(u64, &'static str, usize, f32)| {
+            let info = ImageInfo { w, h: w, scale: Some(1.0), unit: "nm".into(), ..Default::default() };
+            (OutputDef { key: name.into(), name: name.into(), kind: DataKind::Image }, Shape::Image { info, frames: 1, values: Values::counts() })
+        };
+        self.0.iter().filter(|f| f.0 == file.key).map(image).collect()
+    }
+    fn image(&self, file: &FileId, output: &str, _: usize) -> Result<Plane, String> {
+        let f = self.0.iter().find(|f| f.0 == file.key && f.1 == output).ok_or("no such image")?;
+        Ok(Plane::new(f.2, f.2, (0..f.2 * f.2).map(|at| ramp(f.3, at)).collect()))
+    }
+}
+
+impl Built {
+    /// A Maths box doing operation `op`, with the inputs that are given wired.
+    fn maths(&mut self, op: usize, a: Option<&OutRef>, b: Option<&OutRef>) -> BoxId {
+        let node = Node::new(What::Box(Arc::new(Maths)), vec![Value::Choice(op)]);
+        let id = node.id;
+        self.graph.add(node);
+        for (from, input) in [(a, "a"), (b, "b")] {
+            if let Some(from) = from {
+                self.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input }).unwrap();
+            }
+        }
+        id
+    }
+}
+
+fn result_of(node: BoxId) -> OutRef {
+    OutRef::new(node, "result")
+}
+
+#[test]
+fn maths_does_each_operation_on_every_pixel_of_two_images_and_a_single_image_serves_every_frame() {
+    let (mut b, files) = movies(vec![(1, "A", 4, 10.0), (2, "B", 1, 0.0), (3, "C", 2, 7.0)]);
+    let e = engine();
+    let expect = |op: usize, x: f32, y: f32| match op {
+        0 => x + y,
+        1 => x - y,
+        2 => x * y,
+        _ if y == 0.0 => 0.0,
+        _ => x / y,
+    };
+    for op in 0..4 {
+        let m = b.maths(op, Some(&files[0]), Some(&files[1]));
+        let swapped = b.maths(op, Some(&files[1]), Some(&files[2]));
+        for k in 0..4 {
+            // B has pixel 0 at zero, so Divide meets a division by zero.
+            let want: Vec<f32> = (0..SIDE * SIDE).map(|at| expect(op, pixel(10.0, k, at), pixel(0.0, 0, at))).collect();
+            assert_eq!(image(&shown_at(&e, &b, &result_of(m), k)).data.to_vec(), want, "operation {op}, frame {k}");
+            let want: Vec<f32> = (0..SIDE * SIDE).map(|at| expect(op, pixel(0.0, 0, at), pixel(7.0, k.min(1), at))).collect();
+            assert_eq!(image(&shown_at(&e, &b, &result_of(swapped), k)).data.to_vec(), want, "operation {op}, single image first, frame {k}");
+        }
+        // A series and a single image: as many frames as the series has.
+        let shapes = b.graph.shapes(&*b.files, None);
+        assert!(shapes.iter().any(|s| s.0 == result_of(m) && matches!(s.2, Shape::Image { frames: 4, .. })));
+    }
+}
+
+#[test]
+fn maths_with_an_input_unwired_is_absent_and_with_two_sizes_fails() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0), (2, "B", 32, 2.0)]);
+    let (a, small) = (OutRef::new(files[0], "A"), OutRef::new(files[1], "B"));
+    let (no_b, no_a, apart) = (b.maths(0, Some(&a), None), b.maths(0, None, Some(&a)), b.maths(1, Some(&a), Some(&small)));
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(result_of(no_b)), Asked::Output(result_of(no_a)), Asked::Output(result_of(apart))], None));
+    let r = wait(&e, all_full(3));
+    assert_eq!(absent(&r.shown[0]), Some(&Absent::NoInput { because: no_b }));
+    assert_eq!(absent(&r.shown[1]), Some(&Absent::NoInput { because: no_a }));
+    assert_eq!(absent(&r.shown[2]), Some(&Absent::Failed("sizes differ".into())));
+}
+
+#[test]
+fn maths_on_the_part_on_screen_gives_the_pixels_the_finished_result_has_there() {
+    const W: usize = 2048;
+    let mut graph = Graph::default();
+    let (fa, fb) = (Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new()), Node::new(What::File(FileSpec::Fixed(FileId { key: 2, path: PathBuf::new(), version: 0 })), Vec::new()));
+    let (a, c) = (OutRef::new(fa.id, "A"), OutRef::new(fb.id, "B"));
+    graph.add(fa);
+    graph.add(fb);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 10.0), (2, "B", W, 3.0)])) };
+    let m = b.maths(1, Some(&a), Some(&c));
+    let e = engine();
+    let mut r = b.request(vec![Asked::Output(result_of(m))], Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 }));
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step == 1 && q.w < W, "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = image(&full.shown[0]);
+    assert_eq!((f.w, f.part.rect), (W, [0, 0, W, W]));
+    let [x0, y0, x1, y1] = q.part.rect;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            assert_eq!(q.data[(y - y0) * q.w + (x - x0)], f.data[y * W + x]);
+        }
+    }
+    assert_eq!(f.data[W + 5], ramp(10.0, W + 5) - ramp(3.0, W + 5));
+}

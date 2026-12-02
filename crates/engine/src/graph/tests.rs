@@ -647,7 +647,10 @@ fn a_slow_filter_s_box_runs_on_run_and_shows_each_result_it_is_handed() {
 #[test]
 fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     let boxes = Boxes::builtin();
-    assert_eq!(boxes.defs.iter().map(|d| d.id()).collect::<Vec<_>>(), Registry::builtin().filters.iter().map(|f| f.id()).collect::<Vec<_>>());
+    // The filters come first and in the filters' order; what follows them is not a filter.
+    let filters: Vec<_> = boxes.defs.iter().filter(|d| d.as_filter().is_some()).cloned().collect();
+    assert_eq!(filters.iter().map(|d| d.id()).collect::<Vec<_>>(), Registry::builtin().filters.iter().map(|f| f.id()).collect::<Vec<_>>());
+    assert!(boxes.defs[..filters.len()].iter().all(|d| d.as_filter().is_some()));
     let fed = |n: usize| -> Vec<Vec<Feed>> { (0..n).map(|_| vec![Feed { shape: Shape::Image { info: info(), frames: 1, values: Values::counts() }, v: Vec::new() }]).collect() };
     let inputs = |id: &str| boxes.get(id).unwrap().inputs().iter().map(|i| (i.key, i.name, i.kind, i.optional, i.many)).collect::<Vec<_>>();
     let outputs = |l: &Layer| FilterBox(l.filter.clone()).outputs(&l.params, &[]).iter().map(|o| (o.key.clone(), o.name.clone(), o.kind)).collect::<Vec<_>>();
@@ -656,7 +659,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
 
     // Every filter: its image, which is its main input; and one more only for the three that
     // read another level of their list.
-    for d in &boxes.defs {
+    for d in &filters {
         let second = match d.id() {
             "blend" => Some("With"),
             "mask" => Some("Apply to"),
