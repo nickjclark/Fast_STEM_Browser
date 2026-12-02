@@ -5,6 +5,12 @@ What changes for the user in each version. The newest is at the top.
 ## Unreleased
 
 - Remember my folders and settings now keeps a file's graph as well as its list: the boxes come back where they were, and a second file that has gone keeps its box, which says "File not found".
+- Measurements, spot marks and their rulers take colours that stand out from the colour map in use
+  and from each other (measurements on the image by the image's map, those on the FFT, spot marks
+  and rulers by the FFT's), and every line has a thin black or white outline. Right-click one for
+  **Colour** (Auto or one of eight swatches) and **Delete**; the coloured number in the
+  measurements list opens the same swatches. A chosen colour stays when the colour map changes,
+  and changing a measurement's colour can be undone.
 - File > Save's Each output is now offered for Strain: eight files, `name_spot1`, `name_spot2`, `name_exx`, `name_eyy`, `name_exy`, `name_rotation`, `name_hydrostatic` and `name_max_shear`.
 - Filters: Nodes is now **Graph** (Ctrl+E switches between List and Graph): the file's box with
   a dot for each channel and each filter a box with inputs down the left and outputs down the

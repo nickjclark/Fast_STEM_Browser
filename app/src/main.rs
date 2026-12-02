@@ -15,6 +15,7 @@ mod about;
 mod args;
 mod axis;
 mod browse;
+mod colours;
 mod column;
 mod commands;
 mod components;
@@ -832,6 +833,7 @@ impl eframe::App for App {
         self.browser.update_wanted();
         tick(4);
         self.title_step(&ctx);
+        self.marks_menu(&ctx);
         self.measure.took_right = false;
         self.save_step(&ctx);
         self.csv_step();

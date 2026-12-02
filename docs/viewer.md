@@ -235,7 +235,9 @@ Each mark draws a ruler on the image: 9 lines at the true spacing, an arrow, and
 Drag a ruler to move it. Its lines are placed from the pixels within about 4.5 spacings of its
 centre, so they follow a drifting lattice. Lines closer than 4 screen pixels are left out, with a
 hint to zoom in. Marks belong to their image, last for the session in memory, and never reach a
-filter or a saved file.
+filter or a saved file. A mark and its ruler take colours that stand out from the FFT's colour map
+and from each other (see **Colours** under Measuring); right-click a mark, on the FFT or on its
+ruler, for **Colour** and **Delete**.
 
 **FFT region.** The FFT's own controls switch it on: **Region** beside Fit, 1:1 and Reset in the
 small FFT pane's corner, or on the tools bar while the FFT is in the main area. Its shape is chosen
@@ -932,7 +934,15 @@ for **Copy image**, and the image or the FFT for **Copy all panels**.
 **Measure** on the tools bar offers six tools and Set scale. With one chosen, dragging on the image measures
 instead of panning. Esc, choosing the tool again, or a right-click away from any measurement
 gives panning back. A right-click on a measurement (its line, edge or an end) picks it and offers
-**Delete**.
+**Colour** and **Delete**.
+
+**Colours.** The first measurement on an image takes the first of a set of colours that stand out
+from the image's colour map and from each other, the second the second, and so on; measurements on
+the FFT, spot marks and their rulers go by the FFT's colour map. Every line has a thin black or
+white outline, and its label is in the same colour. **Colour** offers Auto, then eight swatches
+(white and black among them); the coloured number in the measurements list opens the same
+swatches. A colour you choose stays whatever the colour map does; Auto follows the map. Changing a
+measurement's colour is a step of Undo. Copied and exported pictures show the colours on screen.
 
 **Set scale** (in the Measure menu, or a click on "Unknown scale") sets the pixel size by hand, at
 the top of the measurements panel, four ways:

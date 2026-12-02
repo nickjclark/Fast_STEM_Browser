@@ -139,6 +139,7 @@ that use these options need `Start-Process -Wait`.
 | `--before` | Start on the Before side |
 | `--view NAME` | Start in this view of the comparison bar once a filter is selected, by its name (`before`, `residual`, `split_image`, `peaks`, `components`, `component_maps`...) |
 | `--measure-demo` | Put one of each measurement on the first image shown, for screenshots |
+| `--colour-demo` | Put a distance, an angle and a line profile on the first image shown, and two marks on its FFT, for screenshots |
 | `--bench-layers out.json` | Drag a slider on every filter and time each result to the screen (below, "Timing"), then test the Filters controls, the measuring tools, Patch-PCA's Peaks view, the Original row and Strain's spots on the FFT with scripted pointer input. Save the results, quit; ends with code 1 if a timing is missing or impossible |
 | `--bench-video out.json` | Time a video with filters (use with `--select-name` and `--layers`), then play it comparing the lowest filter in Split FFT, save the results, quit |
 | `--bench-pca out.json` | Time Patch-PCA (use with `--layers patch_pca`), save the results, quit |

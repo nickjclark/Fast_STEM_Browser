@@ -61,7 +61,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Arrow keys | `routing.rs`, which decides what each arrow does where |
 | Colour, gamma and limits, and the Display section | `picture/display.rs`, colour map picker in `picture/cmap_picker.rs`; the limits and scale an image or an FFT is drawn with, for the screen, saving and export alike (`image_limits`, `fft_limits`), in `out/pane_export.rs` |
 | The GPU image view and its shader | `picture/view.rs`; the shader and its numbers in `picture/view/shader.rs`, which `draw_speed` builds too |
-| Colours, spacing and fonts | `style.rs` |
+| Colours, spacing and fonts | `style.rs`; colours that stand out from a colour map, and the swatch menu measurements and marks use: `colours.rs` |
 | Saving and exporting | `out/save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `out/pane_export.rs`; File › Export video in `out/video_out.rs`, File › Export figure in `out/figure.rs` |
 | What the windows that work in the background share: the system's file dialogs (`ask`, `ask_then`) and the progress bar with Cancel (`progress_row`) | `jobs.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |

@@ -591,6 +591,9 @@ impl App {
         if let Some(s) = under {
             self.profiles_under_fft(ui, s, &m, slot, side);
         }
+        if !self.layers.bragg_took_right() {
+            self.marks_right_fft(&resp, &v, rect, unit_of(&m));
+        }
         if !self.measure.took_right && !self.layers.bragg_took_right() {
             self.fft_menu(&resp, Some(&m), which);
         }
