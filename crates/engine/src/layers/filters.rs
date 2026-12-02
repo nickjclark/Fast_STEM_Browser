@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use super::dsp::{BandShape, Shape};
 use super::tool_data::{Chart, FftMask, Series, Table, ToolData};
-use super::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, ParamDef, Params, Plane, Plot, Stop, Unit, Value, WeakData, dsp, mains, restore, scanline, spectral};
+use super::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, Outputs, ParamDef, Params, Plane, Plot, Stop, Unit, Value, WeakData, dsp, mains, restore, scanline, spectral};
 use crate::fmt_len;
 
 type Out = Result<Vec<f32>, FilterError>;
@@ -319,6 +319,12 @@ const FFT_KEEP: usize = 0;
 const FFT_SHARPNESS: usize = 1;
 const FFT_FINE: usize = 2;
 const FFT_COARSE: usize = 3;
+/// Never shown: which part of the image the filter gives, set by the graph's outputs.
+const FFT_OUTPUT: usize = 4;
+const FFT_OUTPUTS: &[&str] = &["Result", "Low", "Band", "High"];
+const FFT_LOW: usize = 1;
+const FFT_BAND: usize = 2;
+const FFT_HIGH: usize = 3;
 
 impl FftFilter {
     /// Cut-off periods in pixels of the full image, and the response shape: Butterworth, whose
@@ -333,6 +339,48 @@ impl FftFilter {
         }
         let order = v[FFT_SHARPNESS].num().round().clamp(1.0, 8.0) as u32;
         (fine, coarse, BandShape::Butterworth(order))
+    }
+
+    /// Which part the settings ask for: 0 the result, or Low, Band or High.
+    fn part(v: &Params) -> usize {
+        v.get(FFT_OUTPUT).map_or(0, |c| c.choice())
+    }
+
+    /// The cut-offs the parts are made at, from the cut-offs of the result: Low is the low-pass at
+    /// the first, High is what the low-pass at the second leaves, and Band is the low-pass at
+    /// `fine` less the low-pass at `coarse`. With two cut-offs Low is at the coarse one and High
+    /// from the fine one; with one, both are at it.
+    fn split(fine: Option<f64>, coarse: Option<f64>) -> (Option<f64>, Option<f64>) {
+        match (fine, coarse) {
+            (Some(_), Some(c)) => (Some(c), fine),
+            (d, e) => (d.or(e), d.or(e)),
+        }
+    }
+
+    /// The gain of a part at a spatial frequency, and which of the settings are its cut-offs.
+    /// The result's own gain for the result.
+    fn gain(v: &Params, info: &ImageInfo) -> (Arc<dyn Fn(f64) -> f64 + Send + Sync>, Vec<usize>) {
+        let (fine, coarse, shape) = Self::cut(v, info);
+        // The setting a cut-off is, where there is one cut-off or two.
+        let setting = |is_fine: bool| if fine.is_some() && coarse.is_some() { if is_fine { FFT_FINE } else { FFT_COARSE } } else if fine.is_some() { FFT_FINE } else { FFT_COARSE };
+        let low = |d: Option<f64>| move |f: f64| dsp::band_gain(f, d, None, shape);
+        let (low_at, high_at) = Self::split(fine, coarse);
+        let two = fine.is_some() && coarse.is_some();
+        match Self::part(v) {
+            FFT_LOW => {
+                let lp = low(low_at);
+                (Arc::new(move |f| lp(f).clamp(0.0, 1.0)), vec![setting(false)])
+            }
+            FFT_BAND if two => {
+                let (a, b) = (low(fine), low(coarse));
+                (Arc::new(move |f| (a(f) - b(f)).clamp(0.0, 1.0)), vec![FFT_FINE, FFT_COARSE])
+            }
+            FFT_HIGH => {
+                let lp = low(high_at);
+                (Arc::new(move |f| (1.0 - lp(f)).clamp(0.0, 1.0)), vec![setting(true)])
+            }
+            _ => (Arc::new(move |f| dsp::band_gain(f, fine, coarse, shape).clamp(0.0, 1.0)), [fine.map(|_| FFT_FINE), coarse.map(|_| FFT_COARSE)].into_iter().flatten().collect()),
+        }
     }
 }
 
@@ -351,9 +399,10 @@ impl Filter for FftFilter {
     }
     /// The filter's gain, for drawing over the FFT. Worked out from the settings alone.
     fn tool_data(&self, _: &Plane, v: &Params, info: &ImageInfo, _: &Stop) -> Result<ToolData, FilterError> {
-        let (fine, coarse, shape) = Self::cut(v, info);
-        let rings = [fine, coarse].into_iter().flatten().filter(|d| *d >= 2.0).map(|d| 1.0 / d).collect();
-        let gain = Arc::new(move |f: f64| dsp::band_gain(f, fine, coarse, shape).clamp(0.0, 1.0));
+        let (fine, coarse, _) = Self::cut(v, info);
+        let (gain, cutoffs) = Self::gain(v, info);
+        // The rings are at the cut-offs of the part shown.
+        let rings = cutoffs.iter().filter_map(|s| if *s == FFT_FINE { fine } else { coarse }).filter(|d| *d >= 2.0).map(|d| 1.0 / d).collect();
         Ok(ToolData { fft_mask: Some(FftMask { gain, rings }), ..Default::default() })
     }
     fn id(&self) -> &'static str {
@@ -377,12 +426,39 @@ impl Filter for FftFilter {
             num("Sharpness", 1.0, 8.0, false, true, Unit::None, 2.0),
             when(num("Smallest feature kept", min, max, true, false, Unit::Period, 4.0 * px), FFT_KEEP, &[0, 2]),
             when(num("Largest feature kept", min, max, true, false, Unit::Period, side / 8.0 * px), FFT_KEEP, &[1, 2]),
+            // Never shown: set by the graph's outputs and Save's Each output.
+            ParamDef { label: "Output", kind: Kind::Choice(FFT_OUTPUTS), default: Value::Choice(0), show_if: Some((FFT_OUTPUT, &[])) },
         ]
+    }
+    /// The result, and the parts it is made from: Low and High, and between them Band when
+    /// there are two cut-offs.
+    fn outputs(&self, v: &Params) -> Option<Outputs> {
+        if v.len() <= FFT_OUTPUT {
+            return None;
+        }
+        let mut each = vec![(0, String::new(), "Result".to_string()), (FFT_LOW, "_low".to_string(), "Low".to_string())];
+        if v[FFT_KEEP].choice() == 2 {
+            each.push((FFT_BAND, "_band".to_string(), "Band".to_string()));
+        }
+        each.push((FFT_HIGH, "_high".to_string(), "High".to_string()));
+        Some(Outputs { setting: FFT_OUTPUT, each, save_each: false })
+    }
+    fn added_settings(&self) -> usize {
+        1
     }
     fn summary(&self, v: &Params, info: &ImageInfo) -> String {
         let sharp = v[FFT_SHARPNESS].num().round();
         let d = |x: f64| show_period(x, info).split(" · ").next().unwrap_or("").to_string();
         let (a, b) = (v[FFT_FINE].num(), v[FFT_COARSE].num());
+        let two = v[FFT_KEEP].choice() == 2;
+        // The cut-off a single one is: the smallest feature for Low-pass, the largest for High-pass.
+        let one = if v[FFT_KEEP].choice() == 0 { a } else { b };
+        match Self::part(v) {
+            FFT_LOW => return format!("Low, above {}", d(if two { a.max(b) } else { one })),
+            FFT_BAND if two => return format!("Band, {} to {}", d(a.min(b)), d(a.max(b))),
+            FFT_HIGH => return format!("High, below {}", d(if two { a.min(b) } else { one })),
+            _ => {}
+        }
         match v[FFT_KEEP].choice() {
             0 => format!("keeps above {}, sharpness {sharp}", d(a)),
             1 => format!("keeps below {}, sharpness {sharp}", d(b)),
@@ -390,9 +466,8 @@ impl Filter for FftFilter {
         }
     }
     fn plot(&self, v: &Params, info: &ImageInfo) -> Option<Plot> {
-        let (fine, coarse, shape) = Self::cut(v, info);
-        let cutoffs = [fine.map(|_| FFT_FINE), coarse.map(|_| FFT_COARSE)].into_iter().flatten().collect();
-        Some(Plot { cutoffs, response: Arc::new(move |f| dsp::band_gain(f, fine, coarse, shape).clamp(0.0, 1.0)) })
+        let (response, cutoffs) = Self::gain(v, info);
+        Some(Plot { cutoffs, response })
     }
     fn reach(&self, _: &Params, _: &ImageInfo) -> Option<usize> {
         None
@@ -401,9 +476,29 @@ impl Filter for FftFilter {
         require_finite(p)?;
         let (fine, coarse, shape) = Self::cut(v, cx.info);
         let (fine, coarse) = (fine.map(|d| d / cx.step), coarse.map(|d| d / cx.step));
-        Ok(match self.coefficients.get(p, 4 * p.data.len() as u64, || Ok(dsp::dct2(&p.data, p.w, p.h, cx.stop)?))? {
-            Some(c) => dsp::bandpass_from(&c, p.w, p.h, fine, coarse, shape, cx.stop)?,
-            None => dsp::bandpass(&p.data, p.w, p.h, fine, coarse, shape, cx.stop)?,
+        let part = Self::part(v);
+        let kept = self.coefficients.get(p, 4 * p.data.len() as u64, || Ok(dsp::dct2(&p.data, p.w, p.h, cx.stop)?))?;
+        if part == 0 {
+            return Ok(match kept {
+                Some(c) => dsp::bandpass_from(&c, p.w, p.h, fine, coarse, shape, cx.stop)?,
+                None => dsp::bandpass(&p.data, p.w, p.h, fine, coarse, shape, cx.stop)?,
+            });
+        }
+        // The parts are taken from one transform, and the subtractions made on the pixels, so
+        // that they add back to the image.
+        let c = match kept {
+            Some(c) => c,
+            None => Arc::new(dsp::dct2(&p.data, p.w, p.h, cx.stop)?),
+        };
+        let lowpass = |d: f64| dsp::bandpass_from(&c, p.w, p.h, Some(d), None, shape, cx.stop);
+        let (low_at, high_at) = Self::split(fine, coarse);
+        let (Some(low_at), Some(high_at)) = (low_at, high_at) else { return Err(FilterError::Msg("No cut-off".into())) };
+        let minus = |a: &[f32], b: &[f32]| -> Vec<f32> { a.par_iter().zip(b.par_iter()).map(|(x, y)| x - y).collect() };
+        Ok(match (part, fine, coarse) {
+            (FFT_LOW, ..) => lowpass(low_at)?,
+            (FFT_BAND, Some(fine), Some(coarse)) => minus(&lowpass(fine)?, &lowpass(coarse)?),
+            (FFT_HIGH, ..) => minus(&p.data, &lowpass(high_at)?),
+            _ => return Err(FilterError::Msg("No such part".into())),
         })
     }
 }
@@ -1312,7 +1407,7 @@ impl Filter for ChannelMix {
         "Channels"
     }
     fn id(&self) -> &'static str {
-        "mix"
+        "channel_mix"
     }
     fn name(&self) -> &'static str {
         "Channel mix"

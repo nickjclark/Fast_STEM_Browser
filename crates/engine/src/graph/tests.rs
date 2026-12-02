@@ -647,7 +647,10 @@ fn a_slow_filter_s_box_runs_on_run_and_shows_each_result_it_is_handed() {
 #[test]
 fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     let boxes = Boxes::builtin();
-    assert_eq!(boxes.defs.iter().map(|d| d.id()).collect::<Vec<_>>(), Registry::builtin().filters.iter().map(|f| f.id()).collect::<Vec<_>>());
+    // The filters come first and in the filters' order; what follows them is not a filter.
+    let filters: Vec<_> = boxes.defs.iter().filter(|d| d.as_filter().is_some()).cloned().collect();
+    assert_eq!(filters.iter().map(|d| d.id()).collect::<Vec<_>>(), Registry::builtin().filters.iter().map(|f| f.id()).collect::<Vec<_>>());
+    assert!(boxes.defs[..filters.len()].iter().all(|d| d.as_filter().is_some()));
     let fed = |n: usize| -> Vec<Vec<Feed>> { (0..n).map(|_| vec![Feed { shape: Shape::Image { info: info(), frames: 1, values: Values::counts() }, v: Vec::new() }]).collect() };
     let inputs = |id: &str| boxes.get(id).unwrap().inputs().iter().map(|i| (i.key, i.name, i.kind, i.optional, i.many)).collect::<Vec<_>>();
     let outputs = |l: &Layer| FilterBox(l.filter.clone()).outputs(&l.params, &[]).iter().map(|o| (o.key.clone(), o.name.clone(), o.kind)).collect::<Vec<_>>();
@@ -656,7 +659,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
 
     // Every filter: its image, which is its main input; and one more only for the three that
     // read another level of their list.
-    for d in &boxes.defs {
+    for d in &filters {
         let second = match d.id() {
             "blend" => Some("With"),
             "mask" => Some("Apply to"),
@@ -760,7 +763,7 @@ fn a_copied_recipe_has_new_numbers_and_the_same_fingerprint() {
     let mut moved = r.clone();
     moved.edit(|g| {
         g.set_pos(id(1), [300.0, -40.0]);
-        g.set_folded(id(0), true);
+        g.set_size(id(0), 2);
     });
     assert_eq!(moved.fingerprint(), r.fingerprint());
     // A setting, a box switched off, a wire, an end or the picture each change it.
@@ -883,4 +886,383 @@ fn a_file_s_channels_are_keyed_by_name_with_no_two_the_same() {
     assert_eq!(keys(&["Channel 2", ""]), ["Channel 2", "Channel 2 2"]);
     assert_eq!(keys(&["Fe", "Fe 2", "", "Fe"])[..2], keys(&["Fe", "Fe 2"])[..]);
     assert_eq!(keys(&keys(&["Fe", "Fe", ""]).iter().map(|k| k.as_str()).collect::<Vec<_>>()), keys(&["Fe", "Fe", ""]));
+}
+
+/// A graph with a file and a gaussian, median and sobel line on its HAADF channel, as a recipe.
+fn line() -> (Recipe, OutRef, Vec<BoxId>) {
+    let layers = [layer("gaussian"), layer("median"), layer("sobel")];
+    let ids: Vec<BoxId> = layers.iter().map(|l| BoxId(l.id)).collect();
+    let (g, channel, end) = listed(&layers);
+    let mut r = Recipe::new(g);
+    r.set_end(channel.clone(), end);
+    (r, channel, ids)
+}
+
+fn added(r: &mut Recipe, node: Node) -> BoxId {
+    let id = node.id;
+    r.edit(|g| g.add(node));
+    id
+}
+
+#[test]
+fn a_wire_asked_about_is_answered_as_making_it_would() {
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let (a, b, j) = (boxed("gaussian"), boxed("median"), join());
+    let (a, b, j) = {
+        let ids = (a.id, b.id, j.id);
+        g.add(a);
+        g.add(b);
+        g.add(j);
+        ids
+    };
+    g.connect(OutRef::new(f, "HAADF"), DataKind::Image, image_of(a)).unwrap();
+    g.connect(result(a), DataKind::Image, image_of(b)).unwrap();
+    let cases = [
+        (OutRef::new(f, "HAADF"), DataKind::Image, image_of(b)),
+        (OutRef::new(f, "Sum"), DataKind::Spectrum, image_of(a)),
+        (result(b), DataKind::Image, image_of(a)),
+        (result(a), DataKind::Image, image_of(a)),
+        (result(a), DataKind::Image, second_of(b)),
+        (result(BoxId::fresh()), DataKind::Image, image_of(b)),
+        (result(b), DataKind::Image, images_of(j)),
+        (result(b), DataKind::Spectrum, images_of(j)),
+        (OutRef::new(j, "out"), DataKind::Image, image_of(a)),
+        (OutRef::new(j, "out"), DataKind::Image, image_of(b)),
+    ];
+    for (from, kind, to) in cases {
+        let before = wires(&g);
+        let asked = g.can_connect(&from, kind, to);
+        assert_eq!(wires(&g), before, "asking changed the graph");
+        assert_eq!(asked, g.clone().connect(from.clone(), kind, to), "{from:?} to {to:?}");
+    }
+    assert!(g.can_connect(&result(b), DataKind::Image, images_of(j)).is_ok());
+    assert_eq!(g.can_connect(&result(b), DataKind::Image, image_of(a)), Err(Refused::Loop));
+}
+
+#[test]
+fn a_refusal_gives_its_reason_in_a_few_words() {
+    assert_eq!(Refused::Kind { from: DataKind::Image, to: DataKind::Model }.reason(), "Takes a model, not an image");
+    assert_eq!(Refused::Kind { from: DataKind::Model, to: DataKind::Spectrum }.reason(), "Takes a spectrum, not a model");
+    assert_eq!(Refused::Loop.reason(), "Would make a loop");
+    assert_eq!(Refused::Missing.reason(), "Not in the graph");
+    let kinds = [DataKind::Image, DataKind::Colour, DataKind::SpectrumImage, DataKind::FourD, DataKind::Spectrum, DataKind::Model];
+    let names: std::collections::HashSet<&str> = kinds.iter().map(|k| k.name()).collect();
+    assert_eq!(names.len(), kinds.len());
+}
+
+#[test]
+fn a_box_has_a_size_that_changes_no_fingerprint_and_boxes_are_set_apart() {
+    let layers = [layer("gaussian"), layer("median")];
+    let (mut g, _, end) = listed(&layers);
+    let id = BoxId(layers[0].id);
+    assert!(g.nodes().iter().all(|n| n.size == 1) && boxed("sobel").size == 1);
+    let before = g.fingerprint_of(&end);
+    g.set_size(id, 0);
+    g.set_size(BoxId::fresh(), 2);
+    assert_eq!(g.node(id).unwrap().size, 0);
+    assert_eq!(g.fingerprint_of(&end), before);
+    // A list's boxes are further apart than a box with its picture is wide.
+    let x = |i: usize| g.node(BoxId(layers[i].id)).unwrap().pos[0];
+    assert_eq!(x(1) - x(0), 250.0);
+}
+
+#[test]
+fn every_wire_from_an_output_is_taken_off_and_what_reads_it_is_listed() {
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let (a, b, j) = (boxed("gaussian"), boxed("median"), join());
+    let (a, b, j) = {
+        let ids = (a.id, b.id, j.id);
+        g.add(a);
+        g.add(b);
+        g.add(j);
+        ids
+    };
+    let ch = OutRef::new(f, "HAADF");
+    for to in [image_of(a), image_of(b), images_of(j)] {
+        g.connect(ch.clone(), DataKind::Image, to).unwrap();
+    }
+    g.connect(result(a), DataKind::Image, images_of(j)).unwrap();
+    assert_eq!(g.readers(&ch), vec![image_of(a), image_of(b), images_of(j)]);
+    assert_eq!(g.readers(&result(b)), Vec::<InRef>::new());
+    g.disconnect_from(&ch);
+    assert_eq!(wires(&g), vec![(a, "result".to_string(), j, "images")]);
+    assert!(g.readers(&ch).is_empty());
+    // An output with no wires: nothing happens.
+    g.disconnect_from(&ch);
+    assert_eq!(g.wires().len(), 1);
+}
+
+#[test]
+fn a_box_in_the_graph_is_put_on_a_wire() {
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    let loose = boxed("despike");
+    let loose_id = loose.id;
+    g.add(loose);
+    assert_eq!(g.put_on(image_of(id(1)), 0, loose_id), Ok(()));
+    assert_eq!(rows(&g, &end), vec![id(0), loose_id, id(1)]);
+    assert_eq!((read_by(&g, image_of(loose_id)), read_by(&g, image_of(id(1)))), (Some(result(id(0))), Some(result(loose_id))));
+    assert_eq!(g.nodes().len(), 4);
+    // It has wires now: nothing is done.
+    let before = wires(&g);
+    assert_eq!(g.put_on(image_of(id(0)), 0, loose_id), Ok(()));
+    assert_eq!(wires(&g), before);
+    // No wire there, a box that isn't there, a box with no main input, a file: refused or nothing.
+    let other = boxed("sobel");
+    let other_id = other.id;
+    g.add(other);
+    assert_eq!(g.put_on(image_of(id(0)), 5, other_id), Err(Refused::Missing));
+    assert_eq!(g.put_on(image_of(id(0)), 0, BoxId::fresh()), Err(Refused::Missing));
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    assert_eq!(g.put_on(image_of(id(0)), 0, j_id), Ok(()));
+    assert_eq!(g.put_on(image_of(id(0)), 0, channel.node), Ok(()));
+    assert_eq!(wires(&g), before);
+    // A box that works on a spectrum is refused.
+    let odd = Node::new(What::Box(Arc::new(Join { spectrum_through: true })), Vec::new());
+    let odd_id = odd.id;
+    g.add(odd);
+    assert_eq!(g.put_on(image_of(id(0)), 0, odd_id), Err(Refused::Kind { from: DataKind::Image, to: DataKind::Spectrum }));
+    assert_eq!(wires(&g), before);
+    // On a wire into an input that takes many, the wire keeps its place and settings.
+    g.connect(result(id(0)), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(end.clone(), DataKind::Image, images_of(j_id)).unwrap();
+    g.set_wire(images_of(j_id), 0, vec![Value::Num(4.0)]);
+    assert_eq!(g.put_on(images_of(j_id), 0, other_id), Ok(()));
+    assert_eq!(g.wires_into(images_of(j_id)).iter().map(|w| (w.from.clone(), w.v[0].num())).collect::<Vec<_>>(), vec![(result(other_id), 4.0), (end, 1.0)]);
+}
+
+#[test]
+fn the_end_of_a_branch_is_found_along_main_inputs() {
+    let layers = [layer("gaussian"), layer("median"), layer("sobel")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    // A line: from the channel, or from the middle, it ends at the last.
+    assert_eq!(g.end_from(&channel, &[]), end);
+    assert_eq!(g.end_from(&result(id(1)), &[]), end);
+    assert_eq!(g.end_from(&end, &[]), end);
+    // A box that reads it by a joining input doesn't count.
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(end.clone(), DataKind::Image, images_of(j_id)).unwrap();
+    assert_eq!(g.end_from(&channel, &[]), end);
+    // A fork: it stops, unless the list on screen goes one way.
+    let branch = boxed("despike");
+    let branch_id = branch.id;
+    g.add(branch);
+    g.connect(result(id(0)), DataKind::Image, image_of(branch_id)).unwrap();
+    assert_eq!(g.end_from(&channel, &[]), result(id(0)));
+    assert_eq!(g.end_from(&channel, &[id(1), id(2)]), end);
+    assert_eq!(g.end_from(&channel, &[branch_id]), result(branch_id));
+    assert_eq!(g.end_from(&channel, &[id(1), branch_id]), result(id(0)));
+    // A row that leaves by an output that isn't its first: the list on screen says so.
+    let layers = [layer("gaussian"), bragg_with_a_lattice(bragg::lattice_output(1)), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (g, channel, end) = listed(&layers);
+    assert_eq!(end, OutRef::new(id(2), "result"));
+    assert_eq!(g.end_from(&channel, &[]), OutRef::new(id(1), "result"));
+    assert_eq!(g.end_from(&channel, &[id(1), id(2)]), end);
+    // From the lattice, the line goes on to the last.
+    assert_eq!(g.end_from(&OutRef::new(id(1), "lattice1"), &[]), end);
+}
+
+#[test]
+fn boxes_are_laid_out_each_right_of_what_feeds_it() {
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(channel.node, "BF"), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(end, DataKind::Image, images_of(j_id)).unwrap();
+    g.tidy(&|_| [100.0, 50.0]);
+    let pos = |b: BoxId| g.node(b).unwrap().pos;
+    assert!(pos(channel.node)[0] < pos(id(0))[0] && pos(id(0))[0] < pos(id(1))[0] && pos(id(1))[0] < pos(j_id)[0]);
+    assert_eq!(pos(id(1))[0] - pos(id(0))[0], 170.0);
+    assert_eq!(pos(channel.node), [0.0, 0.0]);
+    for p in g.nodes() {
+        for q in g.nodes() {
+            assert!(p.id == q.id || p.pos != q.pos);
+        }
+    }
+    // More than 8 in a column go into a second.
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let ids: Vec<BoxId> = (0..10)
+        .map(|_| {
+            let n = boxed("gaussian");
+            let id = n.id;
+            g.add(n);
+            g.connect(OutRef::new(f, "HAADF"), DataKind::Image, image_of(id)).unwrap();
+            id
+        })
+        .collect();
+    g.tidy(&|n| if n.id == ids[0] { [160.0, 60.0] } else { [100.0, 50.0] });
+    let xs: Vec<f32> = ids.iter().map(|b| g.node(*b).unwrap().pos[0]).collect();
+    assert_eq!(xs.iter().filter(|x| **x == 170.0).count(), 8);
+    // The second column starts after the widest of the first.
+    assert_eq!(xs.iter().filter(|x| **x != 170.0).copied().collect::<Vec<_>>(), vec![170.0 + 160.0 + 70.0; 2]);
+    // The order of a column is kept.
+    assert_eq!(g.node(ids[0]).unwrap().pos[1], 0.0);
+    assert_eq!(g.node(ids[1]).unwrap().pos[1], 84.0);
+}
+
+#[test]
+fn a_wire_is_broken_when_its_output_is_not_there() {
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, _, _) = listed(&layers);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(id(0), "nowhere"), DataKind::Image, images_of(j_id)).unwrap();
+    let files = Named(vec![(1, vec!["HAADF", "BF"]), (2, vec!["Other"])]);
+    // The file's channel is there, the output a box doesn't have isn't.
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(1)))), vec![2]);
+    // Another file has not the channel: its wire is broken too.
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(2)))), vec![0, 2]);
+    // A file not read yet has no outputs: its wires are not drawn broken.
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(9)))), vec![2]);
+    assert_eq!(g.broken(&g.shapes(&files, None)), vec![2]);
+}
+
+#[test]
+fn a_place_on_the_canvas_changes_no_stamp_and_a_box_moved_makes_the_recipe_arranged() {
+    let (mut r, _, ids) = line();
+    let stamp = r.stamp();
+    assert!(!r.arranged());
+    r.arrange(|g| g.set_size(ids[0], 2));
+    assert!(!r.arranged());
+    r.tidy(&|_| [100.0, 50.0]);
+    assert!(!r.arranged());
+    r.arrange(|g| g.set_pos(ids[1], [300.0, -40.0]));
+    assert!(r.arranged());
+    assert_eq!(r.graph().node(ids[1]).unwrap().pos, [300.0, -40.0]);
+    assert_eq!(r.stamp(), stamp);
+    // A copy is as arranged as the original.
+    assert!(r.copied().arranged());
+    // A box put where it already was is not a move.
+    let (mut r, _, ids) = line();
+    let at = r.graph().node(ids[1]).unwrap().pos;
+    r.arrange(|g| g.set_pos(ids[1], at));
+    assert!(!r.arranged());
+}
+
+#[test]
+fn a_box_wired_after_a_channel_s_last_box_becomes_its_end() {
+    let (mut r, channel, ids) = line();
+    let end = result(ids[2]);
+    assert_eq!(r.end_of(&channel), Some(&end));
+    // Nothing changed: nothing happens, not even a new stamp.
+    let stamp = r.stamp();
+    r.settle_ends();
+    assert_eq!((r.end_of(&channel), r.stamp()), (Some(&end), stamp));
+    // A box inserted in the middle: the end is where it was.
+    r.edit(|g| g.insert_on(image_of(ids[1]), 0, boxed("despike")).unwrap());
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&end));
+    // A box appended: it is the end, and the picture follows.
+    r.show(Some(end.clone()));
+    let last = added(&mut r, boxed("bin"));
+    r.edit(|g| g.connect(end.clone(), DataKind::Image, image_of(last)).unwrap());
+    r.settle_ends();
+    assert_eq!((r.end_of(&channel), r.shown()), (Some(&result(last)), Some(&result(last))));
+    // A fork made after the end: it stays where it is.
+    let (a, b) = (added(&mut r, boxed("sobel")), added(&mut r, boxed("sobel")));
+    r.edit(|g| {
+        g.connect(result(last), DataKind::Image, image_of(a)).unwrap();
+        g.connect(result(last), DataKind::Image, image_of(b)).unwrap();
+    });
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&result(last)));
+    // One of the two taken off: the other is the end.
+    r.edit(|g| g.disconnect(image_of(b), 0));
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&result(a)));
+    // Its first wire taken off: the end goes back to where the channel's branch ends, the channel.
+    r.edit(|g| g.disconnect(image_of(ids[0]), 0));
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&channel));
+}
+
+#[test]
+fn a_recipe_is_lines_until_something_makes_it_a_graph() {
+    assert!(!Recipe::default().is_graph());
+    assert!(!Recipe::new(Graph::of_file(FileSpec::Follow).0).is_graph());
+    let (r, channels, layers) = recipe();
+    assert!(!r.is_graph());
+    let id = |i: usize| BoxId(layers[i].id);
+    let is_graph_after = |change: &dyn Fn(&mut Graph)| {
+        let mut c = r.clone();
+        c.edit(change);
+        c.is_graph()
+    };
+    // A branch, a box that joins, a box with nothing wired in, a second file.
+    assert!(is_graph_after(&|g| {
+        let n = boxed("despike");
+        let new = n.id;
+        g.add(n);
+        g.connect(result(id(0)), DataKind::Image, image_of(new)).unwrap();
+    }));
+    assert!(is_graph_after(&|g| g.add(join())));
+    assert!(is_graph_after(&|g| g.add(boxed("despike"))));
+    assert!(is_graph_after(&|g| g.add(Node::new(What::File(FileSpec::Follow), Vec::new()))));
+    assert!(is_graph_after(&|g| g.add(Node::new(What::File(FileSpec::Fixed(file(7))), Vec::new()))));
+    // A box with its main input unwired.
+    assert!(is_graph_after(&|g| g.disconnect(image_of(id(1)), 0)));
+    // Two lines from one channel.
+    assert!(is_graph_after(&|g| {
+        let n = boxed("despike");
+        let new = n.id;
+        g.add(n);
+        g.connect(channels[1].clone(), DataKind::Image, image_of(new)).unwrap();
+    }));
+    // A side wire from another channel; from the same line it is lines.
+    assert!(is_graph_after(&|g| g.connect(channels[1].clone(), DataKind::Image, second_of(id(2))).unwrap()));
+    assert!(!is_graph_after(&|g| g.connect(channels[0].clone(), DataKind::Image, second_of(id(2))).unwrap()));
+    assert!(!is_graph_after(&|g| g.connect(result(id(1)), DataKind::Image, second_of(id(2))).unwrap()));
+    // Delete what made it a graph and it is lines again.
+    let mut c = r.clone();
+    let j = added(&mut c, join());
+    assert!(c.is_graph());
+    c.remove(j);
+    assert!(!c.is_graph());
+}
+
+#[test]
+fn the_fft_filter_s_box_has_low_band_and_high_and_a_wire_on_band_breaks_when_keep_leaves_band_pass() {
+    let fft = layer("fft");
+    let (mut g, channel, _) = listed(&[fft.clone()]);
+    let id = BoxId(fft.id);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(id, "band"), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(OutRef::new(id, "high"), DataKind::Image, images_of(j_id)).unwrap();
+    let files = Named(vec![(1, vec!["HAADF"])]);
+    let outputs = |g: &Graph| g.shapes(&files, Some(&file(1))).into_iter().filter(|s| s.0.node == id).map(|s| (s.0.output, s.1.name)).collect::<Vec<_>>();
+    let named = |k: &[(&str, &str)]| k.iter().map(|k| (k.0.to_string(), k.1.to_string())).collect::<Vec<_>>();
+    // Band-pass: two cut-offs and three parts, and what was removed.
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("low", "Low"), ("band", "Band"), ("high", "High"), ("removed", "Removed")]));
+    assert!(g.broken(&g.shapes(&files, Some(&file(1)))).is_empty());
+    // Low-pass: one cut-off, two parts. The wire on Band is left, to an output that isn't there.
+    let mut v = g.node(id).unwrap().v.clone();
+    v[0] = Value::Choice(0);
+    g.set(id, v.clone());
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("low", "Low"), ("high", "High"), ("removed", "Removed")]));
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(1)))), vec![1]);
+    assert_eq!(g.wires()[1].from, OutRef::new(id, "band"));
+    // Band-pass again: the wire is there as it was.
+    v[0] = Value::Choice(2);
+    g.set(id, v);
+    assert!(g.broken(&g.shapes(&files, Some(&file(1)))).is_empty());
+    // A list with the filter's four settings of before has the one output.
+    let mut old = layer("fft").params;
+    old.truncate(4);
+    g.set(id, old);
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("removed", "Removed")]));
+    let _ = channel;
 }

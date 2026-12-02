@@ -92,6 +92,8 @@ pub struct Outputs {
     /// Each output: its choice, what is added to the file name for it (nothing for the first,
     /// which keeps the name chosen), and its name.
     pub each: Vec<(usize, String, String)>,
+    /// Save's "Each output" saves a file for each of them.
+    pub save_each: bool,
 }
 
 /// The finest spacing of a lattice given by its reciprocal basis, in pixels, if it has one.
@@ -163,10 +165,10 @@ pub fn links_due(layers: &[Layer], map: MapLevels) -> Vec<(usize, usize, Value)>
     out
 }
 
-/// The last layer switched on whose results can be saved one file each ([`Filter::outputs`]):
-/// its place in `layers`, and its outputs.
+/// The last layer switched on whose results are saved one file each ([`Filter::outputs`] with
+/// `save_each`): its place in `layers`, and its outputs.
 pub fn outputs_of(layers: &[Layer]) -> Option<(usize, Outputs)> {
-    layers.iter().enumerate().rev().filter(|(_, l)| l.on).find_map(|(i, l)| l.filter.outputs(&l.params).map(|o| (i, o)))
+    layers.iter().enumerate().rev().filter(|(_, l)| l.on).find_map(|(i, l)| l.filter.outputs(&l.params).filter(|o| o.save_each).map(|o| (i, o)))
 }
 
 /// A single-channel float image, shared without copying.
@@ -587,9 +589,15 @@ pub trait Filter: Send + Sync {
     /// Settings stored by an earlier version (a saved file's record of its filters, a remembered
     /// list), made into what they mean now.
     fn upgrade(&self, _v: &mut Params) {}
-    /// With these settings, results it can save one file each ("Each output" when saving).
+    /// With these settings, the outputs it has: a box of the graph has one for each, and with
+    /// `save_each` Save's "Each output" saves a file for each.
     fn outputs(&self, _v: &Params) -> Option<Outputs> {
         None
+    }
+    /// How many settings at the end a list saved by an earlier version may lack: they come back
+    /// at their defaults.
+    fn added_settings(&self) -> usize {
+        0
     }
     /// It is added from a view of its own rather than straight from the Add menu (Noise2Void is
     /// trained there first). Its menu item opens that view.
@@ -742,8 +750,9 @@ pub struct Registry {
     pub filters: Vec<Arc<dyn Filter>>,
 }
 
-/// Filters that had another name: the old name, the filter now, and its Method then.
-const OLD_NAMES: &[(&str, &str, usize)] = &[("wiener", "fourier_noise", 0), ("absf", "fourier_noise", 1)];
+/// Filters that had another name: the old name, the filter now, and its Method then, if it had
+/// one.
+const OLD_NAMES: &[(&str, &str, Option<usize>)] = &[("wiener", "fourier_noise", Some(0)), ("absf", "fourier_noise", Some(1)), ("mix", "channel_mix", None)];
 
 impl Registry {
     /// Every built-in filter, in Add-menu order. A new filter is one more line here.
@@ -787,7 +796,7 @@ impl Registry {
             return Some((f, Vec::new()));
         }
         let &(_, id, choice) = OLD_NAMES.iter().find(|o| o.0 == name)?;
-        Some((self.get(id)?, vec![(filters::FOURIER_METHOD, Value::Choice(choice))]))
+        Some((self.get(id)?, choice.map(|c| vec![(filters::FOURIER_METHOD, Value::Choice(c))]).unwrap_or_default()))
     }
     /// The id a filter has now, for an id or an older name.
     pub fn id_now(name: &str) -> &str {
@@ -997,7 +1006,7 @@ mod tests {
         for f in &Registry::builtin().filters {
             assert_eq!(f.renumbers(), (f.id() == "patch_pca").then_some(pca_layer::LEAVE_OUT_PARAM), "{}", f.id());
             assert_eq!(f.added_from_view(), f.id() == "noise2void", "{}", f.id());
-            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()), None, "{}: no outputs of its own by default", f.id());
+            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()).filter(|o| o.save_each), None, "{}: no outputs to save one file each by default", f.id());
         }
         assert_eq!(Value::Weights(vec![2.0, 0.0, 3.6, -1.0]).numbers(), vec![2, 4]);
     }

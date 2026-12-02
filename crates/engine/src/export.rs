@@ -1471,6 +1471,33 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_names_channel_mix_as_mix_comes_back_as_channel_mix() {
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, channels: vec!["A".into(), "B".into()], ..Default::default() };
+        let text = serde_json::json!({"recipe_version": 2, "layers": [
+            {"filter": "mix", "on": true, "settings": {"weights": {"weights": [0.25, 0.75]}}},
+        ]});
+        let layers = layers_of_recipe(&Recipe::from_json(&text).unwrap(), &reg, &info).unwrap();
+        assert_eq!((layers[0].filter.id(), layers[0].params.clone()), ("channel_mix", vec![LayerValue::Weights(vec![0.25, 0.75])]));
+    }
+
+    #[test]
+    fn a_record_of_the_fft_filter_from_before_its_output_was_a_setting_reads_back_at_the_result() {
+        let reg = Registry::builtin();
+        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+        let text = serde_json::json!({"recipe_version": 2, "layers": [
+            {"filter": "fft", "on": true, "settings": {"keep": {"choice": 1}, "sharpness": {"num": 3.0}}},
+        ]});
+        let layers = layers_of_recipe(&Recipe::from_json(&text).unwrap(), &reg, &info).unwrap();
+        let v = &layers[0].params;
+        assert_eq!((v.len(), v[0].choice(), v[1].num(), v[4].choice()), (5, 1, 3.0, 0));
+        // And the filter's record is written with its Output, which reads back as it was.
+        let (g, end) = Graph::of_list(crate::graph::FileSpec::Follow, "A", &layers);
+        let back = layers_of_recipe(&recipe_of(&g, &end, &info).unwrap(), &reg, &info).unwrap();
+        assert_eq!(back[0].params, layers[0].params);
+    }
+
+    #[test]
     fn a_strain_record_without_spots_takes_them_from_the_lattice_in_its_list() {
         use crate::lattice::LatticeKind;
         use crate::layers::bragg::{self, Object};

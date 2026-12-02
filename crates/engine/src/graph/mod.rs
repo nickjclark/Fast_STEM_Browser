@@ -7,6 +7,7 @@
 //! read through [`Files`]; [`OnDisk`] reads them from disk, with what the caller holds handed over.
 
 mod ask;
+mod boxes;
 mod data;
 mod def;
 mod disk;
@@ -20,6 +21,7 @@ mod list;
 mod tests;
 
 pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunStatus, Shown, Stats};
+pub use boxes::{Maths, Mix};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 pub use disk::{OnDisk, keys_for};

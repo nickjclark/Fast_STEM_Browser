@@ -487,7 +487,7 @@ impl Filter for Bragg {
         if each.len() == 1 || v.len() <= OUTPUT {
             return None;
         }
-        Some(Outputs { setting: OUTPUT, each })
+        Some(Outputs { setting: OUTPUT, each, save_each: true })
     }
     fn name(&self) -> &'static str {
         "FFT peak mask (Bragg)"

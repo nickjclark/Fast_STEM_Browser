@@ -641,3 +641,228 @@ fn a_run_of_every_frame_behind_a_box_that_asks_from_several_threads_is_made_once
     assert_eq!(image(&shown_at(&e, &b, &out(sum), 0)).data.to_vec(), by_hand);
     assert_eq!((doubled_log.lock().unwrap().len(), plus_log.lock().unwrap().len()), (1, 6));
 }
+
+/// Files held in memory that differ from pixel to pixel: each file's output by name, its size and
+/// its base value; the pixel at `at` is the base plus `at` taken modulo 977.
+struct Ramps(Vec<(u64, &'static str, usize, f32)>);
+
+fn ramp(base: f32, at: usize) -> f32 {
+    base + (at % 977) as f32
+}
+
+impl Files for Ramps {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let image = |&(_, name, w, _): &(u64, &'static str, usize, f32)| {
+            let info = ImageInfo { w, h: w, scale: Some(1.0), unit: "nm".into(), ..Default::default() };
+            (OutputDef { key: name.into(), name: name.into(), kind: DataKind::Image }, Shape::Image { info, frames: 1, values: Values::counts() })
+        };
+        self.0.iter().filter(|f| f.0 == file.key).map(image).collect()
+    }
+    fn image(&self, file: &FileId, output: &str, _: usize) -> Result<Plane, String> {
+        let f = self.0.iter().find(|f| f.0 == file.key && f.1 == output).ok_or("no such image")?;
+        Ok(Plane::new(f.2, f.2, (0..f.2 * f.2).map(|at| ramp(f.3, at)).collect()))
+    }
+}
+
+impl Built {
+    /// A Maths box doing operation `op`, with the inputs that are given wired.
+    fn maths(&mut self, op: usize, a: Option<&OutRef>, b: Option<&OutRef>) -> BoxId {
+        let node = Node::new(What::Box(Arc::new(Maths)), vec![Value::Choice(op)]);
+        let id = node.id;
+        self.graph.add(node);
+        for (from, input) in [(a, "a"), (b, "b")] {
+            if let Some(from) = from {
+                self.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input }).unwrap();
+            }
+        }
+        id
+    }
+}
+
+fn result_of(node: BoxId) -> OutRef {
+    OutRef::new(node, "result")
+}
+
+#[test]
+fn maths_does_each_operation_on_every_pixel_of_two_images_and_a_single_image_serves_every_frame() {
+    let (mut b, files) = movies(vec![(1, "A", 4, 10.0), (2, "B", 1, 0.0), (3, "C", 2, 7.0)]);
+    let e = engine();
+    let expect = |op: usize, x: f32, y: f32| match op {
+        0 => x + y,
+        1 => x - y,
+        2 => x * y,
+        _ if y == 0.0 => 0.0,
+        _ => x / y,
+    };
+    for op in 0..4 {
+        let m = b.maths(op, Some(&files[0]), Some(&files[1]));
+        let swapped = b.maths(op, Some(&files[1]), Some(&files[2]));
+        for k in 0..4 {
+            // B has pixel 0 at zero, so Divide meets a division by zero.
+            let want: Vec<f32> = (0..SIDE * SIDE).map(|at| expect(op, pixel(10.0, k, at), pixel(0.0, 0, at))).collect();
+            assert_eq!(image(&shown_at(&e, &b, &result_of(m), k)).data.to_vec(), want, "operation {op}, frame {k}");
+            let want: Vec<f32> = (0..SIDE * SIDE).map(|at| expect(op, pixel(0.0, 0, at), pixel(7.0, k.min(1), at))).collect();
+            assert_eq!(image(&shown_at(&e, &b, &result_of(swapped), k)).data.to_vec(), want, "operation {op}, single image first, frame {k}");
+        }
+        // A series and a single image: as many frames as the series has.
+        let shapes = b.graph.shapes(&*b.files, None);
+        assert!(shapes.iter().any(|s| s.0 == result_of(m) && matches!(s.2, Shape::Image { frames: 4, .. })));
+    }
+}
+
+#[test]
+fn maths_with_an_input_unwired_is_absent_and_with_two_sizes_fails() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0), (2, "B", 32, 2.0)]);
+    let (a, small) = (OutRef::new(files[0], "A"), OutRef::new(files[1], "B"));
+    let (no_b, no_a, apart) = (b.maths(0, Some(&a), None), b.maths(0, None, Some(&a)), b.maths(1, Some(&a), Some(&small)));
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(result_of(no_b)), Asked::Output(result_of(no_a)), Asked::Output(result_of(apart))], None));
+    let r = wait(&e, all_full(3));
+    assert_eq!(absent(&r.shown[0]), Some(&Absent::NoInput { because: no_b }));
+    assert_eq!(absent(&r.shown[1]), Some(&Absent::NoInput { because: no_a }));
+    assert_eq!(absent(&r.shown[2]), Some(&Absent::Failed("sizes differ".into())));
+}
+
+#[test]
+fn maths_on_the_part_on_screen_gives_the_pixels_the_finished_result_has_there() {
+    const W: usize = 2048;
+    let mut graph = Graph::default();
+    let (fa, fb) = (Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new()), Node::new(What::File(FileSpec::Fixed(FileId { key: 2, path: PathBuf::new(), version: 0 })), Vec::new()));
+    let (a, c) = (OutRef::new(fa.id, "A"), OutRef::new(fb.id, "B"));
+    graph.add(fa);
+    graph.add(fb);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 10.0), (2, "B", W, 3.0)])) };
+    let m = b.maths(1, Some(&a), Some(&c));
+    let e = engine();
+    let mut r = b.request(vec![Asked::Output(result_of(m))], Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 }));
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step == 1 && q.w < W, "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = image(&full.shown[0]);
+    assert_eq!((f.w, f.part.rect), (W, [0, 0, W, W]));
+    let [x0, y0, x1, y1] = q.part.rect;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            assert_eq!(q.data[(y - y0) * q.w + (x - x0)], f.data[y * W + x]);
+        }
+    }
+    assert_eq!(f.data[W + 5], ramp(10.0, W + 5) - ramp(3.0, W + 5));
+}
+
+impl Built {
+    /// A Mix box (Normalise as given) with every output of `from` wired into it.
+    fn mix_of(&mut self, normalise: bool, from: &[OutRef]) -> BoxId {
+        let node = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(normalise as usize)]);
+        let id = node.id;
+        self.graph.add(node);
+        for f in from {
+            self.graph.connect(f.clone(), DataKind::Image, InRef { node: id, input: "in" }).unwrap();
+        }
+        id
+    }
+}
+
+#[test]
+fn a_mix_on_its_own_range_is_worked_out_from_all_of_an_image_and_on_a_range_by_hand_from_the_part_on_screen() {
+    const W: usize = 2048;
+    let mut graph = Graph::default();
+    let (fa, fb) = (Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new()), Node::new(What::File(FileSpec::Fixed(FileId { key: 2, path: PathBuf::new(), version: 0 })), Vec::new()));
+    let (a, c) = (OutRef::new(fa.id, "A"), OutRef::new(fb.id, "B"));
+    graph.add(fa);
+    graph.add(fb);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 10.0), (2, "B", W, 40000.0)])) };
+    let auto = b.mix_of(true, &[a.clone(), c.clone()]);
+    let by_hand = b.mix_of(true, &[a.clone(), c.clone()]);
+    let to = InRef { node: by_hand, input: "in" };
+    b.graph.set_wire(to, 0, vec![Value::Num(1.0), Value::Choice(0), Value::Num(10.0), Value::Num(986.0)]);
+    b.graph.set_wire(to, 1, vec![Value::Num(1.0), Value::Choice(0), Value::Num(40000.0), Value::Num(40976.0)]);
+    let e = engine();
+    let on_screen = || Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 });
+    // Auto: the whole of the image, reduced, comes first, as a range from the part on screen would be wrong.
+    let mut r = b.request(vec![Asked::Output(result_of(auto))], on_screen());
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step >= 2 && q.part.rect == [0, 0, W, W], "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = image(&full.shown[0]);
+    assert_eq!((f.w, f.part.step), (W, 1));
+    // The reduced result is within 2 per cent of the finished one: by their means, against the range of the finished one.
+    let mean = |d: &[f32]| d.iter().map(|x| *x as f64).sum::<f64>() / d.len() as f64;
+    let (lo, hi) = f.data.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    assert!((mean(&q.data) - mean(&f.data)).abs() < 0.02 * (hi - lo) as f64, "{} against {}", mean(&q.data), mean(&f.data));
+    // Ranges by hand: the part on screen, at full size, with the finished result's own pixels.
+    let mut r = b.request(vec![Asked::Output(result_of(by_hand))], on_screen());
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = image(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step == 1 && q.w < W && q.part.rect[0] <= 500 && q.part.rect[2] >= 600, "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = image(&full.shown[0]);
+    let [x0, y0, x1, y1] = q.part.rect;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            assert_eq!(q.data[(y - y0) * q.w + (x - x0)], f.data[y * W + x]);
+        }
+    }
+}
+
+#[test]
+fn a_mix_s_wires_keep_their_own_settings_when_one_is_taken_off_or_two_are_swapped() {
+    let (mut b, files) = Built::new(vec![(1, "A", 8, 1.0), (1, "B", 8, 2.0), (1, "C", 8, 3.0)]);
+    let (a, c, d) = (OutRef::new(files[0], "A"), OutRef::new(files[0], "B"), OutRef::new(files[0], "C"));
+    let mix = b.mix_of(false, &[a.clone(), c.clone(), d.clone()]);
+    let to = InRef { node: mix, input: "in" };
+    for (place, weight) in [(0, 10.0), (1, 20.0), (2, 30.0)] {
+        b.graph.set_wire(to, place, vec![Value::Num(weight), Value::Choice(0), Value::Num(f64::NAN), Value::Num(f64::NAN)]);
+    }
+    let weights = |g: &Graph| g.wires_into(to).iter().map(|w| (w.from.output.clone(), w.v[0].num())).collect::<Vec<_>>();
+    b.graph.reorder(to, 0, 2);
+    assert_eq!(weights(&b.graph), vec![("B".to_string(), 20.0), ("C".to_string(), 30.0), ("A".to_string(), 10.0)]);
+    b.graph.disconnect(to, 1);
+    assert_eq!(weights(&b.graph), vec![("B".to_string(), 20.0), ("A".to_string(), 10.0)]);
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(result_of(mix))], None));
+    assert_eq!(value(&wait(&e, all_full(1)).shown[0]), 20.0 * 2.0 + 10.0 * 1.0);
+}
+
+#[test]
+fn the_fft_filter_s_parts_and_what_it_removed_are_worked_out_from_one_box() {
+    const W: usize = 64;
+    let mut graph = Graph::default();
+    let file = Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new());
+    let a = OutRef::new(file.id, "A");
+    graph.add(file);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 10.0)])) };
+    let def = Boxes::builtin().get("fft").unwrap();
+    let mut v: Params = def.params(&[]).into_iter().map(|d| d.default).collect();
+    v[0] = Value::Choice(2);
+    v[2] = Value::Num(4.0);
+    v[3] = Value::Num(16.0);
+    let node = Node::new(What::Box(def), v);
+    let id = node.id;
+    b.graph.add(node);
+    b.graph.connect(a, DataKind::Image, InRef { node: id, input: "image" }).unwrap();
+    let e = engine();
+    let asks = ["result", "low", "band", "high", REMOVED].map(|k| Asked::Output(OutRef::new(id, k))).to_vec();
+    e.submit(b.request(asks, None));
+    let r = wait(&e, all_full(5));
+    let [result, low, band, high, removed] = [0, 1, 2, 3, 4].map(|k| image(&r.shown[k]).data.to_vec());
+    let input: Vec<f32> = (0..W * W).map(|at| ramp(10.0, at)).collect();
+    let range = 976.0f32;
+    for k in 0..W * W {
+        assert!((low[k] + band[k] + high[k] - input[k]).abs() < 1e-5 * range, "pixel {k}");
+        // What it removed is the input less the result.
+        assert!((removed[k] - (input[k] - result[k])).abs() < 1e-5 * range, "pixel {k}");
+    }
+    assert_ne!(low, high);
+    // The result is the filter's, whichever other parts are asked for.
+    let alone = Asked::Output(OutRef::new(id, "result"));
+    e.submit(b.request(vec![alone], None));
+    assert_eq!(image(&wait(&e, all_full(1)).shown[0]).data.to_vec(), result);
+}

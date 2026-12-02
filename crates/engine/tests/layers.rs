@@ -643,7 +643,7 @@ fn the_fake_slow_layer_is_not_in_the_add_menu() {
     let r = Registry::builtin();
     assert!(r.filters.iter().all(|f| f.id() != "fake_slow"));
     assert_eq!(r.filters.iter().filter(|f| f.slow()).map(|f| f.id()).collect::<Vec<_>>(), ["patch_pca"]);
-    for id in ["gaussian", "median", "nlm", "fft", "mains", "fourier_noise", "local_wiener", "bragg", "flatten", "scanlines", "despike", "clahe", "sobel", "entropy", "mix"] {
+    for id in ["gaussian", "median", "nlm", "fft", "mains", "fourier_noise", "local_wiener", "bragg", "flatten", "scanlines", "despike", "clahe", "sobel", "entropy", "channel_mix"] {
         assert!(r.get(id).is_some(), "{id}");
     }
 }
@@ -904,6 +904,11 @@ fn old_filter_names_still_give_their_filter() {
     assert!(reg.by_name("gaussian").unwrap().1.is_empty());
     assert!(reg.by_name("no_such_filter").is_none());
     assert_eq!(Registry::id_now("absf"), "fourier_noise");
+    // Channel mix was called mix: it comes back by that name, with no setting of its own.
+    let (f, set) = reg.by_name("mix").unwrap();
+    assert_eq!((f.id(), set.is_empty()), ("channel_mix", true));
+    assert!(reg.get("mix").is_none());
+    assert_eq!(Registry::id_now("mix"), "channel_mix");
     assert_eq!(Registry::id_now("median"), "median");
 }
 #[test]
