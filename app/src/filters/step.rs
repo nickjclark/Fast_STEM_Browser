@@ -401,7 +401,12 @@ impl App {
                 }
             }
         }
-        while let Some(r) = p.answer() {
+        while let Some((got, nothing)) = p.answered_by_engine() {
+            if let Some(plain) = nothing {
+                p.waiting_full = false;
+                p.answered = Some(plain);
+            }
+            let Some(r) = got else { continue };
             if r.source == id && r.version == s.version && active > 0 {
                 // The window has just computed this frame: the background run needn't.
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {

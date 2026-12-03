@@ -621,18 +621,22 @@ impl LayerPanel {
 
     /// The engine's newest results since the last call, if they answer a request still kept and
     /// its list's result is there.
-    pub(super) fn answer(&mut self) -> Option<Arrived> {
+    #[cfg(test)]
+    pub(super) fn answer(&self) -> Option<Arrived> {
+        self.answered_by_engine()?.0
+    }
+
+    /// As [`LayerPanel::answer`], and with it, when the list's result is not a picture (a box that
+    /// has not been run, one that failed, a scan), what the request is identified by: there is
+    /// nothing more to wait for.
+    pub(super) fn answered_by_engine(&self) -> Option<(Option<Arrived>, Option<u64>)> {
         let r = self.engine.poll()?;
-        let plain = self.sent.iter().find(|s| s.content == r.content)?.plain;
-        // A list's result that is not a picture (a box that has not been run, one that failed, a
-        // scan) is answered: there is nothing more to wait for.
-        let absent = r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_))));
-        let got = self.sent.iter().find(|s| s.content == r.content).and_then(|sent| arrived(sent, r));
-        if got.is_none() && absent {
-            self.waiting_full = false;
-            self.answered = Some(plain);
-        }
-        got
+        let sent = self.sent.iter().find(|s| s.content == r.content)?;
+        let plain = sent.plain;
+        let absent = r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_)))));
+        let got = arrived(sent, r);
+        let nothing = got.is_none() && absent;
+        Some((got, nothing.then_some(plain)))
     }
 
     /// The key a full-size result of this image's list carries right now, counting how far its

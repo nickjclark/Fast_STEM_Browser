@@ -464,6 +464,27 @@ fn box_steps() -> Vec<Act> {
             let Some(l) = a.layers.result_pixels() else { return false };
             tool(a) == Some(com) && a.layers.bar_id() == Some(com) && !a.layers.bar_is_detector(file, com) && (l.meta.w, l.meta.h) == (dims[1], dims[0]) && l.data.iter().all(|v| v.is_finite()) && spread(&l.data) > 0.0
         }),
+        // 4D filters, from the first detector: put between the scan and the detector.
+        Do(|a, _, _| {
+            if let Some(d) = box_of(a, "virtual_detector") {
+                a.layers.select_quietly(d.0);
+            }
+        }),
+        Wait(8),
+        Do(|a, _, _| {
+            a.add_box_named("prepare");
+        }),
+        Wait(20),
+        Settled,
+        Wait(30),
+        Settled,
+        Check("4D filters added from the menu go under the first detector, and the 4D view stays", |a, _| {
+            let (Some(file), Some(prepare), Some(detector)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "prepare"), box_of(a, "virtual_detector")) else { return false };
+            let Some(r) = a.layers.recipe(file) else { return false };
+            let g = r.graph();
+            let reads = g.main_in(detector).and_then(|i| g.wires_into(i).first().map(|w| w.from.node));
+            a.fourd_on() && reads == Some(prepare) && picture(a).is_some_and(|p| p.iter().all(|v| v.is_finite()))
+        }),
         // SSB, from the first detector too, with a convergence angle typed in.
         Do(|a, _, _| {
             if let Some(d) = box_of(a, "virtual_detector") {
