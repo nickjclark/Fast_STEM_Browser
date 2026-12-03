@@ -236,6 +236,8 @@ pub(crate) enum CanvasEvent {
     SecondOutput(OutRef),
     /// Add Compare, from the menu of a box while two are compared.
     AddCompare,
+    /// Find file…, from the menu of a second file's box or a Noise2Void box that says its file is not found.
+    FindFile(BoxId),
     /// A box was dragged to this place.
     Moved(BoxId, [f32; 2]),
     /// Selected boxes were dragged together: each is now at its place.
@@ -1244,6 +1246,15 @@ impl Canvas {
                 }
                 if ui.add_enabled(n.size < most, egui::Button::new("Larger")).clicked() {
                     events.push(CanvasEvent::Size(id, n.size + 1));
+                    ui.close();
+                }
+                let lost = match &n.what {
+                    What::File(FileSpec::Fixed(_)) => !gives_outputs(input, id),
+                    What::Box(def) => def.as_filter().is_some_and(|f| f.file_lost()),
+                    _ => false,
+                };
+                if lost && ui.button("Find file…").clicked() {
+                    events.push(CanvasEvent::FindFile(id));
                     ui.close();
                 }
                 if input.second.is_some() && ui.button("Add Compare").clicked() {

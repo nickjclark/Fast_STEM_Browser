@@ -66,18 +66,19 @@ pub(crate) fn recipe_from(raw: &Json) -> Option<Recipe> {
     Recipe::from_json(&raw["recipe"], &Boxes::builtin(), &hooks).ok()
 }
 
-/// A filters file: the file's whole recipe and the file it was made on, as text. A Noise2Void box's
-/// model is named by its reference (`Filter::model_ref`), as the remembered filters name it.
-pub(crate) fn filters_text(r: &Recipe, made_on: Option<&MadeOn>) -> String {
+/// A filters file: the file's whole recipe and the file it was made on. A Noise2Void box's model is
+/// named by its reference (`Filter::model_ref`), as the remembered filters name it.
+pub(crate) fn filters_json(r: &Recipe, made_on: Option<&MadeOn>) -> Json {
     let hooks = Hooks { model_from: &model_from, list: None };
-    serde_json::to_string_pretty(&r.to_filters_json(&hooks, fsb_save::software(), made_on)).unwrap_or_default() + "
-"
+    r.to_filters_json(&hooks, fsb_save::software(), made_on)
 }
 
 /// The filters in a filters file's text, or why it is refused. A list of filters from a saved file
-/// is read as a line on the channel `channel` of an image of `info`.
-pub(crate) fn filters_from(text: &str, info: &fsb_engine::layers::ImageInfo, channel: &str) -> Result<Recipe, Load> {
-    let raw: Json = serde_json::from_str(text).map_err(|_| Load::NotFilters)?;
+/// is read as a line on the channel `channel` of an image of `info`. A second file or model is
+/// looked for where `places` says (the filters file's folder, the image on screen's folder).
+pub(crate) fn filters_from(text: &str, info: &fsb_engine::layers::ImageInfo, channel: &str, places: (Option<&Path>, Option<&Path>)) -> Result<Recipe, Load> {
+    let mut raw: Json = serde_json::from_str(text).map_err(|_| Load::NotFilters)?;
+    super::places::found(&mut raw, places.0, places.1);
     let reg = fsb_engine::layers::Registry::builtin();
     let hooks = Hooks { model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
     Recipe::from_json(&raw, &Boxes::builtin(), &hooks)

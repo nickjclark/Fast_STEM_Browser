@@ -2119,7 +2119,7 @@ mod tests {
         let file = FileId { key: 1, path: PathBuf::from("a.emd"), version: 0 };
         let made = p.made_on(&file, "a.emd", &info, 1);
         assert!(made.is_some());
-        (crate::filters::saved::filters_text(p.recipe(1).unwrap(), made.as_ref()), info)
+        (serde_json::to_string(&crate::filters::saved::filters_json(p.recipe(1).unwrap(), made.as_ref())).unwrap(), info)
     }
 
     fn radius(p: &LayerPanel, file: u64) -> f64 {
@@ -2128,7 +2128,7 @@ mod tests {
     }
 
     fn read_filters(text: &str, info: &ImageInfo) -> Recipe {
-        crate::filters::saved::filters_from(text, info, "HAADF").unwrap()
+        crate::filters::saved::filters_from(text, info, "HAADF", (None, None)).unwrap()
     }
 
     #[test]
@@ -2206,8 +2206,8 @@ mod tests {
         assert_eq!(p.recipe(2).unwrap().fingerprint(), before);
         // Newer, and not filters: refused as it is read.
         j["graph_version"] = serde_json::json!(99);
-        assert_eq!(crate::filters::saved::filters_from(&j.to_string(), &info, "HAADF").err().unwrap().to_string(), "Saved by a newer version");
-        assert_eq!(crate::filters::saved::filters_from("[1, 2", &info, "HAADF").err().unwrap().to_string(), "Not a filters file");
-        assert_eq!(crate::filters::saved::filters_from("{\"a\": 1}", &info, "HAADF").err().unwrap().to_string(), "Not a filters file");
+        assert_eq!(crate::filters::saved::filters_from(&j.to_string(), &info, "HAADF", (None, None)).err().unwrap().to_string(), "Saved by a newer version");
+        assert_eq!(crate::filters::saved::filters_from("[1, 2", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
+        assert_eq!(crate::filters::saved::filters_from("{\"a\": 1}", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
     }
 }
