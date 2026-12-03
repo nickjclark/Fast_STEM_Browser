@@ -151,6 +151,7 @@ impl App {
 /// one, every box is, enabled by what `image` (the image on screen) would bring.
 fn offered(defs: &[Arc<dyn BoxDef>], wire: Option<Option<&Shape>>, image: Option<&Shape>) -> Vec<Entry> {
     defs.iter()
+        .filter(|d| d.as_filter().is_none_or(|f| f.offered()))
         .filter_map(|d| {
             let inputs = d.inputs();
             let mut feeds = vec![Vec::new(); inputs.len()];
@@ -196,8 +197,8 @@ mod tests {
         let names = |from: Option<Option<&Shape>>| offered(&defs, from, None).into_iter().map(|e| e.0.id()).collect::<Vec<_>>();
         // An image: every box takes it, the Mix and Maths among them.
         let all = names(Some(Some(&shape)));
-        assert_eq!(all.len(), defs.len());
-        assert!(all.contains(&"mix") && all.contains(&"maths") && all.contains(&"gaussian"));
+        assert_eq!(all.len(), defs.iter().filter(|d| d.as_filter().is_none_or(|f| f.offered())).count());
+        assert!(!all.contains(&"channel_mix") && all.contains(&"mix") && all.contains(&"maths") && all.contains(&"gaussian"));
         // Something no box takes: none, and none for an output that is not there.
         assert!(names(Some(Some(&Shape::Unknown(DataKind::Spectrum)))).is_empty());
         assert!(names(Some(None)).is_empty());
@@ -208,7 +209,7 @@ mod tests {
         let defs = Boxes::builtin().defs;
         let shape = image();
         let all = offered(&defs, None, Some(&shape));
-        assert_eq!(all.len(), defs.len());
+        assert_eq!(all.len(), defs.iter().filter(|d| d.id() != "channel_mix").count());
         // The same image, as a filter's own check sees it.
         for (d, on) in &all {
             // Frames is offered for a series only, and this image is a single one.

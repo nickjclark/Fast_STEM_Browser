@@ -65,7 +65,7 @@ impl BoxDef for Mix {
     fn inputs(&self) -> Vec<InputDef> {
         let any = Kind::Auto { min: -1e12, max: 1e12, log: false, int: false, unit: Unit::None };
         let per_wire = vec![
-            ParamDef { label: "Weight", kind: Kind::Num { min: 0.0, max: 100.0, log: false, int: false, unit: Unit::None }, default: Value::Num(1.0), show_if: None },
+            ParamDef { label: "Weight", kind: Kind::Num { min: 0.0, max: 100.0, log: true, int: false, unit: Unit::None }, default: Value::Num(1.0), show_if: None },
             ParamDef { label: "Invert", kind: Kind::Choice(&["Off", "On"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Low", kind: any.clone(), default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "High", kind: any, default: Value::Num(f64::NAN), show_if: None },

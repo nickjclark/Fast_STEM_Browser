@@ -556,7 +556,6 @@ impl App {
 
     fn save_windows(&mut self, ctx: &egui::Context) {
         self.close_question(ctx);
-        self.save_box_window(ctx);
         let p = self.pal;
         // The options.
         if let Some(mut d) = self.save.dialog.take() {

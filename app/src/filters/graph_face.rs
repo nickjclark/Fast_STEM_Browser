@@ -22,7 +22,7 @@ pub(super) fn leaves_by(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: Bo
 
 /// What each input of a box has wired in: the shape of each wire's output (unknown if the output is
 /// not among `shapes`) and the wire's own settings.
-fn feeds_of(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: BoxId, def: &Arc<dyn BoxDef>) -> Vec<Vec<Feed>> {
+pub(super) fn feeds_of(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: BoxId, def: &Arc<dyn BoxDef>) -> Vec<Vec<Feed>> {
     def.inputs()
         .iter()
         .map(|i| g.wires_into(InRef { node: id, input: i.key }).iter().map(|w| Feed { shape: shapes.iter().find(|s| s.0 == w.from).map_or(Shape::Unknown(i.kind), |s| s.2.clone()), v: w.v.clone() }).collect())

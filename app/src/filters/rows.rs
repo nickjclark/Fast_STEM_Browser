@@ -12,6 +12,7 @@ use fsb_engine::graph::BoxId;
 use fsb_engine::layers::{Filter, ImageInfo, ParamDef, Params};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
+use super::box_settings::PlainBox;
 use super::{ORIGINAL, Show, Touched, draw_eye};
 use crate::column::{Dir, triangle};
 use crate::routing::click_row;
@@ -278,7 +279,7 @@ impl App {
     /// changes that filter only: the selection and the views stay as they are. Gives the area
     /// they take, as the drawing's own coordinates have it.
     pub(super) fn open_row(&mut self, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
-        let mut o = self.layers.box_at(file, id)?;
+        let Some(mut o) = self.layers.box_at(file, id) else { return self.open_plain_row(ui, file, id, left) };
         let show = if o.has_more() { Show::Main } else { Show::All };
         let on_box = ui.ctx().layer_transform_to_global(ui.layer_id()).is_some();
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
@@ -294,6 +295,15 @@ impl App {
             t
         });
         self.apply_settings(&o, inner.inner);
+        Some(inner.response.rect)
+    }
+
+    /// A box that is not a filter, opened out: its settings, a line for each wire that has settings,
+    /// and for a box that saves the ending of its file's name.
+    fn open_plain_row(&mut self, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
+        let PlainBox { def, mut vals, feeds } = self.layers.plain_box(file, id)?;
+        let p = self.pal;
+        let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| self.layers.box_controls(ui, &p, file, id, &def, &feeds, &mut vals));
         Some(inner.response.rect)
     }
 
