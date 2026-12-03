@@ -1044,7 +1044,7 @@ mod tests {
             let stats = Stats { sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
             let shown = Shown { picture: 0, ask: 0, key: 77, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 };
             let results = Results { content: 0, shown: vec![shown], boxes: Vec::new(), reading: Vec::new(), ms: 0.0, at: std::time::Instant::now() };
-            arrived(&Sent { content: 0, plain: 0, src, rows, probe: None }, results).unwrap()
+            arrived(&Sent { content: 0, plain: 0, src, rows, probe: None, data_of: None }, results).unwrap()
         }
 
         #[test]

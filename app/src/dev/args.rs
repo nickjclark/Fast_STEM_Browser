@@ -31,6 +31,8 @@ pub(crate) struct DevArgs {
     pub(crate) bench_4d: Option<PathBuf>,
     /// Test run: the 4D view played with pointer and key events, its checks written to this file.
     pub(crate) check_4d: Option<PathBuf>,
+    /// Test run: the spectrum view played with pointer and key events, its checks written to this file.
+    pub(crate) check_spectrum: Option<PathBuf>,
     /// Save once to this file through the normal save code, then quit (for tests).
     pub(crate) save_to: Option<PathBuf>,
     pub(crate) save_original: bool,
@@ -42,12 +44,12 @@ pub(crate) struct DevArgs {
 impl DevArgs {
     /// A test or benchmark run, which must not use the person's saved settings.
     pub(crate) fn scripted(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.check_4d.is_some() || self.save_to.is_some() || self.shot.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.check_4d.is_some() || self.check_spectrum.is_some() || self.save_to.is_some() || self.shot.is_some()
     }
 
     /// A run that needs a folder or file to open.
     pub(crate) fn needs_file(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.check_4d.is_some() || self.save_to.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.check_4d.is_some() || self.check_spectrum.is_some() || self.save_to.is_some()
     }
 
     /// A timing run, which measures real frame times rather than the monitor's refresh.
@@ -95,6 +97,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--bench-layers" => d.bench_layers = path(),
         "--bench-graph" => d.bench_graph = path(),
         "--check-4d" => d.check_4d = path(),
+        "--check-spectrum" => d.check_spectrum = path(),
         "--graph-window" => d.graph_window = true,
         "--graph-demo" => d.graph_demo = Some(next.to_string()),
         "--bench-video" => d.bench_video = path(),

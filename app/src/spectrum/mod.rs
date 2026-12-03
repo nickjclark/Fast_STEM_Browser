@@ -1,34 +1,35 @@
-//! Spectrum images in the window (EELS and EDS from Velox, EELS from DM). A file holding one opens
-//! in the spectrum view, which takes the main area as the 4D view does: the spectrum on the left,
-//! the image on the right. The image is an energy window's (each spectrum's total until a window
-//! is dragged), shown as the file's image, so saving, measuring and the filters work on it as on
-//! any image.
+//! The spectrum view in the window. A spectrum image picked in the channel list shows as the
+//! picture of an Energy window: the spectrum on the left, the image on the right. The image is
+//! made by the engine from the file's graph, like any other picture; the pane on the left is the
+//! spectrum image's own spectrum, and the window drawn on it is the settings of the Energy window
+//! box that makes the picture (or the one whose Edit energy window was pressed).
 //!
 //! - On the image: the pointer shows that position's spectrum; a click keeps it; a drag sums a
 //!   rectangle's spectra. Sum (top right of the spectrum) goes back to the whole image's.
-//! - On the spectrum: a drag makes an energy window (or moves or resizes the one there), and the
-//!   image follows it live. With an energy table (`EnergyIndex`) that has had to skip channels,
-//!   the window's edges snap to stored channels while dragging and the exact image is made once
-//!   it is let go. Wheel zooms the energy axis; double-click shows all of it.
-//! - PCA or NMF on the whole scan or the rectangle picked, over every channel or the energy
-//!   window: each component's map and spectrum in a strip under the panes (with PCA's scree
-//!   plot); Rebuild from n puts the cube rebuilt from n components in place of the data.
+//! - On the spectrum: a drag makes an energy window (or moves or resizes the one there) by writing
+//!   the box's From and To, one step of Undo a drag, and the image follows through the engine:
+//!   a quick picture while the drag goes on, the exact one when it is let go. Wheel zooms the
+//!   energy axis; double-click shows all of it.
 //!
-//! The data side (the file's list, the cube read and the one rebuilt, sums, windows, PCA and NMF,
-//! and what goes stale) is `fsb_engine::spectrum::session`; this file draws it and takes the input,
-//! in the frame `picture/side_view.rs` lays out.
+//! The spectrum image itself arrives with the engine's results for the picture
+//! (`filters::asking::ScanNow`); the sums are made off the window's thread (`Picks`). The window
+//! keeps only how you look: the zoom of the energy axis, Log, and the positions picked.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use fsb_engine::fourd::reduce::Method;
-use fsb_engine::loader::{Loaded, loaded_from};
-use fsb_engine::spectrum::session::{Comps, MOST_COMPS, Session};
-use fsb_engine::spectrum::{self as sp, LossKind};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use fsb_engine::graph::{BoxId, OutRef};
+use fsb_engine::layers::{Params, Value};
+use fsb_engine::spectrum::boxes::EnergyWindow;
+use fsb_engine::spectrum::picks::Picks;
+use fsb_engine::spectrum::{self as sp, EelsSignal, EnergyAxis, LossKind};
 
 use crate::App;
 use crate::axis::{self, Spacing};
 use crate::picture::pane::PanZoom;
+
+#[cfg(feature = "dev")]
+pub(crate) mod script;
 
 /// What a drag on the spectrum is doing: making a window from an energy, moving the window (by
 /// the energy grabbed), or moving one edge.
@@ -42,30 +43,40 @@ enum PlotDrag {
 
 #[derive(Default)]
 pub(crate) struct SpecUi {
-    /// The file shown in the spectrum view, and its image as read (for its description).
-    key: Option<u64>,
-    base: Option<Arc<Loaded>>,
-    /// Switched off by choosing Images: files open as images until a spectrum image is chosen.
-    pub off: bool,
-    /// The file's spectrum images, the data and the work on them.
-    pub s: Session,
+    /// The file and spectrum image the pane was last of.
+    of: Option<(u64, OutRef)>,
+    /// The spectrum image the picks and Log were last set for.
+    sig: std::sync::Weak<EelsSignal>,
+    picks: Picks,
+    /// Scan positions picked on the image; `None` for the whole image.
+    pick: Option<sp::Rect>,
+    /// The position under the pointer.
+    pub hover: Option<[usize; 2]>,
     scan_drag: Option<Vec2>,
     /// The spectrum pane's energy range shown, `None` for all; counts on a log scale.
     view: Option<(f64, f64)>,
     pub log: bool,
     plot_drag: Option<PlotDrag>,
-    version: u64,
-    /// The components' maps as pictures for the strip, and the components they are of.
-    comp_tex: Option<(std::sync::Weak<Comps>, Vec<egui::TextureHandle>)>,
-    /// Whether the right column was open before, to put back after.
-    col_was: Option<bool>,
 }
 
-impl SpecUi {
-    /// The file this is for is `s`'s, and a spectrum image is read.
-    pub(crate) fn shows(&self, s: &Loaded) -> bool {
-        self.key == Some(s.key) && self.s.sig.is_some()
+/// The energy window a box's settings stand for: both ends Auto is none, one Auto runs to that end
+/// of the axis.
+fn window_of(v: &Params, e: &EnergyAxis) -> Option<(f64, f64)> {
+    let at = |i: usize| v.get(i).map_or(f64::NAN, |x| x.num());
+    let (a, b) = (at(EnergyWindow::FROM), at(EnergyWindow::TO));
+    if a.is_nan() && b.is_nan() {
+        return None;
     }
+    Some((if a.is_nan() { e.offset } else { a }, if b.is_nan() { e.end() } else { b }))
+}
+
+/// Settings with the window `w`, or Auto at both ends for none.
+fn with_window(v: &Params, w: Option<(f64, f64)>) -> Params {
+    let mut v = v.clone();
+    let (a, b) = w.unwrap_or((f64::NAN, f64::NAN));
+    v[EnergyWindow::FROM] = Value::Num(a);
+    v[EnergyWindow::TO] = Value::Num(b);
+    v
 }
 
 /// Counts for an axis label: short, with k and M.
@@ -90,133 +101,88 @@ fn cells(a: Vec2, b: Vec2, nx: usize, ny: usize) -> sp::Rect {
     sp::Rect { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }
 }
 
-/// Whether a loaded image is a file's that holds spectrum images.
-pub(crate) fn has_spectra(l: &Loaded) -> bool {
-    !l.meta.spectra.is_empty() && !crate::fourd::is_4d(l)
-}
-
 impl App {
-    /// Nothing is being read or made for the spectrum view (for `--screenshot`).
+    /// The spectrum image the pane is of, once the engine has sent it.
+    fn spectrum_signal(&self) -> Option<Arc<EelsSignal>> {
+        let view = self.layers.spectrum_view()?;
+        let now = self.layers.scan_now()?;
+        now.signal().filter(|_| now.data_of.as_ref() == Some(&view.si)).cloned()
+    }
+
+    /// The energy window box in hand, with its file and settings.
+    fn spectrum_hand(&self) -> Option<(u64, BoxId, Params)> {
+        let view = self.layers.spectrum_view()?;
+        let (file, _) = self.layers.file_on_screen()?;
+        let (id, v) = self.layers.window_in_hand(file, &view)?;
+        Some((file, id, v))
+    }
+
+    /// Nothing is being read or made for the spectrum view and the picture is the finished one
+    /// (for `--screenshot`).
     #[cfg(feature = "dev")]
     pub(crate) fn spectrum_settled(&self) -> bool {
-        self.spec.s.settled()
+        if !self.spectrum_on() {
+            return true;
+        }
+        match self.layers.scan_now() {
+            Some(n) => self.spectrum_signal().is_some() && n.full && self.spec.picks.settled(),
+            None => false,
+        }
     }
 
-    /// Once a frame: open a newly shown file's spectrum images, and take in what the session made
-    /// (`Session::step`): the image to show, a spectrum image newly in use.
+    /// Once a frame: what was picked for the last spectrum image is let go when another comes, and
+    /// the sums wanted for this one are made.
     pub(crate) fn spectrum_step(&mut self, ctx: &egui::Context) {
-        let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key));
-        let Some(s) = shown.filter(|s| !self.spec.off && (has_spectra(s) || self.spec.key == Some(s.key))) else {
-            self.spectrum_forget();
-            return;
-        };
-        if self.spec.key != Some(s.key) {
-            self.spectrum_forget();
-            let f = &mut self.spec;
-            f.key = Some(s.key);
-            f.base = Some(s.clone());
-            f.s = Session::open(&s.path, crate::repaint(ctx));
-            return;
+        let view = self.layers.spectrum_view().filter(|_| self.spectrum_on());
+        let key = view.zip(self.layers.file_on_screen()).map(|(v, (file, _))| (file, v.si));
+        if self.spec.of != key {
+            let log = self.spec.log;
+            self.spec = SpecUi { of: key, log, ..SpecUi::default() };
         }
+        let Some(sig) = self.spectrum_signal() else { return };
         let f = &mut self.spec;
-        let step = f.s.step(f.plot_drag.is_some());
-        if let Some(d) = step.repaint {
+        if !f.sig.ptr_eq(&Arc::downgrade(&sig)) {
+            // EDS counts at the lowest energies (the detector's noise peak) dwarf the X-ray lines.
+            if f.sig.upgrade().is_none_or(|old| old.kind != sig.kind) {
+                f.log = sig.kind == LossKind::Eds;
+            }
+            f.sig = Arc::downgrade(&sig);
+            f.pick = f.pick.filter(|r| r.x + r.w <= sig.nx && r.y + r.h <= sig.ny);
+        }
+        if let Some(d) = f.picks.step(&sig, f.pick, crate::repaint(ctx)) {
             ctx.request_repaint_after(d);
         }
-        if step.fresh {
-            self.spectrum_fresh();
-        }
-        let f = &mut self.spec;
-        if f.s.sig.is_some() && f.col_was.is_none() {
-            f.col_was = Some(self.col.open);
-            self.col.open = false;
-        }
-        if let Some(img) = step.show {
-            self.spectrum_show(img);
-        }
     }
 
-    /// Show spectrum image `i` of the file's list.
-    fn spectrum_choose(&mut self, i: usize) {
-        if self.spec.s.choose(i) {
-            self.spectrum_fresh();
-        }
-    }
-
-    /// A spectrum image is newly in use: all its energies shown, the image fitted.
-    fn spectrum_fresh(&mut self) {
-        let f = &mut self.spec;
-        // EDS counts at the lowest energies (the detector's noise peak) dwarf the X-ray lines.
-        f.log = f.s.sig.as_ref().is_some_and(|s| s.kind == LossKind::Eds);
-        f.view = None;
-        self.pic.im.fit = true;
-    }
-
-    /// Show `data` (one value per scan position) as the file's image.
-    fn spectrum_show(&mut self, data: Vec<f32>) {
-        let f = &mut self.spec;
-        let (Some(base), Some(s)) = (f.base.clone(), f.s.sig.clone()) else { return };
-        if data.len() != s.nx * s.ny {
-            return;
-        }
-        f.version += 1;
-        let mut meta = base.meta.clone();
-        meta.w = s.nx;
-        meta.h = s.ny;
-        meta.frames = 1;
-        (meta.scale, meta.unit) = if s.spatial.unit == "nm" { (Some(s.spatial.dx), "nm".into()) } else { (None, String::new()) };
-        let l = Arc::new(loaded_from(base.key, base.channel, base.path.clone(), meta, data, 1, f.version));
-        self.pic.gpu.offer_first(&l);
-        self.shown = Some(l);
-    }
-
-    /// Drop everything held for the last file, stopping its work, and show the file's own image
-    /// again if it is still the one selected.
-    fn spectrum_forget(&mut self) {
-        let f = &mut self.spec;
-        if f.key.is_none() {
-            return;
-        }
-        if let Some(open) = f.col_was.take() {
-            self.col.open = open;
-        }
-        let key = f.key;
-        let off = f.off;
-        crate::drop_later(std::mem::take(&mut self.spec));
-        self.spec.off = off;
-        // Ours was the image shown: the file's own comes back.
-        if let (Some(k), Some(s)) = (key, self.shown.clone()) {
-            if s.key == k {
-                match self.loader.get(k, self.channel) {
-                    Some(Ok(l)) => {
-                        self.pic.im.fit = true;
-                        self.replace_shown(l);
-                    }
-                    _ => self.shown = None,
-                }
+    /// What the image shows, for its label and for saving: the window as the box has it, with
+    /// "≈ " while the exact image is on its way.
+    pub(crate) fn spectrum_image_name(&self) -> Option<String> {
+        let view = self.layers.spectrum_view()?;
+        let (file, _) = self.layers.file_on_screen()?;
+        let tool = view.tool?;
+        let exact = self.layers.scan_now().is_none_or(|n| n.full);
+        if !exact {
+            if let Some(n) = self.layers.note_of(tool) {
+                return Some(n.clone());
             }
         }
-    }
-
-    /// What the image shows, for its label and for saving.
-    pub(crate) fn spectrum_image_name(&self) -> Option<String> {
-        self.spec.s.image_name()
+        self.tool_summary(file, tool)
     }
 
     /// On the image (`rect`, pan and zoom `view`): the pointer's position gives its spectrum, a
     /// click keeps it, a drag sums a rectangle. True while a drag is picking.
     pub(crate) fn spectrum_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
+        let Some(s) = self.spectrum_signal() else { return false };
         let f = &mut self.spec;
-        let Some(s) = f.s.sig.clone() else { return false };
         let at = |q: Pos2| view.to_image(rect, q);
         let inside = |v: Vec2| v.x >= 0.0 && v.y >= 0.0 && v.x < s.nx as f32 && v.y < s.ny as f32;
-        f.s.hover = resp.hover_pos().map(at).filter(|v| inside(*v)).map(|v| [v.x as usize, v.y as usize]);
+        f.hover = resp.hover_pos().map(at).filter(|v| inside(*v)).map(|v| [v.x as usize, v.y as usize]);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             f.scan_drag = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);
         }
         if let Some(a) = f.scan_drag {
             if let Some(q) = resp.interact_pointer_pos() {
-                f.s.pick = Some(cells(a, at(q), s.nx, s.ny));
+                f.pick = Some(cells(a, at(q), s.nx, s.ny));
             }
             if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
                 f.scan_drag = None;
@@ -225,7 +191,7 @@ impl App {
         }
         if resp.clicked() {
             if let Some(v) = resp.interact_pointer_pos().map(at) {
-                f.s.pick = inside(v).then(|| cells(v, v, s.nx, s.ny));
+                f.pick = inside(v).then(|| cells(v, v, s.nx, s.ny));
             }
         }
         false
@@ -233,7 +199,7 @@ impl App {
 
     /// The positions picked, outlined on the image in `rect` (pan and zoom `pz`).
     pub(crate) fn spectrum_scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
-        let Some(r) = self.spec.s.pick else { return };
+        let Some(r) = self.spec.pick else { return };
         let a = pz.to_screen(rect, Vec2::new(r.x as f32, r.y as f32));
         let b = pz.to_screen(rect, Vec2::new((r.x + r.w) as f32, (r.y + r.h) as f32));
         let r = Rect::from_min_max(a, b);
@@ -249,17 +215,14 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bgv);
         let font = egui::FontId::proportional(11.0);
-        let Some(sig) = self.spec.s.sig.clone() else {
-            let msg = match &self.spec.s.error {
-                Some(e) => e.clone(),
-                None => "Reading…".into(),
-            };
-            painter.text(rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(13.0), p.text2);
-            return;
+        let Some(sig) = self.spectrum_signal() else { return };
+        let hand = self.spectrum_hand();
+        let curve = {
+            let f = &mut self.spec;
+            f.picks.curve(&sig, f.hover, f.pick)
         };
-        let curve = self.spec.s.curve();
         let f = &mut self.spec;
-        let window = f.s.window();
+        let window = hand.as_ref().and_then(|(_, _, v)| window_of(v, &sig.energy));
         let e = sig.energy.clone();
         let (lo_all, hi_all) = (e.offset, e.energy(e.channels.saturating_sub(1)));
         let (x0, x1) = f.view.unwrap_or((lo_all, hi_all));
@@ -383,144 +346,58 @@ impl App {
                 f.plot_drag = Some(grab(q.x).unwrap_or(PlotDrag::New(ex(q.x))));
             }
         }
+        let mut changed = None;
         if let (Some(d), Some(q)) = (f.plot_drag, resp.interact_pointer_pos()) {
             let v = ex(q.x.clamp(plot.left(), plot.right()));
             let lo = |a: f64, b: f64| (a.min(b), a.max(b));
-            f.s.set_window(Some(match (d, window) {
+            changed = Some(match (d, window) {
                 (PlotDrag::New(a), _) => lo(a, v),
                 (PlotDrag::Move(at, (a, b)), _) => (a + v - at, b + v - at),
                 (PlotDrag::Left, Some((_, b))) => lo(v, b),
                 (PlotDrag::Right, Some((a, _))) => lo(a, v),
                 (_, None) => lo(v, v),
-            }));
+            });
         }
-        if f.plot_drag.is_some() && (resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down())) {
+        let released = f.plot_drag.is_some() && (resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()));
+        let dragging = f.plot_drag.is_some() && !released;
+        if released {
             f.plot_drag = None;
+        }
+        // The change is made to the box's settings: the picture follows through the engine, and a
+        // drag is one step of Undo.
+        let mut released = released;
+        if let (Some(w), Some((file, id, v))) = (changed, hand) {
+            let new = with_window(&v, Some(w));
+            if new != v {
+                self.layers.set_box(file, id.0, new);
+                self.layers.pane_changed(dragging, released);
+                released = false;
+            }
+        }
+        if released {
+            self.layers.pane_changed(false, true);
         }
     }
 
     /// A pane's own buttons, right to left: the spectrum's Fit, Log and Sum (`plot`); the image's
     /// Sum, after its 1:1 and Fit.
     pub(crate) fn spectrum_corner(&mut self, ui: &mut egui::Ui, plot: bool) {
-        let f = &mut self.spec;
         if plot {
+            let f = &mut self.spec;
             if ui.small_button("Fit").on_hover_text("Show every energy").clicked() {
                 f.view = None;
             }
             ui.toggle_value(&mut f.log, "Log");
-            if f.s.pick.is_some() && ui.small_button("Sum").on_hover_text("The whole image's spectrum").clicked() {
-                f.s.pick = None;
+            if f.pick.is_some() && ui.small_button("Sum").on_hover_text("The whole image's spectrum").clicked() {
+                f.pick = None;
             }
-        } else if (f.s.window().is_some() || f.s.shown_comp.is_some()) && ui.small_button("Sum").on_hover_text("Each spectrum's total").clicked() {
-            f.s.set_window(None);
-        }
-    }
-
-    /// The components under the panes: PCA's scree plot, then each component's map with its
-    /// number and share. Clicking one shows its map as the image and its spectrum on the left.
-    pub(crate) fn spectrum_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let p = self.pal;
-        let ctx = ui.ctx().clone();
-        let f = &mut self.spec;
-        let Some(c) = f.s.comps.clone() else { return };
-        // PCA: the scree plot, each component's share of the variance, log scale.
-        let mut rest = rect;
-        if !c.scree.is_empty() {
-            let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(200.0, rect.height() - 16.0));
-            let n = c.scree.len().min(40);
-            let suggested = c.suggested.as_ref().map_or(0, |(n, _)| *n);
-            let used = f.s.count;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(scree), |ui| crate::components::scree_plot(ui, &p, &c.scree[..n], used, suggested, scree.size()));
-            ui.painter().text(scree.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "Scree (log)", egui::FontId::proportional(10.0), p.text3);
-            rest.min.x = scree.right();
-        }
-        // The maps, as pictures once for each set of components.
-        if !f.comp_tex.as_ref().is_some_and(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&c))) {
-            let kept = c.maps.len().min(MOST_COMPS);
-            let tex = c.maps[..kept]
-                .iter()
-                .enumerate()
-                .map(|(k, m)| {
-                    let (lo, hi) = m.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
-                    let look = fsb_engine::Look::plain(fsb_engine::Colormap::GREY, lo, hi);
-                    let g: Vec<u8> = m.iter().map(|&v| look.rgb(v)[0]).collect();
-                    let img = egui::ColorImage::from_gray([c.rect.w, c.rect.h], &g);
-                    ctx.load_texture(format!("spectrum comp {k}"), img, egui::TextureOptions::LINEAR)
-                })
-                .collect();
-            f.comp_tex = Some((Arc::downgrade(&c), tex));
-        }
-        let tex = f.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
-        if let Some(k) = crate::components::strip(ui, rest, &p, "spectrum comps", tex, &c.share, f.s.shown_comp, f.s.count) {
-            f.s.shown_comp = if f.s.shown_comp == Some(k) { None } else { Some(k) };
-        }
-    }
-
-    /// The spectrum view's menus, on the tools bar: which spectrum image, and PCA.
-    pub(crate) fn spectrum_menus(&mut self, ui: &mut egui::Ui) {
-        let names = self.spec.s.names();
-        let which = self.spec.s.which;
-        let cur = names.get(which).cloned().unwrap_or_else(|| "Spectrum".into());
-        let mut choose = None;
-        let mut images = false;
-        egui::ComboBox::from_id_salt("spectrum which").selected_text(cur).show_ui(ui, |ui| {
-            for (k, n) in names.iter().enumerate() {
-                if ui.selectable_label(k == which, n).clicked() {
-                    choose = Some(k);
-                }
+        } else if let Some((file, id, v)) = self.spectrum_hand() {
+            let set = self.spectrum_signal().is_some_and(|s| window_of(&v, &s.energy).is_some());
+            if set && ui.small_button("Sum").on_hover_text("Each spectrum's total").clicked() {
+                self.layers.set_box(file, id.0, with_window(&v, None));
+                self.layers.pane_changed(false, true);
             }
-            ui.separator();
-            if ui.selectable_label(false, "Images").on_hover_text("Show the file's images instead").clicked() {
-                images = true;
-            }
-        });
-        if let Some(k) = choose.filter(|k| *k != which) {
-            self.spectrum_choose(k);
         }
-        if images {
-            self.spec.off = true;
-        }
-        let f = &mut self.spec.s;
-        ui.menu_button("Decompose", |ui| {
-            let busy = f.decomposing();
-            let rect_ok = f.pick.is_some_and(|r| r.w >= 2 && r.h >= 2);
-            ui.add_enabled(rect_ok, egui::Checkbox::new(&mut f.in_rect, "In the rectangle")).on_hover_text("Only the rectangle dragged on the image");
-            ui.add_enabled(f.window().is_some(), egui::Checkbox::new(&mut f.in_window, "In the energy window")).on_hover_text("Only the energies in the window");
-            ui.horizontal(|ui| {
-                ui.label("Components");
-                ui.add(egui::DragValue::new(&mut f.count).range(1..=MOST_COMPS));
-            });
-            ui.horizontal(|ui| {
-                let can = !busy && f.orig.is_some();
-                let pca = ui.add_enabled(can, egui::Button::new("PCA")).on_hover_text("Components by PCA");
-                let nmf = ui.add_enabled(can, egui::Button::new("NMF")).on_hover_text(format!("{} components by NMF", f.count));
-                if pca.clicked() {
-                    f.decompose(Method::Pca);
-                } else if nmf.clicked() {
-                    f.decompose(Method::Nmf);
-                }
-            });
-            if let Some(c) = f.comps.clone() {
-                ui.separator();
-                ui.label(RichText::new(format!("{}: {} components", c.method, c.spectra.len())).size(11.5));
-                if let Some((n, note)) = &c.suggested {
-                    ui.label(RichText::new(format!("Suggested {n} (a guide only)")).size(11.0)).on_hover_text(note);
-                }
-                let whole = f.can_rebuild();
-                let n = f.count.min(c.spectra.len());
-                let mut on = f.rebuild.is_some();
-                let tip = if whole { "Use the data rebuilt from these components" } else { "Only from components of the whole image" };
-                if ui.add_enabled(whole, egui::Checkbox::new(&mut on, format!("Rebuild from {n}"))).on_hover_text(tip).changed() {
-                    f.rebuild = on.then_some(n);
-                }
-                if f.rebuild.is_some() && f.rebuild != Some(n) {
-                    f.rebuild = Some(n);
-                }
-                for n in &c.notes {
-                    ui.label(RichText::new(n).size(11.0));
-                }
-            }
-        });
     }
 }
 
@@ -539,5 +416,16 @@ mod tests {
         assert_eq!((r.x, r.y, r.w, r.h), (1, 2, 5, 4));
         let one = cells(Vec2::new(3.2, 3.9), Vec2::new(3.2, 3.9), 10, 6);
         assert_eq!((one.x, one.y, one.w, one.h), (3, 3, 1, 1));
+    }
+
+    #[test]
+    fn the_window_is_what_the_box_is_set_to_and_auto_at_both_ends_is_none() {
+        let axis = EnergyAxis { offset: 100.0, dispersion: 0.5, unit: "eV".into(), channels: 40, calibrated: true };
+        let none = vec![Value::Num(f64::NAN), Value::Num(f64::NAN)];
+        assert_eq!(window_of(&none, &axis), None);
+        let both = with_window(&none, Some((104.0, 107.0)));
+        assert_eq!(window_of(&both, &axis), Some((104.0, 107.0)));
+        assert_eq!(window_of(&vec![Value::Num(110.0), Value::Num(f64::NAN)], &axis), Some((110.0, axis.end())));
+        assert_eq!(window_of(&with_window(&both, None), &axis), None);
     }
 }

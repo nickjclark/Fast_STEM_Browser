@@ -412,7 +412,7 @@ impl App {
                         p.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }
-                p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
+                p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
                 p.take(r, &s, &mut self.pic.cmp);
             }
         }

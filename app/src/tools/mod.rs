@@ -85,15 +85,7 @@ impl App {
         let right = ui
             .scope_builder(row(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if self.spec.off && self.shown.as_ref().is_some_and(|s| crate::spectrum::has_spectra(s)) && ui.button("Spectrum").on_hover_text("Show the spectrum image").clicked() {
-                    self.spec.off = false;
-                }
-                if self.spectrum_on() {
-                    // A spectrum image: which one, and PCA; then the image filters.
-                    self.spectrum_menus(ui);
-                    ui.separator();
-                    self.filter_menus(ui);
-                } else if room >= ROOM_FOR_GROUPS {
+                if room >= ROOM_FOR_GROUPS {
                     self.filter_menus(ui);
                 } else {
                     let menu = ui.menu_button("Filters", |ui| self.filter_list(ui));
