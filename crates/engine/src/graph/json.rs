@@ -304,6 +304,11 @@ impl Recipe {
     }
 }
 
+// ---------------------------------------------------------------- old records
+// Records from before the graph form: a saved file's list of filters is read by `from_list` here and
+// `crate::export::layers_of_recipe`; settings and boxes under their old names by `old_keys`,
+// `old_settings` and `key_now`. Tests: `old_records` below and `tests/old_records.rs`.
+
 /// The record of the filters in a saved file as a line of boxes from a channel of the file the
 /// browser is on, with the list's end as the channel's end.
 fn from_list(j: &Json, hooks: &Hooks) -> Result<Recipe, Load> {
@@ -516,5 +521,95 @@ mod tests {
         let got = Recipe::from_json(&record, &Boxes::builtin(), &hooks).unwrap();
         assert_eq!(got.fingerprint(), want.fingerprint());
         assert!(Recipe::from_json(&record, &Boxes::builtin(), &Hooks::plain()).is_err());
+    }
+
+    /// The forms of record that earlier versions wrote, each as the JSON text they wrote (small, made here).
+    mod old_records {
+        use super::*;
+        use crate::layers::bragg;
+
+        fn read_list(j: &Json, info: &ImageInfo) -> Result<Recipe, Load> {
+            let reg = Registry::builtin();
+            let hooks = Hooks { list: Some(OldList { reg: &reg, info, channel: "HAADF" }), ..Hooks::plain() };
+            Recipe::from_json(j, &Boxes::builtin(), &hooks)
+        }
+
+        fn list_record() -> Json {
+            json!({"recipe_version": 2, "layers": [
+                {"filter": "gaussian", "on": true, "settings": {"sigma": {"num": 2.5}}},
+                {"filter": "median", "on": false, "settings": {}},
+            ]})
+        }
+
+        fn filter_ids(r: &Recipe) -> Vec<&'static str> {
+            r.graph().nodes().iter().filter_map(|n| match &n.what { What::Box(d) => d.as_filter().map(|f| f.id()), _ => None }).collect()
+        }
+
+        #[test]
+        fn a_list_record_loads_as_a_line_on_the_channel() {
+            let got = read_list(&list_record(), &info()).unwrap();
+            assert_eq!(filter_ids(&got), ["gaussian", "median"]);
+            let mut a = layer("gaussian");
+            a.params[0] = Value::Num(2.5);
+            let mut b = layer("median");
+            b.on = false;
+            let (g, end) = Graph::of_list(FileSpec::Follow, "HAADF", &[a, b]);
+            let mut want = Recipe::new(g);
+            want.set_end(OutRef::new(want.graph().nodes()[0].id, "HAADF"), end);
+            assert_eq!(got.fingerprint(), want.fingerprint());
+        }
+
+        #[test]
+        fn a_graph_record_loads_as_it_was_written() {
+            let (g, end) = Graph::of_list(FileSpec::Follow, "HAADF", &[layer("gaussian"), layer("local_wiener")]);
+            let mut r = Recipe::new(g);
+            r.set_end(OutRef::new(r.graph().nodes()[0].id, "HAADF"), end);
+            let text = r.to_json(&Hooks::plain()).to_string();
+            let got = Recipe::from_json(&serde_json::from_str(&text).unwrap(), &Boxes::builtin(), &Hooks::plain()).unwrap();
+            assert_eq!(got.fingerprint(), r.fingerprint());
+            assert_eq!(filter_ids(&got), ["gaussian", "local_wiener"]);
+        }
+
+        #[test]
+        fn an_old_filters_file_is_a_list_record_with_its_version_and_loads_for_the_channel_on_screen() {
+            let text = r#"{"recipe_version": 2, "layers": [{"filter": "gaussian", "on": true, "settings": {"sigma": {"num": 1.5}}}]}"#;
+            let got = read_list(&serde_json::from_str(text).unwrap(), &info()).unwrap();
+            assert_eq!(filter_ids(&got), ["gaussian"]);
+            let (n, v) = got.graph().nodes().iter().find_map(|n| matches!(&n.what, What::Box(_)).then(|| (n.id, n.v.clone()))).unwrap();
+            assert_eq!((n.0 > 0, v[0].num()), (true, 1.5));
+            // Without an image to put it on, or without its version, it is refused.
+            assert!(Recipe::from_json(&serde_json::from_str(text).unwrap(), &Boxes::builtin(), &Hooks::plain()).err().unwrap().to_string().contains("only be read for an image"));
+            let unversioned = json!({"layers": [{"filter": "gaussian", "on": true, "settings": {}}]});
+            assert!(matches!(read_list(&unversioned, &info()), Err(Load::NotFilters)));
+            let newer = json!({"recipe_version": fsb_save::RECIPE_VERSION + 1, "layers": []});
+            assert!(matches!(read_list(&newer, &info()), Err(Load::Newer)));
+        }
+
+        #[test]
+        fn a_renamed_filter_and_old_setting_names_are_read_as_what_they_became() {
+            let info = ImageInfo { w: 64, h: 64, channels: vec!["HAADF".into(), "DF".into()], ..Default::default() };
+            let lattice = bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.1]], 1, true);
+            let Value::Weights(w) = bragg::to_value(&[lattice]) else { unreachable!() };
+            let text = json!({"recipe_version": 2, "layers": [
+                {"filter": "wiener", "on": true, "settings": {}},
+                {"filter": "mix", "on": true, "settings": {"weights": {"weights": [0.25, 0.75]}}},
+                {"filter": "bragg", "on": true, "settings": {"aperture": {"num": 6.0}, "apertures": {"weights": w}, "output": {"choice": 2}}},
+            ]});
+            let got = read_list(&text, &info).unwrap();
+            assert_eq!(filter_ids(&got), ["fourier_noise", "channel_mix", "bragg"]);
+            let params = |id: &str| got.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.id() == id))).unwrap().v.clone();
+            assert_eq!(params("fourier_noise")[crate::layers::filters::FOURIER_METHOD].choice(), 0);
+            assert_eq!(params("channel_mix")[0], Value::Weights(vec![0.25, 0.75]));
+            assert_eq!((params("bragg")[bragg::RADIUS].num(), params("bragg")[bragg::OUTPUT].choice()), (6.0, 0));
+        }
+
+        #[test]
+        fn a_list_record_read_then_written_is_a_graph_record_that_loads_again() {
+            let got = read_list(&list_record(), &info()).unwrap();
+            let written = got.to_json(&Hooks::plain());
+            assert!(written.get("boxes").is_some() && written.get("layers").is_none());
+            let again = Recipe::from_json(&written, &Boxes::builtin(), &Hooks::plain()).unwrap();
+            assert_eq!(again.fingerprint(), got.fingerprint());
+        }
     }
 }

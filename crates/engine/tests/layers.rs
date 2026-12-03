@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use list_engine::{Engine, Published, Source, ViewHint};
+use list_engine::{Engine, Published, Source, Stack, ViewHint};
 use fsb_engine::layers::*;
 
 /// Adds its setting to every pixel and counts how often it ran.

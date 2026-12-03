@@ -512,6 +512,10 @@ pub fn record_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Record
     Ok(Record::Graph(behind.to_json(&Hooks::plain())))
 }
 
+// ---------------------------------------------------------------- old records
+// Reading a record written before the graph form: a list of filters, with the names and settings
+// those versions used.
+
 /// The filters in a saved file's record ([`recipe_of`]) as layers for an image `info`: each
 /// setting by its name, one the record lacks at its default, and settings stored by an earlier
 /// version made into what they mean now ([`Filter::upgrade`](crate::layers::Filter::upgrade),
