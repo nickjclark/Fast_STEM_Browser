@@ -1048,7 +1048,7 @@ mod tests {
 
     /// A Merlin file of an 8 x 8 scan of 16 x 16 patterns, each a bright disc of radius 4 at the
     /// middle on a faint background, with one hot pixel at (2, 3).
-    fn tiny_file(name: &str) -> PathBuf {
+    fn tiny_file(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("stem_session_{name}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("scan.mib");

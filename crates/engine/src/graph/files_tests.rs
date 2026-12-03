@@ -48,6 +48,14 @@ impl Rig {
         graph.add(node);
         Rig { graph: Arc::new(graph), node: id }
     }
+    /// The same file box, with the file's new version.
+    fn again(&self, file: FileId) -> Rig {
+        let mut node = Node::new(What::File(FileSpec::Fixed(file)), Vec::new());
+        node.id = self.node;
+        let mut graph = Graph::default();
+        graph.add(node);
+        Rig { graph: Arc::new(graph), node: self.node }
+    }
     fn ask(&self, files: &Arc<dyn Files>) -> Request {
         let asks = vec![Asked::Output(OutRef::new(self.node, "4D scan"))];
         Request { graph: self.graph.clone(), files: files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen: None }], small: Vec::new(), settled: true }
@@ -161,6 +169,7 @@ fn a_scan_is_read_in_the_background_and_kept_by_the_file_whatever_its_version() 
     assert_eq!(started.load(Ordering::SeqCst), 1);
     assert!(r.reading.is_empty());
     let first = scan_of(&r).unwrap();
+    drop(r);
     assert_eq!((first.held.scan, first.held.det, first.held.bin), ([8, 8], [16, 16], 1));
     assert!(first.full.is_none() && first.cross.is_none() && first.left_out.is_none());
     until("the work to end", || e.work().is_empty());
@@ -172,18 +181,17 @@ fn a_scan_is_read_in_the_background_and_kept_by_the_file_whatever_its_version() 
     let mut disk = OnDisk::new();
     disk.set_convergence(&path, 21.5);
     let files2: Arc<dyn Files> = Arc::new(Slow { disk, open: open.clone(), started: started.clone() });
-    let rig2 = Rig { graph: Rig::new(file_id(&path, 1)).graph, node: BoxId(0) };
-    let node2 = rig2.graph.nodes()[0].id;
-    let rig2 = Rig { node: node2, ..rig2 };
+    let rig2 = rig.again(file_id(&path, 1));
     e.submit(rig2.ask(&files2));
     let r = wait(&e, |r| scan_of(r).is_some());
     let second = scan_of(&r).unwrap();
+    drop(r);
     assert!(Arc::ptr_eq(&first.held, &second.held));
     assert_eq!((first.microscope.semi_angle, second.microscope.semi_angle), (None, Some(0.0215)));
     assert!(Arc::ptr_eq(&first.cube, &second.cube));
     // Taking the file box out of the graph lets go of what it kept.
     let weak: Weak<_> = Arc::downgrade(&first.held);
-    drop((first, second, r));
+    drop((first, second));
     assert!(e.big_bytes() > 0);
     let empty = Request { graph: Arc::new(Graph::default()), pictures: Vec::new(), ..rig.ask(&files) };
     e.submit(empty);

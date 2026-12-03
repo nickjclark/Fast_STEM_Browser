@@ -311,6 +311,7 @@ impl Engine {
                 // Results for the old settings not yet collected would be taken as these (and as
                 // finished, so the new run's progress and Stop wouldn't show).
                 *self.sh.out.lock().unwrap() = None;
+                *self.sh.last.lock().unwrap() = None;
                 st.req = Some(Arc::new(req));
                 st.settled = settled;
                 st.dirty = true;
@@ -353,6 +354,7 @@ impl Engine {
         st.dirty = false;
         drop(st);
         *self.sh.out.lock().unwrap() = None;
+        *self.sh.last.lock().unwrap() = None;
     }
 
     /// Abandon the full-size work in hand. The quick result stays on screen; changing any

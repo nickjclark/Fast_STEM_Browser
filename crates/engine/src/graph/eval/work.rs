@@ -675,7 +675,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
     let stop = Stop::generation(sh.generation.clone(), gen_id);
     sync_runs(sh, req);
     sh.kept.sweep_bg(req);
-    sh.kept.sweep_reads(req);
+    sh.kept.sweep(req);
     for (n, id) in starts.iter().enumerate() {
         if start_run(sh, req, *id, &stop).is_err() {
             // Overtaken by a newer request: start it from that one.
