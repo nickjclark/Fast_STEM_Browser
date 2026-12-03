@@ -1586,6 +1586,48 @@ mod tests {
     }
 
     #[test]
+    fn with_the_canvas_in_its_own_window_the_section_holds_the_list_and_the_canvas_is_still_on_screen() {
+        let mut j = Joined::new();
+        let p = &mut j.p;
+        // File 1 is a graph: drawn as one in the section, unless the canvas has a window.
+        assert!(p.graph_shown(1) && p.graph_in_panel() && p.graph_on_screen());
+        p.set_window(true);
+        assert!(!p.graph_shown(1) && !p.graph_in_panel(), "the section draws the list");
+        assert!(p.graph_on_screen(), "the canvas is on screen, in its window");
+        // The switch saying Graph makes no difference while the window is open.
+        p.graph_face = true;
+        assert!(!p.graph_shown(1) && !p.graph_shown(2));
+        p.set_window(false);
+        assert!(p.graph_shown(1) && p.graph_shown(2) && p.graph_in_panel());
+        // With no image there is no canvas.
+        p.source = None;
+        p.set_window(true);
+        assert!(!p.graph_on_screen());
+    }
+
+    #[test]
+    fn a_list_that_starts_at_a_box_names_it_for_its_start_and_for_what_a_row_can_read() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        j.p.look_at(1, Some(j.out(j.median)));
+        let maths = j.maths.node;
+        assert_eq!(j.p.line_start(k), Some(maths.0), "the list starts at the Maths box");
+        let name = match &j.p.recipe(1).unwrap().graph().node(maths).unwrap().what {
+            What::Box(d) => d.name().to_string(),
+            _ => unreachable!(),
+        };
+        let choices = j.p.with_choices(k, j.median);
+        assert_eq!(choices[0].0, name, "the start is named by its box, not Original");
+        assert_eq!(choices[0].1, j.maths);
+        assert!(choices.iter().all(|c| c.0 != "Original"));
+        // The row after the start, and the start's own row, read it.
+        assert_eq!(j.p.rows(k).iter().map(|r| r.id).collect::<Vec<_>>(), [j.gaussian, j.bin, j.median]);
+        // A line that starts at the file's channel has Original for its start.
+        j.p.look_at(1, Some(OutRef::new(file_box(j.p.recipe(1).unwrap()).unwrap(), "HAADF")));
+        assert_eq!(j.p.line_start(k), None);
+    }
+
+    #[test]
     fn what_a_save_writes_is_what_the_picture_shows_and_the_others_are_named() {
         let mut j = Joined::new();
         let k = (1, 0);

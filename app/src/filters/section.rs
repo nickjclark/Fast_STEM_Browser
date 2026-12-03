@@ -41,18 +41,21 @@ impl App {
         // be shown as one.
         let graph = self.layers.graph_shown(k.0);
         let forced = self.layers.is_graph(k.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
-                    self.layers.graph_face = true;
-                }
-                let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
-                if list.clicked() {
-                    self.layers.graph_face = false;
-                }
-                self.layers.note_rect("graph_switch", list.rect);
+        // With the canvas in a window of its own the section holds the list, and has no switch.
+        if !self.layers.window_open {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
+                        self.layers.graph_face = true;
+                    }
+                    let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
+                    if list.clicked() {
+                        self.layers.graph_face = false;
+                    }
+                    self.layers.note_rect("graph_switch", list.rect);
+                });
             });
-        });
+        }
         if graph {
             // The canvas has the room the lines under it leave.
             let lines = [self.layers.video_key.and_then(|_| self.layers.video.status()).is_some(), self.layers.engine.progress().is_some() && self.layers.waiting_full];

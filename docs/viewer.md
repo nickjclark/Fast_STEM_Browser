@@ -108,7 +108,7 @@ zoom and move two fingers to pan, as in Preview; the same on the FFT, the log-po
 The main screen has:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
   quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
-  **View** (Browse, Graph), **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
+  **View** (Browse, Graph, and on Windows Graph in its own window), **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
   (keyboard shortcuts), and at its right end **Undo** and **Redo** as two curved arrows, greyed
   out when there is nothing to undo or redo;
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders,
@@ -1302,6 +1302,21 @@ column half the window, the Filters on Graph, which then stands beside Info, the
 They are starting points: afterwards every panel folds and resizes as before. The window
 remembers whether the Filters were on List or Graph. On a file whose filters are a graph, Browse
 leaves the Filters on Graph (List greyed) in the narrow column.
+
+**The graph in its own window** (Windows only; on the Mac and Linux the canvas stays in the
+panel). **View › Graph in its own window**, or **Window** on the canvas's strip, moves the canvas
+to a window of its own, for a second screen. The main window goes back to its ordinary shape and
+its Filters section shows the list: the line that leads to the selected box, with the box the line
+starts at (a Mix) as its bottom row where Original is for a line from the file, which opens to its
+settings. Click a box in the canvas window and the picture in the main window shows it and the
+list follows. The arrow keys, Ctrl+Z and the other shortcuts work from either window, and Quit
+closes the whole program. **Dock** on the canvas's strip, or the window's close button, puts the
+canvas back in the panel, wide as in Graph; closing it while a box, a wire or a setting is being
+dragged drops that drag. Closing the main window quits and the canvas window goes with it. The
+window is not remembered: the next start has the canvas in the panel. A file's tile dragged from
+the browser onto the canvas window adds a second file as it does onto the panel; where the
+windows can't be told apart (one screen, one on top of the other), **Add to graph** in the tile's
+right-click menu does the same.
 
 A stack of live filters on the image, like an editable history. The original data is never
 changed.
