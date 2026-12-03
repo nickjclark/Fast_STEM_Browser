@@ -190,6 +190,19 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             for (i, d) in defs.iter().enumerate() {
+                // More than two choices (an Overlay's colours): a list, each name with its swatch where it is a colour.
+                if let Kind::Choice(options) = &d.kind {
+                    if options.len() > 2 {
+                        let mut at = v[i].choice().min(options.len() - 1);
+                        let r = choice_list(ui, d.label, options, &mut at);
+                        drawn(i, r.rect);
+                        if at != v[i].choice() {
+                            v[i] = Value::Choice(at);
+                            t |= Touched::SET;
+                        }
+                        continue;
+                    }
+                }
                 if !matches!(&d.kind, Kind::Choice(o) if o.len() == 2) {
                     continue;
                 }
@@ -244,6 +257,48 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
         }
     }
     t
+}
+
+/// The colour a choice's name stands for, if it names one: its swatch.
+fn swatch_of(name: &str) -> Option<egui::Color32> {
+    let c = match name {
+        "Red" => [255, 64, 64],
+        "Green" => [64, 220, 64],
+        "Blue" => [90, 120, 255],
+        "Cyan" => [0, 220, 220],
+        "Magenta" => [240, 60, 240],
+        "Yellow" => [240, 220, 40],
+        "White" => [240, 240, 240],
+        _ => return None,
+    };
+    Some(egui::Color32::from_rgb(c[0], c[1], c[2]))
+}
+
+/// A list of more than two names, one of them chosen, each with a swatch of its colour when it
+/// names one.
+fn choice_list(ui: &mut egui::Ui, label: &str, options: &[&str], at: &mut usize) -> egui::Response {
+    let swatch = |ui: &mut egui::Ui, name: &str| {
+        if let Some(c) = swatch_of(name) {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2.0, c);
+        }
+    };
+    let id = ui.auto_id_with(("choice list", label));
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(RichText::new(options[*at]).size(11.5))
+        .width(80.0)
+        .show_ui(ui, |ui| {
+            for (n, name) in options.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    swatch(ui, name);
+                    if ui.selectable_label(*at == n, *name).clicked() {
+                        *at = n;
+                        ui.close();
+                    }
+                });
+            }
+        })
+        .response
 }
 
 /// A number: its label and value, and a slider.
