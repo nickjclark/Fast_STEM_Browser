@@ -26,6 +26,12 @@ pub(crate) fn read_label(done: usize, total: usize, bin: usize) -> String {
 /// the page file, which `memory_room` does: a 16 GB PC would otherwise hold a 17 GB scan binned
 /// 2 x 2 and page). The opened file goes into `slot` as soon as it is open.
 pub(crate) fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32], binned: &AtomicUsize) -> Result<(Held, Option<Held>), String> {
+    let room = crate::memory_free(0).map_or(u64::MAX, |r| r / 2);
+    hold_file_in(room, path, done, stop, slot, live, binned)
+}
+
+/// As [`hold_file`], holding the scan in `room` bytes.
+pub(crate) fn hold_file_in(room: u64, path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBool>, slot: &Mutex<Option<(Arc<Cube>, Microscope)>>, live: &[AtomicU32], binned: &AtomicUsize) -> Result<(Held, Option<Held>), String> {
     // The graphics card started beside the read, so PCA and NMF don't wait for it: after the
     // read, it held up the held data by 0.5-1 s.
     std::thread::spawn(|| {
@@ -36,12 +42,11 @@ pub(crate) fn hold_file(path: &PathBuf, done: &AtomicUsize, stop: &Arc<AtomicBoo
     // a slow share froze the window. A damaged one is no record.
     let mic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::microscope(path))).unwrap_or_default();
     *slot.lock().unwrap() = Some((cube.clone(), mic));
-    let room = crate::memory_free(0).map_or(u64::MAX, |r| r / 2);
     // Too large to hold as it is, it is held binned for following detectors as they move, with
     // every frame packed at full size beside it for the full-size results: binned more, if need
     // be, to leave the packed frames room (from a sample packed now).
     let packed = if cube.held_size(1) > room { cube.packed_size(64) } else { None };
-    let (bin, _) = cube.bin_with_full(room, packed).ok_or("too large to hold in memory, even binned 16 × 16")?;
+    let (bin, _) = cube.bin_with_full(room, packed).ok_or("Not enough memory")?;
     // Test switch: hold binned this much (a small file, to test the full-size copy beside it).
     let bin = std::env::var("STEM_4D_BIN").ok().and_then(|v| v.trim().parse().ok()).filter(|b: &usize| *b >= 1).map_or(bin, |b| b.max(bin));
     binned.store(bin, Ordering::Relaxed);

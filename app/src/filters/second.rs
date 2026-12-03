@@ -20,7 +20,7 @@ type Read = Option<(PathBuf, Outs)>;
 
 /// Message when a file asked for is not there.
 const NOT_FOUND: &str = "File not found";
-/// Message when a file asked for holds no image.
+/// Message when a file asked for holds nothing the program shows.
 const NOT_AN_IMAGE: &str = "Not an image file";
 
 /// A file being added, and where its box goes on the canvas (None: a place of the window's choosing).
@@ -227,7 +227,7 @@ impl LayerPanel {
         if !path.exists() {
             return self.canvas.say(ctx, NOT_FOUND);
         }
-        if !outs.iter().any(|o| o.0.kind == DataKind::Image) {
+        if outs.is_empty() {
             return self.canvas.say(ctx, NOT_AN_IMAGE);
         }
         self.seconds.known.insert(path.clone(), outs);

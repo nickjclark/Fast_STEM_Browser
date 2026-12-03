@@ -1187,6 +1187,10 @@ impl Canvas {
             What::File(FileSpec::Fixed(_)) if !gives_outputs(input, id) => FILE_NOT_FOUND.to_string(),
             What::File(FileSpec::Fixed(f)) => short_name(&f.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned())),
         };
+        let name = match (is_file, (input.summary)(id)) {
+            (true, s) if !s.is_empty() => format!("{name} · {s}"),
+            _ => name,
+        };
         // A second file's box has a small lock: it stays on its file.
         let locked = matches!(n.what, What::File(FileSpec::Fixed(_)));
         let name_x = if locked { r.left() + 38.0 } else { r.left() + 26.0 };

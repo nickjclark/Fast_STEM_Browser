@@ -248,7 +248,8 @@ mod tests {
         // With no scan or spectrum image on the line, the boxes that take one are not in the menu.
         let only_images = offered(&defs, None, Some(&shape), &|_| false);
         assert!(!only_images.is_empty() && only_images.iter().all(|e| takes_in(&e.0).is_none_or(|i| i.kind == DataKind::Image)));
-        assert!(!only_images.iter().any(|e| e.0.group() == "4D"));
+        // A pattern's profile takes an image, so it is there; no other 4D box is.
+        assert!(!only_images.iter().any(|e| e.0.group() == "4D" && e.0.id() != "pattern_profile") && only_images.iter().any(|e| e.0.id() == "pattern_profile"));
         let scans = offered(&defs, None, Some(&shape), &|k| k == DataKind::FourD);
         assert!(scans.iter().any(|e| e.0.id() == "fourd_pca") && !scans.iter().any(|e| e.0.group() == "Spectrum"));
         // The groups are the boxes' own, in the order the boxes are.

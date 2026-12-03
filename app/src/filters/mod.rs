@@ -183,6 +183,9 @@ pub struct LayerPanel {
     /// What the engine last sent for the scan or spectrum image the picture area draws its own
     /// pane of, for the file on screen.
     scan_now: Option<ScanNow>,
+    /// The curves the engine last sent for the picture area's plot (a spectrum, a profile), and
+    /// the file they are of.
+    plot_now: Option<(u64, Arc<fsb_engine::graph::Curves>)>,
     /// The components of the PCA or NMF box that is the 4D view's tool, as the engine last sent them.
     comp_now: Option<CompNow>,
     /// The box that finds components, and the one of them the picture and the pattern show.
@@ -353,6 +356,7 @@ impl LayerPanel {
             looked: HashMap::new(),
             first_rows: Vec::new(),
             scan_now: None,
+            plot_now: None,
             comp_now: None,
             comp: (BoxId(0), 0),
             box_run: HashSet::new(),

@@ -120,6 +120,12 @@ impl LayerPanel {
         self.scan_now.as_ref().filter(|n| n.file == file)
     }
 
+    /// The curves the engine last sent for the picture area's plot, for the file on screen.
+    pub(crate) fn plot_now(&self) -> Option<&std::sync::Arc<fsb_engine::graph::Curves>> {
+        let file = self.source.as_ref()?.id.0;
+        self.plot_now.as_ref().filter(|n| n.0 == file).map(|n| &n.1)
+    }
+
     /// The virtual detectors of the file's graph that read `scan`, with their settings.
     pub(crate) fn detectors_of(&self, file: u64, scan: &OutRef) -> Vec<(BoxId, Params)> {
         let Some(r) = self.recipes.get(&file) else { return Vec::new() };
