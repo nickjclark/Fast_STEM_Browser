@@ -1,0 +1,124 @@
+//! What the picture area's 4D pane asks of the panel: the scan it is of, what the engine has sent
+//! of it, and the virtual detectors that read it.
+
+use fsb_engine::graph::{BoxId, DataKind, OutRef, Shape, What};
+use fsb_engine::layers::Params;
+
+use super::asking::ScanNow;
+use super::LayerPanel;
+use crate::picture::viewer::Viewer;
+
+/// The scan the 4D pane is of, and the box that reads it for the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ScanView {
+    pub scan: OutRef,
+    pub tool: Option<BoxId>,
+}
+
+impl crate::App {
+    /// What a box is set to, in a few words: the picture's name.
+    pub(crate) fn tool_summary(&self, file: u64, id: BoxId) -> Option<String> {
+        let a = self.layers.source.as_ref().and_then(|s| self.layers.asking(s))?;
+        Some(self.box_summary(file, id, &a.shapes()))
+    }
+}
+
+impl LayerPanel {
+    /// The scan the picture area draws a pane of: the one the picture is of, or the one the box
+    /// whose Edit was pressed reads when the picture is of something else.
+    pub(crate) fn scan_view(&self) -> Option<ScanView> {
+        let a = self.source.as_ref().and_then(|s| self.asking(s))?;
+        match a.viewer() {
+            Viewer::FourD { scan, tool } => Some(ScanView { scan, tool }),
+            Viewer::Image => {
+                let scan = a.view_data()?;
+                Some(ScanView { scan, tool: self.edit.map(BoxId) })
+            }
+            _ => None,
+        }
+    }
+
+    /// What the engine last sent of the scan, for the file on screen.
+    pub(crate) fn scan_now(&self) -> Option<&ScanNow> {
+        let file = self.source.as_ref()?.id.0;
+        self.scan_now.as_ref().filter(|n| n.file == file)
+    }
+
+    /// The virtual detectors of the file's graph that read `scan`, with their settings.
+    pub(crate) fn detectors_of(&self, file: u64, scan: &OutRef) -> Vec<(BoxId, Params)> {
+        let Some(r) = self.recipes.get(&file) else { return Vec::new() };
+        let g = r.graph();
+        g.nodes()
+            .iter()
+            .filter_map(|n| {
+                let What::Box(def) = &n.what else { return None };
+                if def.first_row_of() != Some(DataKind::FourD) {
+                    return None;
+                }
+                let into = g.main_in(n.id)?;
+                g.wires_into(into).first().is_some_and(|w| w.from == *scan).then(|| (n.id, n.v.clone()))
+            })
+            .collect()
+    }
+
+    /// The detector the pane draws and drags: the one whose Edit was pressed, else the one
+    /// selected, else the one that makes the picture; each if it reads the scan.
+    pub(crate) fn detector_in_hand(&self, file: u64, view: &ScanView) -> Option<(BoxId, Params)> {
+        let all = self.detectors_of(file, &view.scan);
+        let wanted = [self.edit, self.solo(), view.tool.map(|t| t.0)];
+        wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned())
+    }
+
+    /// The convergence semi-angle of the file on screen's scan, typed in: the scan is made afresh
+    /// with it, and nothing is read again.
+    pub(crate) fn set_convergence(&mut self, mrad: f64) {
+        let Some(path) = self.source.as_ref().map(|s| s.path.clone()) else { return };
+        self.convergence.insert(path, mrad);
+        self.seconds.version += 1;
+        self.dirty = true;
+    }
+
+    /// The box the settings bar is for when it is one that is not a filter and draws its own bar.
+    pub(crate) fn bar_box(&self) -> Option<(u64, BoxId)> {
+        let file = self.source.as_ref()?.id.0;
+        let id = BoxId(self.in_hand()?);
+        let What::Box(def) = &self.recipes.get(&file)?.graph().node(id)?.what else { return None };
+        def.bar().then_some((file, id))
+    }
+
+    /// A setting was changed from a pane of the picture area, through `set_box`: the picture is
+    /// asked for again. `dragging` while a drag goes on (only quick results are asked for);
+    /// `released` when it ends, or the change is a click.
+    pub(crate) fn pane_changed(&mut self, dragging: bool, released: bool) {
+        self.dirty = true;
+        self.dragging_slider |= dragging;
+        self.released |= released;
+    }
+
+    /// A box's settings as the graph has them now.
+    pub(crate) fn box_params(&self, file: u64, id: BoxId) -> Option<Params> {
+        Some(self.recipes.get(&file)?.graph().node(id)?.v.clone())
+    }
+
+    /// The file on screen: its key and its path.
+    pub(crate) fn file_on_screen(&self) -> Option<(u64, std::path::PathBuf)> {
+        self.source.as_ref().map(|s| (s.id.0, s.path.clone()))
+    }
+
+    /// The scan's rows and columns of positions, from what the file will give.
+    pub(crate) fn scan_dims(&self) -> Option<[usize; 2]> {
+        let view = self.scan_view()?;
+        let a = self.source.as_ref().and_then(|s| self.asking(s))?;
+        a.shapes().iter().find_map(|s| match &s.2 {
+            Shape::FourD { scan, .. } if s.0 == view.scan => Some(*scan),
+            _ => None,
+        })
+    }
+
+    /// The output of a box that makes the picture: its first.
+    pub(crate) fn output_of(&self, file: u64, id: BoxId) -> Option<OutRef> {
+        let node = self.recipes.get(&file)?.graph().node(id)?;
+        let What::Box(def) = &node.what else { return None };
+        Some(OutRef { node: id, output: def.outputs(&node.v, &[]).first()?.key.clone() })
+    }
+}

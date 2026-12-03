@@ -923,6 +923,7 @@ impl LayerPanel {
 
     /// The file's picture is of a line from its scan or a spectrum image: set by picking one in
     /// the channel list, with or without its image on screen.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn on_data(&self, file: u64) -> bool {
         let Some(r) = self.recipes.get(&file) else { return false };
         let Some(shown) = r.shown() else { return false };

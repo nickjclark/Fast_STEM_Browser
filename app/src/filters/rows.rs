@@ -386,7 +386,18 @@ impl App {
     fn open_plain_row(&mut self, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
         let PlainBox { def, mut vals, feeds } = self.layers.plain_box(file, id)?;
         let p = self.pal;
-        let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| self.layers.box_controls(ui, &p, file, id, &def, &feeds, &mut vals));
+        let label = def.edit_label().filter(|_| self.layers.solo() != Some(id));
+        let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
+            if let Some(label) = label {
+                let on = self.layers.edit == Some(id);
+                let b = ui.selectable_label(on, label);
+                self.layers.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
+                if b.clicked() {
+                    self.layers.set_edit(if on { None } else { Some(id) });
+                }
+            }
+            self.layers.box_controls(ui, &p, file, id, &def, &feeds, &mut vals)
+        });
         Some(inner.response.rect)
     }
 
@@ -403,12 +414,16 @@ impl App {
 
     /// The selected layer has a plot, measurements or tools of its own, so the settings bar shows.
     pub(crate) fn settings_bar_wanted(&self) -> bool {
-        self.open_layer().is_some_and(|o| o.has_more())
+        self.open_layer().is_some_and(|o| o.has_more()) || self.layers.bar_box().is_some()
     }
 
     /// The settings bar under the main view: the selected layer's settings other than its main
     /// ones, its plot and explanation, side by side.
     pub(crate) fn settings_bar(&mut self, ui: &mut egui::Ui) {
+        // A box that is not a filter draws its own bar (the virtual detector's choice).
+        if let Some((file, id)) = self.layers.bar_box() {
+            return self.detector_bar(ui, file, id);
+        }
         let Some(mut o) = self.open_layer() else { return };
         let p = self.pal;
         let out = egui::ScrollArea::vertical().id_salt("settings bar").auto_shrink([false, false]).show(ui, |ui| {

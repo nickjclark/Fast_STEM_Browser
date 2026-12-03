@@ -265,14 +265,9 @@ impl App {
         }
     }
 
-    /// The pixel size set by hand on `own` (the image as read) changed: show the image with it. A
-    /// 4D file's image is made again from the one on screen, its detector's: it was swapped for
-    /// the file's summed image.
+    /// The pixel size set by hand on `own` (the image as read) changed: show the image with it.
     pub(crate) fn rescaled(&mut self, own: Arc<Loaded>) {
-        match remade_from(self.fourd_on(), self.shown.as_deref()) {
-            Some(data) => self.fourd_show(data),
-            None => self.replace_shown(own),
-        }
+        self.replace_shown(own);
     }
 
     /// The window's title: the selected file's name, then the program's.
@@ -626,13 +621,6 @@ impl App {
     }
 }
 
-/// The pixels a 4D file's image on screen is made again from when its pixel size changes (its
-/// first frame), or None for any other image, which is shown afresh from the file.
-fn remade_from(fourd_on: bool, shown: Option<&Loaded>) -> Option<Vec<f32>> {
-    let s = shown.filter(|_| fourd_on)?;
-    s.data.get(..s.meta.w * s.meta.h).map(|d| d.to_vec())
-}
-
 /// The listed file a key moves to from place `target`, of `n` listed: past either end, the last
 /// one that way, or for a file the name filter hides (`held`) nowhere, as it is already the last
 /// one that way (Left on one that sorts before every listed file went to the first listed one).
@@ -708,14 +696,12 @@ impl App {
                     self.item(ui, C::LayoutGraphWindow);
                 }
             });
-            if !self.filters_hidden() {
-                let filters = ui.menu_button("Filters", |ui| {
-                    self.filter_list(ui);
-                    ui.separator();
-                    self.item(ui, C::KeepLayers);
-                });
-                self.layers.note_rect("filters_menu", filters.response.rect);
-            }
+            let filters = ui.menu_button("Filters", |ui| {
+                self.filter_list(ui);
+                ui.separator();
+                self.item(ui, C::KeepLayers);
+            });
+            self.layers.note_rect("filters_menu", filters.response.rect);
             ui.menu_button("Help", |ui| {
                 self.item(ui, C::KeyboardShortcuts);
                 self.item(ui, C::CopyDiagnostics);
@@ -1049,15 +1035,6 @@ mod tests {
     use crate::args::cache_base;
     use fsb_engine::loader;
     use fsb_engine::thumb::ThumbMeta;
-
-    #[test]
-    fn a_4d_file_s_image_is_made_again_from_the_one_on_screen_when_its_scale_changes() {
-        let meta = ThumbMeta { w: 2, h: 2, frames: 1, ..Default::default() };
-        let shown = loader::loaded_from(1, 0, "a.mib".into(), meta, vec![1.0, 2.0, 3.0, 4.0], 1, 7);
-        assert_eq!(remade_from(true, Some(&shown)), Some(vec![1.0, 2.0, 3.0, 4.0]));
-        assert_eq!(remade_from(false, Some(&shown)), None);
-        assert_eq!(remade_from(true, None), None);
-    }
 
     #[test]
     fn a_hidden_file_at_either_end_stays_put_on_a_move_off_that_end() {

@@ -33,6 +33,7 @@ mod pair;
 mod recipes;
 mod results;
 mod rows;
+mod scan_view;
 mod section;
 mod settings;
 mod step;
@@ -45,7 +46,7 @@ pub(crate) mod tool_plots;
 mod layer_tools;
 pub(crate) mod layer_views;
 
-use asking::{Asking, Profiles, Sent, Source};
+use asking::{Asking, Profiles, ScanNow, Sent, Source};
 
 /// Which of a layer's settings to draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,6 +179,11 @@ pub struct LayerPanel {
     /// The files that were given a first row for a scan or a spectrum image since it was last
     /// asked (`take_first_rows`).
     first_rows: Vec<u64>,
+    /// What the engine last sent for the scan or spectrum image the picture area draws its own
+    /// pane of, for the file on screen.
+    scan_now: Option<ScanNow>,
+    /// The convergence semi-angle in mrad typed for a file's scan, by its path.
+    convergence: HashMap<std::path::PathBuf, f64>,
     /// The one selected layer: the views compare it, and the settings bar is for it.
     selected: Option<u64>,
     /// The layers selected when there are several. The settings bar isn't shown for them.
@@ -332,6 +338,8 @@ impl LayerPanel {
             keys: HashMap::new(),
             looked: HashMap::new(),
             first_rows: Vec::new(),
+            scan_now: None,
+            convergence: HashMap::new(),
             selected: None,
             several: Vec::new(),
             anchor: None,

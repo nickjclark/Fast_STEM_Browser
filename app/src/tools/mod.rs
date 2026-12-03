@@ -93,13 +93,6 @@ impl App {
                     self.spectrum_menus(ui);
                     ui.separator();
                     self.filter_menus(ui);
-                } else if self.fourd_on() {
-                    // A 4D file: its own menus; the image filters too only when switched on.
-                    self.fourd_menus(ui);
-                    if !self.filters_hidden() {
-                        ui.separator();
-                        self.filter_menus(ui);
-                    }
                 } else if room >= ROOM_FOR_GROUPS {
                     self.filter_menus(ui);
                 } else {

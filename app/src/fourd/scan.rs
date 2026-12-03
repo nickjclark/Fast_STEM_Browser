@@ -10,9 +10,9 @@ impl App {
     /// the pattern pane shows; a drag a rectangle of positions, whose patterns it sums; a click off
     /// the image all of them. True while a drag is picking.
     pub(crate) fn fourd_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
-        let f = &mut self.fourd;
         // From the file's own shape while the patterns are being read.
-        let Some(scan) = f.s.held.as_ref().map(|h| h.scan).or(f.s.cube.as_ref().map(|c| c.scan)) else { return false };
+        let Some(scan) = self.fourd_scan_dims() else { return false };
+        let f = &mut self.fourd;
         let at = |q: Pos2| view.to_image(rect, q);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             f.scan_drag = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);

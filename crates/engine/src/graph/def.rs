@@ -202,6 +202,16 @@ pub trait BoxDef: Send + Sync {
     fn first_row_of(&self) -> Option<DataKind> {
         None
     }
+    /// The box has a settings bar under the picture, drawn by the window, in place of its settings
+    /// in the row alone (the virtual detector's choice of detector).
+    fn bar(&self) -> bool {
+        false
+    }
+    /// What the button says that brings the box's tool beside the picture, if the box has one:
+    /// "Edit detector".
+    fn edit_label(&self) -> Option<&'static str> {
+        None
+    }
     /// The input its Removed is taken against: that input minus its first output. None if that
     /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.
     fn removed_from(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {

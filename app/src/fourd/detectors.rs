@@ -2,8 +2,7 @@
 //! press on the pattern takes hold of.
 
 use eframe::egui::{Color32, Pos2};
-use fsb_engine::fourd::shapes::first_placed;
-pub(crate) use fsb_engine::fourd::shapes::{DetShape, Preset, RegionKind, ring_text};
+pub(crate) use fsb_engine::fourd::shapes::{DetShape, RegionKind};
 
 use crate::tools::overlays::shapes::{self, ShapeKind};
 
@@ -19,18 +18,12 @@ pub(super) const COLOURS: [Color32; 6] = [
 
 /// How near a rim or handle, in points, grabs it.
 pub(super) const GRAB: f32 = 6.0;
+/// A detector as drawn on the pattern: its shape, its colour, and whether it is the one in hand
+/// (the others are drawn thin and can only be picked).
 #[derive(Clone, Debug)]
 pub(crate) struct Det {
     pub shape: DetShape,
     pub colour: usize,
-    /// The ready-made detector it was placed as, which names it; it can be dragged after.
-    pub preset: Option<Preset>,
-}
-
-impl Det {
-    pub(crate) fn name(&self) -> &'static str {
-        self.preset.map_or(self.shape.name(), Preset::name)
-    }
 }
 
 /// What a click or drag on the pattern adds.
@@ -44,12 +37,16 @@ pub(crate) enum NewDet {
 
 impl NewDet {
     pub(crate) const ALL: [NewDet; 4] = [NewDet::Disc, NewDet::Ring, NewDet::Rect, NewDet::Polygon];
+    /// The Detector setting of a virtual detector that holds this shape.
+    pub(super) fn choice(self) -> usize {
+        fsb_engine::fourd::boxes::VirtualDetector::DETECTORS.iter().position(|n| *n == self.name()).unwrap_or(0)
+    }
     pub(super) fn name(self) -> &'static str {
         match self {
-            NewDet::Disc => "+ Disc",
-            NewDet::Ring => "+ Ring",
-            NewDet::Rect => "+ Rectangle",
-            NewDet::Polygon => "+ Polygon",
+            NewDet::Disc => "Disc",
+            NewDet::Ring => "Ring",
+            NewDet::Rect => "Rectangle",
+            NewDet::Polygon => "Polygon",
         }
     }
 }
@@ -65,13 +62,6 @@ pub(super) enum Part {
     NewRing,
     /// A rectangle's or polygon's handle.
     Handle(usize),
-}
-
-/// The first detectors, BF and HAADF, on the mean pattern's bright disc (`fourd::bright_disc`),
-/// as their buttons place them; ADF if HAADF would start beyond the pattern. Set aside: an unnamed
-/// disc and a ring from 1.5 to 4 times the disc's radius, called Disc and Ring, which confused.
-pub(super) fn first_detectors(mean: &[f32], det: [usize; 2], bin: usize) -> Vec<Det> {
-    first_placed(mean, det, bin).into_iter().enumerate().map(|(i, (pr, shape))| Det { shape, colour: i, preset: Some(pr) }).collect()
 }
 
 /// How a rectangle or polygon detector is drawn.
@@ -91,11 +81,6 @@ pub(super) fn pattern_cells(a: [f64; 2], b: [f64; 2], det: [usize; 2], bin: usiz
     let (x0, x1) = (cell(a[0].min(b[0]), det[1]), cell(a[0].max(b[0]), det[1]));
     let (y0, y1) = (cell(a[1].min(b[1]), det[0]), cell(a[1].max(b[1]), det[0]));
     [x0 as f64 * s, y0 as f64 * s, (x1 + 1) as f64 * s, (y1 + 1) as f64 * s]
-}
-
-/// The colour not yet used by a detector, or the next in turn.
-pub(super) fn next_colour(dets: &[Det]) -> usize {
-    (0..COLOURS.len()).find(|c| !dets.iter().any(|d| d.colour == *c)).unwrap_or(dets.len() % COLOURS.len())
 }
 
 /// The detector under screen point `q`, and which part: a rim or handle first, then inside.
@@ -154,14 +139,14 @@ mod tests {
 
     #[test]
     fn rims_are_grabbed_before_insides() {
-        let dets = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 30.0 }, colour: 0, preset: None }, Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 0.0, r1: 5.0 }, colour: 1, preset: None }];
+        let dets = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 30.0 }, colour: 0 }, Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 0.0, r1: 5.0 }, colour: 1 }];
         let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
         assert_eq!(det_at(&dets, Pos2::new(80.0, 50.0), &to_scr, 1.0), Some((0, Part::Outer)));
         assert_eq!(det_at(&dets, Pos2::new(60.0, 50.0), &to_scr, 1.0), Some((0, Part::Inner)));
         assert_eq!(det_at(&dets, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
         assert_eq!(det_at(&dets, Pos2::new(70.0, 50.0), &to_scr, 1.0), Some((0, Part::Move([0.0, 0.0]))));
         // In a ring's hole, away from its rim and outside the disc: neither.
-        let wide = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 20.0, r1: 40.0 }, colour: 0, preset: None }, dets[1].clone()];
+        let wide = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 20.0, r1: 40.0 }, colour: 0 }, dets[1].clone()];
         assert_eq!(det_at(&wide, Pos2::new(61.0, 50.0), &to_scr, 1.0), None);
         assert_eq!(det_at(&wide, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
         assert_eq!(det_at(&dets, Pos2::new(95.0, 50.0), &to_scr, 1.0), None);
