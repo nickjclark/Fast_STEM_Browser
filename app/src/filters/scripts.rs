@@ -1167,6 +1167,12 @@ impl VideoBench {
     }
 }
 
+/// What `--bench-video` says when the run never finishes: with no run started there are no
+/// filters on the series (give `--layers`).
+pub(crate) fn video_stall(run_started: bool) -> &'static str {
+    if run_started { "run did not finish" } else { "no run started: no filters on the video (use --layers)" }
+}
+
 pub(crate) fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }
 }
@@ -1202,6 +1208,11 @@ impl App {
                 let st = self.layers.video_key.and_then(|_| self.layers.video.status());
                 if let Some(st) = st.filter(|x| x.finished && x.ms.is_some()) {
                     b.res.insert("video".into(), json!({"frames": st.total, "size": format!("{} x {}", s.meta.w, s.meta.h), "layers": self.layers.source.as_ref().map(|x| self.layers.rows((x.id.0, x.id.1)).iter().map(|l| l.filter.id()).collect::<Vec<_>>())}));
+                    // A filtered frame must differ from the file's own frame.
+                    if let Some(v) = &self.layers.video_frame {
+                        let n = s.meta.w * s.meta.h;
+                        b.res.insert("frame_differs_from_file".into(), s.data.get(v.frame * n..(v.frame + 1) * n).map(|f| f != v.data.as_slice()).into());
+                    }
                     b.res.insert("whole_video_ms".into(), st.ms.into());
                     b.res.insert("memory_mb".into(), (st.bytes as f64 / (1u64 << 20) as f64).into());
                     b.res.insert("memory_limit_gb".into(), (st.budget as f64 / (1u64 << 30) as f64).into());
@@ -1209,8 +1220,8 @@ impl App {
                     // With a layer selected the Up and Down keys belong to the layers.
                     self.layers.deselect();
                     b.next(1);
-                } else if el > 30.0 {
-                    b.res.insert("error".into(), "run did not finish".into());
+                } else if el > 30.0 || (el > 5.0 && self.layers.video_key.is_none()) {
+                    b.res.insert("error".into(), video_stall(self.layers.video_key.is_some()).into());
                     return true;
                 }
             }
@@ -1476,5 +1487,16 @@ impl App {
             _ => {}
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod video_bench_tests {
+    use super::video_stall;
+
+    #[test]
+    fn a_video_with_no_filters_is_named_not_called_unfinished() {
+        assert!(video_stall(false).contains("--layers"));
+        assert_eq!(video_stall(true), "run did not finish");
     }
 }
