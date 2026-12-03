@@ -15,6 +15,13 @@ pub(crate) struct ScanView {
     pub tool: Option<BoxId>,
 }
 
+/// The spectrum image the spectrum pane is of, and the box that reads it for the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpectrumView {
+    pub si: OutRef,
+    pub tool: Option<BoxId>,
+}
+
 impl crate::App {
     /// What a box is set to, in a few words: the picture's name.
     pub(crate) fn tool_summary(&self, file: u64, id: BoxId) -> Option<String> {
@@ -31,11 +38,55 @@ impl LayerPanel {
         match a.viewer() {
             Viewer::FourD { scan, tool } => Some(ScanView { scan, tool }),
             Viewer::Image => {
-                let scan = a.view_data()?;
+                let scan = a.view_data().filter(|d| a.kind_of(d) == Some(DataKind::FourD))?;
                 Some(ScanView { scan, tool: self.edit.map(BoxId) })
             }
             _ => None,
         }
+    }
+
+    /// The spectrum image the picture area draws a pane of: the one the picture is of, or the one
+    /// the box whose Edit was pressed reads when the picture is of something else.
+    pub(crate) fn spectrum_view(&self) -> Option<SpectrumView> {
+        let a = self.source.as_ref().and_then(|s| self.asking(s))?;
+        match a.viewer() {
+            Viewer::Spectrum { si, tool } => Some(SpectrumView { si, tool }),
+            Viewer::Image => {
+                let si = a.view_data().filter(|d| a.kind_of(d) == Some(DataKind::SpectrumImage))?;
+                Some(SpectrumView { si, tool: self.edit.map(BoxId) })
+            }
+            _ => None,
+        }
+    }
+
+    /// The energy windows of the file's graph that read `si`, with their settings.
+    pub(crate) fn windows_of(&self, file: u64, si: &OutRef) -> Vec<(BoxId, Params)> {
+        let Some(r) = self.recipes.get(&file) else { return Vec::new() };
+        let g = r.graph();
+        g.nodes()
+            .iter()
+            .filter_map(|n| {
+                let What::Box(def) = &n.what else { return None };
+                if def.first_row_of() != Some(DataKind::SpectrumImage) {
+                    return None;
+                }
+                let into = g.main_in(n.id)?;
+                g.wires_into(into).first().is_some_and(|w| w.from == *si).then(|| (n.id, n.v.clone()))
+            })
+            .collect()
+    }
+
+    /// The energy window the pane draws and drags: the one whose Edit was pressed, else the one
+    /// selected, else the one that makes the picture; each if it reads the spectrum image.
+    pub(crate) fn window_in_hand(&self, file: u64, view: &SpectrumView) -> Option<(BoxId, Params)> {
+        let all = self.windows_of(file, &view.si);
+        let wanted = [self.edit, self.solo(), view.tool.map(|t| t.0)];
+        wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned())
+    }
+
+    /// What the box said of its last result ("≈ 104–107 eV" for a rough one).
+    pub(crate) fn note_of(&self, id: BoxId) -> Option<&String> {
+        self.notes.get(&id.0)
     }
 
     /// What the engine last sent of the scan, for the file on screen.

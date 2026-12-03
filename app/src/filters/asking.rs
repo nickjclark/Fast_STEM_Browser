@@ -116,7 +116,12 @@ impl Asking {
             return Some(d.clone());
         }
         let from = self.input_of(self.edit?)?;
-        self.shapes().iter().any(|s| s.0 == from && s.1.kind == graph::DataKind::FourD).then_some(from)
+        self.shapes().iter().any(|s| s.0 == from && matches!(s.1.kind, graph::DataKind::FourD | graph::DataKind::SpectrumImage)).then_some(from)
+    }
+
+    /// What an output of the graph is, as far as is known.
+    pub(super) fn kind_of(&self, o: &OutRef) -> Option<graph::DataKind> {
+        self.shapes().iter().find(|s| s.0 == *o).map(|s| s.1.kind)
     }
 
     /// A request for what the picture shows and, with `probe`, the image at the list's two points
@@ -191,6 +196,8 @@ pub(super) struct Sent {
     /// The channel's rows then.
     pub(super) rows: Vec<super::recipes::Row>,
     pub(super) probe: Option<Probe>,
+    /// The scan or spectrum image asked for beside the picture ([`Asking::view_data`]).
+    pub(super) data_of: Option<OutRef>,
 }
 
 /// How many pixels across at most a box's small picture is asked for.
@@ -241,6 +248,8 @@ pub(crate) struct Arrived {
     /// The 4D scan or spectrum image the picture is of, when the view is of one and it is read.
     /// No statistics are made for it.
     pub data: Option<Data>,
+    /// Which output `data` is.
+    pub data_of: Option<OutRef>,
     /// The scans and spectrum images being read for the request.
     pub reading: Vec<graph::Reading>,
 }
@@ -252,6 +261,8 @@ pub(crate) struct ScanNow {
     /// The file it is of.
     pub file: u64,
     pub data: Option<Data>,
+    /// Which output `data` is.
+    pub data_of: Option<OutRef>,
     pub reading: Vec<graph::Reading>,
     /// The picture beside it is the finished result, not a quick one.
     pub full: bool,
@@ -264,6 +275,14 @@ pub(crate) struct ScanNow {
 }
 
 impl ScanNow {
+    /// The spectrum image, once it is read.
+    pub(crate) fn signal(&self) -> Option<&Arc<fsb_engine::spectrum::EelsSignal>> {
+        match &self.data {
+            Some(Data::SpectrumImage(s)) => Some(s),
+            _ => None,
+        }
+    }
+
     /// The 4D scan, once it is read.
     pub(crate) fn scan(&self) -> Option<&graph::Scan> {
         match &self.data {
@@ -317,6 +336,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         notes,
         compare,
         data: handle.clone(),
+        data_of: sent.data_of.clone(),
         reading: reading.clone(),
     };
     let i = match lead.data {
@@ -489,7 +509,7 @@ impl LayerPanel {
         // The comparison is not part of what identifies the rows.
         let plain = a.plain();
         self.sent.retain(|s| s.content != content);
-        self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), rows: self.rows((src.id.0, src.id.1)), probe }));
+        self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), rows: self.rows((src.id.0, src.id.1)), probe, data_of: a.view_data() }));
         self.sent.truncate(SENT_KEPT);
         Some(plain)
     }
@@ -827,7 +847,7 @@ mod tests {
         let reading = Reading { node, file: FileId { key: 1, path: PathBuf::new(), version: 0 }, output: "4D scan".into(), frac: 0.5, what: "Reading patterns".into(), totals: Some(totals) };
         let shown = |picture| Shown { picture, ask: 0, key: 1, full: false, data: Err(Absent::Working), stats: None, cached: false, work_ms: 0.0 };
         let results = |reading: Vec<Reading>| Results { content: 5, shown: vec![shown(0), shown(1)], boxes: Vec::new(), reading, ms: 0.0, at: Instant::now() };
-        let sent = Sent { content: 5, plain: 5, src, rows: Vec::new(), probe: None };
+        let sent = Sent { content: 5, plain: 5, src, rows: Vec::new(), probe: None, data_of: None };
         let got = arrived(&sent, results(vec![reading])).unwrap();
         assert!(!got.full && got.data.is_none() && got.reading.len() == 1);
         assert_eq!((got.plane.w, got.plane.h, got.plane.data.to_vec()[11]), (4, 3, 11.0));
@@ -1116,7 +1136,7 @@ mod tests {
             graph::BoxState { node: BoxId(gaussian), error: None, note: Some("blurred".into()), passed: false },
         ];
         let results = Results { content: 0, shown: vec![shown], boxes, reading: Vec::new(), ms: 0.0, at: Instant::now() };
-        let got = arrived(&Sent { content: 0, plain: a.plain(), src: src.clone(), rows, probe: None }, results).unwrap();
+        let got = arrived(&Sent { content: 0, plain: a.plain(), src: src.clone(), rows, probe: None, data_of: None }, results).unwrap();
         assert_eq!(got.errors, vec![(maths.node.0, "sizes differ".to_string())]);
         assert_eq!(got.notes, vec![(gaussian, "blurred".to_string()), (maths.node.0, "a note".to_string())]);
     }

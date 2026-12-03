@@ -149,6 +149,9 @@ impl BoxDef for EnergyWindow {
     fn first_row_of(&self) -> Option<DataKind> {
         Some(DataKind::SpectrumImage)
     }
+    fn edit_label(&self) -> Option<&'static str> {
+        Some("Edit energy window")
+    }
     fn quick_differs(&self) -> bool {
         true
     }

@@ -17,6 +17,7 @@ mod decompose;
 mod dm;
 mod eds;
 mod nmf;
+pub mod picks;
 pub mod session;
 mod store;
 mod velox;

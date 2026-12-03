@@ -23,7 +23,7 @@ pub(crate) fn limit() -> usize {
 }
 
 /// Run `f` in `lane` with a control wired to the task's stop and progress.
-fn with_control<T: Send>(lane: Lane, cx: &Cx, f: impl FnOnce(&Control) -> T + Send) -> T {
+pub(crate) fn with_control<T: Send>(lane: Lane, cx: &Cx, f: impl FnOnce(&Control) -> T + Send) -> T {
     crate::lanes::install(lane, || {
         let stop = || cx.stopped();
         let report = |what: &'static str, frac: f64| cx.report(frac as f32, what);
