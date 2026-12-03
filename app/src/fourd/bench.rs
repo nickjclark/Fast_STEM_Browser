@@ -299,7 +299,8 @@ impl App {
                                         note(&mut b, "ssb_binned_s", el.into());
                                     }
                                     if !working && complete {
-                                        note(&mut b, if b.whole { "ssb_s" } else { "ssb_full_s" }, el.into());
+                                        let k = if b.whole { "ssb_s" } else { "ssb_full_s" };
+                                        note(&mut b, k, el.into());
                                         next(&mut b);
                                         b.frames = 0;
                                     }
