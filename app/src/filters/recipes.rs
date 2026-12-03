@@ -267,12 +267,14 @@ impl LayerPanel {
         }
         // Two compared: each of the two, and their difference, from a Compare box added to this copy of the graph.
         let pair = self.second.as_ref().and_then(|_| self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k)).and_then(|s| self.asking(s)).and_then(|a| self.pair_in(&a).map(|p| (p.clone(), a.same_size(&p.0, &p.1))));
-        let pair_choices = pair.as_ref().map(|((first, second), _)| vec![(name_of(first), first.clone()), (name_of(second), second.clone())]);
+        // A third and fourth beside them are offered too, before the difference.
+        let more = self.source.as_ref().and_then(|s| self.asking(s)).map_or_else(Vec::new, |a| self.more_in(&a));
+        let pair_choices = pair.as_ref().map(|((first, second), _)| [first, second].into_iter().chain(&more).map(|o| (name_of(o), o.clone())).collect::<Vec<_>>());
         let mut graph = graph;
         if let (Some(((first, second), same_size)), Some(found)) = (pair, pair_choices) {
             choices = found;
             shown = 1;
-            if let (true, Some(def)) = (same_size, self.boxes.defs.iter().find(|d| d.compares().is_some())) {
+            if let (true, Some(def)) = (same_size && more.is_empty(), self.boxes.defs.iter().find(|d| d.compares().is_some())) {
                 let node = Node::new(What::Box(def.clone()), Vec::new());
                 let out = OutRef { node: node.id, output: def.leaves_by(&node.v) };
                 let id = node.id;
@@ -1795,8 +1797,14 @@ mod tests {
         assert_eq!(s.line_end, j.out(j.median));
         // Of two sizes (a Bin between them): the two, and no difference.
         j.p.set_selection(vec![j.gaussian]);
+        j.p.unpick();
         j.p.pick_second(j.out(j.median));
         assert_eq!(j.p.save_choices(k, &[], true).choices.len(), 2);
+        // A third beside them is offered by its name too, and there is no difference of three.
+        j.p.pick_second(j.maths.clone());
+        let three = j.p.save_choices(k, &[], false);
+        assert_eq!(three.choices.len(), 3);
+        assert_eq!(three.choices[2].1, j.maths);
     }
 
     #[test]

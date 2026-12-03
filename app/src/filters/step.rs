@@ -287,7 +287,7 @@ impl App {
         }
         // Blink swaps between the two on a click on the picture.
         if std::mem::take(&mut self.pic.clicked) && self.pic.cmp.mode == ViewMode::Blink && self.pic.cmp.probe.is_some() {
-            self.pic.cmp.blink_after = !self.pic.cmp.blink_after;
+            self.pic.cmp.step_blink();
         }
         // A view of a layer's own that the selected layer doesn't offer goes back to After.
         if let ViewMode::Layer(k) = self.pic.cmp.mode {
@@ -459,7 +459,7 @@ impl App {
                     if r.errors.is_empty() && Some(r.content) == content {
                         let st = video::FrameStats { sorted: Arc::new(r.stats.sorted.clone()), hist: Arc::new(r.stats.hist.clone()), hist_range: r.stats.hist_range };
                         // And the comparison's versions, which the run may keep too.
-                        let also = r.compare.as_ref().map_or_else(Vec::new, |(probe, sides)| offered_versions(probe, sides));
+                        let also = r.compare.as_ref().map_or_else(Vec::new, |(probe, sides, _)| offered_versions(probe, sides));
                         p.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }

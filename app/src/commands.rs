@@ -281,7 +281,7 @@ impl App {
             }
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
-            Command::Blink => self.pic.cmp.blink_after = !self.pic.cmp.blink_after,
+            Command::Blink => self.pic.cmp.step_blink(),
         }
     }
 

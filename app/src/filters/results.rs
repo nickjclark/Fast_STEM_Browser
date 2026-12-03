@@ -102,7 +102,7 @@ impl LayerPanel {
 
     /// A comparison in view `mode` is taken from the background run of the video, frame by frame.
     pub(super) fn run_compares(&self, mode: ViewMode) -> bool {
-        self.video_key.is_some() && from_run(mode)
+        self.video_key.is_some() && from_run(mode) && self.more.is_empty()
     }
 
     /// Once a frame, while the background run keeps what the comparison shows: its versions of
@@ -159,7 +159,7 @@ impl LayerPanel {
             return Some(NO_RESIDUAL.to_string());
         }
         // How many switched-on rows are below the version.
-        let out = if w == Which::Before { &probe.before } else { &probe.after };
+        let out = probe.out_of(w).unwrap_or(&probe.after);
         let upto = self.asking(source).and_then(|a| a.points.iter().position(|o| o == out)).unwrap_or(0);
         side_note(cmp.state_of(w, source.id), self.waiting_full || self.dirty, self.slow_note_upto(upto))
     }
@@ -205,8 +205,8 @@ impl LayerPanel {
 
     /// Takes in a request's results: the list's result, what its rows said, and a comparison.
     pub(super) fn take(&mut self, mut p: Arrived, template: &Arc<Loaded>, cmp: &mut Compare) {
-        if let Some((probe, sides)) = p.compare.take() {
-            cmp.take(probe, sides, p.full, template, p.source.2, RESULT_BIT);
+        if let Some((probe, sides, more)) = p.compare.take() {
+            cmp.take_with(probe, sides, more, p.full, template, p.source.2, RESULT_BIT);
         }
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
@@ -347,17 +347,17 @@ mod tests {
     fn the_run_keeps_only_what_the_comparison_lacks() {
         let end = out(3);
         // The lowest filter of three: its input is the file's own image, always there.
-        let lowest = Probe { before: out(0), after: out(1), from_file: true };
+        let lowest = Probe { before: out(0), after: out(1), from_file: true, more: Vec::new() };
         assert_eq!(pair_asks(&lowest, &end, false), vec![Asked::Output(out(1))]);
         // The top filter: After is the list's end, which the run keeps anyway.
-        let top = Probe { before: out(2), after: end.clone(), from_file: false };
+        let top = Probe { before: out(2), after: end.clone(), from_file: false, more: Vec::new() };
         assert_eq!(pair_asks(&top, &end, false), vec![Asked::Output(out(2))]);
-        let both = Probe { before: out(0), after: end.clone(), from_file: true };
+        let both = Probe { before: out(0), after: end.clone(), from_file: true, more: Vec::new() };
         assert!(pair_asks(&both, &end, false).is_empty(), "Split image on a single filter needs nothing more");
         // With the Residual on screen, their difference too.
         assert_eq!(pair_asks(&both, &end, true), vec![Asked::Difference(out(0), end.clone())]);
         // A selected filter switched off: one point, asked for once.
-        let off = Probe { before: out(1), after: out(1), from_file: false };
+        let off = Probe { before: out(1), after: out(1), from_file: false, more: Vec::new() };
         assert_eq!(pair_asks(&off, &end, false), vec![Asked::Output(out(1))]);
         // A filter's own views are worked out from tools that wait while a video plays.
         assert!(from_run(ViewMode::SplitFft) && from_run(ViewMode::Residual));
@@ -369,7 +369,7 @@ mod tests {
         let end = out(3);
         let v = |x: f32| Arc::new(vec![x; 4]);
         let st = |x: f32| Some(FrameStats { sorted: Arc::new(vec![x]), hist: Arc::new(vec![1]), hist_range: (0.0, 1.0) });
-        let probe = Probe { before: out(1), after: out(2), from_file: false };
+        let probe = Probe { before: out(1), after: out(2), from_file: false, more: Vec::new() };
         let set = FrameWithAlso { out: v(3.0), also: vec![(Asked::Output(out(2)), v(2.0), st(2.0)), (Asked::Output(out(1)), v(1.0), st(1.0))] };
         let [b, a, r] = pair_versions(&set, &probe, &end, false, st(3.0)).unwrap();
         assert_eq!((b.unwrap().0[0], a.unwrap().0[0]), (1.0, 2.0));
@@ -377,7 +377,7 @@ mod tests {
         // The residual asked for but not kept: nothing yet.
         assert!(pair_versions(&set, &probe, &end, true, st(3.0)).is_none());
         // After is the list's end, with its statistics; Before the file's own image.
-        let top = Probe { before: out(0), after: end.clone(), from_file: true };
+        let top = Probe { before: out(0), after: end.clone(), from_file: true, more: Vec::new() };
         let [b, a, _] = pair_versions(&set, &top, &end, false, st(3.0)).unwrap();
         let (a, s) = a.unwrap();
         assert!(b.is_none() && Arc::ptr_eq(&a, &set.out) && s.unwrap().sorted[0] == 3.0);
@@ -441,7 +441,7 @@ mod tests {
         // Gaussian, the lower filter, in Split image: its input is the file's own image.
         let mut cmp = Compare::default();
         cmp.mode = ViewMode::SplitImage;
-        let probe = Probe { before: a.point(0).clone(), after: a.point(1).clone(), from_file: true };
+        let probe = Probe { before: a.point(0).clone(), after: a.point(1).clone(), from_file: true, more: Vec::new() };
         cmp.set_probe(Some(probe.clone()));
         p.video.set_also(pair_asks(&probe, a.end(), false));
         assert!(p.run_compares(cmp.mode));
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(*cmp.pair.as_ref().unwrap().planes[1].as_ref().unwrap().data, by_itself(&p, &src, 2, 1));
         assert_eq!(cmp.pixels_of(Which::Before, &raw, 2, None).unwrap().1.offset, 2 * W * H);
         // Median, the top filter, with its residual: Before is Gaussian's output, After the end.
-        let probe = Probe { before: a.point(1).clone(), after: a.end().clone(), from_file: false };
+        let probe = Probe { before: a.point(1).clone(), after: a.end().clone(), from_file: false, more: Vec::new() };
         cmp.mode = ViewMode::Residual;
         cmp.set_probe(Some(probe.clone()));
         assert!(cmp.pair.is_none(), "another comparison's versions go");

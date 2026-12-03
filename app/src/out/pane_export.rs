@@ -947,7 +947,7 @@ impl App {
     fn fft_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
         let waiting = which != Which::Final && !self.fft.has_target(which);
         let m = self.fft.shown_of(which).filter(|_| !waiting && self.fft.is_current(which)).ok_or(STILL_WORKING)?;
-        let shared = which == Which::After && self.pic.cmp.shared;
+        let shared = which.follows_before() && self.pic.cmp.shared;
         let label = panel_label(which);
         if self.fft.polar.on {
             let (m, polar) = self.fft.polar_shown(which).ok_or(STILL_WORKING)?;
@@ -993,8 +993,8 @@ impl App {
         let at = self.pic.frame_info(which, &raw);
         let (iw, ih) = (at.w, at.h);
         // The second half of a split across a size change follows the first, as on screen.
-        let second = in_main && which == Which::After && self.parts().0.contains(&Part::Image(Which::Before));
-        let view = match self.pic.split_view(self.pic.im, &raw).filter(|_| second) {
+        let second = in_main && which.follows_before() && self.parts().0.contains(&Part::Image(Which::Before));
+        let view = match self.pic.follow_view(self.pic.im, &raw, which).filter(|_| second) {
             Some(mut v) => {
                 v.apply_fit(rect, iw as f32, ih as f32);
                 v
@@ -1100,6 +1100,8 @@ fn panel_label(which: Which) -> Option<&'static str> {
         Which::Before => Some("Before"),
         Which::After => Some("After"),
         Which::Residual => Some("Residual"),
+        Which::Third => Some("Third"),
+        Which::Fourth => Some("Fourth"),
     }
 }
 

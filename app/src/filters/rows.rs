@@ -243,9 +243,7 @@ impl App {
             self.layers.set_open(k.0, id, !now);
         }
         if let Some(id) = deleted {
-            if self.layers.second.as_ref().is_some_and(|o| o.node.0 == id) {
-                self.layers.second = None;
-            }
+            self.layers.unpick_node(id);
             self.layers.remove_row(k, id);
             let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
             self.layers.set_selection(left);
@@ -258,7 +256,7 @@ impl App {
                 }
             } else {
                 let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
-                self.layers.second = None;
+                self.layers.unpick();
                 self.layers.select_clicked(s);
                 self.layers.anchor = anchor;
             }
@@ -328,7 +326,7 @@ impl App {
                 }
             } else {
                 let now = if selected { Vec::new() } else { vec![ORIGINAL] };
-                self.layers.second = None;
+                self.layers.unpick();
                 self.layers.set_selection(now);
             }
         }

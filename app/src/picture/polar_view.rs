@@ -277,7 +277,7 @@ impl App {
         let zy = pic.height() / (v.y[1] - v.y[0]) as f32 * (polar.span() / POLAR_RADII as f64) as f32;
         let origin = Pos2::new(v.x_of(pic, 0.0), v.y_of(pic, (polar.r_max * unit).ln()));
         // Before and After share their limits, unless the output is another quantity.
-        let shared = which == Which::After && self.pic.cmp.shared;
+        let shared = which.follows_before() && self.pic.cmp.shared;
         let before = if shared { self.fft.current_before().and_then(|b| b.polar()) } else { None };
         let levels = before.map_or(polar.levels, |b| b.levels);
         let l = self.fft_limits(levels, polar.signed);

@@ -154,6 +154,8 @@ impl Asking {
         let mut asks = vec![Asked::Output(self.lead().clone())];
         if let Some(p) = probe {
             asks.extend([Asked::Output(p.before.clone()), Asked::Output(p.after.clone()), Asked::Difference(p.before.clone(), p.after.clone())]);
+            // A third and a fourth side by side come after the difference.
+            asks.extend(p.more.iter().map(|o| Asked::Output(o.clone())));
         }
         // The picture shows the component picked when it is a series of them.
         let comps = self.comps();
@@ -278,7 +280,7 @@ pub(crate) struct Arrived {
     /// What rows say about this result.
     pub notes: Vec<(u64, String)>,
     /// With a comparison: Before, After and their difference.
-    pub compare: Option<(Probe, [Option<Came>; 3])>,
+    pub compare: Option<(Probe, [Option<Came>; 3], Vec<Option<Came>>)>,
     /// The 4D scan or spectrum image the picture is of, when the view is of one and it is read.
     /// No statistics are made for it.
     pub data: Option<Data>,
@@ -353,7 +355,7 @@ impl ScanNow {
 /// None when the list's result isn't there yet.
 pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let src = &sent.src;
-    let mut shown: [Option<Shown>; 4] = Default::default();
+    let mut shown: [Option<Shown>; 6] = Default::default();
     let handle = r.shown.iter().find(|s| s.picture == 1).and_then(|s| s.data.as_ref().ok().cloned());
     let reading = r.reading.clone();
     let mut parts: Vec<(usize, Image)> = Vec::new();
@@ -369,7 +371,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
             *place = Some(s);
         }
     }
-    let [lead, before, after, residual] = shown;
+    let [lead, before, after, residual, third, fourth] = shown;
     let lead = lead?;
     let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
     let on: Vec<&super::recipes::Row> = sent.rows.iter().filter(|l| l.on).collect();
@@ -437,7 +439,10 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         let (Ok(Data::Image(i)), Some(_)) = (&s.data, &s.stats) else { return None };
         Some(Came { info: (*i.info).clone(), shown: s })
     };
-    let compare = sent.probe.clone().and_then(|probe| Some((probe, [Some(side(before)?), Some(side(after)?), side(residual)])));
+    let compare = sent.probe.clone().and_then(|probe| {
+        let more = [third, fourth].into_iter().take(probe.more.len()).map(|s| Some(side(s)?)).collect::<Option<Vec<Came>>>()?;
+        Some((probe, [Some(side(before)?), Some(side(after)?), side(residual)], more.into_iter().map(Some).collect()))
+    });
     let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).chain(other_errors).collect();
     Some(Arrived { ..of(i.frame(0), (*i.info).clone(), i.part.rect, i.part.step, lead.stats?, errors, compare) })
 }
@@ -1014,10 +1019,11 @@ mod tests {
         assert_eq!(content, graph::content_of(p.asking(&src).unwrap().request(None, false, None)));
         // With a comparison: after one switched-on row and after all three, and their difference.
         let a = p.asking(&src).unwrap();
-        let probe = Probe { before: a.point(1).clone(), after: a.point(3).clone(), from_file: false };
+        let probe = Probe { before: a.point(1).clone(), after: a.point(3).clone(), from_file: false, more: Vec::new() };
         assert_eq!(p.ask(&src, true, Some(probe.clone())), Some(content), "what is compared is not part of what identifies the rows");
         let r = full(&p);
-        let (came, sides) = r.compare.unwrap();
+        let (came, sides, more) = r.compare.unwrap();
+        assert!(more.is_empty());
         let (before, after) = (by_list(&src, &layers[..1]), by_list(&src, &layers));
         assert_eq!((came, r.plane.data.to_vec()), (probe, after.clone()));
         assert_eq!(pixels(&sides[0]), before);
@@ -1030,6 +1036,35 @@ mod tests {
         assert!(p.layer_planes(&src, layers[1].id).is_none(), "a row switched off has none");
         let (first, _) = p.layer_planes(&src, layers[0].id).unwrap();
         assert_eq!(first.data.to_vec(), src.plane.data.to_vec());
+    }
+
+    #[test]
+    fn three_and_four_outputs_are_asked_beside_the_two_and_come_back_in_order() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(2);
+        let k = (src.id.0, src.id.1);
+        p.know_channels(k.0, &src.info.channels);
+        let layer = |id: &str| Layer::new(p.reg.get(id).unwrap(), &src.info);
+        let layers = vec![layer("gaussian"), layer("median"), layer("sobel")];
+        for l in &layers {
+            p.add_row(k, l.clone());
+        }
+        let a = p.asking(&src).unwrap();
+        // One output beyond the two, then two: each is asked for after the difference.
+        let (b, c, d, e) = (a.point(1).clone(), a.point(2).clone(), a.point(3).clone(), a.point(0).clone());
+        let three = Probe { before: b.clone(), after: c.clone(), from_file: false, more: vec![d.clone()] };
+        let four = Probe { more: vec![d.clone(), e.clone()], ..three.clone() };
+        assert_eq!(a.request(None, true, Some(&three)).pictures[0].asks.len(), 5);
+        assert_eq!(a.request(None, true, Some(&four)).pictures[0].asks.len(), 6);
+        p.ask(&src, true, Some(four.clone())).unwrap();
+        let r = full(&p);
+        let (came, sides, more) = r.compare.unwrap();
+        assert_eq!(came, four);
+        assert_eq!(more.len(), 2);
+        let by = |n: usize| by_list(&src, &layers[..n]);
+        assert_eq!([pixels(&sides[0]), pixels(&sides[1])], [by(1), by(2)]);
+        assert_eq!(pixels(&more[0]), by(3));
+        assert_eq!(pixels(&more[1]), src.plane.data.to_vec(), "the file's own image beside the results");
     }
 
     #[test]
@@ -1097,7 +1132,7 @@ mod tests {
         // The Gaussian selected: its Before is the Maths output, which is not the file's image.
         p.set_selection(vec![gaussian]);
         let probe = p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap();
-        assert_eq!(probe, Probe { before: maths.clone(), after: a.point(1).clone(), from_file: false });
+        assert_eq!(probe, Probe { before: maths.clone(), after: a.point(1).clone(), from_file: false, more: Vec::new() });
         // Rows read what is before them; the first reads the start.
         assert_eq!(a.input_of(gaussian), Some(maths));
         // From the file's own channel, a probe from the start is from the file.
@@ -1120,8 +1155,8 @@ mod tests {
     }
 
     #[test]
-    fn two_selected_compare_their_results_on_one_line_or_across_branches_and_a_third_replaces_the_second() {
-        use crate::picture::compare::ViewMode;
+    fn two_selected_compare_their_results_on_one_line_or_across_branches_and_a_third_and_fourth_join_them() {
+        use crate::picture::compare::{ViewMode, Which};
         let (mut p, src, maths, g1) = joined();
         let (g2, branch) = two_more(&mut p, &src);
         let out = |id: u64| OutRef::new(BoxId(id), "result");
@@ -1131,26 +1166,46 @@ mod tests {
         // Ctrl+click a second on the same line: the first's result and the second's.
         p.pick_second(out(g2));
         let probe = p.wanted_probe((1, 1), ViewMode::Before).unwrap();
-        assert_eq!(probe, Probe { before: out(g1), after: out(g2), from_file: false });
+        assert_eq!(probe, Probe { before: out(g1), after: out(g2), from_file: false, more: Vec::new() });
         assert_eq!(p.opens, Some(ViewMode::SplitImage));
         assert_eq!(p.view_modes(), vec![ViewMode::Before, ViewMode::After, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink]);
         assert_eq!([p.view_name(ViewMode::Before), p.view_name(ViewMode::After), p.view_name(ViewMode::Residual)], ["Gaussian blur", "Gaussian blur", "Difference"].map(String::from));
-        // A third puts itself in place of the second, on another branch too.
+        // A third makes three side by side, on another branch too; the bar offers the three views for them.
         p.pick_second(branch.clone());
-        assert_eq!(p.wanted_probe((1, 1), ViewMode::After).unwrap(), Probe { before: out(g1), after: branch.clone(), from_file: false });
-        assert_eq!(p.view_name(ViewMode::After), "Median");
-        // The Original row (the Maths output) as one of the two.
+        let probe = p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap();
+        assert_eq!(probe, Probe { before: out(g1), after: out(g2), from_file: false, more: vec![branch.clone()] });
+        assert_eq!(p.opens, Some(ViewMode::SplitImage));
+        assert_eq!(p.view_modes(), vec![ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Blink]);
+        assert_eq!([p.side_name(Which::Before), p.side_name(Which::After), p.side_name(Which::Third)], ["Gaussian blur", "Gaussian blur", "Median"].map(String::from));
+        // A fourth makes four; the Original row (the Maths output) can be one of them.
         p.pick_second(maths.clone());
-        assert_eq!(p.wanted_probe((1, 1), ViewMode::After).unwrap().after, maths);
-        p.pick_second(branch.clone());
-        // The same one again goes back to one.
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap().more, vec![branch.clone(), maths.clone()]);
+        // A fifth replaces the fourth.
+        let own = OutRef::new(p.recipes[&1].graph().nodes()[0].id, "BF");
+        p.pick_second(own.clone());
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap().more, vec![branch.clone(), own.clone()]);
+        // One already picked is taken out, the ones after it moving up: the second first.
+        p.pick_second(out(g2));
+        let probe = p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap();
+        assert_eq!((probe.after, probe.more), (branch.clone(), vec![own.clone()]));
+        p.pick_second(own.clone());
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap().after, branch);
+        assert!(p.comparing_pair());
+        // The last one out goes back to one.
         p.pick_second(branch.clone());
         assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap().after, out(g1));
         assert!(!p.comparing_pair());
+        assert_eq!(p.opens, Some(ViewMode::After));
+        // A picked box that is deleted drops out of the picked.
+        p.pick_second(out(g2));
+        p.pick_second(branch.clone());
+        p.unpick_node(g2);
+        assert_eq!((p.second.clone(), p.more.len()), (Some(branch.clone()), 0));
+        p.unpick();
         // The Original row first, a filter second.
         p.set_selection(vec![super::super::ORIGINAL]);
         p.pick_second(out(g2));
-        assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap(), Probe { before: maths.clone(), after: out(g2), from_file: false });
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap(), Probe { before: maths.clone(), after: out(g2), from_file: false, more: Vec::new() });
         // Another box clicked alone: back to one.
         p.set_selection(vec![g2]);
         assert!(!p.comparing_pair());
@@ -1177,7 +1232,7 @@ mod tests {
         assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage), None, "B has no wire");
         p.recipes.get_mut(&1).unwrap().edit(|g| drop(g.connect(branch.clone(), DataKind::Image, InRef { node: id, input: Compare::B })));
         p.look_at(1, Some(diff.clone()));
-        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap(), Probe { before: OutRef::new(BoxId(g1), "result"), after: branch.clone(), from_file: false });
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap(), Probe { before: OutRef::new(BoxId(g1), "result"), after: branch.clone(), from_file: false, more: Vec::new() });
         assert!(p.comparing_pair());
         assert_eq!(p.opens, Some(ViewMode::SplitImage));
         let _ = maths;

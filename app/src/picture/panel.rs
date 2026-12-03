@@ -113,6 +113,20 @@ impl Picture {
         self.shows.as_ref()?.split_view(first, self.cmp.probe.as_ref()?, raw)
     }
 
+    /// The view of version `w` beside Before when it is of other pixels: `first`, Before's, moved to
+    /// the same place and zoomed to the same scale on screen. `None` when both are in the same pixels.
+    pub fn follow_view(&self, first: pane::PanZoom, raw: &Loaded, w: super::compare::Which) -> Option<pane::PanZoom> {
+        self.shows.as_ref()?.follow_view(first, self.cmp.probe.as_ref()?, raw, w)
+    }
+
+    /// A point of version `from` at the same place of version `to`, through the crops, bins and
+    /// rotations between them.
+    pub fn map_between(&self, from: super::compare::Which, to: super::compare::Which, p: [f64; 2], raw: &Loaded) -> Option<[f64; 2]> {
+        let probe = self.cmp.probe.as_ref()?;
+        let s = self.shows.as_ref().filter(|s| s.is_of(raw))?;
+        s.map(probe.out_of(from)?, probe.out_of(to)?, p)
+    }
+
     /// A point of Before at the same place of After, or with `back` the other way.
     pub fn map_split(&self, p: [f64; 2], raw: &Loaded, back: bool) -> Option<[f64; 2]> {
         let probe = self.cmp.probe.as_ref()?;
