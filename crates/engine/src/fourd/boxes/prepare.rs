@@ -274,10 +274,10 @@ mod tests {
     /// The images of a few detectors on `held`, for comparing two copies of the same patterns.
     fn images(held: &Held) -> Vec<Vec<u32>> {
         let all = held.det[0] * held.det[1];
-        let sum: Vec<(u32, f32)> = (0..all as u32).map(|p| (p, 1.0)).collect();
-        let disc = Detector::ring(held.det, held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0, 0.0, held.det[1] as f64 / 3.0).pixels;
-        let ring = Detector::ring(held.det, held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0, held.det[1] as f64 / 5.0, held.det[1] as f64 / 2.0).pixels;
-        held.images(&[&sum, &disc, &ring]).iter().map(|i| bits(i)).collect()
+        let sum = Detector { pixels: (0..all as u32).map(|p| (p, 1.0)).collect() };
+        let disc = Detector::ring(held.det, held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0, 0.0, held.det[1] as f64 / 3.0);
+        let ring = Detector::ring(held.det, held.det[1] as f64 / 2.0, held.det[0] as f64 / 2.0, held.det[1] as f64 / 5.0, held.det[1] as f64 / 2.0);
+        held.images(&[sum, disc, ring]).iter().map(|i| bits(i)).collect()
     }
 
     fn step_until(s: &mut Session, done: impl Fn(&Session) -> bool) {
