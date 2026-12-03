@@ -147,6 +147,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
             let (px, py) = (i.part.rect[0] + x, i.part.rect[1] + y);
             Data::Image(Image { data: data.into(), w, h, part: Part { rect: [px, py, px + w, py + h], step: 1 }, ..i })
         }
+        (Data::Colour(c), Some([x, y, w, h])) if x + w <= c.w && y + h <= c.h => Data::Colour(Arc::new(c.cropped(x, y, w, h))),
         (d, _) => d,
     };
     let full_level = lv == Level::Full;
@@ -177,6 +178,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
         // come one after another, and each would cost a shrunk copy.
         let stats = match &data {
             Ok(Data::Image(i)) => Some(stats_of(&sh.sides, i, if ai == 0 { full } else { full_level }, keep)),
+            Ok(Data::Colour(c)) => Some(stats_of(&sh.sides, &c.as_image(), if ai == 0 { full } else { full_level }, keep)),
             _ => None,
         };
         // The first ask is what the window keeps as an image of its own: a result no box changed
@@ -655,6 +657,7 @@ pub(super) fn start_read(sh: &Arc<Shared>, s: ReadStart) {
 /// out after each.
 fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop, gen_id: u64) -> Result<(), Cancelled> {
     let mut made = Vec::new();
+    let mut made_colour = Vec::new();
     for (o, frame, px) in &req.small {
         loop {
             stop.check()?;
@@ -671,15 +674,26 @@ fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, 
         let k = across.div_ceil(px);
         let reduced = k >= 2 && !Walk::new(&sh.kept, req, *frame, Level::Full, stop, runs, &behind).waits(&behind);
         let lv = if reduced { Level::Reduced(k as u32) } else { Level::Full };
-        let Ok(Data::Image(i)) = Walk::new(&sh.kept, req, *frame, lv, stop, runs, &behind).get(o)? else { continue };
-        let k = i.w.max(i.h).div_ceil(px);
-        let Data::Image(i) = (if k >= 2 { derive(&Data::Image(i), Level::Reduced(k as u32)) } else { own(Data::Image(i)) }) else { continue };
-        made.push((o.clone(), Names::new(req, *frame, Some(runs)).name(o, Level::Full), i));
+        let got = Walk::new(&sh.kept, req, *frame, lv, stop, runs, &behind).get(o)?;
+        let name = Names::new(req, *frame, Some(runs)).name(o, Level::Full);
+        match got {
+            Ok(Data::Image(i)) => {
+                let k = i.w.max(i.h).div_ceil(px);
+                let Data::Image(i) = (if k >= 2 { derive(&Data::Image(i), Level::Reduced(k as u32)) } else { own(Data::Image(i)) }) else { continue };
+                made.push((o.clone(), name, i));
+            }
+            Ok(Data::Colour(c)) => {
+                let k = c.w.max(c.h).div_ceil(px);
+                made_colour.push((o.clone(), name, if k >= 2 { Arc::new(c.reduced(k)) } else { c }));
+            }
+            _ => continue,
+        }
         let mut out = sh.small_out.lock().unwrap();
         if sh.small_gen.load(Ordering::Relaxed) != gen_id {
             return Err(Cancelled);
         }
         *out = Some(made.clone());
+        *sh.small_colour_out.lock().unwrap() = Some(made_colour.clone());
         drop(out);
         (sh.wake)();
     }

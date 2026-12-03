@@ -256,6 +256,8 @@ pub struct LayerPanel {
     /// The pending result has been handed to the GPU copier.
     offered: bool,
     preview: Option<Preview>,
+    /// The result when it is a colour picture (an Overlay's).
+    pub(crate) colour: crate::picture::colour::ColourShown,
     raw_stats: Option<((u64, usize, u64), Stats)>,
     version: u64,
     /// The stack changed and has to be sent to the engine.
@@ -377,6 +379,7 @@ impl LayerPanel {
             pending: None,
             offered: false,
             preview: None,
+            colour: Default::default(),
             raw_stats: None,
             version: 0,
             dirty: false,
@@ -680,6 +683,11 @@ impl LayerPanel {
     /// What the picture shows is a result of the engine's, not the file's own image: the list's
     /// end when that is not the file's own image, or the list's start when that is selected and
     /// is a box's output.
+    /// The picture is a colour one, drawn from its own bytes.
+    pub fn colour_picture(&self) -> bool {
+        self.colour.is_shown() && self.showing_result()
+    }
+
     fn showing_result(&self) -> bool {
         let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return false };
         a.lead_start || (!self.before && !a.is_own(a.end()))

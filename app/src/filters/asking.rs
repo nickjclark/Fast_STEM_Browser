@@ -291,6 +291,8 @@ pub(crate) struct Arrived {
     pub parts: Vec<(usize, Image)>,
     /// The spectra of the components, when the box finds spectra.
     pub curves: Option<Arc<Curves>>,
+    /// The result when it is a colour picture: `plane` is its brightness.
+    pub colour: Option<Arc<graph::Rgba>>,
 }
 
 /// What the engine last sent of the components of the box that is the 4D view's tool.
@@ -379,6 +381,10 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let other_notes = others.iter().filter_map(|b| Some((b.node.0, b.note.clone()?)));
     let notes: Vec<(u64, String)> = on.iter().filter_map(|l| state(l)?.note.clone().map(|m| (l.id, m))).chain(other_notes).collect();
     let other_errors: Vec<(u64, String)> = others.iter().filter_map(|b| Some((b.node.0, b.error.clone()?))).collect();
+    let colour = match &lead.data {
+        Ok(Data::Colour(c)) => Some(c.clone()),
+        _ => None,
+    };
     let of = |plane: Plane, info: ImageInfo, rect: [usize; 4], step: usize, stats: graph::Stats, errors: Vec<(u64, String)>, compare| Arrived {
         source: src.id,
         version: src.version,
@@ -402,9 +408,11 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         reading: reading.clone(),
         parts: parts.clone(),
         curves: curves.clone(),
+        colour: colour.clone(),
     };
     let i = match lead.data {
         Ok(Data::Image(i)) => i,
+        Ok(Data::Colour(c)) => c.as_image(),
         // After a crash outside any one row: the image without its filters, and the reason.
         Err(Absent::Failed(m)) if m == graph::CRASHED => {
             let plane = src.plane.clone().owned();
@@ -601,6 +609,12 @@ impl LayerPanel {
     /// the last call.
     pub(super) fn answer_small(&self) -> Option<(u64, Vec<(OutRef, u64, Image)>)> {
         let made = self.engine.poll_small()?;
+        Some((self.small_for?.0, made))
+    }
+
+    /// As [`LayerPanel::answer_small`], for the outputs that are colour pictures.
+    pub(super) fn answer_small_colour(&self) -> Option<(u64, Vec<(OutRef, u64, Arc<graph::Rgba>)>)> {
+        let made = self.engine.poll_small_colour()?;
         Some((self.small_for?.0, made))
     }
 

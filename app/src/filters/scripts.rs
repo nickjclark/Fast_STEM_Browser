@@ -839,10 +839,10 @@ impl App {
 impl LayerPanel {
     /// Puts a fixed graph on the image `k` (`--graph-demo`): `mix` (the first two channels into a
     /// Mix), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, and all of them
-    /// into a Mix that adds them as they are) or `branches` (a Gaussian, a Median and a Wiener
+    /// into a Mix that adds them as they are) or `overlay` (the first channel twice, white and red) or `branches` (a Gaussian, a Median and a Wiener
     /// filter, each off the channel).
     pub(crate) fn graph_demo(&mut self, name: &str, k: (u64, usize)) {
-        use fsb_engine::graph::{DataKind, InRef, Mix, Node, OutRef, What};
+        use fsb_engine::graph::{DataKind, InRef, Mix, Node, Overlay, OutRef, What};
         let Some(info) = self.source.as_ref().map(|s| s.info.clone()) else { return };
         self.begin_list(k);
         let Some(channel) = self.channel_out(k) else { return };
@@ -878,6 +878,21 @@ impl LayerPanel {
                     }
                 });
                 Some(OutRef::new(id, Mix::RESULT))
+            }
+            // The first channel twice, white and red, each from 0 to 255: a picture whose colours can be worked out.
+            "overlay" => {
+                let node = Node::new(What::Box(Arc::new(Overlay)), vec![Value::Choice(1)]);
+                let id = node.id;
+                let first = keys.first().cloned().unwrap_or_default();
+                r.edit(|g| {
+                    g.add(node);
+                    for colour in [6, 0] {
+                        let _ = g.connect(OutRef::new(file, &first), DataKind::Image, InRef { node: id, input: Overlay::IN });
+                        let at = g.wires_into(InRef { node: id, input: Overlay::IN }).len() - 1;
+                        g.set_wire(InRef { node: id, input: Overlay::IN }, at, vec![Value::Num(1.0), Value::Choice(colour), Value::Num(0.0), Value::Num(255.0)]);
+                    }
+                });
+                Some(OutRef::new(id, Overlay::PICTURE))
             }
             "branches" => {
                 r.edit(|g| {

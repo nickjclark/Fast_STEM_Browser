@@ -29,7 +29,7 @@ mod saving;
 mod tests;
 
 pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Reading, Request, Results, RunStatus, Shown, SmallRequest, Stats};
-pub use boxes::{Compare, FramesBox, Maths, Mix, Save};
+pub use boxes::{Compare, FramesBox, Maths, Mix, Overlay, Save};
 pub use carry::{Carried, carried_params};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, SaveAs, Series, Slot, Wired};

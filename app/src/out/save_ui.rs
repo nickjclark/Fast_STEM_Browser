@@ -110,6 +110,8 @@ enum Picking {
     Save(Dialog),
     /// A picture of the FFT pane.
     Panels(Vec<Panel>),
+    /// The colour picture on screen, as a PNG or an RGB TIFF.
+    Colour(Arc<fsb_engine::graph::Rgba>, Kind),
 }
 
 #[derive(Default)]
@@ -257,6 +259,9 @@ impl App {
         if self.save.busy() {
             return;
         }
+        if self.layers.colour_picture() {
+            return self.open_save_colour(kind);
+        }
         if self.scan_result_pending() {
             self.save.waiting = Some(kind);
             self.save.message = Some(("Still reading".to_string(), false, Instant::now()));
@@ -268,6 +273,42 @@ impl App {
         };
         let what = if capture.filters_on() > 0 { What::Processed } else { What::Original };
         self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
+    }
+
+    /// Save the colour picture on screen: a PNG or an RGB TIFF of its bytes.
+    fn open_save_colour(&mut self, kind: Kind) {
+        let say = |s: &mut Self, text: &str| s.save.message = Some((text.to_string(), false, Instant::now()));
+        if kind == Kind::Hspy {
+            return say(self, "A colour picture saves as PNG or TIFF");
+        }
+        let Some(pic) = self.layers.colour.finished().cloned() else { return say(self, "Not finished") };
+        let source = self.shown_for_save().map(|s| s.path.clone()).unwrap_or_default();
+        let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        let rx = self.ask_path(&source, offered_name(&source, &stem, "_overlay", kind.ext()), kind);
+        self.save.picking = Some((rx, Picking::Colour(pic, kind)));
+    }
+
+    /// Write a colour picture's bytes on a background thread.
+    fn start_colour(&mut self, pic: Arc<fsb_engine::graph::Rgba>, kind: Kind, path: PathBuf, if_exists: IfExists) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let status: Status = Arc::new(Mutex::new((0.0, "Writing".to_string())));
+        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |_| {
+            fsb_engine::background_priority(1);
+            export::guarded(|| {
+                let (scale, unit) = (pic.info.scale.unwrap_or(0.0), pic.info.unit.clone());
+                let done = match kind {
+                    Kind::Tiff => fsb_save::tiff::write_rgb(&path, pic.w, pic.h, &pic.px, scale, &unit, if_exists),
+                    _ => fsb_save::render::write_png(&path, &fsb_save::render::RgbaImage { width: pic.w, height: pic.h, rgba: pic.px.clone() }, scale, &unit, if_exists),
+                }
+                .map_err(|e| e.to_string())?;
+                let bytes = std::fs::metadata(&done).map_or(0, |m| m.len());
+                Ok(Outcome { path: Some(done), bytes, ..Default::default() })
+            })
+        });
+        match spawned {
+            Ok(work) => self.save.task = Some(Saving { label: format!("Saving {name}"), files: 1, copied: "", status, work, saved: Arc::new(AtomicUsize::new(0)) }),
+            Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
+        }
     }
 
     /// The picture is of a 4D scan or a spectrum image and is not yet the finished result.
@@ -487,6 +528,15 @@ impl App {
                             let (path, if_exists) = confirmed_path(p, Kind::Png);
                             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             self.start_panels(panels, Some((path, if_exists)), format!("Saving {name}"), "");
+                        }
+                        (Picking::Colour(pic, kind), Some(p)) => {
+                            let (path, if_exists) = confirmed_path(p, kind);
+                            let viewed = self.shown_for_save().map(|s| s.path.clone());
+                            if viewed.is_some_and(|v| same_file(&path, &v)) {
+                                self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+                            } else {
+                                self.start_colour(pic, kind, path, if_exists);
+                            }
                         }
                         _ => {}
                     }

@@ -200,6 +200,8 @@ struct Held {
     image: Image,
     stats: Option<Arc<super::controls::SmallStats>>,
     tex: Option<(Colormap, egui::TextureHandle)>,
+    /// A colour picture's own bytes, which `image` then holds the brightness of.
+    colour: Option<Arc<fsb_engine::graph::Rgba>>,
 }
 
 /// A small picture coloured as the main picture would be: the image's colour map, or the signed
@@ -689,7 +691,22 @@ impl Canvas {
         for (out, name, image) in got {
             if self.small.get(&out).is_none_or(|h| h.name != name) {
                 let stats = super::controls::SmallStats::of(&image.frame(0).data).map(Arc::new);
-                self.small.insert(out, Held { name, image, stats, tex: None });
+                self.small.insert(out, Held { name, image, stats, tex: None, colour: None });
+            }
+        }
+    }
+
+    /// As [`Canvas::keep_small`], for the outputs that are colour pictures.
+    pub(crate) fn keep_small_colour(&mut self, file: u64, got: Vec<(OutRef, u64, Arc<fsb_engine::graph::Rgba>)>) {
+        if self.small_file != file {
+            self.small.clear();
+            self.small_file = file;
+        }
+        for (out, name, picture) in got {
+            if self.small.get(&out).is_none_or(|h| h.name != name) {
+                let image = picture.as_image();
+                let stats = super::controls::SmallStats::of(&image.frame(0).data).map(Arc::new);
+                self.small.insert(out, Held { name, image, stats, tex: None, colour: Some(picture) });
             }
         }
     }
@@ -968,8 +985,12 @@ impl Canvas {
         // The boxes' pictures made into textures, for those in view.
         for id in &order {
             let Some(look) = input.looks.get(id).filter(|_| at(*id).is_some_and(|b| b.size != 0 && viewport.expand(60.0).intersects(b.rect))) else { continue };
-            if let Some(h) = self.small.get_mut(&look.out).filter(|h| h.tex.as_ref().is_none_or(|t| t.0 != input.map)) {
-                h.tex = Some((input.map, ui.ctx().load_texture(format!("graph small {}:{}", look.out.node.0, look.out.output), colour(&h.image, input.map), egui::TextureOptions::LINEAR)));
+            if let Some(h) = self.small.get_mut(&look.out).filter(|h| h.tex.as_ref().is_none_or(|t| h.colour.is_none() && t.0 != input.map)) {
+                let made = match &h.colour {
+                    Some(c) => egui::ColorImage::from_rgba_unmultiplied([c.w, c.h], &c.px),
+                    None => colour(&h.image, input.map),
+                };
+                h.tex = Some((input.map, ui.ctx().load_texture(format!("graph small {}:{}", look.out.node.0, look.out.output), made, egui::TextureOptions::LINEAR)));
             }
         }
 

@@ -607,7 +607,8 @@ impl Graph {
     pub fn connect(&mut self, from: OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
         self.can_connect(&from, kind, to)?;
         let Some(input) = self.input_of(to) else { return Err(Refused::Missing) };
-        let wire = Wire { from, to, v: defaults(&input.per_wire) };
+        let start = self.def(to.node).and_then(|d| d.wire_start(to.input, self.places(to).len()));
+        let wire = Wire { from, to, v: start.unwrap_or_else(|| defaults(&input.per_wire)) };
         match self.places(to).first() {
             Some(&i) if !input.many => self.wires[i] = wire,
             _ => self.wires.push(wire),

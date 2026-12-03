@@ -472,6 +472,11 @@ impl App {
                 p.canvas.keep_small(file, made);
             }
         }
+        if let Some((file, made)) = p.answer_small_colour() {
+            if file == id.0 && active > 0 {
+                p.canvas.keep_small_colour(file, made);
+            }
+        }
         if p.video_key.is_some() {
             if let Some(d) = p.video.frame(f) {
                 if p.video_frame.as_ref().is_none_or(|v| v.frame != f || !Arc::ptr_eq(&v.data, &d)) {

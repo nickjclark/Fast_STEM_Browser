@@ -47,6 +47,8 @@ pub struct Picture {
     pub disp: display::Display,
     pub picker: cmap_picker::Picker,
     pub hover: Option<(usize, usize, f32)>,
+    /// The three bytes under the pointer when the picture is in colour.
+    pub hover_rgb: Option<[u8; 3]>,
     /// Which GPU drawing place each image pane has.
     pub slots: pane::PaneSlots,
     /// What each pane drew this frame, and where, for pictures of the panes.
@@ -81,6 +83,7 @@ impl Picture {
             disp,
             picker: Default::default(),
             hover: None,
+            hover_rgb: None,
             slots: Default::default(),
             drawn: Vec::new(),
             frame: 0,

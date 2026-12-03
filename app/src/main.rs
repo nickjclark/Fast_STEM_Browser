@@ -790,6 +790,7 @@ impl App {
     pub(crate) fn start_drawing_images(&mut self) {
         self.pic.slots.begin_frame();
         self.pic.hover = None;
+        self.pic.hover_rgb = None;
         self.fft.hover = None;
         self.pic.primary_drawn = false;
         self.pic.drawn.clear();

@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use super::ask::{Absent, Asked, BoxState, Picture, Reading, Request, Results, RunStatus, Shown, SmallRequest, Stats};
-use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
+use super::data::{Data, DataKind, Feed, Image, Part, Rgba, Shape, Values};
 use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
 use super::read::Read;
@@ -91,8 +91,15 @@ fn level_name(full: u64, lv: Level) -> u64 {
     if matches!(lv, Level::Full | Level::Quick) { full } else { h((full, lv)) }
 }
 
-/// Something at full size brought to a level. Only an image has levels.
+/// Something at full size brought to a level. Only an image and a colour picture have levels.
 fn derive(d: &Data, lv: Level) -> Data {
+    if let Data::Colour(c) = d {
+        return match lv {
+            Level::Full | Level::Quick => d.clone(),
+            Level::Reduced(k) => Data::Colour(Arc::new(c.reduced(k as usize))),
+            Level::Crop { x0, y0, w, h } => Data::Colour(Arc::new(c.cropped(x0 as usize, y0 as usize, w as usize, h as usize))),
+        };
+    }
     let Data::Image(i) = d else { return d.clone() };
     match lv {
         Level::Full | Level::Quick => d.clone(),
@@ -130,7 +137,7 @@ fn framed(d: Data, k: usize) -> Data {
 fn bytes_of(d: &Data) -> usize {
     match d {
         Data::Image(i) => i.data.len() * 4,
-        Data::Colour(c) => c.px.len(),
+        Data::Colour(c) => c.px.len() + c.bright.len() * 4,
         _ => 0,
     }
 }
@@ -152,7 +159,7 @@ fn same_data(a: &Data, b: &Data) -> bool {
 fn shape_of(d: &Data) -> Shape {
     match d {
         Data::Image(i) => Shape::Image { info: (*i.info).clone(), frames: i.frames, values: i.values.clone() },
-        Data::Colour(c) => Shape::Colour { w: c.w, h: c.h },
+        Data::Colour(c) => Shape::Colour { info: (*c.info).clone() },
         d => Shape::Unknown(d.kind()),
     }
 }
@@ -266,6 +273,7 @@ impl Engine {
             small_cv: Condvar::new(),
             small_gen: Arc::new(AtomicU64::new(0)),
             small_out: Mutex::new(None),
+            small_colour_out: Mutex::new(None),
             pool,
             queue,
             wake,
@@ -340,6 +348,7 @@ impl Engine {
         }
         self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
         *self.sh.small_out.lock().unwrap() = None;
+        *self.sh.small_colour_out.lock().unwrap() = None;
         st.dirty = !req.small.is_empty();
         st.req = Some(Arc::new(req));
         drop(st);
@@ -352,12 +361,19 @@ impl Engine {
         self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
         *st = SmallSt::default();
         *self.sh.small_out.lock().unwrap() = None;
+        *self.sh.small_colour_out.lock().unwrap() = None;
     }
 
     /// The small pictures made so far for the newest small request, if there are more than at the
     /// last call.
     pub fn poll_small(&self) -> Option<Vec<(OutRef, u64, Image)>> {
         self.sh.small_out.lock().unwrap().take()
+    }
+
+    /// The small pictures of the outputs that are colour pictures, made so far, as
+    /// [`Engine::poll_small`] gives the others.
+    pub fn poll_small_colour(&self) -> Option<Vec<(OutRef, u64, Arc<Rgba>)>> {
+        self.sh.small_colour_out.lock().unwrap().take()
     }
 
     /// The newest results since the last call, if any.
