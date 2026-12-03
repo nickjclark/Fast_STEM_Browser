@@ -253,6 +253,8 @@ pub struct Recipe {
     /// Whether a box has been put where it is by hand. Until one has, the window lays the boxes
     /// out itself after each change.
     pub(super) arranged: bool,
+    /// The file the filters were made on, when the recipe was read from a filters file that says.
+    pub(super) made_on: Option<super::filters_file::MadeOn>,
     /// See [`Recipe::stamp`].
     stamp: u64,
 }
@@ -1236,6 +1238,7 @@ impl Recipe {
             shown: self.shown.as_ref().map(out),
             fitted: self.fitted.iter().map(|f| (id(f.0), f.1.clone())).collect(),
             arranged: self.arranged,
+            made_on: None,
             stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
         };
         (copy, ids)
