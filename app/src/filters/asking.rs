@@ -600,6 +600,27 @@ impl LayerPanel {
         Some(self.engine.name_of(&a.graph, &a.files, Some(&a.file), a.lead(), src.id.2))
     }
 
+    /// What the shown file has besides its image channels: a 4D file's scan and its spectrum
+    /// images, as the engine knows them, for a save to start from.
+    pub(crate) fn scan_outputs(&self) -> Vec<(fsb_engine::graph::OutputDef, graph::Shape)> {
+        let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return Vec::new() };
+        a.files.outputs(&a.file).into_iter().filter(|o| o.0.kind != graph::DataKind::Image).collect()
+    }
+
+    /// Those of `outs` that the engine holds at full size, for the frame on screen, each with
+    /// its pixels: a save of one of them writes what is held.
+    pub(crate) fn held_outputs(&self, graph: &Arc<Graph>, outs: &[OutRef]) -> Vec<(OutRef, Arc<Vec<f32>>)> {
+        let Some((src, a)) = self.source.as_ref().and_then(|s| self.asking(s).map(|a| (s, a))) else { return Vec::new() };
+        let names = self.engine.names_of(graph, &a.files, Some(&a.file), outs, src.id.2);
+        outs.iter()
+            .zip(names)
+            .filter_map(|(o, name)| match self.engine.kept(name)? {
+                Data::Image(i) if i.frames == 1 && i.part == graph::Part::whole(i.info.w, i.info.h, 1) && (i.w, i.h) == (i.info.w, i.info.h) => Some((o.clone(), i.data.to_arc())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The image at a point of the list, if the engine still keeps it: the file's own at 0.
     fn held(&self, src: &Source, at: usize, key: u64) -> Option<Plane> {
         if at == 0 {

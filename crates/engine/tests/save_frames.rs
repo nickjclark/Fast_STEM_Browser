@@ -281,6 +281,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         files: Arc::new(fsb_engine::graph::OnDisk::new()),
         following: None,
         finished: vec![None],
+        held: Vec::new(),
         total_frames: 1,
         shows_processed: true,
         look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),

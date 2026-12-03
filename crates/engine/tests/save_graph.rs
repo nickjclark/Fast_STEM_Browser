@@ -197,6 +197,7 @@ fn capture(file: &Path, g: Graph, out: OutRef) -> Capture {
         files: export::held_files(&id, &["image".to_string()], &info(), 1, frames(1)),
         following: Some(id),
         finished: vec![None],
+        held: Vec::new(),
         total_frames: 1,
         shows_processed: true,
         look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
