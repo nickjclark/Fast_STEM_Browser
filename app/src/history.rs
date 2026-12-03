@@ -12,13 +12,12 @@ use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 use fsb_engine::graph::{BoxId, FileSpec, Graph, Recipe, What};
-use fsb_engine::layers::{ImageInfo, Layer, Value};
 use eframe::egui;
 
 use crate::App;
 use crate::tools::measure_ui::{Item, Lists, Where};
 
-/// The most steps kept for one image.
+/// The most steps kept for one file.
 const MOST: usize = 200;
 
 /// How long the status line says what was undone.
@@ -56,40 +55,6 @@ fn classify(same: bool, moved: bool, arranged: bool, tidied: bool) -> Change {
         (true, true) if tidied => Change::Tidy,
         (true, true) => Change::Move,
     }
-}
-
-/// One image's state, and a fingerprint of it.
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) struct Snap {
-    layers: Vec<Layer>,
-    measures: Lists<Vec<Item>>,
-    /// A pixel size set by hand, and whether by a rule for images alike (`HandScales::source`).
-    scale: Option<(f64, bool)>,
-    /// Every box of the file, not the line's alone: any line on the canvas can be dragged whichever
-    /// channel is on screen.
-    places: Places,
-    /// This state was made by laying the boxes out.
-    tidy: bool,
-    print: u64,
-}
-
-#[allow(dead_code)]
-impl Snap {
-    fn reprint(&mut self) {
-        let refs: Lists<&[Item]> = self.measures.iter().map(|(w, o, v)| (*w, *o, v.as_slice())).collect();
-        self.print = print_of(&self.layers, &refs, self.scale);
-    }
-}
-
-#[derive(Default)]
-#[allow(dead_code)]
-struct Line {
-    undo: Vec<Snap>,
-    redo: Vec<Snap>,
-    now: Option<Snap>,
-    /// The step before was a move: the next move joins it.
-    moved: bool,
 }
 
 /// A graph's state, and a fingerprint of it: the whole recipe, every measurement of the file and
@@ -179,8 +144,6 @@ impl GraphLine {
 
 #[derive(Default)]
 pub(crate) struct History {
-    #[allow(dead_code)]
-    lines: HashMap<(u64, usize), Line>,
     /// One history for each file, by file key.
     graphs: HashMap<u64, GraphLine>,
 }
@@ -213,20 +176,6 @@ impl History {
     /// A pixel size reached the image from a rule set on another one (or left with it): every
     /// state of its history that had the size before has this one, so Undo here doesn't take the
     /// rule away from every image alike.
-    #[allow(dead_code)]
-    fn window_scale(&mut self, image: (u64, usize), scale: Option<(f64, bool)>) {
-        let Some(line) = self.lines.get_mut(&image) else { return };
-        let Some(old) = line.now.as_ref().map(|n| n.scale).filter(|old| *old != scale) else { return };
-        for s in line.undo.iter_mut().chain(line.redo.iter_mut()).chain(line.now.iter_mut()) {
-            if s.scale == old {
-                s.scale = scale;
-                s.reprint();
-            }
-        }
-    }
-
-    /// A pixel size reached the image from a rule set on another one: as [`History::window_scale`],
-    /// for a file's history.
     fn window_scale_graph(&mut self, file: u64, scale: Option<(f64, bool)>) {
         let Some(line) = self.graphs.get_mut(&file) else { return };
         let old = line.now.scale;
@@ -259,28 +208,6 @@ fn waits(dragging: bool, pointer_down: bool, placing: bool) -> bool {
 fn graph_print(work: u64, measures: &[(Where, u8, &[Item])], scale: Option<(f64, bool)>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     work.hash(&mut h);
-    for (w, on, items) in measures {
-        (w, print_of(&[], &[(*w, *on, items)], None)).hash(&mut h);
-    }
-    scale.map(|(nm, rule)| (nm.to_bits(), rule)).hash(&mut h);
-    h.finish()
-}
-
-fn print_of(layers: &[Layer], measures: &[(Where, u8, &[Item])], scale: Option<(f64, bool)>) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for l in layers {
-        (l.id, l.filter.id(), l.on).hash(&mut h);
-        for v in &l.params {
-            match v {
-                Value::Num(x) => (0u8, x.to_bits()).hash(&mut h),
-                Value::Choice(c) => (1u8, *c).hash(&mut h),
-                Value::Weights(w) => {
-                    (2u8, w.len()).hash(&mut h);
-                    w.iter().for_each(|x| x.to_bits().hash(&mut h));
-                }
-            }
-        }
-    }
     for (w, on, items) in measures {
         (w, on).hash(&mut h);
         for it in items.iter() {
@@ -331,35 +258,6 @@ fn said_graph(before: &GraphSnap, after: &GraphSnap) -> String {
     };
     if wires(a) != wires(b) {
         return "wire".into();
-    }
-    said_rest(before.print != after.print, moved(&before.places, &after.places), before.scale != after.scale)
-}
-
-/// The same for a file with lines.
-#[allow(dead_code)]
-fn said_lines(before: &Snap, after: &Snap) -> String {
-    if after.tidy {
-        return "Tidy".into();
-    }
-    let (a, b) = (&before.layers, &after.layers);
-    if let Some(l) = b.iter().find(|l| !a.iter().any(|o| o.id == l.id)) {
-        return format!("added {}", l.filter.name());
-    }
-    if let Some(l) = a.iter().find(|l| !b.iter().any(|o| o.id == l.id)) {
-        return format!("deleted {}", l.filter.name());
-    }
-    if a.iter().map(|l| l.id).ne(b.iter().map(|l| l.id)) {
-        return "order".into();
-    }
-    for (old, new) in a.iter().zip(b) {
-        if old.params != new.params {
-            let at = old.params.iter().zip(&new.params).position(|(x, y)| x != y);
-            let label = at.and_then(|i| new.filter.params(&ImageInfo::default()).get(i).map(|d| d.label));
-            return label.map_or_else(|| new.filter.name().to_string(), |l| format!("{}, {l}", new.filter.name()));
-        }
-        if old.on != new.on {
-            return format!("{} {}", new.filter.name(), if new.on { "on" } else { "off" });
-        }
     }
     said_rest(before.print != after.print, moved(&before.places, &after.places), before.scale != after.scale)
 }
@@ -488,24 +386,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fsb_engine::layers::{ImageInfo, Registry};
-
-    #[test]
-    fn a_change_to_any_setting_changes_the_fingerprint() {
-        let info = ImageInfo { w: 16, h: 16, ..Default::default() };
-        let reg = Registry::builtin();
-        let mut a = vec![Layer::new(reg.get("gaussian").unwrap(), &info)];
-        let p0 = print_of(&a, &[], None);
-        assert_eq!(p0, print_of(&a, &[], None));
-        a[0].params[0] = Value::Num(2.5);
-        let p1 = print_of(&a, &[], None);
-        assert_ne!(p0, p1);
-        a[0].on = false;
-        assert_ne!(p1, print_of(&a, &[], None));
-        assert_ne!(print_of(&a, &[], None), print_of(&a, &[], Some((0.02, false))));
-        assert_ne!(print_of(&a, &[], Some((0.02, true))), print_of(&a, &[], Some((0.02, false))));
-        assert_ne!(print_of(&[], &[], None), print_of(&a, &[], None));
-    }
+    use fsb_engine::layers::{Layer, Registry, Value};
 
     #[test]
     fn measurements_made_on_another_line_or_size_change_the_fingerprint() {
