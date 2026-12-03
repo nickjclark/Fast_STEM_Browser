@@ -343,6 +343,7 @@ impl Boxes {
         defs.push(Arc::new(super::boxes::Mix));
         defs.push(Arc::new(super::boxes::Overlay));
         defs.push(Arc::new(crate::spectrum::boxes::EnergyWindow));
+        defs.push(Arc::new(crate::spectrum::boxes::ElementMap));
         defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
         defs.push(Arc::new(crate::spectrum::boxes::ZeroLossPeak));
         defs.push(Arc::new(crate::spectrum::boxes::ShiftEnergy));

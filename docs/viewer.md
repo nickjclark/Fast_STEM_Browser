@@ -412,6 +412,7 @@ Pick a spectrum image (**EELS low-loss**, **EELS core-loss**, **EDS**) in the ch
   window's. It is an image like any other as far as the rest of the program goes: Save, Copy,
   measuring, the FFT and the filters work on it, and filters added go on top of the Energy window.
   Its label at the top left says which (Sum, an energy range).
+- **Element map** (EDS) has **Element**, **Line** (Auto is the strongest line in the energy range) and **Width** in keV (Auto is twice the peak's width at half height); its image is the counts in that window, named by the line (**Fe Ka**).
 - **Energy window** has **From** and **To**, in the energy axis' unit; both on Auto is every
   energy. **Edit energy window** on the box brings its spectrum beside the picture of another box
   selected.
