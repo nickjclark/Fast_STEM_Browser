@@ -1907,12 +1907,12 @@ fn boxes_are_copied_with_their_wires_and_pasted_in_the_graph_or_in_another_files
     let made = r2.paste(&clip, [0.0, 0.0], &keys);
     assert_eq!(made.len(), 3);
     assert_eq!(read_by(r2.graph(), image_of(made[0])), Some(channel2.clone()));
-    assert_eq!(read_by(r2.graph(), image_of(made[1])), Some(OutRef::new(channel2.node, "BF")));
-    assert_eq!(read_by(r2.graph(), image_of(made[2])), Some(result(made[0])));
+    assert_eq!(read_by(r2.graph(), image_of(made[2])), Some(OutRef::new(channel2.node, "BF")));
+    assert_eq!(read_by(r2.graph(), image_of(made[1])), Some(result(made[0])));
     // A channel the other file has not got is not wired.
     let mut r3 = Recipe::new(listed(&[]).0);
     let made = r3.paste(&clip, [0.0, 0.0], &["HAADF".to_string()]);
-    assert!(read_by(r3.graph(), image_of(made[1])).is_none());
+    assert!(read_by(r3.graph(), image_of(made[2])).is_none());
     // Nothing copied, nothing pasted; a file's box is never copied.
     assert!(r.paste(&r.graph().copy_of(&[channel.node]).clone(), [0.0, 0.0], &keys).is_empty());
     assert!(r.paste(&r.graph().copy_of(&[]).clone(), [0.0, 0.0], &keys).is_empty());
