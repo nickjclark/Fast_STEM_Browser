@@ -763,6 +763,8 @@ pub trait Filter: Send + Sync {
     fn offered(&self) -> bool {
         true
     }
+    /// Drops what the filter holds from earlier runs, so that a timed run does all its work again.
+    fn forget_kept(&self) {}
     /// A slow layer: it runs in the background only when asked to, through [`Filter::iterate`].
     fn slow(&self) -> bool {
         false

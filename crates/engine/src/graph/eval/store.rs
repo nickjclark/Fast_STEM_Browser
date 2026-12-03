@@ -439,6 +439,11 @@ impl Store {
         drop_later((old, slots, gone));
     }
 
+    pub(super) fn forget_slot(&self, id: BoxId) {
+        let slot = self.slots.lock().unwrap().remove(&id);
+        drop_later(slot);
+    }
+
     /// Whether `need` more bytes fit in memory with an eighth of it (at least 2 GB) left over.
     pub(super) fn fits(&self, need: u64) -> bool {
         let (free, total) = (self.memory.lock().unwrap())();

@@ -681,6 +681,12 @@ impl Canvas {
         self.views.get(&file).map_or_else(HashMap::new, |v| v.heights.clone())
     }
 
+    /// A small picture of this output is held.
+    #[cfg(feature = "dev")]
+    pub(crate) fn has_small(&self, out: &OutRef) -> bool {
+        self.small.contains_key(out)
+    }
+
     /// Takes in small pictures made for this file. One whose name is the one already held is not
     /// made into a texture again; those of another file are dropped.
     pub(crate) fn keep_small(&mut self, file: u64, got: Vec<(OutRef, u64, Image)>) {

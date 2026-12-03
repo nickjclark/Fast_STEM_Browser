@@ -442,6 +442,16 @@ impl Engine {
         self.sh.kept.forget_big();
     }
 
+    /// Forgets the results held and what this box keeps for itself, so that its next run does all
+    /// its work again. The scans and spectrum images read are kept: for timing a run.
+    pub fn forget_run(&self, node: BoxId) {
+        let mut c = self.sh.kept.cache.lock().unwrap();
+        c.map.clear();
+        c.bytes = 0;
+        drop(c);
+        self.sh.kept.forget_slot(node);
+    }
+
     /// Bytes of 4D scans and spectrum images kept, and of what boxes keep for themselves.
     pub fn big_bytes(&self) -> u64 {
         self.sh.kept.big_bytes()
