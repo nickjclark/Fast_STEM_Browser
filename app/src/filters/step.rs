@@ -14,7 +14,8 @@ use eframe::egui::{self, Pos2, Rect};
 use crate::picture::compare::ViewMode;
 use crate::App;
 
-use super::{ReducedFrame, Stats, VideoFrame, follow};
+use super::follow::{Opening, Seen};
+use super::{LayerPanel, ReducedFrame, Stats, VideoFrame, follow};
 use super::asking::{ScanNow, Source};
 use super::results::{from_run, offered_versions, pair_asks};
 
@@ -67,6 +68,40 @@ impl App {
     }
 
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
+    /// The file reached looking at images is given the graph of the last image file left with one,
+    /// fitted to it, unless it has filters of its own (`has_own`).
+    fn arrive_with(&mut self, s: &Arc<Loaded>, to: (u64, usize), has_own: bool) {
+        self.carry_from(s, to, has_own, &None);
+    }
+
+    fn carry_from(&mut self, s: &Arc<Loaded>, to: (u64, usize), has_own: bool, seen: &Seen) {
+        let p = &mut self.layers;
+        if has_own {
+            return;
+        }
+        let Some((left, from_info)) = p.follow.source(seen, to).filter(|l| p.is_graph(l.0.0)) else { return };
+        let file = FileId { key: s.key, path: s.path.clone(), version: s.version };
+        let parked = p.follow.parked_boxes();
+        if let Some((print, off, slow)) = p.carry_graph(left.0, &from_info, &file, &ImageInfo::of(s), s.nframes, &parked) {
+            p.follow.took_graph(to.0, print, &off, &slow);
+            p.canvas.carry_view(left.0, to.0);
+            self.history.window_graph(to.0);
+        }
+    }
+
+    /// A file reached while looking at a scan or spectrum image opens on the same one, once the
+    /// file has said what it holds, and has the graph of the last file left looking at it. If it
+    /// does not hold it, it is as if the images had been looked at.
+    pub(crate) fn opens_on(&mut self, s: &Arc<Loaded>) {
+        let Some((op, seen)) = self.layers.opening_known(s.key) else { return };
+        let to = (s.key, s.channel);
+        self.carry_from(s, to, !op.carry, &seen);
+        // A file that was left on something of its own is found as it was left.
+        if let Some(key) = seen.filter(|_| self.layers.recipe(s.key).is_none_or(|r| r.shown().is_none())) {
+            self.layers.pick_output(to, &key, &s.meta.channels);
+        }
+    }
+
     pub(crate) fn layers_step(&mut self, ctx: &egui::Context) {
         self.layers.second_step(ctx);
         let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel);
@@ -83,6 +118,7 @@ impl App {
             }
             return;
         };
+        self.opens_on(&s);
         let f = self.pic.frame.min(s.nframes.saturating_sub(1));
         // A new version (a 4D detector, a pixel size set by hand) is a new image to work on, of
         // the same frame. It used to be added to the frame number, and the comparisons then read
@@ -99,10 +135,13 @@ impl App {
                 // Whether a file has a graph is told on leaving, as one can become a graph after
                 // it arrived. Keep filters copies lines onto lines, and a graph onto a file with
                 // no filters of its own.
-                let (left, left_info) = (p.follow.last_image(), p.follow.last_info().cloned());
+                let left = p.follow.last_image();
+                // What it was looked at as: its images, or the scan or spectrum image its picture is from.
+                let left_seen = left.and_then(|l| p.lit_output(l));
                 if let Some(left) = left {
                     let graph = p.is_graph(left.0);
                     p.follow.mark_graph(left, graph);
+                    p.follow.left_as(left, left_seen.clone());
                 }
                 let to_graph = p.is_graph(to.0);
                 p.follow.mark_graph(to, to_graph);
@@ -117,7 +156,7 @@ impl App {
                 let own = |lists: &HashMap<(u64, usize), Stack>| lists.get(&to).map(|st| st.layers.iter().map(|l| l.id).collect::<Vec<u64>>());
                 let had = own(&lists);
                 let engine = &p.engine;
-                let carries = p.follow.carries_graph(left, to) && !p.follow.keeps_own(to, p.recipe(to.0), &lists, &|l| engine.run_status(BoxId(l)).is_some());
+                let has_own = p.follow.keeps_own(to, p.recipe(to.0), &lists, &|l| engine.run_status(BoxId(l)).is_some());
                 p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.run_status(BoxId(l)).is_some());
                 if own(&lists) != had {
                     p.replace_list(to, lists.remove(&to).map_or_else(Vec::new, |st| st.layers));
@@ -129,15 +168,15 @@ impl App {
                 for l in p.follow.take_leaving() {
                     p.engine.stop_run(BoxId(l));
                 }
-                // The file left had a graph and this one has no filters of its own: it gets the
-                // graph, fitted to it. The program's own change, not a step of Undo.
-                if let (true, Some(left), Some(from_info)) = (carries, left, left_info) {
-                    let file = FileId { key: s.key, path: s.path.clone(), version: s.version };
-                    let parked = p.follow.parked_boxes();
-                    if let Some((print, off, slow)) = p.carry_graph(left.0, &from_info, &file, &ImageInfo::of(&s), s.nframes, &parked) {
-                        p.follow.took_graph(to.0, print, &off, &slow);
-                        p.canvas.carry_view(left.0, to.0);
-                        self.history.window_graph(to.0);
+                // Left looking at images, the file gets the graph of the last image file left with
+                // one. Left looking at a scan or spectrum image, it waits until the file says what
+                // it holds: it opens on that one if it has it, with the graph of the last file left
+                // looking at it. The program's own change, not a step of Undo.
+                match left_seen {
+                    None => self.arrive_with(&s, to, has_own),
+                    Some(key) => {
+                        self.layers.follow.open_on(Opening { to, key, carry: !has_own });
+                        self.opens_on(&s);
                     }
                 }
                 let to_graph = self.layers.is_graph(to.0);
@@ -507,10 +546,35 @@ pub(super) fn reduced_for_gpu(data: &[f32], w: usize, h: usize, max_side: usize)
     Some(ReducedFrame { data: Arc::new(d), w: rw, h: rh, step })
 }
 
+impl LayerPanel {
+    /// A file reached while looking at a scan or spectrum image, once it has said what it holds:
+    /// what it was to open on, and that one's key if the file has it (else it is looked at as its
+    /// images). Taken once. Forgotten if another file is on screen.
+    pub(crate) fn opening_known(&mut self, file: u64) -> Option<(Opening, Seen)> {
+        let op = self.follow.opening().cloned()?;
+        if op.to.0 != file {
+            self.follow.opened();
+            return None;
+        }
+        if !self.seconds.knows_extras(file) {
+            return None;
+        }
+        self.follow.opened();
+        let seen = self.extra_outputs(file).iter().any(|e| e.0 == op.key).then(|| op.key.clone());
+        Some((op, seen))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{compared_here, compares_now, frame_copy_avoidable, reduced_for_gpu, refit_left_out};
+    use crate::filters::follow::Opening;
+    use crate::filters::LayerPanel;
+    use fsb_engine::graph::{DataKind, FileId, OutputDef, Shape, What};
+    use fsb_engine::layers::{ImageInfo, Value};
+    use fsb_engine::spectrum::EnergyAxis;
     use std::collections::HashMap;
+    use std::time::Instant;
 
     #[test]
     fn a_frame_over_the_texture_limit_gets_a_copy_that_fits() {
@@ -562,5 +626,59 @@ mod tests {
         assert!(!frame_copy_avoidable(2, true, true, true));
         assert!(!frame_copy_avoidable(2, true, false, false));
         assert!(!frame_copy_avoidable(2, false, false, true));
+    }
+
+    /// What a file with a spectrum image of this key, from `offset` eV, 1 eV a channel, gives besides its images.
+    fn spectrum_file(offset: f64) -> Vec<(OutputDef, Shape)> {
+        let energy = EnergyAxis { offset, dispersion: 1.0, unit: "eV".into(), channels: 200, calibrated: true };
+        let out = OutputDef { key: "EELS core-loss".into(), name: "EELS core-loss".into(), kind: DataKind::SpectrumImage };
+        vec![(out, Shape::SpectrumImage { nx: 8, ny: 8, energy, step: None })]
+    }
+
+    #[test]
+    fn a_file_reached_on_a_spectrum_image_opens_on_it_with_the_window_of_the_file_left() {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let names = vec!["HAADF".to_string()];
+        let (one, two) = ((1u64, 0usize), (2u64, 0usize));
+        for k in [one, two] {
+            p.know_channels(k.0, &names);
+            p.begin_list(k);
+        }
+        p.seconds.know_extras(one.0, spectrum_file(400.0));
+        assert!(p.pick_output(one, "EELS core-loss", &names));
+        let window = |p: &LayerPanel, k: (u64, usize)| p.recipe(k.0).unwrap().graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == "energy_window")).map(|n| n.id).unwrap();
+        let w = window(&p, one);
+        let mut v = p.recipe(one.0).unwrap().graph().node(w).unwrap().v.clone();
+        (v[0], v[1]) = (Value::Num(450.0), Value::Num(480.0));
+        p.set_box(one.0, w.0, v);
+        // The first file is left looking at that spectrum image, and the second has not said what it holds yet.
+        let info = ImageInfo::default();
+        p.follow.mark_graph(one, true);
+        p.follow.arrive(&mut HashMap::new(), one, &info, Instant::now(), &|_| false);
+        p.follow.left_as(one, Some("EELS core-loss".into()));
+        p.follow.open_on(Opening { to: two, key: "EELS core-loss".into(), carry: true });
+        assert!(p.opening_known(two.0).is_none(), "it waits for the file to say what it holds");
+        p.seconds.know_extras(two.0, spectrum_file(420.0));
+        let (op, seen) = p.opening_known(two.0).unwrap();
+        assert_eq!(seen.as_deref(), Some("EELS core-loss"));
+        assert!(op.carry && p.follow.opening().is_none(), "taken once");
+        // The graph of the last file left looking at it is carried: the window stays, in eV.
+        let (from, from_info) = p.follow.source(&seen, two).unwrap();
+        let file = FileId { key: two.0, path: std::path::PathBuf::new(), version: 0 };
+        assert!(p.carry_graph(from.0, &from_info, &file, &info, 1, &Default::default()).is_some());
+        assert!(p.pick_output(two, "EELS core-loss", &names));
+        assert!(p.on_data(two.0), "it opens on the same output");
+        let carried = p.recipe(two.0).unwrap().graph().node(window(&p, two)).unwrap().v.clone();
+        assert_eq!((carried[0].num(), carried[1].num()), (450.0, 480.0));
+        // A file without that output is looked at as its images.
+        let three = (3u64, 0usize);
+        p.know_channels(three.0, &names);
+        p.begin_list(three);
+        p.follow.open_on(Opening { to: three, key: "EELS core-loss".into(), carry: true });
+        p.seconds.know_extras(three.0, Vec::new());
+        assert_eq!(p.opening_known(three.0).unwrap().1, None);
+        // One that is left behind is forgotten.
+        p.follow.open_on(Opening { to: three, key: "EELS core-loss".into(), carry: true });
+        assert!(p.opening_known(one.0).is_none() && p.follow.opening().is_none());
     }
 }

@@ -1922,3 +1922,104 @@ fn boxes_are_copied_with_their_wires_and_pasted_in_the_graph_or_in_another_files
     assert!(r.paste(&r.graph().copy_of(&[channel.node]).clone(), [0.0, 0.0], &keys).is_empty());
     assert!(r.paste(&r.graph().copy_of(&[]).clone(), [0.0, 0.0], &keys).is_empty());
 }
+
+/// Files that each give a 4D scan (scan size, pattern size) and a spectrum image (energy offset and
+/// channels, 1 eV a channel), by key.
+struct ScanFiles(Vec<(u64, [usize; 2], f64, usize)>);
+
+impl Files for ScanFiles {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let Some(f) = self.0.iter().find(|f| f.0 == file.key) else { return Vec::new() };
+        let energy = crate::spectrum::EnergyAxis { offset: f.2, dispersion: 1.0, unit: "eV".into(), channels: f.3, calibrated: true };
+        vec![
+            (OutputDef { key: "4D scan".into(), name: "4D scan".into(), kind: DataKind::FourD }, Shape::FourD { scan: [8, 8], det: f.1, scan_step: None, det_step: None, convergence: None, kv: None, quad: false }),
+            (OutputDef { key: "EELS core-loss".into(), name: "EELS core-loss".into(), kind: DataKind::SpectrumImage }, Shape::SpectrumImage { nx: 8, ny: 8, energy, step: None }),
+        ]
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Err("no pixels".into())
+    }
+}
+
+/// A file box with `def` reading its output `key`, optionally through 4D filters set to `bin`
+/// (0 off, 1 is 2 x 2): the recipe and the box.
+fn read_from_file(def: &str, key: &str, kind: DataKind, v: Params, bin: Option<usize>) -> (Recipe, BoxId) {
+    let (mut g, file_box) = Graph::of_file(FileSpec::Follow);
+    let mut from = OutRef::new(file_box, key);
+    if let Some(bin) = bin {
+        let mut prepare = boxed("prepare");
+        if let What::Box(d) = &prepare.what {
+            let at = d.params(&[]).iter().position(|p| p.label == "Bin").unwrap();
+            prepare.v[at] = Value::Choice(bin);
+        }
+        let id = prepare.id;
+        g.add(prepare);
+        g.connect(from, kind, InRef { node: id, input: "scan" }).unwrap();
+        from = OutRef::new(id, "scan");
+    }
+    let mut node = boxed(def);
+    node.v = v;
+    let id = node.id;
+    let input = match &node.what {
+        What::Box(d) => d.inputs().first().unwrap().key,
+        _ => unreachable!(),
+    };
+    g.add(node);
+    g.connect(from, kind, InRef { node: id, input }).unwrap();
+    (Recipe::new(g), id)
+}
+
+fn carried_to(r: &Recipe, files: &ScanFiles) -> Carried {
+    let mut r = r.clone();
+    assert!(r.refit(files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(files, Some(&file(1)));
+    r.carried(files, Some(&file(2)), &old, &Default::default())
+}
+
+fn box_of(c: &Carried, name: &str) -> BoxId {
+    c.recipe.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == name)).unwrap().id
+}
+
+#[test]
+fn a_detector_carried_to_another_scan_is_kept_where_it_fits_and_is_sum_where_it_does_not() {
+    // A disc of radius 4 at (8, 8), drawn on 16 x 16 patterns.
+    let disc = vec![Value::Choice(5), Value::Weights(vec![8.0, 8.0, 4.0])];
+    let (r, _) = read_from_file("virtual_detector", "4D scan", DataKind::FourD, disc.clone(), None);
+    let same = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [32, 32], 0.0, 100)]));
+    assert_eq!(settings(&same.recipe, box_of(&same, "virtual_detector")), disc);
+    let small = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [6, 6], 0.0, 100)]));
+    assert_eq!(settings(&small.recipe, box_of(&small, "virtual_detector"))[0], Value::Choice(0));
+    // A preset stays a preset.
+    let (bf, _) = read_from_file("virtual_detector", "4D scan", DataKind::FourD, vec![Value::Choice(1), Value::Weights(Vec::new())], None);
+    let c = carried_to(&bf, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [6, 6], 0.0, 100)]));
+    assert_eq!(settings(&c.recipe, box_of(&c, "virtual_detector"))[0], Value::Choice(1));
+}
+
+#[test]
+fn a_detector_after_binning_is_compared_with_the_full_size_patterns() {
+    // Drawn on full-size 16 x 16 patterns; binned 2 x 2 they are 8 x 8, and the disc still fits.
+    let disc = vec![Value::Choice(5), Value::Weights(vec![8.0, 8.0, 4.0])];
+    let (r, _) = read_from_file("virtual_detector", "4D scan", DataKind::FourD, disc.clone(), Some(1));
+    let c = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [16, 16], 0.0, 100)]));
+    assert_eq!(settings(&c.recipe, box_of(&c, "virtual_detector")), disc, "kept: it lies inside the full-size patterns");
+    let c = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [8, 8], 0.0, 100)]));
+    assert_eq!(settings(&c.recipe, box_of(&c, "virtual_detector"))[0], Value::Choice(0), "Sum: patterns of 8 x 8 binned are 4 x 4");
+}
+
+#[test]
+fn an_energy_window_carried_to_a_spectrum_image_is_kept_in_ev_where_it_lies_inside_and_is_auto_where_it_does_not() {
+    let (r, _) = read_from_file("energy_window", "EELS core-loss", DataKind::SpectrumImage, vec![Value::Num(450.0), Value::Num(480.0)], None);
+    let inside = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 420.0, 200)]));
+    let v = settings(&inside.recipe, box_of(&inside, "energy_window"));
+    assert_eq!((v[0].num(), v[1].num()), (450.0, 480.0));
+    let outside = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 0.0, 100)]));
+    let v = settings(&outside.recipe, box_of(&outside, "energy_window"));
+    assert!(v[0].num().is_nan() && v[1].num().is_nan());
+    let mut ranged = boxed("spectrum_pca").v;
+    (ranged[3], ranged[4], ranged[5]) = (Value::Choice(1), Value::Num(450.0), Value::Num(480.0));
+    let (pca, _) = read_from_file("spectrum_pca", "EELS core-loss", DataKind::SpectrumImage, ranged, None);
+    let kept = carried_to(&pca, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 420.0, 200)]));
+    assert_eq!(settings(&kept.recipe, box_of(&kept, "spectrum_pca"))[4].num(), 450.0);
+    let c = carried_to(&pca, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 0.0, 100)]));
+    assert!(settings(&c.recipe, box_of(&c, "spectrum_pca"))[4].num().is_nan());
+}

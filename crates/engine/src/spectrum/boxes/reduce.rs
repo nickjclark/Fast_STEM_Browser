@@ -193,6 +193,18 @@ impl BoxDef for SpectrumReduce {
         Ok(vec![maps, spectra, rebuilt_data])
     }
 
+    /// The energy range is kept where the next spectrum image has those energies, and is Auto
+    /// where it does not. A decomposition waits for Run.
+    fn carry(&self, from: &Params, to: &mut Params, inputs: &[Vec<Feed>]) -> bool {
+        let mut window = shifted(to);
+        EnergyWindow.carry(&shifted(from), &mut window, inputs);
+        for (at, v) in [Self::FROM, Self::TO].into_iter().zip(window) {
+            if let Some(slot) = to.get_mut(at) {
+                *slot = v;
+            }
+        }
+        false
+    }
     fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
         let k = Self::components(v);
         let mut s = format!("{k} {}", if k == 1 { "component" } else { "components" });

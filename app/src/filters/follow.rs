@@ -28,6 +28,20 @@ pub const SLOW_QUIET: Duration = Duration::from_secs(1);
 /// An image: its file key and channel.
 type ImageId = (u64, usize);
 
+/// What a file was looked at as: None for its images, else the key of the 4D scan or spectrum
+/// image its picture is made from.
+pub type Seen = Option<String>;
+
+/// A file reached while looking at a scan or spectrum image: it opens on the same one if it has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    pub to: ImageId,
+    /// The key of the scan or spectrum image left.
+    pub key: String,
+    /// Whether the file is given a graph carried from where it was left (it has none of its own).
+    pub carry: bool,
+}
+
 #[derive(Default)]
 pub struct Follow {
     /// The menu item.
@@ -36,6 +50,10 @@ pub struct Follow {
     last: Option<(ImageId, ImageInfo)>,
     /// Images whose filters are a graph, as the window has told it ([`Follow::mark_graph`]).
     graphs: HashSet<ImageId>,
+    /// The file whose graph is carried on, for each kind of thing looked at, with how its image was.
+    sources: HashMap<Seen, (ImageId, ImageInfo)>,
+    /// The scan or spectrum image the file reached opens on, once its own are known.
+    opening: Option<Opening>,
     /// How each file's graph looked when it was carried to it. One that has changed since is the
     /// file's own.
     graph_copies: HashMap<u64, u64>,
@@ -126,10 +144,34 @@ impl Follow {
         }
     }
 
-    /// Whether arriving at `to` from `left` carries a graph: with the option on, from a file
-    /// whose filters are a graph to another file.
-    pub fn carries_graph(&self, left: Option<ImageId>, to: ImageId) -> bool {
-        self.on && left.is_some_and(|l| l.0 != to.0 && self.graphs.contains(&l))
+    /// The file `image` is left, looked at as `seen`: if its filters are a graph, it is the one
+    /// carried to the next file looked at as the same. Told before `arrive` moves on.
+    pub fn left_as(&mut self, image: ImageId, seen: Seen) {
+        match self.last_info().cloned().filter(|_| self.graphs.contains(&image)) {
+            Some(info) => self.sources.insert(seen, (image, info)),
+            None => self.sources.remove(&seen),
+        };
+    }
+
+    /// The graph arriving at `to` carries, if any: with the option on, that of the last file left
+    /// with a graph while looked at as `seen`, if it is another file. Its image and how it was.
+    pub fn source(&self, seen: &Seen, to: ImageId) -> Option<(ImageId, ImageInfo)> {
+        self.sources.get(seen).filter(|(from, _)| self.on && from.0 != to.0 && self.graphs.contains(from)).cloned()
+    }
+
+    /// The file reached opens on this scan or spectrum image, once it is known to have it.
+    pub fn open_on(&mut self, opening: Opening) {
+        self.opening = Some(opening);
+    }
+
+    /// What the file reached is waiting to open on.
+    pub fn opening(&self) -> Option<&Opening> {
+        self.opening.as_ref()
+    }
+
+    /// Done with, or no longer wanted.
+    pub fn opened(&mut self) {
+        self.opening = None;
     }
 
     /// Whether an arrival keeps the filters `to` has: a graph or lines it has made or changed,
@@ -739,19 +781,44 @@ mod tests {
         arrive_at(&mut f, &mut stacks, (1, 0), &a, &[]);
         arrive_at(&mut f, &mut stacks, (2, 0), &a, &[]);
         assert_eq!(stacks[&(2, 0)].layers.len(), 1);
-        assert!(!f.carries_graph(f.last_image(), (3, 0)));
+        assert!(f.source(&None, (3, 0)).is_none());
     }
 
     #[test]
     fn a_graph_is_carried_only_with_the_option_on_and_to_another_file() {
+        let a = image(256, Some(0.02));
         let mut f = Follow::new();
+        let (mut stacks, never) = (HashMap::new(), never);
         f.mark_graph((1, 0), true);
-        assert!(f.carries_graph(Some((1, 0)), (2, 0)));
-        assert!(!f.carries_graph(Some((1, 0)), (1, 3)), "another channel of the file is no other file");
-        assert!(!f.carries_graph(Some((2, 0)), (3, 0)), "lines are copied as lines");
-        assert!(!f.carries_graph(None, (3, 0)));
+        f.arrive(&mut stacks, (1, 0), &a, Instant::now(), &never);
+        f.left_as((1, 0), None);
+        assert_eq!(f.source(&None, (2, 0)).map(|s| s.0), Some((1, 0)));
+        assert!(f.source(&None, (1, 3)).is_none(), "another channel of the file is no other file");
         f.on = false;
-        assert!(!f.carries_graph(Some((1, 0)), (2, 0)));
+        assert!(f.source(&None, (2, 0)).is_none());
+    }
+
+    #[test]
+    fn what_is_carried_goes_by_what_was_looked_at() {
+        let a = image(256, Some(0.02));
+        let mut f = Follow::new();
+        let mut stacks = HashMap::new();
+        // An image file with a graph, then a 4D file with one, then an image file reached again.
+        f.mark_graph((1, 0), true);
+        f.mark_graph((2, 0), true);
+        f.arrive(&mut stacks, (1, 0), &a, Instant::now(), &never);
+        f.left_as((1, 0), None);
+        f.arrive(&mut stacks, (2, 0), &a, Instant::now(), &never);
+        f.left_as((2, 0), Some("4D scan".into()));
+        f.arrive(&mut stacks, (3, 0), &a, Instant::now(), &never);
+        assert_eq!(f.source(&None, (3, 0)).map(|s| s.0), Some((1, 0)), "an image gets the image file's");
+        assert_eq!(f.source(&Some("4D scan".into()), (3, 0)).map(|s| s.0), Some((2, 0)));
+        assert!(f.source(&Some("EELS core-loss".into()), (3, 0)).is_none(), "nothing was left looking at that");
+        // A file left that has no graph carries nothing of that kind on, and nothing of another.
+        f.mark_graph((3, 0), false);
+        f.left_as((3, 0), None);
+        assert!(f.source(&None, (4, 0)).is_none());
+        assert_eq!(f.source(&Some("4D scan".into()), (4, 0)).map(|s| s.0), Some((2, 0)));
     }
 
     /// A recipe with one box of this filter on the file's first channel.

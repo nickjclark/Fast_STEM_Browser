@@ -181,6 +181,13 @@ impl LayerPanel {
             now.tell(&f, outs);
         }
         let carried = r.carried(&now, Some(to), &old, parked);
+        // None of the wires from the file box found an output of its kind here: it is not put on the file.
+        if let Some(file) = file_box(&carried.recipe) {
+            let from_file = carried.recipe.graph().wires().iter().filter(|w| w.from.node == file).count();
+            if from_file > 0 && carried.broken.iter().filter(|w| w.from.node == file).count() == from_file {
+                return None;
+            }
+        }
         let print = carried.recipe.fingerprint();
         if self.recipes.get(&to.key).is_some_and(|own| own.fingerprint() == print) {
             return Some((print, Vec::new(), Vec::new()));
