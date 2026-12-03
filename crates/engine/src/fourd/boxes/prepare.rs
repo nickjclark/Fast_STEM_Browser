@@ -195,7 +195,10 @@ impl BoxDef for Prepare {
         };
         job.progress.store(1000, Ordering::Relaxed);
         let (left_out, left_out_full) = masks(&held, full.as_deref());
-        Ok(vec![Some(Data::FourD(Scan { held, full, left_out, left_out_full, cross, ..scan.clone() }))])
+        let out = vec![Some(Data::FourD(Scan { held, full, left_out, left_out_full, cross, ..scan.clone() }))];
+        // Handed over as final too: a box run to its end (a save, Batch) counts by that alone.
+        emit(out.clone(), Quality::Complete);
+        Ok(out)
     }
 
     fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
@@ -252,7 +255,9 @@ mod tests {
         let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
         let mut seen = Vec::new();
         let made = Prepare.run(&Job { inputs: &wired, v, wanted: &[true], pass: Pass::Full, frame: 0, stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept, room }, &mut |m, q| {
-            assert_eq!(q, Quality::Interim);
+            if q == Quality::Complete {
+                return;
+            }
             if let Some(Some(Data::FourD(s))) = m.into_iter().next() {
                 seen.push(s);
             }
@@ -322,6 +327,23 @@ mod tests {
             // Its totals are there.
             assert_eq!(bits(&out.held.totals_while(&stop).unwrap()), bits(&out.held.totals()));
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_copying_run_ends_with_its_result_handed_over_as_final() {
+        // A save or Batch runs the box to its end and keeps only what is handed over as final.
+        let path = tiny_file("final");
+        let scan = read_scan(&path);
+        let none = Vec::new();
+        let wired = vec![vec![Wired { data: In::One(Data::FourD(scan.clone())), v: &none }]];
+        let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
+        let (kept, room, stop) = (Slot::default(), |_: u64| true, Stop::never());
+        let v = settings(false, false, 2, 0, 1.0);
+        let mut qualities = Vec::new();
+        let made = Prepare.run(&Job { inputs: &wired, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept: &kept, room: &room }, &mut |_, q| qualities.push(q));
+        assert!(made.is_ok());
+        assert_eq!(qualities.last(), Some(&Quality::Complete));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
