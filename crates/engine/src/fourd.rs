@@ -23,6 +23,7 @@ mod full;
 pub mod packed;
 pub mod prep;
 pub mod profile;
+pub(crate) mod read;
 pub mod reduce;
 pub mod ssb;
 

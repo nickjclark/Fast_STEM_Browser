@@ -124,9 +124,16 @@ pub struct Rgba {
 pub struct Scan {
     /// The patterns: binned for a quick result, full size for the finished one.
     pub held: Arc<Held>,
+    /// The full-size patterns, when `held` is binned: read from the file or packed in memory.
+    pub full: Option<Arc<Held>>,
     /// Pattern pixels to leave out (hot pixels, the detector's cross). Leaving them out changes
     /// no data.
     pub left_out: Option<Arc<Vec<bool>>>,
+    /// The same for the full-size patterns.
+    pub left_out_full: Option<Arc<Vec<bool>>>,
+    /// The width in pixels of the cross a Merlin Quad's raw frames have no mask for, left out of
+    /// the patterns; None when there is none.
+    pub cross: Option<usize>,
     /// The file: step sizes, its own marked pixels, and the patterns at full size.
     pub cube: Arc<Cube>,
     /// The microscope's settings, which SSB reads.
@@ -152,7 +159,9 @@ pub enum Shape {
     Image { info: ImageInfo, frames: usize, values: Values },
     Colour { w: usize, h: usize },
     SpectrumImage { nx: usize, ny: usize, energy: EnergyAxis, step: Option<(f64, String)> },
-    FourD { scan: [usize; 2], det: [usize; 2], scan_step: Option<(f64, String)>, det_step: Option<(f64, String)> },
+    /// `convergence` in mrad and `kv`, where the file or the user gave them; `quad`: the frames
+    /// come from a Merlin Quad.
+    FourD { scan: [usize; 2], det: [usize; 2], scan_step: Option<(f64, String)>, det_step: Option<(f64, String)>, convergence: Option<f64>, kv: Option<f64>, quad: bool },
     Spectrum { n: usize, curves: usize, unit: String },
     Model { deconvolves: bool },
     /// Not known yet: a file not opened, or an input with no wire.

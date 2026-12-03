@@ -18,7 +18,7 @@ use crate::layers::Stop;
 use crate::task::{Bar, Cx, Poll, Task, Waker};
 
 /// Working memory for one background call: half of what is free, at most 8 GB.
-fn limit() -> usize {
+pub(crate) fn limit() -> usize {
     crate::memory_room(0).map_or(2 << 30, |r| (r / 2) as usize).clamp(256 << 20, 8 << 30)
 }
 
@@ -131,12 +131,20 @@ fn open_items(path: &Path) -> Result<Vec<Item>, String> {
     Ok(out)
 }
 
+/// What kind of spectrum image it is, as the list names it.
+pub(crate) fn kind_label(kind: LossKind) -> &'static str {
+    match kind {
+        LossKind::LowLoss => "EELS low-loss",
+        LossKind::CoreLoss => "EELS core-loss",
+        LossKind::Eds => "EDS",
+    }
+}
+
 /// A spectrum image's name in the list: EELS by its energy range.
-fn item_name(s: &EelsSignal) -> String {
+pub(crate) fn item_name(s: &EelsSignal) -> String {
     match s.kind {
-        LossKind::LowLoss => format!("EELS low-loss ({:.0}–{:.0} {})", s.energy.offset, s.energy.end(), s.energy.unit),
-        LossKind::CoreLoss => format!("EELS core-loss ({:.0}–{:.0} {})", s.energy.offset, s.energy.end(), s.energy.unit),
         LossKind::Eds => "EDS".to_string(),
+        k => format!("{} ({:.0}–{:.0} {})", kind_label(k), s.energy.offset, s.energy.end(), s.energy.unit),
     }
 }
 

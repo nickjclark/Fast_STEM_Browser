@@ -34,10 +34,11 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use super::ask::{Absent, Asked, BoxState, Picture, Request, Results, RunStatus, Shown, Stats};
+use super::ask::{Absent, Asked, BoxState, Picture, Reading, Request, Results, RunStatus, Shown, Stats};
 use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
 use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
+use super::read::Read;
 use crate::contrast::display_stats;
 use crate::layers::{Cancelled, Channels, FilterError, ImageInfo, NoChannels, Params, Plane, Quality, SlowReport, Stop, WeakData, dsp, guarded, hash_params};
 
@@ -258,6 +259,7 @@ impl Engine {
             generation: Arc::new(AtomicU64::new(0)),
             kept: Arc::new(Store::new(budget)),
             out: Mutex::new(None),
+            last: Mutex::new(None),
             busy_full: AtomicBool::new(false),
             pool,
             queue,
@@ -268,6 +270,12 @@ impl Engine {
         let _ = sh.kept.starter.set(Box::new(move |s| {
             if let Some(sh) = weak.upgrade() {
                 start_bg(&sh, s);
+            }
+        }));
+        let weak = Arc::downgrade(&sh);
+        let _ = sh.kept.read_starter.set(Box::new(move |s| {
+            if let Some(sh) = weak.upgrade() {
+                start_read(&sh, s);
             }
         }));
         let s2 = sh.clone();
@@ -286,6 +294,7 @@ impl Engine {
         let content = req.content;
         // A box that has left the graph stops, whatever else changed.
         self.sh.kept.sweep_bg(&req);
+        self.sh.kept.sweep_reads(&req);
         let mut st = self.sh.m.lock().unwrap();
         // With the same work behind it: whether what is asked for changed, or the part on screen.
         let same = st.req.as_ref().filter(|old| old.work == req.work).map(|old| (old.content != req.content, old.pictures.iter().map(|p| p.on_screen).ne(req.pictures.iter().map(|p| p.on_screen))));
@@ -414,6 +423,9 @@ impl Engine {
         if let Some(j) = self.sh.kept.bg.lock().unwrap().get(&node) {
             j.stop.store(true, Ordering::Relaxed);
         }
+        for j in self.sh.kept.reads.lock().unwrap().values().filter(|j| j.owner == node) {
+            j.read.flag().store(true, Ordering::Relaxed);
+        }
     }
 
     /// What is working, in the order it started: runs on Run and in the background, each with how
@@ -425,6 +437,10 @@ impl Engine {
         }
         for j in self.sh.kept.bg.lock().unwrap().values().filter(|j| j.running) {
             rows.push((j.started, bar_of(&j.label, j.queued, &j.progress, &j.stage, &j.stop)));
+        }
+        for j in self.sh.kept.reads.lock().unwrap().values().filter(|j| j.running) {
+            let (frac, what) = j.read.state();
+            rows.push((j.started, crate::task::Bar { frac, what: if what.is_empty() { "Reading".to_string() } else { what }, stop: Some(j.read.flag().clone()) }));
         }
         rows.sort_by_key(|r| r.0);
         rows.into_iter().map(|r| r.1).collect()
@@ -495,6 +511,9 @@ impl Drop for Engine {
         }
         for j in self.sh.kept.bg.lock().unwrap().values() {
             j.stop.store(true, Ordering::Relaxed);
+        }
+        for j in self.sh.kept.reads.lock().unwrap().values() {
+            j.read.flag().store(true, Ordering::Relaxed);
         }
         self.sh.m.lock().unwrap().quit = true;
         self.sh.cv.notify_all();

@@ -114,6 +114,7 @@ fn reduced_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Optio
 
 /// One thing ready to show, with its statistics as they are kept: they are copied once, into the
 /// results that go out.
+#[derive(Clone)]
 pub(super) struct Ready {
     pub(super) shown: Shown,
     pub(super) stats: Option<Arc<SideStats>>,
@@ -188,7 +189,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
 }
 
 /// What has gone out for a request so far: the latest for each ask, and how each box stands.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Sent {
     pub(super) shown: Vec<Ready>,
     pub(super) boxes: Vec<BoxState>,
@@ -206,19 +207,41 @@ impl Sent {
     }
 }
 
-fn publish(sh: &Shared, req: &Req, sent: &Sent, gen_id: u64) {
+/// What is going out for a request: what was sent, and the files being read for it.
+fn results_of(sh: &Shared, req: &Req, sent: &Sent) -> Results {
+    let ms = req.at.elapsed().as_secs_f64() * 1e3;
+    let shown = sent.shown.iter().map(|r| Shown { stats: r.stats.as_ref().map(|k| k.stats.clone()), ..r.shown.clone() }).collect();
+    let reading = sh.kept.reads.lock().unwrap().values().filter(|j| j.running && req.graph.node(j.owner).is_some()).map(|j| {
+        let (frac, what) = j.read.state();
+        Reading { node: j.owner, file: j.file.clone(), output: j.output.clone(), frac, what, totals: j.totals.clone() }
+    }).collect();
+    Results { content: req.content, shown, small: sent.small.clone(), boxes: sent.boxes.clone(), reading, ms, at: Instant::now() }
+}
+
+fn publish(sh: &Shared, req: &Arc<Req>, sent: &Sent, gen_id: u64) {
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
-    let ms = req.at.elapsed().as_secs_f64() * 1e3;
-    let shown = sent.shown.iter().map(|r| Shown { stats: r.stats.as_ref().map(|k| k.stats.clone()), ..r.shown.clone() }).collect();
-    let results = Results { content: req.content, shown, small: sent.small.clone(), boxes: sent.boxes.clone(), ms, at: Instant::now() };
+    let results = results_of(sh, req, sent);
     // Checked again where it is written: new settings clear `out` after changing the generation.
     let mut out = sh.out.lock().unwrap();
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
+    *sh.last.lock().unwrap() = Some((req.clone(), sent.clone(), gen_id));
     *out = Some(results);
+    drop(out);
+    (sh.wake)();
+}
+
+/// What was last published goes out again with how far the files being read have got.
+fn republish(sh: &Shared) {
+    let mut out = sh.out.lock().unwrap();
+    let Some((req, sent, gen_id)) = sh.last.lock().unwrap().clone() else { return };
+    if sh.generation.load(Ordering::Relaxed) != gen_id {
+        return;
+    }
+    *out = Some(results_of(sh, &req, &sent));
     drop(out);
     (sh.wake)();
 }
@@ -259,7 +282,11 @@ fn sync_runs(sh: &Shared, req: &Req) {
 /// Start a box that runs on Run: work out what is wired into it at full size, then run it on a
 /// thread of its own.
 fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result<(), Cancelled> {
-    let Some((node, def)) = req.boxed(id) else { return Ok(()) };
+    let Some((node, def)) = req.boxed(id) else {
+        // A file: what it was reading and was stopped or failed is read again.
+        sh.kept.restart_reads(id);
+        return Ok(());
+    };
     if node.on && def.runs(&node.v) == Runs::Background && req.kind(id) == Frames::Each {
         return restart_bg(sh, req, id);
     }
@@ -544,6 +571,86 @@ pub(super) fn start_bg(sh: &Arc<Shared>, s: BgStart) {
         .unwrap();
 }
 
+/// What a file's scan or spectrum image is as the file's own `Files` gives it.
+pub(super) fn read_data(files: &dyn Files, file: &FileId, output: &str, kind: DataKind, read: &Read) -> Result<Data, String> {
+    let run = std::panic::AssertUnwindSafe(|| match kind {
+        DataKind::FourD => files.scan(file, output, read).map(Data::FourD),
+        DataKind::SpectrumImage => files.spectrum_image(file, output, read).map(Data::SpectrumImage),
+        _ => Err("Not a scan or a spectrum image".to_string()),
+    });
+    std::panic::catch_unwind(run).unwrap_or_else(|_| Err("The file could not be read".into()))
+}
+
+/// How often a scan's totals so far go out.
+const TOTALS_EVERY: Duration = Duration::from_millis(250);
+
+/// The totals of the patterns read so far, as an image of the scan.
+fn totals_image(totals: Vec<f32>, scan: [usize; 2], step: &Option<(f64, String)>) -> Option<Image> {
+    let (h, w) = (scan[0], scan[1]);
+    (totals.len() == w * h && w * h > 0).then(|| {
+        let info = ImageInfo { w, h, scale: step.as_ref().map(|s| s.0), unit: step.as_ref().map_or_else(String::new, |s| s.1.clone()), ..Default::default() };
+        Image { data: totals.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info: Arc::new(info), values: Values::counts() }
+    })
+}
+
+/// Read a file's scan or spectrum image on a thread of its own, with its totals going out every
+/// 250 ms. Its result goes into the second store for the file output, unless the output has left
+/// the graph.
+pub(super) fn start_read(sh: &Arc<Shared>, s: ReadStart) {
+    let sh2 = sh.clone();
+    std::thread::Builder::new()
+        .name("reading file".into())
+        .spawn(move || {
+            crate::background_priority(1);
+            let ReadStart { req, name, owner, file, output, kind, read, scan, step } = s;
+            let done = Arc::new(AtomicBool::new(false));
+            let ticker = {
+                let (sh3, read, done, step) = (sh2.clone(), read.clone(), done.clone(), step.clone());
+                std::thread::Builder::new().name("reading file totals".into()).spawn(move || {
+                    let mut last = Instant::now();
+                    while !done.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(10));
+                        if last.elapsed() < TOTALS_EVERY {
+                            continue;
+                        }
+                        last = Instant::now();
+                        let totals = read.totals().and_then(|t| totals_image(t, scan, &step));
+                        if done.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if let Some(j) = sh3.kept.reads.lock().unwrap().get_mut(&name).filter(|j| Arc::ptr_eq(&j.read, &read)) {
+                            j.totals = totals;
+                        }
+                        republish(&sh3);
+                    }
+                })
+            };
+            let res = sh2.install_heavy(|| read_data(&*req.files, &file, &output, kind, &read));
+            done.store(true, Ordering::Relaxed);
+            if let Ok(t) = ticker {
+                let _ = t.join();
+            }
+            let stale = read.flag().load(Ordering::Relaxed);
+            {
+                let mut reads = sh2.kept.reads.lock().unwrap();
+                if let Some(j) = reads.get_mut(&name).filter(|j| Arc::ptr_eq(&j.read, &read)) {
+                    j.running = false;
+                    j.totals = None;
+                    match res {
+                        Ok(d) if !stale => sh2.kept.cache.lock().unwrap().put(name, d, owner),
+                        Ok(_) => j.stopped = true,
+                        Err(_) if stale => j.stopped = true,
+                        Err(m) => j.error = Some(m),
+                    }
+                }
+            }
+            sh2.m.lock().unwrap().dirty = true;
+            sh2.cv.notify_all();
+            (sh2.wake)();
+        })
+        .unwrap();
+}
+
 /// The small pictures of a request: each from a reduced copy where it can be.
 fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop) -> Result<Vec<(OutRef, u64, Image)>, Cancelled> {
     let mut made = Vec::new();
@@ -568,6 +675,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
     let stop = Stop::generation(sh.generation.clone(), gen_id);
     sync_runs(sh, req);
     sh.kept.sweep_bg(req);
+    sh.kept.sweep_reads(req);
     for (n, id) in starts.iter().enumerate() {
         if start_run(sh, req, *id, &stop).is_err() {
             // Overtaken by a newer request: start it from that one.

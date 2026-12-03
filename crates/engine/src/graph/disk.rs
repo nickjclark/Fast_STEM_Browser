@@ -6,13 +6,20 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::SystemTime;
 
-use super::data::{DataKind, Shape, Values};
+use super::data::{DataKind, Scan, Shape, Values};
 use super::def::OutputDef;
 use super::graph::{FileId, Files, channel_keys};
+use super::read::Read;
+use crate::formats::{self, FourD};
+use crate::fourd::read::{hold_file, twin_mask_of};
+use crate::fourd::{Cube, Held as Patterns, Microscope};
 use crate::layers::{ImageInfo, Plane, PlaneData};
 use crate::reader;
+use crate::spectrum::session::{item_name, kind_label, limit};
+use crate::spectrum::{Control, EelsSignal, LossKind, Spatial, SpatialSource};
 
 /// The keys of a file's channels from their names, at least `count` of them: a channel with no
 /// name is known by its place ("Channel 1").
@@ -22,6 +29,73 @@ pub fn keys_for(names: &[String], count: usize) -> Vec<String> {
         all.resize(count, String::new());
     }
     channel_keys(&all)
+}
+
+/// The key and name of a 4D file's scan.
+const SCAN_KEY: &str = "4D scan";
+
+/// Whether a spectrum-image format is Gatan's.
+fn is_dm(f: &dyn formats::Format) -> bool {
+    f.extensions().contains(&"dm3")
+}
+
+/// A file's length and time of change: what says it is the file that was read.
+type Stamp = (u64, Option<SystemTime>);
+
+fn stamp_of(path: &Path) -> Stamp {
+    let m = std::fs::metadata(path).ok();
+    (m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok()))
+}
+
+/// A scan last read, held weakly: while anything still holds it, reading the file again gives
+/// the same patterns. By file, not by the version of its `FileId`: a pixel size or convergence set
+/// by hand is another version of the same file, and the file is not read again.
+struct KeptScan {
+    path: PathBuf,
+    stamp: Stamp,
+    held: Weak<Patterns>,
+    full: Option<Weak<Patterns>>,
+    cube: Weak<Cube>,
+    said: Microscope,
+}
+
+static SCANS: Mutex<Vec<KeptScan>> = Mutex::new(Vec::new());
+const SCANS_KEPT: usize = 8;
+
+type Read4D = (Arc<Patterns>, Option<Arc<Patterns>>, Arc<Cube>, Microscope);
+
+fn kept_scan(path: &Path, stamp: Stamp) -> Option<Read4D> {
+    let mut kept = SCANS.lock().unwrap();
+    kept.retain(|k| k.held.strong_count() > 0);
+    let k = kept.iter().find(|k| k.path == path && k.stamp == stamp)?;
+    let full = match &k.full {
+        Some(w) => Some(w.upgrade()?),
+        None => None,
+    };
+    Some((k.held.upgrade()?, full, k.cube.upgrade()?, k.said))
+}
+
+fn keep_scan(path: &Path, stamp: Stamp, held: &Arc<Patterns>, full: &Option<Arc<Patterns>>, cube: &Arc<Cube>, said: Microscope) {
+    let mut kept = SCANS.lock().unwrap();
+    kept.retain(|k| k.path != path && k.held.strong_count() > 0);
+    kept.insert(0, KeptScan { path: path.to_path_buf(), stamp, held: Arc::downgrade(held), full: full.as_ref().map(Arc::downgrade), cube: Arc::downgrade(cube), said });
+    kept.truncate(SCANS_KEPT);
+}
+
+/// Spectrum images last read, held weakly, by file and output.
+static SIGNALS: Mutex<Vec<(PathBuf, String, Stamp, Weak<EelsSignal>)>> = Mutex::new(Vec::new());
+
+fn kept_signal(path: &Path, output: &str, stamp: Stamp) -> Option<Arc<EelsSignal>> {
+    let mut kept = SIGNALS.lock().unwrap();
+    kept.retain(|k| k.3.strong_count() > 0);
+    kept.iter().find(|k| k.0 == path && k.1 == output && k.2 == stamp).and_then(|k| k.3.upgrade())
+}
+
+fn keep_signal(path: &Path, output: &str, stamp: Stamp, signal: &Arc<EelsSignal>) {
+    let mut kept = SIGNALS.lock().unwrap();
+    kept.retain(|k| !(k.0 == path && k.1 == output) && k.3.strong_count() > 0);
+    kept.insert(0, (path.to_path_buf(), output.to_string(), stamp, Arc::downgrade(signal)));
+    kept.truncate(SCANS_KEPT);
 }
 
 /// Frames of one output of a file that the caller holds: `count` frames from `first`, one after
@@ -71,6 +145,8 @@ pub struct OnDisk {
     held: Vec<Held>,
     /// Pixel sizes set by hand, in nm: a file's path, and the size of the channels it is for.
     hand: Vec<(PathBuf, f64, (usize, usize))>,
+    /// Convergence semi-angles set by hand, in mrad, by file.
+    convergence: Vec<(PathBuf, f64)>,
     /// Read frames in batches, for work that goes through every frame (a save).
     ahead: bool,
     /// What files not told about were found to have.
@@ -142,6 +218,12 @@ impl OnDisk {
         self.hand.push((path.to_path_buf(), nm, size));
     }
 
+    /// The convergence semi-angle of a file's scan set by hand, in mrad: its beam is taken to have
+    /// that, whatever its record says.
+    pub fn set_convergence(&mut self, path: &Path, mrad: f64) {
+        self.convergence.push((path.to_path_buf(), mrad));
+    }
+
     /// One frame of channel `ch` of the file at `path`. A channel with a single image gives it
     /// for every frame.
     fn read(&self, path: &Path, ch: usize, frame: usize) -> Result<Plane, String> {
@@ -164,8 +246,42 @@ impl OnDisk {
         Ok(plane)
     }
 
-    /// A file's outputs as the file says: each channel, with its size, pixel size and frames.
+    /// A file's outputs as the file says: each channel, with its size, pixel size and frames; for
+    /// a 4D-STEM file, its scan; and for a file with spectrum images, one for each.
     fn find(&self, file: &FileId) -> Result<Vec<(OutputDef, Shape)>, String> {
+        let format = formats::of(&file.path);
+        let fourd = format.map_or(FourD::No, |f| f.fourd());
+        if fourd == FourD::Yes {
+            return self.find_4d(file);
+        }
+        let spectra = format.is_some_and(|f| f.spectra());
+        let mut out = match self.find_images(file) {
+            Ok(o) => o,
+            Err(_) if spectra => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        if fourd != FourD::No {
+            // A file that is only a scan has the one channel "Sum"; another that holds a reading as
+            // 4D-STEM among its channels has the scan in that one's place.
+            if out.len() == 1 && out[0].0.name == "Sum" {
+                return self.find_4d(file);
+            }
+            if let Some(at) = out.iter().position(|o| o.0.name == reader::npy::FOURD_CHANNEL) {
+                out[at] = self.find_4d(file)?.remove(0);
+            }
+        }
+        if spectra {
+            let taken: Vec<String> = out.iter().map(|o| o.0.key.clone()).collect();
+            out.extend(self.find_spectra(file, &taken));
+        }
+        if out.is_empty() {
+            return Err("Nothing in the file".into());
+        }
+        Ok(out)
+    }
+
+    /// A file's image channels.
+    fn find_images(&self, file: &FileId) -> Result<Vec<(OutputDef, Shape)>, String> {
         let first = reader::open(&file.path, 0)?;
         let names = first.channels.clone();
         let keys = keys_for(&names, 1);
@@ -184,6 +300,56 @@ impl OnDisk {
             out.push((OutputDef { key: key.clone(), name, kind: DataKind::Image }, Shape::Image { info, frames: im.frames.max(1), values: Values::counts() }));
         }
         Ok(out)
+    }
+
+    /// What a 4D file's record says of the microscope, with what was set by hand put over it: the
+    /// convergence semi-angle and the scan's pixel size.
+    fn microscope_of(&self, path: &Path, cube: &Cube, said: Microscope) -> Microscope {
+        let mut mic = said;
+        if let Some((_, mrad)) = self.convergence.iter().rev().find(|c| c.0 == path) {
+            mic.semi_angle = Some(mrad / 1e3);
+        }
+        if let Some(hand) = self.hand.iter().rev().find(|h| h.0 == path && h.2 == (cube.scan[1], cube.scan[0])) {
+            mic.step_m = Some(hand.1 * 1e-9);
+        }
+        mic
+    }
+
+    /// A 4D file's one output: its scan, from the file's header.
+    fn find_4d(&self, file: &FileId) -> Result<Vec<(OutputDef, Shape)>, String> {
+        let cube = crate::fourd::open(&file.path)?;
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::fourd::microscope(&file.path))).unwrap_or_default();
+        let mic = self.microscope_of(&file.path, &cube, said);
+        let hand = self.hand.iter().rev().any(|h| h.0 == file.path && h.2 == (cube.scan[1], cube.scan[0]));
+        let scan_step = if hand { mic.step_m.map(|m| (m * 1e9, "nm".to_string())) } else { cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())) };
+        let shape = Shape::FourD { scan: cube.scan, det: cube.det, scan_step, det_step: cube.det_step.as_ref().map(|s| (s.size, s.unit.clone())), convergence: mic.semi_angle.map(|a| a * 1e3), kv: mic.volts.map(|v| v / 1e3), quad: cube.quad };
+        Ok(vec![(OutputDef { key: SCAN_KEY.into(), name: SCAN_KEY.into(), kind: DataKind::FourD }, shape)])
+    }
+
+    /// A file's spectrum images, after the image channels `taken`: each by its kind, from the file's
+    /// header with no cube read. A DM file's are known by kind only.
+    fn find_spectra(&self, file: &FileId, taken: &[String]) -> Vec<(OutputDef, Shape)> {
+        let path = &file.path;
+        let Some(format) = formats::of(path).filter(|f| f.spectra()) else { return Vec::new() };
+        let step = |sp: &Spatial| (sp.source != SpatialSource::None).then(|| (sp.dx, sp.unit.clone()));
+        // Each one's kind, its name with the energy range, and what it will be.
+        let mut found: Vec<(String, String, Shape)> = Vec::new();
+        if is_dm(format) {
+            for kind in crate::spectrum::dm_kinds(path) {
+                found.push((kind.clone(), kind, Shape::Unknown(DataKind::SpectrumImage)));
+            }
+        } else if let Ok(f) = crate::spectrum::open(path) {
+            for s in &f.signals {
+                found.push((kind_label(s.kind).to_string(), item_name(s), Shape::SpectrumImage { nx: s.nx, ny: s.ny, energy: s.energy.clone(), step: step(&s.spatial) }));
+            }
+            if let Some(e) = &f.eds_si {
+                found.push((kind_label(LossKind::Eds).to_string(), "EDS".to_string(), Shape::SpectrumImage { nx: e.nx, ny: e.ny, energy: e.energy.clone(), step: step(&e.spatial) }));
+            }
+        }
+        let mut all = taken.to_vec();
+        all.extend(found.iter().map(|f| f.0.clone()));
+        let keys = channel_keys(&all);
+        found.into_iter().zip(&keys[taken.len()..]).map(|((_, name, shape), key)| (OutputDef { key: key.clone(), name, kind: DataKind::SpectrumImage }, shape)).collect()
     }
 
     /// Where an output is among a file's channels.
@@ -212,7 +378,68 @@ impl Files for OnDisk {
             return Ok(Plane { w: h.w, h: h.h, data: PlaneData::frame(h.buf.clone(), h.at + (frame - h.first) * n, n) });
         }
         let ch = self.channel_of(file, output)?;
+        if self.outputs(file)[ch].0.kind != DataKind::Image {
+            return Err(format!("{output} is not an image"));
+        }
         self.read(&file.path, ch, frame)
+    }
+
+    fn scan(&self, file: &FileId, output: &str, read: &Read) -> Result<Scan, String> {
+        let path = &file.path;
+        if !self.outputs(file).iter().any(|o| o.0.key == output && o.0.kind == DataKind::FourD) {
+            return Err(format!("{output} is not a 4D scan"));
+        }
+        let stamp = stamp_of(path);
+        let (held, full, cube, said) = match kept_scan(path, stamp) {
+            Some(k) => {
+                // Still in memory from an earlier read of this file: nothing is read again.
+                read.done.store(2 * read.total, Ordering::Relaxed);
+                read.binned.store(k.0.bin, Ordering::Relaxed);
+                k
+            }
+            None => {
+                let slot = Mutex::new(None);
+                let (held, full) = hold_file(path, &read.done, read.flag(), &slot, &read.live, &read.binned)?;
+                let (cube, said) = slot.into_inner().unwrap().ok_or("The file could not be read")?;
+                let (held, full) = (Arc::new(held), full.map(Arc::new));
+                keep_scan(path, stamp, &held, &full, &cube, said);
+                (held, full, cube, said)
+            }
+        };
+        let mic = self.microscope_of(path, &cube, said);
+        let cross = (cube.quad && cube.mask.is_none()).then_some(1);
+        let left_out = twin_mask_of(&cube, &held, cross, false).map(Arc::new);
+        let left_out_full = full.as_ref().and_then(|f| twin_mask_of(&cube, f, cross, false)).map(Arc::new);
+        Ok(Scan { held, full, left_out, left_out_full, cross, cube, microscope: Arc::new(mic) })
+    }
+
+    fn spectrum_image(&self, file: &FileId, output: &str, read: &Read) -> Result<Arc<EelsSignal>, String> {
+        let path = &file.path;
+        let outs = self.outputs(file);
+        let at = outs.iter().filter(|o| o.0.kind == DataKind::SpectrumImage).position(|o| o.0.key == output).ok_or_else(|| format!("{output} is not a spectrum image"))?;
+        let stamp = stamp_of(path);
+        if let Some(s) = kept_signal(path, output, stamp) {
+            return Ok(s);
+        }
+        read.say(0.0, "Reading spectrum image");
+        let mut f = crate::spectrum::open(path).map_err(|e| e.to_string())?;
+        let signal = if formats::of(path).is_some_and(is_dm) {
+            // Known by kind: the one of that kind, already in memory.
+            let eds = output == kind_label(LossKind::Eds);
+            let i = f.signals.iter().position(|s| (s.kind == LossKind::Eds) == eds).ok_or("No spectrum image")?;
+            f.signals.remove(i)
+        } else if at < f.signals.len() {
+            f.signals.remove(at)
+        } else if f.eds_si.is_some() {
+            let stop = || read.flag().load(Ordering::Relaxed);
+            let report = |_: &'static str, frac: f64| read.say(frac as f32, "Decoding EDS");
+            f.read_eds(limit(), &Control::new(&stop, &report)).map_err(|e| e.to_string())?
+        } else {
+            return Err("No spectrum image".into());
+        };
+        let signal = Arc::new(signal);
+        keep_signal(path, output, stamp, &signal);
+        Ok(signal)
     }
     fn read_ahead_bytes(&self) -> usize {
         self.ahead_bytes.load(Ordering::Relaxed)
