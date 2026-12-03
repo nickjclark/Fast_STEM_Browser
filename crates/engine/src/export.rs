@@ -526,7 +526,8 @@ pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &I
             layer.params[i] = v;
         }
         for (d, p) in filter.params(info).iter().zip(layer.params.iter_mut()) {
-            let Some(v) = r.settings.get(&d.key()) else { continue };
+            let key = d.key();
+            let Some(v) = crate::layers::stored_as(&key, filter.old_keys()).find_map(|k| r.settings.get(k)) else { continue };
             *p = crate::graph::value_of_recipe(v, p).ok_or_else(|| format!("{}: \"{}\" is not the kind of setting it was", filter.name(), d.key()))?;
         }
         filter.upgrade(&mut layer.params);

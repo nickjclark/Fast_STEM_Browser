@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use fsb_engine::graph::{Boxes, Hooks, Recipe, What};
+use fsb_engine::graph::{Boxes, Hooks, Load, MadeOn, OldList, Recipe, What};
 use serde_json::json;
 
 use super::LayerPanel;
@@ -68,6 +68,25 @@ pub(crate) fn recipe_json(file: &Path, r: &Recipe, build: Option<String>) -> Jso
 pub(crate) fn recipe_from(raw: &Json) -> Option<Recipe> {
     let hooks = Hooks { model_json: &|_| None, model_from: &model_from, list: None };
     Recipe::from_json(&raw["recipe"], &Boxes::builtin(), &hooks).ok()
+}
+
+/// A filters file: the file's whole recipe and the file it was made on, as text. A Noise2Void box's
+/// model is kept as the remembered filters keep it ([`model_json`]).
+pub(crate) fn filters_text(r: &Recipe, made_on: Option<&MadeOn>) -> String {
+    let dir = models_dir();
+    let write = |m: &fsb_engine::n2v::filter::Model| model_json(m, dir.as_deref());
+    let hooks = Hooks { model_json: &write, model_from: &model_from, list: None };
+    serde_json::to_string_pretty(&r.to_filters_json(&hooks, fsb_save::software(), made_on)).unwrap_or_default() + "
+"
+}
+
+/// The filters in a filters file's text, or why it is refused. A list of filters from a saved file
+/// is read as a line on the channel `channel` of an image of `info`.
+pub(crate) fn filters_from(text: &str, info: &fsb_engine::layers::ImageInfo, channel: &str) -> Result<Recipe, Load> {
+    let raw: Json = serde_json::from_str(text).map_err(|_| Load::NotFilters)?;
+    let reg = fsb_engine::layers::Registry::builtin();
+    let hooks = Hooks { model_json: &|_| None, model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
+    Recipe::from_json(&raw, &Boxes::builtin(), &hooks)
 }
 
 impl LayerPanel {

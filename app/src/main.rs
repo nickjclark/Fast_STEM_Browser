@@ -28,6 +28,7 @@ mod dev;
 #[path = "dev/off.rs"]
 mod dev;
 mod filters;
+mod filters_file;
 mod fourd;
 mod history;
 mod identity;
@@ -108,6 +109,8 @@ struct App {
     history: history::History,
     /// What the last Undo or Redo did, for the status line, and when.
     undone: Option<(String, Instant)>,
+    /// Save filters… and Load filters….
+    filters_io: filters_file::FiltersIo,
     /// A table being saved as CSV.
     csv_jobs: Vec<out::csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
@@ -210,6 +213,7 @@ impl App {
             hand_scales: Default::default(),
             history: Default::default(),
             undone: None,
+            filters_io: Default::default(),
             csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
@@ -704,6 +708,9 @@ impl App {
                 self.filter_list(ui);
                 ui.separator();
                 self.item(ui, C::KeepLayers);
+                ui.separator();
+                self.item(ui, C::SaveFilters);
+                self.item(ui, C::LoadFilters);
             });
             self.layers.note_rect("filters_menu", filters.response.rect);
             ui.menu_button("Help", |ui| {
@@ -853,6 +860,7 @@ impl eframe::App for App {
         self.fft_step(&ctx);
         self.marks_step();
         self.history_step(&ctx);
+        self.filters_file_step();
 
         self.layout(ui, &mut tick);
         self.arrow_click(&ctx);

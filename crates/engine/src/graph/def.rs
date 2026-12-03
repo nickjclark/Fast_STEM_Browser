@@ -314,6 +314,17 @@ pub trait BoxDef: Send + Sync {
     fn as_filter(&self) -> Option<&Arc<dyn Filter>> {
         None
     }
+    /// Keys its inputs and outputs were stored under before, as (old key, key now): a wire in a
+    /// saved file that holds an old key is read as the one with the new. Keys are permanent; one
+    /// that is renamed gets its entry here.
+    fn old_keys(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+    /// Names its settings, and its wires' settings, were stored under before, as (old name, name
+    /// now). A filter's are the filter's own ([`Filter::old_keys`]).
+    fn old_settings(&self) -> &'static [(&'static str, &'static str)] {
+        self.as_filter().map_or(&[], |f| f.old_keys())
+    }
 }
 
 /// Every kind of box there is, by `id`: for the Add menu and for loading a saved graph.
