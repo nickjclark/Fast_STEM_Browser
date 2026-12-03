@@ -71,13 +71,14 @@ Keys:
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
 | Esc | Close a menu, or deselect the filters and go back to browsing (with several boxes selected, back to the one clicked last) |
 | Ctrl+C, Ctrl+V, Ctrl+D | On the Graph with the pointer over it: copy, paste and duplicate the selected boxes |
+| Delete | On the Graph: remove the selected boxes, or the wire clicked |
 | Home, End, Page Up, Page Down | Jump |
 | Ctrl+S | Save |
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo the last change to what is on screen, and say what was undone in the status line for a few seconds ("Undo: Gaussian blur, Sigma"). A file with lines: this channel's line, its measurements, a pixel size set by hand (and whether it is for all images like it). A file with a graph: the whole graph, the file's measurements and its pixel size. Undo past the step that made the graph gives the lines back, and Redo goes forward again, until you change the lines. Moving boxes and Tidy are steps (moves one after another are one); showing a box's picture or settings is not. Undo never changes the file, and the picture keeps showing what it shows unless that box is gone. Each image keeps its own history until the viewer closes, 200 steps; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
-| F | In Blink, swap between the two pictures compared |
-| Ctrl+E | Switch the Filters between List and Graph |
+| F | In Blink, swap between the two pictures compared (a click on the picture does the same) |
+| Ctrl+E | Switch the Filters between List and Graph (a file whose filters are a graph stays on Graph) |
 | Ctrl+A | Tick every file the browser shows: after the filter box or the metadata filter (Pixel size, say), all those files |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
 | Ctrl+O | Open a folder |
@@ -278,8 +279,8 @@ the image if either file is uncalibrated.
 ### Comparing
 
 While a filter is selected, the bar in the middle of the tools bar offers After, Before, Residual,
-Split image, Split FFT, Divider and Blink. One filter compares its input with its output. Several compare the input
-of the lowest with the output of the highest. Before and After share one contrast, unless the
+Split image, Split FFT, Divider and Blink. One filter compares its input with its output. Several selected with Shift+click compare the input
+of the lowest with the output of the highest; two selected with Ctrl+click compare their two results (below). Before and After share one contrast, unless the
 filter's output is a different quantity. Residuals use a diverging colour map, `iceburn` unless you
 choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
 the final image. Click the bar, and Left and Right step through its views. **Copying uses the final image**, whatever the view. Save writes what the picture shows (see Saving).
@@ -306,29 +307,7 @@ the second; Ctrl+click the second again to go back to one. Two of different size
 by side with the same place under the pointer, and have no Difference. To see what a run of
 filters did together, select the top one and Ctrl+click the row under the run (or Original). With
 two compared there is no settings bar. Right-click a box and choose **Add Compare** to make a
-Compare box from the two.
-
-The **Compare** box (Add menu, group Combine) takes **A** and **B**. Click it and the picture shows A
-and B as it shows two boxes Ctrl+clicked, opening on Split image. Its **Difference** output, A minus
-B, is an image like any other: wire it on, save it, look at it. With B not wired it says "Not wired";
-two images of different sizes say "sizes differ". Shift+click still takes the rows between.
-
-**Several boxes.** On the Graph, Shift+click adds a box to the ones selected (Shift+click a selected box
-to drop it), and Shift with a rectangle dragged on empty canvas selects every box it touches. The picture
-stays on the box clicked last, which has the strong outline; the others have a thinner one, and there is no
-settings bar. Drag any of them and all move together; Delete removes every one (each joins its
-neighbours as one box does; the file's box stays); Ctrl+C copies them with the wires between them,
-Ctrl+V pastes them at the pointer, and Ctrl+D copies and pastes them a little down and right. A wire that came
-into a copied box from outside is made again on the copy if what it read is in the file: a copy of a
-box reads what the first one read, so duplicating a box on a line makes a branch ("try another setting":
-duplicate, change it, Ctrl+click the two). Pasting in another file's canvas wires a copy that read a channel to
-the channel of that name. Each of these is one step of Undo. Esc goes back to the one clicked last.
-
-**A filter's tool beside the picture.** A box (or list row) opened out whose filter has a tool or a plot
-has a button that says what it opens: **Edit circles**, **Edit rectangle**, **Edit spots** or **Plot**.
-Press it and the filter's settings bar comes under the picture and its tool beside it (the FFT of its
-input with the circles or spots, or its input with the rectangle), while the picture stays on the
-selected box. Clicking any box or row ends it. A selected filter shows its tool as before, without the button.
+Compare box from the two (see The graph). File › Save with two compared offers each of the two and their Difference.
 
 The original never stands in for a result that hasn't arrived. The label on each picture says when
 it is still working, is a quick preview, is still the previous result, or when a slow filter hasn't
@@ -678,7 +657,7 @@ Thumbnails are kept in memory until the viewer closes. Both options are off to s
   that image, as a list or a graph with the boxes where they were, but only in the same build of
   the viewer (a rebuilt or updated program starts with none), and only if every one of them still
   fits what its filter takes; otherwise there are no filters at all. A second file in the graph
-  that is no longer there keeps its box, which says "File not found". Slow filters such as Patch-PCA start by themselves when they come back. Each
+  that is no longer there keeps its box, which says "File not found". Whether the Filters are on List or Graph is kept too; the canvas in its own window is not. Slow filters such as Patch-PCA start by themselves when they come back. Each
   folder (up to the last 100) also keeps the image's look: colour map, black and white, gamma and
   log scale, which come back when you open it again; a folder opened for the first time keeps the
   look you had.
@@ -1296,28 +1275,6 @@ ways of working. Without ticks the panel says so.
 
 ## Filters
 
-**View** in the menu bar sets the panels in one go. **Browse**: the file browser open, the right
-column at its usual width, the Filters as a list. **Graph**: the file browser folded, the right
-column half the window, the Filters on Graph, which then stands beside Info, the FFT and Display.
-They are starting points: afterwards every panel folds and resizes as before. The window
-remembers whether the Filters were on List or Graph. On a file whose filters are a graph, Browse
-leaves the Filters on Graph (List greyed) in the narrow column.
-
-**The graph in its own window** (Windows only; on the Mac and Linux the canvas stays in the
-panel). **View › Graph in its own window**, or **Window** on the canvas's strip, moves the canvas
-to a window of its own, for a second screen. The main window goes back to its ordinary shape and
-its Filters section shows the list: the line that leads to the selected box, with the box the line
-starts at (a Mix) as its bottom row where Original is for a line from the file, which opens to its
-settings. Click a box in the canvas window and the picture in the main window shows it and the
-list follows. The arrow keys, Ctrl+Z and the other shortcuts work from either window, and Quit
-closes the whole program. **Dock** on the canvas's strip, or the window's close button, puts the
-canvas back in the panel, wide as in Graph; closing it while a box, a wire or a setting is being
-dragged drops that drag. Closing the main window quits and the canvas window goes with it. The
-window is not remembered: the next start has the canvas in the panel. A file's tile dragged from
-the browser onto the canvas window adds a second file as it does onto the panel; where the
-windows can't be told apart (one screen, one on top of the other), **Add to graph** in the tile's
-right-click menu does the same.
-
 A stack of live filters on the image, like an editable history. The original data is never
 changed.
 
@@ -1358,89 +1315,7 @@ changed.
   filter it reads, or with that filter deleted, it reads its own input instead.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
-- **List or Graph**, at the top of the section (Ctrl+E switches): Graph shows the file's filters
-  as boxes joined by wires. The file's box has a dot for each channel; every other box has its
-  inputs down the left and its outputs down the right, and each wire is coloured by what it
-  carries. A series has a second ring on its dot. A wire from an output the file no longer has is
-  dashed. A box says **Not wired** where an input it needs has no wire, and a box that could not
-  run gives the reason in red.
-  - **The file's box** names each channel as the channel list does. Drag from any channel's dot
-    to wire it: its filters are a branch of their own. Click a channel's name to pick that
-    channel, as in the channel list, which still shows each channel's own branch.
-  - **A second file.** Right-click a file's tile or row in the browser and choose **Add to
-    graph**, drag the tile onto the canvas (a mark shows where its box goes), or choose **Add
-    file** in the Add menu to pick a file from anywhere. It arrives as a second file box with a
-    small lock, named by its file, with an output for each channel. It stays on that file whatever
-    the browser does, while the first file box follows the browser, so each file you browse to is
-    mixed or compared with the same second file. Its channels wire like any others; a Mix says
-    **sizes differ** where the images are not of one size. A tile let go anywhere but the canvas
-    adds nothing. A 4D scan or a spectrum image is refused with **Not an image file**. If the file
-    is moved or deleted its box says **File not found** and every box that reads it says **Not
-    wired: File not found**; the **×** on its title takes the box out.
-  - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
-    press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
-    feeds it. **Add** lists every box under its group, with a search line: type `med` and press
-    Enter for Median. The box goes at the end of the selected box's line, as the Filters menu's do.
-  - **Frames.** Under **Series** in the Add menu, for a series. **First** and **Last** (counted
-    from 1) give those frames as a shorter series; the same number gives that one frame as an
-    image, which stays put while you step through the series. Last can't go below First: the
-    one you didn't move follows. Two Frames boxes off one series give two frames, or two groups,
-    to wire to different boxes. Wired from a single image it gives that image.
-  - **Adding on the canvas.** Right-click empty canvas for the same menu; the box arrives where
-    you clicked. Let go of a wire from an output on empty canvas for the menu of boxes that take
-    what the wire carries; the one you choose arrives wired from it, with its first input where
-    you let go, and the wire stays drawn while the menu is open. Drag a box that has no wires onto a
-    wire and the wire lights up; let go and the box is put in it. A box with wires, or with no main
-    input (Mix, Maths), does not light a wire. A box placed with nothing wired in takes its settings
-    from the first image wired to it, if you have not changed them.
-  - **Wiring.** Drag from an output's dot or name to an input to join them; onto an input that has
-    a wire, the new wire replaces it. While the wire is over an input it can't go into, it turns
-    red and says why beside the pointer ("Would make a loop", "Takes an image, not a spectrum").
-    A wire let go on a box but not on an input does nothing, and Esc drops a wire in hand. Drag
-    from an input that has no wire back to an output to make a wire the other way. Drag a wire
-    off its input to move it to another input; let go on empty canvas to remove it. Click a wire
-    and press Delete, or right-click it, to remove it; right-click an input to remove its wire,
-    or an output to remove all its wires. Delete with boxes selected deletes them. An input
-    that takes many wires (Mix) always shows one free dot below its wires: a wire let go on the
-    box's input area goes there, and dragging a wire's dot up or down among the dots changes
-    the order. Each change is one step of Undo and Redo. A box whose wire comes from a channel the
-    file lacks says, for example, **LAADF: not in this file**.
-  - The arrow on a box's title steps it through its title only, its picture, and opened out
-    (then back to the title). Right-click a box for **Smaller** and **Larger**. An opened box holds
-    what its row holds in the list, and opening a row in the list opens its box. A slider on an
-    opened box changes that box and what follows it; it does not select the box, move it or change
-    what the picture shows. A filter that runs on Run has its Run on the box, greyed with **Select
-    it to run** on a box that is not on the list on screen, where Auto reads **Auto**. Boxes under
-    a box that opens move down to make room. The picture is a
-    small copy of what the box makes, in the colours the main picture uses. A bar runs along the
-    title while the box is being worked out, and the picture is dimmed while it is out of date. A
-    filter that runs on Run and has not been run shows its input, dimmed, with **Not run**. The
-    eye switches
-    the box off; × deletes it. Drag a box to move it; until one is moved or added on the canvas the
-    boxes are laid out for you, and from then on wiring leaves them where they are; **Tidy** lays
-    them out again.
-  - **Mix, Maths, Frames and Save opened out.** A Mix has a line for each image wired in, named by
-    what it is ("HAADF", "After Gaussian blur"), with a **Weight** slider (0 at its left end, then
-    0.001 to 100 on a log scale; Left and Right on the slider step it) and an **Invert** tick, and
-    a small histogram of that image with two handles for the range it is brought to before mixing
-    (Low and High, standing at its 0.5 and 99.5 per cent points while Auto; drag a handle to set
-    that end, double-click it for Auto again; greyed while Normalise is off), and a **Normalise**
-    tick for the whole box. A Maths has its **Operation**, a Frames its First and
-    Last, a Save its **Format** and a **Name** for the ending of its file's name. Each change is
-    one step of Undo, and a slider dragged is one. The box grows by a line for each wire, and the
-    boxes under it move down. Dragging a weight does not select the box or change the picture
-    shown.
-  - Click a box to select it, as its row would be: the picture shows it, with the comparison
-    views for it. Click an output's name to show that output. A click on the empty canvas leaves
-    the selection alone; Esc deselects.
-  - After a click on the canvas the arrow keys stay with it and do not change the image; click the
-    browser and they browse again.
-  - The right column can be dragged wide. Wide enough (640 points), the canvas takes its whole
-    height and Info, the FFT and Display stand beside it; narrower, they stay above it and the
-    canvas has the list's place.
-  - The switch is for the whole program, not for each file. A file whose filters are more than
-    lines (a branch, a box that joins) shows as Graph whatever the switch says, with List greyed,
-    and its thumbnail in the browser carries a small graph mark.
+- **List or Graph**, at the top of the section (Ctrl+E switches): the file's filters as a list or as boxes joined by wires. See "The graph".
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the filters on the last image (the
   stack, or the graph) come back at the next start. A saved stack can't yet be put on another file.
@@ -1652,3 +1527,196 @@ the scan-line filter can't fix it.
 
 **Slow filters** (Patch-PCA) run in the background with Run, Stop and progress in their row; each step updates the view through the filters above, and Stop keeps the latest
 result.
+
+## The graph
+
+A file's filters are first a line: a list of filters, each working on the one before. They become
+a **graph**, boxes joined by wires, when the file needs more than a list can hold: a branch (two
+filters off the same image), a box that joins images (Mix, Maths, Compare), or a second file. The
+graph is what the Filters section draws on its **Graph** face; the list is its **List** face.
+
+### The two faces
+
+- **List or Graph**, at the top of the Filters section (Ctrl+E switches), shows the file's filters as a
+  list or as boxes joined by wires. The switch is for the whole program, not for each file. A file
+  whose filters are more than a line shows as Graph whatever the switch says, with List greyed, and
+  its thumbnail in the browser carries a small graph mark. Undoing back past the step that made the
+  graph gives the lines back.
+- **View** in the menu bar sets the panels in one go. **Browse**: the file browser open, the right
+  column at its usual width, the Filters as a list. **Graph**: the file browser folded, the right
+  column half the window, the Filters on Graph, which then stands beside Info, the FFT and Display.
+  They are starting points: afterwards every panel folds and resizes as before. The window
+  remembers whether the Filters were on List or Graph. On a file whose filters are a graph, Browse
+  leaves the Filters on Graph (List greyed) in the narrow column.
+- The right column can be dragged wide. Wide enough (640 points), the canvas takes its whole
+  height and Info, the FFT and Display stand beside it; narrower, they stay above it and the
+  canvas has the list's place.
+- On the canvas, drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty
+  canvas or press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of
+  what feeds it. **Add** lists every box.
+
+### Boxes and wires
+
+The file's box has a dot for each channel. Every other box has its inputs down the left and its
+outputs down the right, and each wire is coloured by what it carries. A series has a second ring on
+its dot. A wire from an output the file no longer has is dashed. A box says **Not wired** where an
+input it needs has no wire, and a box that could not run gives the reason in red. A box whose wire
+comes from a channel the file lacks says, for example, **LAADF: not in this file**.
+
+Click a box to select it, as its row would be: the picture shows it, with the comparison views for
+it. Click an output's name to show that output. A click on the empty canvas leaves the selection
+alone; Esc deselects. After a click on the canvas the arrow keys stay with it and do not change the
+image; click the browser and they browse again.
+
+The boxes are laid out for you until one is moved or added on the canvas. From then on wiring
+leaves them where they are, and **Tidy** lays them out again. Drag a box to move it.
+
+### Wiring
+
+- Drag from an output's dot or name to an input to join them. Onto an input that has a wire, the
+  new wire replaces it. Drag from an input that has no wire back to an output to make a wire the
+  other way.
+- While the wire is over an input it can't go into, it turns red and says why beside the pointer
+  ("Would make a loop", "Takes an image, not a spectrum"). A wire let go on a box but not on an
+  input does nothing, and Esc drops a wire in hand.
+- Drag a wire off its input to move it to another input; let go on empty canvas to remove it. Click a
+  wire and press Delete, or right-click it, to remove it; right-click an input to remove its
+  wire, or an output to remove all its wires. Delete with boxes selected deletes them.
+- An input that takes many wires (Mix) always shows one free dot below its wires: a wire let go
+  on the box's input area goes there, and dragging a wire's dot up or down among the dots changes
+  the order.
+- Each change is one step of Undo and Redo.
+
+### Adding boxes
+
+- **Add** on the canvas's strip, or right-click empty canvas, lists every box under its group, with
+  a search line: type `med` and press Enter for Median. From the strip the box goes at the end of
+  the selected box's line, as the Filters menu's do; from a right-click it arrives where you
+  clicked.
+- Let go of a wire from an output on empty canvas for the menu of boxes that take what the wire
+  carries; the one you choose arrives wired from it, with its first input where you let go, and
+  the wire stays drawn while the menu is open.
+- Drag a box that has no wires onto a wire and the wire lights up; let go and the box is put in
+  it. A box with wires, or with no main input (Mix, Maths), does not light a wire.
+- A box placed with nothing wired in takes its settings from the first image wired to it, if you
+  have not changed them.
+
+### Opened boxes
+
+The arrow on a box's title steps it through its title only, its picture, and opened out (then back
+to the title). Right-click a box for **Smaller** and **Larger**. An opened box holds what its row holds in the
+list, and opening a row in the list opens its box.
+
+- A slider on an opened box changes that box and what follows it; it does not select the box, move
+  it or change what the picture shows.
+- A filter that runs on Run has its Run on the box, greyed with **Select it to run** on a box that
+  is not on the list on screen, where Auto reads **Auto**.
+- Boxes under a box that opens move down to make room.
+- The picture is a small copy of what the box makes, in the colours the main picture uses. A bar
+  runs along the title while the box is being worked out, and the picture is dimmed while it is out
+  of date. A filter that runs on Run and has not been run shows its input, dimmed, with **Not
+  run**.
+- The eye switches the box off; × deletes it.
+
+**A filter's tool beside the picture.** A box (or list row) opened out whose filter has a tool or
+a plot has a button that says what it opens: **Edit circles** (FFT peak mask), **Edit rectangle**
+(Crop, Rotate), **Edit spots** (Strain) or **Plot** (Patch-PCA, Wiener / ABSF, Scan-line
+correction, Mains noise). Press it and the filter's settings bar comes under the picture and its tool
+beside it (the FFT of its input with the circles or spots, or its input with the rectangle), while the
+picture stays on the selected box. Clicking any box or row ends it. A selected filter shows its tool as
+before, without the button.
+
+### Files and channels
+
+- **The file's box** names each channel as the channel list does. Drag from any channel's dot to
+  wire it: its filters are a branch of their own. Click a channel's name to pick that channel, as
+  in the channel list, which still shows each channel's own branch.
+- **A second file.** Right-click a file's tile or row in the browser and choose **Add to graph**,
+  drag the tile onto the canvas (a mark shows where its box goes), or choose **Add file** in the
+  Add menu to pick a file from anywhere. It arrives as a second file box with a small lock, named
+  by its file, with an output for each channel. It stays on that file whatever the browser does,
+  while the first file box follows the browser, so each file you browse to is mixed or compared
+  with the same second file. Its channels wire like any others; a Mix says **sizes differ** where
+  the images are not of one size. A tile let go anywhere but the canvas adds nothing. A 4D scan or
+  a spectrum image is refused with **Not an image file**. If the file is moved or deleted its box
+  says **File not found** and every box that reads it says **Not wired: File not found**; the
+  **×** on its title takes the box out.
+
+### Mix, Maths, Compare, Frames and Save
+
+These have no main input, and each is wired from the end of a line by its first input (Mix, Maths)
+or from wires you draw.
+
+- **Mix** (group Combine) adds the images wired into it. Opened out it has a line for each image wired in,
+  named by what it is ("HAADF", "After Gaussian blur"), with a **Weight** slider (0 at its left
+  end, then 0.001 to 100 on a log scale; Left and Right on the slider step it), an **Invert** tick, and
+  a small histogram of that image with two handles for the range it is brought to before mixing
+  (Low and High, standing at its 0.5 and 99.5 per cent points while Auto; drag a handle to set that
+  end, double-click it for Auto again; greyed while Normalise is off). **Normalise** (on by default)
+  is a tick for the whole box: with it on each image is brought to its range and Invert turns it round; with it off the images are added as they are, and Invert means minus. The box grows
+  by a line for each wire, and the boxes under it move down.
+- **Maths** (group Combine) has an **Operation**: Add, Subtract, Multiply or Divide.
+- **Compare** (group Combine) takes **A** and **B**. Click it and the picture shows A and B as it
+  shows two boxes Ctrl+clicked, opening on Split image. Its **Difference** output, A minus B, is an
+  image like any other: wire it on, save it, look at it. With B not wired it says **Not wired**; two
+  images of different sizes say **sizes differ**.
+- **Frames** (group Series) has **First** and **Last** (counted from 1) and gives those frames as a
+  shorter series; the same number gives that one frame as an image, which stays put while you
+  step through the series. Last can't go below First: the one you didn't move follows. Two
+  Frames boxes off one series give two frames, or two groups, to wire to different boxes. Wired from a
+  single image it gives that image.
+- **Save** (group Output) has a **Format** (HyperSpy, TIFF, PNG) and a **Name** for the ending of
+  its file's name. File › Save writes each wired Save box (see Saving).
+
+Each change on an opened box is one step of Undo, and a slider dragged is one. Dragging a weight does not select the box or
+change the picture shown.
+
+### Selecting several, comparing two, copying
+
+- **Several boxes.** On the Graph, Shift+click adds a box to the ones selected (Shift+click a
+  selected box to drop it), and Shift with a rectangle dragged on empty canvas selects every box
+  it touches. The picture stays on the box clicked last, which has the strong outline; the others
+  have a thinner one, and there is no settings bar. Drag any of them and all move together; Delete
+  removes every one (each joins its neighbours as one box does; the file's box stays). Esc goes
+  back to the one clicked last.
+- **Two boxes.** Ctrl+click a second box (or its output's name, or a second row of the list, or
+  the Original row) and the picture compares the two results, the first one clicked on the left.
+  The bar offers the two boxes, Difference, Split image, Split FFT, **Divider** and **Blink**
+  (see Comparing). Right-click a box and choose **Add Compare** to make a Compare box from the two.
+- **Copying.** Ctrl+C copies the selected boxes with the wires between them, Ctrl+V pastes them at
+  the pointer, and Ctrl+D copies and pastes them a little down and right. These work with the
+  pointer over the canvas. A wire that came into a copied box from outside is made again on the
+  copy if what it read is in the file: a copy of a box reads what the first one read, so
+  duplicating a box on a line makes a branch ("try another setting": duplicate, change it,
+  Ctrl+click the two). Pasting in another file's canvas wires a copy that read a channel to the
+  channel of that name.
+- Each of these is one step of Undo.
+
+### What Undo, the arrow keys, Keep filters and Batch do with a graph
+
+- **Undo and Redo** cover the whole graph (boxes, wires, settings, where boxes sit), the file's
+  measurements and its pixel size, as one history. Moving boxes and Tidy are steps; opening a box
+  or showing its picture is not. Undo never changes the file.
+- **The arrow keys** browse the files as before. After a click on the canvas they stay with it.
+- **Keep filters when changing image**, on: moving from a file whose filters are a graph to
+  another file gives that file the graph, fitted to it (lengths in nm, settings left on Auto
+  worked out again, boxes the file can't run switched off). A file with filters of its own keeps
+  them. A second file box stays on its own file.
+- **Batch** (File › Batch…) runs the graph on every ticked file, carried to each as Keep filters
+  carries it. See Saving.
+
+### The graph in its own window
+
+Windows only; on the Mac and Linux the canvas stays in the panel. **View › Graph in its own
+window**, or **Window** on the canvas's strip, moves the canvas to a window of its own, for a second screen.
+The main window goes back to its ordinary shape and its Filters section shows the list: the line
+that leads to the selected box, with the box the line starts at (a Mix) as its bottom row where
+Original is for a line from the file, which opens to its settings. Click a box in the canvas window and
+the picture in the main window shows it and the list follows. The arrow keys, Ctrl+Z and the other
+shortcuts work from either window, and Quit closes the whole program. **Dock** on the canvas's
+strip, or the window's close button, puts the canvas back in the panel, wide as in Graph; closing
+it while a box, a wire or a setting is being dragged drops that drag. Closing the main window
+quits and the canvas window goes with it. The window is not remembered: the next start has the
+canvas in the panel. A file's tile dragged from the browser onto the canvas window adds a second file as
+it does onto the panel; where the windows can't be told apart (one screen, one on top of the
+other), **Add to graph** in the tile's right-click menu does the same.
