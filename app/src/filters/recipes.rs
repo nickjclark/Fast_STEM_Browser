@@ -925,6 +925,7 @@ impl LayerPanel {
         }
         self.looked.insert(k.0, k.1);
         self.set_selection(vec![reader.node.0]);
+        self.dirty = true;
         true
     }
 

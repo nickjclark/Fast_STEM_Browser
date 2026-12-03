@@ -22,6 +22,7 @@ pub(crate) mod trace;
 
 use crate::fourd::bench::FourDBench;
 use crate::fourd::script::FourDCheck;
+use crate::spectrum::script::SpectrumCheck;
 use crate::filters::graph_script::GraphBench;
 use crate::filters::scripts::{PcaBench, Script, VideoBench};
 use crate::out::save_ui::scripts::SaveTest;
@@ -44,6 +45,8 @@ pub(crate) struct Dev {
     pub(crate) fourd: Option<FourDBench>,
     /// `--check-4d`.
     pub(crate) fourd_check: Option<FourDCheck>,
+    /// `--check-spectrum`.
+    pub(crate) spectrum_check: Option<SpectrumCheck>,
     /// `--save-to`.
     pub(crate) save: Option<SaveTest>,
 }
@@ -60,6 +63,7 @@ impl Dev {
             pca: a.bench_pca.clone().map(PcaBench::new),
             fourd: a.bench_4d.clone().map(FourDBench::new),
             fourd_check: a.check_4d.clone().map(FourDCheck::new),
+            spectrum_check: a.check_spectrum.clone().map(SpectrumCheck::new),
             save: SaveTest::new(a),
         }
     }
@@ -96,6 +100,7 @@ impl App {
         self.script_events(raw);
         self.graph_script_events(raw);
         self.check_4d_events(raw);
+        self.check_spectrum_events(raw);
     }
 
     /// At the start of each frame: the browsing benchmark, which moves the selection, the scrolling
@@ -126,6 +131,7 @@ impl App {
         self.bench_pca_step(ctx);
         self.bench_4d_step(ctx);
         self.check_4d_step(ctx);
+        self.check_spectrum_step(ctx);
         if self.dev.bench.is_some() {
             ctx.request_repaint();
         }

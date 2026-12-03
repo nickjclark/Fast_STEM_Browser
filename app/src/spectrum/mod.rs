@@ -28,6 +28,9 @@ use crate::App;
 use crate::axis::{self, Spacing};
 use crate::picture::pane::PanZoom;
 
+#[cfg(feature = "dev")]
+pub(crate) mod script;
+
 /// What a drag on the spectrum is doing: making a window from an energy, moving the window (by
 /// the energy grabbed), or moving one edge.
 #[derive(Clone, Copy)]
@@ -122,7 +125,7 @@ impl App {
             return true;
         }
         match self.layers.scan_now() {
-            Some(n) => n.signal().is_some() && n.full && self.spec.picks.settled(),
+            Some(n) => self.spectrum_signal().is_some() && n.full && self.spec.picks.settled(),
             None => false,
         }
     }
