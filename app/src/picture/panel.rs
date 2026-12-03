@@ -35,6 +35,10 @@ pub struct Picture {
     pub swapped: bool,
     /// Where the divider between the FFT and the image sits (Bragg), as a share of the width.
     pub beside_split: f32,
+    /// Where the Divider's line sits, as a share of the picture's width.
+    pub divide: f32,
+    /// The picture was clicked while no tool took the click: Blink swaps on it.
+    pub clicked: bool,
     /// The picture that also moves read-ahead along has been drawn this frame.
     pub primary_drawn: bool,
     /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
@@ -70,6 +74,8 @@ impl Picture {
             im_small: pane::PanZoom::default(),
             swapped: false,
             beside_split: 0.5,
+            divide: 0.5,
+            clicked: false,
             primary_drawn: false,
             past_frame: None,
             disp,

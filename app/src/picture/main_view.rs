@@ -31,14 +31,19 @@ impl App {
 
     /// What the main area and the small pane show now.
     pub(crate) fn parts(&self) -> (Vec<Part>, Part) {
-        compare::layout_beside(self.pic.cmp.probe.is_some(), self.pic.cmp.mode, self.pic.swapped, self.layers.fft_beside())
+        compare::layout_beside(self.pic.cmp.probe.is_some(), self.pic.cmp.mode, self.pic.swapped, self.layers.fft_beside(), self.pic.cmp.blink_after)
     }
 
     pub(crate) fn main_area(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
+        self.layers.note_rect("main_picture", rect);
         let (parts, _) = self.parts();
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
             self.tiles_view(ui, rect);
+            return;
+        }
+        if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Divider && matches!(parts.as_slice(), [Part::Image(_), Part::Image(_)]) {
+            self.divider_view(ui, rect, &parts);
             return;
         }
         if let (Some(view), [Part::Image(w)]) = (self.side_view(), parts.as_slice()) {
@@ -79,14 +84,14 @@ impl App {
                 self.beside_divider(ui, rect, mid);
             }
             let name = |p: &Part| match p {
-                Part::Image(Which::Before) | Part::Fft(Which::Before) => ("Before", Which::Before),
-                Part::Image(Which::Residual) | Part::Fft(Which::Residual) => ("Residual", Which::Residual),
-                _ => ("After", Which::After),
+                Part::Image(Which::Before) | Part::Fft(Which::Before) => Which::Before,
+                Part::Image(Which::Residual) | Part::Fft(Which::Residual) => Which::Residual,
+                _ => Which::After,
             };
-            let (ln, lw) = name(left);
-            let (rn, rw) = if beside { name(right) } else { ("After", Which::After) };
-            self.part_label(ui, a, lw, ln);
-            self.part_label(ui, b, rw, rn);
+            let lw = name(left);
+            let rw = if beside { name(right) } else { Which::After };
+            self.part_label(ui, a, lw, &self.layers.side_name(lw));
+            self.part_label(ui, b, rw, &self.layers.side_name(rw));
             // The pointer's place, echoed in the other half: only between two of the same kind.
             if let Some(e) = ui.input(|i| i.pointer.hover_pos()).filter(|_| !beside).and_then(|q| if matches!(left, Part::Image(_)) { self.echo(q, a, b) } else { echo_point(q, a, b) }) {
                 self.layers.note_rect("cursor_echo", Rect::from_center_size(e, egui::vec2(1.0, 1.0)));
@@ -97,20 +102,49 @@ impl App {
         } else {
             let s = self.pic.slots.slot("main left");
             self.draw_part(ui, rect, parts[0], true, s, 0);
-            if self.layers.original_selected() {
+            if self.layers.original_selected() && !self.layers.comparing_pair() {
                 self.part_label(ui, rect, Which::Final, "Original");
             } else if let (Some(text), Part::Image(_)) = (self.layer_view_label(), parts[0]) {
                 self.part_label(ui, rect, Which::Before, &text);
                 self.map_controls(ui, rect);
             } else {
             match parts[0] {
-                Part::Image(Which::Before) | Part::Fft(Which::Before) => self.part_label(ui, rect, Which::Before, "Before"),
-                Part::Image(Which::After) | Part::Fft(Which::After) => self.part_label(ui, rect, Which::After, "After"),
-                Part::Image(Which::Residual) | Part::Fft(Which::Residual) => self.part_label(ui, rect, Which::Residual, "Residual"),
+                Part::Image(w @ (Which::Before | Which::After | Which::Residual)) | Part::Fft(w @ (Which::Before | Which::After | Which::Residual)) => self.part_label(ui, rect, w, &self.layers.side_name(w)),
                 _ => {}
             }
             }
         }
+    }
+
+    /// Both versions in one picture: the first left of a line that is dragged, the second right
+    /// of it, each drawn over the whole of the area and cut at the line, with the pan and zoom
+    /// the split has.
+    fn divider_view(&mut self, ui: &mut egui::Ui, rect: Rect, parts: &[Part]) {
+        let x = rect.left() + rect.width() * self.pic.divide.clamp(0.0, 1.0);
+        let (left, right) = (Rect::from_min_max(rect.min, Pos2::new(x, rect.bottom())), Rect::from_min_max(Pos2::new(x, rect.top()), rect.max));
+        let (sa, sb) = (self.pic.slots.slot("main left"), self.pic.slots.slot("main right"));
+        for (side, (part, clip, slot)) in [(parts[0], left, sa), (parts[1], right, sb)].into_iter().enumerate() {
+            let mut half = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("divider half", side)));
+            half.set_clip_rect(clip.intersect(ui.clip_rect()));
+            self.draw_part(&mut half, rect, part, true, slot, side);
+        }
+        self.part_label(ui, left, Which::Before, &self.layers.side_name(Which::Before));
+        self.part_label(ui, right, Which::After, &self.layers.side_name(Which::After));
+        let grip = Rect::from_x_y_ranges(x - 5.0..=x + 5.0, rect.y_range());
+        let r = ui.interact(grip, ui.scope_id().with("divider line"), Sense::click_and_drag());
+        if let (true, Some(q)) = (r.dragged(), r.interact_pointer_pos()) {
+            self.pic.divide = ((q.x - rect.left()) / rect.width().max(1.0)).clamp(0.02, 0.98);
+        }
+        if r.double_clicked() {
+            self.pic.divide = 0.5;
+        }
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        self.layers.note_rect("divider_line", grip);
+        let painter = ui.painter_at(rect);
+        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], egui::Stroke::new(3.0, Color32::from_black_alpha(190)));
+        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], egui::Stroke::new(1.3, if r.hovered() || r.dragged() { Color32::WHITE } else { Color32::from_gray(210) }));
     }
 
     /// Where a pointer at `q` over one half of a split of images, `a` (Before) or `b` (After),
@@ -303,6 +337,10 @@ impl App {
                 SideView::Spectrum => self.spectrum_scan_input(ui, resp, rect, &v.view),
             });
         let scan = beside.is_some();
+        // A click no tool took: Blink swaps on it.
+        if resp.clicked() && !held && in_main {
+            self.pic.clicked = true;
+        }
         if !v.follower {
             v.view.input(ui, resp, rect, !held && !scan);
             v.view.apply_fit(rect, w, h);

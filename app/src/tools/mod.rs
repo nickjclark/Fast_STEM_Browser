@@ -116,7 +116,7 @@ impl App {
     /// After, Before, Residual and the splits, centred in `space`. Shown only while a layer is
     /// selected.
     fn view_bar(&mut self, ui: &mut egui::Ui, space: Rect) {
-        if !self.layers.has_selection() || self.layers.original_selected() || space.width() <= 0.0 {
+        if !self.layers.has_selection() || (self.layers.original_selected() && !self.layers.comparing_pair()) || space.width() <= 0.0 {
             return;
         }
         // Centred using the width it took last frame.
@@ -131,15 +131,19 @@ impl App {
                 let own = self.layers.layer_views();
                 for m in self.layers.view_modes() {
                     let name = match m {
-                        ViewMode::Layer(k) => own.iter().find(|v| v.kind == k).map_or("", |v| v.name),
-                        _ => m.name(),
+                        ViewMode::Layer(k) => own.iter().find(|v| v.kind == k).map_or("", |v| v.name).to_string(),
+                        _ => self.layers.view_name(m),
                     };
                     if m == ViewMode::Layer(own.first().map_or(ViewKind::Marks, |v| v.kind)) {
                         // The layer's own views, after a gap.
                         ui.add_space(10.0);
                     }
-                    let b = ui.selectable_label(self.pic.cmp.mode == m, RichText::new(name).size(12.0));
-                    self.layers.note_rect(format_args!("view_{}", name.replace(' ', "_")), b.rect);
+                    let b = ui.selectable_label(self.pic.cmp.mode == m, RichText::new(&name).size(12.0));
+                    let key = match m {
+                        ViewMode::Layer(_) => name.replace(' ', "_"),
+                        _ => m.name().replace(' ', "_"),
+                    };
+                    self.layers.note_rect(format_args!("view_{key}"), b.rect);
                     all = all.union(b.rect);
                     if b.clicked() {
                         self.show_view(m);

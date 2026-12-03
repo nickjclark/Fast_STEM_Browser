@@ -88,6 +88,7 @@ impl App {
             _ => None,
         }
         .unwrap_or_else(|| a.lead().clone());
+        let second = self.layers.second.clone();
         let name = src.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         self.layers.canvas_seen = ui.ctx().cumulative_frame_nr();
         // The small pictures the canvas wants: asked for again when they change.
@@ -105,7 +106,7 @@ impl App {
                 return;
             };
             let summary = |id: BoxId| self.box_summary(file, id, &shapes);
-            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map };
+            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map };
             canvas.show(ui, &input, rect)
         };
         self.layers.canvas = canvas;
@@ -205,14 +206,19 @@ impl App {
         }
         match event {
             CanvasEvent::Box(id) => {
-                let out = match self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).map(|n| matches!(n.what, What::File(_))) {
-                    Some(true) => self.layers.channel_out(k),
-                    Some(false) => self.layers.recipes.get(&file).and_then(|r| leaves_by(r.graph(), shapes, id)),
-                    None => None,
-                };
+                self.layers.second = None;
+                let out = self.box_output(k, shapes, id);
                 self.look_at_output(file, out);
             }
+            CanvasEvent::SecondBox(id) => {
+                if let Some(out) = self.box_output(k, shapes, id) {
+                    self.layers.pick_second(out);
+                }
+            }
+            CanvasEvent::SecondOutput(out) => self.layers.pick_second(out),
+            CanvasEvent::AddCompare => self.layers.add_compare(k),
             CanvasEvent::Output(out) => {
+                self.layers.second = None;
                 let g = self.layers.recipes.get(&file).map(|r| r.graph());
                 match g.and_then(|g| channel_clicked(g, self.layers.channel_keys(file), &out)) {
                     // A channel of the file's box: the same as picking it in the channel picker.
@@ -238,6 +244,9 @@ impl App {
                 self.layers.dirty = true;
             }
             CanvasEvent::Delete(id) => {
+                if self.layers.second.as_ref().is_some_and(|o| o.node == id) {
+                    self.layers.second = None;
+                }
                 self.layers.remove_box(file, id.0);
                 let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id.0).collect();
                 self.layers.set_selection(left);
@@ -273,6 +282,17 @@ impl App {
             CanvasEvent::Disconnect(to, place) => self.edit_wires(file, |g| g.disconnect(to, place)),
             CanvasEvent::DisconnectOutput(from) => self.edit_wires(file, |g| g.disconnect_from(&from)),
             CanvasEvent::Reorder(to, place, new) => self.edit_wires(file, |g| g.reorder(to, place, new)),
+        }
+    }
+
+    /// The output a click on a box shows: its file's channel on screen, or the output its line
+    /// leaves by.
+    fn box_output(&self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], id: BoxId) -> Option<OutRef> {
+        let file = k.0;
+        match self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).map(|n| matches!(n.what, What::File(_))) {
+            Some(true) => self.layers.channel_out(k),
+            Some(false) => self.layers.recipes.get(&file).and_then(|r| leaves_by(r.graph(), shapes, id)),
+            None => None,
         }
     }
 

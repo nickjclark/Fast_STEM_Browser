@@ -11,6 +11,7 @@ use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileSpec, 
 use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::{LayerPanel, ORIGINAL};
+use crate::picture::compare::ViewMode;
 
 /// What a save can write, as [`LayerPanel::save_choices`] gives it.
 pub(crate) struct ForSaving {
@@ -238,6 +239,27 @@ impl LayerPanel {
         if choices.is_empty() {
             choices.push((name_of(&end), end.clone()));
             shown = 0;
+        }
+        // Two compared: each of the two, and their difference, from a Compare box added to this copy of the graph.
+        let pair = self.second.as_ref().and_then(|_| self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k)).and_then(|s| self.asking(s)).and_then(|a| self.pair_in(&a).map(|p| (p.clone(), a.same_size(&p.0, &p.1))));
+        let pair_choices = pair.as_ref().map(|((first, second), _)| vec![(name_of(first), first.clone()), (name_of(second), second.clone())]);
+        let mut graph = graph;
+        if let (Some(((first, second), same_size)), Some(found)) = (pair, pair_choices) {
+            choices = found;
+            shown = 1;
+            if let (true, Some(def)) = (same_size, self.boxes.defs.iter().find(|d| d.compares().is_some())) {
+                let node = Node::new(What::Box(def.clone()), Vec::new());
+                let out = OutRef { node: node.id, output: def.leaves_by(&node.v) };
+                let id = node.id;
+                let inputs = def.inputs();
+                let g = Arc::make_mut(&mut graph);
+                g.add(node);
+                for (from, input) in [(first, &inputs[0]), (second, &inputs[1])] {
+                    let _ = g.connect(from, DataKind::Image, InRef { node: id, input: input.key });
+                }
+                choices.push(("Difference".to_string(), out));
+                shown = if residual { 2 } else { 1 };
+            }
         }
         ForSaving { graph, line_end: end, keys, choices, shown }
     }
@@ -716,10 +738,15 @@ impl LayerPanel {
         let Some(out) = out else { return };
         let Some((r, end)) = self.end(k) else { return };
         let route = r.graph().route(end);
+        let compares = r.graph().node(out.node).is_some_and(|n| matches!(&n.what, What::Box(d) if d.compares().is_some()));
         if route.rows.iter().any(|row| row.node == out.node) {
             self.set_selection(vec![out.node.0]);
         } else if route.start.as_ref() == Some(&out) {
             self.set_selection(vec![super::ORIGINAL]);
+            // A box that compares opens on the two side by side.
+            if compares {
+                self.opens = Some(ViewMode::SplitImage);
+            }
         }
     }
 
@@ -1538,6 +1565,34 @@ mod tests {
         // The Original row selected: the end of the line, as before.
         j.p.set_selection(vec![ORIGINAL]);
         assert_eq!(j.p.save_choices(k, &[], false).choices.len(), 1);
+    }
+
+    #[test]
+    fn two_compared_are_saved_each_and_as_their_difference_from_a_compare_box_in_the_copy() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        j.p.look_at(1, Some(j.out(j.median)));
+        let nodes = j.p.recipe(1).unwrap().graph().nodes().len();
+        // Of one size: both, and their difference.
+        j.p.set_selection(vec![j.gaussian]);
+        j.p.pick_second(j.maths.clone());
+        let s = j.p.save_choices(k, &[], false);
+        let names: Vec<&str> = s.choices.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(names, ["Gaussian blur", "Maths", "Difference"]);
+        assert_eq!((s.choices[0].1.clone(), s.choices[1].1.clone(), s.shown), (j.out(j.gaussian), j.maths.clone(), 1));
+        assert_eq!(j.p.save_choices(k, &[], true).shown, 2);
+        // The Compare box is in the copy the save is given, wired, and not in the file's graph.
+        let diff = s.choices[2].1.clone();
+        let copy = &s.graph;
+        assert_eq!(copy.nodes().len(), nodes + 1);
+        assert_eq!(copy.wires_into(InRef { node: diff.node, input: "a" }).first().map(|w| w.from.clone()), Some(j.out(j.gaussian)));
+        assert_eq!(copy.wires_into(InRef { node: diff.node, input: "b" }).first().map(|w| w.from.clone()), Some(j.maths.clone()));
+        assert_eq!(j.p.recipe(1).unwrap().graph().nodes().len(), nodes);
+        assert_eq!(s.line_end, j.out(j.median));
+        // Of two sizes (a Bin between them): the two, and no difference.
+        j.p.set_selection(vec![j.gaussian]);
+        j.p.pick_second(j.out(j.median));
+        assert_eq!(j.p.save_choices(k, &[], true).choices.len(), 2);
     }
 
     #[test]

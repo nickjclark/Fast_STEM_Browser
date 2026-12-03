@@ -451,8 +451,95 @@ fn steps() -> Vec<Act> {
     ]);
     v.extend(undo_redo("Undo takes it out of the wire", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).is_empty(), "Redo puts it in again", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).len() == 1));
     v.extend(opened_boxes());
+    v.extend(compared_boxes());
     v.push(Wait(10));
     v
+}
+
+/// A click with Ctrl held, at `p`.
+fn ctrl_click(p: Pos2) -> Vec<Vec<egui::Event>> {
+    let m = Modifiers::COMMAND | Modifiers::CTRL;
+    let b = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: m };
+    vec![vec![egui::Event::PointerMoved(p)], vec![egui::Event::PointerMoved(p)], vec![egui::Event::ModifiersChanged(m), b(true)], vec![b(false)], vec![egui::Event::ModifiersChanged(Modifiers::NONE)]]
+}
+
+/// The two outputs the picture compares now.
+fn probe_of(a: &App) -> Option<(OutRef, OutRef)> {
+    a.pic.cmp.probe.as_ref().map(|p| (p.before.clone(), p.after.clone()))
+}
+
+/// Two boxes compared: Ctrl+click a second box and the picture is split between the two results;
+/// a third takes the second's place and the second again goes back to one; a Compare box shows
+/// what is wired into it; the Divider and Blink are views of any comparison.
+fn compared_boxes() -> Vec<Act> {
+    use crate::picture::compare::ViewMode;
+    vec![
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            a.layers.canvas.fit(file);
+            vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(20)]
+        }),
+        Check("one box clicked compares its own input and output", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0)),
+        Plan(|a, _| vec![Events(ctrl_click(box_rect(find(a, "median")).center())), Wait(25)]),
+        Check("Ctrl+click a second box compares the two results, the first on the left", |a, _| probe_of(a) == Some((OutRef::new(find(a, "gauss").unwrap_or(BoxId(0)), FilterBox::RESULT), OutRef::new(find(a, "median").unwrap_or(BoxId(0)), FilterBox::RESULT)))),
+        Check("and the picture is split", |a, _| a.pic.cmp.mode == ViewMode::SplitImage && a.pic.drawn.iter().filter(|d| d.2).count() >= 2),
+        Check("and the first box is still the selected one", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0)),
+        Check("the bar offers the two boxes, Difference, the splits, Divider and Blink", |a, _| a.layers.view_modes() == vec![ViewMode::Before, ViewMode::After, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink] && a.layers.view_name(ViewMode::Residual) == "Difference" && a.layers.view_name(ViewMode::After).to_lowercase().contains("median") && places::get("view_Before").is_some() && places::get("view_Blink").is_some()),
+        Plan(|a, _| vec![Events(ctrl_click(box_rect(find(a, "sobel")).center())), Wait(25)]),
+        Check("a third takes the place of the second", |a, _| probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "sobel").unwrap_or(BoxId(0)))),
+        // Divider: both in one picture, with a line that is dragged.
+        Plan(|a, _| {
+            a.show_view(ViewMode::Divider);
+            vec![Wait(25)]
+        }),
+        Check("the Divider is one picture with a line", |a, _| places::get("divider_line").is_some() && a.pic.drawn.iter().filter(|d| d.2).count() == 2),
+        Plan(|a, s| {
+            s.insert("divide", vec![a.pic.divide]);
+            let p = pos("divider_line");
+            vec![Events(pull(p, p + Vec2::new(60.0, 0.0), false)), Wait(15)]
+        }),
+        Check("dragging the line moves it", |a, s| s.get("divide").is_some_and(|d| a.pic.divide > d[0] + 0.02)),
+        // Blink: one at a time, swapped by F and by a click on the picture.
+        Plan(|a, _| {
+            a.show_view(ViewMode::Blink);
+            a.pic.cmp.blink_after = false;
+            vec![Wait(20)]
+        }),
+        Check("Blink shows the first alone", |a, _| !a.pic.cmp.blink_after && a.pic.drawn.iter().filter(|d| d.2).count() == 1 && a.parts().0 == vec![crate::picture::compare::Part::Image(crate::picture::compare::Which::Before)]),
+        Events(key(egui::Key::F, false)),
+        Wait(20),
+        Check("F swaps to the second", |a, _| a.pic.cmp.blink_after && a.parts().0 == vec![crate::picture::compare::Part::Image(crate::picture::compare::Which::After)]),
+        Plan(|a, _| {
+            let r = places::get("main_picture").unwrap_or(Rect::ZERO);
+            let _ = a;
+            vec![Events(click_events_stay(r.center())), Wait(20)]
+        }),
+        Check("a click on the picture swaps back to the first", |a, _| !a.pic.cmp.blink_after),
+        Plan(|a, _| {
+            a.show_view(ViewMode::SplitImage);
+            vec![Wait(5), Events(ctrl_click(box_rect(find(a, "sobel")).center())), Wait(25)]
+        }),
+        Check("Ctrl+click the second again goes back to one", |a, _| a.layers.second.is_none() && !a.layers.comparing_pair()),
+        // Add Compare makes the box and wires both; clicking it shows them as two compared.
+        Plan(|a, _| {
+            let k = (a.layers.source.as_ref().map_or(0, |x| x.id.0), a.layers.source.as_ref().map_or(0, |x| x.id.1));
+            a.layers.set_selection(find(a, "gauss").map(|b| b.0).into_iter().collect());
+            a.layers.pick_second(OutRef::new(find(a, "median").unwrap_or(BoxId(0)), FilterBox::RESULT));
+            a.layers.add_compare(k);
+            vec![Wait(40)]
+        }),
+        Check("Add Compare makes a Compare box wired from both", |a, _| {
+            let c = find(a, "compare");
+            feeds(a, c, "a") == result_of(find(a, "gauss")).into_iter().collect::<Vec<_>>() && feeds(a, c, "b") == result_of(find(a, "median")).into_iter().collect::<Vec<_>>()
+        }),
+        Check("and the picture shows the two, split", |a, _| a.pic.cmp.mode == ViewMode::SplitImage && probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "median").unwrap_or(BoxId(0))) && a.layers.view_name(ViewMode::Residual) == "Difference"),
+        Plan(|a, _| {
+            a.layers.deselect();
+            vec![Wait(10), Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(20), Events(click_events_stay(box_rect(find(a, "compare")).center())), Wait(30)]
+        }),
+        Check("clicking the Compare box shows its two as two Ctrl+clicked boxes are", |a, _| a.layers.original_selected() && a.pic.cmp.mode == ViewMode::SplitImage && probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "median").unwrap_or(BoxId(0)))),
+        Check("and the bar is there for it", |_, _| places::get("view_Divider").is_some()),
+    ]
 }
 
 /// The slider of the first setting of a box opened out.

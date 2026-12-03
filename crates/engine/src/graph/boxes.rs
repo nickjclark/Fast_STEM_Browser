@@ -22,6 +22,61 @@ impl Maths {
     }
 }
 
+/// Two images to look at together: the picture shows A and B as it does for two boxes selected
+/// at once, and its one output is A minus B.
+pub struct Compare;
+
+impl Compare {
+    pub const A: &'static str = "a";
+    pub const B: &'static str = "b";
+    pub const DIFFERENCE: &'static str = "difference";
+}
+
+impl BoxDef for Compare {
+    fn id(&self) -> &'static str {
+        "compare"
+    }
+    fn name(&self) -> &'static str {
+        "Compare"
+    }
+    fn group(&self) -> &'static str {
+        "Combine"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![
+            InputDef { key: Self::A, name: "A", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() },
+            InputDef { key: Self::B, name: "B", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() },
+        ]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: Self::DIFFERENCE.to_string(), name: "Difference".to_string(), kind: DataKind::Image }]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+            Some(Shape::Image { info, frames, values }) => Shape::Image { info: info.clone(), frames: *frames, values: values.clone() },
+            _ => Shape::Unknown(DataKind::Image),
+        }]
+    }
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let (Some(a), Some(b)) = (job.inputs.first().and_then(|w| w.first()), job.inputs.get(1).and_then(|w| w.first())) else { return Err(FilterError::Msg("no image".into())) };
+        let (In::One(a), In::One(b)) = (&a.data, &b.data) else { return Err(FilterError::Msg("no image".into())) };
+        let made = super::eval::difference(a, b).map_err(FilterError::Msg)?;
+        Ok(job.wanted.iter().map(|wanted| wanted.then(|| made.clone())).collect())
+    }
+    fn summary(&self, _: &Params, _: &[Vec<Feed>]) -> String {
+        "A \u{2212} B".to_string()
+    }
+    fn compares(&self) -> Option<(usize, usize)> {
+        Some((0, 1))
+    }
+    fn reach(&self, _: &Params, _: &[Vec<Feed>]) -> Option<usize> {
+        Some(0)
+    }
+}
+
 /// Any number of images brought to one range each and added with weights.
 ///
 /// With Normalise on, each image's values are first set against a Low and a High (Auto: the 0.5

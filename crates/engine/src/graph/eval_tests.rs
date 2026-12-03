@@ -797,6 +797,35 @@ fn maths_with_an_input_unwired_is_absent_and_with_two_sizes_fails() {
 }
 
 #[test]
+fn a_compare_box_gives_a_minus_b_says_not_wired_for_a_missing_wire_and_fails_across_two_sizes() {
+    let (mut b, files) = Built::new(vec![(1, "A", 64, 10.0), (2, "B", 64, 3.0), (3, "C", 32, 2.0)]);
+    let (a, c, small) = (OutRef::new(files[0], "A"), OutRef::new(files[1], "B"), OutRef::new(files[2], "C"));
+    let compare = |b: &mut Built, from: [Option<&OutRef>; 2]| {
+        let node = Node::new(What::Box(Arc::new(Compare)), Vec::new());
+        let id = node.id;
+        b.graph.add(node);
+        for (from, input) in from.into_iter().zip([Compare::A, Compare::B]) {
+            if let Some(from) = from {
+                b.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input }).unwrap();
+            }
+        }
+        id
+    };
+    let (good, no_b, apart) = (compare(&mut b, [Some(&a), Some(&c)]), compare(&mut b, [Some(&a), None]), compare(&mut b, [Some(&a), Some(&small)]));
+    let out = |id: BoxId| OutRef::new(id, Compare::DIFFERENCE);
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(out(good)), Asked::Output(out(no_b)), Asked::Output(out(apart))], None));
+    let r = wait(&e, all_full(3));
+    let want: Vec<f32> = (0..64 * 64).map(|at| ramp(10.0, at) - ramp(3.0, at)).collect();
+    assert_eq!(image(&r.shown[0]).data.to_vec(), want);
+    assert_eq!(absent(&r.shown[1]), Some(&Absent::NoInput { because: no_b }));
+    assert_eq!(absent(&r.shown[2]), Some(&Absent::Failed("sizes differ".into())));
+    // It is a box that compares its two inputs, and no filter or other box does.
+    assert_eq!(Compare.compares(), Some((0, 1)));
+    assert!(Boxes::builtin().defs.iter().filter(|d| d.compares().is_some()).count() == 1);
+}
+
+#[test]
 fn maths_on_the_part_on_screen_gives_the_pixels_the_finished_result_has_there() {
     const W: usize = 2048;
     let mut graph = Graph::default();

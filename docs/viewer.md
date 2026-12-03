@@ -67,7 +67,7 @@ Keys:
 
 | Key | What it does |
 |---|---|
-| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT), stopping at the ends |
+| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT, Divider, Blink), stopping at the ends |
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
 | Esc | Close a menu, or deselect the filters and go back to browsing |
 | Home, End, Page Up, Page Down | Jump |
@@ -75,6 +75,7 @@ Keys:
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo the last change to what is on screen, and say what was undone in the status line for a few seconds ("Undo: Gaussian blur, Sigma"). A file with lines: this channel's line, its measurements, a pixel size set by hand (and whether it is for all images like it). A file with a graph: the whole graph, the file's measurements and its pixel size. Undo past the step that made the graph gives the lines back, and Redo goes forward again, until you change the lines. Moving boxes and Tidy are steps (moves one after another are one); showing a box's picture or settings is not. Undo never changes the file, and the picture keeps showing what it shows unless that box is gone. Each image keeps its own history until the viewer closes, 200 steps; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
+| F | In Blink, swap between the two pictures compared |
 | Ctrl+E | Switch the Filters between List and Graph |
 | Ctrl+A | Tick every file the browser shows: after the filter box or the metadata filter (Pixel size, say), all those files |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
@@ -276,7 +277,7 @@ the image if either file is uncalibrated.
 ### Comparing
 
 While a filter is selected, the bar in the middle of the tools bar offers After, Before, Residual,
-Split image and Split FFT. One filter compares its input with its output. Several compare the input
+Split image, Split FFT, Divider and Blink. One filter compares its input with its output. Several compare the input
 of the lowest with the output of the highest. Before and After share one contrast, unless the
 filter's output is a different quantity. Residuals use a diverging colour map, `iceburn` unless you
 choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
@@ -289,6 +290,27 @@ as Residual was an odd view to land on.
 
 In Split image and Split FFT, a small crosshair in the other half marks the point matching the
 pointer, so the same feature can be found on both sides.
+
+**Divider** puts both in one picture: Before left of a line you drag, After right of it
+(double-click the line to put it back in the middle). **Blink** shows one at a time: click the
+picture (while no tool is out) or press F to swap between them. Both follow the pan and zoom of
+the split, and both are on the bar for a filter's Before and After as much as for two boxes.
+
+**Two boxes.** Ctrl+click a second box (or its output's name, or a second row of the list, or the
+Original row) and the picture compares the two results, the first one clicked on the left. The
+bar then reads the first box's name, the second's, Difference, Split image, Split FFT, Divider and
+Blink, and the picture opens on Split image. The two can be on one line or on different branches,
+and the file's channel (or Original) can be either. Ctrl+click a third and it takes the place of
+the second; Ctrl+click the second again to go back to one. Two of different sizes are shown side
+by side with the same place under the pointer, and have no Difference. To see what a run of
+filters did together, select the top one and Ctrl+click the row under the run (or Original). With
+two compared there is no settings bar. Right-click a box and choose **Add Compare** to make a
+Compare box from the two.
+
+The **Compare** box (Add menu, group Combine) takes **A** and **B**. Click it and the picture shows A
+and B as it shows two boxes Ctrl+clicked, opening on Split image. Its **Difference** output, A minus
+B, is an image like any other: wire it on, save it, look at it. With B not wired it says "Not wired";
+two images of different sizes say "sizes differ". Shift+click still takes the rows between.
 
 The original never stands in for a result that hasn't arrived. The label on each picture says when
 it is still working, is a quick preview, is still the previous result, or when a slow filter hasn't
@@ -810,7 +832,8 @@ alone, to the clipboard.
 - **What is saved** is what the picture shows: the selected box's result, or with nothing selected
   the end of the line on screen. The dialog names it (for example "Gaussian blur") and offers the
   others: with one box selected, its Removed (saved when Residual is on screen); with several, the
-  result of each. Copying always uses the final image.
+  result of each; with two compared (Ctrl+click), each of the two and their Difference (saved when
+  Difference is on screen). Copying always uses the final image.
 - **Save boxes.** A Save box (Add menu, group Output) wired to any output has a Format (HyperSpy,
   TIFF, PNG) and a name ending, `_` and the name of the output by default. Open the box (the arrow
   on its title) to change both. File › Save writes each wired Save box's file beside the file chosen, as `name_ending`; a
