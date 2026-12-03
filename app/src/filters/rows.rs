@@ -317,7 +317,7 @@ impl App {
             if let Some(label) = label {
                 let on = self.layers.edit == Some(id);
                 let b = ui.selectable_label(on, label);
-                self.layers.note_rect(format_args!("edit{id}"), b.rect);
+                self.layers.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
                     self.layers.set_edit(if on { None } else { Some(id) });
                 }
@@ -353,12 +353,8 @@ impl App {
 
     /// Layer `id` of the image the panel works on, with what drawing its settings needs.
     pub(crate) fn layer_at(&self, id: u64) -> Option<OpenLayer> {
-        let src = self.layers.source.as_ref()?;
-        let k = (src.id.0, src.id.1);
-        let l = self.layers.row(k, id)?;
         // Its own input's size and pixel size: a crop, bin or rotate below it changes them.
-        let info = self.layers.layer_input(k, id, &src.info);
-        Some(OpenLayer { k, id, filter: l.filter.clone(), defs: l.filter.params(&info), vals: l.params.clone(), info })
+        self.layers.box_at(self.layers.source.as_ref()?.id.0, id)
     }
 
     /// The selected layer has a plot, measurements or tools of its own, so the settings bar shows.

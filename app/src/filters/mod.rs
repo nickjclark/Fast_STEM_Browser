@@ -540,7 +540,7 @@ impl LayerPanel {
         // of the selection.
         if let Some(edit) = self.edit.filter(|e| self.solo() != Some(*e)) {
             let a = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s));
-            let has_pane = self.fft_beside() || self.active_rows().iter().any(|l| l.id == edit && filter_ui::of(l.filter.as_ref()).is_some_and(|x| x.edit.is_some()));
+            let has_pane = self.fft_beside() || self.box_at(file.0, edit).is_some_and(|o| filter_ui::of(o.filter.as_ref()).is_some_and(|x| x.edit.is_some()));
             if let Some(a) = a.filter(|_| has_pane) {
                 let before = a.input_of(edit)?;
                 let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.lead().clone());
@@ -572,7 +572,10 @@ impl LayerPanel {
 
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
-        let Some(id) = self.edit.or_else(|| self.solo().filter(|_| self.second.is_none())) else { return false };
+        if let Some(file) = self.edit.and(self.source.as_ref()).map(|s| s.id.0) {
+            return self.edit.and_then(|id| self.box_at(file, id)).is_some_and(|o| o.filter.fft_beside());
+        }
+        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return false };
         self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
     }
 
@@ -1113,6 +1116,32 @@ mod tests {
             p.deselect();
             p.set_group(vec![a, b]);
             assert!(p.group().is_empty());
+        }
+
+        #[test]
+        fn the_box_in_hand_is_the_one_edited_else_the_one_selected_and_a_selection_ends_the_edit() {
+            let (mut p, _) = panel(6);
+            let a = add(&mut p, 6, Arc::new(Bin), None);
+            let b = add(&mut p, 6, Arc::new(Crop), None);
+            p.set_selection(vec![b]);
+            assert_eq!(p.in_hand(), Some(b));
+            p.set_edit(Some(a));
+            assert_eq!((p.in_hand(), p.selection()), (Some(a), vec![b]));
+            // The same box clicked again, another, or nothing: the edit ends.
+            p.set_selection(vec![b]);
+            assert_eq!(p.in_hand(), Some(b));
+            p.set_edit(Some(a));
+            p.set_selection(vec![a]);
+            assert_eq!(p.in_hand(), Some(a));
+            p.set_edit(Some(b));
+            p.deselect();
+            assert_eq!(p.in_hand(), None);
+            // Several selected together: the edit still brings a tool.
+            p.set_selection(vec![b]);
+            p.set_group(vec![a, b]);
+            assert_eq!(p.in_hand(), None);
+            p.set_edit(Some(a));
+            assert_eq!(p.in_hand(), Some(a));
         }
 
         #[test]

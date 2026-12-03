@@ -4,6 +4,9 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Graph: Shift+click adds boxes to the selection, and Shift with a rectangle dragged on empty canvas selects the boxes it touches. The picture stays on the box clicked last. Drag one and all move together; Delete removes them all; Ctrl+C, Ctrl+V and Ctrl+D copy, paste (also in another file's graph) and duplicate them with the wires between them. Each is one step of Undo, and Esc goes back to the one clicked last.
+- A box or row opened out whose filter has a tool or a plot has a button, **Edit circles**, **Edit rectangle**, **Edit spots** or **Plot**, that brings its settings bar and tool beside the picture of the box selected; the next click on a box or row ends it.
+
 - Ctrl+click a second box on the Graph, or a second row of the list, and the picture compares the two results, the first one clicked on the left; the bar names them, with **Difference**, Split image, Split FFT, **Divider** and **Blink**. Ctrl+click a third to replace the second, or the second again to go back to one. Ctrl+click no longer adds rows to a larger selection (Shift+click still takes the rows between). Right-click a box with two compared and choose **Add Compare** to make a Compare box from them.
 - Graph: a new box, **Compare** (under **Combine**), takes A and B; click it and the picture shows them as two boxes Ctrl+clicked. Its **Difference** output (A minus B) is an image like any other. File › Save with two compared offers each of the two and their Difference.
 - **Divider** (one picture, Before left of a line you drag and After right of it) and **Blink** (one picture; click it or press **F** to swap) are two more views on the bar, for a filter's Before and After as much as for two boxes.

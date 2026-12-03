@@ -453,6 +453,7 @@ fn steps() -> Vec<Act> {
     v.extend(opened_boxes());
     v.extend(compared_boxes());
     v.extend(grouped_boxes());
+    v.extend(edited_box());
     v.push(Wait(10));
     v
 }
@@ -917,4 +918,44 @@ impl App {
             }
         }
     }
+}
+
+/// A filter's tool beside the picture of another box: a Crop reading the channel, a Median selected;
+/// Edit on the Crop brings its input and rectangle beside the Median's picture, and the selection
+/// stays.
+fn edited_box() -> Vec<Act> {
+    vec![
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            let channel = a.layers.channel_keys(file).first().cloned().unwrap_or_default();
+            let def = fsb_engine::graph::Boxes::builtin().get("crop").expect("a Crop box");
+            let node = Node::new(What::Box(def.clone()), def.params(&[]).into_iter().map(|d| d.default).collect());
+            let id = node.id;
+            if let (Some(f), Some(r)) = (file_box(a), a.layers.recipes.get_mut(&file)) {
+                r.edit(|g| {
+                    g.add(node);
+                    drop(g.connect(OutRef::new(f, &channel), fsb_engine::graph::DataKind::Image, InRef { node: id, input: FilterBox::IMAGE }));
+                });
+            }
+            a.layers.canvas.fit(file);
+            a.layers.dirty = true;
+            vec![Wait(30)]
+        }),
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            if let Some(c) = find(a, "crop") {
+                a.layers.set_open(file, c.0, true);
+            }
+            vec![Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(30)]
+        }),
+        Check("the Crop opened out has an Edit rectangle button", |a, _| places::get(&format!("edit{}", find(a, "crop").map_or(0, |b| b.0))).is_some()),
+        Plan(|a, s| {
+            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            vec![Events(click_events_stay(pos(&format!("edit{}", find(a, "crop").map_or(0, |b| b.0))))), Wait(30)]
+        }),
+        Check("pressing it brings the Crop's tool in hand and leaves the selection", |a, s| a.layers.in_hand() == find(a, "crop").map(|b| b.0) && s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Check("the Crop's input is beside the picture of the selected box", |a, _| probe_of(a).is_some_and(|p| Some(p.0.node) == file_box(a) && p.1.node == find(a, "sobel").unwrap_or(BoxId(0)))),
+        Plan(|a, _| vec![Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(20)]),
+        Check("the next click on a box ends it", |a, _| a.layers.in_hand() == a.layers.selected_one()),
+    ]
 }
