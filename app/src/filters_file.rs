@@ -8,17 +8,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use fsb_engine::graph::{Boxes, FileId, Hooks, Load, OldList, Recipe};
+use fsb_engine::graph::{Boxes, FileId, Hooks, Load, OldList, Recipe, What};
+use fsb_engine::n2v::filter::{Model, file_of};
 use fsb_engine::layers::ImageInfo;
 use fsb_engine::loader::Loaded;
 use fsb_engine::task::{Poll, Task};
 
 use crate::App;
-use crate::filters::saved::{filters_from, filters_text, model_from};
+use crate::filters::places;
+use crate::filters::saved::{filters_from, filters_json, model_from};
 use crate::jobs;
 
-/// What saving gives: the name of the file written, or why it could not be.
-type Saved = Option<Result<PathBuf, String>>;
+/// What saving gives: the name of the file written and how many model files were written with it, or why it could not be.
+type Saved = Option<Result<(PathBuf, usize), String>>;
 /// What reading gives: the name of the file read and its filters, or the words for why not.
 type Read = Option<Result<(PathBuf, Recipe), String>>;
 
@@ -54,24 +56,52 @@ fn name_of(path: &Path) -> String {
 
 /// The filters in a file of filters or in an image saved by the program, onto the channel
 /// `channel_name` (key `channel`) of an image of `info`: of an image with several, the one made from
-/// the channel of that name, else the first.
-fn filters_in(path: &Path, info: &ImageInfo, channel: &str, channel_name: &str) -> Result<Recipe, String> {
+/// the channel of that name, else the first. A second file or model is looked for beside the filters
+/// file, at its full path, and by name in `image_dir`.
+fn filters_in(path: &Path, info: &ImageInfo, channel: &str, channel_name: &str, image_dir: Option<&Path>) -> Result<Recipe, String> {
     let saved = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("hspy"));
     if !saved {
         let text = std::fs::read_to_string(path).map_err(|_| said(&Load::NotFilters))?;
-        return filters_from(&text, info, channel).map_err(|e| said(&e));
+        return filters_from(&text, info, channel, (path.parent(), image_dir)).map_err(|e| said(&e));
     }
     let records = fsb_save::read_filter_records(path).map_err(|_| said(&Load::NotFilters))?;
     let record = records.iter().find(|r| r.title == channel_name).or(records.first()).ok_or("No filters in this file")?;
     let reg = fsb_engine::layers::Registry::builtin();
+    let mut record = record.record.clone();
+    places::found(&mut record, None, image_dir);
     // A model the record names is read from its file, as for remembered filters.
     let hooks = Hooks { model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
-    Recipe::from_json(&record.record, &Boxes::builtin(), &hooks).map_err(|e| said(&e))
+    Recipe::from_json(&record, &Boxes::builtin(), &hooks).map_err(|e| said(&e))
 }
 
 /// Why a filters file was not read, in the words the status line has.
 fn said(e: &Load) -> String {
     e.to_string()
+}
+
+/// The boxes whose Noise2Void model has no file yet, by their place in the record's boxes.
+fn unsaved_models(r: &Recipe) -> Vec<(usize, Arc<Model>)> {
+    let nodes = r.graph().nodes().iter().enumerate();
+    nodes.filter_map(|(i, n)| match &n.what {
+        What::Box(d) => d.as_filter().and_then(|f| f.model()).filter(|m| file_of(m.uid).is_none()).map(|m| (i, m)),
+        _ => None,
+    }).collect()
+}
+
+/// Writes a filters file: the record with where each second file and model is, and the models that
+/// had no file beside it. How many model files were written for it.
+fn write_filters(mut json: serde_json::Value, path: &Path, unsaved: &[(usize, Arc<Model>)]) -> Result<usize, String> {
+    let models = places::write_models(&mut json, path, unsaved)?;
+    places::add_beside(&mut json, path.parent().unwrap_or(Path::new(".")));
+    let text = serde_json::to_string_pretty(&json).unwrap_or_default() + "
+";
+    // Written beside it and moved into place, so that a full disk never leaves part of a file where a good one was.
+    fsb_save::safe::write_atomic(path, fsb_save::IfExists::Replace, |w| {
+        w.write_all(text.as_bytes())?;
+        Ok(())
+    })
+    .map(|_| models)
+    .map_err(|e| e.to_string())
 }
 
 impl App {
@@ -107,7 +137,9 @@ impl App {
         let Some(r) = self.layers.recipe(s.key).filter(|_| self.layers.has_filters(s.key)) else { return };
         let file = FileId { key: s.key, path: s.path.clone(), version: s.version };
         let made_on = self.layers.made_on(&file, &name_of(&s.path), &ImageInfo::of(&s), s.nframes);
-        let text = filters_text(r, made_on.as_ref());
+        let json = filters_json(r, made_on.as_ref());
+        // The models that have no file yet: written beside the filters file.
+        let unsaved = unsaved_models(r);
         let stem = s.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
         let mut d = rfd::AsyncFileDialog::new().set_file_name(format!("{stem} filters.json")).add_filter("Filters", &["json"]);
         if let Some(dir) = s.path.parent() {
@@ -116,15 +148,7 @@ impl App {
         self.filters_io.saving = Some(jobs::ask_then(&self.ctx, d.save_file(), move |path, _| {
             let path = path?;
             let path = if path.extension().is_none() { path.with_extension("json") } else { path };
-            // Written beside it and moved into place, so that a full disk never leaves part of a file where a good one was.
-            Some(
-                fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
-                    w.write_all(text.as_bytes())?;
-                    Ok(())
-                })
-                .map(|_| path.clone())
-                .map_err(|e| e.to_string()),
-            )
+            Some(write_filters(json, &path, &unsaved).map(|models| (path.clone(), models)))
         }));
     }
 
@@ -137,9 +161,10 @@ impl App {
             None => d,
         };
         let (info, channel, name) = self.channel_of(&s);
+        let image_dir = s.path.parent().map(Path::to_path_buf);
         self.filters_io.reading = Some(jobs::ask_then(&self.ctx, d.pick_file(), move |path, _| {
             let path = path?;
-            Some(filters_in(&path, &info, &channel, &name).map(|r| (path, r)))
+            Some(filters_in(&path, &info, &channel, &name, image_dir.as_deref()).map(|r| (path, r)))
         }));
     }
 
@@ -147,7 +172,8 @@ impl App {
     fn load_filters_from(&mut self, path: PathBuf) {
         let Some(s) = self.on_screen() else { return };
         let (info, channel, name) = self.channel_of(&s);
-        self.filters_io.reading = Some(Task::spawn(crate::repaint(&self.ctx), move |_| Some(filters_in(&path, &info, &channel, &name).map(|r| (path, r)))));
+        let image_dir = s.path.parent().map(Path::to_path_buf);
+        self.filters_io.reading = Some(Task::spawn(crate::repaint(&self.ctx), move |_| Some(filters_in(&path, &info, &channel, &name, image_dir.as_deref()).map(|r| (path, r)))));
     }
 
     /// The image on screen's information, its channel's key and its channel's name.
@@ -162,9 +188,14 @@ impl App {
     /// brought, and puts loaded filters on the file once its state has been taken.
     pub(crate) fn filters_file_step(&mut self) {
         match finished(&mut self.filters_io.saving) {
-            Some(Some(Ok(path))) => {
+            Some(Some(Ok((path, models)))) => {
                 self.remember_filters_file(&path);
-                self.say(format!("Saved {}", name_of(&path)));
+                let models = match models {
+                    0 => String::new(),
+                    1 => " and 1 model".to_string(),
+                    n => format!(" and {n} models"),
+                };
+                self.say(format!("Saved {}{models}", name_of(&path)));
             }
             Some(Some(Err(e))) => self.say(e),
             _ => {}
@@ -230,6 +261,42 @@ mod tests {
     }
 
     #[test]
+    fn a_model_with_no_file_is_written_beside_the_filters_and_found_again_when_they_move_together() {
+        use fsb_engine::n2v::filter::Noise2Void;
+        let d = folder("model");
+        let (from, to) = (d.join("a"), d.join("b"));
+        std::fs::create_dir_all(&from).unwrap();
+        let meta = serde_json::json!({"steps_done": 7});
+        let model = Model::new("trained on x.emd".into(), fsb_engine::n2v::stand_in::model_file(&meta), meta);
+        let reg = Registry::builtin();
+        let mut layer = Layer::new(reg.get("noise2void").unwrap(), &info());
+        layer.filter = Arc::new(Noise2Void::with(model.clone()));
+        let (g, end) = Graph::of_list(FileSpec::Follow, "HAADF", &[layer]);
+        let mut r = Recipe::new(g);
+        r.show(Some(end));
+        let unsaved = unsaved_models(&r);
+        assert_eq!(unsaved.len(), 1);
+        let written = write_filters(filters_json(&r, None), &from.join("x filters.json"), &unsaved).unwrap();
+        assert_eq!(written, 1);
+        assert!(from.join("x filters model 1.safetensors").is_file());
+        // It has a file now, and is not written again.
+        assert!(unsaved_models(&r).is_empty());
+        // The folder moved with both files in it: the model is read from its new place.
+        std::fs::rename(&from, &to).unwrap();
+        let back = filters_in(&to.join("x filters.json"), &info(), "HAADF", "HAADF", None).unwrap();
+        let box_model = |r: &Recipe| r.graph().nodes().iter().find_map(|n| match &n.what {
+            What::Box(d) => d.as_filter().map(|f| (f.model().map(|m| m.uid), f.file_lost())),
+            _ => None,
+        });
+        assert_eq!(box_model(&back), Some((Some(model.uid), false)));
+        // The model's file gone: the box says so.
+        std::fs::remove_file(to.join("x filters model 1.safetensors")).unwrap();
+        let lost = filters_in(&to.join("x filters.json"), &info(), "HAADF", "HAADF", None).unwrap();
+        assert_eq!(box_model(&lost), Some((None, true)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn the_filters_of_a_saved_image_go_onto_another_image_by_the_channel_s_name() {
         let d = folder("hspy");
         let reg = Registry::builtin();
@@ -246,7 +313,7 @@ mod tests {
         b.graph = Some(graph.to_json(&Hooks::plain()));
         let path = d.join("saved.hspy");
         fsb_save::save_hdf5(&path, &[a, b], &Hdf5Options::default(), &Job::new()).unwrap();
-        let on = |channel: &str, name: &str| filters_in(&path, &info(), channel, name).unwrap();
+        let on = |channel: &str, name: &str| filters_in(&path, &info(), channel, name, None).unwrap();
         // The one whose title is the channel on screen's name, as a line on that channel or as the graph.
         let got = on("HAADF", "HAADF");
         assert_eq!(the_filters(&got), ["gaussian"]);
@@ -257,10 +324,10 @@ mod tests {
         // An image saved with no filters, and a file that is not an image of ours.
         let plain = d.join("plain.hspy");
         fsb_save::save_hdf5(&plain, &[Signal::image("HAADF", 6, 8, &pixels)], &Hdf5Options::default(), &Job::new()).unwrap();
-        assert_eq!(filters_in(&plain, &info(), "HAADF", "HAADF").err().unwrap(), "No filters in this file");
+        assert_eq!(filters_in(&plain, &info(), "HAADF", "HAADF", None).err().unwrap(), "No filters in this file");
         let junk = d.join("junk.hspy");
         std::fs::write(&junk, "not hdf5").unwrap();
-        assert_eq!(filters_in(&junk, &info(), "HAADF", "HAADF").err().unwrap(), "Not a filters file");
+        assert_eq!(filters_in(&junk, &info(), "HAADF", "HAADF", None).err().unwrap(), "Not a filters file");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

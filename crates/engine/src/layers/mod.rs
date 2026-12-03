@@ -790,6 +790,10 @@ pub trait Filter: Send + Sync {
     fn model(&self) -> Option<Arc<crate::n2v::filter::Model>> {
         None
     }
+    /// It names a file that is not there (a Noise2Void model whose file is gone).
+    fn file_lost(&self) -> bool {
+        false
+    }
     /// What it says about a result (`Cx::say`) is a warning, not a plain note.
     fn note_warns(&self) -> bool {
         false

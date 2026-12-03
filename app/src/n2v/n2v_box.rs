@@ -50,6 +50,10 @@ impl Boxes {
     fn busy(&self, id: u64) -> bool {
         self.jobs.iter().any(|j| j.id == id)
     }
+    /// Asks for a model file for the box `id` of `file`, as Load model… does (the canvas's Find file…).
+    pub(crate) fn ask_for_file(&mut self, file: u64, id: u64) {
+        self.ask = Some((Ask::Load, file, id));
+    }
 }
 
 /// The model in a model file: its bytes and its header. `Not a Noise2Void model` for a file with no header.

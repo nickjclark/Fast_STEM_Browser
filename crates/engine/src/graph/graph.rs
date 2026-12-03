@@ -624,6 +624,12 @@ impl Graph {
             n.v = v;
         }
     }
+    /// Puts another file in a second file's box, keeping its place, wires and size.
+    pub fn set_file(&mut self, node: BoxId, file: FileId) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node && matches!(n.what, What::File(FileSpec::Fixed(_)))) {
+            n.what = What::File(FileSpec::Fixed(file));
+        }
+    }
     /// Replaces the definition of a box, keeping its id, wires, place, size, label and on/off. Its
     /// settings are fitted to the new definition: one with the same label stays, one the new
     /// definition lacks is dropped, and one it adds is at its default.

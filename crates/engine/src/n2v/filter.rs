@@ -188,6 +188,9 @@ impl Filter for Noise2Void {
     fn note_warns(&self) -> bool {
         true
     }
+    fn file_lost(&self) -> bool {
+        matches!(self.lost, Some(Lost::NotFound { .. }))
+    }
     fn model_ref(&self) -> Option<Json> {
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
         match (&self.model, &self.lost) {

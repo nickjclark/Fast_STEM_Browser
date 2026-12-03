@@ -260,6 +260,15 @@ impl App {
             }
             CanvasEvent::SecondOutput(out) => self.layers.pick_second(out),
             CanvasEvent::AddCompare => self.layers.add_compare(k),
+            CanvasEvent::FindFile(id) => {
+                let is_file = self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).is_some_and(|n| matches!(n.what, What::File(_)));
+                if is_file {
+                    let ctx = self.ctx.clone();
+                    self.layers.find_file_from_dialog(&ctx, file, id);
+                } else {
+                    self.n2v.boxes.ask_for_file(file, id.0);
+                }
+            }
             CanvasEvent::Output(out) => {
                 self.layers.unpick();
                 let g = self.layers.recipes.get(&file).map(|r| r.graph());
