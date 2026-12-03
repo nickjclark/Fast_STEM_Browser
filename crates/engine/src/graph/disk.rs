@@ -18,7 +18,7 @@ use crate::fourd::read::{hold_file, twin_mask_of};
 use crate::fourd::{Cube, Held as Patterns, Microscope};
 use crate::layers::{ImageInfo, Plane, PlaneData};
 use crate::reader;
-use crate::spectrum::session::{item_name, kind_label, limit};
+use crate::spectrum::{item_name, kind_label, limit};
 use crate::spectrum::{Control, EelsSignal, LossKind, Spatial, SpatialSource};
 
 /// The keys of a file's channels from their names, at least `count` of them: a channel with no

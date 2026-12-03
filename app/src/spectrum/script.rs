@@ -14,8 +14,7 @@ use eframe::egui::{self, Modifiers, Pos2};
 use fsb_engine::graph::{BoxId, What};
 use fsb_engine::layers::Value;
 use fsb_engine::spectrum::boxes::{EnergyWindow, SpectrumReduce};
-use fsb_engine::spectrum::session::run_pca;
-use fsb_engine::spectrum::{self as sp, Control, EelsSignal, PcaRegion};
+use fsb_engine::spectrum::{self as sp, Control, EelsSignal, PcaRegion, run_pca};
 use serde_json::json;
 
 use super::window_of;

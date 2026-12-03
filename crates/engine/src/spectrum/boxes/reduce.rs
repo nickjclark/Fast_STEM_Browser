@@ -10,7 +10,7 @@ use crate::fourd::boxes::reporting;
 use crate::fourd::reduce::Method;
 use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, Frames, Image, InputDef, Job, Made, OutputDef, Part, Runs, Shape, Values};
 use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, SlowReport, Unit, Value};
-use crate::spectrum::session::{Comps, MOST_COMPS, rebuilt, run_nmf, run_pca, whole_map};
+use crate::spectrum::{Comps, MOST_COMPS, rebuilt, run_nmf, run_pca, whole_map};
 use crate::spectrum::{EelsSignal, PcaRegion, Rect};
 
 /// PCA or NMF of a spectrum image's spectra: all of them, or those In the rectangle and In the
@@ -291,15 +291,15 @@ mod tests {
         assert!(worst <= 1e-5 * range, "worst difference {worst} of a range {range}");
     }
 
-    /// What the session finds for a region, by the same call.
-    fn session_pca(sig: &EelsSignal, region: &PcaRegion) -> Comps {
+    /// What the maths finds for a region, by the same call.
+    fn maths_pca(sig: &EelsSignal, region: &PcaRegion) -> Comps {
         run_pca(sig, region, &Control::none()).unwrap()
     }
 
     #[test]
-    fn pca_gives_the_sessions_maps_and_spectra() {
+    fn pca_gives_the_maths_maps_and_spectra() {
         let sig = Arc::new(signal());
-        let want = session_pca(&sig, &PcaRegion::full(&sig));
+        let want = maths_pca(&sig, &PcaRegion::full(&sig));
         let m = made(&SpectrumReduce::pca(), &sig, &settings(3, None, None, None), &Slot::default());
         let (maps, curves) = (maps_of(&m), curves_of(&m));
         assert_eq!((maps.w, maps.h, maps.frames, curves.each.len(), curves.each[0].1.len()), (8, 6, 3, 3, 40));
@@ -316,11 +316,11 @@ mod tests {
     fn a_rectangle_and_an_energy_window_decompose_only_those() {
         let sig = Arc::new(signal());
         let region = PcaRegion { rect: Rect { x: 1, y: 1, w: 4, h: 3 }, channels: 4..30 };
-        let want = session_pca(&sig, &region);
+        let want = maths_pca(&sig, &region);
         let v = settings(2, Some([1.0, 1.0, 4.5, 3.5]), Some((102.0, 114.5)), None);
         assert_eq!(SpectrumReduce::region(&v, &sig), region);
         let m = made(&SpectrumReduce::pca(), &sig, &v, &Slot::default());
-        // The maps of a rectangle are placed in the whole image, as the session shows them.
+        // The maps of a rectangle are placed in the whole image, as the image shows them.
         same(&maps_of(&m).data.to_vec()[..48], &whole_map(&want.maps[0], want.rect, 8, 6));
         let curves = curves_of(&m);
         assert_eq!((curves.each[0].1.len(), curves.start), (26, 102.0));
@@ -332,7 +332,7 @@ mod tests {
     fn nmf_finds_the_count_asked_for() {
         let sig = Arc::new(signal());
         let region = PcaRegion::full(&sig);
-        let want = nmf(&sig, &region, 1, 3, crate::spectrum::session::limit(), &Stop::never()).unwrap();
+        let want = nmf(&sig, &region, 1, 3, crate::spectrum::limit(), &Stop::never()).unwrap();
         let m = made(&SpectrumReduce::nmf(), &sig, &settings(3, None, None, None), &Slot::default());
         let (maps, curves) = (maps_of(&m), curves_of(&m));
         assert_eq!((maps.frames, curves.each.len(), curves.each[0].0.as_str()), (3, 3, "NMF 1"));
@@ -353,7 +353,7 @@ mod tests {
         let sig = Arc::new(signal());
         let kept = Slot::default();
         let want = {
-            let c = session_pca(&sig, &PcaRegion::full(&sig));
+            let c = maths_pca(&sig, &PcaRegion::full(&sig));
             rebuilt(&sig, &c, 2).unwrap()
         };
         let m = made(&SpectrumReduce::pca(), &sig, &settings(3, None, None, Some(2)), &kept);
@@ -406,7 +406,7 @@ mod tests {
         let v = settings(3, None, None, None);
         let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: Some(&slow), channels: &crate::layers::NoChannels, kept: &Slot::default(), room: &|_| true };
         SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
-        let want = decompose_binned(&sig, &PcaRegion::full(&sig), 1, &crate::spectrum::SpectrumSettings { poisson: crate::spectrum::Setting::Value(true), memory_limit: crate::spectrum::session::limit(), ..Default::default() }, &Control::none()).unwrap();
+        let want = decompose_binned(&sig, &PcaRegion::full(&sig), 1, &crate::spectrum::SpectrumSettings { poisson: crate::spectrum::Setting::Value(true), memory_limit: crate::spectrum::limit(), ..Default::default() }, &Control::none()).unwrap();
         let s = slow.lock().unwrap();
         assert_eq!((s.used, s.scree.len()), (3, want.explained_ratio().len()));
         assert!(s.suggested >= 1);

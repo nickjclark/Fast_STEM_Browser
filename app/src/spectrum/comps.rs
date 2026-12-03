@@ -7,8 +7,7 @@ use eframe::egui::{self, Rect};
 use fsb_engine::graph::What;
 use fsb_engine::layers::Value;
 use fsb_engine::spectrum::boxes::SpectrumReduce;
-use fsb_engine::spectrum::session::Curve;
-use fsb_engine::spectrum::EnergyAxis;
+use fsb_engine::spectrum::{Curve, EnergyAxis};
 
 use crate::App;
 use super::window_of;
