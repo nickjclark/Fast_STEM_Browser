@@ -314,6 +314,19 @@ mod tests {
         Recipe::from_json(j, &Boxes::builtin(), &Hooks::plain())
     }
 
+    /// The graph as text and a number made from it by a sum written here (FNV-1a), which Rust's
+    /// versions cannot change as they can change the standard hasher. The file's own version
+    /// number is left out: raising it for a new form changes no old file's graph.
+    fn stable_print(r: &Recipe) -> String {
+        let mut j = r.to_json(&Hooks::plain());
+        j.as_object_mut().unwrap().remove("graph_version");
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in j.to_string().bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        format!("{h:016x}")
+    }
+
     /// Through text, as on disk.
     fn on_disk(j: &Json) -> Json {
         serde_json::from_str(&j.to_string()).unwrap()
@@ -347,7 +360,8 @@ mod tests {
         std::fs::write(&json, text + "\n").unwrap();
         let back = read(&on_disk(&serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap())).unwrap();
         assert_eq!(back.fingerprint(), r.fingerprint());
-        std::fs::write(&print, format!("{:016x}\n", r.fingerprint())).unwrap();
+        assert_eq!(stable_print(&back), stable_print(&r));
+        std::fs::write(&print, format!("{}\n", stable_print(&r))).unwrap();
     }
 
     #[test]
@@ -377,7 +391,7 @@ mod tests {
             let j: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let r = read(&j).unwrap_or_else(|e| panic!("v{n}.json: {e}"));
             let kept = std::fs::read_to_string(path.with_extension("fingerprint")).unwrap();
-            assert_eq!(format!("{:016x}", r.fingerprint()), kept.trim(), "v{n}.json no longer loads to the graph it was: a filter's id, a setting's name or an input's or output's key has been changed; keep the old one in its old-names table");
+            assert_eq!(stable_print(&r), kept.trim(), "v{n}.json no longer loads to the graph it was: a filter's id, a setting's name or an input's or output's key has been changed; keep the old one in its old-names table");
         }
     }
 
