@@ -239,6 +239,15 @@ impl BoxDef for Ssb {
         Ok(made)
     }
 
+    /// The beam energy, convergence and scan step go back to Auto: the next scan has its own.
+    fn carry(&self, _from: &Params, to: &mut Params, _inputs: &[Vec<Feed>]) -> bool {
+        for at in [Self::BEAM, Self::CONVERGENCE, Self::STEP] {
+            if let Some(slot) = to.get_mut(at) {
+                *slot = Value::Num(f64::NAN);
+            }
+        }
+        false
+    }
     fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
         let (turn, mirror) = (Self::num(v, Self::TURN), v.get(Self::MIRROR).is_some_and(|v| v.choice() & 1 == 1));
         let mut s = String::new();

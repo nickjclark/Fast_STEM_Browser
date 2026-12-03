@@ -2,10 +2,11 @@
 //! one file to the next as well as they can be fitted.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use super::data::{Feed, Shape};
-use super::def::{OutputDef, info_of};
-use super::graph::{BoxId, FileId, Files, OutRef, Recipe, What, Wire};
+use super::data::{DataKind, Feed, Shape};
+use super::def::{BoxDef, OutputDef, info_of};
+use super::graph::{BoxId, FileId, Files, InRef, OutRef, Recipe, What, Wire};
 use crate::layers::{ImageInfo, Kind, ParamDef, Params, Unit, Value};
 
 /// A recipe fitted to another file.
@@ -88,7 +89,44 @@ fn image_known(feeds: &[Vec<Feed>]) -> bool {
     matches!(feeds.first().and_then(|f| f.first()).map(|f| &f.shape), Some(Shape::Image { .. }))
 }
 
+/// Whether a box's main input brings a 4D scan or a spectrum image whose size is known.
+fn data_known(feeds: &[Vec<Feed>]) -> Option<DataKind> {
+    match feeds.first().and_then(|f| f.first()).map(|f| &f.shape) {
+        Some(Shape::FourD { .. }) => Some(DataKind::FourD),
+        Some(Shape::SpectrumImage { .. }) => Some(DataKind::SpectrumImage),
+        _ => None,
+    }
+}
+
 impl Recipe {
+    /// The patterns' size in pixels as the file gives them, for a box reading a scan. A scan
+    /// binned on the way has fewer pixels, but a drawn detector is placed on the full-size patterns.
+    fn unbinned(&self, id: BoxId, def: &Arc<dyn BoxDef>, feeds: &mut [Vec<Feed>], done: &HashMap<BoxId, Vec<(OutputDef, Shape)>>) {
+        let Some(Shape::FourD { det: fed, .. }) = feeds.first().and_then(|f| f.first()).map(|f| &f.shape) else { return };
+        let fed = *fed;
+        let (mut at, mut def) = (id, def.clone());
+        for _ in 0..64 {
+            let Some(input) = def.inputs().first().map(|i| i.key) else { return };
+            let Some(wire) = self.graph.wires_into(InRef { node: at, input }).first().map(|w| w.from.clone()) else { return };
+            match self.graph.node(wire.node).map(|n| &n.what) {
+                Some(What::Box(next)) => {
+                    at = wire.node;
+                    def = next.clone();
+                }
+                Some(_) => {
+                    let Some((_, Shape::FourD { det, .. })) = done.get(&wire.node).and_then(|d| d.iter().find(|d| d.0.key == wire.output)) else { return };
+                    if let Some(Shape::FourD { det: shown, .. }) = feeds.first_mut().and_then(|f| f.first_mut()).map(|f| &mut f.shape) {
+                        if det[0] >= fed[0] && det[1] >= fed[1] {
+                            *shown = *det;
+                        }
+                    }
+                    return;
+                }
+                None => return,
+            }
+        }
+    }
+
     /// This recipe for another file. `files` and `following` are the new file; `old` is what
     /// [`super::Graph::shapes`] gave for this recipe on the file it was on; `parked` are the boxes
     /// that were only switched off because that file couldn't run them.
@@ -113,7 +151,30 @@ impl Recipe {
             };
             let old_feeds = self.graph.feeds(before.id, def, &|o| old.iter().find(|s| s.0 == *o).map(|s| s.2.clone()));
             let new_feeds = recipe.graph.feeds(id, def, &|o| done.get(&o.node)?.iter().find(|d: &&(OutputDef, Shape)| d.0.key == o.output).map(|d| d.1.clone()));
-            if image_known(&old_feeds) && image_known(&new_feeds) {
+            if let Some(kind) = data_known(&old_feeds).filter(|k| data_known(&new_feeds) == Some(*k)) {
+                // A scan or a spectrum image: the settings are kept as they are and the box says what
+                // of them fits the new one.
+                let mut feeds = new_feeds;
+                if kind == DataKind::FourD {
+                    recipe.unbinned(id, def, &mut feeds, &done);
+                }
+                let to_defs = def.params(&feeds);
+                let src = before.v.clone();
+                let mut v = if src.len() == to_defs.len() { src.clone() } else { to_defs.iter().map(|d| d.default.clone()).collect() };
+                let unfitted = def.carry(&src, &mut v, &feeds);
+                let was_on = before.on || parked.contains(&before.id);
+                let can_run = def.available(&feeds);
+                let switchable = def.main_input().is_some();
+                if let Some(n) = recipe.graph.nodes.iter_mut().find(|n| n.id == id) {
+                    n.v = v;
+                    if switchable {
+                        n.on = was_on && can_run && !unfitted;
+                    }
+                }
+                if switchable && was_on && !can_run {
+                    off.push(id);
+                }
+            } else if image_known(&old_feeds) && image_known(&new_feeds) {
                 let (from, to) = (info_of(&old_feeds), info_of(&new_feeds));
                 let to_defs = def.params(&new_feeds);
                 let src = def.recalibrated(&before.v, &from, &to);
