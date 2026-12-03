@@ -119,6 +119,9 @@ struct Run {
     job: Arc<VideoJob>,
     /// Bytes a finished frame takes.
     frame_bytes: usize,
+    /// Memory the files hold for frames read ahead ([`Files::read_ahead_bytes`]) when the frames
+    /// kept were last fitted: taken from the budget.
+    reserve: usize,
     /// Run the boxes that run on Run (patch-PCA) on every frame.
     run_slow: bool,
     /// Stopped by the user: finished frames stay, nothing new is processed.
@@ -146,7 +149,7 @@ struct Run {
 impl Run {
     /// How many frames fit in `budget`, with what else is kept of each.
     fn capacity(&self, budget: usize) -> usize {
-        (budget / (self.frame_bytes * (1 + self.also.len()))).clamp(1, self.frames.len().max(1))
+        (budget.saturating_sub(self.reserve) / (self.frame_bytes * (1 + self.also.len()))).clamp(1, self.frames.len().max(1))
     }
     /// Everything kept of frame `f` is there.
     fn has(&self, f: usize) -> bool {
@@ -285,6 +288,7 @@ impl Video {
             id: st.next_id,
             job: Arc::new(job),
             frame_bytes,
+            reserve: 0,
             run_slow,
             paused: false,
             frames: vec![None; n],
@@ -573,6 +577,12 @@ fn worker(sh: Arc<Shared>) {
                     if sh.queue.busy() {
                         st = sh.cv.wait_timeout(st, std::time::Duration::from_millis(50)).unwrap().0;
                         continue;
+                    }
+                    // Frames read ahead from the files take memory too: fewer are kept if they grow.
+                    let ahead = r.job.files.read_ahead_bytes();
+                    if ahead != r.reserve {
+                        r.reserve = ahead;
+                        r.refit(sh.budget);
                     }
                     if let Some(f) = r.next() {
                         r.in_flight = Some(f);

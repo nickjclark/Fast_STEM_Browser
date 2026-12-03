@@ -23,7 +23,7 @@ mod list;
 mod tests;
 
 pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunStatus, Shown, Stats};
-pub use boxes::{Maths, Mix};
+pub use boxes::{FramesBox, Maths, Mix};
 pub use carry::{Carried, carried_params};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Slot, Wired};

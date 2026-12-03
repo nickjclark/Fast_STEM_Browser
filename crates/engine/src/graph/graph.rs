@@ -104,6 +104,11 @@ pub trait Files: Send + Sync {
     fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)>;
     /// One frame of one image output.
     fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<Plane, String>;
+    /// Memory taken now by frames read ahead of the one asked for, which a background run counts
+    /// in its budget. None for files read a frame at a time.
+    fn read_ahead_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// The keys of a file's channels, from their names in order: what a file box's outputs are known

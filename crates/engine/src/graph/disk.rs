@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::data::{DataKind, Shape, Values};
@@ -36,7 +37,8 @@ struct Held {
     at: usize,
 }
 
-/// Most memory for frames read ahead from a file, per channel.
+/// Most memory for frames read ahead from a file, shared by the channels being read: each takes
+/// an equal part of it for a batch.
 const FEED_BYTES: usize = 512 << 20;
 
 /// Reads a channel's frames from the file, a limited batch at a time.
@@ -48,10 +50,11 @@ struct FrameFeed {
 }
 
 impl FrameFeed {
-    fn frame(&mut self, f: usize) -> Result<&[f32], String> {
+    /// Frame `f`, reading a batch of at most `batch_bytes` if it isn't in the one held.
+    fn frame(&mut self, f: usize, batch_bytes: usize) -> Result<&[f32], String> {
         let plane = self.im.w * self.im.h;
         if f < self.first || f >= self.first + self.count {
-            let count = (FEED_BYTES / (plane * 4).max(1)).clamp(1, self.im.frames.max(1).saturating_sub(f).max(1));
+            let count = (batch_bytes / (plane * 4).max(1)).clamp(1, self.im.frames.max(1).saturating_sub(f).max(1));
             self.data = self.im.frames_range(f, count)?;
             (self.first, self.count) = (f, count);
         }
@@ -73,6 +76,8 @@ pub struct OnDisk {
     /// What files not told about were found to have.
     found: Mutex<HashMap<FileId, Vec<(OutputDef, Shape)>>>,
     feeds: Mutex<HashMap<(PathBuf, usize), FrameFeed>>,
+    /// Bytes the frames read ahead take now, all channels together ([`Files::read_ahead_bytes`]).
+    ahead_bytes: AtomicUsize,
 }
 
 impl OnDisk {
@@ -80,8 +85,9 @@ impl OnDisk {
         OnDisk::default()
     }
 
-    /// Reads frames from disk in batches of up to 512 MB per channel, for work that goes through
-    /// every frame of a series. Otherwise one frame is read each time.
+    /// Reads frames from disk in batches, for work that goes through every frame of a series: all
+    /// the channels' batches together take up to 512 MB, shared out equally. Otherwise one frame is
+    /// read each time.
     pub fn reading_ahead(mut self) -> OnDisk {
         self.ahead = true;
         self
@@ -149,10 +155,13 @@ impl OnDisk {
         if !feeds.contains_key(&key) {
             feeds.insert(key.clone(), FrameFeed { im: reader::open(path, ch)?, first: 0, count: 0, data: Vec::new() });
         }
+        let batch = FEED_BYTES / feeds.len();
         let feed = feeds.get_mut(&key).unwrap();
         let f = reader::channel_frame(feed.im.frames, frame)?;
         let (w, h) = (feed.im.w, feed.im.h);
-        Ok(Plane::new(w, h, feed.frame(f)?.to_vec()))
+        let plane = Plane::new(w, h, feed.frame(f, batch)?.to_vec());
+        self.ahead_bytes.store(feeds.values().map(|f| f.data.len() * 4).sum(), Ordering::Relaxed);
+        Ok(plane)
     }
 
     /// A file's outputs as the file says: each channel, with its size, pixel size and frames.
@@ -204,6 +213,9 @@ impl Files for OnDisk {
         }
         let ch = self.channel_of(file, output)?;
         self.read(&file.path, ch, frame)
+    }
+    fn read_ahead_bytes(&self) -> usize {
+        self.ahead_bytes.load(Ordering::Relaxed)
     }
 }
 

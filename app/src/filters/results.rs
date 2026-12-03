@@ -47,13 +47,8 @@ impl LayerPanel {
     }
 
     /// Whether this stack is processed for the whole video: always, unless it has a slow layer,
-    /// which runs on all frames only when asked. Never for a list that doesn't start at the file's
-    /// own channel: the background run holds the frames of that channel alone.
+    /// which runs on all frames only when asked.
     pub(super) fn runs_as_video(&self, file: (u64, usize), layers: &[Layer]) -> bool {
-        let list = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s));
-        if list.is_some_and(|a| !a.starts_at_own()) {
-            return false;
-        }
         // A crop, bin or rotate: each frame is worked out as it is shown, as is a slow layer's.
         let src = self.source.as_ref().map(|s| s.info.clone()).unwrap_or_default();
         if Self::changes_size(layers, &src) {

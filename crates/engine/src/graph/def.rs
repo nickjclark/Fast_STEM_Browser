@@ -192,6 +192,11 @@ pub trait BoxDef: Send + Sync {
     fn frames(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Frames {
         Frames::Each
     }
+    /// Settings just changed by the user from `old` to `new`, brought into line with each other
+    /// (a Last that would go below First follows it). The settings as they are by default.
+    fn tidy_settings(&self, _old: &Params, new: &Params) -> Params {
+        new.clone()
+    }
     fn runs(&self, _v: &Params) -> Runs {
         Runs::WithRequest
     }
@@ -263,6 +268,7 @@ impl Boxes {
     /// Every built-in filter as a box, in Add-menu order, then the boxes that are not filters.
     pub fn builtin() -> Self {
         let mut defs: Vec<Arc<dyn BoxDef>> = Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect();
+        defs.push(Arc::new(super::boxes::FramesBox));
         defs.push(Arc::new(super::boxes::Maths));
         defs.push(Arc::new(super::boxes::Mix));
         Boxes { defs }

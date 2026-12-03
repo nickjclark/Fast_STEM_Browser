@@ -555,6 +555,59 @@ fn one_frame_picked_is_one_image_whatever_frame_is_asked() {
     assert_eq!((name(&out(pick), 0), name(&out(pick), 6)), (name(&files[0], 4), name(&files[0], 4)));
 }
 
+/// The Frames box, from First to Last counted from 1, wired from `from`.
+fn frames_box(b: &mut Built, first: f64, last: f64, from: &OutRef) -> OutRef {
+    let node = Node::new(What::Box(Arc::new(FramesBox)), vec![Value::Num(first), Value::Num(last)]);
+    let id = node.id;
+    b.graph.add(node);
+    b.graph.connect(from.clone(), DataKind::Image, InRef { node: id, input: FramesBox::IMAGE }).unwrap();
+    OutRef::new(id, FramesBox::RESULT)
+}
+
+#[test]
+fn the_frames_box_with_one_number_is_one_image_whatever_frame_is_asked() {
+    let (mut b, files) = movies(vec![(1, "A", 8, 10.0)]);
+    let pick = frames_box(&mut b, 5.0, 5.0, &files[0]);
+    let e = engine();
+    let (first, later) = (shown_at(&e, &b, &pick, 0), shown_at(&e, &b, &pick, 6));
+    assert_eq!((image(&first).data.to_vec(), image(&first).frames), (frame_of(10.0, 4), 1));
+    assert_eq!((image(&later).data.to_vec(), later.key), (frame_of(10.0, 4), first.key));
+    let shapes = b.graph.shapes(&*b.files, None);
+    let frames = shapes.iter().find(|s| s.0 == pick).map(|s| if let Shape::Image { frames, .. } = s.2 { frames } else { 0 });
+    assert_eq!(frames, Some(1));
+}
+
+#[test]
+fn the_frames_box_with_two_numbers_is_a_series_of_the_frames_from_first_to_last_and_copies_nothing() {
+    let (mut b, files) = movies(vec![(1, "A", 8, 10.0)]);
+    let pick = frames_box(&mut b, 3.0, 6.0, &files[0]);
+    let e = engine();
+    for k in 0..4 {
+        let (got, from_file) = (shown_at(&e, &b, &pick, k), shown_at(&e, &b, &files[0], 2 + k));
+        assert_eq!((image(&got).data.to_vec(), image(&got).frames), (frame_of(10.0, 2 + k), 1), "frame {k}");
+        assert!(image(&got).data.same(&image(&from_file).data), "frame {k} is the file's own pixels");
+    }
+    let shapes = b.graph.shapes(&*b.files, None);
+    let frames = shapes.iter().find(|s| s.0 == pick).map(|s| if let Shape::Image { frames, .. } = s.2 { frames } else { 0 });
+    assert_eq!(frames, Some(4));
+    // Past the end it stays on the last frame.
+    let (past, last) = (shown_at(&e, &b, &pick, 9), shown_at(&e, &b, &pick, 3));
+    assert_eq!((image(&past).data.to_vec(), past.key), (frame_of(10.0, 5), last.key));
+}
+
+#[test]
+fn the_frames_box_from_a_single_image_gives_that_image_and_holds_its_range_to_the_series() {
+    let (mut b, files) = movies(vec![(1, "A", 1, 10.0), (2, "B", 3, 20.0)]);
+    let single = frames_box(&mut b, 1.0, 1.0, &files[0]);
+    // Both numbers past the end of the series: its last frame.
+    let late = frames_box(&mut b, 7.0, 9.0, &files[1]);
+    let e = engine();
+    assert_eq!(image(&shown_at(&e, &b, &single, 4)).data.to_vec(), frame_of(10.0, 0));
+    for k in [0, 5] {
+        assert_eq!(image(&shown_at(&e, &b, &late, k)).data.to_vec(), frame_of(20.0, 2), "frame {k}");
+    }
+}
+
 #[test]
 fn a_sum_of_frames_after_a_filter_is_made_once_from_every_frame() {
     let (mut b, files) = movies(vec![(1, "A", 5, 10.0)]);
