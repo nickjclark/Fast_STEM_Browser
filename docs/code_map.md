@@ -72,7 +72,8 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | Saving and exporting | `out/save_ui.rs` (and the formats an image is saved in, `Kind`, which Batch uses too), `out/pane_export.rs`; File › Export video in `out/video_out.rs`, File › Export figure in `out/figure.rs` |
 | What the windows that work in the background share: the system's file dialogs (`ask`, `ask_then`) and the progress bar with Cancel (`progress_row`) | `jobs.rs` |
 | Remembered settings and the Settings window | `prefs.rs` |
-| The file on screen's recipe (lines or graph) kept with the remembered settings, and put back on its first image | `filters/saved.rs` |
+| The file on screen's recipe (lines or graph) kept with the remembered settings, and put back on its first image; the text of a filters file and its reading (`filters_text`, `filters_from`) | `filters/saved.rs` |
+| Filters › Save filters… and Load filters…: the dialog and the write on a thread, what is read kept until the frame after the file's own state was taken for Undo (`History::has_state`), then put on the file in the place of its filters, fitted as browsing fits (`LayerPanel::load_filters`, with the shapes `Recipe::made_on_shapes` gives); a refusal leaves the file as it was | `filters_file.rs`; `filters/recipes.rs` |
 | Command-line options | `args.rs`; the dev build's test options in `dev/args.rs` |
 | Help › About, Help › Copy diagnostics, and the message when the program stops on an error | `about.rs` |
 | The program's name and the name of its settings folder | `identity.rs` |
