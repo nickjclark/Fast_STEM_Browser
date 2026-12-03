@@ -711,6 +711,21 @@ impl App {
                 ui.separator();
                 self.item(ui, C::SaveFilters);
                 self.item(ui, C::LoadFilters);
+                if self.prefs.remember {
+                    ui.menu_button("Recent filters", |ui| {
+                        let files: Vec<_> = self.prefs.recent_filters.iter().filter(|p| p.is_file()).cloned().collect();
+                        if files.is_empty() {
+                            ui.add_enabled(false, egui::Button::new("No recent filters"));
+                        }
+                        for f in files {
+                            let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            if ui.add_enabled(self.can_load_filters(), egui::Button::new(name)).on_hover_text(f.to_string_lossy()).clicked() {
+                                self.filters_io.asked = Some(f);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
             });
             self.layers.note_rect("filters_menu", filters.response.rect);
             ui.menu_button("Help", |ui| {
