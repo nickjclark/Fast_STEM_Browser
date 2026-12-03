@@ -1536,6 +1536,36 @@ mod tests {
     }
 
     #[test]
+    fn what_is_wired_into_a_box_is_its_own_image_and_not_the_files() {
+        use crate::filters::feed::Feed;
+        use fsb_engine::task::Stop;
+        let mut j = Joined::new();
+        // The Median reads the Bin's result, which is smaller than the file's image.
+        let Feed::Wired(binned) = j.p.feed_of(1, BoxId(j.median)) else { panic!("not wired to a box") };
+        assert!(binned.info.w < 8 && binned.info.h <= 6);
+        // The Bin reads the Gaussian's result, at the file's size.
+        let Feed::Wired(w) = j.p.feed_of(1, BoxId(j.bin)) else { panic!("not wired to a box") };
+        assert_eq!((w.info.w, w.info.h, w.frames), (8, 6, 1));
+        assert_ne!(binned.name, w.name);
+        // A chain from the file's channel on screen: the box after the first reads the first's result, whose pixels come out.
+        let layers = [layer(&j.p, "gaussian"), layer(&j.p, "bin"), layer(&j.p, "median")];
+        let ids = [layers[0].id, layers[1].id, layers[2].id];
+        let r = j.p.recipes.get_mut(&1).unwrap();
+        let file = file_box(r).unwrap();
+        r.edit(|g| g.add_chain(OutRef::new(file, "HAADF"), &layers));
+        let Feed::Wired(after_gaussian) = j.p.feed_of(1, BoxId(ids[1])) else { panic!("not wired to a box") };
+        assert_eq!(after_gaussian.frame(0, &Stop::never()).unwrap().len(), 48);
+        let Feed::Wired(after_bin) = j.p.feed_of(1, BoxId(ids[2])) else { panic!("not wired to a box") };
+        assert_eq!(after_bin.frame(0, &Stop::never()).unwrap().len(), after_bin.info.w * after_bin.info.h);
+        assert!(after_bin.info.w < 8);
+        // A box wired to the file's channel on screen takes the file's own image.
+        assert!(matches!(j.p.feed_of(1, BoxId(ids[0])), Feed::Own));
+        // Another file's box, or one that is not there: nothing.
+        assert!(matches!(j.p.feed_of(2, BoxId(ids[0])), Feed::Nothing));
+        assert!(matches!(j.p.feed_of(1, BoxId(u64::MAX)), Feed::Nothing));
+    }
+
+    #[test]
     fn the_list_on_screen_is_the_line_that_leads_to_the_box_looked_at() {
         let mut j = Joined::new();
         let k = (1, 0);

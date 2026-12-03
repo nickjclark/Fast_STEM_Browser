@@ -47,7 +47,7 @@ pub(super) struct Asking {
     siblings: Vec<Arc<Source>>,
     pub(super) graph: Arc<Graph>,
     pub(super) files: Arc<dyn Files>,
-    file: FileId,
+    pub(super) file: FileId,
     /// What was known of the graph's second files when this was made ([`super::second::Seconds`]).
     seconds: u64,
     /// The image after each switched-on row of the list on screen, where it starts first.
