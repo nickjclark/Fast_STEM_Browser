@@ -1,10 +1,15 @@
-//! The spectrum image's boxes for the node graph: an energy window and a summed spectrum.
+//! The spectrum image's boxes for the node graph: an energy window, a summed spectrum, the zero-loss
+//! peak and a shift of the energy axis.
 
 mod energy_window;
+mod shift;
 mod sum_spectrum;
+mod zero_loss;
 
 pub use energy_window::EnergyWindow;
+pub use shift::ShiftEnergy;
 pub use sum_spectrum::SumSpectrum;
+pub use zero_loss::ZeroLossPeak;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

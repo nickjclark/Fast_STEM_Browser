@@ -56,7 +56,7 @@ impl EnergyWindow {
     }
 
     /// The image's size and pixel size: the scan's, in nm when it has that.
-    fn info(nx: usize, ny: usize, step: &Option<(f64, String)>) -> ImageInfo {
+    pub(super) fn info(nx: usize, ny: usize, step: &Option<(f64, String)>) -> ImageInfo {
         let (scale, unit) = match step {
             Some((dx, unit)) if unit == "nm" => (Some(*dx), "nm".to_string()),
             _ => (None, String::new()),

@@ -20,12 +20,14 @@ mod nmf;
 pub mod session;
 mod store;
 mod velox;
+mod zero_loss;
 
 use std::fmt;
 use std::ops::Range;
 
 pub use access::{EnergyIndex, WindowInfo};
 pub use eds::EdsStreams;
+pub use zero_loss::{Peak, ZeroLoss, peak_of, search_channels, zero_loss, zero_loss_full};
 pub use nmf::{SpectrumNmf, nmf};
 pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned};
 pub use fsb_pca::{Control, Setting};
