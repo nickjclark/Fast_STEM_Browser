@@ -71,15 +71,30 @@ impl LayerPanel {
         self.source.as_ref().and_then(|s| self.asking(s)).is_some_and(|a| self.pair_in(&a).is_some())
     }
 
-    /// The comparison of two outputs, if that is what is selected.
+    /// The third and fourth outputs picked with Ctrl, beside the two of [`LayerPanel::pair_in`]: those
+    /// the graph still has, not the same as another.
+    pub(super) fn more_in(&self, a: &Asking) -> Vec<OutRef> {
+        let Some((first, second)) = self.pair_in(a) else { return Vec::new() };
+        let mut out: Vec<OutRef> = Vec::new();
+        for o in &self.more {
+            if *o != first && *o != second && !out.contains(o) && a.shapes().iter().any(|s| s.0 == *o) && out.len() < 2 {
+                out.push(o.clone());
+            }
+        }
+        out
+    }
+
+    /// The comparison of two, three or four outputs, if that is what is selected.
     pub(super) fn pair_probe(&self, a: &Asking) -> Option<Probe> {
         let (before, after) = self.pair_in(a)?;
         let from_file = a.is_own(&before);
-        Some(Probe { before, after, from_file })
+        let more = self.more_in(a);
+        Some(Probe { before, after, from_file, more })
     }
 
-    /// Ctrl+click on a box, an output or a row: this output is the second of a comparison with
-    /// the one selected. The same one again, or none selected, goes back to one.
+    /// Ctrl+click on a box, an output or a row: this output joins the one selected, as the second
+    /// of a comparison, then the third and the fourth. A fifth replaces the fourth, and one that is
+    /// already picked is taken out again: the last one out goes back to one.
     pub(crate) fn pick_second(&mut self, out: OutRef) {
         let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return };
         let sel = self.selection();
@@ -87,27 +102,46 @@ impl LayerPanel {
         if first == out {
             return;
         }
-        if self.second.as_ref() == Some(&out) {
-            self.clear_second();
-        } else {
-            self.second = Some(out);
+        let mut picked: Vec<OutRef> = self.second.take().into_iter().chain(self.more.drain(..)).collect();
+        if let Some(i) = picked.iter().position(|o| *o == out) {
+            picked.remove(i);
+        } else if picked.len() < 3 {
+            picked.push(out);
             self.opens = Some(ViewMode::SplitImage);
+        } else {
+            picked[2] = out;
+        }
+        self.set_picked(picked);
+        if self.second.is_none() {
+            self.opens = Some(ViewMode::After);
         }
         self.dirty = true;
+    }
+
+    /// The outputs picked with Ctrl beside the one selected, in the order they were picked: the
+    /// second, then the third and fourth.
+    fn set_picked(&mut self, picked: Vec<OutRef>) {
+        let mut it = picked.into_iter();
+        self.second = it.next();
+        self.more = it.collect();
+    }
+
+    /// Nothing is picked beside the one selected.
+    pub(crate) fn unpick(&mut self) {
+        self.second = None;
+        self.more.clear();
+    }
+
+    /// A box is gone: it is no longer one of those picked.
+    pub(crate) fn unpick_node(&mut self, node: u64) {
+        let picked: Vec<OutRef> = self.second.take().into_iter().chain(self.more.drain(..)).filter(|o| o.node.0 != node).collect();
+        self.set_picked(picked);
     }
 
     /// The output a row of the list on screen shows, or the Original row's.
     pub(super) fn row_output(&self, id: u64) -> Option<OutRef> {
         let a = self.source.as_ref().and_then(|s| self.asking(s))?;
         a.first_of(&[id]).cloned()
-    }
-
-    /// Back to one selected: the picture shows its own result again.
-    pub(crate) fn clear_second(&mut self) {
-        if self.second.take().is_some() {
-            self.opens = Some(ViewMode::After);
-            self.dirty = true;
-        }
     }
 
     /// What a picture of this version is called: the two boxes' names and Difference when two are
@@ -123,6 +157,7 @@ impl LayerPanel {
         match w {
             Which::Before => a.name_of(&first),
             Which::Residual => "Difference".to_string(),
+            Which::Third | Which::Fourth => self.more_in(&a).get(w.extra().unwrap_or(0)).map_or_else(|| plain.to_string(), |o| a.name_of(o)),
             _ => a.name_of(&second),
         }
     }
@@ -141,6 +176,10 @@ impl LayerPanel {
     pub(super) fn pair_modes(&self) -> Option<Vec<ViewMode>> {
         let a = self.source.as_ref().and_then(|s| self.asking(s))?;
         let (first, second) = self.pair_in(&a)?;
+        // Three or four: they are shown together, or one at a time.
+        if !self.more_in(&a).is_empty() {
+            return Some(vec![ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Blink]);
+        }
         let mut modes = vec![ViewMode::Before, ViewMode::After];
         if a.same_size(&first, &second) {
             modes.push(ViewMode::Residual);
@@ -171,7 +210,7 @@ impl LayerPanel {
         });
         r.settle_ends();
         r.keep_arranged();
-        self.second = None;
+        self.unpick();
         self.look_at(k.0, Some(out));
         self.dirty = true;
     }

@@ -302,8 +302,9 @@ the split, and both are on the bar for a filter's Before and After as much as fo
 Original row) and the picture compares the two results, the first one clicked on the left. The
 bar then reads the first box's name, the second's, Difference, Split image, Split FFT, Divider and
 Blink, and the picture opens on Split image. The two can be on one line or on different branches,
-and the file's channel (or Original) can be either. Ctrl+click a third and it takes the place of
-the second; Ctrl+click the second again to go back to one. Two of different sizes are shown side
+and the file's channel (or Original) can be either. Ctrl+click a third and a fourth to see up to
+four side by side, each named; the bar then reads Split image, Split FFT and Blink, which steps
+through all of them. A fifth replaces the fourth, and Ctrl+click one already picked takes it out. Two of different sizes are shown side
 by side with the same place under the pointer, and have no Difference. To see what a run of
 filters did together, select the top one and Ctrl+click the row under the run (or Original). With
 two compared there is no settings bar. Right-click a box and choose **Add Compare** to make a

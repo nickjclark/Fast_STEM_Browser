@@ -68,13 +68,30 @@ pub enum Which {
     Before,
     After,
     Residual,
+    /// The third and fourth of three or four boxes shown side by side.
+    Third,
+    Fourth,
 }
 
 impl Which {
     pub fn index(self) -> usize {
         self as usize
     }
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 6;
+
+    /// The pane of a box beyond the second: its place among the extras.
+    pub fn extra(self) -> Option<usize> {
+        match self {
+            Which::Third => Some(0),
+            Which::Fourth => Some(1),
+            _ => None,
+        }
+    }
+
+    /// The version of a comparison that takes its contrast, and its FFT's, from Before when they are shared.
+    pub fn follows_before(self) -> bool {
+        matches!(self, Which::After | Which::Third | Which::Fourth)
+    }
 }
 
 /// What a pane shows.
@@ -369,7 +386,7 @@ impl FramePair {
 /// Which of Before, After and Residual a version is.
 fn side_index(w: Which) -> Option<usize> {
     match w {
-        Which::Final => None,
+        Which::Final | Which::Third | Which::Fourth => None,
         Which::Before => Some(0),
         Which::After => Some(1),
         Which::Residual => Some(2),
@@ -383,6 +400,26 @@ pub struct Probe {
     pub after: OutRef,
     /// Before is the file's own image, which is always there for any frame.
     pub from_file: bool,
+    /// A third and a fourth output shown beside the two.
+    pub more: Vec<OutRef>,
+}
+
+impl Probe {
+    /// The output a version of the comparison shows. None for the final image.
+    pub fn out_of(&self, w: Which) -> Option<&OutRef> {
+        match w {
+            Which::Final => None,
+            Which::Before => Some(&self.before),
+            Which::After | Which::Residual => Some(&self.after),
+            Which::Third => self.more.first(),
+            Which::Fourth => self.more.get(1),
+        }
+    }
+
+    /// How many outputs are shown side by side: two, or with a third and fourth, three or four.
+    pub fn count(&self) -> usize {
+        2 + self.more.len()
+    }
 }
 
 /// What the picture shows, as the Filters panel tells it: outputs of the graph of a file's
@@ -442,8 +479,7 @@ impl Shows {
     pub fn output_of<'a>(&'a self, w: Which, probe: Option<&'a Probe>) -> Option<&'a OutRef> {
         let o = match (w, probe) {
             (Which::Final, _) => self.end.as_ref(),
-            (Which::Before, Some(p)) => Some(&p.before),
-            (Which::After | Which::Residual, Some(p)) => Some(&p.after),
+            (_, Some(p)) => p.out_of(w),
             _ => None,
         };
         o.filter(|o| !self.is_own(o))
@@ -463,13 +499,19 @@ impl Shows {
     /// pixel sizes: `first`, the first half's, moved to the same place through what is between
     /// them and zoomed to the same scale on screen. `None` when both are in the same pixels.
     pub fn split_view(&self, first: pane::PanZoom, probe: &Probe, raw: &Loaded) -> Option<pane::PanZoom> {
-        let (a, b) = (self.frame_info(Which::Before, Some(probe), raw), self.frame_info(Which::After, Some(probe), raw));
+        self.follow_view(first, probe, raw, Which::After)
+    }
+
+    /// The view of version `w` beside Before, as [`Shows::split_view`] gives it for After.
+    pub fn follow_view(&self, first: pane::PanZoom, probe: &Probe, raw: &Loaded, w: Which) -> Option<pane::PanZoom> {
+        let to = probe.out_of(w)?;
+        let (a, b) = (self.frame_info(Which::Before, Some(probe), raw), self.frame_info(w, Some(probe), raw));
         if !self.is_of(raw) || crate::picture::main_view::same_frame(&a, &b) {
             return None;
         }
-        let c = self.map(&probe.before, &probe.after, [first.center.x as f64, first.center.y as f64])?;
+        let c = self.map(&probe.before, to, [first.center.x as f64, first.center.y as f64])?;
         // Pixels a bin made larger are shown larger, so that both halves show the same area.
-        let grow = self.growth(&probe.before, &probe.after) as f32;
+        let grow = self.growth(&probe.before, to) as f32;
         Some(pane::PanZoom { zoom: first.zoom * grow, center: eframe::egui::Vec2::new(c[0] as f32, c[1] as f32), fit: first.fit })
     }
 }
@@ -486,10 +528,10 @@ pub struct Came {
 pub struct Compare {
     pub mode: ViewMode,
     /// Blink shows the second, not the first.
-    pub blink_after: bool,
+    pub blink_at: usize,
     pub probe: Option<Probe>,
-    /// Before, After and Residual.
-    pub sides: [Side; 3],
+    /// Before, After and Residual, then the third and fourth side by side.
+    pub sides: [Side; 5],
     /// Before and After share one contrast.
     pub shared: bool,
     /// Before and After are of different sizes or pixel sizes (a crop, bin or rotate between
@@ -513,11 +555,33 @@ impl Compare {
             Which::Before => Some(&self.sides[0]),
             Which::After => Some(&self.sides[1]),
             Which::Residual => Some(&self.sides[2]),
+            Which::Third => Some(&self.sides[3]),
+            Which::Fourth => Some(&self.sides[4]),
         }
+    }
+
+    /// Which of the outputs side by side Blink shows: 0 is the first.
+    pub fn blink_which(&self) -> usize {
+        self.blink_at % self.probe.as_ref().map_or(2, |p| p.count())
+    }
+
+    /// Blink shows the second of two.
+    pub fn blink_after(&self) -> bool {
+        self.blink_which() == 1
+    }
+
+    /// Blink goes on to the next output, and from the last back to the first.
+    pub fn step_blink(&mut self) {
+        self.blink_at = (self.blink_which() + 1) % self.probe.as_ref().map_or(2, |p| p.count());
     }
 
     pub fn set_probe(&mut self, probe: Option<Probe>) {
         let none = probe.is_none();
+        // Panes no longer side by side give up their pictures.
+        let kept = probe.as_ref().map_or(0, |p| p.more.len());
+        for s in self.sides.iter_mut().skip(3 + kept) {
+            *s = Side::default();
+        }
         self.probe = probe;
         // The video's versions were of the two outputs compared before.
         self.pair = None;
@@ -628,7 +692,8 @@ impl Compare {
 
     /// Everything asked for is on screen at full resolution.
     pub fn settled(&self) -> bool {
-        self.probe.is_none() || self.sides.iter().enumerate().all(|(i, s)| (i == 2 && self.no_residual) || (s.full.is_some() && s.pending.is_none() && s.preview.is_none()))
+        let asked = self.probe.as_ref().map_or(0, |p| p.more.len());
+        self.probe.is_none() || self.sides.iter().enumerate().all(|(i, s)| (i == 2 && self.no_residual) || (i >= 3 && i - 3 >= asked) || (s.full.is_some() && s.pending.is_none() && s.preview.is_none()))
     }
 
     pub fn gpu_ids(&self) -> Vec<(u64, usize)> {
@@ -637,10 +702,18 @@ impl Compare {
 
     /// Take in a comparison from the engine: Before, After and their difference, each an image
     /// with its statistics and the part of itself it covers.
+    #[cfg(test)]
     pub fn take(&mut self, probe: Probe, sides: [Option<Came>; 3], full: bool, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
+        self.take_with(probe, sides, Vec::new(), full, template, frame, result_bit);
+    }
+
+    /// As [`Compare::take`], with the third and fourth side by side as `more`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_with(&mut self, probe: Probe, sides: [Option<Came>; 3], more: Vec<Option<Came>>, full: bool, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
         if self.probe.as_ref() != Some(&probe) {
             return;
         }
+        let sides: Vec<Option<Came>> = sides.into_iter().chain(more).collect();
         let from_source = probe.from_file;
         self.answered = Some(((template.key, template.channel, frame), probe));
         // A quick result is on screen at once; a full one when all of it is on the GPU.
@@ -648,7 +721,7 @@ impl Compare {
             self.on_screen = Some(frame);
             self.landing = None;
         }
-        self.no_residual = sides[2].is_none();
+        self.no_residual = sides.get(2).is_none_or(|s| s.is_none());
         for (i, side) in sides.into_iter().enumerate() {
             self.version += 1;
             let Some(Came { shown: Shown { key, data: Ok(Data::Image(image)), stats: Some(st), .. }, info }) = side else {
@@ -796,7 +869,7 @@ mod tests {
 
     /// After one row and after another.
     fn at(before: u64, after: u64) -> Probe {
-        Probe { before: OutRef::new(BoxId(before), "result"), after: OutRef::new(BoxId(after), "result"), from_file: false }
+        Probe { before: OutRef::new(BoxId(before), "result"), after: OutRef::new(BoxId(after), "result"), from_file: false, more: Vec::new() }
     }
     const P: (u64, u64) = (1, 2);
     const HERE: (u64, usize, usize) = (5, 0, 0);
@@ -825,6 +898,45 @@ mod tests {
         assert_eq!(c.sides[1].value_at(0, 0), Some(7.0));
         assert_eq!(c.sides[1].value_at(1, 1), None);
         assert!(c.pixels_of(Which::Residual, &raw, 0, None).is_none());
+    }
+
+    #[test]
+    fn a_third_and_fourth_land_with_the_others_and_each_has_its_own_pixels() {
+        let raw = loaded(5, 0);
+        let mut c = Compare::default();
+        let three = Probe { more: vec![OutRef::new(BoxId(3), "result")], ..at(P.0, P.1) };
+        c.set_probe(Some(three.clone()));
+        assert!(!c.settled());
+        c.take_with(three.clone(), compared(), vec![side(4)], true, &raw, 0, 1 << 63);
+        // Everything waits for the last one to be on the GPU.
+        let sent = c.land_ready(&|_| false);
+        assert_eq!(sent.len(), 4);
+        assert!(c.side(Which::Third).unwrap().full.is_none());
+        assert!(c.land_ready(&|_| true).is_empty());
+        assert_eq!(c.shown_frame(), Some(0));
+        assert_eq!(c.side(Which::Third).unwrap().full.as_ref().unwrap().key, 4 | 1 << 63);
+        assert!(c.side(Which::Fourth).unwrap().full.is_none());
+        assert!(c.settled(), "no fourth was asked for");
+        assert!(c.pixels_of(Which::Third, &raw, 0, None).is_some() && c.pixels_of(Which::Fourth, &raw, 0, None).is_none());
+        assert_eq!(c.gpu_ids().len(), 4);
+        // Back to two: the third's picture is let go.
+        c.set_probe(Some(at(P.0, P.1)));
+        assert!(c.side(Which::Third).unwrap().full.is_none());
+        assert_eq!(c.gpu_ids().len(), 3);
+    }
+
+    #[test]
+    fn blink_steps_through_every_output_side_by_side() {
+        let mut c = Compare::default();
+        c.set_probe(Some(at(P.0, P.1)));
+        c.step_blink();
+        assert!(c.blink_after());
+        c.step_blink();
+        assert!(!c.blink_after() && c.blink_which() == 0);
+        let four = Probe { more: vec![OutRef::new(BoxId(3), "result"), OutRef::new(BoxId(4), "result")], ..at(P.0, P.1) };
+        c.set_probe(Some(four));
+        let seen: Vec<usize> = (0..5).map(|_| { c.step_blink(); c.blink_which() }).collect();
+        assert_eq!(seen, vec![1, 2, 3, 0, 1]);
     }
 
     #[test]

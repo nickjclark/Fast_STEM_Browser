@@ -31,7 +31,10 @@ impl App {
 
     /// What the main area and the small pane show now.
     pub(crate) fn parts(&self) -> (Vec<Part>, Part) {
-        compare::layout_beside(self.pic.cmp.probe.is_some(), self.pic.cmp.mode, self.pic.swapped, self.layers.fft_beside(), self.pic.cmp.blink_after)
+        if let Some(p) = self.pic.cmp.probe.as_ref().filter(|p| !p.more.is_empty()) {
+            return crate::picture::tiles::layout(self.pic.cmp.mode, p.count(), self.pic.swapped, self.pic.cmp.blink_which());
+        }
+        compare::layout_beside(self.pic.cmp.probe.is_some(), self.pic.cmp.mode, self.pic.swapped, self.layers.fft_beside(), self.pic.cmp.blink_after())
     }
 
     /// The main area: the picture in the view its output has, and the work going on over it.
@@ -57,6 +60,10 @@ impl App {
         let (parts, _) = self.parts();
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
             self.tiles_view(ui, rect);
+            return false;
+        }
+        if self.pic.cmp.probe.as_ref().is_some_and(|p| !p.more.is_empty()) && parts.len() > 2 {
+            self.side_by_side_many(ui, rect, &parts);
             return false;
         }
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Divider && matches!(parts.as_slice(), [Part::Image(_), Part::Image(_)]) {
@@ -133,6 +140,58 @@ impl App {
             }
         }
         false
+    }
+
+    /// Three or four outputs side by side, each with its box's name, and the pointer's place marked
+    /// in the others.
+    fn side_by_side_many(&mut self, ui: &mut egui::Ui, rect: Rect, parts: &[Part]) {
+        const SLOTS: [&str; 4] = ["main left", "main right", "main third", "main fourth"];
+        let cells = crate::picture::tiles::cells(rect, parts.len());
+        for (i, (part, cell)) in parts.iter().zip(&cells).enumerate() {
+            let slot = self.pic.slots.slot(SLOTS[i]);
+            self.draw_part(ui, *cell, *part, true, slot, i);
+        }
+        let which = |p: &Part| match p {
+            Part::Image(w) | Part::Fft(w) => *w,
+        };
+        for (part, cell) in parts.iter().zip(&cells) {
+            let w = which(part);
+            self.part_label(ui, *cell, w, &self.layers.side_name(w));
+        }
+        // The pointer's place, echoed in each of the others: of images only.
+        let echoes = match ui.input(|i| i.pointer.hover_pos()) {
+            Some(q) if matches!(parts[0], Part::Image(_)) => self.echoes(q, parts.iter().map(which).collect::<Vec<_>>().as_slice(), &cells),
+            _ => Vec::new(),
+        };
+        self.layers.note_rect("cursor_echo", echoes.first().map_or(Rect::NOTHING, |e| Rect::from_center_size(*e, egui::vec2(1.0, 1.0))));
+        for e in echoes {
+            crosshair(ui, e);
+        }
+    }
+
+    /// Where a pointer at `q` over one of the pictures `versions`, in `cells`, falls in each of the
+    /// others: the same place of the image, through a crop, bin or rotate between.
+    fn echoes(&self, q: Pos2, versions: &[Which], cells: &[Rect]) -> Vec<Pos2> {
+        let Some(s) = self.shown.as_ref() else { return Vec::new() };
+        let Some(here) = cells.iter().position(|c| c.contains(q)) else { return Vec::new() };
+        // Each picture's pan and zoom: Before's, and the others' following it.
+        let view = |i: usize| {
+            let w = versions[i];
+            let mut v = if w == Which::Before { None } else { self.pic.follow_view(self.pic.im, s, w) }.unwrap_or(self.pic.im);
+            let at = self.pic.frame_info(w, s);
+            v.apply_fit(cells[i], at.w as f32, at.h as f32);
+            v
+        };
+        let p = view(here).to_image(cells[here], q);
+        let mut out = Vec::new();
+        for i in (0..cells.len()).filter(|i| *i != here) {
+            let Some(m) = self.pic.map_between(versions[here], versions[i], [p.x as f64, p.y as f64], s) else { continue };
+            let e = view(i).to_screen(cells[i], egui::vec2(m[0] as f32, m[1] as f32));
+            if cells[i].contains(e) {
+                out.push(e);
+            }
+        }
+        out
     }
 
     /// Both versions in one picture: the first left of a line that is dragged, the second right
@@ -331,7 +390,11 @@ impl App {
         // Measuring and rulers are in the result's pixels: not on a version of another size.
         let tools_here = same_frame(&at, &self.pic.frame_info(Which::Final, s));
         // The second half of a split across a size change follows the first.
-        let follower = if side == 1 && in_main { self.pic.split_view(self.pic.im, s) } else { None };
+        let follower = match which {
+            Which::Third | Which::Fourth if in_main => self.pic.follow_view(self.pic.im, s, which),
+            _ if side == 1 && in_main => self.pic.split_view(self.pic.im, s),
+            _ => None,
+        };
         let mut view = follower.unwrap_or(if in_main { self.pic.im } else { self.pic.im_small });
         view.apply_fit(rect, w, h);
         VersionView { at, tools_here, follower: follower.is_some(), view }
