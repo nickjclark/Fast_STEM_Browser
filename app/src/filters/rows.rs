@@ -420,9 +420,14 @@ impl App {
     /// The settings bar under the main view: the selected layer's settings other than its main
     /// ones, its plot and explanation, side by side.
     pub(crate) fn settings_bar(&mut self, ui: &mut egui::Ui) {
-        // A box that is not a filter draws its own bar (the virtual detector's choice).
+        // A box that is not a filter draws its own bar: the virtual detector's choice, or its settings.
         if let Some((file, id)) = self.layers.bar_box() {
-            return self.detector_bar(ui, file, id);
+            if self.layers.bar_is_detector(file, id) {
+                return self.detector_bar(ui, file, id);
+            }
+            let p = self.pal;
+            egui::ScrollArea::vertical().id_salt("box bar").auto_shrink([false, false]).show(ui, |ui| self.layers.bar_controls(ui, &p, file, id.0));
+            return;
         }
         let Some(mut o) = self.open_layer() else { return };
         let p = self.pal;

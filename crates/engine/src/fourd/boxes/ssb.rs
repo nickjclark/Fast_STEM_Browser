@@ -137,20 +137,20 @@ impl BoxDef for Ssb {
         vec![OutputDef { key: Self::PHASE.to_string(), name: "Phase".to_string(), kind: DataKind::Image }]
     }
     fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
-        let auto = |min: f64, max: f64| Kind::Auto { min, max, log: false, int: false, unit: Unit::None };
-        let num = |min: f64, max: f64| Kind::Num { min, max, log: false, int: false, unit: Unit::None };
-        let angle = Kind::Num { min: -180.0, max: 180.0, log: false, int: false, unit: Unit::None };
+        let auto = |min: f64, max: f64, unit: &'static str| Kind::Auto { min, max, log: false, int: false, unit: Unit::Text(unit) };
+        let num = |min: f64, max: f64, unit: &'static str| Kind::Num { min, max, log: false, int: false, unit: Unit::Text(unit) };
+        let angle = Kind::Num { min: -180.0, max: 180.0, log: false, int: false, unit: Unit::Text("°") };
         vec![
-            ParamDef { label: "Beam energy", kind: auto(10.0, 1000.0), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Convergence", kind: auto(1.0, 100.0), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Scan step", kind: auto(1.0, 10000.0), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Defocus", kind: num(-1000.0, 1000.0), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A1", kind: num(-1000.0, 1000.0), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "Beam energy", kind: auto(10.0, 1000.0, "kV"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Convergence", kind: auto(1.0, 100.0, "mrad"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Scan step", kind: auto(1.0, 10000.0, "pm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Defocus", kind: num(-1000.0, 1000.0, "nm"), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "A1", kind: num(-1000.0, 1000.0, "nm"), default: Value::Num(0.0), show_if: None },
             ParamDef { label: "A1 angle", kind: angle.clone(), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A2", kind: num(-10000.0, 10000.0), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "A2", kind: num(-10000.0, 10000.0, "nm"), default: Value::Num(0.0), show_if: None },
             ParamDef { label: "A2 angle", kind: angle, default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "Cs", kind: num(-10000.0, 10000.0), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "Turn", kind: Kind::Auto { min: 0.0, max: 360.0, log: false, int: false, unit: Unit::None }, default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Cs", kind: num(-10000.0, 10000.0, "µm"), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "Turn", kind: Kind::Auto { min: 0.0, max: 360.0, log: false, int: false, unit: Unit::Text("°") }, default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Mirror", kind: Kind::Flags(&["Mirror"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Guess", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
         ]
@@ -216,7 +216,7 @@ impl BoxDef for Ssb {
             let (stop, progress, note) = (job.stop, job.progress, job.note);
             let found = reporting(progress, note, || ssb::guess(&first.prep, &start, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
             optics = Optics { defocus: found.defocus, astig: found.astig, trefoil: found.trefoil, cs: found.cs, ..optics };
-            told.extend([(Self::DEFOCUS, found.defocus), (Self::A1, found.astig.0), (Self::A1_ANGLE, found.astig.1), (Self::A2, found.trefoil.0), (Self::A2_ANGLE, found.trefoil.1), (Self::CS, found.cs * 1e-3)]);
+            told.extend([(Self::GUESS, count as f64), (Self::DEFOCUS, found.defocus), (Self::A1, found.astig.0), (Self::A1_ANGLE, found.astig.1), (Self::A2, found.trefoil.0), (Self::A2_ANGLE, found.trefoil.1), (Self::CS, found.cs * 1e-3)]);
         }
         last.guessed = Some(count);
         job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
@@ -264,6 +264,12 @@ impl BoxDef for Ssb {
     }
     fn runs(&self, _: &Params) -> Runs {
         Runs::Background
+    }
+    fn bar(&self) -> bool {
+        true
+    }
+    fn button(&self) -> Option<(usize, &'static str)> {
+        Some((Self::GUESS, "Guess"))
     }
 }
 
@@ -391,6 +397,8 @@ mod tests {
         near(at(Ssb::A1), want.astig.0);
         near(at(Ssb::A2), want.trefoil.0);
         near(at(Ssb::CS), want.cs * 1e-3);
+        // The run that guessed says which guess it was.
+        assert_eq!(at(Ssb::GUESS), 1.0);
         let got = phase(made.unwrap());
         let object = ssb::run(&prep, &Optics { defocus: at(Ssb::DEFOCUS), astig: (at(Ssb::A1), at(Ssb::A1_ANGLE)), trefoil: (at(Ssb::A2), at(Ssb::A2_ANGLE)), cs: at(Ssb::CS) * 1e3, ..optics(&scan, 0.0) }, &Stop::never()).unwrap();
         close(&got.data.to_vec(), &object.iter().map(|v| v.arg()).collect::<Vec<f32>>());
@@ -444,6 +452,9 @@ mod tests {
         let labels = b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
         assert_eq!(labels, ["Beam energy", "Convergence", "Scan step", "Defocus", "A1", "A1 angle", "A2", "A2 angle", "Cs", "Turn", "Mirror", "Guess"]);
         assert_eq!(b.params(&[]).len(), b.params(&[]).iter().map(|d| d.key()).collect::<std::collections::HashSet<_>>().len());
+        let units: Vec<&str> = b.params(&[]).iter().map(|d| match d.kind { Kind::Num { unit: Unit::Text(t), .. } | Kind::Auto { unit: Unit::Text(t), .. } => t, _ => "" }).collect();
+        assert_eq!(units, ["kV", "mrad", "pm", "nm", "nm", "°", "nm", "°", "µm", "°", "", ""]);
+        assert_eq!((b.bar(), b.button()), (true, Some((Ssb::GUESS, "Guess"))));
         assert_eq!(b.summary(&settings(f64::NAN, 0.0, 0), &[]), "");
         assert_eq!(b.summary(&settings(30.0, 2.5, 0), &[]), "Defocus 2.5 nm, Turn 30°");
         let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];

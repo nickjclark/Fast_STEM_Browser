@@ -440,7 +440,12 @@ impl App {
                 }
             }
         }
-        while let Some(r) = p.answer() {
+        while let Some((got, nothing)) = p.answered_by_engine() {
+            if let Some(plain) = nothing {
+                p.waiting_full = false;
+                p.answered = Some(plain);
+            }
+            let Some(r) = got else { continue };
             if r.source == id && r.version == s.version && active > 0 {
                 // The window has just computed this frame: the background run needn't.
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
@@ -452,8 +457,14 @@ impl App {
                     }
                 }
                 p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
+                let asking = p.asking(&src);
+                p.take_comps(id.0, &r.parts, r.full, asking.as_deref());
                 p.take(r, &s, &mut self.pic.cmp);
             }
+        }
+        if !passing {
+            p.start_box_runs();
+            p.apply_guesses();
         }
         // The small pictures come on their own, as they are made.
         if let Some((file, made)) = p.answer_small() {

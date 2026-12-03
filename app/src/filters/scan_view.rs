@@ -28,6 +28,31 @@ impl crate::App {
         let a = self.layers.source.as_ref().and_then(|s| self.layers.asking(s))?;
         Some(self.box_summary(file, id, &a.shapes()))
     }
+
+    /// Adds the box with this id as the Add menu does.
+    #[cfg(feature = "dev")]
+    pub(crate) fn add_box_named(&mut self, id: &str) -> bool {
+        let Some(def) = self.layers.boxes.defs.iter().find(|d| d.id() == id).cloned() else { return false };
+        self.add_box(def)
+    }
+
+    /// Adds the box with this id wired from `from`, as a wire let go on empty canvas does.
+    #[cfg(feature = "dev")]
+    pub(crate) fn add_box_wired(&mut self, id: &str, from: fsb_engine::graph::OutRef) -> bool {
+        let Some(def) = self.layers.boxes.defs.iter().find(|d| d.id() == id).cloned() else { return false };
+        let Some(src) = self.layers.source.clone() else { return false };
+        let Some(input) = super::recipes::takes_in(&def) else { return false };
+        let node = fsb_engine::graph::Node::new(What::Box(def.clone()), def.params(&vec![Vec::new(); def.inputs().len()]).into_iter().map(|p| p.default).collect());
+        self.layers.add_box_at((src.id.0, src.id.1), node, Some((from, input.kind)))
+    }
+
+    /// The boxes the Add menu lets be chosen now, each as "group/name".
+    #[cfg(feature = "dev")]
+    pub(crate) fn menu_boxes(&self) -> Vec<String> {
+        let Some(src) = self.layers.source.clone() else { return Vec::new() };
+        let Some(a) = self.layers.asking(&src) else { return Vec::new() };
+        self.menu_entries(&a.shapes(), None, true).into_iter().filter(|e| e.1).map(|e| format!("{}/{}", e.0.group(), e.0.name())).collect()
+    }
 }
 
 impl LayerPanel {
@@ -135,6 +160,18 @@ impl LayerPanel {
         let id = BoxId(self.in_hand()?);
         let What::Box(def) = &self.recipes.get(&file)?.graph().node(id)?.what else { return None };
         def.bar().then_some((file, id))
+    }
+
+    /// The settings of the box with this id, and the id of the box the bar is for, for the checks.
+    #[cfg(feature = "dev")]
+    pub(crate) fn bar_id(&self) -> Option<BoxId> {
+        self.bar_box().map(|b| b.1)
+    }
+
+    /// The box the bar is for is a virtual detector, whose bar is the choice of detector.
+    pub(crate) fn bar_is_detector(&self, file: u64, id: BoxId) -> bool {
+        let Some(r) = self.recipes.get(&file) else { return false };
+        matches!(r.graph().node(id).map(|n| &n.what), Some(What::Box(def)) if def.first_row_of() == Some(DataKind::FourD))
     }
 
     /// The finished picture on screen, once the engine has made it.

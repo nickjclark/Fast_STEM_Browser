@@ -73,6 +73,18 @@ pub(super) struct Asking {
     viewer: OnceCell<Viewer>,
     /// The box whose tool is out beside the picture ([`LayerPanel::edit`]).
     edit: Option<u64>,
+    /// The box that finds components and the one of them shown ([`LayerPanel::comp`]).
+    comp: (BoxId, usize),
+}
+
+/// The components of the box that is the 4D view's tool: where its maps and patterns are, how
+/// many, and the one shown.
+pub(crate) struct Comps {
+    pub tool: BoxId,
+    pub maps: OutRef,
+    pub patterns: OutRef,
+    pub count: usize,
+    pub frame: usize,
 }
 
 impl Asking {
@@ -124,6 +136,17 @@ impl Asking {
         self.shapes().iter().find(|s| s.0 == *o).map(|s| s.1.kind)
     }
 
+    /// The components the 4D view shows: those of the box that reads the scan, if it finds some.
+    pub(super) fn comps(&self) -> Option<Comps> {
+        let Viewer::FourD { tool: Some(tool), .. } = self.viewer() else { return None };
+        let What::Box(def) = &self.graph.node(tool)?.what else { return None };
+        let (maps, patterns) = def.components()?;
+        let (maps, patterns) = (OutRef { node: tool, output: maps.to_string() }, OutRef { node: tool, output: patterns.to_string() });
+        let count = self.shapes().iter().find(|s| s.0 == maps).and_then(|s| if let Shape::Image { frames, .. } = &s.2 { Some(*frames) } else { None })?;
+        let frame = if self.comp.0 == tool { self.comp.1 } else { 0 }.min(count.saturating_sub(1));
+        Some(Comps { tool, maps, patterns, count, frame })
+    }
+
     /// A request for what the picture shows and, with `probe`, the image at the list's two points
     /// and their difference. When the picture is of a 4D scan or a spectrum image, a second
     /// picture asks for that scan or spectrum image itself, for the view.
@@ -132,9 +155,18 @@ impl Asking {
         if let Some(p) = probe {
             asks.extend([Asked::Output(p.before.clone()), Asked::Output(p.after.clone()), Asked::Difference(p.before.clone(), p.after.clone())]);
         }
-        let mut pictures = vec![Picture { asks, frame: self.src.id.2, on_screen }];
+        // The picture shows the component picked when it is a series of them.
+        let comps = self.comps();
+        let lead = self.lead();
+        let frame = comps.as_ref().filter(|c| *lead == c.maps || *lead == c.patterns).map_or(self.src.id.2, |c| c.frame);
+        let mut pictures = vec![Picture { asks, frame, on_screen }];
         if let Some(data) = self.view_data() {
             pictures.push(Picture { asks: vec![Asked::Output(data.clone())], frame: 0, on_screen: None });
+        }
+        // Then the pattern of the component shown and the map of each component, for the strip.
+        if let (Some(c), 2) = (&comps, pictures.len()) {
+            pictures.push(Picture { asks: vec![Asked::Output(c.patterns.clone())], frame: c.frame, on_screen: None });
+            pictures.extend((0..c.count).map(|k| Picture { asks: vec![Asked::Output(c.maps.clone())], frame: k, on_screen: None }));
         }
         Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures, settled }
     }
@@ -252,6 +284,22 @@ pub(crate) struct Arrived {
     pub data_of: Option<OutRef>,
     /// The scans and spectrum images being read for the request.
     pub reading: Vec<graph::Reading>,
+    /// The components' pictures, when the request asked for them: the pattern of the one shown,
+    /// then the map of each, by the picture they came with.
+    pub parts: Vec<(usize, Image)>,
+}
+
+/// What the engine last sent of the components of the box that is the 4D view's tool.
+#[derive(Clone)]
+pub(crate) struct CompNow {
+    pub file: u64,
+    pub tool: BoxId,
+    /// The component whose pattern this is.
+    pub frame: usize,
+    pub pattern: Option<Image>,
+    pub maps: Vec<Option<Image>>,
+    /// Counts the sets taken in, so that what is drawn from them is made again for each.
+    pub seq: u64,
 }
 
 /// What the engine last sent of the scan or spectrum image the picture area draws its own pane of:
@@ -300,8 +348,13 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let mut shown: [Option<Shown>; 4] = Default::default();
     let handle = r.shown.iter().find(|s| s.picture == 1).and_then(|s| s.data.as_ref().ok().cloned());
     let reading = r.reading.clone();
+    let mut parts: Vec<(usize, Image)> = Vec::new();
     for s in r.shown {
-        if let Some(place) = shown.get_mut(s.ask).filter(|_| s.picture == 0) {
+        if s.picture >= 2 {
+            if let Ok(Data::Image(i)) = &s.data {
+                parts.push((s.picture, i.clone()));
+            }
+        } else if let Some(place) = shown.get_mut(s.ask).filter(|_| s.picture == 0) {
             *place = Some(s);
         }
     }
@@ -338,6 +391,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         data: handle.clone(),
         data_of: sent.data_of.clone(),
         reading: reading.clone(),
+        parts: parts.clone(),
     };
     let i = match lead.data {
         Ok(Data::Image(i)) => i,
@@ -445,7 +499,7 @@ impl LayerPanel {
         let last = self.asking.borrow().clone();
         // The Original row selected on a list that starts at a box asks for that start.
         let start_selected = |apart: bool| self.original && apart;
-        if let Some(a) = last.as_ref().filter(|a| a.edit == self.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.seconds == self.seconds.version && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == (start_selected(a.start_apart) && !a.start_extra)) {
+        if let Some(a) = last.as_ref().filter(|a| a.edit == self.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.comp == self.comp && a.seconds == self.seconds.version && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == (start_selected(a.start_apart) && !a.start_extra)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -468,7 +522,7 @@ impl LayerPanel {
         // A scan or a spectrum image is not a picture: the list's result is what is shown.
         let start_extra = self.is_extra(k.0, &points[0]);
         let lead_start = start_selected(start_apart) && !start_extra;
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, seconds: self.seconds.version, points, own, start_apart, lead_start, start_extra, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.edit });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, seconds: self.seconds.version, points, own, start_apart, lead_start, start_extra, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.edit, comp: self.comp });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -587,10 +641,22 @@ impl LayerPanel {
 
     /// The engine's newest results since the last call, if they answer a request still kept and
     /// its list's result is there.
+    #[cfg(test)]
     pub(super) fn answer(&self) -> Option<Arrived> {
+        self.answered_by_engine()?.0
+    }
+
+    /// As [`LayerPanel::answer`], and with it, when the list's result is not a picture (a box that
+    /// has not been run, one that failed, a scan), what the request is identified by: there is
+    /// nothing more to wait for.
+    pub(super) fn answered_by_engine(&self) -> Option<(Option<Arrived>, Option<u64>)> {
         let r = self.engine.poll()?;
         let sent = self.sent.iter().find(|s| s.content == r.content)?;
-        arrived(sent, r)
+        let plain = sent.plain;
+        let absent = r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_)))));
+        let got = arrived(sent, r);
+        let nothing = got.is_none() && absent;
+        Some((got, nothing.then_some(plain)))
     }
 
     /// The key a full-size result of this image's list carries right now, counting how far its

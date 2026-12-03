@@ -1,0 +1,187 @@
+//! A box that is not a filter and does its work apart from the picture: its Run and Stop, how far
+//! it has got, what it reports, a button that asks it for something (SSB's Guess), and the
+//! components of a PCA or NMF box as the 4D view shows them.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, RichText};
+use fsb_engine::graph::{BoxDef, BoxId, Image, Runs, What};
+use fsb_engine::layers::{Kind, Params, Value};
+
+use super::asking::{Asking, CompNow};
+use super::{LayerPanel, Touched};
+use crate::style::Pal;
+
+/// A part of a set of components is the same pixels as the one before, or both are missing.
+fn same_image(a: &Option<Image>, b: &Option<Image>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.data.same(&b.data),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// How many times a button has been pressed: the count its setting holds.
+pub(crate) fn presses(v: &Value) -> u64 {
+    match v {
+        Value::Weights(w) => w.first().copied().filter(|c| c.is_finite() && *c > 0.0).map_or(0, |c| c as u64),
+        _ => 0,
+    }
+}
+
+impl LayerPanel {
+    /// The components of the box that is the 4D view's tool, once the engine has sent them.
+    pub(crate) fn comp_now(&self) -> Option<&CompNow> {
+        let file = self.source.as_ref()?.id.0;
+        self.comp_now.as_ref().filter(|c| c.file == file)
+    }
+
+    /// Shows component `k` of the box `tool` finds: the picture and the pattern are asked for again.
+    pub(crate) fn set_comp(&mut self, tool: BoxId, k: usize) {
+        if self.comp != (tool, k) {
+            self.comp = (tool, k);
+            self.dirty = true;
+            self.released = true;
+        }
+    }
+
+    /// Takes in the components a result carries (`parts`: the pattern of the one shown, then each
+    /// map, by the picture they came with). A finished result with none has none to show.
+    pub(super) fn take_comps(&mut self, file: u64, parts: &[(usize, Image)], full: bool, a: Option<&Asking>) {
+        let Some(c) = a.and_then(|a| a.comps()) else {
+            self.comp_now = None;
+            return;
+        };
+        if parts.is_empty() {
+            if full {
+                self.comp_now = None;
+            }
+            return;
+        }
+        let pattern = parts.iter().find(|p| p.0 == 2).map(|p| p.1.clone());
+        let mut maps: Vec<Option<Image>> = vec![None; c.count];
+        for (picture, image) in parts.iter().filter(|p| p.0 >= 3) {
+            if let Some(m) = maps.get_mut(picture - 3) {
+                *m = Some(image.clone());
+            }
+        }
+        let same = self.comp_now.as_ref().is_some_and(|o| o.file == file && o.tool == c.tool && o.frame == c.frame && o.maps.len() == maps.len() && o.maps.iter().zip(&maps).all(|(x, y)| same_image(x, y)) && same_image(&o.pattern, &pattern));
+        if !same {
+            let seq = self.comp_now.as_ref().map_or(0, |o| o.seq) + 1;
+            self.comp_now = Some(CompNow { file, tool: c.tool, frame: c.frame, pattern, maps, seq });
+        }
+    }
+
+    /// Starts the boxes whose Run was pressed.
+    pub(super) fn start_box_runs(&mut self) {
+        for id in std::mem::take(&mut self.box_run) {
+            self.engine.run(id);
+        }
+    }
+
+    /// What a box's last run found for a setting that was Auto.
+    pub(super) fn found_by_run(&self, id: u64, pi: usize) -> Option<f64> {
+        self.engine.run_detail(BoxId(id)).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1))
+    }
+
+    /// What a guess found goes to the box's settings, in one step, once it has run.
+    pub(super) fn apply_guesses(&mut self) {
+        let asked: Vec<(BoxId, (u64, u64))> = self.guessing.iter().map(|(id, w)| (*id, *w)).collect();
+        for (id, (file, count)) in asked {
+            let Some(node) = self.recipes.get(&file).and_then(|r| r.graph().node(id)) else {
+                self.guessing.remove(&id);
+                continue;
+            };
+            let (What::Box(def), v) = (&node.what, node.v.clone()) else {
+                self.guessing.remove(&id);
+                continue;
+            };
+            let Some((button, _)) = def.button() else {
+                self.guessing.remove(&id);
+                continue;
+            };
+            let Some((report, _, _)) = self.engine.run_detail(id) else { continue };
+            // The run that made the guess says so, by the count it was asked for.
+            if !report.values.iter().any(|q| q.0 == button && q.1 == count as f64) {
+                continue;
+            }
+            let defs = def.params(&vec![Vec::new(); def.inputs().len()]);
+            let mut now = v;
+            for (i, found) in &report.values {
+                if *i != button && matches!(defs.get(*i).map(|d| &d.kind), Some(Kind::Num { .. })) && *i < now.len() {
+                    now[*i] = Value::Num(*found);
+                }
+            }
+            self.guessing.remove(&id);
+            self.set_box(file, id.0, now);
+            self.dirty = true;
+            self.released = true;
+        }
+    }
+
+    /// Run and Stop for a box that runs on Run, how far a box that works apart has got, what it
+    /// reports and an error, and its button. A press of the button is counted in its setting.
+    pub(super) fn box_run_controls(&mut self, ui: &mut egui::Ui, p: &Pal, file: u64, id: u64, def: &Arc<dyn BoxDef>, vals: &mut Params) -> Touched {
+        let mut t = Touched::default();
+        let runs = def.runs(vals);
+        if runs == Runs::WithRequest && def.button().is_none() {
+            return t;
+        }
+        let node = BoxId(id);
+        let detail = self.engine.run_detail(node);
+        ui.add_space(3.0);
+        match runs {
+            Runs::OnRun => {
+                let status = self.engine.run_status(node);
+                if status.is_some_and(|x| x.running) {
+                    let fraction = detail.as_ref().map_or(0.0, |d| d.1);
+                    let label = if status.is_some_and(|x| x.queued) { "Waiting" } else { def.name() };
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Stop").clicked() {
+                            self.engine.stop_run(node);
+                        }
+                        ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(label).size(10.0)));
+                    });
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                } else {
+                    let run = ui.small_button("Run");
+                    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
+                    self.note_rect(format_args!("box_run:{id}"), to_global.map_or(run.rect, |t| t * run.rect));
+                    if run.clicked() {
+                        self.box_run.insert(node);
+                    }
+                }
+            }
+            Runs::Background if self.engine.background_status(node).is_some_and(|s| s.0) => {
+                let fraction = detail.as_ref().map_or(0.0, |d| d.1);
+                ui.horizontal(|ui| {
+                    if ui.small_button("Stop").clicked() {
+                        self.engine.stop_run(node);
+                    }
+                    ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(def.name()).size(10.0)));
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            _ => {}
+        }
+        if let Some((setting, label)) = def.button() {
+            let button = ui.small_button(label);
+            let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
+            self.note_rect(format_args!("box_button:{id}"), to_global.map_or(button.rect, |t| t * button.rect));
+            if setting < vals.len() && button.clicked() {
+                let n = presses(&vals[setting]) + 1;
+                vals[setting] = Value::Weights(vec![n as f64]);
+                self.guessing.insert(node, (file, n));
+                t |= Touched::SET;
+            }
+        }
+        if let Some((report, _, error)) = &detail {
+            if let Some(e) = error {
+                ui.label(RichText::new(e).size(11.5).color(p.warn));
+            } else if !report.text.is_empty() {
+                ui.label(RichText::new(&report.text).size(11.5).color(p.text2));
+            }
+        }
+        t
+    }
+}

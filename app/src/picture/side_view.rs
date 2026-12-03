@@ -48,7 +48,9 @@ impl App {
 
     /// The main area in a side view: its own pane on the left, the image (`w`) on the right.
     pub(crate) fn side_by_side(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, w: Which) {
-        let panes = rect;
+        let comps = matches!(view, SideView::FourD) && self.fourd_comps_shown();
+        let strip = if comps { STRIP_H } else { 0.0 };
+        let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
         let mid = crate::picture::main_view::beside_mid(panes, self.pic.beside_split);
         let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
         let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
@@ -95,6 +97,11 @@ impl App {
         let p = self.pal;
         let work = self.layers.engine.work();
         jobs_box(ui, panes, &p, &work, None, false);
+        if strip > 0.0 {
+            let r = Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max);
+            ui.painter().rect_filled(r, 0.0, p.bg2);
+            self.fourd_strip(ui, r);
+        }
         self.layers.note_rect("cursor_echo", Rect::NOTHING);
     }
 

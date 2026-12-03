@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use fsb_engine::graph::{BoxDef, Feed, Node, OutRef, OutputDef, Shape, Values, What};
+use fsb_engine::graph::{BoxDef, DataKind, Feed, Node, OutRef, OutputDef, Shape, Values, What};
 
 use super::canvas::{AddMenu, pos_for_input};
 use super::recipes::takes_in;
@@ -83,17 +83,27 @@ fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &
 }
 
 impl App {
-    /// Every box with whether the menu lets it be chosen ([`offered`]).
-    fn menu_entries(&self, shapes: &Shapes, from: Option<&OutRef>) -> Vec<Entry> {
+    /// Every box with whether the menu lets it be chosen ([`offered`]). Without a wire, only the
+    /// boxes that take something the line of the selected box (or of the list on screen) has an
+    /// output of.
+    pub(super) fn menu_entries(&self, shapes: &Shapes, from: Option<&OutRef>, on_line: bool) -> Vec<Entry> {
         let image = self.layers.source.as_ref().map(|s| Shape::Image { info: s.info.clone(), frames: 1, values: Values::counts() });
         let wire = from.map(|o| shapes.iter().find(|s| s.0 == *o).map(|s| &s.2));
-        offered(&self.layers.boxes.defs, wire, image.as_ref())
+        let line = self.layers.source.as_ref().filter(|_| on_line).and_then(|s| {
+            let k = (s.id.0, s.id.1);
+            Some((self.layers.recipes.get(&k.0)?.graph(), self.layers.add_end(k)?))
+        });
+        let reach = |kind: DataKind| match &line {
+            Some((g, end)) => g.nearest(end, kind, shapes).is_some(),
+            None => shapes.iter().any(|s| s.1.kind == kind),
+        };
+        offered(&self.layers.boxes.defs, wire, image.as_ref(), &reach)
     }
 
     /// The menu opened by the strip's Add button. The box chosen goes at the end of the
     /// selected box's line.
     pub(super) fn strip_menu(&mut self, add: &egui::Response, shapes: &Shapes) {
-        let entries = self.menu_entries(shapes, None);
+        let entries = self.menu_entries(shapes, None, true);
         let mut menu = self.layers.canvas.take_strip();
         let (mut chosen, mut file) = (None, false);
         egui::Popup::menu(add).show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries, &mut file));
@@ -110,7 +120,7 @@ impl App {
     /// was asked for, wired from the output a wire was let go from.
     pub(super) fn canvas_menu(&mut self, ui: &egui::Ui, k: (u64, usize), shapes: &Shapes) {
         let Some(mut menu) = self.layers.canvas.take_menu() else { return };
-        let entries = self.menu_entries(shapes, menu.from.as_ref().map(|f| &f.0));
+        let entries = self.menu_entries(shapes, menu.from.as_ref().map(|f| &f.0), false);
         let (mut open, mut chosen, mut file) = (true, None, false);
         egui::Popup::new(ui.scope_id().with("canvas add menu"), ui.ctx().clone(), egui::PopupAnchor::Position(menu.screen), ui.layer_id())
             .kind(egui::PopupKind::Menu)
@@ -163,14 +173,18 @@ impl App {
 /// Every box with whether the menu lets it be chosen. With `wire` (an output a wire was let go
 /// from: its shape, which is None if the output is not there) only the boxes whose first input
 /// takes what it carries are there, enabled by [`BoxDef::available`] for what it brings. Without
-/// one, every box is, enabled by what `image` (the image on screen) would bring.
-fn offered(defs: &[Arc<dyn BoxDef>], wire: Option<Option<&Shape>>, image: Option<&Shape>) -> Vec<Entry> {
+/// one, every box is that takes an image or something `reach` says there is an output of (a 4D scan,
+/// a spectrum image), enabled by what `image` (the image on screen) would bring.
+fn offered(defs: &[Arc<dyn BoxDef>], wire: Option<Option<&Shape>>, image: Option<&Shape>, reach: &dyn Fn(DataKind) -> bool) -> Vec<Entry> {
     defs.iter()
         .filter(|d| d.as_filter().is_none_or(|f| f.offered()))
         .filter_map(|d| {
             let inputs = d.inputs();
             let mut feeds = vec![Vec::new(); inputs.len()];
             let target = takes_in(d).and_then(|i| inputs.iter().position(|x| x.key == i.key).map(|at| (at, i.kind)));
+            if wire.is_none() && target.is_some_and(|t| t.1 != DataKind::Image && !reach(t.1)) {
+                return None;
+            }
             let brings = match wire {
                 Some(shape) => {
                     let (shape, (_, kind)) = (shape?, target?);
@@ -209,7 +223,7 @@ mod tests {
     fn a_wire_let_go_on_empty_canvas_is_offered_only_the_boxes_that_take_what_it_carries() {
         let defs = Boxes::builtin().defs;
         let shape = image();
-        let names = |from: Option<Option<&Shape>>| offered(&defs, from, None).into_iter().map(|e| e.0.id()).collect::<Vec<_>>();
+        let names = |from: Option<Option<&Shape>>| offered(&defs, from, None, &|_| true).into_iter().map(|e| e.0.id()).collect::<Vec<_>>();
         // An image: every box takes it, the Mix and Maths among them.
         let all = names(Some(Some(&shape)));
         assert_eq!(all.len(), defs.iter().filter(|d| d.as_filter().is_none_or(|f| f.offered())).filter(|d| d.inputs().first().is_none_or(|i| i.kind == DataKind::Image)).count());
@@ -223,7 +237,7 @@ mod tests {
     fn the_menu_holds_every_box_and_greys_the_ones_the_image_cannot_take() {
         let defs = Boxes::builtin().defs;
         let shape = image();
-        let all = offered(&defs, None, Some(&shape));
+        let all = offered(&defs, None, Some(&shape), &|_| true);
         assert_eq!(all.len(), defs.iter().filter(|d| d.id() != "channel_mix").count());
         // The same image, as a filter's own check sees it.
         for (d, on) in &all {
@@ -231,6 +245,12 @@ mod tests {
             let want = if d.id() == "frames" { false } else { d.as_filter().is_none_or(|f| f.available(&ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() })) };
             assert_eq!(*on, want, "{}", d.id());
         }
+        // With no scan or spectrum image on the line, the boxes that take one are not in the menu.
+        let only_images = offered(&defs, None, Some(&shape), &|_| false);
+        assert!(!only_images.is_empty() && only_images.iter().all(|e| takes_in(&e.0).is_none_or(|i| i.kind == DataKind::Image)));
+        assert!(!only_images.iter().any(|e| e.0.group() == "4D"));
+        let scans = offered(&defs, None, Some(&shape), &|k| k == DataKind::FourD);
+        assert!(scans.iter().any(|e| e.0.id() == "fourd_pca") && !scans.iter().any(|e| e.0.group() == "Spectrum"));
         // The groups are the boxes' own, in the order the boxes are.
         let groups: Vec<&str> = all.iter().map(|e| e.0.group()).collect();
         assert_eq!(groups.last(), Some(&"Output"));

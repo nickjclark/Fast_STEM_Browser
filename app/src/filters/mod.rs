@@ -18,6 +18,7 @@ use crate::{Args, picture::view};
 mod canvas;
 pub(crate) mod asking;
 pub(crate) mod follow;
+mod box_run;
 mod box_settings;
 mod bragg_ui;
 mod controls;
@@ -46,7 +47,7 @@ pub(crate) mod tool_plots;
 mod layer_tools;
 pub(crate) mod layer_views;
 
-use asking::{Asking, Profiles, ScanNow, Sent, Source};
+use asking::{Asking, CompNow, Profiles, ScanNow, Sent, Source};
 
 /// Which of a layer's settings to draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,6 +183,15 @@ pub struct LayerPanel {
     /// What the engine last sent for the scan or spectrum image the picture area draws its own
     /// pane of, for the file on screen.
     scan_now: Option<ScanNow>,
+    /// The components of the PCA or NMF box that is the 4D view's tool, as the engine last sent them.
+    comp_now: Option<CompNow>,
+    /// The box that finds components, and the one of them the picture and the pattern show.
+    comp: (BoxId, usize),
+    /// Boxes that run on Run, not filters', to start at the next chance.
+    box_run: HashSet<BoxId>,
+    /// Boxes whose guess is awaited, with their file and the count of guesses asked for: what it finds goes to
+    /// their settings once it has run.
+    guessing: HashMap<BoxId, (u64, u64)>,
     /// What the last request sent to the engine was identified by.
     last_asked: u64,
     /// What the last finished result taken answered.
@@ -343,6 +353,10 @@ impl LayerPanel {
             looked: HashMap::new(),
             first_rows: Vec::new(),
             scan_now: None,
+            comp_now: None,
+            comp: (BoxId(0), 0),
+            box_run: HashSet::new(),
+            guessing: HashMap::new(),
             last_asked: 0,
             answered: None,
             convergence: HashMap::new(),

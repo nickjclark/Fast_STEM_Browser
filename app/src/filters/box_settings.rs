@@ -9,7 +9,7 @@ use eframe::egui::{self, Rect, RichText};
 use fsb_engine::graph::{BoxDef, BoxId, Feed, InRef, OutRef, What};
 use fsb_engine::layers::{ImageInfo, Kind, ParamDef, Params};
 
-use super::controls::{auto_control, choice_control, flags_control, num_control, typed_control, wire_control};
+use super::controls::{auto_control, choice_control, flags_control, in_cell, num_control, typed_control, wire_control};
 use super::graph_face::feeds_of;
 use super::{LayerPanel, Touched};
 use crate::style::Pal;
@@ -81,26 +81,60 @@ impl LayerPanel {
     /// the box's own settings, changed as they are.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn box_controls(&mut self, ui: &mut egui::Ui, p: &Pal, file: u64, id: u64, def: &Arc<dyn BoxDef>, feeds: &[Vec<Feed>], vals: &mut Params) -> Touched {
+        self.box_controls_in(ui, p, file, id, def, feeds, vals, false)
+    }
+
+    /// The settings bar of a box that has one and is not a detector: the box's settings side by side.
+    pub(crate) fn bar_controls(&mut self, ui: &mut egui::Ui, p: &Pal, file: u64, id: u64) {
+        let Some(PlainBox { def, mut vals, feeds }) = self.plain_box(file, id) else { return };
+        ui.label(RichText::new(def.name()).size(12.5).strong().color(p.text));
+        ui.add_space(4.0);
+        self.box_controls_in(ui, p, file, id, &def, &feeds, &mut vals, true);
+    }
+
+    /// [`LayerPanel::box_controls`]; with `bar` each setting has a cell of its own, wrapping.
+    #[allow(clippy::too_many_arguments)]
+    fn box_controls_in(&mut self, ui: &mut egui::Ui, p: &Pal, file: u64, id: u64, def: &Arc<dyn BoxDef>, feeds: &[Vec<Feed>], vals: &mut Params, bar: bool) -> Touched {
         let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
         let place = |r: Rect| to_global.map_or(r, |t| t * r);
         let info = feeds.iter().flatten().find_map(|f| if let fsb_engine::graph::Shape::Image { info, .. } = &f.shape { Some(info.clone()) } else { None }).unwrap_or_else(ImageInfo::default);
         let mut own = Touched::default();
         let defs = def.params(feeds);
-        for (pi, d) in defs.iter().enumerate().take(vals.len()) {
-            if d.show_if.is_some_and(|(c, allowed)| !allowed.contains(&vals[c].choice())) {
-                continue;
+        // In the bar, Run and what goes with it come first, where a scrolled bar still shows them.
+        if bar {
+            own |= self.box_run_controls(ui, p, file, id, def, vals);
+        }
+        let mut cells = |ui: &mut egui::Ui, this: &mut Self| {
+            for (pi, d) in defs.iter().enumerate().take(vals.len()) {
+                if d.show_if.is_some_and(|(c, allowed)| !allowed.contains(&vals[c].choice())) {
+                    continue;
+                }
+                let found = this.found_by_run(id, pi);
+                let top = ui.cursor().min;
+                own |= in_cell(ui, bar, |ui| {
+                    let note = |r: Rect| this.note_rect(format_args!("box_slider:{id}:{pi}"), place(r));
+                    match &d.kind {
+                        Kind::Num { .. } => num_control(ui, p, d, &mut vals[pi], &info, &mut |_, r| note(r.rect)),
+                        Kind::Auto { .. } => auto_control(ui, p, d, &mut vals[pi], &info, found, true, &|_| None, &mut |_, r| note(r.rect)),
+                        Kind::Choice(_) => choice_control(ui, p, d, &mut vals[pi]),
+                        Kind::Flags(_) => flags_control(ui, p, d, &mut vals[pi]),
+                        Kind::Typed { .. } => typed_control(ui, p, d, &mut vals[pi]),
+                        _ => Touched::default(),
+                    }
+                });
+                this.note_rect(format_args!("box_setting:{id}:{pi}"), place(Rect::from_min_max(top, egui::pos2(ui.min_rect().right(), ui.cursor().min.y))));
             }
-            let note = |r: Rect| self.note_rect(format_args!("box_slider:{id}:{pi}"), place(r));
-            let top = ui.cursor().min;
-            own |= match &d.kind {
-                Kind::Num { .. } => num_control(ui, p, d, &mut vals[pi], &info, &mut |_, r| note(r.rect)),
-                Kind::Auto { .. } => auto_control(ui, p, d, &mut vals[pi], &info, None, true, &|_| None, &mut |_, r| note(r.rect)),
-                Kind::Choice(_) => choice_control(ui, p, d, &mut vals[pi]),
-                Kind::Flags(_) => flags_control(ui, p, d, &mut vals[pi]),
-                Kind::Typed { .. } => typed_control(ui, p, d, &mut vals[pi]),
-                _ => Touched::default(),
-            };
-            self.note_rect(format_args!("box_setting:{id}:{pi}"), place(Rect::from_min_max(top, egui::pos2(ui.min_rect().right(), ui.cursor().min.y))));
+        };
+        if bar {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(20.0, 10.0);
+                cells(ui, self);
+            });
+        } else {
+            cells(ui, self);
+        }
+        if !bar {
+            own |= self.box_run_controls(ui, p, file, id, def, vals);
         }
         // A line for each wire.
         let mut t = own;
