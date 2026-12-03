@@ -452,7 +452,161 @@ fn steps() -> Vec<Act> {
     v.extend(undo_redo("Undo takes it out of the wire", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).is_empty(), "Redo puts it in again", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).len() == 1));
     v.extend(opened_boxes());
     v.extend(compared_boxes());
+    v.extend(grouped_boxes());
+    v.extend(edited_box());
     v.push(Wait(10));
+    v
+}
+
+/// A click with Shift held, at `p`.
+fn shift_click(p: Pos2) -> Vec<Vec<egui::Event>> {
+    let b = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+    vec![vec![egui::Event::PointerMoved(p)], vec![egui::Event::PointerMoved(p)], vec![egui::Event::ModifiersChanged(Modifiers::SHIFT), b(true)], vec![b(false)], vec![egui::Event::ModifiersChanged(Modifiers::NONE)]]
+}
+
+/// A drag from `a` to `b` with Shift held.
+fn shift_drag(a: Pos2, b: Pos2) -> Vec<Vec<egui::Event>> {
+    let mut v = vec![vec![egui::Event::PointerMoved(a)], vec![egui::Event::ModifiersChanged(Modifiers::SHIFT), egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT }]];
+    for k in 1..=10 {
+        v.push(vec![egui::Event::PointerMoved(a + (b - a) * (k as f32 / 10.0))]);
+    }
+    v.push(vec![egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT }]);
+    v.push(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+    v
+}
+
+/// The boxes selected together, by number, sorted.
+fn together(a: &App) -> Vec<u64> {
+    let mut v = a.layers.boxes_selected().iter().map(|b| b.0).collect::<Vec<_>>();
+    v.sort_unstable();
+    v
+}
+
+fn sorted(ids: &[Option<BoxId>]) -> Vec<u64> {
+    let mut v: Vec<u64> = ids.iter().flatten().map(|b| b.0).collect();
+    v.sort_unstable();
+    v
+}
+
+fn place_of(a: &App, id: Option<BoxId>) -> [f32; 2] {
+    graph(a).and_then(|g| g.node(id?)).map_or([0.0, 0.0], |n| n.pos)
+}
+
+/// Several boxes selected together: Shift+click, or Shift and a rectangle; they move together,
+/// are deleted together and are copied, pasted and duplicated, each one step of Undo.
+fn grouped_boxes() -> Vec<Act> {
+    let mut v = vec![
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            a.layers.canvas.fit(file);
+            vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(15), Events(shift_click(box_rect(find(a, "median")).center())), Wait(20)]
+        }),
+        Check("Shift+click adds a box to the one selected", |a, _| together(a) == sorted(&[find(a, "gauss"), find(a, "median")])),
+        Check("and the picture is of the box clicked last", |a, _| a.layers.selection() == vec![find(a, "median").map_or(0, |b| b.0)]),
+        Check("and with several selected there is no settings bar", |a, _| !a.settings_bar_wanted()),
+        Plan(|a, s| {
+            let (g, m) = (place_of(a, find(a, "gauss")), place_of(a, find(a, "median")));
+            s.insert("places", vec![g[0], g[1], m[0], m[1]]);
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
+            let p = box_rect(find(a, "median")).center();
+            vec![Events(pull(p, p + Vec2::new(0.0, 60.0), false)), Wait(20)]
+        }),
+        Check("dragging one of them moves both, by the same", |a, s| {
+            let (g, m) = (place_of(a, find(a, "gauss")), place_of(a, find(a, "median")));
+            let before = s.get("places").cloned().unwrap_or_default();
+            before.len() == 4 && (g[1] - before[1]) > 5.0 && ((g[1] - before[1]) - (m[1] - before[3])).abs() < 0.01 && (g[0] - before[0]).abs() < 0.01 && (m[0] - before[2]).abs() < 0.01
+        }),
+        Check("and they are still selected together", |a, _| together(a).len() == 2),
+    ];
+    v.extend(undo_redo(
+        "one Undo puts both back",
+        |a, s| {
+            let (g, m) = (place_of(a, find(a, "gauss")), place_of(a, find(a, "median")));
+            s.get("places").is_some_and(|b| (g[1] - b[1]).abs() < 0.01 && (m[1] - b[3]).abs() < 0.01)
+        },
+        "Redo moves both again",
+        |a, s| {
+            let (g, m) = (place_of(a, find(a, "gauss")), place_of(a, find(a, "median")));
+            s.get("places").is_some_and(|b| (g[1] - b[1]) > 5.0 && (m[1] - b[3]) > 5.0)
+        },
+    ));
+    v.extend([
+        Events(key(egui::Key::Escape, false)),
+        Wait(10),
+        Check("Esc goes back to the box clicked last", |a, _| a.layers.group().is_empty() && a.layers.selection() == vec![find(a, "median").map_or(0, |b| b.0)]),
+        // A rectangle with Shift round two boxes.
+        Plan(|a, _| {
+            let (g, m) = (box_rect(find(a, "gauss")), box_rect(find(a, "median")));
+            let all = g.union(m).expand(8.0);
+            vec![Events(shift_drag(all.left_top(), all.right_bottom())), Wait(20)]
+        }),
+        Check("Shift and a rectangle on empty canvas selects the boxes it touches", |a, _| {
+            let g = together(a);
+            g.contains(&find(a, "gauss").map_or(0, |b| b.0)) && g.contains(&find(a, "median").map_or(0, |b| b.0)) && g.len() >= 2
+        }),
+        Check("and pans nothing", |a, s| s.get("places").is_some() && a.layers.canvas.view_of(a.layers.source.as_ref().map_or(0, |x| x.id.0)).is_some()),
+        Plan(|a, s| {
+            let others = together(a).iter().filter(|b| Some(**b) != file_box(a).map(|f| f.0)).count();
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32, others as f32]);
+            vec![Events(key(egui::Key::Delete, false)), Wait(25)]
+        }),
+        Check("Delete removes every box selected, but not the file's", |a, s| s.get("count").is_some_and(|c| box_count(a) as f32 == c[0] - c[2]) && file_box(a).is_some() && find(a, "gauss").is_none()),
+    ]);
+    v.extend([
+        Wait(12),
+        Events(key(egui::Key::Z, true)),
+        Wait(15),
+        Check("one Undo brings all of them back", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32 && c[1] == wire_count(a) as f32) && find(a, "gauss").is_some()),
+        // Each of the two reads the file's channel.
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            let channel = a.layers.channel_keys(file).first().cloned().unwrap_or_default();
+            let from = file_box(a).map(|f| OutRef::new(f, &channel));
+            for id in [find(a, "gauss"), find(a, "median")].into_iter().flatten() {
+                if let (Some(from), Some(r)) = (from.clone(), a.layers.recipes.get_mut(&file)) {
+                    r.edit(|g| drop(g.connect(from, fsb_engine::graph::DataKind::Image, InRef { node: id, input: FilterBox::IMAGE })));
+                }
+            }
+            a.layers.dirty = true;
+            vec![Wait(20)]
+        }),
+        Plan(|a, s| {
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
+            vec![Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(15), Events(key(egui::Key::D, true)), Wait(25)]
+        }),
+        Check("Ctrl+D makes a copy of the box, wired from what the first read", |a, s| {
+            let c = s.get("count").cloned().unwrap_or_default();
+            let copy = find_last(a, "gauss");
+            box_count(a) as f32 == c[0] + 1.0 && wire_count(a) as f32 == c[1] + 1.0 && copy != find(a, "gauss") && feeds(a, copy, FilterBox::IMAGE) == feeds(a, find(a, "gauss"), FilterBox::IMAGE)
+        }),
+        Check("a little down and right of the first", |a, _| {
+            let (p, q) = (place_of(a, find(a, "gauss")), place_of(a, find_last(a, "gauss")));
+            (q[0] - p[0] - 40.0).abs() < 0.01 && (q[1] - p[1] - 40.0).abs() < 0.01
+        }),
+        Check("and it is the one selected", |a, _| a.layers.selection() == vec![find_last(a, "gauss").map_or(0, |b| b.0)]),
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            a.layers.canvas.fit(file);
+            vec![Wait(20), Events(ctrl_click(box_rect(find(a, "gauss")).left_top() + Vec2::new(12.0, 8.0))), Wait(25)]
+        }),
+        Check("Ctrl+click on the first compares the two", |a, _| a.layers.comparing_pair() && probe_of(a).is_some_and(|p| p.0.node == find_last(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "gauss").unwrap_or(BoxId(0)))),
+    ]);
+    v.extend(undo_redo("one Undo takes the copy away", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32 && c[1] == wire_count(a) as f32), "Redo brings it back", |a, s| s.get("count").is_some_and(|c| c[0] + 1.0 == box_count(a) as f32)));
+    // Copy and paste two joined boxes.
+    v.extend([
+        Plan(|a, s| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            a.layers.canvas.fit(file);
+            s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
+            vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(15), Events(shift_click(box_rect(find(a, "median")).center())), Wait(15), Events(key(egui::Key::C, true)), Wait(5), Events(key(egui::Key::V, true)), Wait(25)]
+        }),
+        Check("Ctrl+C and Ctrl+V paste both, each with the wire it had", |a, s| {
+            let c = s.get("count").cloned().unwrap_or_default();
+            box_count(a) as f32 == c[0] + 2.0 && wire_count(a) as f32 == c[1] + 2.0
+        }),
+        Check("and the pasted boxes are the ones selected", |a, _| together(a).len() == 2 && !together(a).contains(&find(a, "median").map_or(0, |b| b.0))),
+    ]);
+    v.extend(undo_redo("one Undo takes both away", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32), "Redo brings them back", |a, s| s.get("count").is_some_and(|c| c[0] + 2.0 == box_count(a) as f32)));
     v
 }
 
@@ -764,4 +918,44 @@ impl App {
             }
         }
     }
+}
+
+/// A filter's tool beside the picture of another box: a Crop reading the channel, a Median selected;
+/// Edit on the Crop brings its input and rectangle beside the Median's picture, and the selection
+/// stays.
+fn edited_box() -> Vec<Act> {
+    vec![
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            let channel = a.layers.channel_keys(file).first().cloned().unwrap_or_default();
+            let def = fsb_engine::graph::Boxes::builtin().get("crop").expect("a Crop box");
+            let node = Node::new(What::Box(def.clone()), def.params(&[]).into_iter().map(|d| d.default).collect());
+            let id = node.id;
+            if let (Some(f), Some(r)) = (file_box(a), a.layers.recipes.get_mut(&file)) {
+                r.edit(|g| {
+                    g.add(node);
+                    drop(g.connect(OutRef::new(f, &channel), fsb_engine::graph::DataKind::Image, InRef { node: id, input: FilterBox::IMAGE }));
+                });
+            }
+            a.layers.canvas.fit(file);
+            a.layers.dirty = true;
+            vec![Wait(30)]
+        }),
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            if let Some(c) = find(a, "crop") {
+                a.layers.set_open(file, c.0, true);
+            }
+            vec![Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(30)]
+        }),
+        Check("the Crop opened out has an Edit rectangle button", |a, _| places::get(&format!("edit{}", find(a, "crop").map_or(0, |b| b.0))).is_some()),
+        Plan(|a, s| {
+            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            vec![Events(click_events_stay(pos(&format!("edit{}", find(a, "crop").map_or(0, |b| b.0))))), Wait(30)]
+        }),
+        Check("pressing it brings the Crop's tool in hand and leaves the selection", |a, s| a.layers.in_hand() == find(a, "crop").map(|b| b.0) && s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Check("the Crop's input is beside the picture of the selected box", |a, _| probe_of(a).is_some_and(|p| Some(p.0.node) == file_box(a) && p.1.node == find(a, "sobel").unwrap_or(BoxId(0)))),
+        Plan(|a, _| vec![Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(20)]),
+        Check("the next click on a box ends it", |a, _| a.layers.in_hand() == a.layers.selected_one()),
+    ]
 }

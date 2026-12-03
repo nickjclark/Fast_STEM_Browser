@@ -174,6 +174,14 @@ pub struct LayerPanel {
     several: Vec<u64>,
     /// Where a Shift-click extends from.
     anchor: Option<u64>,
+    /// The boxes selected together on the canvas, the one clicked last among them (the picture is
+    /// of that one); empty unless there are two or more. Boxes only, the file's included.
+    group: Vec<u64>,
+    /// The box whose tool is beside the picture without it being selected (its Edit button was
+    /// pressed): the settings bar and the tools are its, the picture stays on the selection.
+    edit: Option<u64>,
+    /// The boxes copied on the canvas, for pasting in this file or another's.
+    clip: Option<fsb_engine::graph::Clip>,
     /// The output Ctrl+click picked as the second of a comparison with the one selected.
     second: Option<OutRef>,
     /// The Original row is selected: the file's own image is on screen.
@@ -305,6 +313,9 @@ impl LayerPanel {
             selected: None,
             several: Vec::new(),
             anchor: None,
+            group: Vec::new(),
+            edit: None,
+            clip: None,
             second: None,
             original: false,
             shifted: false,
@@ -347,7 +358,43 @@ impl LayerPanel {
 
     /// The one selected layer.
     pub fn selected_one(&self) -> Option<u64> {
-        self.selected
+        self.solo()
+    }
+
+    /// The selected layer when it is the only box selected: its settings bar, tools and views.
+    pub(crate) fn solo(&self) -> Option<u64> {
+        self.selected.filter(|_| self.group.is_empty())
+    }
+
+    /// The box the settings bar and the tools are for: the one whose Edit was pressed, else the
+    /// one selected.
+    pub(crate) fn in_hand(&self) -> Option<u64> {
+        self.edit.or_else(|| self.solo())
+    }
+
+    /// Brings a box's tool beside the picture (or puts it away with None). Until another box or
+    /// row is clicked.
+    pub(crate) fn set_edit(&mut self, id: Option<u64>) {
+        self.edit = id;
+        self.dirty = true;
+    }
+
+    /// The boxes selected together on the canvas, the last one clicked among them; none when one
+    /// or no box is selected.
+    pub(crate) fn group(&self) -> &[u64] {
+        &self.group
+    }
+
+    /// Selects these boxes together. The picture is of the selected layer, which must be the
+    /// one clicked last; fewer than two make no group.
+    pub(crate) fn set_group(&mut self, ids: Vec<u64>) {
+        let any = self.selected.is_some() || self.original;
+        self.group = if any && ids.len() > 1 { ids } else { Vec::new() };
+    }
+
+    /// Back to the one clicked last: the others are no longer selected.
+    pub(crate) fn clear_group(&mut self) {
+        self.group.clear();
     }
 
     /// Layer `id`'s row has its settings open in the list, which is its box opened out on the canvas.
@@ -387,6 +434,8 @@ impl LayerPanel {
     /// the start and the scripted checks.
     pub(crate) fn select_quietly(&mut self, id: u64) {
         self.selected = Some(id);
+        self.group.clear();
+        self.edit = None;
         self.open_here(id);
     }
 
@@ -432,6 +481,8 @@ impl LayerPanel {
     }
 
     fn select_ids(&mut self, mut ids: Vec<u64>) {
+        self.group.clear();
+        self.edit = None;
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
         }
@@ -485,6 +536,17 @@ impl LayerPanel {
         if let Some(probe) = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s)).and_then(|a| self.pair_probe(&a)) {
             return Some(probe);
         }
+        // The tool of a box that is not the selected one: its input on the FFT beside the picture
+        // of the selection.
+        if let Some(edit) = self.edit.filter(|e| self.solo() != Some(*e)) {
+            let a = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s));
+            let has_pane = self.fft_beside() || self.box_at(file.0, edit).is_some_and(|o| filter_ui::of(o.filter.as_ref()).is_some_and(|x| x.edit.is_some()));
+            if let Some(a) = a.filter(|_| has_pane) {
+                let before = a.input_of(edit)?;
+                let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.lead().clone());
+                return Some(Probe { from_file: a.is_own(&before), before, after });
+            }
+        }
         // As layers, a "With" says the level its wire comes from.
         let layers = self.as_layers(file);
         let sel = self.selection();
@@ -510,13 +572,16 @@ impl LayerPanel {
 
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
-        let Some(id) = self.selected.filter(|_| self.second.is_none()) else { return false };
+        if let Some(file) = self.edit.and(self.source.as_ref()).map(|s| s.id.0) {
+            return self.edit.and_then(|id| self.box_at(file, id)).is_some_and(|o| o.filter.fft_beside());
+        }
+        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return false };
         self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
     }
 
     /// The views of the one selected layer's own.
     pub fn layer_views(&self) -> &'static [LayerView] {
-        let Some(id) = self.selected.filter(|_| self.second.is_none()) else { return &[] };
+        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return &[] };
         self.active_rows().iter().find(|l| l.id == id).map_or(&[], |l| l.filter.views())
     }
 
@@ -633,7 +698,7 @@ impl LayerPanel {
     /// The corners of what the selected layer keeps of its input (a crop, a rotate), in its
     /// input's pixels, if it changes the size and `at`, the version on screen, is its input.
     pub fn kept_outline(&self, at: &ImageInfo) -> Option<Vec<[f64; 2]>> {
-        let id = self.selected?;
+        let id = self.in_hand()?;
         let a = self.asking(self.source.as_ref()?)?;
         // A row switched off has no place among the list's points.
         let out = a.points.iter().find(|o| o.node == BoxId(id))?;
@@ -1028,6 +1093,55 @@ mod tests {
             assert!(p.row_open(a));
             p.remove_row((4, 0), b);
             assert!(!p.row_open(b) && p.row_open(a));
+        }
+
+        #[test]
+        fn boxes_selected_together_have_the_one_clicked_last_for_the_picture_and_no_tools_of_their_own() {
+            let (mut p, _) = panel(5);
+            let a = add(&mut p, 5, Arc::new(Bin), None);
+            let b = add(&mut p, 5, Arc::new(Crop), None);
+            p.set_selection(vec![b]);
+            // One selected is no group.
+            p.set_group(vec![b]);
+            assert!(p.group().is_empty() && p.solo() == Some(b));
+            p.set_group(vec![a, b]);
+            assert_eq!((p.group().to_vec(), p.selection(), p.solo(), p.selected_one()), (vec![a, b], vec![b], None, None));
+            // Another selection, or Esc, goes back to the one.
+            p.clear_group();
+            assert_eq!((p.selection(), p.solo()), (vec![b], Some(b)));
+            p.set_group(vec![a, b]);
+            p.set_selection(vec![a]);
+            assert!(p.group().is_empty());
+            // Nothing selected, no group.
+            p.deselect();
+            p.set_group(vec![a, b]);
+            assert!(p.group().is_empty());
+        }
+
+        #[test]
+        fn the_box_in_hand_is_the_one_edited_else_the_one_selected_and_a_selection_ends_the_edit() {
+            let (mut p, _) = panel(6);
+            let a = add(&mut p, 6, Arc::new(Bin), None);
+            let b = add(&mut p, 6, Arc::new(Crop), None);
+            p.set_selection(vec![b]);
+            assert_eq!(p.in_hand(), Some(b));
+            p.set_edit(Some(a));
+            assert_eq!((p.in_hand(), p.selection()), (Some(a), vec![b]));
+            // The same box clicked again, another, or nothing: the edit ends.
+            p.set_selection(vec![b]);
+            assert_eq!(p.in_hand(), Some(b));
+            p.set_edit(Some(a));
+            p.set_selection(vec![a]);
+            assert_eq!(p.in_hand(), Some(a));
+            p.set_edit(Some(b));
+            p.deselect();
+            assert_eq!(p.in_hand(), None);
+            // Several selected together: the edit still brings a tool.
+            p.set_selection(vec![b]);
+            p.set_group(vec![a, b]);
+            assert_eq!(p.in_hand(), None);
+            p.set_edit(Some(a));
+            assert_eq!(p.in_hand(), Some(a));
         }
 
         #[test]

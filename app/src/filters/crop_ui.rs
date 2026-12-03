@@ -10,7 +10,7 @@ use super::Touched;
 use crate::App;
 use crate::tools::overlays::ImagePane;
 
-pub(super) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(App::crop_input), ..FilterUi::NONE };
+pub(super) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(App::crop_input), edit: Some("Edit rectangle"), ..FilterUi::NONE };
 
 /// The rectangle between two points of an image `w` x `h`, out to whole pixels and kept inside
 /// it: left, top, width and height. `None` if it is less than two pixels either way.

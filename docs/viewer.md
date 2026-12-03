@@ -69,7 +69,8 @@ Keys:
 |---|---|
 | ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT, Divider, Blink), stopping at the ends |
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
-| Esc | Close a menu, or deselect the filters and go back to browsing |
+| Esc | Close a menu, or deselect the filters and go back to browsing (with several boxes selected, back to the one clicked last) |
+| Ctrl+C, Ctrl+V, Ctrl+D | On the Graph with the pointer over it: copy, paste and duplicate the selected boxes |
 | Home, End, Page Up, Page Down | Jump |
 | Ctrl+S | Save |
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo the last change to what is on screen, and say what was undone in the status line for a few seconds ("Undo: Gaussian blur, Sigma"). A file with lines: this channel's line, its measurements, a pixel size set by hand (and whether it is for all images like it). A file with a graph: the whole graph, the file's measurements and its pixel size. Undo past the step that made the graph gives the lines back, and Redo goes forward again, until you change the lines. Moving boxes and Tidy are steps (moves one after another are one); showing a box's picture or settings is not. Undo never changes the file, and the picture keeps showing what it shows unless that box is gone. Each image keeps its own history until the viewer closes, 200 steps; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
@@ -311,6 +312,23 @@ The **Compare** box (Add menu, group Combine) takes **A** and **B**. Click it an
 and B as it shows two boxes Ctrl+clicked, opening on Split image. Its **Difference** output, A minus
 B, is an image like any other: wire it on, save it, look at it. With B not wired it says "Not wired";
 two images of different sizes say "sizes differ". Shift+click still takes the rows between.
+
+**Several boxes.** On the Graph, Shift+click adds a box to the ones selected (Shift+click a selected box
+to drop it), and Shift with a rectangle dragged on empty canvas selects every box it touches. The picture
+stays on the box clicked last, which has the strong outline; the others have a thinner one, and there is no
+settings bar. Drag any of them and all move together; Delete removes every one (each joins its
+neighbours as one box does; the file's box stays); Ctrl+C copies them with the wires between them,
+Ctrl+V pastes them at the pointer, and Ctrl+D copies and pastes them a little down and right. A wire that came
+into a copied box from outside is made again on the copy if what it read is in the file: a copy of a
+box reads what the first one read, so duplicating a box on a line makes a branch ("try another setting":
+duplicate, change it, Ctrl+click the two). Pasting in another file's canvas wires a copy that read a channel to
+the channel of that name. Each of these is one step of Undo. Esc goes back to the one clicked last.
+
+**A filter's tool beside the picture.** A box (or list row) opened out whose filter has a tool or a plot
+has a button that says what it opens: **Edit circles**, **Edit rectangle**, **Edit spots** or **Plot**.
+Press it and the filter's settings bar comes under the picture and its tool beside it (the FFT of its
+input with the circles or spots, or its input with the rectangle), while the picture stays on the
+selected box. Clicking any box or row ends it. A selected filter shows its tool as before, without the button.
 
 The original never stands in for a result that hasn't arrived. The label on each picture says when
 it is still working, is a quick preview, is still the previous result, or when a slow filter hasn't
@@ -1357,7 +1375,7 @@ changed.
     from an input that has no wire back to an output to make a wire the other way. Drag a wire
     off its input to move it to another input; let go on empty canvas to remove it. Click a wire
     and press Delete, or right-click it, to remove it; right-click an input to remove its wire,
-    or an output to remove all its wires. Delete with a box selected deletes the box. An input
+    or an output to remove all its wires. Delete with boxes selected deletes them. An input
     that takes many wires (Mix) always shows one free dot below its wires: a wire let go on the
     box's input area goes there, and dragging a wire's dot up or down among the dots changes
     the order. Each change is one step of Undo and Redo. A box whose wire comes from a channel the

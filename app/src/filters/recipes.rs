@@ -633,6 +633,35 @@ impl LayerPanel {
         }
     }
 
+    /// Puts boxes of the file's graph at their places together, as a drag of several does. Not a
+    /// change to the filters.
+    pub(crate) fn move_boxes(&mut self, file: u64, to: &[(u64, [f32; 2])]) {
+        if let Some(r) = self.recipes.get_mut(&file) {
+            r.arrange(|g| to.iter().for_each(|(id, pos)| g.set_pos(BoxId(*id), *pos)));
+        }
+    }
+
+    /// Copies boxes of the file's graph, with the wires between them, for pasting in this file or
+    /// another. Nothing is copied from none.
+    pub(crate) fn copy_boxes(&mut self, file: u64, ids: &[BoxId]) {
+        let Some(clip) = self.recipes.get(&file).map(|r| r.graph().copy_of(ids)).filter(|c| !c.is_empty()) else { return };
+        self.clip = Some(clip);
+    }
+
+    /// Pastes boxes copied ([`Recipe::paste`]) in the file's graph, where each channel's end
+    /// settles as it does for any wire made on the canvas. Gives the new boxes.
+    pub(crate) fn paste_boxes(&mut self, file: u64, clip: &fsb_engine::graph::Clip, at: [f32; 2]) -> Vec<BoxId> {
+        let keys = self.keys.get(&file).cloned().unwrap_or_default();
+        let Some(r) = self.recipes.get_mut(&file) else { return Vec::new() };
+        let made = r.paste(clip, at, &keys);
+        if !made.is_empty() {
+            r.settle_ends();
+            r.keep_arranged();
+            self.dirty = true;
+        }
+        made
+    }
+
     /// Sets how much of a box is drawn on the canvas (`Node::size`). Not a change to the filters.
     pub(crate) fn set_box_size(&mut self, file: u64, id: u64, size: u8) {
         if let Some(r) = self.recipes.get_mut(&file) {

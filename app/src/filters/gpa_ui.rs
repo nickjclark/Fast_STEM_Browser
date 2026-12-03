@@ -141,6 +141,7 @@ fn refit(map: &fsb_engine::lattice::FftMap, g: [[f64; 2]; 2]) -> Result<[[f64; 2
 /// The window's extras for Strain (GPA).
 pub(super) const FILTER_UI: FilterUi = FilterUi {
     id: "gpa",
+    edit: Some("Edit spots"),
     every_frame: Some(App::gpa_follow),
     step: Some(App::gpa_step),
     rows: Some(App::gpa_rows),

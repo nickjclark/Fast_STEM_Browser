@@ -10,6 +10,9 @@ use eframe::egui::{self, Rect};
 
 use super::canvas::{BoxLook, CanvasEvent, CanvasInput, box_size, port_counts};
 use super::{OPEN, ORIGINAL};
+
+/// How far right and down a duplicate is put from the boxes it is a copy of.
+const DUPLICATE_STEP: f32 = 40.0;
 use crate::routing::ArrowsOn;
 use crate::App;
 
@@ -65,6 +68,21 @@ impl super::LayerPanel {
     pub(crate) fn wire_in_hand(&self) -> bool {
         self.canvas.wire_in_hand()
     }
+
+    /// Every box selected on the canvas: those selected together, or the one (the file's box when
+    /// the Original row is).
+    pub(crate) fn boxes_selected(&self) -> Vec<BoxId> {
+        if !self.group.is_empty() {
+            return self.group.iter().map(|x| BoxId(*x)).collect();
+        }
+        let mut boxes: Vec<BoxId> = self.selection().into_iter().filter(|x| *x != ORIGINAL).map(BoxId).collect();
+        if self.original_selected() {
+            if let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)).filter(|a| a.starts_at_own() || a.start_apart) {
+                boxes.extend(a.points.first().map(|o| o.node));
+            }
+        }
+        boxes
+    }
 }
 
 impl App {
@@ -88,6 +106,7 @@ impl App {
             _ => None,
         }
         .unwrap_or_else(|| a.lead().clone());
+        let also: Vec<BoxId> = self.layers.group().iter().map(|x| BoxId(*x)).filter(|b| !selected.contains(b)).collect();
         let second = self.layers.second.clone();
         let name = src.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         self.layers.canvas_seen = ui.ctx().cumulative_frame_nr();
@@ -106,7 +125,7 @@ impl App {
                 return;
             };
             let summary = |id: BoxId| self.box_summary(file, id, &shapes);
-            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map };
+            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map };
             canvas.show(ui, &input, rect)
         };
         self.layers.canvas = canvas;
@@ -199,7 +218,7 @@ impl App {
     fn canvas_event(&mut self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], event: CanvasEvent) {
         let file = k.0;
         // A change to the wires or the boxes leaves the boxes where they are.
-        if matches!(event, CanvasEvent::Connect { .. } | CanvasEvent::Disconnect(..) | CanvasEvent::DisconnectOutput(_) | CanvasEvent::Reorder(..) | CanvasEvent::PutOn(..) | CanvasEvent::Delete(_)) {
+        if matches!(event, CanvasEvent::Connect { .. } | CanvasEvent::Disconnect(..) | CanvasEvent::DisconnectOutput(_) | CanvasEvent::Reorder(..) | CanvasEvent::PutOn(..) | CanvasEvent::Delete(_) | CanvasEvent::Paste(_) | CanvasEvent::Duplicate) {
             if let Some(r) = self.layers.recipes.get_mut(&file) {
                 r.keep_arranged();
             }
@@ -230,6 +249,44 @@ impl App {
                 }
             }
             CanvasEvent::Moved(id, pos) => self.layers.move_box(file, id.0, pos),
+            CanvasEvent::MovedAll(to) => self.layers.move_boxes(file, &to.iter().map(|(id, pos)| (id.0, *pos)).collect::<Vec<_>>()),
+            CanvasEvent::AddBox(id) => {
+                let mut all = self.layers.boxes_selected();
+                let added = match all.iter().position(|b| *b == id) {
+                    Some(i) => {
+                        all.remove(i);
+                        false
+                    }
+                    None => {
+                        all.push(id);
+                        true
+                    }
+                };
+                let lead = if added { Some(id) } else { all.last().copied() };
+                self.select_together(k, shapes, all, lead);
+            }
+            CanvasEvent::Boxes(all) => {
+                let is_file = |b: &BoxId| self.layers.recipes.get(&file).and_then(|r| r.graph().node(*b)).is_some_and(|n| matches!(n.what, What::File(_)));
+                let lead = all.iter().rev().find(|b| !is_file(b)).or(all.last()).copied();
+                self.select_together(k, shapes, all, lead);
+            }
+            CanvasEvent::Copy => {
+                let ids = self.layers.boxes_selected();
+                self.layers.copy_boxes(file, &ids);
+            }
+            CanvasEvent::Paste(at) => {
+                if let Some(clip) = self.layers.clip.clone() {
+                    let at = at.unwrap_or_else(|| [clip.corner()[0] + DUPLICATE_STEP, clip.corner()[1] + DUPLICATE_STEP]);
+                    self.paste_boxes(file, &clip, at);
+                }
+            }
+            CanvasEvent::Duplicate => {
+                let ids = self.layers.boxes_selected();
+                if let Some(clip) = self.layers.recipes.get(&file).map(|r| r.graph().copy_of(&ids)).filter(|c| !c.is_empty()) {
+                    let corner = clip.corner();
+                    self.paste_boxes(file, &clip, [corner[0] + DUPLICATE_STEP, corner[1] + DUPLICATE_STEP]);
+                }
+            }
             CanvasEvent::Size(id, size) => self.layers.set_box_size(file, id.0, size),
             // Boxes the user has placed stay in their columns; boxes the window placed are laid out again.
             CanvasEvent::Grew(id, by) => {
@@ -283,6 +340,40 @@ impl App {
             CanvasEvent::DisconnectOutput(from) => self.edit_wires(file, |g| g.disconnect_from(&from)),
             CanvasEvent::Reorder(to, place, new) => self.edit_wires(file, |g| g.reorder(to, place, new)),
         }
+    }
+
+    /// These boxes are selected together, the picture on `lead`, the one clicked last. One alone is
+    /// a plain click on it, none leave nothing selected.
+    fn select_together(&mut self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], all: Vec<BoxId>, lead: Option<BoxId>) {
+        self.layers.second = None;
+        match (all.as_slice(), lead) {
+            ([], _) | (_, None) => self.layers.deselect(),
+            ([one], _) => {
+                let out = self.box_output(k, shapes, *one);
+                self.look_at_output(k.0, out);
+            }
+            (_, Some(lead)) => {
+                let out = self.box_output(k, shapes, lead);
+                self.look_at_output(k.0, out);
+                self.layers.set_group(all.iter().map(|b| b.0).collect());
+            }
+        }
+    }
+
+    /// Pastes boxes in the file's graph with their top left at `at`, selects them (the picture on
+    /// the last) and works the file out again.
+    fn paste_boxes(&mut self, file: u64, clip: &fsb_engine::graph::Clip, at: [f32; 2]) {
+        let made = self.layers.paste_boxes(file, clip, at);
+        let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return };
+        let Some(lead) = made.last().and_then(|id| g.node(*id).map(|n| (id, n))).and_then(|(id, n)| match &n.what {
+            What::Box(def) => Some(OutRef { node: *id, output: def.leaves_by(&n.v) }),
+            What::File(_) => None,
+        }) else {
+            return;
+        };
+        self.layers.second = None;
+        self.look_at_output(file, Some(lead));
+        self.layers.set_group(made.iter().map(|b| b.0).collect());
     }
 
     /// The output a click on a box shows: its file's channel on screen, or the output its line
