@@ -81,6 +81,11 @@ fn reflect(i: i64, n: i64) -> usize {
 /// The network output for a whole h x w image (normalised units in and out). p: input pixels of one pass,
 /// from pass_pixels.
 pub fn network_output(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64) -> Vec<f32> {
+    network_output_stoppable(net, v, h, w, dev, p, &|| false).expect("never stopped")
+}
+
+/// As `network_output`, asking `stop` before each pass: when it says so, None.
+pub fn network_output_stoppable(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64, stop: &dyn Fn() -> bool) -> Option<Vec<f32>> {
     let (ctx, mult) = (net.context(), net.mult());
     let (hp, wp) = (h.div_ceil(mult) * mult, w.div_ceil(mult) * mult);
     let (fh, fw) = (hp + 2 * ctx, wp + 2 * ctx);
@@ -101,12 +106,14 @@ pub fn network_output(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: 
         for (d, &c) in row.iter_mut().zip(&rx) { *d = src[c]; }
     }
     let mut out = vec![0f32; h * w];
+    let mut stopped = false;
     passes(|| {
         let zp = Tensor::from_slice(&padded).view([1, 1, fh as i64, fw as i64]).to(dev);
         let o = Tensor::empty([1, 1, hp as i64, wp as i64], (Kind::Float, dev));
         let (wy, wx, c) = ((ty + 2 * ctx) as i64, (tx + 2 * ctx) as i64, ctx as i64);
         let ew = net.eval_weights();
         for chunk in wins.chunks(k) {
+            if stop() { stopped = true; return; }
             let parts: Vec<Tensor> = chunk.iter()
                 .map(|&(y, x)| zp.narrow(2, y as i64, wy).narrow(3, x as i64, wx)).collect();
             let x = Tensor::cat(&parts, 0);
@@ -121,7 +128,7 @@ pub fn network_output(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: 
         let y = o.narrow(2, 0, h as i64).narrow(3, 0, w as i64).to(Device::Cpu).contiguous();
         y.view([-1]).copy_data(&mut out, h * w);
     });
-    out
+    if stopped { None } else { Some(out) }
 }
 
 fn flipped(v: &[f32], h: usize, w: usize, fy: bool, fx: bool) -> Vec<f32> {
@@ -146,15 +153,20 @@ pub struct Render {
 
 /// The denoised h x w image in normalised units.
 pub fn render(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64, how: &Render) -> Vec<f32> {
+    render_stoppable(net, v, h, w, dev, p, how, &|| false).expect("never stopped")
+}
+
+/// As `render`, asking `stop` before each pass of the network: when it says so, None.
+pub fn render_stoppable(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64, how: &Render, stop: &dyn Fn() -> bool) -> Option<Vec<f32>> {
     let mut out = if how.average_flips {
         let mut acc = vec![0f32; h * w];
         for (fy, fx) in [(false, false), (false, true), (true, false), (true, true)] {
-            let o = network_output(net, &flipped(v, h, w, fy, fx), h, w, dev, p);
+            let o = network_output_stoppable(net, &flipped(v, h, w, fy, fx), h, w, dev, p, stop)?;
             for (a, b) in acc.iter_mut().zip(flipped(&o, h, w, fy, fx)) { *a += 0.25 * b; }
         }
         acc
     } else {
-        network_output(net, v, h, w, dev, p)
+        network_output_stoppable(net, v, h, w, dev, p, stop)?
     };
     if let Some((widths, nm)) = how.blur {
         gpu::full_float32(|| tch::no_grad(|| gpu::autocast(false, || {
@@ -165,5 +177,5 @@ pub fn render(net: &Net, v: &[f32], h: usize, w: usize, dev: Device, p: f64, how
             b.view([-1]).copy_data(&mut out, h * w);
         })));
     }
-    out
+    Some(out)
 }
