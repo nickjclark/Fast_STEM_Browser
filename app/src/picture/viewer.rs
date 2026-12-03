@@ -49,7 +49,8 @@ impl Viewer {
         }
     }
 
-    /// The box that reads the scan or spectrum image, if one does.
+    /// The box that reads the scan or spectrum image, if one does: what the view's own tools act on.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn tool(&self) -> Option<BoxId> {
         match self {
             Viewer::FourD { tool, .. } | Viewer::Spectrum { tool, .. } => *tool,

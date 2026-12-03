@@ -37,6 +37,11 @@ pub(super) struct Seconds {
     /// Files being read for a box that was already there (a graph put back).
     reading: Vec<(PathBuf, Task<Read>)>,
     adding: Vec<Adding>,
+    /// What each file the browser has been on gives besides its images: its 4D scan, its spectrum
+    /// images. By the file's key. A file that gives none has an empty list at once.
+    own: HashMap<u64, Outs>,
+    /// The files being read for that, by key.
+    own_reading: Vec<(u64, Task<Option<(u64, Outs)>>)>,
     /// Changes whenever `known` does: what was asked of the engine is asked again.
     pub(super) version: u64,
 }
@@ -44,6 +49,16 @@ pub(super) struct Seconds {
 /// What a file gives, read from disk. Takes as long as opening the file does.
 fn read_outputs(path: &Path) -> Outs {
     OnDisk::new().outputs(&FileId { key: 0, path: path.to_path_buf(), version: 0 })
+}
+
+/// A file that can hold a 4D scan or spectrum images, which the window's channels do not list.
+fn may_have_extras(path: &Path) -> bool {
+    fsb_engine::formats::of(path).is_some_and(|f| f.fourd() != fsb_engine::formats::FourD::No || f.spectra())
+}
+
+/// What a file gives besides its images, read from disk.
+fn read_extras(path: &Path) -> Outs {
+    read_outputs(path).into_iter().filter(|o| o.0.kind != DataKind::Image).collect()
 }
 
 impl Seconds {
@@ -58,6 +73,22 @@ impl Seconds {
                 _ => None,
             })
             .collect()
+    }
+
+    /// What the file with this key gives besides its images, once that is known.
+    pub(super) fn extras(&self, file: u64) -> &[(OutputDef, Shape)] {
+        self.own.get(&file).map_or(&[], |o| o.as_slice())
+    }
+
+    /// Whether what the file with this key gives besides its images is known.
+    pub(super) fn knows_extras(&self, file: u64) -> bool {
+        self.own.contains_key(&file)
+    }
+
+    /// Takes what the file with this key gives besides its images, as read.
+    pub(super) fn know_extras(&mut self, file: u64, outs: Outs) {
+        self.own.insert(file, outs);
+        self.version += 1;
     }
 
     /// Whether the file's outputs are known (the file was read).
@@ -129,6 +160,33 @@ impl LayerPanel {
             if let Some((path, outs)) = read {
                 self.finish_adding(ctx, path, outs, at);
             }
+        }
+        // The file on screen: what it gives besides its images, read on a thread of its own.
+        if let Some((file, path)) = self.source.as_ref().map(|s| (s.id.0, s.path.clone())) {
+            if !self.seconds.knows_extras(file) && !self.seconds.own_reading.iter().any(|r| r.0 == file) {
+                if may_have_extras(&path) {
+                    self.seconds.own_reading.push((file, Task::spawn(crate::repaint(ctx), move |_| Some((file, read_extras(&path))))));
+                } else {
+                    self.seconds.own.insert(file, Vec::new());
+                }
+            }
+        }
+        let mut read = Vec::new();
+        self.seconds.own_reading.retain_mut(|(file, t)| match t.poll() {
+            Poll::Running => true,
+            Poll::Done(r) => {
+                read.push((*file, r.map(|r| r.1).unwrap_or_default()));
+                false
+            }
+            Poll::Lost => {
+                read.push((*file, Vec::new()));
+                false
+            }
+        });
+        for (file, outs) in read {
+            self.seconds.know_extras(file, outs);
+            self.fit(file);
+            self.dirty = true;
         }
         // The boxes of the graph on screen whose files nobody has read.
         let wanted: Vec<PathBuf> = self

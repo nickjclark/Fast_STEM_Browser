@@ -175,6 +175,9 @@ pub struct LayerPanel {
     /// The channel each file's recipe was last looked at on (`look_at`): what it shows is of that
     /// channel's list.
     looked: HashMap<u64, usize>,
+    /// The files that were given a first row for a scan or a spectrum image since it was last
+    /// asked (`take_first_rows`).
+    first_rows: Vec<u64>,
     /// The one selected layer: the views compare it, and the settings bar is for it.
     selected: Option<u64>,
     /// The layers selected when there are several. The settings bar isn't shown for them.
@@ -325,6 +328,7 @@ impl LayerPanel {
             recipes: HashMap::new(),
             keys: HashMap::new(),
             looked: HashMap::new(),
+            first_rows: Vec::new(),
             selected: None,
             several: Vec::new(),
             anchor: None,
