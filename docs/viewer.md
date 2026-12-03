@@ -1705,6 +1705,14 @@ change the picture shown.
   another file gives that file the graph, fitted to it (lengths in nm, settings left on Auto
   worked out again, boxes the file can't run switched off). A file with filters of its own keeps
   them. A second file box stays on its own file.
+  What is carried goes by what you were looking at: images get the graph of the last file left
+  looking at images; a file reached while looking at a 4D scan or a spectrum image opens on the
+  same one if it has it, with the graph of the last file left looking at that. A file without it
+  is looked at as its images. A drawn detector stays where it lies on the new patterns (binned or
+  not) and is Sum where it does not, a preset goes on the new bright disc, an energy window stays
+  in eV where the new spectrum image has those energies and is Auto where it does not, and SSB's
+  beam energy, convergence and scan step go back to Auto. A graph none of whose wires from the
+  file find an output of their kind on the new file is not put on it.
 - **Batch** (File › Batch…) runs the graph on every ticked file, carried to each as Keep filters
   carries it. See Saving.
 
