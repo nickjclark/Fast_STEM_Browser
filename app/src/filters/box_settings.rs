@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Rect, RichText};
-use fsb_engine::graph::{BoxDef, BoxId, Feed, InRef, What};
+use fsb_engine::graph::{BoxDef, BoxId, Feed, InRef, OutRef, What};
 use fsb_engine::layers::{ImageInfo, Kind, ParamDef, Params};
 
 use super::controls::{auto_control, choice_control, flags_control, num_control, typed_control, wire_control};
@@ -20,6 +20,8 @@ pub(super) struct WireLine {
     /// Which of the wires into that input it is, in order.
     pub place: usize,
     pub name: String,
+    /// What the wire's output is.
+    pub from: OutRef,
     pub defs: Vec<ParamDef>,
     pub v: Params,
 }
@@ -59,7 +61,7 @@ impl LayerPanel {
                     Some(What::Box(from)) => format!("After {}", from.name()),
                     _ => shapes.iter().find(|s| s.0 == w.from).map_or_else(|| w.from.output.clone(), |s| s.1.name.clone()),
                 };
-                out.push(WireLine { to, place, name, defs: input.per_wire.clone(), v: w.v.clone() });
+                out.push(WireLine { to, place, name, from: w.from.clone(), defs: input.per_wire.clone(), v: w.v.clone() });
             }
         }
         out
@@ -103,9 +105,11 @@ impl LayerPanel {
         // A line for each wire.
         let mut t = own;
         let mut wires = Vec::new();
+        let used = def.wire_ranges_used(vals);
         for mut line in self.wire_lines(file, id) {
             ui.add_space(3.0);
-            let w = wire_control(ui, p, &line.name, &line.defs, &mut line.v, &mut |i, r| {
+            let stats = self.canvas.small_stats(&line.from);
+            let w = wire_control(ui, p, &line.name, &line.defs, &mut line.v, stats.as_deref().map(|s| (s, used)), &mut |i, r| {
                 self.note_rect(format_args!("wire_setting:{id}:{}:{i}", line.place), place(r));
             });
             if w.changed {

@@ -205,6 +205,11 @@ pub trait BoxDef: Send + Sync {
     fn tidy_settings(&self, _old: &Params, new: &Params) -> Params {
         new.clone()
     }
+    /// Whether the range each wire is brought to (`Low` and `High` of a wire's settings) is used
+    /// with these settings; the window greys the handles when it is not.
+    fn wire_ranges_used(&self, _v: &Params) -> bool {
+        true
+    }
     fn runs(&self, _v: &Params) -> Runs {
         Runs::WithRequest
     }

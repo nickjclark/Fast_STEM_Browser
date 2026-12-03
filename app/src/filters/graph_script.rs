@@ -557,6 +557,11 @@ fn opened_boxes() -> Vec<Act> {
         let p = pos(&format!("wire_setting:{}:0:0", find(a, "mix").map_or(0, |i| i.0)));
         vec![Events(pull(p, p + Vec2::new(25.0, 0.0), false)), Wait(20)]
     }));
+    v.push(Wait(60));
+    v.push(Check("a Mix opened out has a histogram with handles for a wire whose small picture is held", |a, _| {
+        let id = find(a, "mix").map_or(0, |i| i.0);
+        (0..2).any(|w| places::get(&format!("wire_setting:{id}:{w}:2")).is_some())
+    }));
     v.push(Check("dragging a weight changes that wire's weight", |a, s| s.get("weight").is_some_and(|w| (w[0] as f64 - wire_settings(a, 0)[0]).abs() > 1e-6)));
     v.push(Check("and not the other wire's", |a, _| wire_settings(a, 1)[0] == 1.0));
     v.push(Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));

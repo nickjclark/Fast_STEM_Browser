@@ -1354,7 +1354,10 @@ changed.
   - **Mix, Maths, Frames and Save opened out.** A Mix has a line for each image wired in, named by
     what it is ("HAADF", "After Gaussian blur"), with a **Weight** slider (0 at its left end, then
     0.001 to 100 on a log scale; Left and Right on the slider step it) and an **Invert** tick, and
-    a **Normalise** tick for the whole box. A Maths has its **Operation**, a Frames its First and
+    a small histogram of that image with two handles for the range it is brought to before mixing
+    (Low and High, standing at its 0.5 and 99.5 per cent points while Auto; drag a handle to set
+    that end, double-click it for Auto again; greyed while Normalise is off), and a **Normalise**
+    tick for the whole box. A Maths has its **Operation**, a Frames its First and
     Last, a Save its **Format** and a **Name** for the ending of its file's name. Each change is
     one step of Undo, and a slider dragged is one. The box grows by a line for each wire, and the
     boxes under it move down. Dragging a weight does not select the box or change the picture

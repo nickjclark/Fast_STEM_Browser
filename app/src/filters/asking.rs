@@ -424,6 +424,18 @@ impl LayerPanel {
             };
             wanted.extend(outs.into_iter().map(|o| (o, a.src.id.2, SMALL_PX)));
         }
+        // What is wired into an opened box with a range for each wire (a Mix) has a histogram, so
+        // a small picture even where its own box is drawn as a title only.
+        for n in g.nodes().iter().filter(|n| n.size == super::OPEN) {
+            let What::Box(def) = &n.what else { continue };
+            for input in def.inputs().iter().filter(|i| !i.per_wire.is_empty()) {
+                for w in g.wires_into(fsb_engine::graph::InRef { node: n.id, input: input.key }) {
+                    if !wanted.iter().any(|x| x.0 == w.from) {
+                        wanted.push((w.from.clone(), a.src.id.2, SMALL_PX));
+                    }
+                }
+            }
+        }
         wanted
     }
 

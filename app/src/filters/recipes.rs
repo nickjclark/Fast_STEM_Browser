@@ -1664,4 +1664,54 @@ mod tests {
         assert!(crate::dev::places::get(&format!("box_setting:{}:0", id.0)).is_some());
         assert_eq!(j.p.recipe(1).unwrap().stamp(), stamp);
     }
+
+    #[test]
+    fn a_dragged_range_handle_sets_that_wires_low_alone_and_a_double_click_gives_auto_again() {
+        use eframe::egui::{Event, PointerButton, pos2};
+        use fsb_engine::graph::{Image, Part, Values};
+        use fsb_engine::layers::PlaneData;
+        let mut j = Joined::new();
+        let id = add_mix(&mut j);
+        // The small pictures of what the Mix reads: a ramp.
+        let info = Arc::new(ImageInfo { w: 100, h: 100, ..Default::default() });
+        let ramp = || Image { data: PlaneData::frame(Arc::new((0..10000).map(|v| v as f32 / 10000.0).collect()), 0, 10000), w: 100, h: 100, frames: 1, part: Part::whole(100, 100, 1), info: info.clone(), values: Values::counts() };
+        let file = file_box(j.p.recipes.get(&1).unwrap()).unwrap();
+        j.p.canvas.keep_small(1, vec![(OutRef::new(file, "HAADF"), 1, ramp()), (OutRef::new(file, "BF"), 1, ramp())]);
+        crate::dev::places::start();
+        let ctx = eframe::egui::Context::default();
+        draw_settings(&mut j.p, &ctx, id, vec![]);
+        let wire = |j: &Joined| j.p.recipe(1).unwrap().graph().wires_into(InRef { node: BoxId(id), input: fsb_engine::graph::Mix::IN })[0].v.clone();
+        assert!(wire(&j)[2].num().is_nan() && wire(&j)[3].num().is_nan());
+        let at = crate::dev::places::at(&format!("wire_setting:{id}:0:2"));
+        let (y, x) = (at.top() + 20.0, |f: f32| at.left() + f * at.width());
+        let button = |p, pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        // Drag from near the Low handle to a third of the way.
+        let from = pos2(x(0.03), y);
+        draw_settings(&mut j.p, &ctx, id, vec![Event::PointerMoved(from)]);
+        draw_settings(&mut j.p, &ctx, id, vec![button(from, true)]);
+        draw_settings(&mut j.p, &ctx, id, vec![Event::PointerMoved(pos2(x(0.2), y))]);
+        draw_settings(&mut j.p, &ctx, id, vec![Event::PointerMoved(pos2(x(0.3), y))]);
+        draw_settings(&mut j.p, &ctx, id, vec![button(pos2(x(0.3), y), false)]);
+        draw_settings(&mut j.p, &ctx, id, vec![]);
+        let v = wire(&j);
+        assert!((v[2].num() - 0.3).abs() < 0.06, "{:?}", v[2]);
+        assert_eq!(v[3].num().to_bits(), f64::NAN.to_bits());
+        // The other wire is as it was.
+        let other = j.p.recipe(1).unwrap().graph().wires_into(InRef { node: BoxId(id), input: fsb_engine::graph::Mix::IN })[1].v.clone();
+        assert!(other[2].num().is_nan());
+        // A double-click on that handle gives Auto again.
+        let on = pos2(x(v[2].num() as f32), y);
+        for pressed in [true, false, true, false] {
+            draw_settings(&mut j.p, &ctx, id, vec![Event::PointerMoved(on), button(on, pressed)]);
+        }
+        draw_settings(&mut j.p, &ctx, id, vec![]);
+        assert_eq!(wire(&j)[2].num().to_bits(), f64::NAN.to_bits());
+        // With Normalise off the handles are greyed and do nothing.
+        j.p.set_box(1, id, vec![Value::Choice(0)]);
+        draw_settings(&mut j.p, &ctx, id, vec![]);
+        for e in [Event::PointerMoved(from), button(from, true), Event::PointerMoved(pos2(x(0.3), y)), Event::PointerMoved(pos2(x(0.4), y)), button(pos2(x(0.4), y), false)] {
+            draw_settings(&mut j.p, &ctx, id, vec![e]);
+        }
+        assert!(wire(&j)[2].num().is_nan());
+    }
 }
