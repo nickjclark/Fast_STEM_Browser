@@ -354,14 +354,14 @@ mod tests {
     }
 
     #[test]
-    fn sum_and_a_preset_are_the_sessions_images() {
-        let path = tiny_file("session");
+    fn sum_and_a_preset_are_the_maths_images() {
+        let path = tiny_file("images");
         let scan = read_scan(&path);
         let held = scan.held.clone();
         // Sum: the totals.
         let sum = run_on(&scan, &settings(0, &[]), Pass::Full, &Slot::default()).unwrap();
         assert_eq!(bits(&sum), bits(&held.totals()));
-        // BF: the ring the session places on the bright disc, summed by the same call.
+        // BF: the ring placed on the bright disc, summed by the same call.
         let (c, r) = disc_on(&held.mean, held.det, held.bin);
         let Some(DetShape::Ring { c, r0, r1 }) = Preset::Bf.shape(c, r, [16, 16]) else { panic!("no ring") };
         let want = held.images(&[Detector::ring(held.det, c[0], c[1], r0, r1)]).remove(0);

@@ -19,7 +19,6 @@ use rayon::prelude::*;
 
 pub mod com;
 pub mod boxes;
-pub mod session;
 mod full;
 pub mod packed;
 pub mod prep;

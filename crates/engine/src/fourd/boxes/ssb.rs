@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn the_phase_is_what_the_session_makes_and_a_new_defocus_runs_only_the_second_step() {
+    fn the_phase_is_what_the_maths_makes_and_a_new_defocus_runs_only_the_second_step() {
         let (scan, path) = simulated("ssb1");
         let held = scan.held.clone();
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();

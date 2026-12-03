@@ -4,11 +4,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui;
-use fsb_engine::fourd::boxes::VirtualDetector;
+use fsb_engine::fourd::boxes::{Prepare, Ssb, VirtualDetector};
 use fsb_engine::fourd::com;
-use fsb_engine::fourd::reduce::Method;
-use fsb_engine::fourd::session::Session;
 use fsb_engine::fourd::shapes::DetShape;
+use fsb_engine::graph::{BoxId, What};
 use fsb_engine::layers::Value;
 
 use crate::App;
@@ -16,11 +15,15 @@ use crate::App;
 /// How many small moves the detector drag makes, one a frame.
 const DRAG_MOVES: usize = 60;
 
+/// The boxes added after the rectangle's sum, each as (its id, the name its numbers are noted under).
+const TOOLS: [(&str, &str); 4] = [("fourd_pca", "pca"), ("fourd_nmf", "nmf"), ("ssb", "ssb"), ("prepare", "prep")];
+
 /// `--bench-4d`: the 4D view on the file opened, each tool timed from asking to the binned result
 /// shown and to the full-size one (with `STEM_4D_BIN` to hold a small file binned). With no
 /// full-size copy (the scan held whole, or no room for one), the first result is the last: each
 /// tool's time is then noted once, as `<tool>_s`. The detector's image and a rectangle's sum are
-/// the window's own; PCA, NMF, SSB and the 4D filters are timed on a session of their own.
+/// the window's own; PCA, NMF, SSB and the 4D filters are boxes added to the graph under the
+/// detector and timed from their run (or, for the two that run with the picture, from their settings).
 pub(crate) struct FourDBench {
     out: PathBuf,
     step: usize,
@@ -37,12 +40,17 @@ pub(crate) struct FourDBench {
     made: usize,
     last_asked: u64,
     last_move: Option<Instant>,
-    session: Option<Session>,
+    /// The box being timed, the frames since it was added, and the picture on screen when it was set.
+    tool: Option<BoxId>,
+    frames: usize,
+    /// The patterns' size as first held.
+    det0: [usize; 2],
+    shown: Option<std::sync::Arc<fsb_engine::loader::Loaded>>,
 }
 
 impl FourDBench {
     pub(crate) fn new(out: PathBuf) -> FourDBench {
-        FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false, seq: 0, moves: Vec::new(), answers: Vec::new(), made: 0, last_asked: 0, last_move: None, session: None }
+        FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false, seq: 0, moves: Vec::new(), answers: Vec::new(), made: 0, last_asked: 0, last_move: None, tool: None, frames: 0, det0: [0; 2], shown: None }
     }
 }
 
@@ -67,6 +75,21 @@ impl App {
         self.layers.pane_changed(false, false);
     }
 
+    /// The first box of the file on screen with this id.
+    fn bench_box(&self, id: &str) -> Option<BoxId> {
+        let file = self.layers.file_on_screen()?.0;
+        self.layers.recipe(file)?.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == id)).map(|n| n.id)
+    }
+
+    /// Changes one setting of a box, as the bar does.
+    fn bench_set(&mut self, file: u64, id: BoxId, i: usize, v: Value) {
+        if let Some(mut p) = self.layers.box_params(file, id) {
+            p[i] = v;
+            self.layers.set_box(file, id.0, p);
+            self.layers.pane_changed(false, true);
+        }
+    }
+
     pub(crate) fn bench_4d_step(&mut self, ctx: &egui::Context) {
         let Some(mut b) = self.dev.fourd.take() else { return };
         ctx.request_repaint();
@@ -89,6 +112,7 @@ impl App {
                     note(&mut b, "held", serde_json::json!({"s": el, "bin": s.held.bin, "det": s.held.det}));
                     let copy = s.full.as_ref().map(|h| serde_json::json!({"det": h.det, "packed_bytes": h.bytes(), "from_file": h.full_from_file()}));
                     b.whole = copy.is_none();
+                    b.det0 = s.held.det;
                     note(&mut b, "full_copy", copy.unwrap_or(serde_json::Value::Null));
                     next(&mut b);
                 }
@@ -200,96 +224,116 @@ impl App {
                     note(&mut b, "com_full_s", t.into());
                 }
                 b.t = Instant::now();
-                // The decompositions and the phase are timed on a session of their own.
-                let Some(l) = self.shown.clone() else { return self.dev.fourd = Some(b) };
-                let ctx2 = ctx.clone();
-                b.session = Some(Session::open(&l.path, &l.data, l.meta.w * l.meta.h, 0, crate::repaint(&ctx2)));
+                // The decompositions, the phase and the filters are boxes added to the graph.
+                b.frames = 0;
                 b.step = 6;
             }
-            6 => {
-                let Some(se) = b.session.as_mut() else { return self.dev.fourd = Some(b) };
-                let st = se.step();
-                if let Some(d) = st.repaint {
-                    ctx.request_repaint_after(d);
-                }
-                if se.held.is_some() && se.reading.is_none() {
-                    b.t = Instant::now();
-                    b.session.as_mut().unwrap().reduce(Method::Pca);
-                    b.step = 7;
-                }
-            }
-            7 | 8 => {
-                let m = if b.step == 7 { "pca" } else { "nmf" };
-                let Some(se) = b.session.as_mut() else { return self.dev.fourd = Some(b) };
-                let st = se.step();
-                if let Some(d) = st.repaint {
-                    ctx.request_repaint_after(d);
-                }
-                let full_det = se.full.as_ref().map(|h| h.det);
-                let bin_done = !b.whole && se.comps.as_ref().is_some_and(|r| Some(r.det) != full_det);
-                let (bin_key, key) = (format!("{m}_binned_s"), if b.whole { format!("{m}_s") } else { format!("{m}_full_s") });
-                if bin_done && !b.res.contains_key(&bin_key) {
-                    let r = se.comps.as_ref().unwrap();
-                    let v = serde_json::json!({"s": el, "det": r.det, "weights": r.weight});
-                    b.res.insert(bin_key, v);
-                }
-                let se = b.session.as_mut().unwrap();
-                if se.comp_job.is_none() && se.comps.as_ref().is_some_and(|r| b.whole || Some(r.det) == full_det) {
-                    let r = se.comps.as_ref().unwrap();
-                    let v = serde_json::json!({"s": el, "det": r.det, "on": r.on, "weights": r.weight, "misfit": r.misfit});
-                    b.res.insert(key, v);
-                    next(&mut b);
-                    if b.step == 8 {
-                        b.session.as_mut().unwrap().reduce(Method::Nmf);
-                    } else {
-                        b.session.as_mut().unwrap().ssb();
+            6.. if (b.step - 6) / 3 < TOOLS.len() => {
+                let which = (b.step - 6) / 3;
+                let (box_id, key) = TOOLS[which];
+                match (b.step - 6) % 3 {
+                    // The box is added under the first detector.
+                    0 => {
+                        if let Some(d) = self.bench_box("virtual_detector") {
+                            self.layers.select_quietly(d.0);
+                        }
+                        if !self.add_box_named(box_id) {
+                            note(&mut b, "error", format!("no box {box_id}").into());
+                            done = true;
+                        }
+                        b.tool = self.bench_box(box_id);
+                        b.frames = 0;
+                        next(&mut b);
                     }
-                }
-            }
-            9 => {
-                let Some(se) = b.session.as_mut() else { return self.dev.fourd = Some(b) };
-                let st = se.step();
-                if let Some(d) = st.repaint {
-                    ctx.request_repaint_after(d);
-                }
-                if se.ssb.is_some() && !b.whole && !b.res.contains_key("ssb_binned_s") {
-                    b.res.insert("ssb_binned_s".into(), el.into());
-                }
-                if let Some(e) = &se.ssb_note {
-                    let e = e.clone();
-                    note(&mut b, "ssb_error", e.into());
-                    next(&mut b);
-                } else if se.ssb_job.is_none() && (se.ssb_full || b.whole && se.ssb.is_some()) {
-                    note(&mut b, if whole { "ssb_s" } else { "ssb_full_s" }, el.into());
-                    next(&mut b);
-                }
-                if b.step == 10 {
-                    // The 4D filters: centred and binned 2 x 2.
-                    let se = b.session.as_mut().unwrap();
-                    (se.centre, se.bin) = (true, 2);
-                }
-            }
-            10 => {
-                let Some(se) = b.session.as_mut() else { return self.dev.fourd = Some(b) };
-                let st = se.step();
-                if let Some(d) = st.repaint {
-                    ctx.request_repaint_after(d);
-                }
-                if let Some(e) = &se.prep_note {
-                    let e = e.clone();
-                    note(&mut b, "prep_error", e.into());
-                    done = true;
-                } else if se.applied == (true, 2) {
-                    let fd = se.full.as_ref().map(|h| (h.det, h.bin));
-                    let v = serde_json::json!({"s": el, "held": se.held.as_ref().map(|h| (h.det, h.bin)), "full": fd});
-                    note(&mut b, "centred_binned_s", v);
-                    done = true;
+                    // Its request is with the engine, and it is set as the check sets it; the boxes
+                    // that run on Run are run.
+                    1 => {
+                        b.frames += 1;
+                        if b.frames >= 10 && self.layers.engine.work().is_empty() {
+                            let Some(id) = b.tool else { return self.dev.fourd = Some(b) };
+                            let Some(file) = self.layers.file_on_screen().map(|f| f.0) else { return self.dev.fourd = Some(b) };
+                            match box_id {
+                                "ssb" => self.bench_set(file, id, Ssb::CONVERGENCE, Value::Num(25.0)),
+                                "prepare" => {
+                                    self.bench_set(file, id, Prepare::CENTRE, Value::Choice(1));
+                                    self.bench_set(file, id, Prepare::BIN, Value::Choice(1));
+                                    // The picture is the detector's again, so the scan shown is the filtered one.
+                                    if let Some(d) = self.bench_box("virtual_detector") {
+                                        self.layers.select_quietly(d.0);
+                                    }
+                                }
+                                _ => self.layers.engine.run(id),
+                            }
+                            b.shown = self.layers.result_pixels();
+                            next(&mut b);
+                            b.frames = 0;
+                        }
+                    }
+                    _ => {
+                        // A few frames for the new settings to reach the engine before its answer is taken.
+                        b.frames += 1;
+                        let Some(id) = b.tool.filter(|_| b.frames >= 5) else { return self.dev.fourd = Some(b) };
+                        let engine = &self.layers.engine;
+                        let (report, error) = engine.run_detail(id).map_or((Default::default(), None), |r| (r.0, r.2));
+                        let (working, complete) = match box_id {
+                            "fourd_pca" | "fourd_nmf" => engine.run_status(id).map_or((true, false), |s| (s.running, s.complete)),
+                            _ => engine.background_status(id).unwrap_or((true, false)),
+                        };
+                        let dets = scan.as_ref().map(|s| (s.held.det, s.full.as_ref().map(|f| f.det)));
+                        if let Some(e) = error {
+                            note(&mut b, &format!("{key}_error"), e.into());
+                            next(&mut b);
+                            b.frames = 0;
+                            done = which + 1 == TOOLS.len();
+                        } else {
+                            let binned_key = format!("{key}_binned_s");
+                            let result_key = if b.whole { format!("{key}_s") } else { format!("{key}_full_s") };
+                            match box_id {
+                                "fourd_pca" | "fourd_nmf" => {
+                                    if working && !b.whole && !report.scree.is_empty() && !b.res.contains_key(&binned_key) {
+                                        note(&mut b, &binned_key, serde_json::json!({"s": el, "det": dets.map(|d| d.0), "weights": report.scree}));
+                                    }
+                                    if !working && complete {
+                                        note(&mut b, &result_key, serde_json::json!({"s": el, "det": dets.map(|d| d.1.unwrap_or(d.0)), "on": report.text, "weights": report.scree}));
+                                        next(&mut b);
+                                        b.frames = 0;
+                                    }
+                                }
+                                "ssb" => {
+                                    let changed = match (&b.shown, self.layers.result_pixels()) {
+                                        (Some(a), Some(n)) => !std::sync::Arc::ptr_eq(a, &n),
+                                        (None, Some(_)) => true,
+                                        _ => false,
+                                    };
+                                    if working && changed && !b.whole && !b.res.contains_key("ssb_binned_s") {
+                                        note(&mut b, "ssb_binned_s", el.into());
+                                    }
+                                    if !working && complete {
+                                        let k = if b.whole { "ssb_s" } else { "ssb_full_s" };
+                                        note(&mut b, k, el.into());
+                                        next(&mut b);
+                                        b.frames = 0;
+                                    }
+                                }
+                                _ => {
+                                    // The 4D filters: centred and binned 2 x 2.
+                                    let binned = scan.as_ref().is_some_and(|s| s.held.det[0] * 2 <= b.det0[0] + 1) && full;
+                                    if !working && complete && binned {
+                                        let held = scan.as_ref().map(|s| (s.held.det, s.held.bin));
+                                        let full = scan.as_ref().and_then(|s| s.full.as_ref()).map(|h| (h.det, h.bin));
+                                        note(&mut b, "centred_binned_s", serde_json::json!({"s": el, "held": held, "full": full}));
+                                        done = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             _ => {}
         }
         if b.t.elapsed().as_secs_f64() > 300.0 {
-            let msg = format!("step {} did not finish", b.step);
+            let msg = format!("step {} did not finish: {}", b.step, self.layers.why_unsettled());
             note(&mut b, "error", msg.into());
             done = true;
         }

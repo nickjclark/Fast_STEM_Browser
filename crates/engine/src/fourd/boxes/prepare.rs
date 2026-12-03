@@ -241,7 +241,6 @@ mod tests {
 
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
-    use crate::fourd::session::Session;
     use crate::graph::{Pass, Slot, Wired};
     use crate::layers::{NoChannels, Stop};
 
@@ -285,38 +284,34 @@ mod tests {
         held.images(&[sum, disc, ring]).iter().map(|i| bits(i)).collect()
     }
 
-    fn step_until(s: &mut Session, done: impl Fn(&Session) -> bool) {
-        let t = std::time::Instant::now();
-        while !done(s) {
-            assert!(t.elapsed() < std::time::Duration::from_secs(20), "it never happened");
-            s.step();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-    }
-
-    /// The session's held data after it is told to leave out hot pixels, centre and bin, and its mask.
-    fn session_after(path: &std::path::Path, hot: bool, centre: bool, bin: usize) -> (Arc<Held>, Option<Vec<bool>>) {
-        let mut s = Session::open(path, &[0.0; 64], 64, 0, || {});
-        step_until(&mut s, |s| s.reading.is_none());
-        s.hot = hot;
-        s.centre = centre;
-        s.bin = bin;
-        step_until(&mut s, |s| s.prep_job.is_none() && s.twin_job.is_none() && s.applied == (centre, bin));
-        s.step();
-        let held = s.held.clone().unwrap();
-        let mask = s.mask(held.bin);
-        s.stop_all();
+    /// What the maths makes of the patterns with hot pixels left out, centring and binning: the
+    /// patterns as held and the pixels left out of them.
+    fn by_the_maths(scan: &Scan, hot: bool, centre: bool, bin: usize) -> (Arc<Held>, Option<Vec<bool>>) {
+        let raw = &scan.held;
+        let stop = Stop::never();
+        let held = if centre {
+            let mask = twin_mask_of(&scan.cube, raw, None, hot);
+            let (c, r) = bright_disc(&raw.mean, raw.det).unwrap();
+            let shift = prep::descan(raw, &Detector::ring(raw.det, c[0], c[1], 0.0, r).without(mask.as_deref()));
+            raw.shifted_binned_while(&shift, bin, &stop).unwrap()
+        } else if bin > 1 {
+            raw.binned_while(bin, &stop).unwrap()
+        } else {
+            return (raw.clone(), twin_mask_of(&scan.cube, raw, None, hot));
+        };
+        let held = Arc::new(held);
+        let mask = twin_mask_of(&scan.cube, &held, None, hot);
         (held, mask)
     }
 
     #[test]
-    fn each_filter_gives_the_sessions_patterns() {
-        let path = tiny_file("session");
+    fn each_filter_gives_the_patterns_the_maths_makes() {
+        let path = tiny_file("maths");
         let scan = read_scan(&path);
         let room = |_: u64| true;
         let stop = Stop::never();
         for (hot, centre, bin) in [(true, false, 1), (false, true, 1), (false, false, 2), (true, true, 2), (false, false, 1)] {
-            let (want, mask) = session_after(&path, hot, centre, bin);
+            let (want, mask) = by_the_maths(&scan, hot, centre, bin);
             let (made, seen) = run_on(&scan, &settings(hot, centre, if bin == 2 { 1 } else { 0 }, 0, 1.0), &Slot::default(), &room, &stop);
             let out = made_scan(made);
             assert_eq!((out.held.det, out.held.bin), (want.det, want.bin), "{hot} {centre} {bin}");
@@ -359,7 +354,7 @@ mod tests {
         let out = made_scan(made);
         assert_eq!(seen.len(), 1);
         assert!(seen[0].full.is_none() && seen[0].held.id() == out.held.id());
-        // The held copy: centred and binned 2 x 2 again from the binned patterns, as the session does.
+        // The held copy: centred and binned 2 x 2 again from the binned patterns.
         let mask = twin_mask_of(&scan.cube, &binned, None, true);
         let (c, r) = bright_disc(&binned.mean, binned.det).unwrap();
         let shift = prep::descan(&binned, &Detector::ring(binned.det, c[0], c[1], 0.0, r).without(mask.as_deref()));
