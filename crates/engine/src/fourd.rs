@@ -1199,6 +1199,12 @@ impl Held {
         Ok(self.totals_held())
     }
 
+    /// This data with its totals filled in, so nothing made from it waits to add them up.
+    pub fn with_totals(mut self, totals: Vec<f32>) -> Held {
+        self.totals = (totals.len() == self.n()).then_some(totals);
+        self
+    }
+
     fn totals_held(&self) -> Vec<f32> {
         if let Some(t) = &self.totals {
             return t.clone();

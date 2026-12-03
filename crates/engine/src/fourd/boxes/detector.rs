@@ -76,11 +76,11 @@ impl VirtualDetector {
         }
     }
 
-    fn choice(v: &Params) -> usize {
+    pub(super) fn choice(v: &Params) -> usize {
         v.get(Self::DETECTOR).map_or(0, |v| v.choice()).min(Self::DETECTORS.len() - 1)
     }
 
-    fn points(v: &Params) -> &[f64] {
+    pub(super) fn points(v: &Params) -> &[f64] {
         match v.get(Self::SHAPE) {
             Some(Value::Weights(w)) => w,
             _ => &[],
@@ -89,7 +89,7 @@ impl VirtualDetector {
 
     /// The detector on the patterns of `held` (its mean pattern places a preset), or None for
     /// Sum, which is the whole pattern.
-    fn placed(v: &Params, held: &Held) -> Result<Option<DetShape>, FilterError> {
+    pub(super) fn placed(v: &Params, held: &Held) -> Result<Option<DetShape>, FilterError> {
         let choice = Self::choice(v);
         if choice == 0 {
             return Ok(None);
@@ -106,10 +106,15 @@ impl VirtualDetector {
     }
 
     /// The scan image's calibration, from what the scan knows of its step.
-    fn info(scan: [usize; 2], step: Option<(f64, String)>, name: &str) -> ImageInfo {
+    pub(super) fn info(scan: [usize; 2], step: Option<(f64, String)>, name: &str) -> ImageInfo {
         let (scale, unit) = step.map_or((None, String::new()), |(s, u)| (Some(s), u));
         ImageInfo { w: scan[1], h: scan[0], scale, unit, channels: vec![name.to_string()], channel: 0, timing: Default::default() }
     }
+}
+
+/// The scan's step between positions, from the file or else the microscope's record.
+pub(super) fn step_of(scan: &Scan) -> Option<(f64, String)> {
+    scan.cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())).or_else(|| scan.microscope.step_m.map(|m| (m * 1e9, "nm".to_string())))
 }
 
 /// What the box keeps for itself: for each of the patterns it has worked on (the binned ones and
@@ -135,7 +140,7 @@ impl Last {
 }
 
 /// What the detector's image is made from: the patterns, and which of the scan's masks go with them.
-fn data_of(scan: &Scan, pass: Pass) -> (&Arc<Held>, Option<&[bool]>, bool) {
+pub(super) fn data_of(scan: &Scan, pass: Pass) -> (&Arc<Held>, Option<&[bool]>, bool) {
     match (&scan.full, pass) {
         (Some(full), Pass::Full) => (full, scan.left_out_full.as_ref().map(|m| m.as_slice()), true),
         _ => (&scan.held, scan.left_out.as_ref().map(|m| m.as_slice()), false),
@@ -228,7 +233,7 @@ impl BoxDef for VirtualDetector {
         let last = Last(keep);
         job.kept.put(last.bytes(), last);
         let name = shape.as_ref().map_or("Sum", |_| Self::DETECTORS[Self::choice(job.v)]);
-        let step = scan.cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())).or_else(|| scan.microscope.step_m.map(|m| (m * 1e9, "nm".to_string())));
+        let step = step_of(scan);
         let info = Self::info(scan.held.scan, step, name);
         let (w, h) = (info.w, info.h);
         let made = Image { data: image.to_vec().into(), w, h, frames: 1, part: Part::whole(w, h, 1), info: Arc::new(info), values: Values::counts() };
