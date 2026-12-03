@@ -538,13 +538,17 @@ image, then **4D scan**; picking the summed image shows it as any image.
 The virtual detector's settings are under the picture while its box is selected: a ring of
 buttons for the ready-made detectors (**Sum**, **BF**, **ABF**, **ADF**, **HAADF**) and a second
 row for the shapes to draw (**Disc**, **Ring**, **Rectangle**, **Polygon**). The other 4D
-boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern, PCA, NMF, SSB) are in the Add menu's
+boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern, Pattern profile, PCA, NMF, SSB) are in the Add menu's
 **4D** group, which is there while the line of the selected box has a 4D scan on it. A box that
 reads the scan the picture's line reads is a second branch: the Filters show the graph and the
 new box is selected. Centre of mass, DPC, PCA, NMF and SSB show their settings under the picture
 while their box is selected, side by side, with their units (kV, mrad, pm, nm, µm, °). A box that
 runs on **Run** (PCA, NMF) has **Run** and **Stop** there and says **Not run** on its box until
 it has been run.
+**Pattern profile** takes a pattern (the output of Mean pattern, or any image of a pattern) and has
+two outputs, **Radial** and **Angular**: the mean of the pattern in each ring about the bright disc,
+and in each degree round it. Radial is against mrad when the pattern's pixel size is in mrad, else
+against pixels. A pattern with no bright disc says **No bright disc** on the box.
 A box that reads the same scan as another is a second detector: the pattern draws it thinly, and
 a click on its rim selects its box. **Edit detector**, on the box or row of a detector that is
 not the picture's, brings its pattern and detector beside the picture of the box selected.
@@ -1662,10 +1666,24 @@ before, without the button.
   by its file, with an output for each channel. It stays on that file whatever the browser does,
   while the first file box follows the browser, so each file you browse to is mixed or compared
   with the same second file. Its channels wire like any others; a Mix says **sizes differ** where
-  the images are not of one size. A tile let go anywhere but the canvas adds nothing. A 4D scan or
-  a spectrum image is refused with **Not an image file**. If the file is moved or deleted its box
+  the images are not of one size. A tile let go anywhere but the canvas adds nothing. A file the
+  program cannot show is refused with **Not an image file**. A second 4D file or spectrum image
+  file gives its **4D scan** or spectrum images as outputs, and a detector wired to each lets you
+  Ctrl+click the two images to compare them. The scans are read one at a time, each into half of
+  the free memory; a scan that has to be binned says so in its box's title (**binned 4 × 4**), and one
+  that cannot be held even binned says **Not enough memory**. The pattern pane shows the scan of the
+  line the selected box is on, so it changes file with the selection. If the file is moved or deleted its box
   says **File not found** and every box that reads it says **Not wired: File not found**; the
   **×** on its title takes the box out.
+
+### Plots
+
+A box whose output is a curve (**Sum spectrum**, the spectra of PCA and NMF, **Pattern profile**'s
+**Radial** and **Angular**) shows it as a plot in the picture area. The wheel zooms the axis about
+the pointer, a double-click or **Fit** shows all of it, **Log** puts the values on a log scale, and
+the pointer's place on the axis is written at the bottom right. Several curves are drawn in
+different colours with their names. A right-click offers **Save CSV…**: a column for the axis and
+one for each curve.
 
 ### Mix, Maths, Compare, Frames and Save
 
