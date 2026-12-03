@@ -37,4 +37,4 @@ pub use disk::{OnDisk, keys_for};
 pub use read::Read;
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};
 pub use json::{Hooks, OldList, recipe_value, value_from, value_json, value_of_kind, value_of_recipe};
-pub use graph::{Added, BoxId, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};
+pub use graph::{Added, BoxId, Clip, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};

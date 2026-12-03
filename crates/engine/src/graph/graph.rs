@@ -94,6 +94,32 @@ impl Node {
     }
 }
 
+/// Boxes copied from a graph ([`Graph::copy_of`]), to paste in it or in another file's.
+#[derive(Clone)]
+pub struct Clip {
+    nodes: Vec<Node>,
+    inside: Vec<Wire>,
+    incoming: Vec<Incoming>,
+}
+
+/// A wire that came into a copied box from outside the copy.
+#[derive(Clone)]
+struct Incoming {
+    wire: Wire,
+    /// What it read is a file's box, so that another file's can stand in for it.
+    from_file: bool,
+}
+
+impl Clip {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+    /// The top left of the copied boxes on the canvas.
+    pub fn corner(&self) -> [f32; 2] {
+        self.nodes.iter().fold([f32::MAX, f32::MAX], |c, n| [c[0].min(n.pos[0]), c[1].min(n.pos[1])])
+    }
+}
+
 #[derive(Clone)]
 pub struct Wire {
     pub from: OutRef,
@@ -539,6 +565,21 @@ impl Graph {
         Route { start, rows }
     }
 
+    /// Copies boxes, for [`Recipe::paste`]: the boxes among `ids` that are not files, the wires
+    /// between them, and the wires that come into them from outside, each remembering what it read.
+    pub fn copy_of(&self, ids: &[BoxId]) -> Clip {
+        let nodes: Vec<Node> = self.nodes.iter().filter(|n| ids.contains(&n.id) && matches!(n.what, What::Box(_))).cloned().collect();
+        let held = |id: BoxId| nodes.iter().any(|n| n.id == id);
+        let inside = self.wires.iter().filter(|w| held(w.from.node) && held(w.to.node)).cloned().collect();
+        let incoming = self
+            .wires
+            .iter()
+            .filter(|w| held(w.to.node) && !held(w.from.node))
+            .map(|w| Incoming { wire: w.clone(), from_file: self.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(_))) })
+            .collect();
+        Clip { nodes, inside, incoming }
+    }
+
     /// Adds a node. One whose number is in the graph already is not added.
     pub fn add(&mut self, node: Node) {
         if self.node(node.id).is_none() {
@@ -897,7 +938,7 @@ impl Graph {
     }
 
     /// A number for a node and everything behind it.
-    fn fp_node(&self, id: BoxId, memo: &mut HashMap<BoxId, u64>) -> u64 {
+    pub(super) fn fp_node(&self, id: BoxId, memo: &mut HashMap<BoxId, u64>) -> u64 {
         if let Some(k) = memo.get(&id) {
             return *k;
         }
@@ -1255,6 +1296,41 @@ impl Recipe {
         self.graph.wires.extend(wires);
         self.set_end(onto, new_end.clone());
         new_end
+    }
+
+    /// Pastes boxes copied with [`Graph::copy_of`], new numbers for each, the top left of them at
+    /// `at` on the canvas. A wire between two of them is remade between the new two. A wire that
+    /// came in from outside is remade if what it read is in this graph (the same box, or the same
+    /// file box), or, if it read a channel of a file, from the channel of that name (one of
+    /// `channels`) of this graph's following file; otherwise it is dropped. Gives the new
+    /// numbers, in the order the boxes were copied.
+    pub fn paste(&mut self, clip: &Clip, at: [f32; 2], channels: &[String]) -> Vec<BoxId> {
+        if clip.nodes.is_empty() {
+            return Vec::new();
+        }
+        self.touch();
+        let corner = clip.corner();
+        let ids: HashMap<BoxId, BoxId> = clip.nodes.iter().map(|n| (n.id, BoxId::fresh())).collect();
+        let follow = self.graph.nodes.iter().find(|n| matches!(n.what, What::File(FileSpec::Follow))).map(|n| n.id);
+        for n in &clip.nodes {
+            self.graph.nodes.push(Node { id: ids[&n.id], pos: [n.pos[0] - corner[0] + at[0], n.pos[1] - corner[1] + at[1]], size: n.size.min(1), ..n.clone() });
+        }
+        for w in &clip.inside {
+            self.graph.wires.push(Wire { from: OutRef { node: ids[&w.from.node], output: w.from.output.clone() }, to: InRef { node: ids[&w.to.node], input: w.to.input }, v: w.v.clone() });
+        }
+        for i in &clip.incoming {
+            let from = if self.graph.node(i.wire.from.node).is_some() {
+                Some(i.wire.from.clone())
+            } else if i.from_file && channels.contains(&i.wire.from.output) {
+                follow.map(|f| OutRef { node: f, output: i.wire.from.output.clone() })
+            } else {
+                None
+            };
+            if let Some(from) = from {
+                self.graph.wires.push(Wire { from, to: InRef { node: ids[&i.wire.to.node], input: i.wire.to.input }, v: i.wire.v.clone() });
+            }
+        }
+        clip.nodes.iter().map(|n| ids[&n.id]).collect()
     }
 
     /// On a new file. A wire or an end on a channel the new file has under the same name stays;

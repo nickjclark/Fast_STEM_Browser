@@ -1861,3 +1861,59 @@ fn a_box_with_no_main_input_added_to_read_a_line_is_wired_from_its_end_by_its_fi
     // The line it was added to still ends where it did.
     assert_eq!(rows(r.graph(), &end).len(), 1);
 }
+
+#[test]
+fn boxes_are_copied_with_their_wires_and_pasted_in_the_graph_or_in_another_files() {
+    // A file, a Gaussian and a Median in a line, and a Gaussian from the file's other channel.
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    let bf = OutRef::new(channel.node, "BF");
+    let other = layer("gaussian");
+    let other_id = BoxId(other.id);
+    g.add_chain(bf.clone(), &[other]);
+    let mut r = Recipe::new(g);
+    r.set_end(channel.clone(), end.clone());
+    let keys: Vec<String> = ["HAADF", "BF"].iter().map(|k| k.to_string()).collect();
+
+    // Two joined boxes: both are in the copy, the file's box is not, and one wire comes in.
+    let clip = r.graph().copy_of(&[id(0), id(1), channel.node]);
+    assert!(!clip.is_empty());
+    let before = r.graph().nodes().len();
+    let made = r.paste(&clip, [500.0, 300.0], &keys);
+    assert_eq!(made.len(), 2);
+    assert_eq!(r.graph().nodes().len(), before + 2);
+    assert!(made.iter().all(|m| ![id(0), id(1), other_id].contains(m)));
+    // They read what the first two read: the channel, and the first of them.
+    assert_eq!(read_by(r.graph(), image_of(made[0])), Some(channel.clone()));
+    assert_eq!(read_by(r.graph(), image_of(made[1])), Some(result(made[0])));
+    // The first line is as it was, and the new boxes have the same fingerprint behind them.
+    assert_eq!(rows(r.graph(), &end), vec![id(0), id(1)]);
+    assert_eq!(r.graph().fingerprint_of(&result(made[1])), r.graph().fingerprint_of(&end));
+    // They are put with their top left at the place asked for.
+    let at = |i: usize| r.graph().node(made[i]).unwrap().pos;
+    assert_eq!([at(0)[0].min(at(1)[0]), at(0)[1].min(at(1)[1])], [500.0, 300.0]);
+    // A box alone: it reads what the first read, so what it read is read twice.
+    let one = r.graph().copy_of(&[id(1)]);
+    let again = r.paste(&one, [0.0, 0.0], &keys);
+    assert_eq!(read_by(r.graph(), image_of(again[0])), Some(result(id(0))));
+    assert_eq!(r.graph().wires().iter().filter(|w| w.from == result(id(0))).count(), 2);
+
+    // Another file's graph: a box that read the first file's box reads the second's own channel
+    // of that name; one that read a box of the first is left with nothing wired in.
+    let (g2, channel2, _) = listed(&[layer("median")]);
+    let mut r2 = Recipe::new(g2);
+    let clip = r.graph().copy_of(&[id(0), other_id, id(1)]);
+    let made = r2.paste(&clip, [0.0, 0.0], &keys);
+    assert_eq!(made.len(), 3);
+    assert_eq!(read_by(r2.graph(), image_of(made[0])), Some(channel2.clone()));
+    assert_eq!(read_by(r2.graph(), image_of(made[1])), Some(OutRef::new(channel2.node, "BF")));
+    assert_eq!(read_by(r2.graph(), image_of(made[2])), Some(result(made[0])));
+    // A channel the other file has not got is not wired.
+    let mut r3 = Recipe::new(listed(&[]).0);
+    let made = r3.paste(&clip, [0.0, 0.0], &["HAADF".to_string()]);
+    assert!(read_by(r3.graph(), image_of(made[1])).is_none());
+    // Nothing copied, nothing pasted; a file's box is never copied.
+    assert!(r.paste(&r.graph().copy_of(&[channel.node]).clone(), [0.0, 0.0], &keys).is_empty());
+    assert!(r.paste(&r.graph().copy_of(&[]).clone(), [0.0, 0.0], &keys).is_empty());
+}

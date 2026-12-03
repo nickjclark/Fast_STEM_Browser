@@ -327,7 +327,7 @@ impl App {
 
     /// The selected layer, with what drawing its settings needs.
     pub(crate) fn open_layer(&self) -> Option<OpenLayer> {
-        self.layer_at(self.layers.selected?)
+        self.layer_at(self.layers.solo()?)
     }
 
     /// Layer `id` of the image the panel works on, with what drawing its settings needs.

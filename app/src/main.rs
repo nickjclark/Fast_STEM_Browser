@@ -502,8 +502,13 @@ impl App {
         }
         // Esc closes an open menu first, then drops a wire in hand, and otherwise backs out of the layers.
         if esc && !egui::Popup::is_any_open(ctx) && !self.layers.wire_in_hand() {
-            self.layers.deselect();
-            self.arrows = ArrowsOn::Images;
+            if self.layers.group().is_empty() {
+                self.layers.deselect();
+                self.arrows = ArrowsOn::Images;
+            } else {
+                // Several selected together: back to the one clicked last.
+                self.layers.clear_group();
+            }
         }
         let n = self.browser.order.len();
         let cols = if self.browser.grid { self.browser.cols.max(1) } else { 1 };

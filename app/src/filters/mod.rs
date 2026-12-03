@@ -174,6 +174,11 @@ pub struct LayerPanel {
     several: Vec<u64>,
     /// Where a Shift-click extends from.
     anchor: Option<u64>,
+    /// The boxes selected together on the canvas, the one clicked last among them (the picture is
+    /// of that one); empty unless there are two or more. Boxes only, the file's included.
+    group: Vec<u64>,
+    /// The boxes copied on the canvas, for pasting in this file or another's.
+    clip: Option<fsb_engine::graph::Clip>,
     /// The output Ctrl+click picked as the second of a comparison with the one selected.
     second: Option<OutRef>,
     /// The Original row is selected: the file's own image is on screen.
@@ -305,6 +310,8 @@ impl LayerPanel {
             selected: None,
             several: Vec::new(),
             anchor: None,
+            group: Vec::new(),
+            clip: None,
             second: None,
             original: false,
             shifted: false,
@@ -347,7 +354,30 @@ impl LayerPanel {
 
     /// The one selected layer.
     pub fn selected_one(&self) -> Option<u64> {
-        self.selected
+        self.solo()
+    }
+
+    /// The selected layer when it is the only box selected: its settings bar, tools and views.
+    pub(crate) fn solo(&self) -> Option<u64> {
+        self.selected.filter(|_| self.group.is_empty())
+    }
+
+    /// The boxes selected together on the canvas, the last one clicked among them; none when one
+    /// or no box is selected.
+    pub(crate) fn group(&self) -> &[u64] {
+        &self.group
+    }
+
+    /// Selects these boxes together. The picture is of the selected layer, which must be the
+    /// one clicked last; fewer than two make no group.
+    pub(crate) fn set_group(&mut self, ids: Vec<u64>) {
+        let any = self.selected.is_some() || self.original;
+        self.group = if any && ids.len() > 1 { ids } else { Vec::new() };
+    }
+
+    /// Back to the one clicked last: the others are no longer selected.
+    pub(crate) fn clear_group(&mut self) {
+        self.group.clear();
     }
 
     /// Layer `id`'s row has its settings open in the list, which is its box opened out on the canvas.
@@ -387,6 +417,7 @@ impl LayerPanel {
     /// the start and the scripted checks.
     pub(crate) fn select_quietly(&mut self, id: u64) {
         self.selected = Some(id);
+        self.group.clear();
         self.open_here(id);
     }
 
@@ -432,6 +463,7 @@ impl LayerPanel {
     }
 
     fn select_ids(&mut self, mut ids: Vec<u64>) {
+        self.group.clear();
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
         }
@@ -510,13 +542,13 @@ impl LayerPanel {
 
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
-        let Some(id) = self.selected.filter(|_| self.second.is_none()) else { return false };
+        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return false };
         self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
     }
 
     /// The views of the one selected layer's own.
     pub fn layer_views(&self) -> &'static [LayerView] {
-        let Some(id) = self.selected.filter(|_| self.second.is_none()) else { return &[] };
+        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return &[] };
         self.active_rows().iter().find(|l| l.id == id).map_or(&[], |l| l.filter.views())
     }
 

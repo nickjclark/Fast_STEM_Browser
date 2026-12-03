@@ -159,8 +159,10 @@ pub(crate) struct CanvasInput<'a> {
     pub graph: &'a Graph,
     /// What every output of the graph will be ([`Graph::shapes`]).
     pub shapes: &'a [(OutRef, OutputDef, Shape)],
-    /// The boxes that are selected.
+    /// The boxes that are selected: the one the picture is of, or the file's.
     pub selected: &'a [BoxId],
+    /// The others, when several are selected together: drawn with a thinner outline.
+    pub also: &'a [BoxId],
     /// The second box picked with Ctrl for a comparison with the selected one, if there is one.
     pub second: Option<&'a OutRef>,
     /// The output the picture shows.
@@ -229,6 +231,18 @@ pub(crate) enum CanvasEvent {
     AddCompare,
     /// A box was dragged to this place.
     Moved(BoxId, [f32; 2]),
+    /// Selected boxes were dragged together: each is now at its place.
+    MovedAll(Vec<(BoxId, [f32; 2])>),
+    /// A box was clicked with Shift: it joins the boxes selected, or leaves them.
+    AddBox(BoxId),
+    /// A rectangle was dragged over these boxes, the one drawn last the last of them.
+    Boxes(Vec<BoxId>),
+    /// Ctrl+C: copy the selected boxes.
+    Copy,
+    /// Ctrl+V: paste the boxes copied, with their top left here (canvas coordinates) if the pointer is.
+    Paste(Option<[f32; 2]>),
+    /// Ctrl+D: copy and paste the selected boxes a little down and right of where they are.
+    Duplicate,
     /// The arrow on a box's title, or Smaller and Larger: it is now drawn this much (`Node::size`).
     Size(BoxId, u8),
     /// A box's settings take this much more height than they did (less if negative): the boxes
@@ -283,6 +297,18 @@ fn goes_in_wire(graph: &Graph, id: BoxId, kind: DataKind) -> bool {
     let inputs = def.inputs();
     let Some(main) = def.follows().and_then(|f| inputs.get(f)) else { return false };
     main.kind == kind && def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).first().is_some_and(|o| o.kind == kind)
+}
+
+/// What a click on a box says: Ctrl picks it as the second of two compared, Shift adds it to the
+/// boxes selected.
+fn clicked_box(keys: egui::Modifiers, id: BoxId) -> CanvasEvent {
+    if keys.command {
+        CanvasEvent::SecondBox(id)
+    } else if keys.shift {
+        CanvasEvent::AddBox(id)
+    } else {
+        CanvasEvent::Box(id)
+    }
 }
 
 /// A wire in hand.
@@ -350,6 +376,10 @@ pub(crate) struct Canvas {
     views: HashMap<u64, View>,
     /// A box being dragged, and where it is now.
     moving: Option<(BoxId, [f32; 2])>,
+    /// The other selected boxes dragged with it, and where each is now.
+    moving_with: Vec<(BoxId, [f32; 2])>,
+    /// A rectangle being dragged on empty canvas with Shift: where it began and where it is now.
+    band: Option<(Pos2, Pos2)>,
     /// What each file's boxes were last laid out for (`laid_for`).
     laid: HashMap<u64, (u64, usize, usize)>,
     /// The small pictures of the file on screen, by output, and which file that is.
@@ -646,7 +676,7 @@ impl Canvas {
                 let size = node.size.min(1);
                 let open = node.size == OPEN && matches!(node.what, What::Box(_));
                 let extra = if open { self.views.get(&input.file).and_then(|v| v.heights.get(&node.id)).copied().unwrap_or(0.0) } else { 0.0 };
-                let pos = self.moving.filter(|m| m.0 == node.id).map_or(node.pos, |m| m.1);
+                let pos = self.moving.filter(|m| m.0 == node.id).or_else(|| self.moving_with.iter().find(|m| m.0 == node.id).copied()).map_or(node.pos, |m| m.1);
                 let rect = Rect::from_min_size(pos2(pos[0], pos[1]), vec2(BOX_W, box_size(size, slots.len(), outputs.len())[1] + extra));
                 Placed { node, inputs, slots, outputs, size, open, pos, rect }
             })
@@ -713,9 +743,23 @@ impl Canvas {
         cui.set_clip_rect(view.to_global.inverse() * area.intersect(ui.clip_rect()));
         let mut bg = cui.interact(view.to_global.inverse() * area, ui.scope_id().with(("graph canvas background", input.file)), Sense::click_and_drag());
         use egui::containers::DragPanButtons;
+        // Shift and a drag on empty canvas draws a rectangle round boxes, and does not pan.
+        let band_begins = bg.drag_started_by(egui::PointerButton::Primary) && cui.input(|i| i.modifiers.shift);
+        let held_view = view.to_global;
         egui::Scene::new().zoom_range(0.1..=2.0).scroll_zooms(true).drag_pan_buttons(DragPanButtons::PRIMARY | DragPanButtons::MIDDLE).register_pan_and_zoom(&cui, &mut bg, &mut view.to_global);
+        if band_begins || self.band.is_some() {
+            view.to_global = held_view;
+        }
         let to_global = view.to_global;
         let from_global = to_global.inverse();
+        if band_begins {
+            self.band = cui.input(|i| i.pointer.press_origin()).map(|q| (from_global * q, from_global * q));
+        }
+        if let Some(b) = self.band.as_mut() {
+            if let Some(q) = cui.input(|i| i.pointer.latest_pos()) {
+                b.1 = from_global * q;
+            }
+        }
         let viewport = from_global * area;
         cui.set_clip_rect(from_global * area.intersect(ui.clip_rect()));
         cui.expand_to_include_rect(viewport);
@@ -740,23 +784,36 @@ impl Canvas {
             let resp = cui.interact(b.rect, base.with(("box", id.0)), Sense::click_and_drag());
             if resp.drag_started_by(egui::PointerButton::Primary) {
                 self.moving = Some((*id, b.node.pos));
+                // A box among several selected takes the others with it.
+                let together = input.selected.iter().chain(input.also).any(|s| s == id) && input.selected.len() + input.also.len() > 1;
+                self.moving_with = if together { input.selected.iter().chain(input.also).filter(|s| *s != id).filter_map(|s| at(*s).map(|o| (*s, o.node.pos))).collect() } else { Vec::new() };
                 raise = Some(*id);
             }
             if resp.dragged_by(egui::PointerButton::Primary) {
                 let d = resp.drag_delta();
                 if let Some(m) = self.moving.as_mut().filter(|m| m.0 == *id) {
                     m.1 = [m.1[0] + d.x, m.1[1] + d.y];
-                    events.push(CanvasEvent::Moved(*id, m.1));
+                    if self.moving_with.is_empty() {
+                        events.push(CanvasEvent::Moved(*id, m.1));
+                    } else {
+                        let mut all = vec![(*id, m.1)];
+                        for w in self.moving_with.iter_mut() {
+                            w.1 = [w.1[0] + d.x, w.1[1] + d.y];
+                            all.push(*w);
+                        }
+                        events.push(CanvasEvent::MovedAll(all));
+                    }
                 }
             }
             if resp.drag_stopped() && self.moving.is_some_and(|m| m.0 == *id) {
                 self.moving = None;
+                self.moving_with.clear();
                 if let Some((to, place)) = self.drop_on.take() {
                     events.push(CanvasEvent::PutOn(*id, to, place));
                 }
             }
             if resp.clicked() {
-                events.push(if cui.input(|i| i.modifiers.command) { CanvasEvent::SecondBox(*id) } else { CanvasEvent::Box(*id) });
+                events.push(clicked_box(cui.input(|i| i.modifiers), *id));
                 raise = Some(*id);
             }
             bodies.insert(*id, resp);
@@ -764,6 +821,17 @@ impl Canvas {
         // Where they are drawn: a box just dragged is where the pointer has it now.
         let placed = self.place(input);
         let at = |id: BoxId| placed.iter().find(|b| b.node.id == id);
+
+        // A rectangle let go: the boxes it touches, the one on top last.
+        if bg.drag_stopped() {
+            if let Some((a, z)) = self.band.take() {
+                let sweep = Rect::from_two_pos(a, z);
+                let touched: Vec<BoxId> = order.iter().copied().filter(|id| at(*id).is_some_and(|b| b.rect.intersects(sweep))).collect();
+                if !touched.is_empty() {
+                    events.push(CanvasEvent::Boxes(touched));
+                }
+            }
+        }
 
         // The wires, and which of them is under the pointer.
         let broken: HashSet<usize> = input.graph.broken(input.shapes).into_iter().collect();
@@ -788,7 +856,7 @@ impl Canvas {
         }
         // A box with no wires being dragged over a wire it can go in: the wire lights up.
         let target = match (self.moving, pointer) {
-            (Some((id, _)), Some(p)) => views.iter().enumerate().filter(|(_, w)| !w.dead && goes_in_wire(input.graph, id, w.kind)).map(|(i, w)| (i, distance_to_wire(w.a, w.b, p))).filter(|(_, d)| *d < near).min_by(|x, y| x.1.total_cmp(&y.1)).map(|(i, _)| i),
+            (Some((id, _)), Some(p)) if self.moving_with.is_empty() => views.iter().enumerate().filter(|(_, w)| !w.dead && goes_in_wire(input.graph, id, w.kind)).map(|(i, w)| (i, distance_to_wire(w.a, w.b, p))).filter(|(_, d)| *d < near).min_by(|x, y| x.1.total_cmp(&y.1)).map(|(i, _)| i),
             _ => None,
         };
         self.drop_on = target.map(|i| (views[i].to, views[i].place));
@@ -812,7 +880,7 @@ impl Canvas {
                 continue;
             }
             let selected = self.wire == Some((w.to, w.place));
-            let lit = input.selected.contains(&w.from.node) || input.selected.contains(&w.to.node);
+            let lit = [w.from.node, w.to.node].iter().any(|n| input.selected.contains(n) || input.also.contains(n));
             let (colour, width) = if w.dead { (p.warn, 2.0) } else { (p.kind(w.kind), 2.0) };
             let (colour, width) = if selected || target == Some(i) { (p.text, 3.5) } else if hovered == Some(i) { (colour, 4.0) } else { (colour, if lit { width + 1.0 } else { width }) };
             draw_wire(&painter, w.a, w.b, Stroke::new(width, colour), w.dead);
@@ -900,8 +968,33 @@ impl Canvas {
         if delete && self.hand.is_none() && self.menu.is_none() && global_pointer.is_some_and(|q| area.contains(q)) && !ui.ctx().text_edit_focused() {
             match self.wire.take() {
                 Some((to, place)) => events.push(CanvasEvent::Disconnect(to, place)),
-                None => events.extend(input.selected.iter().filter(|id| input.graph.node(**id).is_some_and(|n| matches!(n.what, What::Box(_)))).map(|id| CanvasEvent::Delete(*id))),
+                None => events.extend(input.selected.iter().chain(input.also).filter(|id| input.graph.node(**id).is_some_and(|n| matches!(n.what, What::Box(_)))).map(|id| CanvasEvent::Delete(*id))),
             }
+        }
+
+        // Ctrl+C, Ctrl+V and Ctrl+D, when the pointer is on the canvas and no text is being typed.
+        if self.hand.is_none() && self.menu.is_none() && global_pointer.is_some_and(|q| area.contains(q)) && !ui.ctx().text_edit_focused() {
+            let (copy, paste, duplicate) = ui.ctx().input(|i| {
+                let with_command = |k: egui::Key| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.command));
+                (i.events.iter().any(|e| matches!(e, egui::Event::Copy)) || with_command(egui::Key::C), i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))) || with_command(egui::Key::V), with_command(egui::Key::D))
+            });
+            if copy {
+                events.push(CanvasEvent::Copy);
+            }
+            if paste {
+                events.push(CanvasEvent::Paste(pointer.map(|q| [q.x, q.y])));
+            }
+            if duplicate {
+                events.push(CanvasEvent::Duplicate);
+            }
+        }
+
+        // The rectangle being dragged.
+        if let Some((a, z)) = self.band {
+            let sweep = Rect::from_two_pos(a, z);
+            painter.rect_filled(sweep, 0.0, p.accent.gamma_multiply(0.12));
+            painter.rect_stroke(sweep, 0.0, Stroke::new(1.0 / to_global.scaling.max(0.1), p.accent), StrokeKind::Inside);
+            ui.ctx().request_repaint();
         }
 
         // Boxes opened out: where the caller draws their settings, and how far the boxes under one
@@ -943,6 +1036,8 @@ impl Canvas {
         painter.rect_filled(title, bar, p.bg3);
         let edge = if selected {
             Stroke::new(2.5, p.accent)
+        } else if input.also.contains(&id) {
+            Stroke::new(1.5, p.accent)
         } else if input.second.is_some_and(|o| o.node == id) {
             Stroke::new(2.0, p.accent.gamma_multiply(0.6))
         } else if body.is_some_and(|r| r.hovered()) {
@@ -1088,7 +1183,7 @@ impl Canvas {
                 });
             }
             if resp.clicked() {
-                events.push(if cui.input(|i| i.modifiers.command) { CanvasEvent::SecondBox(id) } else { CanvasEvent::Box(id) });
+                events.push(clicked_box(cui.input(|i| i.modifiers), id));
             }
             if resp.secondary_clicked() && slot.wired {
                 events.push(CanvasEvent::Disconnect(to, slot.place));
@@ -1106,7 +1201,8 @@ impl Canvas {
             crate::dev::note_rect(format_args!("out:{}:{}", id.0, out.output), screen(hit));
             let resp = cui.interact(hit, base.with(("out", id.0, row)), Sense::click_and_drag());
             if resp.clicked() {
-                events.push(if cui.input(|i| i.modifiers.command) { CanvasEvent::SecondOutput(out.clone()) } else { CanvasEvent::Output(out.clone()) });
+                let keys = cui.input(|i| i.modifiers);
+                events.push(if keys.command { CanvasEvent::SecondOutput(out.clone()) } else if keys.shift { CanvasEvent::AddBox(out.node) } else { CanvasEvent::Output(out.clone()) });
             }
             if resp.drag_started_by(egui::PointerButton::Primary) {
                 gest.start = Some(Hand::FromOut { from: out.clone(), kind: shape.kind() });
@@ -1317,7 +1413,7 @@ mod tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<CanvasEvent> {
             let (canvas, sample, ctx) = (&mut self.canvas, &self.sample, &self.ctx);
             let summary = |_: BoxId| String::new();
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], second: None, shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 done = canvas.show(ui, &input, SCREEN).events;
@@ -1332,7 +1428,7 @@ mod tests {
         }
 
         fn input(&self) -> CanvasInput<'_> {
-            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], second: None, shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY }
+            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY }
         }
 
         fn rect_of(&self, id: BoxId) -> Rect {
@@ -1459,7 +1555,7 @@ mod tests {
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let summary = |_: BoxId| String::new();
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
             let (mut at, mut menu) = (Pos2::ZERO, false);
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 let add = canvas.show(ui, &input, SCREEN).add.unwrap();
@@ -1484,7 +1580,7 @@ mod tests {
         let kept = w.canvas.views[&1].to_global;
         let summary = |_: BoxId| String::new();
         let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
         let mut add = false;
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| add = canvas.show(ui, &input, SCREEN).add.is_some());
         out.textures_delta.clear();
@@ -1676,7 +1772,7 @@ mod tests {
         let summary = |_: BoxId| String::new();
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| done = canvas.show(ui, &input, SCREEN).events);
             out.textures_delta.clear();
