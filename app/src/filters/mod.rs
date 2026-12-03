@@ -446,7 +446,10 @@ impl LayerPanel {
             self.several.clear();
             // A layer just selected opens its row, and on the view that suits it.
             if changed {
-                self.open_here(*one);
+                // On the canvas a click picks a box without opening it out.
+                if !self.graph_on_screen() {
+                    self.open_here(*one);
+                }
                 if let Some(mode) = self.active_rows().iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref())) {
                     self.opens = Some(mode);
                 }
@@ -1011,6 +1014,19 @@ mod tests {
             assert!(p.row_open(a));
             p.remove_row((4, 0), b);
             assert!(!p.row_open(b) && p.row_open(a));
+        }
+
+        #[test]
+        fn opening_and_closing_a_box_change_no_stamp_and_are_the_row_being_open() {
+            let (mut p, _) = panel(7);
+            let id = add(&mut p, 7, Arc::new(Bin), None);
+            let stamp = p.recipe(7).unwrap().stamp();
+            assert!(!p.is_open(7, id));
+            p.set_open(7, id, true);
+            assert!(p.is_open(7, id) && p.row_open(id));
+            p.set_open(7, id, false);
+            assert!(!p.is_open(7, id));
+            assert_eq!(p.recipe(7).unwrap().stamp(), stamp);
         }
     }
 

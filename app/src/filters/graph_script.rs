@@ -516,7 +516,7 @@ fn opened_boxes() -> Vec<Act> {
         a.layers.graph_face = true;
         vec![Wait(10)]
     }));
-    v.push(Check("and switching to the graph shows it open", |a, _| size_of(a, find(a, "median")) == Some(2) && box_rect(find(a, "median")).height() > 300.0));
+    v.push(Check("and switching to the graph shows it open", |a, _| size_of(a, find(a, "median")) == Some(2) && box_rect(find(a, "median")).height() > box_rect(find(a, "sobel")).height() + 20.0));
     // Going round the arrow's steps.
     v.push(Plan(|a, _| vec![Events(click_events_stay(pos(&format!("arrow:{}", find(a, "median").map_or(0, |i| i.0))))), Wait(10)]));
     v.push(Check("the arrow after the third step closes the box to its title", |a, _| size_of(a, find(a, "median")) == Some(0)));

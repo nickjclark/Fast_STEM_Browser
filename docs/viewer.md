@@ -1251,7 +1251,7 @@ changed.
   wired from that end by their first input, and the file's filters are then a graph.
 - The list reads from the top: the top filter is applied last.
 - The **arrow** beside a row's eye opens its settings in place, or closes them. Any number of rows
-  can be open. Changing a setting in an open row changes that filter only: what is selected, and
+  can be open; an open row is its box opened out in the Graph. Changing a setting in an open row changes that filter only: what is selected, and
   what the picture compares, stay as they are, and the picture follows the change.
 - Click a row to select it: the picture's views (After, Before, Residual, Split) are of the
   selected filter. Selecting a row opens it too, and leaves the other open rows open. Set aside:
@@ -1312,7 +1312,13 @@ changed.
     box's input area goes there, and dragging a wire's dot up or down among the dots changes
     the order. Each change is one step of Undo and Redo. A box whose wire comes from a channel the
     file lacks says, for example, **LAADF: not in this file**.
-  - The arrow on a box's title steps it between its title only and its picture. The picture is a
+  - The arrow on a box's title steps it through its title only, its picture, and opened out
+    (then back to the title). Right-click a box for **Smaller** and **Larger**. An opened box holds
+    what its row holds in the list, and opening a row in the list opens its box. A slider on an
+    opened box changes that box and what follows it; it does not select the box, move it or change
+    what the picture shows. A filter that runs on Run has its Run on the box, greyed with **Select
+    it to run** on a box that is not on the list on screen, where Auto reads **Auto**. Boxes under
+    a box that opens move down to make room. The picture is a
     small copy of what the box makes, in the colours the main picture uses. A bar runs along the
     title while the box is being worked out, and the picture is dimmed while it is out of date. A
     filter that runs on Run and has not been run shows its input, dimmed, with **Not run**. The

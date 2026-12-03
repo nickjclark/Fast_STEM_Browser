@@ -566,7 +566,7 @@ impl Canvas {
             let (heights, applied) = kept.unwrap_or_default();
             let view = View { to_global: v.to_global, heights, applied, fit_wanted: 0, order: v.order.clone() };
             self.views.insert(to, view);
-        } else if let Some((heights, applied)) = kept {
+        } else if let Some((heights, applied)) = kept.filter(|k| !k.0.is_empty() || !k.1.is_empty()) {
             let view = self.views.entry(to).or_default();
             view.heights = heights;
             view.applied = applied;
@@ -1252,7 +1252,7 @@ mod tests {
     #[test]
     fn the_view_of_a_file_goes_with_its_filters_to_the_next_only_once_fitted() {
         let mut c = Canvas::default();
-        c.views.insert(1, View { to_global: TSTransform { scaling: 0.5, translation: vec2(3.0, 4.0) }, fit_wanted: 0, order: vec![BoxId(7)] });
+        c.views.insert(1, View { to_global: TSTransform { scaling: 0.5, translation: vec2(3.0, 4.0) }, heights: HashMap::new(), applied: HashMap::new(), fit_wanted: 0, order: vec![BoxId(7)] });
         c.carry_view(1, 2);
         assert_eq!(c.views[&2].to_global.scaling, 0.5);
         assert_eq!(c.views[&2].fit_wanted, 0);
@@ -1406,8 +1406,8 @@ mod tests {
         let id = w.sample.gaussian;
         let r = w.rect_of(id);
         let mid = r.top() + TITLE_H * 0.5;
-        // The arrow at the left steps the box to its title only.
-        assert_eq!(w.click(pos2(r.left() + 13.0, mid)), vec![CanvasEvent::Size(id, 0)]);
+        // The arrow at the left steps the box on: from its picture to opened out.
+        assert_eq!(w.click(pos2(r.left() + 13.0, mid)), vec![CanvasEvent::Size(id, 2)]);
         // The cross at the right; the eye left of it.
         assert_eq!(w.click(pos2(r.right() - 13.0, mid)), vec![CanvasEvent::Delete(id)]);
         assert_eq!(w.click(pos2(r.right() - 35.0, mid)), vec![CanvasEvent::Switch(id, false)]);
