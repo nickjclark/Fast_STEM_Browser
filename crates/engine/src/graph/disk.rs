@@ -199,6 +199,18 @@ impl OnDisk {
         self.tell(file, outs);
     }
 
+    /// More outputs of a file already told about, after those it has (a 4D file's scan and a
+    /// file's spectrum images, which the window's channels do not include). One whose key it has
+    /// already is not added.
+    pub fn tell_also(&mut self, file: &FileId, more: &[(OutputDef, Shape)]) {
+        let Some(t) = self.told.iter_mut().find(|t| t.0 == *file) else { return self.tell(file, more.to_vec()) };
+        for m in more {
+            if !t.1.iter().any(|o| o.0.key == m.0.key) {
+                t.1.push(m.clone());
+            }
+        }
+    }
+
     /// One frame of a file's output that the caller holds: handed over as it is, never read.
     pub fn hold(&mut self, file: &FileId, output: &str, frame: usize, plane: &Plane) {
         let (buf, at) = plane.data.buffer();

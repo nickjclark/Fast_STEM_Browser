@@ -11,4 +11,5 @@ pub(crate) mod pane;
 pub(crate) mod panel;
 pub(crate) mod polar_view;
 pub(crate) mod side_view;
+pub(crate) mod viewer;
 pub(crate) mod view;

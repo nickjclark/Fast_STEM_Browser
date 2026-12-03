@@ -146,6 +146,9 @@ impl BoxDef for EnergyWindow {
     fn follows(&self) -> Option<usize> {
         Some(0)
     }
+    fn first_row_of(&self) -> Option<DataKind> {
+        Some(DataKind::SpectrumImage)
+    }
     fn quick_differs(&self) -> bool {
         true
     }

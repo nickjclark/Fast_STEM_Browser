@@ -197,6 +197,11 @@ pub trait BoxDef: Send + Sync {
     fn follows(&self) -> Option<usize> {
         self.main_input()
     }
+    /// The kind of output of a file that this box is the first row of: a file's output of that
+    /// kind with nothing read from it is given one of these, so that it has an image to show.
+    fn first_row_of(&self) -> Option<DataKind> {
+        None
+    }
     /// The input its Removed is taken against: that input minus its first output. None if that
     /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.
     fn removed_from(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {
