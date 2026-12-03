@@ -813,7 +813,7 @@ fn opened_boxes() -> Vec<Act> {
         s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
         s.insert("shown", a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect());
         s.insert("place", places_of(a));
-        s.insert("weight", vec![wire_settings(a, 0)[0] as f32]);
+        s.insert("weight", vec![wire_setting(a, 0, 0) as f32]);
         let p = pos(&format!("wire_setting:{}:0:0", find(a, "mix").map_or(0, |i| i.0)));
         vec![Events(pull(p, p + Vec2::new(25.0, 0.0), false)), Wait(20)]
     }));
@@ -822,8 +822,8 @@ fn opened_boxes() -> Vec<Act> {
         let id = find(a, "mix").map_or(0, |i| i.0);
         (0..2).any(|w| places::get(&format!("wire_setting:{id}:{w}:2")).is_some())
     }));
-    v.push(Check("dragging a weight changes that wire's weight", |a, s| s.get("weight").is_some_and(|w| (w[0] as f64 - wire_settings(a, 0)[0]).abs() > 1e-6)));
-    v.push(Check("and not the other wire's", |a, _| wire_settings(a, 1)[0] == 1.0));
+    v.push(Check("dragging a weight changes that wire's weight", |a, s| s.get("weight").is_some_and(|w| (w[0] as f64 - wire_setting(a, 0, 0)).abs() > 1e-6)));
+    v.push(Check("and not the other wire's", |a, _| wire_setting(a, 1, 0) == 1.0));
     v.push(Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));
     v.push(Check("nor what the picture shows", |a, s| s.get("shown") == Some(&a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect::<Vec<_>>())));
     v.push(Check("nor the boxes' places", |a, s| s.get("place").is_some_and(|p| p[..p.len() - 1] == places_of(a)[..p.len() - 1])));
@@ -832,12 +832,16 @@ fn opened_boxes() -> Vec<Act> {
         let _ = a;
         vec![Events(click_events_stay(p)), Wait(15)]
     }));
-    v.push(Check("ticking Invert sets it for that wire", |a, _| wire_settings(a, 1)[1] == 1.0 && wire_settings(a, 0)[1] == 0.0));
+    v.push(Check("ticking Invert sets it for that wire", |a, _| wire_setting(a, 1, 1) == 1.0 && wire_setting(a, 0, 1) == 0.0));
     v.push(Check("and the selection is still as it was", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));
     v
 }
 
 /// What the Mix's `place`-th wire has set: Weight, Invert (0 or 1).
+/// One setting of one wire into the Mix; NaN when the wire is not there.
+fn wire_setting(a: &App, place: usize, k: usize) -> f64 {
+    wire_settings(a, place).get(k).copied().unwrap_or(f64::NAN)
+}
 fn wire_settings(a: &App, place: usize) -> Vec<f64> {
     let Some(g) = graph(a) else { return Vec::new() };
     let Some(mix) = find(a, "mix") else { return Vec::new() };
