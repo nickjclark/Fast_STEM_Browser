@@ -284,8 +284,8 @@ impl Boxes {
         defs.push(Arc::new(super::boxes::FramesBox));
         defs.push(Arc::new(super::boxes::Maths));
         defs.push(Arc::new(super::boxes::Mix));
-        defs.push(Arc::new(super::boxes::Save));
         defs.push(Arc::new(crate::fourd::boxes::VirtualDetector));
+        defs.push(Arc::new(super::boxes::Save));
         Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {

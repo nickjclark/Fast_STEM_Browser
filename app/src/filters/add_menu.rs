@@ -197,7 +197,7 @@ mod tests {
         let names = |from: Option<Option<&Shape>>| offered(&defs, from, None).into_iter().map(|e| e.0.id()).collect::<Vec<_>>();
         // An image: every box takes it, the Mix and Maths among them.
         let all = names(Some(Some(&shape)));
-        assert_eq!(all.len(), defs.iter().filter(|d| d.as_filter().is_none_or(|f| f.offered())).count());
+        assert_eq!(all.len(), defs.iter().filter(|d| d.as_filter().is_none_or(|f| f.offered()) && d.inputs().first().is_some_and(|i| i.kind == DataKind::Image)).count());
         assert!(!all.contains(&"channel_mix") && all.contains(&"mix") && all.contains(&"maths") && all.contains(&"gaussian"));
         // Something no box takes: none, and none for an output that is not there.
         assert!(names(Some(Some(&Shape::Unknown(DataKind::Spectrum)))).is_empty());

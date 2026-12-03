@@ -15,7 +15,7 @@ use super::scan::outline;
 use super::{PICKED, PatternFrom};
 use crate::App;
 use crate::picture::display::{FftLimits, Slot};
-use crate::tools::overlays::shapes::{self, ShapeKind, outline_colour};
+use crate::tools::overlays::shapes::{self, outline_colour};
 use crate::picture::polar_view::{linear_ticks, strip_draw, strip_input, strip_parts};
 
 impl App {
