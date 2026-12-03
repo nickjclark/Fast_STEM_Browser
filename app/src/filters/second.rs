@@ -61,13 +61,13 @@ impl Seconds {
     }
 
     /// Whether the file's outputs are known (the file was read).
-    #[cfg(any(test, feature = "dev"))]
+    #[cfg(test)]
     pub(super) fn knows(&self, path: &Path) -> bool {
         self.known.contains_key(path)
     }
 
     /// Takes what is known of a file as read.
-    #[cfg(any(test, feature = "dev"))]
+    #[cfg(test)]
     pub(super) fn know(&mut self, path: &Path, outs: Outs) {
         self.known.insert(path.to_path_buf(), outs);
         self.version += 1;

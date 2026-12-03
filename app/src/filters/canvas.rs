@@ -609,7 +609,7 @@ impl Canvas {
     }
 
     /// The message in the strip (for the checks).
-    #[cfg(any(test, feature = "dev"))]
+    #[cfg(test)]
     pub(crate) fn said(&self) -> Option<&str> {
         self.notice.as_ref().map(|n| n.0.as_str())
     }
