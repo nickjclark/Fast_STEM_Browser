@@ -961,8 +961,7 @@ mod tests {
         assert_eq!(p.scan_dims(), Some([8, 8]));
         // The detector is selected: its settings bar is the virtual detector's own.
         assert_eq!(p.bar_box(), Some((k.0, detector)));
-        // Its changes are steps of the whole graph's history, though the file is not a graph.
-        assert!(!p.is_graph(k.0) && p.graph_history(k.0));
+        assert!(!p.is_graph(k.0));
         // A convergence typed is the scan's, and the picture is asked for again.
         p.set_convergence(21.5);
         let a = p.asking(&src).unwrap();

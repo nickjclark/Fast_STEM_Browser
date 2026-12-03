@@ -365,13 +365,6 @@ impl LayerPanel {
         self.recipes.get(&file)
     }
 
-    /// The file's history is of its whole graph, not of its lines of filters: it is a graph, or it
-    /// holds a box that is not a filter (a virtual detector, an energy window), which a line of
-    /// filters does not keep.
-    pub(crate) fn graph_history(&self, file: u64) -> bool {
-        self.recipes.get(&file).is_some_and(|r| r.is_graph() || r.graph().nodes().iter().any(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_none())))
-    }
-
     /// Whether the file's filters are more than lines ([`Recipe::is_graph`]).
     pub(crate) fn is_graph(&self, file: u64) -> bool {
         self.recipes.get(&file).is_some_and(Recipe::is_graph)
@@ -829,6 +822,7 @@ impl LayerPanel {
     }
 
     /// Puts boxes back where they were ([`LayerPanel::places`]); a box no longer there is left out.
+    #[cfg(test)]
     pub(crate) fn set_places(&mut self, file: u64, places: &[(u64, [f32; 2])]) {
         if let Some(r) = self.recipes.get_mut(&file) {
             r.arrange(|g| places.iter().for_each(|(id, pos)| g.set_pos(BoxId(*id), *pos)));
@@ -1263,7 +1257,7 @@ mod tests {
         let mut placed = p.places(1);
         placed.sort_by_key(|(id, _)| *id);
         // The line is set again: its boxes keep their numbers, and every place comes back.
-        p.set_layers(a, first.clone());
+        p.replace_list(a, first.clone());
         assert_eq!(p.as_layers(a).iter().map(|l| l.id).collect::<Vec<_>>(), first.iter().map(|l| l.id).collect::<Vec<_>>());
         p.set_places(1, &placed);
         let mut back = p.places(1);
