@@ -36,7 +36,7 @@ impl EnergyWindow {
 
     /// The channels the settings stand for: all of them when both are Auto, and the ends of the
     /// axis where only one is.
-    fn channels(v: &Params, axis: &EnergyAxis) -> Range<usize> {
+    pub(super) fn channels(v: &Params, axis: &EnergyAxis) -> Range<usize> {
         let (from, to) = Self::bounds(v);
         if from.is_nan() && to.is_nan() {
             return 0..axis.channels;

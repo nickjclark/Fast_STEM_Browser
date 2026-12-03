@@ -19,7 +19,7 @@ impl SumSpectrum {
 
     /// The rectangle of scan pixels the corners lie in, both included, held to the scan. None
     /// when Area is empty.
-    fn area(v: &Params, nx: usize, ny: usize) -> Option<Rect> {
+    pub(super) fn area(v: &Params, nx: usize, ny: usize) -> Option<Rect> {
         let Some(Value::Weights(w)) = v.get(Self::AREA) else { return None };
         let [x0, y0, x1, y1] = w.get(..4)?.try_into().ok()?;
         let at = |a: f64, n: usize| (a.floor().max(0.0) as usize).min(n.saturating_sub(1));

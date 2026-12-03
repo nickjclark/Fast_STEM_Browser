@@ -68,7 +68,7 @@ pub const MOST_COMPS: usize = 32;
 
 /// The PCA of `region` of `s`, as components (Poisson weighting unless the data has negative
 /// values; many channels, as EDS has, binned to at most 2048).
-fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, String> {
+pub(crate) fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, String> {
     let bin = region.channels.len().div_ceil(2048).max(1);
     let lim = limit();
     let run = |poisson: bool| {
@@ -103,7 +103,7 @@ fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, S
 }
 
 /// NMF with `k` components of `region` of `s` (many channels binned to at most 2048).
-fn run_nmf(s: &EelsSignal, region: &PcaRegion, k: usize, stop: &Stop) -> Result<Comps, String> {
+pub(crate) fn run_nmf(s: &EelsSignal, region: &PcaRegion, k: usize, stop: &Stop) -> Result<Comps, String> {
     let bin = region.channels.len().div_ceil(2048).max(1);
     let r = super::nmf(s, region, bin, k, limit(), stop).map_err(|e| e.to_string())?;
     let mut notes = r.notes;
@@ -614,7 +614,7 @@ impl Session {
 }
 
 /// The cube rebuilt from the first `n` of `c` (made over the whole scan of `orig`).
-fn rebuilt(orig: &EelsSignal, c: &Comps, n: usize) -> Result<EelsSignal, String> {
+pub(crate) fn rebuilt(orig: &EelsSignal, c: &Comps, n: usize) -> Result<EelsSignal, String> {
     if c.rect != Rect::full(orig.nx, orig.ny) {
         return Err("Only components of the whole image can be rebuilt".into());
     }
@@ -623,7 +623,7 @@ fn rebuilt(orig: &EelsSignal, c: &Comps, n: usize) -> Result<EelsSignal, String>
 }
 
 /// A map of `rect` as an image of the whole scan, the rest at the map's lowest value.
-fn whole_map(m: &[f32], rect: Rect, nx: usize, ny: usize) -> Vec<f32> {
+pub(crate) fn whole_map(m: &[f32], rect: Rect, nx: usize, ny: usize) -> Vec<f32> {
     if rect == Rect::full(nx, ny) {
         return m.to_vec();
     }

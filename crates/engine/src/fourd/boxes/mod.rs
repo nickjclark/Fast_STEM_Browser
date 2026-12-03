@@ -16,7 +16,7 @@ pub use ssb::Ssb;
 
 /// Runs `work` in the heavy lane with the progress it reports (`fourd::report`) going to the job's
 /// bar and message.
-fn reporting<R: Send>(progress: &std::sync::atomic::AtomicU32, note: &std::sync::Mutex<Option<String>>, work: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn reporting<R: Send>(progress: &std::sync::atomic::AtomicU32, note: &std::sync::Mutex<Option<String>>, work: impl FnOnce() -> R + Send) -> R {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Done<'a>(&'a AtomicBool);
     impl Drop for Done<'_> {
