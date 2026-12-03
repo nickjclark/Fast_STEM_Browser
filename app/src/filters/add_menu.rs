@@ -216,6 +216,6 @@ mod tests {
         }
         // The groups are the boxes' own, in the order the boxes are.
         let groups: Vec<&str> = all.iter().map(|e| e.0.group()).collect();
-        assert_eq!(groups.last(), Some(&"Combine"));
+        assert_eq!(groups.last(), Some(&"Output"));
     }
 }

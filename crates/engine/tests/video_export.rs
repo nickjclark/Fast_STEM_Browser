@@ -63,7 +63,6 @@ fn request(file: &Path, out: &Path, filtered: bool) -> Request {
         threads: 2,
         made: None,
         pixel_size: None,
-        record: true,
     };
     r.set_list(&layers);
     r
@@ -264,7 +263,6 @@ fn video_speed() {
         threads: (threads / 2).max(1),
         made: Some("speed".into()),
         pixel_size: None,
-        record: true,
     };
     let mut runs = vec![(VideoFormat::Gif, 0.0), (VideoFormat::PngFrames, 0.0)];
     if cfg!(feature = "mp4") {

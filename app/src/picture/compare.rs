@@ -1,5 +1,5 @@
 //! Comparing a layer's input with its output. What is compared follows the selection in the
-//! layers panel. This only changes what is on screen: saving and copying always use the final
+//! layers panel. This only changes what is on screen: copying always uses the final
 //! image.
 
 use std::collections::hash_map::DefaultHasher;
