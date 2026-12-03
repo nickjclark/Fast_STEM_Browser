@@ -305,8 +305,11 @@ impl App {
                 self.pic.cmp.shared = p.shares_contrast((id.0, id.1));
                 if let Some(content) = p.ask(&src, settled, self.pic.cmp.probe.clone()) {
                     crate::dev::trace::sent(|| content, settled);
+                    // The same request again, once its finished result has come (a drag let go
+                    // after a pause): the engine sends nothing new for it.
+                    let again = p.last_asked == content && p.answered == Some(content);
                     p.last_asked = content;
-                    p.waiting_full = true;
+                    p.waiting_full = !again;
                 }
             }
             p.dirty = false;

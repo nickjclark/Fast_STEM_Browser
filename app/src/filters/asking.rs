@@ -256,8 +256,10 @@ pub(crate) struct ScanNow {
     /// The picture beside it is the finished result, not a quick one.
     pub full: bool,
     /// How many results the window had taken in when this one came.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
     pub seq: u64,
     /// The request it answers (`LayerPanel::last_asked`).
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
     pub content: u64,
 }
 

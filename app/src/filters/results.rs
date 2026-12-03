@@ -192,6 +192,7 @@ impl LayerPanel {
 
     pub(super) fn clear_results(&mut self) {
         self.scan_now = None;
+        self.answered = None;
         self.full = None;
         self.full_stats = None;
         self.pending = None;
@@ -214,6 +215,7 @@ impl LayerPanel {
             return;
         }
         self.waiting_full = false;
+        self.answered = Some(p.content);
         let key = p.key | RESULT_BIT;
         if self.full.as_ref().is_some_and(|f| f.key == key) {
             self.preview = None;
