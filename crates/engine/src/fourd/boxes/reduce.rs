@@ -118,14 +118,16 @@ impl Last {
     }
 }
 
-/// The room on the graphics card, as far as every box's kept matrices take it: for the patterns
-/// of one scan, never more than the whole scan's matrix. Before a matrix is made, those used
-/// longest ago are emptied until the old and the new fit.
+/// The matrices the boxes keep, one entry for each: so that PCA and NMF of the same patterns share
+/// one, and for the room on the graphics card, which for the patterns of one scan is never more
+/// than the whole scan's matrix. Before a matrix is made there, those used longest ago are emptied
+/// until the old and the new fit.
 struct Entry {
-    cell: Weak<Cell>,
+    /// The boxes' cells that hold it.
+    cells: Vec<Weak<Cell>>,
     /// The patterns it was made from.
     data: ResultId,
-    /// Matrix elements on the card.
+    /// Matrix elements on the card (0: on the processor).
     units: u64,
     used: u64,
 }
@@ -154,25 +156,45 @@ fn to_empty(kept: &[(usize, u64, u64)], whole: u64, new: u64) -> Vec<usize> {
 /// whose whole matrix is `whole`; `mine` is the cell it goes into, which is let go of.
 fn make_room(data: ResultId, whole: u64, new: u64, mine: &Arc<Cell>) {
     let mut ledger = LEDGER.lock().unwrap();
-    ledger.retain(|e| e.cell.strong_count() > 0 && !std::ptr::eq(e.cell.as_ptr(), Arc::as_ptr(mine)));
-    let kept: Vec<(usize, u64, u64)> = ledger.iter().enumerate().filter(|(_, e)| e.data == data).map(|(i, e)| (i, e.units, e.used)).collect();
+    forget(&mut ledger, mine);
+    let kept: Vec<(usize, u64, u64)> = ledger.iter().enumerate().filter(|(_, e)| e.data == data && e.units > 0).map(|(i, e)| (i, e.units, e.used)).collect();
     for i in to_empty(&kept, whole, new) {
-        if let Some(c) = ledger[i].cell.upgrade() {
+        // Every box that holds it lets go, or its room would not be freed.
+        for c in ledger[i].cells.drain(..).filter_map(|c| c.upgrade()) {
             *c.0.lock().unwrap() = Contents::default();
         }
-        ledger[i].units = 0;
     }
-    ledger.retain(|e| e.units > 0);
+    ledger.retain(|e| !e.cells.is_empty());
 }
 
-/// A matrix on the card was made into `cell`, or used again.
+/// Takes `cell`, and cells that are gone, out of the ledger.
+fn forget(ledger: &mut Vec<Entry>, cell: &Arc<Cell>) {
+    for e in ledger.iter_mut() {
+        e.cells.retain(|c| c.strong_count() > 0 && !std::ptr::eq(c.as_ptr(), Arc::as_ptr(cell)));
+    }
+    ledger.retain(|e| !e.cells.is_empty());
+}
+
+/// `cell` holds a matrix of `units` elements on the card, made or used again.
 fn on_card(data: ResultId, cell: &Arc<Cell>, units: u64) {
+    let prep = cell.0.lock().unwrap().prep.clone();
     let mut ledger = LEDGER.lock().unwrap();
     let used = USES.fetch_add(1, Ordering::Relaxed);
-    match ledger.iter_mut().find(|e| std::ptr::eq(e.cell.as_ptr(), Arc::as_ptr(cell))) {
-        Some(e) => (e.data, e.units, e.used) = (data, units, used),
-        None => ledger.push(Entry { cell: Arc::downgrade(cell), data, units, used }),
+    forget(&mut ledger, cell);
+    let same = |c: &Weak<Cell>| c.upgrade().is_some_and(|c| c.0.lock().unwrap().prep.as_ref().zip(prep.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+    match ledger.iter_mut().find(|e| e.cells.iter().any(same)) {
+        Some(e) => {
+            e.cells.push(Arc::downgrade(cell));
+            (e.data, e.units, e.used) = (data, units, used);
+        }
+        None => ledger.push(Entry { cells: vec![Arc::downgrade(cell)], data, units, used }),
     }
+}
+
+/// A matrix another box holds that is the one wanted here.
+fn shared(held: &Arc<crate::fourd::Held>, bin: usize, mask: Option<&[bool]>) -> Option<Arc<Prepared>> {
+    let ledger = LEDGER.lock().unwrap();
+    ledger.iter().flat_map(|e| &e.cells).filter_map(|c| c.upgrade()).find_map(|c| c.0.lock().unwrap().prep.clone().filter(|p| p.made_from(held, bin, mask)))
 }
 
 impl FourDReduce {
@@ -199,30 +221,30 @@ impl FourDReduce {
             Some((p, r)) => (p, r),
             None => {
                 *cell.0.lock().unwrap() = Contents::default();
-                let extra = (bin / held.bin.max(1)).max(1);
-                let n = (held.scan[0] * held.scan[1]) as u64;
-                if held.is_rebuilt() && !(job.room)(4 * n * Self::columns(held.det, extra, mask.as_deref())) {
-                    return Err(FilterError::Msg("Not enough memory".into()));
-                }
-                let (stop, progress, note) = (job.stop, job.progress, job.note);
-                if reduce::card().is_some() {
-                    make_room(held.id(), n * Self::columns(held.det, extra, None), n * Self::columns(held.det, extra, mask.as_deref()), cell);
-                }
-                let prep = reporting(progress, note, || reduce::prepare(held, bin, mask.as_deref(), stop)).map_err(failed)?;
-                let prep = Arc::new(prep);
-                if let Some((_, cols, _)) = prep.card() {
-                    on_card(held.id(), cell, n * cols as u64);
-                }
+                let prep = match shared(held, bin, mask.as_deref()) {
+                    Some(p) => p,
+                    None => {
+                        let extra = (bin / held.bin.max(1)).max(1);
+                        let n = (held.scan[0] * held.scan[1]) as u64;
+                        if held.is_rebuilt() && !(job.room)(4 * n * Self::columns(held.det, extra, mask.as_deref())) {
+                            return Err(FilterError::Msg("Not enough memory".into()));
+                        }
+                        let (stop, progress, note) = (job.stop, job.progress, job.note);
+                        if reduce::card().is_some() {
+                            make_room(held.id(), n * Self::columns(held.det, extra, None), n * Self::columns(held.det, extra, mask.as_deref()), cell);
+                        }
+                        Arc::new(reporting(progress, note, || reduce::prepare(held, bin, mask.as_deref(), stop)).map_err(failed)?)
+                    }
+                };
                 cell.0.lock().unwrap().prep = Some(prep.clone());
                 (prep, None)
             }
         };
+        // Listed whether or not it is used again now, so that the other box finds it.
+        let units = prep.card().map_or(0, |(_, cols, _)| cols as u64) * (held.scan[0] * held.scan[1]) as u64;
+        on_card(held.id(), cell, units);
         if let Some((_, r)) = reduced {
             return Ok(r);
-        }
-        if prep.card().is_some() {
-            let units = prep.card().map_or(0, |(_, cols, _)| cols as u64) * (held.scan[0] * held.scan[1]) as u64;
-            on_card(held.id(), cell, units);
         }
         let (stop, progress, note, method) = (job.stop, job.progress, job.note, self.method);
         let r = Arc::new(reporting(progress, note, || reduce::run(&prep, method, k, stop)).map_err(failed)?);
@@ -531,6 +553,22 @@ mod tests {
         // Another region needs another matrix.
         run_on(&def, &scan, &settings(5, 1, None), Pass::Full, &kept, &|_| true).0.unwrap();
         assert!(!Arc::ptr_eq(first.cells[0].0.lock().unwrap().prep.as_ref().unwrap(), &prep));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn nmf_after_pca_uses_the_matrix_pca_made() {
+        let path = tiny_file("pcashared");
+        let scan = read_scan(&path);
+        let (pca, nmf) = (Slot::default(), Slot::default());
+        run_on(&FourDReduce::pca(), &scan, &settings(3, 0, None), Pass::Full, &pca, &|_| true).0.unwrap();
+        run_on(&FourDReduce::nmf(), &scan, &settings(3, 0, None), Pass::Full, &nmf, &|_| true).0.unwrap();
+        let prep = |s: &Slot| s.get::<Last>().unwrap().cells[0].0.lock().unwrap().prep.clone().unwrap();
+        let first = prep(&pca);
+        assert!(Arc::ptr_eq(&first, &prep(&nmf)));
+        // Another region is another matrix. (On a graphics card the first may be let go for it.)
+        run_on(&FourDReduce::nmf(), &scan, &settings(3, 1, None), Pass::Full, &nmf, &|_| true).0.unwrap();
+        assert!(!Arc::ptr_eq(&first, &prep(&nmf)));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
