@@ -106,7 +106,7 @@ zoom and move two fingers to pan, as in Preview; the same on the FFT, the log-po
 The main screen has:
 - a menu bar across the top: **File** (open, recent folders, refresh, save and export, Settings,
   quit), **Edit** (Undo, Redo), **Image** (Fit to window, Actual pixels, Next channel),
-  **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
+  **View** (Browse, Graph), **Filters** (every filter, in its group, and Keep filters when changing image) and **Help**
   (keyboard shortcuts), and at its right end **Undo** and **Redo** as two curved arrows, greyed
   out when there is nothing to undo or redo;
 - the file browser on the left: Back, Forward and Up buttons, clickable path, filter, Subfolders,
@@ -1239,6 +1239,13 @@ ways of working. Without ticks the panel says so.
   details go on the clipboard. Nothing is written to disk.
 
 ## Filters
+
+**View** in the menu bar sets the panels in one go. **Browse**: the file browser open, the right
+column at its usual width, the Filters as a list. **Graph**: the file browser folded, the right
+column half the window, the Filters on Graph, which then stands beside Info, the FFT and Display.
+They are starting points: afterwards every panel folds and resizes as before. The window
+remembers whether the Filters were on List or Graph. On a file whose filters are a graph, Browse
+leaves the Filters on Graph (List greyed) in the narrow column.
 
 A stack of live filters on the image, like an editable history. The original data is never
 changed.

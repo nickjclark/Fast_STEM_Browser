@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Key, Modifiers, RichText};
 
-use crate::{App, out::save_ui, style};
+use crate::{App, layout::Layout, out::save_ui, style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Command {
@@ -27,6 +27,8 @@ pub(crate) enum Command {
     NextChannel,
     KeepLayers,
     GraphFace,
+    LayoutBrowse,
+    LayoutGraph,
     Tick,
     TickAllShown,
     UntickAll,
@@ -112,6 +114,8 @@ impl Command {
             Command::NextChannel => "the file's next channel",
             Command::KeepLayers => "keep filters when changing image",
             Command::GraphFace => "switch the Filters between the list and the graph",
+            Command::LayoutBrowse => "the browser open, the right column at its usual width, the Filters as a list",
+            Command::LayoutGraph => "the browser folded, the right column half the window, the Filters as a graph",
             Command::Tick => "tick or untick the image (Ctrl+click a thumbnail too), for Batch",
             Command::TickAllShown => "tick every file the browser shows (after the filter box or the metadata filter), for Batch",
             Command::UntickAll => "untick every file",
@@ -157,6 +161,8 @@ impl App {
             Command::NextChannel => "Next channel",
             Command::KeepLayers => "Keep filters when changing image",
             Command::GraphFace => "List / Graph",
+            Command::LayoutBrowse => "Browse",
+            Command::LayoutGraph => "Graph",
             Command::Tick => "Tick",
             Command::TickAllShown => "Tick all shown",
             Command::UntickAll => "Untick all",
@@ -193,7 +199,7 @@ impl App {
     /// Whether it can run now. A menu item that can't is greyed out, and its shortcut does nothing.
     pub(crate) fn can(&self, c: Command) -> bool {
         match c {
-            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers | Command::GraphFace => true,
+            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers | Command::GraphFace | Command::LayoutBrowse | Command::LayoutGraph => true,
             Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
@@ -234,6 +240,8 @@ impl App {
             Command::NextChannel => self.next_channel(),
             Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
             Command::GraphFace => self.layers.toggle_graph_face(),
+            Command::LayoutBrowse => self.apply_layout(Layout::Browse),
+            Command::LayoutGraph => self.apply_layout(Layout::Graph),
             Command::Tick => {
                 if let Some(p) = self.sel_entry().map(|e| e.path.clone()) {
                     self.browser.toggle_tick(p);
