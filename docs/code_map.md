@@ -135,6 +135,9 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | 4D-STEM: reading MIB and HDF5 (file handles, a memory map for repeated passes), held data, virtual detectors, the summed patterns of a scan rectangle | `engine/src/fourd.rs` |
 | The virtual detector's shapes (disc, ring, rectangle, polygon), the pattern pixels each collects, the ready-made BF, ABF, ADF and HAADF placed on the bright disc, and a ring's range as text | `engine/src/fourd/shapes.rs` |
 | The virtual detector as a box of the graph: a scan's image for a detector, from the binned patterns on the quick pass and the full-size ones on the full pass, keeping its last detector and image so a moved detector reads only the pixels it gains and loses | `engine/src/fourd/boxes/detector.rs` |
+| The 4D filters as a box: hot pixels, centring, binning and the cross, the binned copy shown first and the full-size one after, the copy kept so a new mask does not make it again | `engine/src/fourd/boxes/prepare.rs` |
+| The centre of mass and DPC as boxes (X, Y, Size and the integral, the three sums kept so a new turn only turns and integrates), and the box that integrates two images | `engine/src/fourd/boxes/com.rs` |
+| The mean pattern of a scan or of an area of it, as a box | `engine/src/fourd/boxes/mean_pattern.rs` |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
