@@ -39,6 +39,7 @@ mod section;
 mod settings;
 mod step;
 pub(crate) mod places;
+pub(crate) mod feed;
 pub(crate) mod saved;
 #[cfg(feature = "dev")]
 pub(crate) mod graph_script;

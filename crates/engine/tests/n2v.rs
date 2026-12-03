@@ -483,3 +483,87 @@ fn make_three_models() {
         s.kill();
     }
 }
+
+/// Two saved models loaded into the real trainer turn and turn about, and a Gaussian's Sigma
+/// dragged over three Noise2Void filters: how long a load takes, and how many times the trainer
+/// is started. `STEM_N2V_TRAINER` names the trainer, `STEM_N2V_MODELS` a folder with `1430
+/// quick.safetensors`, `1430 struct5.safetensors` and `1430 deco.safetensors`, and
+/// `STEM_N2V_SIZE` (default 1024) the side of the image the drag works on.
+#[test]
+#[ignore = "needs the n2v_train program, libtorch and the three models; run with STEM_N2V_TRAINER and STEM_N2V_MODELS set and --ignored --nocapture"]
+fn swapping_models_loads_and_a_dragged_setting() {
+    use fsb_engine::layers::{Cx, Filter, ImageInfo, NoChannels, Plane, Stop};
+    use fsb_engine::n2v::filter::{Model, Noise2Void, set_starter};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let dir = std::path::PathBuf::from(std::env::var_os("STEM_N2V_MODELS").expect("set STEM_N2V_MODELS"));
+    let bytes = |n: &str| std::fs::read(dir.join(format!("{n}.safetensors"))).unwrap();
+    let (quick, struct5, deco) = (bytes("1430 quick"), bytes("1430 struct5"), bytes("1430 deco"));
+    let trainer = fsb_engine::n2v::find_trainer().expect("set STEM_N2V_TRAINER");
+
+    // 1. Two models turn and turn about, twenty loads each.
+    let s = Session::start(&trainer, || {}).unwrap();
+    wait_until(&s, |st| st.device.is_some() || st.ended);
+    eprintln!("trainer on {:?} {:?}", s.state().device, s.state().precision);
+    s.load(Err(&quick)).unwrap();
+    s.load(Err(&deco)).unwrap();
+    let mut ms = Vec::new();
+    for i in 0..40 {
+        let b = if i % 2 == 0 { &quick } else { &deco };
+        let t = std::time::Instant::now();
+        s.load(Err(b)).unwrap();
+        ms.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    ms.sort_by(f64::total_cmp);
+    eprintln!("load of a model ({} bytes): median {:.1} ms, fastest {:.1}, slowest {:.1}", quick.len(), ms[ms.len() / 2], ms[0], ms[ms.len() - 1]);
+    s.kill();
+
+    // 2. Three Noise2Void filters under a Gaussian whose Sigma is dragged: each move works the
+    // three out in turn on the new image, and the next move gives the one before up.
+    let side: usize = std::env::var("STEM_N2V_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1024);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let model = |name: &str, b: &Vec<u8>| Model::new(name.into(), b.clone(), fsb_engine::n2v::model_meta(b).unwrap());
+    let filters = [Noise2Void::with(model("quick", &quick)), Noise2Void::with(model("struct5", &struct5)), Noise2Void::with(model("deco", &deco))];
+    let filters = Arc::new(filters);
+    let info = ImageInfo { w: side, h: side, scale: Some(0.0149), unit: "nm".into(), ..Default::default() };
+    let moves = 20;
+    for gap_ms in [0u64, 16, 60, 150, 400] {
+        starts.store(0, Ordering::Relaxed);
+        set_starter(Some({
+            let (st, tr) = (starts.clone(), trainer.clone());
+            Box::new(move || {
+                st.fetch_add(1, Ordering::Relaxed);
+                Session::start(&tr, || {})
+            })
+        }));
+        let t0 = std::time::Instant::now();
+        let mut handles = Vec::new();
+        let mut flags: Vec<Arc<AtomicBool>> = Vec::new();
+        for m in 0..moves {
+            if let Some(prev) = flags.last() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            flags.push(flag.clone());
+            let (filters, info) = (filters.clone(), info.clone());
+            handles.push(std::thread::spawn(move || {
+                let stop = Stop::flag(flag);
+                let mut px: Vec<f32> = (0..side * side).map(|i| ((i % side) as f32 * 0.3).sin() * ((i / side) as f32 * 0.3).sin() * 10.0 + 50.0 + m as f32 * 0.01).collect();
+                for f in filters.iter() {
+                    let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
+                    let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+                    let v: Vec<_> = f.params(&info).into_iter().map(|d| d.default).collect();
+                    match f.apply(&Plane::new(side, side, px.clone()), &v, &cx) {
+                        Ok(d) => px = d,
+                        Err(_) => return false,
+                    }
+                }
+                true
+            }));
+            std::thread::sleep(Duration::from_millis(gap_ms));
+        }
+        let done = handles.into_iter().map(|h| h.join().unwrap()).filter(|d| *d).count();
+        eprintln!("{moves} moves {gap_ms} ms apart on {side} x {side}: trainer started {} times, {done} moves finished, {:.1} s", starts.load(Ordering::Relaxed), t0.elapsed().as_secs_f64());
+        set_starter(None);
+    }
+}
