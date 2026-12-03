@@ -359,7 +359,7 @@ fn box_steps() -> Vec<Act> {
     vec![
         Check("the Add menu lists the 4D boxes for a 4D file and no spectrum boxes", |a, _| {
             let m = a.menu_boxes();
-            ["4D/PCA", "4D/NMF", "4D/SSB", "4D/Centre of mass", "4D/DPC", "4D/4D filters", "4D/Virtual detector"].iter().all(|n| m.iter().any(|x| x == n)) && !m.iter().any(|x| x.starts_with("Spectrum/"))
+            ["4D/PCA", "4D/NMF", "4D/SSB", "4D/Centre of mass", "4D/DPC", "4D/4D filters", "4D/Virtual detector", "4D/Pattern profile"].iter().all(|n| m.iter().any(|x| x == n)) && !m.iter().any(|x| x.starts_with("Spectrum/"))
         }),
         Do(|a, _, _| {
             a.add_box_named("fourd_pca");
@@ -534,6 +534,39 @@ fn box_steps() -> Vec<Act> {
             let count = matches!(setting(a, s, Ssb::GUESS), Some(Value::Weights(w)) if w.first() == Some(&1.0));
             let back = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num() == 0.0));
             count && back
+        }),
+        // A pattern's profiles: Mean pattern, then Pattern profile, shown as a plot.
+        Do(|a, st, _| {
+            if let Some(d) = box_of(a, "virtual_detector") {
+                a.layers.select_quietly(d.0);
+            }
+            // What the maths gives for the finest copy's mean pattern, about its bright disc.
+            if let Some(s) = scan_of(a) {
+                let h = s.full.as_ref().unwrap_or(&s.held);
+                if let Some((c, _)) = fsb_engine::fourd::bright_disc(&h.mean, h.det) {
+                    let p = fsb_engine::fourd::profile::polar(&h.mean, h.det, 1.0, c, None);
+                    st.insert("radial", p.radial_profile(None).iter().map(|v| v.map_or(f32::NAN, |v| v as f32)).collect());
+                    st.insert("angular", p.angle_profile(None).iter().map(|v| v.map_or(f32::NAN, |v| v as f32)).collect());
+                }
+            }
+        }),
+        Wait(8),
+        Do(|a, _, _| {
+            a.add_box_named("mean_pattern");
+        }),
+        Wait(20),
+        Settled,
+        Do(|a, _, _| {
+            a.add_box_named("pattern_profile");
+        }),
+        Wait(20),
+        Settled,
+        Wait(30),
+        Settled,
+        Check("Pattern profile after Mean pattern shows its radial profile as a plot, the maths' own", |a, st| {
+            let (Some(c), Some(want)) = (a.layers.plot_now().cloned(), st.get("radial")) else { return false };
+            let got: Vec<f32> = c.each.first().map_or_else(Vec::new, |e| e.1.iter().map(|v| *v as f32).collect());
+            a.layers.viewer() == crate::picture::viewer::Viewer::Plot && !want.is_empty() && c.each[0].0 == "Radial" && got.len() == want.len() && got.iter().zip(want).all(|(x, y)| (x.is_nan() && y.is_nan()) || (x - y).abs() <= 1e-4 * y.abs().max(1.0))
         }),
     ]
 }

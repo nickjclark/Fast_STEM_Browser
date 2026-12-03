@@ -30,6 +30,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | The Info section, and reading facts from files in the background (one opening of each file, `fsb_engine::metadata::about`) | `browse/info.rs` |
 | The FFT pane, and the log-polar view | `picture/fft_pane.rs`, `picture/polar_view.rs` |
 | The strip of radial and angle profiles under the FFT and under a 4D pattern (`strip_parts`, `strip_input`, `strip_draw`) | `picture/polar_view.rs` |
+| A plot of curves (`plot::draw`: axes, several curves with names, wheel zoom, Log; the spectrum pane and the picture area's plot both draw with it; `plot_view`, its Fit, Log and Save CSV), shown when the output on screen is curves (`Viewer::Plot`, the curves from `LayerPanel::plot_now`) | `plot.rs`, `picture/viewer.rs`, `picture/main_view.rs`, `filters/scan_view.rs` |
 | The filters panel: its state (`LayerPanel`), the selection, what the picture shows of the list and the contrast it takes | `filters/mod.rs` and the rest of `filters/` |
 | The filters panel once a frame: following the image on screen, sending changes to the engine, slow filters and a video's background run, taking in results (`layers_step`) | `filters/step.rs` |
 | What the filters panel does with a result: a video's frames (`finished_frames`, `video_badge`), a comparison on a video from its background run (what the run keeps besides the final image, `pair_asks`; a frame's versions taken together, `update_pair`), the notes beside the frame counter and a comparison, a result handed over (`take`) | `filters/results.rs` |
@@ -141,6 +142,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | The 4D filters as a box: hot pixels, centring, binning and the cross, the binned copy shown first and the full-size one after, the copy kept so a new mask does not make it again | `engine/src/fourd/boxes/prepare.rs` |
 | The centre of mass and DPC as boxes (X, Y, Size and the integral, the three sums kept so a new turn only turns and integrates), and the box that integrates two images | `engine/src/fourd/boxes/com.rs` |
 | The mean pattern of a scan or of an area of it, as a box | `engine/src/fourd/boxes/mean_pattern.rs` |
+| A pattern's radial and angular profiles about the bright disc, as a box with two curve outputs (the maths is `fourd/profile.rs`) | `engine/src/fourd/boxes/profile.rs` |
 | PCA and NMF of a scan as boxes (maps, patterns and the scan rebuilt from the first components; the whole pattern, inside the bright disc or outside it; the matrix and components kept so another count or rebuild makes no new matrix, and the graphics card holding no more than the whole scan's matrix) | `engine/src/fourd/boxes/reduce.rs` |
 | SSB as a box (the phase, the first step kept so a new defocus runs only the second, a probe guess when its count changes) | `engine/src/fourd/boxes/ssb.rs` |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |

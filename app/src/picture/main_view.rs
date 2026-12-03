@@ -50,6 +50,10 @@ impl App {
     fn main_pictures(&mut self, ui: &mut egui::Ui) -> bool {
         let rect = ui.max_rect();
         self.layers.note_rect("main_picture", rect);
+        if self.layers.viewer() == crate::picture::viewer::Viewer::Plot {
+            self.plot_view(ui, rect);
+            return false;
+        }
         let (parts, _) = self.parts();
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
             self.tiles_view(ui, rect);

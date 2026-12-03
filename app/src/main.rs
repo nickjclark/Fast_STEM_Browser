@@ -36,6 +36,7 @@ mod layout;
 mod n2v;
 mod out;
 mod picture;
+mod plot;
 mod prefs;
 mod routing;
 mod spectrum;
@@ -112,6 +113,8 @@ struct App {
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd::FourDUi,
     spec: spectrum::SpecUi,
+    /// The plot in the picture area: the part of the axis shown, and Log.
+    plot: plot::PlotView,
     n2v: n2v::n2v_ui::N2vUi,
     /// The square the FFT can be taken from.
     region: tools::region::Region,
@@ -210,6 +213,7 @@ impl App {
             csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
+            plot: Default::default(),
             n2v: Default::default(),
             region: tools::region::Region::default(),
             pic: picture::panel::Picture::new(uploaded, gpu, picture::display::Display::new(args.cmap.unwrap_or(Colormap::TORCH))),

@@ -672,15 +672,20 @@ impl LayerPanel {
 
     /// As [`LayerPanel::answer`], and with it, when the list's result is not a picture (a box that
     /// has not been run, one that failed, a scan), what the request is identified by: there is
-    /// nothing more to wait for.
-    pub(super) fn answered_by_engine(&self) -> Option<(Option<Arrived>, Option<u64>)> {
+    /// nothing more to wait for. And, when the list's result is curves (a spectrum, a profile),
+    /// the file they are of and the curves.
+    pub(super) fn answered_by_engine(&self) -> Option<(Option<Arrived>, Option<u64>, Option<(u64, Arc<Curves>)>)> {
         let r = self.engine.poll()?;
         let sent = self.sent.iter().find(|s| s.content == r.content)?;
         let plain = sent.plain;
-        let absent = r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_)))));
+        let absent = r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_) | Data::Spectrum(_)))));
+        let plot = r.shown.iter().find(|s| s.picture == 0 && s.ask == 0).and_then(|s| match &s.data {
+            Ok(Data::Spectrum(c)) => Some((sent.src.id.0, c.clone())),
+            _ => None,
+        });
         let got = arrived(sent, r);
         let nothing = got.is_none() && absent;
-        Some((got, nothing.then_some(plain)))
+        Some((got, nothing.then_some(plain), plot))
     }
 
     /// The key a full-size result of this image's list carries right now, counting how far its
@@ -709,6 +714,21 @@ impl LayerPanel {
                 _ => None,
             })
             .collect()
+    }
+
+    /// How far each file box's 4D scan is binned, for those the engine holds binned: the pattern
+    /// pixels in each direction that one of its pixels stands for.
+    pub(crate) fn scan_bins(&self, shapes: &[(OutRef, OutputDef, Shape)]) -> Vec<(BoxId, usize)> {
+        let Some((src, a)) = self.source.as_ref().and_then(|s| self.asking(s).map(|a| (s, a))) else { return Vec::new() };
+        let outs: Vec<OutRef> = shapes.iter().filter(|s| s.1.kind == graph::DataKind::FourD && a.graph.node(s.0.node).is_some_and(|n| matches!(n.what, What::File(_)))).map(|s| s.0.clone()).collect();
+        if outs.is_empty() {
+            return Vec::new();
+        }
+        let names = self.engine.names_of(&a.graph, &a.files, Some(&a.file), &outs, src.id.2);
+        outs.iter().zip(names).filter_map(|(o, name)| match self.engine.kept(name)? {
+            Data::FourD(s) if s.held.bin > 1 => Some((o.node, s.held.bin)),
+            _ => None,
+        }).collect()
     }
 
     /// The image at a point of the list, if the engine still keeps it: the file's own at 0.

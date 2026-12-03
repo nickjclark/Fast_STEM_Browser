@@ -142,7 +142,12 @@ impl App {
                 self.layers.canvas = canvas;
                 return;
             };
-            let summary = |id: BoxId| self.box_summary(file, id, &shapes);
+            // A file box says how its scan is binned.
+            let bins = self.layers.scan_bins(&shapes);
+            let summary = |id: BoxId| match bins.iter().find(|b| b.0 == id) {
+                Some((_, b)) => format!("binned {b} × {b}"),
+                None => self.box_summary(file, id, &shapes),
+            };
             let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map, window: cfg!(target_os = "windows").then_some(self.layers.window_open) };
             canvas.show(ui, &input, rect)
         };

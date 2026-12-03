@@ -141,6 +141,7 @@ fn dragged_to(a: &App, from: f64, to: f64) -> bool {
 fn steps() -> Vec<Act> {
     let mut all = window_steps();
     all.extend(pca_steps());
+    all.extend(plot_steps());
     all
 }
 
@@ -307,7 +308,7 @@ fn pca_steps() -> Vec<Act> {
     vec![
         Check("the Add menu lists the spectrum boxes for a spectrum image and no 4D boxes", |a, _| {
             let m = a.menu_boxes();
-            ["Spectrum/PCA", "Spectrum/NMF", "Spectrum/Energy window", "Spectrum/Sum spectrum"].iter().all(|n| m.iter().any(|x| x == n)) && !m.iter().any(|x| x.starts_with("4D/"))
+            ["Spectrum/PCA", "Spectrum/NMF", "Spectrum/Energy window", "Spectrum/Sum spectrum"].iter().all(|n| m.iter().any(|x| x == n)) && !m.iter().any(|x| x.starts_with("4D/") && x != "4D/Pattern profile")
         }),
         Do(|a, _, _| {
             a.add_box_named("spectrum_pca");
@@ -397,6 +398,34 @@ fn pca_steps() -> Vec<Act> {
             let Some(v) = a.layers.box_params(file, pca) else { return false };
             let (from, to) = (v[SpectrumReduce::FROM].num(), v[SpectrumReduce::TO].num());
             !from.is_nan() && from < to && from == w[EnergyWindow::FROM].num() && to == w[EnergyWindow::TO].num()
+        }),
+    ]
+}
+
+// ---------------------------------------------------------------- the plot
+
+/// What the maths finds for the whole image's spectrum.
+fn whole_sum(a: &App) -> Option<Vec<f64>> {
+    let sig = signal(a)?;
+    sig.sum_spectrum(sp::Rect::full(sig.nx, sig.ny), 1usize << 30, &Control::none()).ok()
+}
+
+fn plot_steps() -> Vec<Act> {
+    vec![
+        Do(|a, st, _| {
+            st.insert("sum", whole_sum(a).unwrap_or_default().iter().map(|v| *v as f32).collect());
+            st.insert("sum energy", signal(a).map_or_else(Vec::new, |s| vec![s.energy.offset as f32, s.energy.dispersion as f32]));
+            a.add_box_named("sum_spectrum");
+        }),
+        Wait(10),
+        Settled,
+        Wait(20),
+        Settled,
+        Check("a Sum spectrum box shows its curve in the picture area, as a plot", |a, _| a.layers.viewer() == crate::picture::viewer::Viewer::Plot && !a.spectrum_on() && a.layers.plot_now().is_some()),
+        Check("the plot is the whole image's summed spectrum, on its energies", |a, st| {
+            let (Some(c), Some(want), Some(axis)) = (a.layers.plot_now().cloned(), st.get("sum"), st.get("sum energy")) else { return false };
+            let got: Vec<f32> = c.each.first().map_or_else(Vec::new, |e| e.1.iter().map(|v| *v as f32).collect());
+            !want.is_empty() && c.each.len() == 1 && near(&got, want) && axis.len() == 2 && c.start as f32 == axis[0] && c.step as f32 == axis[1]
         }),
     ]
 }

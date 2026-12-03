@@ -20,7 +20,7 @@ type Read = Option<(PathBuf, Outs)>;
 
 /// Message when a file asked for is not there.
 const NOT_FOUND: &str = "File not found";
-/// Message when a file asked for holds no image.
+/// Message when a file asked for holds nothing the program shows.
 const NOT_AN_IMAGE: &str = "Not an image file";
 
 /// A file being added, and where its box goes on the canvas (None: a place of the window's choosing).
@@ -227,7 +227,7 @@ impl LayerPanel {
         if !path.exists() {
             return self.canvas.say(ctx, NOT_FOUND);
         }
-        if !outs.iter().any(|o| o.0.kind == DataKind::Image) {
+        if outs.is_empty() {
             return self.canvas.say(ctx, NOT_AN_IMAGE);
         }
         self.seconds.known.insert(path.clone(), outs);
@@ -312,6 +312,28 @@ mod tests {
         p.remove_box(1, id.0);
         assert!(seconds(&p).is_empty());
         assert!(p.recipes[&1].graph().nodes().iter().any(|n| matches!(n.what, What::File(FileSpec::Follow))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_with_a_4d_scan_and_no_image_is_a_second_file_box() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("stem_second_4d_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan.mib");
+        let mut bytes = Vec::new();
+        for f in 0..4u32 {
+            let mut h = format!("MQ1,{:06},00064,01,0016,0016,U16,   1x1", f + 1).into_bytes();
+            h.resize(64, b' ');
+            bytes.extend(h);
+            bytes.extend((0..256u32).flat_map(|p| ((5 + (p + f) % 3 + 900 * u32::from((p % 16).abs_diff(8) < 4 && (p / 16).abs_diff(8) < 4)) as u16).to_be_bytes()));
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let outs = read_outputs(&path);
+        assert!(!outs.is_empty() && outs.iter().all(|o| o.0.kind == DataKind::FourD));
+        let mut p = panel();
+        p.finish_adding(&ctx, path.clone(), outs, Some([10.0, 20.0]));
+        assert_eq!((p.canvas.said(), seconds(&p)), (None, vec![(path.clone(), [10.0, 20.0])]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

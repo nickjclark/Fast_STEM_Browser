@@ -195,6 +195,10 @@ pub fn memory_room(held: u64) -> Option<u64> {
 /// Main memory free now without anything moving to disk, or `None` if the system doesn't say.
 /// `held`: bytes the caller knows are taken, for a system that can't say.
 pub fn memory_free(held: u64) -> Option<u64> {
+    // Test switch: say this many GB (a number) are free, whatever the computer has.
+    if let Some(gb) = std::env::var("STEM_FREE_GB").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|g| *g >= 0.0) {
+        return Some((gb * (1u64 << 30) as f64) as u64);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};

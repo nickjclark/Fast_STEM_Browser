@@ -17,15 +17,15 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use fsb_engine::graph::{BoxId, OutRef};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use fsb_engine::graph::{BoxId, Curves, OutRef};
 use fsb_engine::layers::{Params, Value};
 use fsb_engine::spectrum::boxes::EnergyWindow;
 use fsb_engine::spectrum::picks::Picks;
 use fsb_engine::spectrum::{self as sp, EelsSignal, EnergyAxis, LossKind};
 
 use crate::App;
-use crate::axis::{self, Spacing};
+use crate::plot::{self, PlotMap, PlotView};
 use crate::picture::pane::PanZoom;
 
 mod comps;
@@ -83,20 +83,6 @@ fn with_window(v: &Params, w: Option<(f64, f64)>) -> Params {
     v[EnergyWindow::FROM] = Value::Num(a);
     v[EnergyWindow::TO] = Value::Num(b);
     v
-}
-
-/// Counts for an axis label: short, with k and M.
-fn count_label(v: f64) -> String {
-    let a = v.abs();
-    if a >= 1e6 {
-        format!("{:.1}M", v / 1e6)
-    } else if a >= 1e4 {
-        format!("{:.0}k", v / 1e3)
-    } else if a >= 10.0 || v == 0.0 {
-        format!("{v:.0}")
-    } else {
-        format!("{v:.2}")
-    }
 }
 
 /// The rectangle of scan positions between image points `a` and `b`, both included.
@@ -219,10 +205,10 @@ impl App {
     /// The spectrum pane in `rect`: the curve, its axes, the energy window to drag.
     pub(crate) fn spectrum_plot(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = self.pal;
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, p.bgv);
-        let font = egui::FontId::proportional(11.0);
-        let Some(sig) = self.spectrum_signal() else { return };
+        let Some(sig) = self.spectrum_signal() else {
+            ui.painter_at(rect).rect_filled(rect, 0.0, p.bgv);
+            return;
+        };
         let hand = self.spectrum_hand();
         // The spectrum of the component picked, when there is one; else the pointer's, the pick's or the whole image's.
         let curve = self.spectrum_component_curve().or_else(|| {
@@ -232,104 +218,41 @@ impl App {
         let f = &mut self.spec;
         let window = hand.as_ref().and_then(|(_, _, v)| window_of(v, &sig.energy));
         let e = sig.energy.clone();
-        let (lo_all, hi_all) = (e.offset, e.energy(e.channels.saturating_sub(1)));
-        let (x0, x1) = f.view.unwrap_or((lo_all, hi_all));
-        let plot = Rect::from_min_max(Pos2::new(rect.left() + 58.0, rect.top() + 34.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 34.0));
-        if plot.width() < 40.0 || plot.height() < 40.0 {
-            return;
-        }
-        let sx = |v: f64| plot.left() + ((v - x0) / (x1 - x0).max(1e-12)) as f32 * plot.width();
-        let ex = |px: f32| x0 + ((px - plot.left()) / plot.width()) as f64 * (x1 - x0);
-        // Counts over the energies in view.
-        let log = f.log;
-        let tr = |v: f64| if log { v.max(1e-3).log10() } else { v };
-        let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
-        if let Some((c, _)) = &curve {
-            for (k, &v) in c.v.iter().enumerate() {
-                let x = c.axis.energy(k);
-                if x >= x0 && x <= x1 && v.is_finite() && (!log || v > 0.0) {
-                    y0 = y0.min(tr(v));
-                    y1 = y1.max(tr(v));
-                }
-            }
-        }
-        if !(y1 > y0) {
-            (y0, y1) = if y1.is_finite() { (y1 - 1.0, y1 + 1.0) } else { (0.0, 1.0) };
-        }
-        let pad = (y1 - y0) * 0.05;
-        let (y0, y1) = (if log || y0 < 0.0 { y0 - pad } else { 0.0f64.min(y0) }, y1 + pad);
-        let sy = |v: f64| plot.bottom() - ((v - y0) / (y1 - y0)) as f32 * plot.height();
+        let unit = if e.calibrated { e.unit.clone() } else { String::new() };
+        let curves = match &curve {
+            Some((c, name)) => Curves { start: c.axis.offset, step: c.axis.dispersion, unit, value_unit: "counts".into(), each: vec![(name.clone(), (*c.v).clone())] },
+            None => Curves { start: e.offset, step: e.dispersion, unit, value_unit: "counts".into(), each: vec![(String::new(), vec![f64::NAN; e.channels])] },
+        };
+        let mut state = PlotView { view: f.view, log: f.log };
         // The energy window.
-        if let Some((a, b)) = window {
+        let mut under = |painter: &egui::Painter, m: &PlotMap| {
+            let Some((a, b)) = window else { return };
             let c = e.channels_between(a, b);
-            let (wa, wb) = (sx(e.energy(c.start) - e.dispersion / 2.0), sx(e.energy(c.end) - e.dispersion / 2.0));
-            let r = Rect::from_x_y_ranges(wa.max(plot.left())..=wb.min(plot.right()), plot.y_range());
+            let (wa, wb) = (m.sx(e.energy(c.start) - e.dispersion / 2.0), m.sx(e.energy(c.end) - e.dispersion / 2.0));
+            let r = Rect::from_x_y_ranges(wa.max(m.plot.left())..=wb.min(m.plot.right()), m.plot.y_range());
             if r.width() > 0.0 {
                 painter.rect_filled(r, 0.0, p.accent.gamma_multiply(0.25));
             }
             for x in [wa, wb] {
-                if x >= plot.left() && x <= plot.right() {
-                    painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, p.accent));
+                if x >= m.plot.left() && x <= m.plot.right() {
+                    painter.line_segment([Pos2::new(x, m.plot.top()), Pos2::new(x, m.plot.bottom())], Stroke::new(1.0, p.accent));
                 }
             }
-        }
-        // Axes and their numbers.
-        let grid = Stroke::new(1.0, p.line.gamma_multiply(0.5));
-        let (xt, step) = axis::ticks(x0, x1, ((plot.width() / 80.0) as usize).max(2), Spacing::AtMost);
-        for t in &xt {
-            let x = sx(*t);
-            painter.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], grid);
-            painter.text(Pos2::new(x, plot.bottom() + 3.0), egui::Align2::CENTER_TOP, axis::tick_text(*t, step), font.clone(), p.text2);
-        }
-        painter.text(Pos2::new(plot.right(), rect.bottom() - 3.0), egui::Align2::RIGHT_BOTTOM, if e.calibrated { format!("Energy ({})", e.unit) } else { "Channel".into() }, font.clone(), p.text3);
-        for t in axis::ticks(y0, y1, ((plot.height() / 50.0) as usize).max(2), Spacing::AtMost).0 {
-            let y = sy(t);
-            painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], grid);
-            let v = if log { 10f64.powf(t) } else { t };
-            painter.text(Pos2::new(plot.left() - 4.0, y), egui::Align2::RIGHT_CENTER, count_label(v), font.clone(), p.text2);
-        }
-        painter.text(Pos2::new(rect.left() + 4.0, plot.top() - 4.0), egui::Align2::LEFT_BOTTOM, if log { "Counts (log)" } else { "Counts" }, font.clone(), p.text3);
-        painter.rect_stroke(plot, 0.0, Stroke::new(1.0, p.line), egui::StrokeKind::Middle);
-        // The curve: one point per screen pixel at most (the highest and lowest in it).
-        if let Some((c, name)) = &curve {
-            let mut pts: Vec<Pos2> = Vec::new();
-            let n = c.v.len();
-            let first = ((x0 - c.axis.offset) / c.axis.dispersion).floor().max(0.0) as usize;
-            let last = (((x1 - c.axis.offset) / c.axis.dispersion).ceil().max(0.0) as usize + 1).min(n);
-            for k in first.min(n)..last {
-                let v = c.v[k];
-                if !v.is_finite() || (log && v <= 0.0) {
-                    continue;
-                }
-                pts.push(Pos2::new(sx(c.axis.energy(k)), sy(tr(v)).clamp(plot.top(), plot.bottom())));
-            }
-            painter.with_clip_rect(plot).add(egui::Shape::line(pts, Stroke::new(1.3, p.text)));
-            painter.text(Pos2::new(plot.left() + 6.0, rect.top() + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(12.0), p.text);
-        }
+        };
+        let map = plot::draw(ui, &p, rect, &curves, &mut state, &mut under);
+        f.view = state.view;
+        let Some(map) = map else { return };
+        let (plot, sx, ex, resp) = (map.plot, |v: f64| map.sx(v), |x: f32| map.ex(x), &map.resp);
+        let painter = ui.painter_at(rect);
+        let font = egui::FontId::proportional(11.0);
         // The window's energies.
         if let Some((a, b)) = window {
             let c = e.channels_between(a, b);
             let d = if e.dispersion < 0.1 { 2 } else if e.dispersion < 1.0 { 1 } else { 0 };
             let txt = format!("{:.d$}–{:.d$} {}", e.energy(c.start), e.energy(c.end), e.unit);
-            painter.text(Pos2::new(plot.right() - 4.0, plot.top() + 4.0), egui::Align2::RIGHT_TOP, txt, font.clone(), p.accent);
+            painter.text(Pos2::new(plot.right() - 4.0, plot.top() + 4.0), egui::Align2::RIGHT_TOP, txt, font, p.accent);
         }
         // Pressing and dragging.
-        let resp = ui.interact(plot, ui.scope_id().with("spectrum plot"), Sense::click_and_drag());
-        if let Some(q) = resp.hover_pos() {
-            let v = ex(q.x);
-            painter.text(Pos2::new(plot.right() - 4.0, plot.bottom() - 4.0), egui::Align2::RIGHT_BOTTOM, format!("{} {}", axis::tick_text(v, step / 10.0), e.unit), font.clone(), p.text3);
-            // Wheel: zoom the energy axis about the pointer.
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y + i.zoom_delta().log2() * 200.0);
-            if scroll.abs() > 0.1 {
-                let k = (-(scroll as f64) / 300.0).exp();
-                let (na, nb) = (v - (v - x0) * k, v + (x1 - v) * k);
-                let min_span = e.dispersion * 8.0;
-                f.view = if nb - na >= hi_all - lo_all { None } else if nb - na < min_span { Some((v - min_span / 2.0, v + min_span / 2.0)) } else { Some((na.max(lo_all), nb.min(hi_all))) };
-            }
-        }
-        if resp.double_clicked() {
-            f.view = None;
-        }
         let grab = |x: f32| -> Option<PlotDrag> {
             let (a, b) = window?;
             let c = e.channels_between(a, b);
@@ -412,11 +335,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn counts_are_short() {
-        assert_eq!(count_label(25_000.0), "25k");
-    }
 
     #[test]
     fn a_drag_on_the_image_picks_whole_positions() {

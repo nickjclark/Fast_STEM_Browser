@@ -4,6 +4,7 @@ mod com;
 mod detector;
 mod mean_pattern;
 mod prepare;
+mod profile;
 mod reduce;
 mod ssb;
 
@@ -11,6 +12,7 @@ pub use com::{CentreOfMass, Integrate};
 pub use detector::VirtualDetector;
 pub use mean_pattern::MeanPattern;
 pub use prepare::Prepare;
+pub use profile::PatternProfile;
 pub use reduce::FourDReduce;
 pub use ssb::Ssb;
 

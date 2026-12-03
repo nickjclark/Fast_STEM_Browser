@@ -444,7 +444,10 @@ impl App {
                 }
             }
         }
-        while let Some((got, nothing)) = p.answered_by_engine() {
+        while let Some((got, nothing, plot)) = p.answered_by_engine() {
+            if let Some((file, curves)) = plot {
+                p.plot_now = Some((file, curves));
+            }
             if let Some(plain) = nothing {
                 p.waiting_full = false;
                 p.answered = Some(plain);

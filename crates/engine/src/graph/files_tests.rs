@@ -236,3 +236,36 @@ fn work_out_reads_a_scan_on_the_callers_thread() {
     assert!(matches!(&worked.data, Ok(Data::FourD(s)) if s.held.scan == [8, 8]));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn two_4d_files_in_one_graph_are_both_read() {
+    let (a, b) = (tiny_file("two_a"), tiny_file("two_b"));
+    let (na, nb) = (Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: a.clone(), version: 0 })), Vec::new()), Node::new(What::File(FileSpec::Fixed(FileId { key: 2, path: b.clone(), version: 0 })), Vec::new()));
+    let (ia, ib) = (na.id, nb.id);
+    let mut graph = Graph::default();
+    graph.add(na);
+    graph.add(nb);
+    let files: Arc<dyn Files> = Arc::new(OnDisk::new());
+    let asks = vec![Asked::Output(OutRef::new(ia, "4D scan")), Asked::Output(OutRef::new(ib, "4D scan"))];
+    let e = engine();
+    e.submit(Request { graph: Arc::new(graph), files, following: None, pictures: vec![Picture { asks, frame: 0, on_screen: None }], settled: true });
+    let r = wait(&e, |r| r.shown.len() == 2 && r.shown.iter().all(|s| matches!(s.data, Ok(Data::FourD(_)))));
+    let scans: Vec<Scan> = r.shown.iter().map(|s| match &s.data { Ok(Data::FourD(s)) => s.clone(), _ => unreachable!() }).collect();
+    assert!(!Arc::ptr_eq(&scans[0].held, &scans[1].held));
+    assert_eq!(scans.iter().map(|s| (s.held.scan, s.held.det, s.held.bin)).collect::<Vec<_>>(), vec![([8, 8], [16, 16], 1); 2]);
+    for p in [a, b] {
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+}
+
+#[test]
+fn a_scan_that_cannot_be_held_even_binned_says_not_enough_memory() {
+    let path = tiny_file("no_room");
+    let slot = std::sync::Mutex::new(None);
+    let (done, stop, binned) = (AtomicUsize::new(0), Arc::new(AtomicBool::new(false)), AtomicUsize::new(0));
+    let none = crate::fourd::read::hold_file_in(0, &path, &done, &stop, &slot, &[], &binned);
+    assert_eq!(none.err().as_deref(), Some("Not enough memory"));
+    // With room it is held.
+    assert!(crate::fourd::read::hold_file_in(1 << 30, &path, &done, &stop, &slot, &[], &binned).is_ok());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
