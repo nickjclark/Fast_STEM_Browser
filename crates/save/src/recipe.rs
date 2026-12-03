@@ -27,6 +27,8 @@ pub struct RecipeLayer {
     pub settings: BTreeMap<String, RecipeValue>,
     /// What it worked with that isn't a setting (Noise2Void's model), for whoever reads the file.
     pub about: Option<String>,
+    /// Which model it used (name, number, file), for a filter that has one.
+    pub model: Option<Value>,
 }
 
 /// An ordered list of layers. Index 0 is applied first.
@@ -55,6 +57,9 @@ impl Recipe {
             let mut v = json!({"filter": l.filter, "on": l.on, "settings": settings});
             if let Some(a) = &l.about {
                 v["about"] = json!(a);
+            }
+            if let Some(m) = &l.model {
+                v["model"] = m.clone();
             }
             v
         }).collect();
@@ -90,6 +95,7 @@ impl Recipe {
                 on: l.get("on").and_then(Value::as_bool).ok_or_else(bad)?,
                 settings,
                 about: l.get("about").and_then(Value::as_str).map(str::to_string),
+                model: l.get("model").filter(|m| m.is_object()).cloned(),
             });
         }
         Ok(Recipe { layers })
@@ -106,7 +112,7 @@ mod tests {
             ("mode".to_string(), RecipeValue::Choice(2)),
             ("weights".to_string(), RecipeValue::Weights(vec![0.5, f64::INFINITY])),
         ]);
-        Recipe { layers: vec![RecipeLayer { filter: "demo".into(), on: true, settings, about: None }] }
+        Recipe { layers: vec![RecipeLayer { filter: "demo".into(), on: true, settings, about: None, model: None }] }
     }
 
     #[test]
@@ -138,6 +144,11 @@ mod tests {
         assert_eq!(j["layers"][0]["about"], "model run 3, 4000 steps");
         assert_eq!(Recipe::from_json(&j).unwrap(), r);
         assert!(sample().to_json()["layers"][0].get("about").is_none());
+        r.layers[0].model = Some(json!({"name": "run 3", "id": 7, "path": "a/run3.safetensors"}));
+        let j = r.to_json();
+        assert_eq!(j["layers"][0]["model"]["path"], "a/run3.safetensors");
+        assert_eq!(Recipe::from_json(&j).unwrap(), r);
+        assert!(sample().to_json()["layers"][0].get("model").is_none());
     }
 
 }

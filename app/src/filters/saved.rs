@@ -28,28 +28,26 @@ pub(crate) struct Waiting {
     pub raw: Json,
 }
 
-/// Where Noise2Void models kept with the remembered filters go: beside the settings file.
-fn models_dir() -> Option<PathBuf> {
-    Some(crate::prefs::settings_file()?.parent()?.join("n2v_models"))
-}
-
-/// A Noise2Void model kept with the recipe (`recipe_json`): its file and what it is. A filter
-/// stack came back with its Noise2Void filter but not the model, and said "no model".
-fn model_json(m: &fsb_engine::n2v::filter::Model, dir: Option<&Path>) -> Option<Json> {
-    let dir = dir?;
-    let file = dir.join(format!("{:016x}.n2v", fsb_engine::thumb::fnv(&[m.bytes.as_slice()])));
-    if !file.is_file() {
-        std::fs::create_dir_all(dir).ok()?;
-        std::fs::write(&file, m.bytes.as_slice()).ok()?;
-    }
-    Some(json!({ "file": file.to_string_lossy(), "name": m.name, "meta": m.meta }))
-}
-
-/// The model `model_json` kept, as the filter that uses it.
+/// The Noise2Void filter a model's reference names (`Filter::model_ref`): with the model read from
+/// its file, or saying why there is none. A reference an earlier build wrote (the model's own copy
+/// in a folder beside the settings) is read as it was.
 fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>> {
-    let bytes = std::fs::read(j["file"].as_str()?).ok()?;
-    let model = fsb_engine::n2v::filter::Model::new(j["name"].as_str()?.to_string(), bytes, j["meta"].clone());
-    Some(std::sync::Arc::new(fsb_engine::n2v::filter::Noise2Void::with(model)))
+    use fsb_engine::n2v::filter::{Lost, Model, Noise2Void, set_file};
+    if let Some(copy) = j["file"].as_str() {
+        let model = Model::new(j["name"].as_str()?.to_string(), std::fs::read(copy).ok()?, j["meta"].clone());
+        return Some(std::sync::Arc::new(Noise2Void::with(model)));
+    }
+    let name = j["name"].as_str().unwrap_or("model").to_string();
+    let Some(path) = j["path"].as_str().map(PathBuf::from) else { return Some(std::sync::Arc::new(Noise2Void::without(Lost::NotSaved { name }))) };
+    let read = std::fs::read(&path).ok().and_then(|bytes| fsb_engine::n2v::model_meta(&bytes).map(|meta| (bytes, meta)));
+    Some(std::sync::Arc::new(match read {
+        Some((bytes, meta)) => {
+            let model = Model::new(path.file_stem().map_or(name, |s| s.to_string_lossy().into_owned()), bytes, meta);
+            set_file(model.uid, path);
+            Noise2Void::with(model)
+        }
+        None => Noise2Void::without(Lost::NotFound { name, path }),
+    }))
 }
 
 /// What the saved file holds: the file's whole recipe, with the build's stamp and the file it
@@ -58,24 +56,20 @@ pub(crate) fn recipe_json(file: &Path, r: &Recipe, build: Option<String>) -> Jso
     if !r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))) {
         return Json::Null;
     }
-    let dir = models_dir();
-    let write = |m: &fsb_engine::n2v::filter::Model| model_json(m, dir.as_deref());
-    let hooks = Hooks { model_json: &write, model_from: &model_from, list: None };
+    let hooks = Hooks { model_from: &model_from, list: None };
     json!({ "build": build, "file": file.to_string_lossy(), "recipe": r.to_json(&hooks) })
 }
 
 /// The recipe `recipe_json` kept, or `None` if any of it doesn't fit what the boxes take now.
 pub(crate) fn recipe_from(raw: &Json) -> Option<Recipe> {
-    let hooks = Hooks { model_json: &|_| None, model_from: &model_from, list: None };
+    let hooks = Hooks { model_from: &model_from, list: None };
     Recipe::from_json(&raw["recipe"], &Boxes::builtin(), &hooks).ok()
 }
 
 /// A filters file: the file's whole recipe and the file it was made on, as text. A Noise2Void box's
-/// model is kept as the remembered filters keep it ([`model_json`]).
+/// model is named by its reference (`Filter::model_ref`), as the remembered filters name it.
 pub(crate) fn filters_text(r: &Recipe, made_on: Option<&MadeOn>) -> String {
-    let dir = models_dir();
-    let write = |m: &fsb_engine::n2v::filter::Model| model_json(m, dir.as_deref());
-    let hooks = Hooks { model_json: &write, model_from: &model_from, list: None };
+    let hooks = Hooks { model_from: &model_from, list: None };
     serde_json::to_string_pretty(&r.to_filters_json(&hooks, fsb_save::software(), made_on)).unwrap_or_default() + "
 "
 }
@@ -85,7 +79,7 @@ pub(crate) fn filters_text(r: &Recipe, made_on: Option<&MadeOn>) -> String {
 pub(crate) fn filters_from(text: &str, info: &fsb_engine::layers::ImageInfo, channel: &str) -> Result<Recipe, Load> {
     let raw: Json = serde_json::from_str(text).map_err(|_| Load::NotFilters)?;
     let reg = fsb_engine::layers::Registry::builtin();
-    let hooks = Hooks { model_json: &|_| None, model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
+    let hooks = Hooks { model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
     Recipe::from_json(&raw, &Boxes::builtin(), &hooks)
 }
 
@@ -153,17 +147,88 @@ mod tests {
         p.as_layers((1, 0)).iter().map(|l| (l.filter.id(), format!("{:?}", l.params), l.on)).collect()
     }
 
+    /// A panel whose image has a Noise2Void filter holding `model`.
+    fn with_model(model: Option<std::sync::Arc<fsb_engine::n2v::filter::Model>>) -> LayerPanel {
+        use fsb_engine::n2v::filter::Noise2Void;
+        let mut p = panel();
+        let mut l = Layer::new(p.reg.get("noise2void").unwrap(), &info());
+        l.filter = Arc::new(model.map_or_else(Noise2Void::default, Noise2Void::with));
+        p.add_row((1, 0), l);
+        p
+    }
+
+    fn model_saved_in(dir: &Path, name: &str, steps: u64) -> (std::sync::Arc<fsb_engine::n2v::filter::Model>, PathBuf) {
+        let meta = json!({"steps_done": steps});
+        let bytes = fsb_engine::n2v::stand_in::model_file(&meta);
+        let path = dir.join(format!("{name}.safetensors"));
+        std::fs::write(&path, &bytes).unwrap();
+        (fsb_engine::n2v::filter::Model::new("trained on x.emd".into(), bytes, meta), path)
+    }
+
+    fn model_line(p: &LayerPanel) -> (String, Option<Json>) {
+        let l = p.as_layers((1, 0)).remove(0);
+        (l.filter.summary(&l.params, &info()), l.filter.model_ref())
+    }
+
     #[test]
-    fn a_noise2void_model_comes_back_with_its_filter() {
+    fn a_noise2void_model_comes_back_from_its_file_with_the_same_fingerprint() {
         let d = std::env::temp_dir().join(format!("stem_saved_model_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (m, path) = model_saved_in(&d, "HAADF_n2v", 400);
+        fsb_engine::n2v::filter::set_file(m.uid, path.clone());
+        let p = with_model(Some(m.clone()));
+        let print = p.recipe(1).unwrap().fingerprint();
+        let raw = on_disk(&p.saved_json());
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(q.put_back(1, &raw, &info().channels));
+        assert_eq!(q.recipe(1).unwrap().fingerprint(), print);
+        q.source = p.source.clone();
+        let (line, r) = model_line(&q);
+        assert_eq!(line, "HAADF_n2v · 400 steps");
+        assert_eq!(r.unwrap()["path"], json!(path.to_string_lossy()));
+        // The file gone: the filter says so, and a record written again names the same file.
+        std::fs::remove_file(&path).unwrap();
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(q.put_back(1, &raw, &info().channels));
+        q.source = p.source.clone();
+        let (line, r) = model_line(&q);
+        assert_eq!(line, "Model file not found");
+        assert_eq!(r.as_ref().unwrap()["path"], json!(path.to_string_lossy()));
+        let again = on_disk(&q.saved_json());
+        let mut q2 = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(q2.put_back(1, &again, &info().channels));
+        q2.source = p.source.clone();
+        assert_eq!(model_line(&q2).1, r);
         let _ = std::fs::remove_dir_all(&d);
-        let m = fsb_engine::n2v::filter::Model::new("run 3".into(), vec![1, 2, 3, 4], json!({"steps_done": 400}));
-        let j = model_json(&m, Some(&d)).unwrap();
-        let back = model_from(&j).unwrap().model().unwrap();
-        assert_eq!((back.name.as_str(), back.bytes.as_slice(), back.steps_done()), ("run 3", &[1u8, 2, 3, 4][..], 400));
-        // The file gone: nothing to bring back.
-        let _ = std::fs::remove_dir_all(&d);
-        assert!(model_from(&j).is_none());
+    }
+
+    #[test]
+    fn a_model_never_saved_comes_back_saying_so_and_keeps_saying_it() {
+        let m = fsb_engine::n2v::filter::Model::new("trained on x.emd".into(), fsb_engine::n2v::stand_in::model_file(&json!({"steps_done": 9, "never": "saved"})), json!({"steps_done": 9}));
+        let p = with_model(Some(m));
+        let raw = on_disk(&p.saved_json());
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(q.put_back(1, &raw, &info().channels));
+        q.source = p.source.clone();
+        assert_eq!(model_line(&q).0, "Model not saved");
+        let again = on_disk(&q.saved_json());
+        // The same reference but for the number, which only a model has.
+        let mut was = raw["recipe"]["boxes"][1]["model"].clone();
+        was.as_object_mut().unwrap().remove("id");
+        assert_eq!(again["recipe"]["boxes"][1]["model"], was);
+    }
+
+    #[test]
+    fn a_record_of_the_earlier_form_still_reads() {
+        let d = std::env::temp_dir().join(format!("stem_saved_copy_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (m, path) = model_saved_in(&d, "copy", 12);
+        let old = json!({"file": path.to_string_lossy(), "name": "run 3", "meta": m.meta});
+        let back = model_from(&old).unwrap().model().unwrap();
+        assert_eq!((back.name.as_str(), back.steps_done(), back.uid), ("run 3", 12, m.uid));
+        // Its copy gone: no model, as before.
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(model_from(&old).is_none());
     }
 
     #[test]

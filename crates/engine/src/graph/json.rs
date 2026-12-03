@@ -133,9 +133,8 @@ fn key_now(key: &str, old: &[(&'static str, &'static str)]) -> String {
 /// model: the engine doesn't know where models are kept), and, for a list from an earlier version,
 /// what it needs to read one.
 pub struct Hooks<'a> {
-    /// A model kept as JSON, or None to write the box without it.
-    pub model_json: &'a dyn Fn(&crate::n2v::filter::Model) -> Option<Json>,
-    /// The filter a kept model makes, or None if it has gone: the box then comes back without it.
+    /// The filter a model's reference (`Filter::model_ref`) makes, or None: the box then comes back
+    /// without a model.
     pub model_from: &'a dyn Fn(&Json) -> Option<Arc<dyn Filter>>,
     /// For a list of filters from an earlier version ([`Recipe::from_json`]): None refuses one.
     pub list: Option<OldList<'a>>,
@@ -149,23 +148,20 @@ pub struct OldList<'a> {
     pub channel: &'a str,
 }
 
-fn no_model_json(_: &crate::n2v::filter::Model) -> Option<Json> {
-    None
-}
 fn no_model_from(_: &Json) -> Option<Arc<dyn Filter>> {
     None
 }
 
 impl Hooks<'static> {
-    /// No models kept, and no earlier list read.
+    /// No model read back, and no earlier list read.
     pub fn plain() -> Hooks<'static> {
-        Hooks { model_json: &no_model_json, model_from: &no_model_from, list: None }
+        Hooks { model_from: &no_model_from, list: None }
     }
 }
 
 impl Recipe {
     /// The recipe as JSON. A box is named by its place in `boxes`.
-    pub fn to_json(&self, hooks: &Hooks) -> Json {
+    pub fn to_json(&self, _hooks: &Hooks) -> Json {
         let g = self.graph();
         let place = |id: BoxId| g.nodes().iter().position(|n| n.id == id);
         let out = |o: &OutRef| place(o.node).map(|b| json!({ "box": b, "output": o.output }));
@@ -178,7 +174,7 @@ impl Recipe {
                     What::File(FileSpec::Fixed(f)) => json!({ "file": { "path": f.path.to_string_lossy(), "key": f.key, "version": f.version } }),
                     What::Box(def) => {
                         let mut j = json!({ "id": def.id(), "on": n.on, "settings": settings_json(&def.params(&[]), &n.v) });
-                        if let Some(m) = def.as_filter().and_then(|f| f.model()).and_then(|m| (hooks.model_json)(&m)) {
+                        if let Some(m) = def.as_filter().and_then(|f| f.model_ref()) {
                             j["model"] = m;
                         }
                         j
@@ -251,7 +247,7 @@ impl Recipe {
             } else {
                 let id = b["id"].as_str().ok_or_else(|| bad("a box with no id"))?;
                 let mut def = boxes.get(id).ok_or_else(|| Load::Bad(format!("No filter \"{id}\"")))?;
-                // A model that has gone: the box comes back without it.
+                // A model that cannot be read back: the box comes back without it.
                 if let Some(f) = b.get("model").filter(|m| !m.is_null()).and_then(|m| (hooks.model_from)(m)).filter(|f| f.id() == id) {
                     def = Arc::new(FilterBox(f));
                 }
@@ -323,8 +319,6 @@ fn from_list(j: &Json, hooks: &Hooks) -> Result<Recipe, Load> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
     use crate::graph::{DataKind, Mix};
     use crate::lattice::LatticeKind;
@@ -438,28 +432,31 @@ mod tests {
     }
 
     #[test]
-    fn a_noise2void_comes_back_with_its_model_through_the_hooks() {
+    fn a_noise2void_names_its_model_and_comes_back_with_it_through_the_hooks() {
         let model = Model::new("run 3".into(), crate::n2v::stand_in::model_file(&json!({ "steps_done": 400 })), json!({ "steps_done": 400 }));
+        crate::n2v::filter::set_file(model.uid, PathBuf::from("some/where/run3.safetensors"));
         let mut n2v = layer("noise2void");
         n2v.filter = Arc::new(Noise2Void::with(model.clone()));
         let (g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[n2v]);
         let r = Recipe::new(g);
         let kept = model.clone();
-        let written = AtomicU64::new(0);
-        let write = |m: &Model| {
-            written.fetch_add(1, Ordering::Relaxed);
-            Some(json!({ "name": m.name, "uid": m.uid }))
+        let read_refs = std::sync::Mutex::new(Vec::new());
+        let read = |j: &Json| {
+            read_refs.lock().unwrap().push(j.clone());
+            (j["id"].as_u64() == Some(kept.uid)).then(|| Arc::new(Noise2Void::with(kept.clone())) as Arc<dyn Filter>)
         };
-        let read = |j: &Json| (j["uid"].as_u64() == Some(kept.uid)).then(|| Arc::new(Noise2Void::with(kept.clone())) as Arc<dyn Filter>);
-        let hooks = Hooks { model_json: &write, model_from: &read, list: None };
+        let hooks = Hooks { model_from: &read, list: None };
+        let text = r.to_json(&hooks);
+        let boxed = text["boxes"].as_array().unwrap().iter().find(|b| b["id"] == "noise2void").unwrap();
+        assert_eq!(boxed["model"], json!({ "name": "run3", "id": model.uid, "path": "some/where/run3.safetensors" }));
         let back = round(&r, &hooks);
-        assert_eq!(written.load(Ordering::Relaxed), 1);
+        assert_eq!(read_refs.lock().unwrap().len(), 1);
         assert_eq!(back.fingerprint(), r.fingerprint());
         let f = back.graph().nodes().iter().find_map(|n| if let What::Box(d) = &n.what { d.as_filter().filter(|f| f.model().is_some()) } else { None }).unwrap();
         assert_eq!(f.model().unwrap().name, "run 3");
-        // The model gone: the box comes back without it.
+        // The model gone: the box comes back without it, and says nothing but what the hook gives.
         let gone = |_: &Json| None;
-        let back = round(&r, &Hooks { model_json: &write, model_from: &gone, list: None });
+        let back = round(&r, &Hooks { model_from: &gone, list: None });
         assert!(back.graph().nodes().iter().all(|n| !matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.model().is_some()))));
     }
 

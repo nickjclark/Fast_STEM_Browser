@@ -486,7 +486,7 @@ pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe
                 return Err(format!("{}: two settings share the name \"{}\", so they can't be stored safely", l.filter.name(), d.key()));
             }
         }
-        out.push(RecipeLayer { filter: l.filter.id().to_string(), on: l.on, settings, about: l.filter.about() });
+        out.push(RecipeLayer { filter: l.filter.id().to_string(), on: l.on, settings, about: l.filter.about(), model: l.filter.model_ref() });
     }
     Ok(Recipe { layers: out })
 }
