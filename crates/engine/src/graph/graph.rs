@@ -80,12 +80,15 @@ pub struct Node {
     /// picture, 2 with its main settings.
     pub pos: [f32; 2],
     pub size: u8,
+    /// A name the user gave the box. For a box that saves, the ending of its file's name; empty
+    /// until one is typed ([`Graph::ending_of`] then says what it is).
+    pub label: String,
 }
 
 impl Node {
     /// A new node with a number of its own, switched on.
     pub fn new(what: What, v: Params) -> Node {
-        Node { id: BoxId::fresh(), what, v, on: true, pos: [0.0, 0.0], size: 1 }
+        Node { id: BoxId::fresh(), what, v, on: true, pos: [0.0, 0.0], size: 1, label: String::new() }
     }
 }
 
@@ -292,7 +295,7 @@ impl Graph {
         def.inputs().iter().map(|input| self.wires_into(InRef { node: id, input: input.key }).into_iter().map(|w| Feed { shape: shape_of(&w.from).unwrap_or(Shape::Unknown(input.kind)), v: w.v.clone() }).collect()).collect()
     }
     /// A box's outputs as far as the graph alone can say: with nothing known of what is wired in.
-    fn outputs_of(&self, id: BoxId) -> Vec<OutputDef> {
+    pub(super) fn outputs_of(&self, id: BoxId) -> Vec<OutputDef> {
         let Some((node, def)) = self.node(id).zip(self.def(id)) else { return Vec::new() };
         def.outputs(&node.v, &self.feeds(id, def, &|_| None))
     }
@@ -474,7 +477,7 @@ impl Graph {
                 levels.push(at.clone());
             }
             pos[0] += ROW_STEP;
-            self.nodes.push(Node { id, what: What::Box(def), v: l.params.clone(), on: l.on, pos, size: 1 });
+            self.nodes.push(Node { id, what: What::Box(def), v: l.params.clone(), on: l.on, pos, size: 1, label: String::new() });
         }
         at
     }
@@ -826,7 +829,7 @@ impl Graph {
 
     /// Every output reached going back along the wires from `start`, itself first, each after
     /// the one it was reached from. A box's main input is followed before its others.
-    fn walk_back(&self, start: &OutRef) -> Reached {
+    pub(super) fn walk_back(&self, start: &OutRef) -> Reached {
         let mut out: Reached = vec![(start.clone(), None)];
         let mut seen: HashSet<OutRef> = HashSet::from([start.clone()]);
         // Depth first, so that the way a list goes is found before a side wire's short cut.
@@ -888,7 +891,7 @@ impl Graph {
             Some((_, What::File(FileSpec::Follow))) => 1u8.hash(&mut s),
             Some((_, What::File(FileSpec::Fixed(f)))) => (2u8, f).hash(&mut s),
             Some((n, What::Box(def))) => {
-                (3u8, def.id(), def.state_key(), n.on).hash(&mut s);
+                (3u8, def.id(), def.state_key(), n.on, &n.label).hash(&mut s);
                 hash_params(&n.v, &mut s);
                 for input in def.inputs() {
                     let wires = self.wires_into(InRef { node: id, input: input.key });

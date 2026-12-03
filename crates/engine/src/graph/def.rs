@@ -144,6 +144,14 @@ pub enum Runs {
     OnRun,
 }
 
+/// The format a box that writes its input to a file writes it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveAs {
+    Hspy,
+    Tiff,
+    Png,
+}
+
 /// What kind of box this is. Every filter and tool is one of these; the engine and the window
 /// know nothing else about it.
 pub trait BoxDef: Send + Sync {
@@ -239,6 +247,11 @@ pub trait BoxDef: Send + Sync {
     fn carry(&self, _from: &Params, _to: &mut Params, _inputs: &[Vec<Feed>]) -> bool {
         false
     }
+    /// For a box that writes what is wired into it to a file, the format its settings choose. None
+    /// for every other box. The engine never runs such a box; saving asks for what is wired in.
+    fn saves_as(&self, _v: &Params) -> Option<SaveAs> {
+        None
+    }
     /// What the window shows when the box is selected, as a filter says.
     fn opens_on(&self) -> OpensOn {
         OpensOn::After
@@ -265,6 +278,7 @@ impl Boxes {
         let mut defs: Vec<Arc<dyn BoxDef>> = Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect();
         defs.push(Arc::new(super::boxes::Maths));
         defs.push(Arc::new(super::boxes::Mix));
+        defs.push(Arc::new(super::boxes::Save));
         Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {

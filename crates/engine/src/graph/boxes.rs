@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 use super::data::{Data, DataKind, Feed, Image, Shape, Values};
-use super::def::{BoxDef, In, InputDef, Job, Made, OutputDef};
+use super::def::{BoxDef, In, InputDef, Job, Made, OutputDef, SaveAs};
 use crate::contrast::{display_stats, flat_top, percentile};
 use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 
@@ -136,6 +136,50 @@ impl BoxDef for Mix {
     fn reach(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
         let auto = Self::normalised(v) && inputs.first().is_some_and(|w| Self::has_auto(w));
         (!auto).then_some(0)
+    }
+}
+
+/// Writes the image wired into it to a file when the file is saved or a batch is run, in the
+/// format its setting chooses, with its label as the ending of the file's name. It has no output,
+/// so nothing asks the engine for it.
+pub struct Save;
+
+impl Save {
+    pub const IN: &'static str = "in";
+    /// What the Format setting offers, in order.
+    pub const FORMATS: &'static [&'static str] = &["HyperSpy", "TIFF", "PNG"];
+}
+
+impl BoxDef for Save {
+    fn id(&self) -> &'static str {
+        "save"
+    }
+    fn name(&self) -> &'static str {
+        "Save"
+    }
+    fn group(&self) -> &'static str {
+        "Output"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: Self::IN, name: "Image", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        Vec::new()
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        vec![ParamDef { label: "Format", kind: Kind::Choice(Self::FORMATS), default: Value::Choice(0), show_if: None }]
+    }
+    fn shapes(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<Shape> {
+        Vec::new()
+    }
+    fn run(&self, _: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        Ok(Vec::new())
+    }
+    fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
+        Self::FORMATS[v.first().map_or(0, |v| v.choice()).min(Self::FORMATS.len() - 1)].to_string()
+    }
+    fn saves_as(&self, v: &Params) -> Option<SaveAs> {
+        Some([SaveAs::Hspy, SaveAs::Tiff, SaveAs::Png][v.first().map_or(0, |v| v.choice()).min(Self::FORMATS.len() - 1)])
     }
 }
 

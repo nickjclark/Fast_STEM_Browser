@@ -132,7 +132,7 @@ impl App {
                     ui.label(what);
                 }
                 ui.label(RichText::new(format!("{preset} · {} steps each", settings.steps)).size(11.0).color(p.text2));
-                batch::save_options(ui, &p, &mut e.kind, &e.folder, &mut e.picking, &mut e.suffix);
+                batch::save_options(ui, &p, &mut e.kind, &e.folder, &mut e.picking, &mut e.suffix, true);
             });
             ui.separator();
             let runs = match e.source {
