@@ -9,7 +9,7 @@ use fsb_engine::fourd::reduce::Method;
 use fsb_engine::fourd::session::Source;
 use fsb_engine::task::{Poll, Task};
 
-use super::detectors::{COLOURS, GRAB, Det, DetShape, NewDet, Part, det_at, next_colour, pattern_cells};
+use super::detectors::{COLOURS, GRAB, Det, DetShape, NewDet, Part, RegionKind, det_at, drawn, next_colour, pattern_cells};
 use super::full::{FullKey, FullOut};
 use super::scan::outline;
 use super::{PICKED, PatternFrom};
@@ -138,7 +138,7 @@ impl App {
                     painter.line_segment([q - Vec2::new(4.0, 0.0), q + Vec2::new(4.0, 0.0)], Stroke::new(1.2, c));
                     painter.line_segment([q - Vec2::new(0.0, 4.0), q + Vec2::new(0.0, 4.0)], Stroke::new(1.2, c));
                 }
-                DetShape::Region(k, pts) => shapes::draw(&painter, *k, pts, &to_scr, c, w, f.open_poly == Some(i), i == f.active),
+                DetShape::Region(k, pts) => shapes::draw(&painter, drawn(*k), pts, &to_scr, c, w, f.open_poly == Some(i), i == f.active),
             }
         }
         if let (PICKED, Some([x0, y0, x1, y1])) = (f.active, f.pat_pick) {
@@ -188,7 +188,7 @@ impl App {
                         let shape = match t {
                             NewDet::Disc => DetShape::Ring { c: at, r0: 0.0, r1: 1.0 },
                             NewDet::Ring => DetShape::Ring { c: at, r0: 0.5, r1: 1.0 },
-                            _ => DetShape::Region(ShapeKind::Rect, vec![at, at]),
+                            _ => DetShape::Region(RegionKind::Rect, vec![at, at]),
                         };
                         let part = match t {
                             NewDet::Disc => Part::Outer,
@@ -239,7 +239,7 @@ impl App {
                         shapes::translate(pts, [at[0] - last[0], at[1] - last[1]]);
                         f.grab = Some((i, Part::Move(at)));
                     }
-                    (DetShape::Region(k, pts), Part::Handle(h)) => shapes::move_handle(*k, pts, h, at),
+                    (DetShape::Region(k, pts), Part::Handle(h)) => shapes::move_handle(drawn(*k), pts, h, at),
                     _ => {}
                 }
             }
@@ -251,7 +251,7 @@ impl App {
                 let at = to_pat(q);
                 match (f.tool, f.open_poly) {
                     (Some(NewDet::Polygon), None) => {
-                        f.dets.push(Det { shape: DetShape::Region(ShapeKind::Polygon, vec![at]), colour: next_colour(&f.dets), preset: None });
+                        f.dets.push(Det { shape: DetShape::Region(RegionKind::Polygon, vec![at]), colour: next_colour(&f.dets), preset: None });
                         f.open_poly = Some(f.dets.len() - 1);
                     }
                     (_, Some(i)) => {

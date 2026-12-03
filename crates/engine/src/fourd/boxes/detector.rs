@@ -1,0 +1,446 @@
+//! The virtual detector box: a 4D scan's image for a detector on the patterns.
+
+use std::sync::Arc;
+
+use crate::fourd::shapes::{DetShape, Preset, RegionKind, disc_on, ring_text};
+use crate::fourd::{Detector, Held, bright_disc};
+use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Scan, Shape, Values};
+use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
+use crate::ResultId;
+
+/// A scan's image for a detector: the sum of the pattern pixels it covers, at each scan position.
+///
+/// Its Shape holds the detector's pattern pixels (full-size patterns, x then y): a disc's centre
+/// and radius, a ring's centre and two radii, a rectangle's two corners, a polygon's corners. For
+/// a preset (BF, ABF, ADF, HAADF) and for Sum it is empty: the preset is placed on the bright disc
+/// of the scan's mean pattern each time, so carried to another scan it sits on that scan's disc.
+pub struct VirtualDetector;
+
+impl VirtualDetector {
+    pub const SCAN: &'static str = "scan";
+    pub const IMAGE: &'static str = "image";
+    /// The places of its settings.
+    pub const DETECTOR: usize = 0;
+    pub const SHAPE: usize = 1;
+    /// What the Detector setting offers, in order.
+    pub const DETECTORS: &'static [&'static str] = &["Sum", "BF", "ABF", "ADF", "HAADF", "Disc", "Ring", "Rectangle", "Polygon"];
+    const DISC: usize = 5;
+    const RING: usize = 6;
+    const RECT: usize = 7;
+    const POLYGON: usize = 8;
+
+    /// Which Detector choice is a ready-made one.
+    pub fn preset(choice: usize) -> Option<Preset> {
+        Some(match choice {
+            1 => Preset::Bf,
+            2 => Preset::Abf,
+            3 => Preset::Adf,
+            4 => Preset::Haadf,
+            _ => return None,
+        })
+    }
+
+    /// The Detector choice that is a ready-made one.
+    pub fn choice_of_preset(p: Preset) -> usize {
+        match p {
+            Preset::Bf => 1,
+            Preset::Abf => 2,
+            Preset::Adf => 3,
+            Preset::Haadf => 4,
+        }
+    }
+
+    /// The Detector choice and the Shape setting that hold a drawn detector.
+    pub fn settings_of(shape: &DetShape) -> (usize, Vec<f64>) {
+        match shape {
+            DetShape::Ring { c, r0, r1 } if *r0 <= 0.0 => (Self::DISC, vec![c[0], c[1], *r1]),
+            DetShape::Ring { c, r0, r1 } => (Self::RING, vec![c[0], c[1], *r0, *r1]),
+            DetShape::Region(RegionKind::Rect, pts) => (Self::RECT, pts.iter().flatten().copied().collect()),
+            DetShape::Region(RegionKind::Polygon, pts) => (Self::POLYGON, pts.iter().flatten().copied().collect()),
+        }
+    }
+
+    /// The drawn detector a Detector choice and Shape setting hold; None for Sum and the presets,
+    /// and for a Shape too short to make that detector.
+    pub fn drawn(choice: usize, pts: &[f64]) -> Option<DetShape> {
+        if pts.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let corners = || pts.chunks_exact(2).map(|p| [p[0], p[1]]).collect::<Vec<_>>();
+        match choice {
+            Self::DISC if pts.len() >= 3 => Some(DetShape::Ring { c: [pts[0], pts[1]], r0: 0.0, r1: pts[pts.len() - 1] }),
+            Self::RING if pts.len() >= 4 => Some(DetShape::Ring { c: [pts[0], pts[1]], r0: pts[2], r1: pts[3] }),
+            Self::RECT if pts.len() >= 4 => Some(DetShape::Region(RegionKind::Rect, corners()[..2].to_vec())),
+            Self::POLYGON if pts.len() >= 6 => Some(DetShape::Region(RegionKind::Polygon, corners())),
+            _ => None,
+        }
+    }
+
+    fn choice(v: &Params) -> usize {
+        v.get(Self::DETECTOR).map_or(0, |v| v.choice()).min(Self::DETECTORS.len() - 1)
+    }
+
+    fn points(v: &Params) -> &[f64] {
+        match v.get(Self::SHAPE) {
+            Some(Value::Weights(w)) => w,
+            _ => &[],
+        }
+    }
+
+    /// The detector on the patterns of `held` (its mean pattern places a preset), or None for
+    /// Sum, which is the whole pattern.
+    fn placed(v: &Params, held: &Held) -> Result<Option<DetShape>, FilterError> {
+        let choice = Self::choice(v);
+        if choice == 0 {
+            return Ok(None);
+        }
+        if let Some(p) = Self::preset(choice) {
+            if bright_disc(&held.mean, held.det).is_none() {
+                return Err(FilterError::Msg("No bright disc".into()));
+            }
+            let (c, r) = disc_on(&held.mean, held.det, held.bin);
+            let full = [held.det[0] * held.bin, held.det[1] * held.bin];
+            return p.shape(c, r, full).map(Some).ok_or_else(|| FilterError::Msg("Beyond the pattern".into()));
+        }
+        Self::drawn(choice, Self::points(v)).map(Some).ok_or_else(|| FilterError::Msg("No shape".into()))
+    }
+
+    /// The scan image's calibration, from what the scan knows of its step.
+    fn info(scan: [usize; 2], step: Option<(f64, String)>, name: &str) -> ImageInfo {
+        let (scale, unit) = step.map_or((None, String::new()), |(s, u)| (Some(s), u));
+        ImageInfo { w: scan[1], h: scan[0], scale, unit, channels: vec![name.to_string()], channel: 0, timing: Default::default() }
+    }
+}
+
+/// What the box keeps for itself: for each of the patterns it has worked on (the binned ones and
+/// the full-size ones), the last detector and its image, so that a detector moved a little reads
+/// only the pixels it gains and loses; and the totals, once a big detector needed them.
+#[derive(Default)]
+struct Last(Vec<Made1>);
+
+struct Made1 {
+    held: ResultId,
+    det: Detector,
+    image: Arc<Vec<f32>>,
+    totals: Option<Arc<Vec<f32>>>,
+}
+
+impl Last {
+    fn of(&self, held: &Held) -> Option<&Made1> {
+        self.0.iter().find(|m| m.held == held.id())
+    }
+    fn bytes(&self) -> u64 {
+        self.0.iter().map(|m| 4 * (m.image.len() + m.totals.as_ref().map_or(0, |t| t.len())) as u64 + 8 * m.det.pixels.len() as u64).sum()
+    }
+}
+
+/// What the detector's image is made from: the patterns, and which of the scan's masks go with them.
+fn data_of(scan: &Scan, pass: Pass) -> (&Arc<Held>, Option<&[bool]>, bool) {
+    match (&scan.full, pass) {
+        (Some(full), Pass::Full) => (full, scan.left_out_full.as_ref().map(|m| m.as_slice()), true),
+        _ => (&scan.held, scan.left_out.as_ref().map(|m| m.as_slice()), false),
+    }
+}
+
+impl BoxDef for VirtualDetector {
+    fn id(&self) -> &'static str {
+        "virtual_detector"
+    }
+    fn name(&self) -> &'static str {
+        "Virtual detector"
+    }
+    fn group(&self) -> &'static str {
+        "4D"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: Self::SCAN, name: "4D scan", kind: DataKind::FourD, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: Self::IMAGE.to_string(), name: "Image".to_string(), kind: DataKind::Image }]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        vec![
+            ParamDef { label: "Detector", kind: Kind::Choice(Self::DETECTORS), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Shape", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
+        ]
+    }
+    fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+            Some(Shape::FourD { scan, scan_step, .. }) => Shape::Image { info: Self::info(*scan, scan_step.clone(), Self::DETECTORS[Self::choice(v)]), frames: 1, values: Values::counts() },
+            _ => Shape::Unknown(DataKind::Image),
+        }]
+    }
+
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let Some(In::One(Data::FourD(scan))) = job.inputs.first().and_then(|w| w.first()).map(|w| &w.data) else { return Err(FilterError::Msg("Not wired".into())) };
+        if !job.wanted.first().copied().unwrap_or(false) {
+            return Ok(vec![None]);
+        }
+        job.stop.check()?;
+        let shape = Self::placed(job.v, &scan.held)?;
+        let (held, mask, full_size) = data_of(scan, job.pass);
+        let all = held.det[0] * held.det[1];
+        let det = match &shape {
+            Some(s) => s.pixels(held.det, held.bin, mask),
+            None => Detector { pixels: (0..all as u32).map(|p| (p, 1.0)).collect() }.without(mask),
+        };
+        let last = job.kept.get::<Last>();
+        let before = last.as_ref().and_then(|l| l.of(held));
+        let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
+        // A detector over most of the pattern is quickest from the totals less what it leaves out.
+        let wide = det.pixels.len() * 2 > all && det.pixels.iter().all(|(_, w)| *w == 1.0);
+        let mut totals = before.and_then(|m| m.totals.clone());
+        if wide && totals.is_none() {
+            totals = Some(Arc::new(held.totals_while(job.stop).map_err(failed)?));
+        }
+        let image: Arc<Vec<f32>> = match before.filter(|m| m.det == det) {
+            // The same detector on the same patterns: the image kept, as it is.
+            Some(m) => m.image.clone(),
+            None if full_size => {
+                let img = if wide {
+                    let totals = totals.as_ref().expect("totals were made");
+                    if det.pixels.len() == all {
+                        totals.to_vec()
+                    } else {
+                        let mut inside = vec![false; all];
+                        for (p, _) in &det.pixels {
+                            inside[*p as usize] = true;
+                        }
+                        let out: Vec<(u32, f32)> = (0..all as u32).filter(|p| !inside[*p as usize]).map(|p| (p, 1.0)).collect();
+                        let left = held.images_while(&[&out], job.stop).map_err(failed)?.remove(0);
+                        totals.iter().zip(&left).map(|(t, l)| t - l).collect()
+                    }
+                } else {
+                    held.images_while(&[&det.pixels], job.stop).map_err(failed)?.remove(0)
+                };
+                Arc::new(img)
+            }
+            None => {
+                let from = before.map(|m| (&m.det, m.image.as_slice()));
+                Arc::new(held.image_of(&det, from, totals.as_ref().filter(|_| wide).map(|t| t.as_slice())))
+            }
+        };
+        job.stop.check()?;
+        // Keep it, and the other patterns' last one.
+        let mut keep: Vec<Made1> = last.iter().flat_map(|l| l.0.iter()).filter(|m| m.held != held.id()).map(|m| Made1 { held: m.held, det: m.det.clone(), image: m.image.clone(), totals: m.totals.clone() }).collect();
+        keep.insert(0, Made1 { held: held.id(), det, image: image.clone(), totals });
+        keep.truncate(2);
+        let last = Last(keep);
+        job.kept.put(last.bytes(), last);
+        let name = shape.as_ref().map_or("Sum", |_| Self::DETECTORS[Self::choice(job.v)]);
+        let step = scan.cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())).or_else(|| scan.microscope.step_m.map(|m| (m * 1e9, "nm".to_string())));
+        let info = Self::info(scan.held.scan, step, name);
+        let (w, h) = (info.w, info.h);
+        let made = Image { data: image.to_vec().into(), w, h, frames: 1, part: Part::whole(w, h, 1), info: Arc::new(info), values: Values::counts() };
+        Ok(vec![Some(Data::Image(made))])
+    }
+
+    fn summary(&self, v: &Params, inputs: &[Vec<Feed>]) -> String {
+        let choice = Self::choice(v);
+        let name = Self::DETECTORS[choice];
+        let alpha = match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+            Some(Shape::FourD { convergence, .. }) => *convergence,
+            _ => None,
+        };
+        let text = match (Self::preset(choice), Self::drawn(choice, Self::points(v))) {
+            (Some(p), _) => alpha.map(|a| {
+                let (r0, r1) = p.range();
+                ring_text(r0, r1, Some(a))
+            }),
+            (_, Some(DetShape::Ring { r0, r1, .. })) => Some(ring_text(r0, r1, None)),
+            _ => None,
+        };
+        match text {
+            Some(t) => format!("{name} {t}"),
+            None => name.to_string(),
+        }
+    }
+    fn follows(&self) -> Option<usize> {
+        Some(0)
+    }
+    fn quick_differs(&self) -> bool {
+        true
+    }
+    /// A preset and Sum go to the next scan as they are, to be placed on its own disc. A drawn
+    /// detector goes if it lies on the next scan's patterns, and otherwise becomes Sum.
+    fn carry(&self, _from: &Params, to: &mut Params, inputs: &[Vec<Feed>]) -> bool {
+        let choice = Self::choice(to);
+        if choice == 0 || Self::preset(choice).is_some() {
+            return false;
+        }
+        let fits = match (inputs.first().and_then(|w| w.first()).map(|f| &f.shape), Self::drawn(choice, Self::points(to))) {
+            (Some(Shape::FourD { det, .. }), Some(DetShape::Ring { c, r1, .. })) => c[0] - r1 >= 0.0 && c[1] - r1 >= 0.0 && c[0] + r1 <= det[1] as f64 && c[1] + r1 <= det[0] as f64,
+            (Some(Shape::FourD { det, .. }), Some(DetShape::Region(_, pts))) => pts.iter().all(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= det[1] as f64 && p[1] <= det[0] as f64),
+            _ => false,
+        };
+        if !fits {
+            to[Self::DETECTOR] = Value::Choice(0);
+            to[Self::SHAPE] = Value::Weights(Vec::new());
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
+
+    use super::*;
+    use crate::graph::{Boxes, FileId, Files, OnDisk, Read, Slot, Wired};
+    use crate::layers::{NoChannels, Stop};
+
+    /// A Merlin file of an 8 x 8 scan of 16 x 16 patterns, each a bright disc of radius 4 at the
+    /// middle on a faint background.
+    fn tiny_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("stem_detector_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan.mib");
+        let mut bytes = Vec::new();
+        for f in 0..64u32 {
+            let mut h = format!("MQ1,{:06},00064,01,0016,0016,U16,   1x1", f + 1).into_bytes();
+            h.resize(64, b' ');
+            bytes.extend(h);
+            for p in 0..256u32 {
+                let (x, y) = ((p % 16) as f64 + 0.5, (p / 16) as f64 + 0.5);
+                let v: u16 = if (x - 8.0).hypot(y - 8.0) < 4.0 { 1000 + (f % 7) as u16 * 10 } else { 5 + ((p + f) % 3) as u16 };
+                bytes.extend(v.to_be_bytes());
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn read_scan(path: &std::path::Path) -> Scan {
+        let file = FileId { key: 1, path: path.to_path_buf(), version: 0 };
+        OnDisk::new().scan(&file, "4D scan", &Read::new(Arc::new(AtomicBool::new(false)), 64)).unwrap()
+    }
+
+    fn settings(choice: usize, pts: &[f64]) -> Params {
+        vec![Value::Choice(choice), Value::Weights(pts.to_vec())]
+    }
+
+    fn run_on(scan: &Scan, v: &Params, pass: Pass, kept: &Slot) -> Result<Vec<f32>, FilterError> {
+        let none = Vec::new();
+        let wired = vec![vec![Wired { data: In::One(Data::FourD(scan.clone())), v: &none }]];
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let made = VirtualDetector.run(&Job { inputs: &wired, v, wanted: &[true], pass, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept, room: &|_| true }, &mut |_, _| {})?;
+        match made.into_iter().next().flatten() {
+            Some(Data::Image(i)) => {
+                assert_eq!((i.w, i.h, i.info.w, i.info.h), (8, 8, 8, 8));
+                Ok(i.data.to_vec())
+            }
+            _ => panic!("no image"),
+        }
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn sum_and_a_preset_are_the_sessions_images() {
+        let path = tiny_file("session");
+        let scan = read_scan(&path);
+        let held = scan.held.clone();
+        // Sum: the totals.
+        let sum = run_on(&scan, &settings(0, &[]), Pass::Full, &Slot::default()).unwrap();
+        assert_eq!(bits(&sum), bits(&held.totals()));
+        // BF: the ring the session places on the bright disc, summed by the same call.
+        let (c, r) = disc_on(&held.mean, held.det, held.bin);
+        let Some(DetShape::Ring { c, r0, r1 }) = Preset::Bf.shape(c, r, [16, 16]) else { panic!("no ring") };
+        let want = held.images(&[Detector::ring(held.det, c[0], c[1], r0, r1)]).remove(0);
+        let bf = run_on(&scan, &settings(1, &[]), Pass::Full, &Slot::default()).unwrap();
+        assert_eq!(bits(&bf), bits(&want));
+        assert!(bf.iter().zip(&sum).all(|(a, b)| a < b));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_detector_moved_through_the_slot_is_the_one_made_from_scratch() {
+        let path = tiny_file("drag");
+        let scan = read_scan(&path);
+        let kept = Slot::default();
+        run_on(&scan, &settings(5, &[8.0, 8.0, 3.0]), Pass::Quick, &kept).unwrap();
+        assert!(kept.bytes() > 0);
+        let moved = run_on(&scan, &settings(5, &[9.0, 8.0, 3.0]), Pass::Quick, &kept).unwrap();
+        let fresh = run_on(&scan, &settings(5, &[9.0, 8.0, 3.0]), Pass::Quick, &Slot::default()).unwrap();
+        assert_eq!(bits(&moved), bits(&fresh));
+        // Another shape, then a ring, through the same slot.
+        let ring = run_on(&scan, &settings(6, &[8.0, 8.0, 2.0, 6.0]), Pass::Full, &kept).unwrap();
+        assert_eq!(bits(&ring), bits(&run_on(&scan, &settings(6, &[8.0, 8.0, 2.0, 6.0]), Pass::Full, &Slot::default()).unwrap()));
+        // The same detector again gives the same image.
+        assert_eq!(bits(&run_on(&scan, &settings(6, &[8.0, 8.0, 2.0, 6.0]), Pass::Full, &kept).unwrap()), bits(&ring));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn quick_is_from_the_binned_patterns_and_full_from_the_full_size_ones() {
+        let path = tiny_file("binned");
+        let one = read_scan(&path);
+        let raw = one.held.clone();
+        let binned = Arc::new(raw.binned(2));
+        let scan = Scan { held: binned.clone(), full: Some(raw.clone()), left_out: None, left_out_full: None, ..one };
+        let kept = Slot::default();
+        for (choice, pts) in [(5usize, vec![8.0, 8.0, 5.0]), (6, vec![8.0, 8.0, 2.0, 6.0]), (7, vec![1.0, 1.0, 15.0, 15.0]), (8, vec![2.0, 2.0, 14.0, 3.0, 8.0, 13.0])] {
+            let v = settings(choice, &pts);
+            let shape = VirtualDetector::drawn(choice, &pts).unwrap();
+            let quick = run_on(&scan, &v, Pass::Quick, &kept).unwrap();
+            assert_eq!(bits(&quick), bits(&binned.images(&[shape.pixels(binned.det, binned.bin, None)]).remove(0)), "quick {choice}");
+            let full = run_on(&scan, &v, Pass::Full, &kept).unwrap();
+            assert_eq!(bits(&full), bits(&raw.images(&[shape.pixels(raw.det, raw.bin, None)]).remove(0)), "full {choice}");
+        }
+        // Sum, and a detector over most of the pattern, at full size, from the totals.
+        let sum = run_on(&scan, &settings(0, &[]), Pass::Full, &kept).unwrap();
+        assert_eq!(bits(&sum), bits(&raw.totals()));
+        let sum = run_on(&scan, &settings(0, &[]), Pass::Quick, &kept).unwrap();
+        assert_eq!(bits(&sum), bits(&binned.totals()));
+        // A preset is placed on each pattern's own disc.
+        let bf = run_on(&scan, &settings(1, &[]), Pass::Quick, &kept).unwrap();
+        let (c, r) = disc_on(&binned.mean, binned.det, binned.bin);
+        let Some(DetShape::Ring { c, r0, r1 }) = Preset::Bf.shape(c, r, [16, 16]) else { panic!("no ring") };
+        assert_eq!(bits(&bf), bits(&binned.images(&[Detector::ring(binned.det, c[0] / 2.0, c[1] / 2.0, r0 / 2.0, r1 / 2.0)]).remove(0)));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_detector_that_cannot_be_placed_says_why() {
+        let path = tiny_file("why");
+        let scan = read_scan(&path);
+        assert!(matches!(run_on(&scan, &settings(7, &[]), Pass::Full, &Slot::default()), Err(FilterError::Msg(m)) if m == "No shape"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn its_settings_summary_and_carrying() {
+        let b = Boxes::builtin().get("virtual_detector").expect("registered");
+        assert_eq!((b.name(), b.group(), b.follows(), b.main_input(), b.quick_differs()), ("Virtual detector", "4D", Some(0), None, true));
+        let outs = b.outputs(&settings(0, &[]), &[]);
+        assert_eq!((outs[0].key.as_str(), outs[0].kind), ("image", DataKind::Image));
+        assert_eq!(b.inputs()[0].kind, DataKind::FourD);
+        let feed = |convergence| vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence, kv: None, quad: false }, v: Vec::new() }]];
+        assert_eq!(b.summary(&settings(0, &[]), &feed(None)), "Sum");
+        assert_eq!(b.summary(&settings(1, &[]), &feed(Some(31.7))), "BF 0–31.7 mrad");
+        assert_eq!(b.summary(&settings(4, &[]), &feed(Some(10.0))), "HAADF 30–60 mrad");
+        assert_eq!(b.summary(&settings(1, &[]), &feed(None)), "BF");
+        let Shape::Image { info, frames, .. } = &b.shapes(&settings(0, &[]), &feed(None))[0] else { panic!("not an image") };
+        assert_eq!((info.w, info.h, info.scale, info.unit.as_str(), *frames), (8, 8, Some(0.5), "nm", 1));
+        // What a drawn detector is written as, and read back.
+        for shape in [DetShape::Ring { c: [8.0, 7.0], r0: 0.0, r1: 3.0 }, DetShape::Ring { c: [8.0, 7.0], r0: 2.0, r1: 3.0 }, DetShape::Region(RegionKind::Rect, vec![[1.0, 2.0], [5.0, 6.0]]), DetShape::Region(RegionKind::Polygon, vec![[1.0, 2.0], [5.0, 6.0], [2.0, 9.0]])] {
+            let (choice, pts) = VirtualDetector::settings_of(&shape);
+            assert_eq!(VirtualDetector::drawn(choice, &pts), Some(shape.clone()));
+            assert_eq!(VirtualDetector::DETECTORS[choice], shape.name());
+        }
+        // Carried: a preset stays; a drawn detector that lies on the patterns stays, else Sum.
+        let mut to = settings(2, &[]);
+        assert!(!b.carry(&settings(2, &[]), &mut to, &feed(None)));
+        assert_eq!(to[0].choice(), 2);
+        let mut to = settings(7, &[1.0, 1.0, 5.0, 5.0]);
+        b.carry(&to.clone(), &mut to, &feed(None));
+        assert_eq!(to[0].choice(), 7);
+        let mut to = settings(7, &[1.0, 1.0, 50.0, 5.0]);
+        b.carry(&to.clone(), &mut to, &feed(None));
+        assert_eq!((to[0].choice(), to[1].clone()), (0, Value::Weights(Vec::new())));
+    }
+}
