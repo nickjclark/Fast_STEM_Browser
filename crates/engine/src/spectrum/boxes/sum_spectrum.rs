@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{controlled, failed, fed, signal_in};
 use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, InputDef, Job, Made, OutputDef, Shape};
 use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Value};
-use crate::spectrum::session::limit;
+use crate::spectrum::limit;
 use crate::spectrum::Rect;
 
 /// The spectrum summed over Area, two corners in scan pixels; left empty it is the whole image.

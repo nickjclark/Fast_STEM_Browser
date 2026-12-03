@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use super::{controlled, failed, fed, signal_in};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, InputDef, Job, Made, OutputDef, Part, Pass, Shape, Values};
 use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Unit, Value};
-use crate::spectrum::session::limit;
+use crate::spectrum::limit;
 use crate::spectrum::{EelsSignal, EnergyAxis, EnergyIndex, Rect};
 
 /// The image of the energy window From to To. Both left Auto is every channel, which is called

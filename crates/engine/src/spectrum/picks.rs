@@ -5,7 +5,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use super::session::{Curve, limit, with_control};
+use super::{Curve, limit, with_control};
 use super::{EelsSignal, Rect};
 use crate::lanes::Lane;
 use crate::task::{Poll, Task};

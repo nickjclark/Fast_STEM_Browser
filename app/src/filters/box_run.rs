@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
-use fsb_engine::graph::{BoxDef, BoxId, Image, Runs, What};
+use fsb_engine::graph::{BoxDef, BoxId, Curves, Image, Runs, What};
 use fsb_engine::layers::{Kind, Params, Value};
 
 use super::asking::{Asking, CompNow};
@@ -47,12 +47,12 @@ impl LayerPanel {
 
     /// Takes in the components a result carries (`parts`: the pattern of the one shown, then each
     /// map, by the picture they came with). A finished result with none has none to show.
-    pub(super) fn take_comps(&mut self, file: u64, parts: &[(usize, Image)], full: bool, a: Option<&Asking>) {
+    pub(super) fn take_comps(&mut self, file: u64, parts: &[(usize, Image)], curves: Option<&Arc<Curves>>, full: bool, a: Option<&Asking>) {
         let Some(c) = a.and_then(|a| a.comps()) else {
             self.comp_now = None;
             return;
         };
-        if parts.is_empty() {
+        if parts.is_empty() && curves.is_none() {
             if full {
                 self.comp_now = None;
             }
@@ -65,10 +65,10 @@ impl LayerPanel {
                 *m = Some(image.clone());
             }
         }
-        let same = self.comp_now.as_ref().is_some_and(|o| o.file == file && o.tool == c.tool && o.frame == c.frame && o.maps.len() == maps.len() && o.maps.iter().zip(&maps).all(|(x, y)| same_image(x, y)) && same_image(&o.pattern, &pattern));
+        let same = self.comp_now.as_ref().is_some_and(|o| o.file == file && o.tool == c.tool && o.frame == c.frame && o.maps.len() == maps.len() && o.maps.iter().zip(&maps).all(|(x, y)| same_image(x, y)) && same_image(&o.pattern, &pattern) && o.curves.as_ref().map(Arc::as_ptr) == curves.map(Arc::as_ptr));
         if !same {
             let seq = self.comp_now.as_ref().map_or(0, |o| o.seq) + 1;
-            self.comp_now = Some(CompNow { file, tool: c.tool, frame: c.frame, pattern, maps, seq });
+            self.comp_now = Some(CompNow { file, tool: c.tool, frame: c.frame, pattern, curves: curves.cloned(), maps, seq });
         }
     }
 
