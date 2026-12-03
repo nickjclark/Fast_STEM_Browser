@@ -215,7 +215,7 @@ impl App {
         }
         let Some(s) = self.on_screen() else { return };
         // Until the file's own state is taken, a change written would become that state.
-        if !self.history.has_state((s.key, s.channel), self.layers.graph_history(s.key)) {
+        if !self.history.has_state(s.key) {
             self.ctx.request_repaint();
             return;
         }

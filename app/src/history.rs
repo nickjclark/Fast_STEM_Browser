@@ -1,14 +1,8 @@
-//! Undo and Redo (Nick, 28 Nov). Undo undoes the last change to what is on screen. A file with
-//! lines has a history for each image (file and channel): its filters with their settings (so
-//! Bragg's spots and lattices and Strain's spots too), its measurements on the image and its FFT,
-//! a pixel size set by hand, and where the boxes of the file sit on the canvas. A change is
-//! recorded once it is finished: not while a slider or anything else is being dragged.
-//!
-//! A file whose filters are a graph (more than lines) has one history for the whole graph, not
-//! one for each channel: each step is the whole recipe, every measurement of the file and the
-//! pixel size. Undo past the step that made it a graph gives the lines back, and the next Undo is
-//! the channel's own; Redo goes forward across the same join, until a new change is made to the
-//! lines.
+//! Undo and Redo. Undo undoes the last change made to the file, on any of its channels: each
+//! file has one history, and each step is the whole recipe (every filter and box with its
+//! settings, Bragg's spots and lattices and Strain's spots too), every measurement of the file and
+//! the pixel size of the channel that was on screen. A change is recorded once it is finished: not
+//! while a slider or anything else is being dragged.
 //!
 //! Moving boxes and Tidy are steps (one for a drag; moves made one after another are one). Opening
 //! a box is none, and neither is what the window does by itself.
@@ -17,7 +11,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
-use fsb_engine::graph::{BoxId, Recipe, What};
+use fsb_engine::graph::{BoxId, FileSpec, Graph, Recipe, What};
 use fsb_engine::layers::{ImageInfo, Layer, Value};
 use eframe::egui;
 
@@ -66,6 +60,7 @@ fn classify(same: bool, moved: bool, arranged: bool, tidied: bool) -> Change {
 
 /// One image's state, and a fingerprint of it.
 #[derive(Clone)]
+#[allow(dead_code)]
 pub(crate) struct Snap {
     layers: Vec<Layer>,
     measures: Lists<Vec<Item>>,
@@ -79,6 +74,7 @@ pub(crate) struct Snap {
     print: u64,
 }
 
+#[allow(dead_code)]
 impl Snap {
     fn reprint(&mut self) {
         let refs: Lists<&[Item]> = self.measures.iter().map(|(w, o, v)| (*w, *o, v.as_slice())).collect();
@@ -87,6 +83,7 @@ impl Snap {
 }
 
 #[derive(Default)]
+#[allow(dead_code)]
 struct Line {
     undo: Vec<Snap>,
     redo: Vec<Snap>,
@@ -118,17 +115,27 @@ impl GraphSnap {
 
     fn reprint(&mut self) {
         let refs: Lists<&[Item]> = self.measures.iter().map(|(w, o, v)| (*w, *o, v.as_slice())).collect();
-        self.print = graph_print(self.recipe.fingerprint_of_work(), &refs, self.scale);
+        self.print = graph_print(work_of(&self.recipe), &refs, self.scale);
     }
+}
+
+/// What a recipe does, for comparing states: a recipe with no box in it (a file's channels with
+/// nothing on them, however their ends were set up) is one state.
+fn work_of(r: &Recipe) -> u64 {
+    if r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))) { r.fingerprint_of_work() } else { 0 }
+}
+
+/// What a file with no recipe yet is: nothing on its channels.
+fn blank_recipe() -> Recipe {
+    Recipe::new(Graph::of_file(FileSpec::Follow).0)
 }
 
 fn recipe_places(r: &Recipe) -> Places {
     r.graph().nodes().iter().map(|n| (n.id.0, n.pos)).collect()
 }
 
-/// One file's graph history. `base` is the file's filters as lines, from before it was a graph.
+/// One file's history.
 pub(crate) struct GraphLine {
-    base: Option<GraphSnap>,
     undo: Vec<GraphSnap>,
     redo: Vec<GraphSnap>,
     now: GraphSnap,
@@ -137,8 +144,8 @@ pub(crate) struct GraphLine {
 }
 
 impl GraphLine {
-    fn new(base: Option<GraphSnap>, now: GraphSnap) -> GraphLine {
-        GraphLine { base, undo: Vec::new(), redo: Vec::new(), now, moved: false }
+    fn new(now: GraphSnap) -> GraphLine {
+        GraphLine { undo: Vec::new(), redo: Vec::new(), now, moved: false }
     }
 
     /// A change to the graph is finished: the state before it is a step back, unless both are
@@ -155,82 +162,58 @@ impl GraphLine {
         self.moved = change == Change::Move;
     }
 
-    /// The state a step goes to, with the state it left. Undo with nothing left to undo but the
-    /// lines the graph was made from goes to them (true).
-    fn step(&mut self, redo: bool) -> Option<(GraphSnap, GraphSnap, bool)> {
+    /// The state a step goes to, with the state it left.
+    fn step(&mut self, redo: bool) -> Option<(GraphSnap, GraphSnap)> {
         self.moved = false;
-        if redo {
-            let snap = self.redo.pop()?;
-            let from = std::mem::replace(&mut self.now, snap.clone());
-            self.undo.push(from.clone());
-            return Some((snap, from, false));
-        }
-        match self.undo.pop() {
-            Some(snap) => {
-                let from = std::mem::replace(&mut self.now, snap.clone());
-                self.redo.push(from.clone());
-                Some((snap, from, false))
-            }
-            None => self.base.clone().map(|b| (b, self.now.clone(), true)),
-        }
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let snap = from.pop()?;
+        let left = std::mem::replace(&mut self.now, snap.clone());
+        to.push(left.clone());
+        Some((snap, left))
     }
 
     fn can_step(&self, redo: bool) -> bool {
-        if redo { !self.redo.is_empty() } else { !self.undo.is_empty() || self.base.is_some() }
+        if redo { !self.redo.is_empty() } else { !self.undo.is_empty() }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct History {
+    #[allow(dead_code)]
     lines: HashMap<(u64, usize), Line>,
-    /// One history for each file whose filters are a graph, by file key.
+    /// One history for each file, by file key.
     graphs: HashMap<u64, GraphLine>,
-    /// A graph's history after Undo gave the lines back: Redo takes it up again for as long as the
-    /// lines are as they were.
-    ahead: HashMap<u64, GraphLine>,
-    /// The recipe of each file as it last was while its filters were lines, and where its boxes
-    /// were: what a graph made of it goes back to.
-    last_lines: HashMap<u64, (Recipe, Places)>,
 }
 
 /// Changes the window makes by itself are no steps of their own: the state a step goes back to
 /// takes them in. They were steps, so Undo brought back a left-out list numbered for an earlier
 /// Patch-PCA fit, and the window then made its change again, which cleared Redo.
 impl History {
-    /// The window set a layer's setting (a refit's renumbered left-out list, a lattice's spacing
-    /// handed from Bragg to Patch-PCA).
-    pub(crate) fn window_set(&mut self, image: (u64, usize), layer: u64, index: usize, v: &Value) {
-        let Some(now) = self.lines.get_mut(&image).and_then(|l| l.now.as_mut()) else { return };
-        if let Some(p) = now.layers.iter_mut().find(|l| l.id == layer).and_then(|l| l.params.get_mut(index)) {
-            *p = v.clone();
-            now.reprint();
-        }
+    /// The window changed the file's recipe (a refit's renumbered left-out list, a lattice's
+    /// spacing handed from Bragg to Patch-PCA, the filters of the last image carried to this one):
+    /// the state now takes it in.
+    pub(crate) fn window_changed(&mut self, file: u64, recipe: &Recipe) {
+        let Some(line) = self.graphs.get_mut(&file) else { return };
+        line.now.recipe = recipe.clone();
+        line.now.reprint();
     }
 
-    /// The file's state has been taken, so a change made to it now is a step: its history for the
-    /// image (or for the file, when its filters are a graph) has a state it is compared with.
-    pub(crate) fn has_state(&self, image: (u64, usize), graph: bool) -> bool {
-        if graph { self.graphs.contains_key(&image.0) } else { self.lines.get(&image).is_some_and(|l| l.now.is_some()) }
-    }
-
-    /// The window gave the image the filters it carried from the last one.
-    pub(crate) fn window_layers(&mut self, image: (u64, usize), layers: Vec<Layer>) {
-        let Some(now) = self.lines.get_mut(&image).and_then(|l| l.now.as_mut()) else { return };
-        now.layers = layers;
-        now.reprint();
+    /// The file's state has been taken, so a change made to it now is a step: its history has a
+    /// state it is compared with.
+    pub(crate) fn has_state(&self, file: u64) -> bool {
+        self.graphs.contains_key(&file)
     }
 
     /// The window gave the file the graph it carried from the last one: the program's own, so it
-    /// has no steps to undo and nothing before it to go back to.
+    /// has no steps to undo.
     pub(crate) fn window_graph(&mut self, file: u64) {
         self.graphs.remove(&file);
-        self.ahead.remove(&file);
-        self.last_lines.remove(&file);
     }
 
     /// A pixel size reached the image from a rule set on another one (or left with it): every
     /// state of its history that had the size before has this one, so Undo here doesn't take the
     /// rule away from every image alike.
+    #[allow(dead_code)]
     fn window_scale(&mut self, image: (u64, usize), scale: Option<(f64, bool)>) {
         let Some(line) = self.lines.get_mut(&image) else { return };
         let Some(old) = line.now.as_ref().map(|n| n.scale).filter(|old| *old != scale) else { return };
@@ -241,18 +224,16 @@ impl History {
             }
         }
     }
-}
 
-impl History {
     /// A pixel size reached the image from a rule set on another one: as [`History::window_scale`],
-    /// for a file's graph.
+    /// for a file's history.
     fn window_scale_graph(&mut self, file: u64, scale: Option<(f64, bool)>) {
         let Some(line) = self.graphs.get_mut(&file) else { return };
         let old = line.now.scale;
         if old == scale {
             return;
         }
-        for s in line.base.iter_mut().chain(line.undo.iter_mut()).chain(line.redo.iter_mut()).chain(std::iter::once(&mut line.now)) {
+        for s in line.undo.iter_mut().chain(line.redo.iter_mut()).chain(std::iter::once(&mut line.now)) {
             if s.scale == old {
                 s.scale = scale;
                 s.reprint();
@@ -260,29 +241,9 @@ impl History {
         }
     }
 
-    /// The step Undo (or Redo) takes on a file whose filters are a graph, with the state it left.
-    /// Undo past the first one gives the lines back; the graph's history waits for Redo.
+    /// The step Undo (or Redo) takes on a file, with the state it left.
     fn graph_step(&mut self, file: u64, redo: bool) -> Option<(GraphSnap, GraphSnap)> {
-        let (snap, from, lines) = self.graphs.get_mut(&file)?.step(redo)?;
-        if lines {
-            if let Some(line) = self.graphs.remove(&file) {
-                self.ahead.insert(file, line);
-            }
-        }
-        Some((snap, from))
-    }
-
-    /// The graph Redo goes to from the lines, if the file's filters are still the lines it was made
-    /// from.
-    fn graph_ahead(&self, file: u64, now: Option<&Recipe>) -> bool {
-        let Some(base) = self.ahead.get(&file).and_then(|g| g.base.as_ref()) else { return false };
-        now.is_some_and(|r| r.fingerprint_of_work() == base.recipe.fingerprint_of_work())
-    }
-
-    /// A change in the lines of a file: what undone steps were ahead of it are gone.
-    fn lines_changed(&mut self, file: u64) {
-        self.ahead.remove(&file);
-        self.graphs.remove(&file);
+        self.graphs.get_mut(&file)?.step(redo)
     }
 }
 
@@ -341,10 +302,10 @@ fn said_graph(before: &GraphSnap, after: &GraphSnap) -> String {
         What::Box(def) => def.name().to_string(),
         What::File(_) => "File".to_string(),
     };
-    if let Some(n) = b.nodes().iter().find(|n| a.node(n.id).is_none()) {
+    if let Some(n) = b.nodes().iter().find(|n| matches!(n.what, What::Box(_)) && a.node(n.id).is_none()) {
         return format!("added {}", name(n));
     }
-    if let Some(n) = a.nodes().iter().find(|n| b.node(n.id).is_none()) {
+    if let Some(n) = a.nodes().iter().find(|n| matches!(n.what, What::Box(_)) && b.node(n.id).is_none()) {
         return format!("deleted {}", name(n));
     }
     for old in a.nodes() {
@@ -375,6 +336,7 @@ fn said_graph(before: &GraphSnap, after: &GraphSnap) -> String {
 }
 
 /// The same for a file with lines.
+#[allow(dead_code)]
 fn said_lines(before: &Snap, after: &Snap) -> String {
     if after.tidy {
         return "Tidy".into();
@@ -419,21 +381,11 @@ impl App {
         self.shown.as_ref().filter(|s| s.key == e.key && s.channel == self.channel).map(|s| (s.key, s.channel))
     }
 
-    /// The image's state now, and its fingerprint, taken without copying the measurements.
-    fn print_now(&self, image: (u64, usize)) -> (Vec<Layer>, Option<(f64, bool)>, u64) {
-        let layers = self.layers.as_layers(image);
-        let scale = self.loader.get(image.0, image.1).and_then(|r| r.ok()).and_then(|own| self.hand_scales.source(&own));
-        let print = print_of(&layers, &self.measure_refs(image), scale);
-        (layers, scale, print)
-    }
-
     /// Once a frame: a finished change to the image on screen becomes a step back.
     pub(crate) fn history_step(&mut self, ctx: &egui::Context) {
         // The first row a scan or spectrum image was given is the program's own change.
         for file in self.layers.take_first_rows() {
-            if self.layers.graph_history(file) {
-                self.history.window_graph(file);
-            }
+            self.history.window_graph(file);
         }
         let Some(image) = self.history_image() else { return };
         if waits(self.layers.is_dragging(), ctx.input(|i| i.pointer.any_down()), self.measure_placing()) {
@@ -443,48 +395,10 @@ impl App {
         let tidied = self.layers.take_tidied();
         // Boxes the window moved to make room for one opened out were not moved by hand.
         let shifted = self.layers.take_shifted();
-        if self.layers.graph_history(image.0) {
-            self.graph_history_step(image, by_hand, tidied, shifted);
-            return;
-        }
-        // Lines again (or still): a graph's history ends, and the recipe is kept for a graph made
-        // of it.
-        self.history.graphs.remove(&image.0);
-        let places = self.layers.places(image.0);
-        if let Some(r) = self.layers.recipe(image.0).filter(|r| self.history.last_lines.get(&image.0).is_none_or(|(l, p)| l.stamp() != r.stamp() || *p != places)) {
-            self.history.last_lines.insert(image.0, (r.clone(), places.clone()));
-        }
-        let (layers, scale, print) = self.print_now(image);
-        if !by_hand {
-            self.history.window_scale(image, scale);
-        }
-        let change = match self.history.lines.get(&image).and_then(|l| l.now.as_ref()) {
-            Some(n) => classify(n.print == print, moved(&n.places, &places), self.layers.arranged(image.0) && !shifted, tidied),
-            None => Change::Other,
-        };
-        if change == Change::Nothing {
-            if let Some(n) = self.history.lines.get_mut(&image).and_then(|l| l.now.as_mut()).filter(|n| n.places != places) {
-                n.places = places;
-            }
-            return;
-        }
-        let snap = Snap { layers, measures: self.measure_snapshot(image), scale, places, tidy: change == Change::Tidy, print };
-        let line = self.history.lines.entry(image).or_default();
-        let Some(before) = line.now.replace(snap) else { return };
-        if change == Change::Move && line.moved {
-            return;
-        }
-        line.moved = change == Change::Move;
-        line.undo.push(before);
-        if line.undo.len() > MOST {
-            line.undo.remove(0);
-        }
-        line.redo.clear();
-        self.history.lines_changed(image.0);
+        self.graph_history_step(image, by_hand, tidied, shifted);
     }
 
-    /// Once a frame, for a file whose filters are a graph: a finished change to the recipe, the
-    /// measurements, the pixel size or where the boxes sit becomes a step back. Looking at another
+    /// Once a frame: a finished change to the recipe, the measurements, the pixel size or where the boxes sit becomes a step back. Looking at another
     /// box, or opening one, is none.
     fn graph_history_step(&mut self, image: (u64, usize), by_hand: bool, tidied: bool, shifted: bool) {
         let file = image.0;
@@ -492,10 +406,10 @@ impl App {
         if !by_hand {
             self.history.window_scale_graph(file, scale);
         }
-        let Some(work) = self.layers.recipe(file).map(Recipe::fingerprint_of_work) else { return };
+        let work = self.layers.recipe(file).map_or(0, work_of);
         let print = graph_print(work, &self.measure_refs_file(file), scale);
         let places = self.layers.places(file);
-        let known = self.history.graphs.get(&file).map(|l| (l.now.print, l.now.channel, l.now.recipe.fingerprint_of_work(), moved(&l.now.places, &places)));
+        let known = self.history.graphs.get(&file).map(|l| (l.now.print, l.now.channel, work_of(&l.now.recipe), moved(&l.now.places, &places)));
         let change = match known {
             Some((p, _, _, mv)) => classify(p == print, mv, self.layers.arranged(file) && !shifted, tidied),
             None => Change::Other,
@@ -506,7 +420,7 @@ impl App {
             }
             return;
         }
-        let Some(recipe) = self.layers.recipe(file).cloned() else { return };
+        let recipe = self.layers.recipe(file).cloned().unwrap_or_else(blank_recipe);
         let mut snap = GraphSnap::new(recipe, image.1, self.measure_snapshot_file(file), scale);
         snap.tidy = change == Change::Tidy;
         match known {
@@ -521,64 +435,33 @@ impl App {
                     line.record(snap, change);
                 }
             }
+            // The first state the file is seen in: nothing before it to go back to.
             None => {
-                // The step that made it a graph goes back to the lines it was made from. What was
-                // undone in the lines is gone with it.
-                let from = self.history.lines.get(&image).and_then(|l| l.now.as_ref());
-                let (measures, scale) = (self.measure_snapshot_file(file), from.and_then(|n| n.scale));
-                let base = self.history.last_lines.get(&file).map(|(r, _)| GraphSnap::new(r.clone(), image.1, measures, scale));
-                self.history.ahead.remove(&file);
-                self.history.lines.iter_mut().filter(|(k, _)| k.0 == file).for_each(|(_, l)| l.redo.clear());
-                self.history.graphs.insert(file, GraphLine::new(base, snap));
+                self.history.graphs.insert(file, GraphLine::new(snap));
             }
         }
     }
 
     pub(crate) fn can_undo(&self, redo: bool) -> bool {
         let Some(image) = self.history_image() else { return false };
-        if self.layers.graph_history(image.0) {
-            return self.history.graphs.get(&image.0).is_some_and(|l| l.can_step(redo));
-        }
-        self.history.lines.get(&image).is_some_and(|l| if redo { !l.redo.is_empty() } else { !l.undo.is_empty() }) || (redo && self.history.graph_ahead(image.0, self.layers.recipe(image.0)))
+        self.history.graphs.get(&image.0).is_some_and(|l| l.can_step(redo))
     }
 
-    /// Undo (or Redo) one step on the image on screen. On a graph it is a step of the whole
-    /// graph; the channel and the file stay.
+    /// Undo (or Redo) one step on the file on screen: the last change made to it, on any channel.
+    /// The channel and the file stay. A change on a channel that is not the one on screen says
+    /// which.
     pub(crate) fn undo(&mut self, redo: bool) {
         let Some(image) = self.history_image() else { return };
         let word = if redo { "Redo" } else { "Undo" };
-        if self.layers.graph_history(image.0) {
-            if let Some((snap, from)) = self.history.graph_step(image.0, redo) {
-                let said = if redo { said_graph(&from, &snap) } else { said_graph(&snap, &from) };
-                self.restore_graph(image, snap);
-                self.undone = Some((format!("{word}: {said}"), std::time::Instant::now()));
-            }
-            return;
-        }
-        // Redo across the join: the lines' own steps first, then the graph made of them.
-        if redo && self.history.lines.get(&image).is_none_or(|l| l.redo.is_empty()) {
-            if self.history.graph_ahead(image.0, self.layers.recipe(image.0)) {
-                if let Some(line) = self.history.ahead.remove(&image.0) {
-                    let snap = line.now.clone();
-                    let said = line.base.as_ref().map(|b| said_graph(b, &snap)).unwrap_or_default();
-                    self.history.graphs.insert(image.0, line);
-                    self.restore_graph(image, snap);
-                    self.undone = Some((format!("{word}: {said}"), std::time::Instant::now()));
+        if let Some((snap, from)) = self.history.graph_step(image.0, redo) {
+            let mut said = if redo { said_graph(&from, &snap) } else { said_graph(&snap, &from) };
+            let changed_on = if redo { snap.channel } else { from.channel };
+            if changed_on != image.1 {
+                if let Some(name) = self.shown.as_ref().and_then(|s| s.meta.channels.get(changed_on)) {
+                    said = format!("{said} ({name})");
                 }
             }
-            return;
-        }
-        let Some(line) = self.history.lines.get_mut(&image) else { return };
-        line.moved = false;
-        let (from, to) = if redo { (&mut line.redo, &mut line.undo) } else { (&mut line.undo, &mut line.redo) };
-        let Some(snap) = from.pop() else { return };
-        let was = line.now.replace(snap.clone());
-        let said = was.as_ref().map(|w| if redo { said_lines(w, &snap) } else { said_lines(&snap, w) });
-        if let Some(now) = was {
-            to.push(now);
-        }
-        self.restore(image, snap);
-        if let Some(said) = said {
+            self.restore_graph(image, snap);
             self.undone = Some((format!("{word}: {said}"), std::time::Instant::now()));
         }
     }
@@ -597,19 +480,6 @@ impl App {
                     self.hand_scales.put(&own, snap.scale);
                     self.rescaled(own);
                 }
-            }
-        }
-    }
-
-    fn restore(&mut self, image: (u64, usize), snap: Snap) {
-        self.layers.set_layers(image, snap.layers);
-        // The line is laid out afresh with its boxes' numbers: every box goes back where it was.
-        self.layers.set_places(image.0, &snap.places);
-        self.measure_restore(image, snap.measures);
-        if let Some(Ok(own)) = self.loader.get(image.0, image.1) {
-            if self.hand_scales.source(&own) != snap.scale {
-                self.hand_scales.put(&own, snap.scale);
-                self.rescaled(own);
             }
         }
     }
@@ -648,44 +518,6 @@ mod tests {
         assert_ne!(print(at(Start::Channel(0), 8)), graph_print(1, &[], None));
     }
 
-    fn snap(layers: Vec<Layer>, scale: Option<(f64, bool)>) -> Snap {
-        let print = print_of(&layers, &[], scale);
-        Snap { layers, measures: Vec::new(), scale, places: Vec::new(), tidy: false, print }
-    }
-
-    #[test]
-    fn a_change_the_window_makes_by_itself_is_no_step_of_its_own() {
-        let info = ImageInfo { w: 16, h: 16, ..Default::default() };
-        let reg = Registry::builtin();
-        let a = vec![Layer::new(reg.get("gaussian").unwrap(), &info)];
-        let mut h = History::default();
-        let image = (1, 0);
-        // A step made by the user, then the window's own change to the setting.
-        h.lines.insert(image, Line { undo: vec![snap(Vec::new(), None)], redo: Vec::new(), now: Some(snap(a.clone(), None)), moved: false });
-        h.window_set(image, a[0].id, 0, &Value::Num(3.0));
-        let mut b = a.clone();
-        b[0].params[0] = Value::Num(3.0);
-        // The state now is the step's: nothing new to record.
-        assert_eq!(h.lines[&image].now.as_ref().unwrap().print, print_of(&b, &[], None));
-        assert_eq!(h.lines[&image].undo.len(), 1);
-        // A rule's pixel size: every state that had none has it.
-        h.window_scale(image, Some((0.02, true)));
-        let l = &h.lines[&image];
-        assert!(l.undo.iter().chain(l.now.iter()).all(|s| s.scale == Some((0.02, true))));
-        assert_eq!(l.undo[0].print, print_of(&[], &[], Some((0.02, true))));
-    }
-
-    #[test]
-    fn a_change_waits_until_the_image_has_a_state_to_be_compared_with() {
-        let mut h = History::default();
-        let (file, image) = (1, (1, 0));
-        assert!(!h.has_state(image, false) && !h.has_state(image, true));
-        h.lines.insert(image, Line { undo: Vec::new(), redo: Vec::new(), now: Some(snap(Vec::new(), None)), moved: false });
-        assert!(h.has_state(image, false) && !h.has_state(image, true));
-        h.graphs.insert(file, GraphLine::new(None, graph_snap(&lines(2.0))));
-        assert!(h.has_state(image, true));
-    }
-
     /// A file's recipe with one line: a Gaussian on the channel.
     fn lines(sigma: f64) -> Recipe {
         use fsb_engine::graph::{FileSpec, Graph};
@@ -712,67 +544,94 @@ mod tests {
     }
 
     #[test]
-    fn a_graph_has_one_history_and_the_first_step_back_is_the_lines_it_was_made_from() {
+    fn a_file_has_one_history_whatever_the_channel_and_the_first_step_goes_back_to_the_empty_line() {
         let mut h = History::default();
-        let (file, image) = (1, (1, 0));
-        // The channel's own history, with a step of its own.
-        h.lines.insert(image, Line { undo: vec![snap(Vec::new(), None)], redo: Vec::new(), now: Some(snap(Vec::new(), None)), moved: false });
-        let was = lines(2.0);
-        let graph = made_graph(was.clone());
-        let mut edited = graph.clone();
+        let file = 1;
+        assert!(!h.has_state(file));
+        // The first state is taken as the file arrives, as an empty line.
+        let empty = blank_recipe();
+        h.graphs.insert(file, GraphLine::new(GraphSnap::new(empty.clone(), 0, Vec::new(), None)));
+        assert!(h.has_state(file) && !h.graphs[&file].can_step(false));
+        // A filter added on channel A, then its setting changed while channel B is on screen.
+        let one = lines(2.0);
+        let mut edited = one.clone();
         let gaussian = edited.graph().nodes()[1].id;
         edited.edit(|g| g.set(gaussian, vec![Value::Num(5.0)]));
-        h.graphs.insert(file, GraphLine::new(Some(graph_snap(&was)), graph_snap(&graph)));
-        // A change is a step; looking at another box is none.
-        let looked = {
-            let mut r = edited.clone();
-            r.show(r.ends().first().map(|e| e.out.clone()));
-            r
-        };
-        assert_eq!(graph_snap(&looked).print, graph_snap(&edited).print);
-        assert_ne!(graph_snap(&edited).print, graph_snap(&graph).print);
-        h.graphs.get_mut(&file).unwrap().record(graph_snap(&edited), Change::Other);
-        assert!(h.graphs[&file].can_step(false) && !h.graphs[&file].can_step(true));
-        // Undo: the whole graph as it was, wires, settings and ends.
+        let b = |r: &Recipe, channel| GraphSnap::new(r.clone(), channel, Vec::new(), None);
+        let line = h.graphs.get_mut(&file).unwrap();
+        line.record(b(&one, 0), Change::Other);
+        line.record(b(&edited, 1), Change::Other);
+        assert!(line.can_step(false) && !line.can_step(true));
+        // Undo from B takes back what was last done, which was on channel B; the next goes to the
+        // empty line, whose steps are then Redo's.
+        let (back, from) = h.graph_step(file, false).unwrap();
+        assert_eq!((back.recipe.fingerprint(), from.channel), (one.fingerprint(), 1));
         let (back, _) = h.graph_step(file, false).unwrap();
-        assert_eq!(back.recipe.fingerprint(), graph.fingerprint());
-        assert!(h.graphs[&file].can_step(true));
-        // Redo brings the change back.
+        assert_eq!(back.recipe.fingerprint(), empty.fingerprint());
+        assert!(h.graph_step(file, false).is_none() && h.graphs[&file].can_step(true));
+        // Redo brings both back, in order.
+        assert_eq!(h.graph_step(file, true).unwrap().0.recipe.fingerprint(), one.fingerprint());
         assert_eq!(h.graph_step(file, true).unwrap().0.recipe.fingerprint(), edited.fingerprint());
-        h.graph_step(file, false).unwrap();
-        // Undo past the first branch: the lines are given back and the graph's history ends.
-        let (lines_back, _) = h.graph_step(file, false).unwrap();
-        assert!(!lines_back.recipe.is_graph());
-        assert_eq!(lines_back.recipe.fingerprint(), was.fingerprint());
-        assert!(!h.graphs.contains_key(&file) && h.graph_step(file, false).is_none());
-        // The next Undo is the channel's own: its history is as it was.
-        assert_eq!((h.lines[&image].undo.len(), h.lines[&image].redo.len()), (1, 0));
+        assert!(h.graph_step(file, true).is_none());
     }
 
     #[test]
-    fn a_graph_with_no_lines_before_it_has_nothing_to_go_back_to() {
-        let mut h = History::default();
-        let graph = made_graph(lines(2.0));
-        h.graphs.insert(1, GraphLine::new(None, graph_snap(&graph)));
-        assert!(!h.graphs[&1].can_step(false));
-        assert!(h.graph_step(1, false).is_none() && h.graphs.contains_key(&1));
+    fn a_line_with_nothing_on_it_is_one_state_whatever_its_ends() {
+        let empty = blank_recipe();
+        assert_eq!(work_of(&empty), 0);
+        let with_end = lines(2.0);
+        assert_ne!(work_of(&with_end), 0);
+        let mut gone = with_end.clone();
+        let gaussian = gone.graph().nodes()[1].id;
+        gone.remove(gaussian);
+        assert_eq!(work_of(&gone), work_of(&empty));
     }
 
     #[test]
-    fn a_pixel_size_from_a_rule_is_in_every_state_of_a_graph_that_had_the_old_one() {
+    fn a_change_the_window_makes_is_no_step_and_redo_survives() {
         let mut h = History::default();
-        let graph = made_graph(lines(2.0));
-        let mut line = GraphLine::new(Some(graph_snap(&lines(2.0))), graph_snap(&graph));
-        let mut edited = graph.clone();
+        let was = lines(2.0);
+        let mut edited = was.clone();
         let gaussian = edited.graph().nodes()[1].id;
         edited.edit(|g| g.set(gaussian, vec![Value::Num(5.0)]));
+        let mut line = GraphLine::new(graph_snap(&was));
         line.record(graph_snap(&edited), Change::Other);
         h.graphs.insert(1, line);
-        h.window_scale_graph(1, Some((0.02, true)));
-        let line = &h.graphs[&1];
-        assert!(std::iter::once(&line.now).chain(&line.undo).chain(line.base.iter()).all(|s| s.scale == Some((0.02, true))));
-        // The change is no step: the print of the state now is what the next frame computes.
-        assert_eq!(line.now.print, graph_print(edited.fingerprint_of_work(), &[], Some((0.02, true))));
+        h.graph_step(1, false).unwrap();
+        assert!(h.graphs[&1].can_step(true));
+        // The window sets the setting (a refit's list): the state now has it, and Redo is still there.
+        let mut linked = was.clone();
+        linked.edit(|g| g.set(gaussian, vec![Value::Num(3.0)]));
+        h.window_changed(1, &linked);
+        assert!(h.graphs[&1].can_step(true) && !h.graphs[&1].can_step(false));
+        assert_eq!(h.graphs[&1].now.print, graph_snap(&linked).print);
+        // Nothing is recorded for a file with no history yet.
+        h.window_changed(2, &linked);
+        assert!(!h.has_state(2));
+    }
+
+    #[test]
+    fn a_file_keeps_two_hundred_steps() {
+        let was = lines(2.0);
+        let gaussian = was.graph().nodes()[1].id;
+        let mut line = GraphLine::new(graph_snap(&was));
+        for i in 0..(MOST + 20) {
+            let mut r = was.clone();
+            r.edit(|g| g.set(gaussian, vec![Value::Num(3.0 + i as f64)]));
+            line.record(graph_snap(&r), Change::Other);
+        }
+        assert_eq!(line.undo.len(), MOST);
+    }
+
+    #[test]
+    fn a_pixel_size_goes_back_only_on_the_channel_it_was_set_on() {
+        let was = lines(2.0);
+        let (mut h, mut line) = (History::default(), GraphLine::new(GraphSnap::new(was.clone(), 0, Vec::new(), None)));
+        line.record(GraphSnap::new(was.clone(), 1, Vec::new(), Some((0.02, false))), Change::Other);
+        h.graphs.insert(1, line);
+        let (back, from) = h.graph_step(1, false).unwrap();
+        // The state gone back to is channel 0's; the pixel size is for channel 1 (`restore_graph`).
+        assert_eq!((back.channel, back.scale, from.channel, from.scale), (0, None, 1, Some((0.02, false))));
     }
 
     #[test]
@@ -806,7 +665,7 @@ mod tests {
             r.arrange(|g| g.set_pos(gaussian, [x, 1.0]));
             graph_snap(&r)
         };
-        let mut line = GraphLine::new(None, graph_snap(&graph));
+        let mut line = GraphLine::new(graph_snap(&graph));
         for x in [10.0, 20.0, 30.0] {
             line.record(at(x), Change::Move);
         }
@@ -825,28 +684,8 @@ mod tests {
     }
 
     #[test]
-    fn redo_goes_forward_across_the_join_until_the_lines_change() {
-        let mut h = History::default();
-        let was = lines(2.0);
-        let graph = made_graph(was.clone());
-        h.graphs.insert(1, GraphLine::new(Some(graph_snap(&was)), graph_snap(&graph)));
-        assert!(!h.graph_ahead(1, Some(&was)));
-        let (back, _) = h.graph_step(1, false).unwrap();
-        assert!(!back.recipe.is_graph());
-        // The graph waits, and Redo is open while the lines are as they were.
-        assert!(h.graph_ahead(1, Some(&was)));
-        assert!(!h.graph_ahead(1, Some(&lines(3.0))));
-        let line = h.ahead.remove(&1).unwrap();
-        assert_eq!(line.now.recipe.fingerprint(), graph.fingerprint());
-        h.ahead.insert(1, line);
-        // A new change in the lines ends it.
-        h.lines_changed(1);
-        assert!(!h.graph_ahead(1, Some(&was)));
-    }
-
-    #[test]
     fn the_status_line_names_what_was_undone() {
-        let was = made_graph(lines(2.0));
+        let was = lines(2.0);
         let gaussian = was.graph().nodes()[1].id;
         let mut set = was.clone();
         set.edit(|g| g.set(gaussian, vec![Value::Num(5.0)]));
@@ -864,18 +703,7 @@ mod tests {
         let mut tidy = graph_snap(&moved_to);
         tidy.tidy = true;
         assert_eq!(said_graph(&graph_snap(&was), &tidy), "Tidy");
-        let one = layer_of(2.0);
-        let mut other = one.clone();
-        other.params[0] = Value::Num(4.0);
-        let (a, b) = (snap(vec![one], None), snap(vec![other], None));
-        assert_eq!(said_lines(&a, &b), "Gaussian blur, Sigma");
-        assert_eq!(said_lines(&snap(Vec::new(), None), &a), "added Gaussian blur");
-    }
-
-    fn layer_of(sigma: f64) -> Layer {
-        let info = ImageInfo { w: 16, h: 16, ..Default::default() };
-        let mut l = Layer::new(Registry::builtin().get("gaussian").unwrap(), &info);
-        l.params[0] = Value::Num(sigma);
-        l
+        // The first change to an empty line.
+        assert_eq!(said_graph(&graph_snap(&blank_recipe()), &graph_snap(&was)), "added Gaussian blur");
     }
 }

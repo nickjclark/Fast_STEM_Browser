@@ -794,20 +794,6 @@ impl App {
         Some(format!("Lattice  {}  ·  {}  ·  {:.1}°", length_text(d(lat[0]), s), length_text(d(lat[1]), s), between.min(180.0 - between)))
     }
 
-    /// This image's measurements on itself and on its FFT, for the undo history.
-    pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Lists<Vec<Item>> {
-        let mut out: Lists<Vec<Item>> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
-        out.sort_by_key(|(w, on, _)| (*w, *on));
-        out
-    }
-
-    /// The same, without copying them, for its fingerprint.
-    pub(crate) fn measure_refs(&self, image: (u64, usize)) -> Lists<&[Item]> {
-        let mut out: Lists<&[Item]> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
-        out.sort_by_key(|(w, on, _)| (*w, *on));
-        out
-    }
-
     /// Every measurement list of a file, by line, size and image or FFT, for the undo history.
     pub(crate) fn measure_snapshot_file(&self, file: u64) -> Lists<Vec<Item>> {
         let mut out: Lists<Vec<Item>> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
@@ -827,15 +813,6 @@ impl App {
         self.measure.sets.retain(|k, _| k.0.0 != file);
         for (w, on, l) in sets {
             self.measure.sets.insert(((file, w), on), l);
-        }
-        self.measure_idle();
-    }
-
-    /// Put back a channel's measurements from the undo history.
-    pub(crate) fn measure_restore(&mut self, image: (u64, usize), sets: Lists<Vec<Item>>) {
-        self.measure.sets.retain(|k, _| !(k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN));
-        for (w, on, l) in sets {
-            self.measure.sets.insert(((image.0, w), on), l);
         }
         self.measure_idle();
     }

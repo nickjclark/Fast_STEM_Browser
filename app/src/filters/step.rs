@@ -187,8 +187,9 @@ impl App {
                 let to_graph = self.layers.is_graph(to.0);
                 self.layers.follow.mark_graph(to, to_graph);
                 if !to_graph {
-                    let carried = self.layers.as_layers((id.0, id.1));
-                    self.history.window_layers((id.0, id.1), carried);
+                    if let Some(r) = self.layers.recipe(id.0) {
+                        self.history.window_changed(id.0, r);
+                    }
                 }
             }
             let layers = self.layers.as_layers((id.0, id.1));
@@ -425,9 +426,11 @@ impl App {
             let map = |from: usize, to: usize, q: [f64; 2]| a.as_ref().and_then(|a| a.map(a.point(from), a.point(to), q)).unwrap_or(q);
             for (i, setting, want) in layers::links_due(&layers, &map) {
                 let l = &layers[i];
-                self.history.window_set((id.0, id.1), l.id, setting, &want);
                 p.set_param((id.0, id.1), l.id, setting, want);
                 p.dirty = true;
+                if let Some(r) = p.recipe(id.0) {
+                    self.history.window_changed(id.0, r);
+                }
             }
         }
         // A new fit of a slow layer may renumber a setting (Patch-PCA's components, and with
@@ -439,9 +442,11 @@ impl App {
                 let report = p.engine.run_detail(BoxId(l.id)).and_then(|d| d.0.left_out.clone());
                 if let Some(out) = refit_left_out(&mut p.left_out_taken, l.id, report, &l.params[setting].numbers()) {
                     let v = Value::Weights(out.iter().map(|n| *n as f64).collect());
-                    self.history.window_set((id.0, id.1), l.id, setting, &v);
                     p.set_param((id.0, id.1), l.id, setting, v);
                     p.dirty = true;
+                    if let Some(r) = p.recipe(id.0) {
+                        self.history.window_changed(id.0, r);
+                    }
                 }
             }
         }

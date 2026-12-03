@@ -958,18 +958,6 @@ impl LayerPanel {
     pub fn showing_processed(&self) -> bool {
         self.showing_result()
     }
-
-    /// The stack of an image.
-    /// Put back an image's filters, as the undo history had them.
-    pub(crate) fn set_layers(&mut self, image: (u64, usize), layers: Vec<Layer>) {
-        let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
-        self.replace_list(image, layers);
-        // A selection of a filter no longer there goes.
-        if self.selection().iter().any(|id| *id != ORIGINAL && !ids.contains(id)) {
-            self.deselect();
-        }
-        self.dirty = true;
-    }
 }
 
 /// What to say about a slow layer's result on this frame. A layer without one passes its input
