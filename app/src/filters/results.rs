@@ -192,6 +192,7 @@ impl LayerPanel {
 
     pub(super) fn clear_results(&mut self) {
         self.scan_now = None;
+        self.comp_now = None;
         self.answered = None;
         self.full = None;
         self.full_stats = None;

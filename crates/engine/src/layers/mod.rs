@@ -405,6 +405,8 @@ pub enum Unit {
     Length,
     /// A length shown as a period and a spatial frequency.
     Period,
+    /// A plain number with this written after it (kV, mrad, nm).
+    Text(&'static str),
 }
 
 #[derive(Clone, Debug)]

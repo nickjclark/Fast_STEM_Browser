@@ -33,7 +33,7 @@ fn shape_of(v: &Params, scan: &Scan, disc: Option<Disc>) -> Option<DetShape> {
 }
 
 /// The look of the pattern as a number: whatever changes it changes the texture.
-fn look_key(log: bool, lim: FftLimits, map: fsb_engine::Colormap) -> u64 {
+pub(super) fn look_key(log: bool, lim: FftLimits, map: fsb_engine::Colormap) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (log, lim.lo.to_bits(), lim.hi.to_bits(), lim.gamma.to_bits(), map).hash(&mut h);
@@ -75,6 +75,9 @@ impl App {
     pub(crate) fn fourd_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let Some(view) = self.layers.scan_view() else { return };
         let Some((file, _)) = self.layers.file_on_screen() else { return };
+        if self.fourd_component_pattern(ui, rect) {
+            return;
+        }
         let now = self.layers.scan_now().cloned();
         let scan = now.as_ref().and_then(|n| n.scan()).cloned();
         // The profiles in a strip under it, when asked for and there is room.
@@ -474,7 +477,7 @@ impl App {
     }
 
     /// The pattern's right-click menu: its contrast, colour map and view, and the convergence angle.
-    fn fourd_pattern_menu(&mut self, resp: &egui::Response) {
+    pub(super) fn fourd_pattern_menu(&mut self, resp: &egui::Response) {
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let mut converge = None;
         config.show(|ui| {

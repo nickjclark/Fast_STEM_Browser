@@ -181,6 +181,9 @@ impl BoxDef for CentreOfMass {
     fn follows(&self) -> Option<usize> {
         Some(0)
     }
+    fn bar(&self) -> bool {
+        true
+    }
     fn quick_differs(&self) -> bool {
         true
     }

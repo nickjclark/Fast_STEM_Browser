@@ -535,6 +535,14 @@ impl Engine {
         self.sh.kept.jobs.lock().unwrap().values().any(|j| j.running)
     }
 
+    /// A box that runs in the background: whether it is working now, and whether its latest result
+    /// is a finished one. None before it has started.
+    pub fn background_status(&self, node: BoxId) -> Option<(bool, bool)> {
+        let bg = self.sh.kept.bg.lock().unwrap();
+        let j = bg.get(&node)?;
+        Some((j.running, !j.latest.is_empty() && j.complete))
+    }
+
     pub fn run_status(&self, node: BoxId) -> Option<RunStatus> {
         let req = self.sh.m.lock().unwrap().req.clone();
         let jobs = self.sh.kept.jobs.lock().unwrap();

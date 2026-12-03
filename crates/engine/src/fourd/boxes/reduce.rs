@@ -348,6 +348,12 @@ impl BoxDef for FourDReduce {
     fn runs(&self, _: &Params) -> Runs {
         Runs::OnRun
     }
+    fn components(&self) -> Option<(&'static str, &'static str)> {
+        Some((Self::MAPS, Self::PATTERNS))
+    }
+    fn bar(&self) -> bool {
+        true
+    }
     /// A row with Rebuild from ticked leaves by the rebuilt scan.
     fn default_output(&self, v: &Params) -> usize {
         if Self::rebuild(v).is_some() { 2 } else { 0 }

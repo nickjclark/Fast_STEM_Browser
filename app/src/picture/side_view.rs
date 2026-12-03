@@ -59,7 +59,7 @@ impl App {
     /// the components under both when there are some.
     pub(crate) fn side_by_side(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, w: Which) {
         let comps = match view {
-            SideView::FourD => false,
+            SideView::FourD => self.fourd_comps_shown(),
             SideView::Spectrum => self.spec.s.comps.is_some(),
         };
         let strip = if comps { STRIP_H } else { 0.0 };
@@ -125,7 +125,7 @@ impl App {
             let r = Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max);
             ui.painter().rect_filled(r, 0.0, p.bg2);
             match view {
-                SideView::FourD => {}
+                SideView::FourD => self.fourd_strip(ui, r),
                 SideView::Spectrum => self.spectrum_strip(ui, r),
             }
         }

@@ -35,6 +35,8 @@ fn value_text(v: f64, unit: Unit, int: bool, info: &ImageInfo) -> String {
         Unit::Px => format!("{v:.1} px"),
         Unit::None if int => format!("{v:.0}"),
         Unit::None => format!("{v:.2}"),
+        Unit::Text(t) if int => format!("{v:.0} {t}"),
+        Unit::Text(t) => format!("{v:.2} {t}"),
     }
 }
 

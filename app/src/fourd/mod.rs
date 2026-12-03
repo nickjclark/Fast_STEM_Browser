@@ -12,7 +12,7 @@
 //!
 //! Files: `detectors.rs` (shapes, what a press grabs), `pattern.rs` (the pattern pane and its
 //! menu), `scan.rs` (picking on the scan image), `bar.rs` (the panes' buttons and the detector's
-//! settings bar), `full.rs` (a rectangle's sum made again at full size), `bench.rs`
+//! settings bar), `comps.rs` (the strip of a PCA or NMF box's components and the pattern of the one picked), `full.rs` (a rectangle's sum made again at full size), `bench.rs`
 //! (`--bench-4d`, dev build).
 
 use std::collections::HashSet;
@@ -29,6 +29,7 @@ use crate::App;
 use crate::picture::pane::PanZoom;
 
 mod bar;
+mod comps;
 #[cfg(feature = "dev")]
 pub(crate) mod bench;
 #[cfg(feature = "dev")]
@@ -120,6 +121,10 @@ pub(crate) struct FourDUi {
     /// The bands each profile averages the other over: degrees, and full pattern pixels from the
     /// centre.
     prof_bands: [Option<(f64, f64)>; 2],
+    /// The maps of the components' strip as pictures, for which set of components.
+    comp_tex: Option<(u64, Vec<egui::TextureHandle>)>,
+    /// The pattern of the component shown as a picture, for which component and look.
+    comp_pat: Option<((u64, usize, u64), egui::TextureHandle)>,
 }
 
 impl FourDUi {

@@ -1,0 +1,115 @@
+//! The components of a PCA or NMF box in the 4D view: the strip of their maps under the panes, to
+//! pick one from, and the pattern of the one picked on the pattern pane, with the region the box
+//! works in drawn over it.
+
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use fsb_engine::fourd::boxes::FourDReduce;
+use fsb_engine::layers::Shading;
+
+use super::pattern::{Spread, look_key, pattern_picture};
+use crate::App;
+use crate::picture::display::Slot;
+use crate::tools::overlays::shapes::outline_colour;
+
+impl App {
+    /// The strip of components is drawn: the box that is the 4D view's tool has sent some.
+    pub(crate) fn fourd_comps_shown(&self) -> bool {
+        let tool = self.layers.scan_view().and_then(|v| v.tool);
+        self.layers.comp_now().is_some_and(|c| Some(c.tool) == tool && c.maps.iter().any(Option::is_some))
+    }
+
+    /// The components under the panes: the scree plot, then each component's map with its number
+    /// and share. Clicking one shows its map as the picture and its pattern on the left.
+    pub(crate) fn fourd_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let p = self.pal;
+        let Some(c) = self.layers.comp_now().cloned() else { return };
+        let report = self.layers.engine.run_detail(c.tool).map(|d| d.0).unwrap_or_default();
+        let mut rest = rect;
+        if !report.scree.is_empty() {
+            let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(200.0, rect.height() - 16.0));
+            let n = report.scree.len().min(40);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(scree), |ui| crate::components::scree_plot(ui, &p, &report.scree[..n], 0, 0, scree.size()));
+            ui.painter().text(scree.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, "Scree (log)", egui::FontId::proportional(10.0), p.text3);
+            rest.min.x = scree.right();
+        }
+        // The maps, as pictures once for each set of them.
+        if self.fourd.comp_tex.as_ref().is_none_or(|(seq, _)| *seq != c.seq) {
+            let ctx = ui.ctx().clone();
+            let tex = c
+                .maps
+                .iter()
+                .enumerate()
+                .map(|(k, m)| {
+                    let img = match m {
+                        Some(m) => {
+                            let (lo, hi) = m.data.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+                            let look = fsb_engine::Look::plain(fsb_engine::Colormap::GREY, lo, hi);
+                            let g: Vec<u8> = m.data.iter().map(|&v| look.rgb(v)[0]).collect();
+                            egui::ColorImage::from_gray([m.w, m.h], &g)
+                        }
+                        None => egui::ColorImage::from_gray([1, 1], &[0]),
+                    };
+                    ctx.load_texture(format!("4d component {k}"), img, egui::TextureOptions::LINEAR)
+                })
+                .collect();
+            self.fourd.comp_tex = Some((c.seq, tex));
+        }
+        let tex = self.fourd.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
+        if let Some(k) = crate::components::strip(ui, rest, &p, "4d components", tex, &report.scree, Some(c.frame), 0) {
+            self.layers.set_comp(c.tool, k);
+        }
+    }
+
+    /// The pattern of the component picked, on the pattern pane in `rect`, with the region the box
+    /// works in outlined. False if the box has none to show, and the pane shows the scan's.
+    pub(super) fn fourd_component_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) -> bool {
+        let tool = self.layers.scan_view().and_then(|v| v.tool);
+        let Some(c) = self.layers.comp_now().filter(|c| Some(c.tool) == tool).cloned() else { return false };
+        let Some(img) = c.pattern.as_ref() else { return false };
+        let Some(node) = self.layers.file_on_screen().and_then(|(file, _)| self.layers.box_params(file, c.tool)) else { return false };
+        let (look, map) = (self.pic.disp.pattern, self.pic.disp.shown(Slot::Pattern));
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        let full = [img.info.h, img.info.w];
+        let f = &mut self.fourd;
+        f.pz.apply_fit(rect, full[1] as f32, full[0] as f32);
+        let lim = look.limits();
+        let key = (c.seq, c.frame, look_key(false, lim, map));
+        if f.comp_pat.as_ref().is_none_or(|(had, _)| *had != key) {
+            let spread = if matches!(img.values.look, Shading::Signed(_)) { Spread::Signed } else { Spread::Unsigned };
+            let (picture, hist) = pattern_picture(&img.data, [img.h, img.w], spread, lim, map);
+            f.pat_hist = hist;
+            let tex = match f.comp_pat.take() {
+                Some((_, mut t)) => {
+                    t.set(picture, egui::TextureOptions::NEAREST);
+                    t
+                }
+                None => ui.ctx().load_texture("4d component pattern", picture, egui::TextureOptions::NEAREST),
+            };
+            f.comp_pat = Some((key, tex));
+        }
+        let pz = f.pz;
+        let to_scr = |q: [f64; 2]| pz.to_screen(rect, Vec2::new(q[0] as f32, q[1] as f32));
+        if let Some((_, t)) = &f.comp_pat {
+            let r = Rect::from_min_max(to_scr([0.0, 0.0]), to_scr([full[1] as f64, full[0] as f64]));
+            painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        // The region of the pattern the box works in: the bright disc, and for what is outside it
+        // the circle that starts there.
+        let region = node.get(FourDReduce::REGION).map_or(0, |v| v.choice());
+        if let Some((centre, r)) = f.disc.and_then(|d| d.found).filter(|_| region > 0) {
+            let colour = Color32::from_rgb(255, 200, 60);
+            let radii: &[f64] = if region == 1 { &[1.0] } else { &[FourDReduce::OUTSIDE_FROM] };
+            for k in radii {
+                let rs = (r * k) as f32 * pz.zoom;
+                painter.circle_stroke(to_scr(centre), rs, Stroke::new(3.0, outline_colour(colour)));
+                painter.circle_stroke(to_scr(centre), rs, Stroke::new(1.5, colour));
+            }
+        }
+        painter.text(rect.left_top() + Vec2::new(8.0, 30.0), egui::Align2::LEFT_TOP, format!("Component {}", c.frame + 1), egui::FontId::proportional(12.0), Color32::WHITE);
+        f.pz.input(ui, &resp, rect, false);
+        self.fourd_pattern_menu(&resp);
+        true
+    }
+}

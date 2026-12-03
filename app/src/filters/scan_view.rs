@@ -86,6 +86,12 @@ impl LayerPanel {
         def.bar().then_some((file, id))
     }
 
+    /// The box the bar is for is a virtual detector, whose bar is the choice of detector.
+    pub(crate) fn bar_is_detector(&self, file: u64, id: BoxId) -> bool {
+        let Some(r) = self.recipes.get(&file) else { return false };
+        matches!(r.graph().node(id).map(|n| &n.what), Some(What::Box(def)) if def.first_row_of() == Some(DataKind::FourD))
+    }
+
     /// The finished picture on screen, once the engine has made it.
     #[cfg(feature = "dev")]
     pub(crate) fn result_pixels(&self) -> Option<std::sync::Arc<fsb_engine::loader::Loaded>> {

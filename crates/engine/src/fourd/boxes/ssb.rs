@@ -137,20 +137,20 @@ impl BoxDef for Ssb {
         vec![OutputDef { key: Self::PHASE.to_string(), name: "Phase".to_string(), kind: DataKind::Image }]
     }
     fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
-        let auto = |min: f64, max: f64| Kind::Auto { min, max, log: false, int: false, unit: Unit::None };
-        let num = |min: f64, max: f64| Kind::Num { min, max, log: false, int: false, unit: Unit::None };
-        let angle = Kind::Num { min: -180.0, max: 180.0, log: false, int: false, unit: Unit::None };
+        let auto = |min: f64, max: f64, unit: &'static str| Kind::Auto { min, max, log: false, int: false, unit: Unit::Text(unit) };
+        let num = |min: f64, max: f64, unit: &'static str| Kind::Num { min, max, log: false, int: false, unit: Unit::Text(unit) };
+        let angle = Kind::Num { min: -180.0, max: 180.0, log: false, int: false, unit: Unit::Text("°") };
         vec![
-            ParamDef { label: "Beam energy", kind: auto(10.0, 1000.0), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Convergence", kind: auto(1.0, 100.0), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Scan step", kind: auto(1.0, 10000.0), default: Value::Num(f64::NAN), show_if: None },
-            ParamDef { label: "Defocus", kind: num(-1000.0, 1000.0), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A1", kind: num(-1000.0, 1000.0), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "Beam energy", kind: auto(10.0, 1000.0, "kV"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Convergence", kind: auto(1.0, 100.0, "mrad"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Scan step", kind: auto(1.0, 10000.0, "pm"), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Defocus", kind: num(-1000.0, 1000.0, "nm"), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "A1", kind: num(-1000.0, 1000.0, "nm"), default: Value::Num(0.0), show_if: None },
             ParamDef { label: "A1 angle", kind: angle.clone(), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "A2", kind: num(-10000.0, 10000.0), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "A2", kind: num(-10000.0, 10000.0, "nm"), default: Value::Num(0.0), show_if: None },
             ParamDef { label: "A2 angle", kind: angle, default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "Cs", kind: num(-10000.0, 10000.0), default: Value::Num(0.0), show_if: None },
-            ParamDef { label: "Turn", kind: Kind::Auto { min: 0.0, max: 360.0, log: false, int: false, unit: Unit::None }, default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Cs", kind: num(-10000.0, 10000.0, "µm"), default: Value::Num(0.0), show_if: None },
+            ParamDef { label: "Turn", kind: Kind::Auto { min: 0.0, max: 360.0, log: false, int: false, unit: Unit::Text("°") }, default: Value::Num(f64::NAN), show_if: None },
             ParamDef { label: "Mirror", kind: Kind::Flags(&["Mirror"]), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Guess", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: None },
         ]
@@ -216,7 +216,7 @@ impl BoxDef for Ssb {
             let (stop, progress, note) = (job.stop, job.progress, job.note);
             let found = reporting(progress, note, || ssb::guess(&first.prep, &start, stop, &|fr| crate::fourd::report(fr, "Guessing the probe"))).map_err(failed)?;
             optics = Optics { defocus: found.defocus, astig: found.astig, trefoil: found.trefoil, cs: found.cs, ..optics };
-            told.extend([(Self::DEFOCUS, found.defocus), (Self::A1, found.astig.0), (Self::A1_ANGLE, found.astig.1), (Self::A2, found.trefoil.0), (Self::A2_ANGLE, found.trefoil.1), (Self::CS, found.cs * 1e-3)]);
+            told.extend([(Self::GUESS, count as f64), (Self::DEFOCUS, found.defocus), (Self::A1, found.astig.0), (Self::A1_ANGLE, found.astig.1), (Self::A2, found.trefoil.0), (Self::A2_ANGLE, found.trefoil.1), (Self::CS, found.cs * 1e-3)]);
         }
         last.guessed = Some(count);
         job.kept.put(last.bytes(), Last { first: last.first.clone(), guessed: last.guessed });
@@ -255,6 +255,12 @@ impl BoxDef for Ssb {
     }
     fn runs(&self, _: &Params) -> Runs {
         Runs::Background
+    }
+    fn bar(&self) -> bool {
+        true
+    }
+    fn button(&self) -> Option<(usize, &'static str)> {
+        Some((Self::GUESS, "Guess"))
     }
 }
 

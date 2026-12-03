@@ -413,8 +413,14 @@ impl App {
                     }
                 }
                 p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
+                let asking = p.asking(&src);
+                p.take_comps(id.0, &r.parts, r.full, asking.as_deref());
                 p.take(r, &s, &mut self.pic.cmp);
             }
+        }
+        if !passing {
+            p.start_box_runs();
+            p.apply_guesses();
         }
         // The small pictures come on their own, as they are made.
         if let Some((file, made)) = p.answer_small() {

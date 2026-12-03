@@ -207,6 +207,16 @@ pub trait BoxDef: Send + Sync {
     fn bar(&self) -> bool {
         false
     }
+    /// The key of its output of maps and the key of its output of what each map is made of
+    /// (patterns, spectra), if it finds components: the window shows them as a strip of pictures to
+    /// pick from.
+    fn components(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+    /// A setting that counts presses of a button, and what the button says (SSB's Guess).
+    fn button(&self) -> Option<(usize, &'static str)> {
+        None
+    }
     /// What the button says that brings the box's tool beside the picture, if the box has one:
     /// "Edit detector".
     fn edit_label(&self) -> Option<&'static str> {
