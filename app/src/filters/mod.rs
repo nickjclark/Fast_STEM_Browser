@@ -33,7 +33,7 @@ mod graph_face;
 mod pair;
 mod recipes;
 mod results;
-mod rows;
+pub(crate) mod rows;
 mod scan_view;
 mod section;
 mod settings;

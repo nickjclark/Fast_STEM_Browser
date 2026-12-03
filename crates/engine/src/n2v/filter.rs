@@ -40,7 +40,7 @@ const TAIL: usize = 64 << 10;
 
 /// A model's number: made from its header (the 8-byte length says where it ends) and the last 64 KB
 /// of the file, so the same file is the same model however often it is read.
-fn number_of(bytes: &[u8]) -> u64 {
+pub fn number_of(bytes: &[u8]) -> u64 {
     let n = bytes.get(..8).and_then(|b| b.try_into().ok()).map_or(0, |b| u64::from_le_bytes(b) as usize);
     let header = bytes.get(8..8usize.saturating_add(n)).unwrap_or(&[]);
     crate::thumb::fnv(&[header, &bytes[bytes.len().saturating_sub(TAIL)..]])
@@ -184,6 +184,24 @@ impl Filter for Noise2Void {
     }
     fn model(&self) -> Option<Arc<Model>> {
         self.model.clone()
+    }
+    fn note_warns(&self) -> bool {
+        true
+    }
+    fn model_ref(&self) -> Option<Json> {
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        match (&self.model, &self.lost) {
+            (Some(m), _) => {
+                let mut j = serde_json::json!({ "name": m.shown_name(), "id": m.uid });
+                if let Some(p) = file_of(m.uid) {
+                    j["path"] = Json::from(path(&p));
+                }
+                Some(j)
+            }
+            (None, Some(Lost::NotSaved { name })) => Some(serde_json::json!({ "name": name })),
+            (None, Some(Lost::NotFound { name, path: p })) => Some(serde_json::json!({ "name": name, "path": path(p) })),
+            (None, None) => None,
+        }
     }
     fn about(&self) -> Option<String> {
         Some(match &self.model {

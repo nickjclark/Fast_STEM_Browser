@@ -197,11 +197,11 @@ fn named(v: Vec<(&str, RecipeValue)>) -> std::collections::BTreeMap<String, Reci
 
 fn sample_recipe(n: usize) -> Recipe {
     Recipe { layers: vec![
-        RecipeLayer { filter: "gaussian".into(), on: true, settings: named(vec![("sigma", RecipeValue::Num(1.0 / 3.0 + n as f64))]), about: None },
+        RecipeLayer { filter: "gaussian".into(), on: true, settings: named(vec![("sigma", RecipeValue::Num(1.0 / 3.0 + n as f64))]), about: None, model: None },
         RecipeLayer { filter: "fft_filter".into(), on: false, settings: named(vec![
-            ("shape", RecipeValue::Choice(2)), ("low", RecipeValue::Num(1e-7)), ("high", RecipeValue::Num(f64::INFINITY))]), about: None },
+            ("shape", RecipeValue::Choice(2)), ("low", RecipeValue::Num(1e-7)), ("high", RecipeValue::Num(f64::INFINITY))]), about: None, model: None },
         RecipeLayer { filter: "channel_mix".into(), on: true, settings: named(vec![
-            ("weights", RecipeValue::Weights(vec![0.1, -0.25, 1e300])), ("mode", RecipeValue::Choice(5))]), about: None },
+            ("weights", RecipeValue::Weights(vec![0.1, -0.25, 1e300])), ("mode", RecipeValue::Choice(5))]), about: None, model: None },
     ] }
 }
 

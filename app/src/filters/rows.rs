@@ -365,6 +365,9 @@ impl App {
                 }
             }
             let mut t = self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show);
+            if let Some(buttons) = super::filter_ui::of(o.filter.as_ref()).and_then(|x| x.buttons) {
+                buttons(self, ui, &o);
+            }
             // A box on the canvas has no row to hold Run: its settings do.
             if on_box && show == Show::Main && o.filter.slow() {
                 let frames = self.shown.as_ref().map_or(1, |s| s.nframes);

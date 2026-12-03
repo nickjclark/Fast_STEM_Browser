@@ -24,6 +24,9 @@ pub(crate) struct FilterUi {
     pub step: Option<fn(&mut App, &egui::Context, Option<&Plane>)>,
     /// Its rows in the settings bar, under its settings. Returns true if a setting changed.
     pub rows: Option<fn(&mut App, &mut egui::Ui, &mut OpenLayer) -> bool>,
+    /// Its buttons under its settings, in its row and on its opened box. They hand back what was
+    /// pressed to the window's step; nothing is changed while drawing.
+    pub buttons: Option<fn(&mut App, &mut egui::Ui, &OpenLayer)>,
     /// Opens the view it is added from ([`Filter::added_from_view`]).
     pub open_view: Option<fn(&mut App)>,
     /// A press or drag on its input (Before) while it is selected: true if it took it, so that
@@ -41,7 +44,7 @@ pub(crate) struct FilterUi {
 }
 
 impl FilterUi {
-    pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, open_view: None, input: None, fft_input: None, fft_marks: None, edit: None };
+    pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, buttons: None, open_view: None, input: None, fft_input: None, fft_marks: None, edit: None };
 }
 
 /// Rotate's kept rectangle is drawn over its input.

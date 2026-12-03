@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::filters::filter_ui::FilterUi;
+use fsb_engine::graph::{BoxId, FilterBox};
 use fsb_engine::layers::ImageInfo;
 use fsb_engine::layers::tool_data::{Chart, Series};
 use fsb_engine::loader::Loaded;
@@ -66,7 +67,8 @@ enum Done {
     /// A model read from a file, and the work that shows what it does to the image on screen,
     /// which follows.
     Loaded(Result<(PathBuf, Vec<u8>, Json), String>, Option<Task<Option<Done>>>),
-    Saved(Result<PathBuf, String>),
+    /// A model written to a file, with its number.
+    Saved(Result<(PathBuf, u64), String>),
     ForFilter(Result<(Vec<u8>, Json), String>),
     Preview(Of, Result<Vec<f32>, String>),
     /// The frames for a run have reached the trainer: with ticked files, those left out and why.
@@ -127,6 +129,11 @@ pub(crate) struct N2vUi {
     cancel: Arc<AtomicBool>,
     message: Option<(String, bool)>,
     pub(crate) addon: crate::n2v::n2v_addon_ui::AddonUi,
+    /// The filter the view was opened for by its Train… (file key, box): Use model puts the new
+    /// model on it. None when opened from the menu.
+    pub(crate) for_box: Option<(u64, BoxId)>,
+    /// What the buttons on a Noise2Void row or box have been asked and are doing.
+    pub(crate) boxes: crate::n2v::n2v_box::Boxes,
 }
 
 impl Default for N2vUi {
@@ -171,6 +178,8 @@ impl Default for N2vUi {
             cancel: Arc::new(AtomicBool::new(false)),
             message: None,
             addon: Default::default(),
+            for_box: None,
+            boxes: Default::default(),
         }
     }
 }
@@ -359,10 +368,21 @@ impl N2vUi {
 }
 
 /// Noise2Void is added from its view, where it is trained.
-pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), ..FilterUi::NONE };
+pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), buttons: Some(App::n2v_rows), ..FilterUi::NONE };
 
 impl App {
     pub(crate) fn open_n2v(&mut self) {
+        self.n2v.for_box = None;
+        self.open_n2v_view();
+    }
+
+    /// The view, for the filter `id` of the file `file`: its large button then puts the model on that filter.
+    pub(crate) fn open_n2v_for(&mut self, file: u64, id: BoxId) {
+        self.open_n2v_view();
+        self.n2v.for_box = Some((file, id));
+    }
+
+    fn open_n2v_view(&mut self) {
         self.n2v.open = true;
         self.n2v.addon.look_again();
         self.n2v.message = None;
@@ -413,6 +433,13 @@ impl App {
         if state.as_ref().is_some_and(|st| st.training) || self.n2v.busy.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
+    }
+
+    /// The filter the view was opened for, when it is in the graph of the file on screen.
+    fn n2v_box_here(&self) -> Option<(u64, BoxId)> {
+        let (file, id) = self.n2v.for_box?;
+        let on_screen = self.shown.as_ref().is_some_and(|s| s.key == file);
+        (on_screen && self.layers.box_row(file, id.0).is_some()).then_some((file, id))
     }
 
     /// The selected file's image, once it is read: never the one before it.
@@ -859,7 +886,8 @@ impl App {
             }
         }
         let wait = if has_weights { "Wait until training ends" } else { "Train a model, or load one, first" };
-        let r = ui.add_enabled(idle && has_weights, big("Use as filter", p.accent, w));
+        let for_box = self.n2v_box_here();
+        let r = ui.add_enabled(idle && has_weights, big(if for_box.is_some() { "Use model" } else { "Use as filter" }, p.accent, w));
         if r.on_disabled_hover_text(wait).clicked() {
             self.n2v.then_batch = false;
             self.n2v_for_filter();
@@ -1032,7 +1060,8 @@ impl App {
                     w.write_all(&b)?;
                     Ok(())
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+                Ok((path.clone(), n2v::filter::number_of(&b)))
             });
             Some(Done::Saved(saved))
         });
@@ -1085,7 +1114,8 @@ impl App {
     fn n2v_done(&mut self, d: Done) {
         let u = &mut self.n2v;
         match d {
-            Done::Loaded(Ok((path, _bytes, meta)), _) => {
+            Done::Loaded(Ok((path, bytes, meta)), _) => {
+                n2v::filter::set_file(n2v::filter::number_of(&bytes), path.clone());
                 if let Ok(s) = serde_json::from_value::<Settings>(meta["settings"].clone()) {
                     u.settings = s;
                 }
@@ -1095,7 +1125,10 @@ impl App {
                 u.message = None;
             }
             Done::Loaded(Err(e), _) | Done::Saved(Err(e)) | Done::ForFilter(Err(e)) => u.message = Some((e, true)),
-            Done::Saved(Ok(path)) => u.message = Some((format!("Saved {}", path.display()), false)),
+            Done::Saved(Ok((path, number))) => {
+                n2v::filter::set_file(number, path.clone());
+                u.message = Some((format!("Saved {}", path.display()), false));
+            }
             Done::Preview(of, Ok(v)) => {
                 u.of = Some(of);
                 u.live = Arc::new(v);
@@ -1119,7 +1152,14 @@ impl App {
                     (n2v::filter::FLIPS, fsb_engine::layers::Value::Choice(usize::from(u.settings.average_flips))),
                     (n2v::filter::OUTPUT, fsb_engine::layers::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
                 ];
-                if self.use_model_filter(Arc::new(Noise2Void::with(model)), &set) {
+                let done = match self.n2v_box_here() {
+                    Some((file, id)) => {
+                        self.layers.set_box_def(file, id.0, Arc::new(FilterBox(Arc::new(Noise2Void::with(model)))), &set);
+                        true
+                    }
+                    None => self.use_model_filter(Arc::new(Noise2Void::with(model)), &set),
+                };
+                if done {
                     self.n2v.open = false;
                     if std::mem::take(&mut self.n2v.then_batch) {
                         self.open_batch();

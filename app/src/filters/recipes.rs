@@ -685,6 +685,32 @@ impl LayerPanel {
         }
     }
 
+    /// Gives a box anywhere in the file's graph another definition (a filter another model), as one
+    /// change: it keeps its place and wires, and its settings are fitted ([`Recipe::set_def`]); `set`
+    /// (setting, value) are then put on it. The box leaves by the output its settings choose.
+    pub(crate) fn set_box_def(&mut self, file: u64, id: u64, def: Arc<dyn BoxDef>, set: &[(usize, Value)]) {
+        let prefer = self.line_boxes(file);
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let id = BoxId(id);
+        if !r.graph().node(id).is_some_and(|n| matches!(n.what, What::Box(_))) {
+            return;
+        }
+        r.edit(|g| {
+            g.set_def(id, def);
+            let mut v = g.node(id).map(|n| n.v.clone()).unwrap_or_default();
+            for (i, x) in set {
+                if let Some(p) = v.get_mut(*i) {
+                    *p = x.clone();
+                }
+            }
+            g.set(id, v);
+        });
+        if let Some(end) = r.graph().end_through(id, &prefer) {
+            leave_by_choice(r, &end, id);
+        }
+        self.dirty = true;
+    }
+
     /// Gives a box anywhere in the file's graph a label (`Node::label`).
     pub(crate) fn set_box_label(&mut self, file: u64, id: u64, label: String) {
         let Some(r) = self.recipes.get_mut(&file) else { return };
@@ -1188,6 +1214,40 @@ mod tests {
         assert_eq!(fed, [OutRef::new(sobel_id, FilterBox::RESULT)]);
         assert!(p.is_graph(k.0));
         assert_eq!(p.selection(), [mix_id.0]);
+    }
+
+    #[test]
+    fn a_noise2void_box_given_a_model_keeps_its_place_wires_and_settings_and_a_deconvolving_one_has_an_output() {
+        use fsb_engine::n2v::filter::{Model, Noise2Void};
+        let mut p = panel();
+        let k = (1, 0);
+        p.replace_list(k, vec![layer(&p, "gaussian"), layer(&p, "noise2void"), layer(&p, "median")]);
+        let id = p.as_layers(k)[1].id;
+        p.move_box(1, id, [30.0, 40.0]);
+        let flips = Value::Choice(1);
+        p.set_param(k, id, 0, flips.clone());
+        let wires = p.recipe(1).unwrap().graph().wires().len();
+        let ids_before: Vec<u64> = p.as_layers(k).iter().map(|l| l.id).collect();
+        let model = |deco: bool| Model::new("m".into(), Vec::new(), serde_json::json!({"settings": {"deco": deco}, "steps_done": 3 + deco as u64}));
+        let (stamp, boxes) = (p.recipe(1).unwrap().stamp(), p.recipe(1).unwrap().graph().nodes().len());
+        p.set_box_def(1, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model(true))))), &[]);
+        let r = p.recipe(1).unwrap();
+        assert_ne!(r.stamp(), stamp);
+        let n = r.graph().node(BoxId(id)).unwrap();
+        assert_eq!((n.pos, r.graph().wires().len(), r.graph().nodes().len()), ([30.0, 40.0], wires, boxes));
+        assert_eq!(n.v, vec![flips.clone(), Value::Choice(0)]);
+        assert_eq!(p.as_layers(k).iter().map(|l| l.id).collect::<Vec<_>>(), ids_before);
+        assert_eq!(p.as_layers(k)[1].filter.model().unwrap().steps_done(), 4);
+        // A plain model drops Output; the view's flips and output can go with a model.
+        p.set_box_def(1, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model(false))))), &[(0, Value::Choice(0)), (1, Value::Choice(1))]);
+        assert_eq!(p.recipe(1).unwrap().graph().node(BoxId(id)).unwrap().v, vec![Value::Choice(0)]);
+        p.set_box_def(1, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model(true))))), &[(1, Value::Choice(1))]);
+        assert_eq!(p.recipe(1).unwrap().graph().node(BoxId(id)).unwrap().v, vec![Value::Choice(0), Value::Choice(1)]);
+        // A box that is not there, or a file that is not: nothing happens.
+        let stamp = p.recipe(1).unwrap().stamp();
+        p.set_box_def(1, 999, Arc::new(FilterBox(Arc::new(Noise2Void::default()))), &[]);
+        p.set_box_def(2, id, Arc::new(FilterBox(Arc::new(Noise2Void::default()))), &[]);
+        assert_eq!(p.recipe(1).unwrap().stamp(), stamp);
     }
 
     #[test]

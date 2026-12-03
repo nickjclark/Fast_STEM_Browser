@@ -73,7 +73,7 @@ impl App {
         if show != Show::Bar {
             if let Some(n) = self.layers.notes.get(&id).filter(|_| !self.layers.errors.contains_key(&id)) {
                 ui.add_space(3.0);
-                ui.label(RichText::new(n.as_str()).size(11.5).color(p.text2));
+                ui.label(RichText::new(n.as_str()).size(11.5).color(if filter.note_warns() { p.warn } else { p.text2 }));
             }
         }
         t
