@@ -215,6 +215,32 @@ pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
     Ok(out)
 }
 
+/// The record of how one signal of a saved file was made, as it is stored: a graph, or a layer
+/// stack, as JSON that the engine's reader takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedFilters {
+    /// Position of the signal in the file.
+    pub index: usize,
+    pub title: String,
+    pub record: Value,
+}
+
+/// Read the filters stored in a file, a graph or a layer stack for each signal that has one,
+/// without reading them. Empty if it has none.
+pub fn read_filter_records(path: &Path) -> Result<Vec<SavedFilters>, SaveError> {
+    let bad = || SaveError::Invalid("The filters stored in this file are not readable".into());
+    let mut out = Vec::new();
+    for e in read_record(path)? {
+        let Some(record) = e.get("graph").or_else(|| e.get("recipe")) else { continue };
+        out.push(SavedFilters {
+            index: e.get("index").and_then(Value::as_u64).ok_or_else(bad)? as usize,
+            title: e.get("title").and_then(Value::as_str).ok_or_else(bad)?.to_string(),
+            record: record.clone(),
+        });
+    }
+    Ok(out)
+}
+
 /// Group names that keep the signals in order, since readers list groups by name.
 fn group_names(signals: &[Signal]) -> Vec<String> {
     signals.iter().enumerate().map(|(i, s)| {

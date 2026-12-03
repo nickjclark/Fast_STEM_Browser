@@ -24,6 +24,8 @@ use crate::{App, human_size, style};
 /// as earlier versions of the viewer created it without being asked.
 const MARKER: &str = "save_thumbnails.on";
 const MAX_RECENT: usize = 10;
+/// Most filters files in the Recent filters menu.
+const MAX_RECENT_FILTERS: usize = 8;
 /// At the usual place: the folder chosen instead of it.
 const POINTER: &str = "location.txt";
 
@@ -288,6 +290,8 @@ pub(crate) struct Prefs {
     /// --cache was given: thumbnails go to that folder, whatever Settings says.
     test_cache: bool,
     pub recent: Vec<PathBuf>,
+    /// The filters files last saved or loaded, newest first.
+    pub recent_filters: Vec<PathBuf>,
     last: Option<PathBuf>,
     /// The image selected last time.
     last_file: Option<PathBuf>,
@@ -320,6 +324,7 @@ impl Prefs {
             scripted,
             test_cache,
             recent: vec![],
+            recent_filters: vec![],
             last: None,
             last_file: None,
             confirm: None,
@@ -360,6 +365,7 @@ impl App {
             a.iter().filter_map(|e| Some((PathBuf::from(e[0].as_str()?), e[1].clone()))).collect()
         });
         self.prefs.recent = v["recent"].as_array().map_or(vec![], |a| a.iter().filter_map(|s| s.as_str()).map(PathBuf::from).take(MAX_RECENT).collect());
+        self.prefs.recent_filters = v["recent_filters"].as_array().map_or(vec![], |a| a.iter().filter_map(|s| s.as_str()).map(PathBuf::from).filter(|p| p.is_file()).take(MAX_RECENT_FILTERS).collect());
         let view = &v["view"];
         let flag = |k: &str| view[k].as_bool();
         if !self.args.list {
@@ -469,6 +475,7 @@ impl App {
             "version": 1,
             "last_folder": self.prefs.last.as_ref().map(text),
             "recent": self.prefs.recent.iter().map(text).collect::<Vec<_>>(),
+            "recent_filters": self.prefs.recent_filters.iter().map(text).collect::<Vec<_>>(),
             "last_file": self.sel_entry().map(|e| e.path.clone()).or_else(|| self.prefs.last_file.clone()).as_ref().map(text),
             "layers": self.layers.saved_json(),
             "folder_looks": looks,
@@ -560,10 +567,16 @@ impl App {
             self.save_settings();
         } else {
             self.prefs.recent.clear();
+            self.prefs.recent_filters.clear();
             self.prefs.written.clear();
             self.prefs.send(Job::DeleteSettings);
             self.forget_if_nothing_saved();
         }
+    }
+
+    /// A filters file saved or loaded, newest first in Recent filters.
+    pub(crate) fn keep_recent_filters(&mut self, file: &Path) {
+        add_recent_filters(&mut self.prefs.recent_filters, file);
     }
 
     pub(crate) fn set_save_thumbs(&mut self, on: bool) {
@@ -719,14 +732,52 @@ fn keep_look(looks: &mut Vec<(PathBuf, Value)>, dir: &Path, v: Value) {
 }
 
 fn add_recent(list: &mut Vec<PathBuf>, dir: &Path) {
-    list.retain(|d| d != dir);
-    list.insert(0, dir.to_path_buf());
-    list.truncate(MAX_RECENT);
+    keep_newest(list, dir, MAX_RECENT);
+}
+
+/// `path` first in the list, once; the oldest dropped past `most`.
+fn keep_newest(list: &mut Vec<PathBuf>, path: &Path, most: usize) {
+    list.retain(|d| d != path);
+    list.insert(0, path.to_path_buf());
+    list.truncate(most);
+}
+
+/// `file` as the newest of the filters files last saved or loaded, and those whose file has gone dropped.
+fn add_recent_filters(list: &mut Vec<PathBuf>, file: &Path) {
+    keep_newest(list, file, MAX_RECENT_FILTERS);
+    list.retain(|p| p.is_file());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ninth_filters_file_pushes_out_the_first_and_a_file_that_has_gone_leaves() {
+        let dir = std::env::temp_dir().join(format!("fsb_recent_filters_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = (0..9).map(|i| dir.join(format!("f{i}.json"))).collect();
+        for f in &files {
+            std::fs::write(f, "{}").unwrap();
+        }
+        let mut list = vec![];
+        for f in &files {
+            add_recent_filters(&mut list, f);
+        }
+        assert_eq!(list.len(), MAX_RECENT_FILTERS);
+        assert_eq!(list[0], files[8]);
+        assert!(!list.contains(&files[0]));
+        // One loaded again is the newest, once.
+        add_recent_filters(&mut list, &files[3]);
+        assert_eq!(list[0], files[3]);
+        assert_eq!(list.iter().filter(|p| **p == files[3]).count(), 1);
+        // A file that has gone leaves at the next one saved.
+        std::fs::remove_file(&files[5]).unwrap();
+        add_recent_filters(&mut list, &files[1]);
+        assert!(!list.contains(&files[5]));
+        assert_eq!(list.len(), MAX_RECENT_FILTERS - 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn each_folder_keeps_one_look_and_the_oldest_go_first() {

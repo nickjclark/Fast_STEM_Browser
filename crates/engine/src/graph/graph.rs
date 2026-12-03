@@ -253,6 +253,8 @@ pub struct Recipe {
     /// Whether a box has been put where it is by hand. Until one has, the window lays the boxes
     /// out itself after each change.
     pub(super) arranged: bool,
+    /// The file the filters were made on, when the recipe was read from a filters file that says.
+    pub(super) made_on: Option<super::filters_file::MadeOn>,
     /// See [`Recipe::stamp`].
     stamp: u64,
 }
@@ -621,6 +623,24 @@ impl Graph {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) {
             n.v = v;
         }
+    }
+    /// Puts another file in a second file's box, keeping its place, wires and size.
+    pub fn set_file(&mut self, node: BoxId, file: FileId) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node && matches!(n.what, What::File(FileSpec::Fixed(_)))) {
+            n.what = What::File(FileSpec::Fixed(file));
+        }
+    }
+    /// Replaces the definition of a box, keeping its id, wires, place, size, label and on/off. Its
+    /// settings are fitted to the new definition: one with the same label stays, one the new
+    /// definition lacks is dropped, and one it adds is at its default.
+    pub fn set_def(&mut self, node: BoxId, def: Arc<dyn BoxDef>) {
+        let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) else { return };
+        let old: Vec<(&'static str, crate::layers::Value)> = match &n.what {
+            What::Box(d) => d.params(&[]).iter().map(|p| p.label).zip(n.v.iter().cloned()).collect(),
+            _ => return,
+        };
+        n.v = def.params(&[]).iter().map(|p| old.iter().find(|(l, _)| *l == p.label).map_or_else(|| p.default.clone(), |(_, v)| v.clone())).collect();
+        n.what = What::Box(def);
     }
     pub fn set_wire(&mut self, to: InRef, place: usize, v: Params) {
         if let Some(&i) = self.places(to).get(place) {
@@ -991,6 +1011,10 @@ impl Recipe {
         self.touch();
         change(&mut self.graph)
     }
+    /// Gives a box another definition, as one change ([`Graph::set_def`]).
+    pub fn set_def(&mut self, node: BoxId, def: Arc<dyn BoxDef>) {
+        self.edit(|g| g.set_def(node, def));
+    }
     /// A change to where boxes are or how much of them is drawn. It leaves the stamp alone: a
     /// place on the canvas changes no list and no result. A box moved makes the recipe
     /// [`arranged`](Recipe::arranged).
@@ -1236,6 +1260,7 @@ impl Recipe {
             shown: self.shown.as_ref().map(out),
             fitted: self.fitted.iter().map(|f| (id(f.0), f.1.clone())).collect(),
             arranged: self.arranged,
+            made_on: None,
             stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
         };
         (copy, ids)

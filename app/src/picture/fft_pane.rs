@@ -311,7 +311,7 @@ impl App {
             } else {
                 plain.push(*w);
                 // After takes its contrast from Before, so that has to be of this image too.
-                if *w == Which::After && self.pic.cmp.shared {
+                if w.follows_before() && self.pic.cmp.shared {
                     plain.push(Which::Before);
                 }
             }
@@ -476,7 +476,7 @@ impl App {
     fn polar_step(&mut self, ctx: &egui::Context) {
         let mut images: Vec<Arc<FftImage>> = self.fft.tracks.iter().filter(|t| t.target.is_some()).filter_map(|t| t.shown.clone()).collect();
         // After takes its limits from the log-polar form of the current Before.
-        if self.pic.cmp.shared && self.fft.tracks[Which::After.index()].target.is_some() {
+        if self.pic.cmp.shared && [Which::After, Which::Third, Which::Fourth].iter().any(|w| self.fft.tracks[w.index()].target.is_some()) {
             images.extend(self.fft.current_before());
         }
         let missing: Vec<Arc<FftImage>> = images.iter().filter(|m| m.polar().is_none()).cloned().collect();
@@ -574,7 +574,7 @@ impl App {
         }
         self.fft.set_view(&m, v);
         // Before and After share one set of limits, unless the filter's output is another quantity.
-        let shared = which == Which::After && self.pic.cmp.shared;
+        let shared = which.follows_before() && self.pic.cmp.shared;
         let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
         self.draw_fft(ui, rect, slot, &m, &v, levels);
         self.fft_tools_draw(ui, rect, &m, &v);

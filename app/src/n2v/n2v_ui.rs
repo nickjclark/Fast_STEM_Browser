@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::filters::feed::Feed;
 use crate::filters::filter_ui::FilterUi;
+use fsb_engine::graph::{BoxId, FilterBox};
 use fsb_engine::layers::ImageInfo;
 use fsb_engine::layers::tool_data::{Chart, Series};
 use fsb_engine::loader::Loaded;
@@ -50,6 +52,27 @@ enum TrainOn {
     Ticked,
 }
 
+/// The image the view works on when it was opened by a filter's Train….
+enum Input {
+    /// The file's own image: the view opened from the menu, or the filter is wired to the file's channel.
+    File,
+    /// Nothing is wired into the filter.
+    Nothing,
+    /// What is wired in is being worked out: the filter and what the image is made of, and the work.
+    Working((BoxId, u64), Task<Result<Arc<Loaded>, String>>),
+    Ready((BoxId, u64), Arc<Loaded>),
+    Failed((BoxId, u64), String),
+}
+
+impl Input {
+    fn key(&self) -> Option<(BoxId, u64)> {
+        match self {
+            Input::Working(k, _) | Input::Ready(k, _) | Input::Failed(k, _) => Some(*k),
+            _ => None,
+        }
+    }
+}
+
 /// The image a run is of: file, channel, the frames trained on and the one shown.
 #[derive(Clone, PartialEq)]
 struct Of {
@@ -66,7 +89,8 @@ enum Done {
     /// A model read from a file, and the work that shows what it does to the image on screen,
     /// which follows.
     Loaded(Result<(PathBuf, Vec<u8>, Json), String>, Option<Task<Option<Done>>>),
-    Saved(Result<PathBuf, String>),
+    /// A model written to a file, with its number.
+    Saved(Result<(PathBuf, u64), String>),
     ForFilter(Result<(Vec<u8>, Json), String>),
     Preview(Of, Result<Vec<f32>, String>),
     /// The frames for a run have reached the trainer: with ticked files, those left out and why.
@@ -127,6 +151,13 @@ pub(crate) struct N2vUi {
     cancel: Arc<AtomicBool>,
     message: Option<(String, bool)>,
     pub(crate) addon: crate::n2v::n2v_addon_ui::AddonUi,
+    /// The filter the view was opened for by its Train… (file key, box): Use model puts the new
+    /// model on it. None when opened from the menu.
+    pub(crate) for_box: Option<(u64, BoxId)>,
+    /// The image the view works on: what is wired into that filter.
+    input: Input,
+    /// What the buttons on a Noise2Void row or box have been asked and are doing.
+    pub(crate) boxes: crate::n2v::n2v_box::Boxes,
 }
 
 impl Default for N2vUi {
@@ -171,8 +202,31 @@ impl Default for N2vUi {
             cancel: Arc::new(AtomicBool::new(false)),
             message: None,
             addon: Default::default(),
+            for_box: None,
+            input: Input::File,
+            boxes: Default::default(),
         }
     }
+}
+
+/// The image a filter is wired to, as a file's image: the file's facts with these frames, size
+/// and pixel size, and a version that follows what the image is made of.
+fn fed_image(base: &Loaded, info: &ImageInfo, frames: usize, name: u64, data: Vec<f32>) -> Loaded {
+    let mut l = base.clone();
+    l.meta.w = info.w;
+    l.meta.h = info.h;
+    l.meta.frames = frames;
+    l.meta.scale = info.scale;
+    l.meta.unit = info.unit.clone();
+    l.data = Arc::new(data);
+    l.nframes = frames;
+    l.small = Vec::new();
+    l.small_wh = (0, 0);
+    l.sorted = Vec::new();
+    l.hist = Vec::new();
+    l.complete = true;
+    l.version = base.version ^ name.rotate_left(7) ^ (1u64 << 43);
+    l
 }
 
 /// The step times kept for the estimate: beside the viewer's settings file.
@@ -359,10 +413,23 @@ impl N2vUi {
 }
 
 /// Noise2Void is added from its view, where it is trained.
-pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), ..FilterUi::NONE };
+pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), buttons: Some(App::n2v_rows), ..FilterUi::NONE };
 
 impl App {
     pub(crate) fn open_n2v(&mut self) {
+        self.n2v.for_box = None;
+        self.n2v.input = Input::File;
+        self.open_n2v_view();
+    }
+
+    /// The view, for the filter `id` of the file `file`: its large button then puts the model on that filter.
+    pub(crate) fn open_n2v_for(&mut self, file: u64, id: BoxId) {
+        self.open_n2v_view();
+        self.n2v.for_box = Some((file, id));
+        self.n2v.input = Input::File;
+    }
+
+    fn open_n2v_view(&mut self) {
         self.n2v.open = true;
         self.n2v.addon.look_again();
         self.n2v.message = None;
@@ -373,6 +440,7 @@ impl App {
         let all = ui.max_rect();
         let panel = Rect::from_min_max(Pos2::new(all.right() - PANEL_W, all.top()), all.max);
         let image = Rect::from_min_max(all.min, Pos2::new(panel.left(), all.bottom()));
+        self.n2v_input_step();
         self.n2v.take_images();
         if let Some(d) = self.n2v.take_done() {
             self.n2v_done(d);
@@ -415,8 +483,71 @@ impl App {
         }
     }
 
-    /// The selected file's image, once it is read: never the one before it.
+    /// The filter the view was opened for, when it is in the graph of the file on screen.
+    fn n2v_box_here(&self) -> Option<(u64, BoxId)> {
+        let (file, id) = self.n2v.for_box?;
+        let on_screen = self.shown.as_ref().is_some_and(|s| s.key == file);
+        (on_screen && self.layers.box_row(file, id.0).is_some()).then_some((file, id))
+    }
+
+    /// What is wired into the filter the view was opened for, worked out when it is not the
+    /// file's own channel: the image the view shows and trains on.
+    fn n2v_input_step(&mut self) {
+        let Some((file, id)) = self.n2v_box_here() else {
+            self.n2v.input = Input::File;
+            return;
+        };
+        let Some((base, _)) = self.n2v_shown_file() else { return };
+        match self.layers.feed_of(file, id) {
+            Feed::Own => self.n2v.input = Input::File,
+            Feed::Nothing => self.n2v.input = Input::Nothing,
+            Feed::Wired(w) => {
+                let key = (id, w.name);
+                if self.n2v.input.key() != Some(key) {
+                    let t = Task::spawn(crate::repaint(&self.ctx), move |cx| {
+                        let stop = cx.stop();
+                        fsb_engine::lanes::install(fsb_engine::lanes::Lane::Heavy, || {
+                            let len = w.info.w * w.info.h;
+                            let mut data = Vec::with_capacity(len * w.frames);
+                            for k in 0..w.frames {
+                                let f = w.frame(k, &stop)?;
+                                if f.len() != len {
+                                    return Err("Frames of different sizes".to_string());
+                                }
+                                data.extend_from_slice(&f);
+                            }
+                            Ok(Arc::new(fed_image(&base, &w.info, w.frames, w.name, data)))
+                        })
+                    });
+                    self.n2v.input = Input::Working(key, t);
+                }
+                if let Input::Working(k, t) = &mut self.n2v.input {
+                    let k = *k;
+                    match t.poll() {
+                        Poll::Running => {}
+                        Poll::Done(Ok(l)) => self.n2v.input = Input::Ready(k, l),
+                        Poll::Done(Err(e)) => self.n2v.input = Input::Failed(k, e),
+                        Poll::Lost => self.n2v.input = Input::Failed(k, "No image".into()),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The image the view is of: the file's own, or what is wired into the filter it was opened for.
     pub(crate) fn n2v_shown(&self) -> Option<(Arc<Loaded>, usize)> {
+        match &self.n2v.input {
+            Input::File => self.n2v_shown_file(),
+            Input::Ready(_, l) => {
+                self.n2v_shown_file()?;
+                Some((l.clone(), self.pic.frame.min(l.nframes.saturating_sub(1))))
+            }
+            _ => None,
+        }
+    }
+
+    /// The selected file's image, once it is read: never the one before it.
+    fn n2v_shown_file(&self) -> Option<(Arc<Loaded>, usize)> {
         let sel = self.sel_entry().map(|e| e.key);
         let s = self.shown.clone().filter(|s| s.channel == self.channel && Some(s.key) == sel)?;
         let f = self.pic.frame.min(s.nframes.saturating_sub(1));
@@ -429,7 +560,12 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bgv);
         let Some((s, f)) = self.n2v_shown() else {
-            painter.text(rect.center(), Align2::CENTER_CENTER, "No image", FontId::proportional(13.0), p.text2);
+            let text = match &self.n2v.input {
+                Input::Working(..) => "Working out the image…",
+                Input::Failed(_, e) => e.as_str(),
+                _ => "No image",
+            };
+            painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), p.text2);
             return;
         };
         let (w, h) = (s.meta.w, s.meta.h);
@@ -813,10 +949,8 @@ impl App {
         if let Some((name, meta)) = &self.n2v.loaded {
             let steps = meta["steps_done"].as_u64().unwrap_or(0);
             ui.label(RichText::new(format!("Model: {name} · {steps} steps")).size(11.0).color(p.text2));
-            if let (Some(a), Some(b)) = (meta["nm"].as_f64(), nm) {
-                if (a / b - 1.0).abs() > 0.1 {
-                    ui.label(RichText::new(format!("Trained at {a:.4} nm per pixel; this image is {b:.4}")).size(11.0).color(p.warn));
-                }
+            if let Some(note) = meta["nm"].as_f64().zip(nm).and_then(|(a, b)| fsb_engine::n2v::filter::scale_note(a, b)) {
+                ui.label(RichText::new(note).size(11.0).color(p.warn));
             }
         }
         ui.horizontal(|ui| {
@@ -841,7 +975,11 @@ impl App {
         let has_weights = self.n2v.trained || self.n2v.loaded.is_some();
         let problem = match &info {
             _ if queue => Some("Each on its own is running".to_string()),
-            None => Some("No image to train on".to_string()),
+            None => Some(match &self.n2v.input {
+                Input::Working(..) => "Working out the image…".to_string(),
+                Input::Failed(_, e) => e.clone(),
+                _ => "No image to train on".to_string(),
+            }),
             Some(i) => self.n2v.settings.problem(nm, i.w, i.h),
         };
         let w = ui.available_width();
@@ -861,7 +999,8 @@ impl App {
             }
         }
         let wait = if has_weights { "Wait until training ends" } else { "Train a model, or load one, first" };
-        let r = ui.add_enabled(idle && has_weights, big("Use as filter", p.accent, w));
+        let for_box = self.n2v_box_here();
+        let r = ui.add_enabled(idle && has_weights, big(if for_box.is_some() { "Use model" } else { "Use as filter" }, p.accent, w));
         if r.on_disabled_hover_text(wait).clicked() {
             self.n2v.then_batch = false;
             self.n2v_for_filter();
@@ -952,7 +1091,9 @@ impl App {
         self.n2v.message = None;
         let files = self.ticked_files();
         if self.n2v.train_on == TrainOn::Ticked && !files.is_empty() {
-            self.n2v_train_set(s, files, session, from);
+            // The ticked files' own images, whatever is wired into the filter.
+            let Some((file, _)) = self.n2v_shown_file() else { return };
+            self.n2v_train_set(file, files, session, from);
             return;
         }
         let (w, h) = (s.meta.w, s.meta.h);
@@ -1034,7 +1175,8 @@ impl App {
                     w.write_all(&b)?;
                     Ok(())
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+                Ok((path.clone(), n2v::filter::number_of(&b)))
             });
             Some(Done::Saved(saved))
         });
@@ -1087,7 +1229,8 @@ impl App {
     fn n2v_done(&mut self, d: Done) {
         let u = &mut self.n2v;
         match d {
-            Done::Loaded(Ok((path, _bytes, meta)), _) => {
+            Done::Loaded(Ok((path, bytes, meta)), _) => {
+                n2v::filter::set_file(n2v::filter::number_of(&bytes), path.clone());
                 if let Ok(s) = serde_json::from_value::<Settings>(meta["settings"].clone()) {
                     u.settings = s;
                 }
@@ -1097,7 +1240,10 @@ impl App {
                 u.message = None;
             }
             Done::Loaded(Err(e), _) | Done::Saved(Err(e)) | Done::ForFilter(Err(e)) => u.message = Some((e, true)),
-            Done::Saved(Ok(path)) => u.message = Some((format!("Saved {}", path.display()), false)),
+            Done::Saved(Ok((path, number))) => {
+                n2v::filter::set_file(number, path.clone());
+                u.message = Some((format!("Saved {}", path.display()), false));
+            }
             Done::Preview(of, Ok(v)) => {
                 u.of = Some(of);
                 u.live = Arc::new(v);
@@ -1121,7 +1267,14 @@ impl App {
                     (n2v::filter::FLIPS, fsb_engine::layers::Value::Choice(usize::from(u.settings.average_flips))),
                     (n2v::filter::OUTPUT, fsb_engine::layers::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
                 ];
-                if self.use_model_filter(Arc::new(Noise2Void::with(model)), &set) {
+                let done = match self.n2v_box_here() {
+                    Some((file, id)) => {
+                        self.layers.set_box_def(file, id.0, Arc::new(FilterBox(Arc::new(Noise2Void::with(model)))), &set);
+                        true
+                    }
+                    None => self.use_model_filter(Arc::new(Noise2Void::with(model)), &set),
+                };
+                if done {
                     self.n2v.open = false;
                     if std::mem::take(&mut self.n2v.then_batch) {
                         self.open_batch();

@@ -126,6 +126,7 @@ impl App {
         .unwrap_or_else(|| a.lead().clone());
         let also: Vec<BoxId> = self.layers.group().iter().map(|x| BoxId(*x)).filter(|b| !selected.contains(b)).collect();
         let second = self.layers.second.clone();
+        let more = self.layers.more.clone();
         let name = src.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
         self.layers.canvas_seen = super::frame_nr(ui.ctx());
         // The small pictures the canvas wants: asked for again when they change.
@@ -148,7 +149,7 @@ impl App {
                 Some((_, b)) => format!("binned {b} × {b}"),
                 None => self.box_summary(file, id, &shapes),
             };
-            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map, window: cfg!(target_os = "windows").then_some(self.layers.window_open) };
+            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), more: &more, shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map, window: cfg!(target_os = "windows").then_some(self.layers.window_open) };
             canvas.show(ui, &input, rect)
         };
         self.layers.canvas = canvas;
@@ -248,7 +249,7 @@ impl App {
         }
         match event {
             CanvasEvent::Box(id) => {
-                self.layers.second = None;
+                self.layers.unpick();
                 let out = self.box_output(k, shapes, id);
                 self.look_at_output(file, out);
             }
@@ -259,8 +260,17 @@ impl App {
             }
             CanvasEvent::SecondOutput(out) => self.layers.pick_second(out),
             CanvasEvent::AddCompare => self.layers.add_compare(k),
+            CanvasEvent::FindFile(id) => {
+                let is_file = self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).is_some_and(|n| matches!(n.what, What::File(_)));
+                if is_file {
+                    let ctx = self.ctx.clone();
+                    self.layers.find_file_from_dialog(&ctx, file, id);
+                } else {
+                    self.n2v.boxes.ask_for_file(file, id.0);
+                }
+            }
             CanvasEvent::Output(out) => {
-                self.layers.second = None;
+                self.layers.unpick();
                 let g = self.layers.recipes.get(&file).map(|r| r.graph());
                 match g.and_then(|g| channel_clicked(g, self.layers.channel_keys(file), &out)) {
                     // A channel of the file's box: the same as picking it in the channel picker.
@@ -324,9 +334,7 @@ impl App {
                 self.layers.dirty = true;
             }
             CanvasEvent::Delete(id) => {
-                if self.layers.second.as_ref().is_some_and(|o| o.node == id) {
-                    self.layers.second = None;
-                }
+                self.layers.unpick_node(id.0);
                 self.layers.remove_box(file, id.0);
                 let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id.0).collect();
                 self.layers.set_selection(left);
@@ -375,7 +383,7 @@ impl App {
     /// These boxes are selected together, the picture on `lead`, the one clicked last. One alone is
     /// a plain click on it, none leave nothing selected.
     fn select_together(&mut self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], all: Vec<BoxId>, lead: Option<BoxId>) {
-        self.layers.second = None;
+        self.layers.unpick();
         match (all.as_slice(), lead) {
             ([], _) | (_, None) => self.layers.deselect(),
             ([one], _) => {
@@ -401,7 +409,7 @@ impl App {
         }) else {
             return;
         };
-        self.layers.second = None;
+        self.layers.unpick();
         self.look_at_output(file, Some(lead));
         self.layers.set_group(made.iter().map(|b| b.0).collect());
     }

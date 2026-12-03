@@ -199,6 +199,13 @@ impl Follow {
         self.not_run.extend(slow.iter().map(|b| b.0));
     }
 
+    /// Filters were loaded on a file by the user: the boxes switched off because it can't run them.
+    /// The filters are the file's own, not a copy that a later arrival may replace.
+    pub fn loaded_graph(&mut self, file: u64, parked: &[BoxId]) {
+        self.graph_copies.remove(&file);
+        self.parked.extend(parked.iter().map(|b| b.0));
+    }
+
     /// The image on screen has changed. With the option on, give it copies of the layers of the
     /// image before it, unless it has a stack of its own. `has_run` says a slow layer has run.
     pub fn arrive(&mut self, stacks: &mut HashMap<ImageId, Stack>, to: ImageId, info: &ImageInfo, now: Instant, has_run: &dyn Fn(u64) -> bool) {

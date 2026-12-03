@@ -207,6 +207,12 @@ impl History {
         }
     }
 
+    /// The file's state has been taken, so a change made to it now is a step: its history for the
+    /// image (or for the file, when its filters are a graph) has a state it is compared with.
+    pub(crate) fn has_state(&self, image: (u64, usize), graph: bool) -> bool {
+        if graph { self.graphs.contains_key(&image.0) } else { self.lines.get(&image).is_some_and(|l| l.now.is_some()) }
+    }
+
     /// The window gave the image the filters it carried from the last one.
     pub(crate) fn window_layers(&mut self, image: (u64, usize), layers: Vec<Layer>) {
         let Some(now) = self.lines.get_mut(&image).and_then(|l| l.now.as_mut()) else { return };
@@ -667,6 +673,17 @@ mod tests {
         let l = &h.lines[&image];
         assert!(l.undo.iter().chain(l.now.iter()).all(|s| s.scale == Some((0.02, true))));
         assert_eq!(l.undo[0].print, print_of(&[], &[], Some((0.02, true))));
+    }
+
+    #[test]
+    fn a_change_waits_until_the_image_has_a_state_to_be_compared_with() {
+        let mut h = History::default();
+        let (file, image) = (1, (1, 0));
+        assert!(!h.has_state(image, false) && !h.has_state(image, true));
+        h.lines.insert(image, Line { undo: Vec::new(), redo: Vec::new(), now: Some(snap(Vec::new(), None)), moved: false });
+        assert!(h.has_state(image, false) && !h.has_state(image, true));
+        h.graphs.insert(file, GraphLine::new(None, graph_snap(&lines(2.0))));
+        assert!(h.has_state(image, true));
     }
 
     /// A file's recipe with one line: a Gaussian on the channel.

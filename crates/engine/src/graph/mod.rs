@@ -20,6 +20,7 @@ mod eval_tests;
 #[cfg(test)]
 mod files_tests;
 #[allow(clippy::module_inception)]
+mod filters_file;
 mod graph;
 mod json;
 mod list;
@@ -36,5 +37,6 @@ pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputD
 pub use disk::{OnDisk, keys_for};
 pub use read::Read;
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};
+pub use filters_file::{FORMAT, FileKind, Load, MadeOn, MadeOnOutput};
 pub use json::{Hooks, OldList, recipe_value, value_from, value_json, value_of_kind, value_of_recipe};
 pub use graph::{Added, BoxId, Clip, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};

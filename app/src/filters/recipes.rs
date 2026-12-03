@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, OutputDef, REMOVED, Recipe, Shape, What, channel_keys};
+use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileKind, FileSpec, Graph, InRef, MadeOn, Node, OnDisk, OutRef, OutputDef, REMOVED, Recipe, Shape, What, channel_keys};
 use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::{LayerPanel, ORIGINAL};
@@ -167,19 +167,9 @@ impl LayerPanel {
     pub(crate) fn carry_graph(&mut self, from: u64, from_info: &ImageInfo, to: &FileId, info: &ImageInfo, frames: usize, parked: &HashSet<BoxId>) -> Option<(u64, Vec<BoxId>, Vec<BoxId>)> {
         let r = self.recipes.get(&from)?;
         let left = FileId { key: from, path: PathBuf::new(), version: 0 };
-        let mut then = OnDisk::new();
-        then.tell_like(&left, self.channel_keys(from), from_info, 1);
-        then.tell_also(&left, self.seconds.extras(from));
-        for (f, outs) in self.seconds.told(r.graph()) {
-            then.tell(&f, outs);
-        }
+        let then = self.disk_for(&left, from_info, 1, r.graph());
         let old = r.graph().shapes(&then, Some(&left));
-        let mut now = OnDisk::new();
-        now.tell_like(to, self.channel_keys(to.key), info, frames);
-        now.tell_also(to, self.seconds.extras(to.key));
-        for (f, outs) in self.seconds.told(r.graph()) {
-            now.tell(&f, outs);
-        }
+        let now = self.disk_for(to, info, frames, r.graph());
         let carried = r.carried(&now, Some(to), &old, parked);
         // None of the wires from the file box found an output of its kind here: it is not put on the file.
         if let Some(file) = file_box(&carried.recipe) {
@@ -196,6 +186,67 @@ impl LayerPanel {
         self.recipes.insert(to.key, carried.recipe);
         self.dirty = true;
         Some((print, carried.parked, slow))
+    }
+
+    /// The files a graph is worked out on as the window knows them: this file with its channels
+    /// (`info`, `frames`) and what else it holds, and each second file the graph reads.
+    fn disk_for(&self, file: &FileId, info: &ImageInfo, frames: usize, graph: &Graph) -> OnDisk {
+        let mut disk = OnDisk::new();
+        disk.tell_like(file, self.channel_keys(file.key), info, frames);
+        disk.tell_also(file, self.seconds.extras(file.key));
+        for (f, outs) in self.seconds.told(graph) {
+            disk.tell(&f, outs);
+        }
+        disk
+    }
+
+    /// Whether the file has any filters: a box that is not the file's.
+    pub(crate) fn has_filters(&self, file: u64) -> bool {
+        self.recipes.get(&file).is_some_and(|r| r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))))
+    }
+
+    /// The file's filters with the file they are on (`name`, and its outputs), as a filters file keeps it.
+    pub(crate) fn made_on(&self, file: &FileId, name: &str, info: &ImageInfo, frames: usize) -> Option<MadeOn> {
+        let r = self.recipes.get(&file.key)?;
+        let disk = self.disk_for(file, info, frames, r.graph());
+        MadeOn::of(r, name, &r.graph().shapes(&disk, Some(file)))
+    }
+
+    /// What kind of file this is, from what it gives.
+    fn kind_of_file(&self, file: &FileId, info: &ImageInfo, frames: usize) -> FileKind {
+        let (graph, first) = Graph::of_file(FileSpec::Follow);
+        let disk = self.disk_for(file, info, frames, &graph);
+        FileKind::of_outputs(graph.shapes(&disk, Some(file)).iter().filter(|s| s.0.node == first).map(|s| s.1.kind))
+    }
+
+    /// Puts filters read from a filters file on the file in the place of what it has, fitted as
+    /// browsing fits a graph ([`Recipe::carried`]); the picture, the canvas and the selection go
+    /// to it. Gives the boxes switched off because the file can't run them. A refusal, with the
+    /// words for it, leaves the file as it was.
+    pub(crate) fn load_filters(&mut self, recipe: Recipe, to: &FileId, info: &ImageInfo, frames: usize, parked: &HashSet<BoxId>) -> Result<Vec<BoxId>, String> {
+        if !recipe.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))) {
+            return Err("No filters in this file".to_string());
+        }
+        if let Some(made) = recipe.made_on().filter(|m| m.kind != self.kind_of_file(to, info, frames)) {
+            return Err(made.kind.made_for().to_string());
+        }
+        let now = self.disk_for(to, info, frames, recipe.graph());
+        // Without the file they were made on the settings are taken as they are, and brought into range.
+        let mut old = recipe.made_on_shapes();
+        if old.is_empty() {
+            old = recipe.graph().shapes(&now, Some(to));
+        }
+        let carried = recipe.carried(&now, Some(to), &old, parked);
+        self.recipes.insert(to.key, carried.recipe);
+        self.know_channels(to.key, &info.channels);
+        if let Some(r) = self.recipes.get(&to.key) {
+            if self.selection().iter().any(|id| *id != super::ORIGINAL && r.graph().node(BoxId(*id)).is_none()) {
+                self.deselect();
+            }
+        }
+        self.canvas.fit(to.key);
+        self.dirty = true;
+        Ok(carried.parked)
     }
 
     /// A channel's output of its file's box, from the channel's number. The one place a number
@@ -267,12 +318,14 @@ impl LayerPanel {
         }
         // Two compared: each of the two, and their difference, from a Compare box added to this copy of the graph.
         let pair = self.second.as_ref().and_then(|_| self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k)).and_then(|s| self.asking(s)).and_then(|a| self.pair_in(&a).map(|p| (p.clone(), a.same_size(&p.0, &p.1))));
-        let pair_choices = pair.as_ref().map(|((first, second), _)| vec![(name_of(first), first.clone()), (name_of(second), second.clone())]);
+        // A third and fourth beside them are offered too, before the difference.
+        let more = self.source.as_ref().and_then(|s| self.asking(s)).map_or_else(Vec::new, |a| self.more_in(&a));
+        let pair_choices = pair.as_ref().map(|((first, second), _)| [first, second].into_iter().chain(&more).map(|o| (name_of(o), o.clone())).collect::<Vec<_>>());
         let mut graph = graph;
         if let (Some(((first, second), same_size)), Some(found)) = (pair, pair_choices) {
             choices = found;
             shown = 1;
-            if let (true, Some(def)) = (same_size, self.boxes.defs.iter().find(|d| d.compares().is_some())) {
+            if let (true, Some(def)) = (same_size && more.is_empty(), self.boxes.defs.iter().find(|d| d.compares().is_some())) {
                 let node = Node::new(What::Box(def.clone()), Vec::new());
                 let out = OutRef { node: node.id, output: def.leaves_by(&node.v) };
                 let id = node.id;
@@ -630,6 +683,32 @@ impl LayerPanel {
         if let Some(end) = r.graph().end_through(id, &prefer) {
             leave_by_choice(r, &end, id);
         }
+    }
+
+    /// Gives a box anywhere in the file's graph another definition (a filter another model), as one
+    /// change: it keeps its place and wires, and its settings are fitted ([`Recipe::set_def`]); `set`
+    /// (setting, value) are then put on it. The box leaves by the output its settings choose.
+    pub(crate) fn set_box_def(&mut self, file: u64, id: u64, def: Arc<dyn BoxDef>, set: &[(usize, Value)]) {
+        let prefer = self.line_boxes(file);
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let id = BoxId(id);
+        if !r.graph().node(id).is_some_and(|n| matches!(n.what, What::Box(_))) {
+            return;
+        }
+        r.edit(|g| {
+            g.set_def(id, def);
+            let mut v = g.node(id).map(|n| n.v.clone()).unwrap_or_default();
+            for (i, x) in set {
+                if let Some(p) = v.get_mut(*i) {
+                    *p = x.clone();
+                }
+            }
+            g.set(id, v);
+        });
+        if let Some(end) = r.graph().end_through(id, &prefer) {
+            leave_by_choice(r, &end, id);
+        }
+        self.dirty = true;
     }
 
     /// Gives a box anywhere in the file's graph a label (`Node::label`).
@@ -1138,6 +1217,40 @@ mod tests {
     }
 
     #[test]
+    fn a_noise2void_box_given_a_model_keeps_its_place_wires_and_settings_and_a_deconvolving_one_has_an_output() {
+        use fsb_engine::n2v::filter::{Model, Noise2Void};
+        let mut p = panel();
+        let k = (1, 0);
+        p.replace_list(k, vec![layer(&p, "gaussian"), layer(&p, "noise2void"), layer(&p, "median")]);
+        let id = p.as_layers(k)[1].id;
+        p.move_box(1, id, [30.0, 40.0]);
+        let flips = Value::Choice(1);
+        p.set_param(k, id, 0, flips.clone());
+        let wires = p.recipe(1).unwrap().graph().wires().len();
+        let ids_before: Vec<u64> = p.as_layers(k).iter().map(|l| l.id).collect();
+        let model = |deco: bool| Model::new("m".into(), Vec::new(), serde_json::json!({"settings": {"deco": deco}, "steps_done": 3 + deco as u64}));
+        let (stamp, boxes) = (p.recipe(1).unwrap().stamp(), p.recipe(1).unwrap().graph().nodes().len());
+        p.set_box_def(1, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model(true))))), &[]);
+        let r = p.recipe(1).unwrap();
+        assert_ne!(r.stamp(), stamp);
+        let n = r.graph().node(BoxId(id)).unwrap();
+        assert_eq!((n.pos, r.graph().wires().len(), r.graph().nodes().len()), ([30.0, 40.0], wires, boxes));
+        assert_eq!(n.v, vec![flips.clone(), Value::Choice(0)]);
+        assert_eq!(p.as_layers(k).iter().map(|l| l.id).collect::<Vec<_>>(), ids_before);
+        assert_eq!(p.as_layers(k)[1].filter.model().unwrap().steps_done(), 4);
+        // A plain model drops Output; the view's flips and output can go with a model.
+        p.set_box_def(1, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model(false))))), &[(0, Value::Choice(0)), (1, Value::Choice(1))]);
+        assert_eq!(p.recipe(1).unwrap().graph().node(BoxId(id)).unwrap().v, vec![Value::Choice(0)]);
+        p.set_box_def(1, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model(true))))), &[(1, Value::Choice(1))]);
+        assert_eq!(p.recipe(1).unwrap().graph().node(BoxId(id)).unwrap().v, vec![Value::Choice(0), Value::Choice(1)]);
+        // A box that is not there, or a file that is not: nothing happens.
+        let stamp = p.recipe(1).unwrap().stamp();
+        p.set_box_def(1, 999, Arc::new(FilterBox(Arc::new(Noise2Void::default()))), &[]);
+        p.set_box_def(2, id, Arc::new(FilterBox(Arc::new(Noise2Void::default()))), &[]);
+        assert_eq!(p.recipe(1).unwrap().stamp(), stamp);
+    }
+
+    #[test]
     fn a_line_put_back_keeps_its_boxes_numbers_and_every_boxs_place() {
         let mut p = panel();
         let (a, b) = ((1, 0), (1, 1));
@@ -1420,6 +1533,36 @@ mod tests {
         assert_eq!(r.ends().iter().map(|e| (e.channel.clone(), e.out.clone())).collect::<Vec<_>>(), before, "settling again changes nothing");
         // The channel numbers are the picker's: the keys never change.
         assert_eq!(p.channel_keys(1), ["HAADF", "BF"]);
+    }
+
+    #[test]
+    fn what_is_wired_into_a_box_is_its_own_image_and_not_the_files() {
+        use crate::filters::feed::Feed;
+        use fsb_engine::task::Stop;
+        let mut j = Joined::new();
+        // The Median reads the Bin's result, which is smaller than the file's image.
+        let Feed::Wired(binned) = j.p.feed_of(1, BoxId(j.median)) else { panic!("not wired to a box") };
+        assert!(binned.info.w < 8 && binned.info.h <= 6);
+        // The Bin reads the Gaussian's result, at the file's size.
+        let Feed::Wired(w) = j.p.feed_of(1, BoxId(j.bin)) else { panic!("not wired to a box") };
+        assert_eq!((w.info.w, w.info.h, w.frames), (8, 6, 1));
+        assert_ne!(binned.name, w.name);
+        // A chain from the file's channel on screen: the box after the first reads the first's result, whose pixels come out.
+        let layers = [layer(&j.p, "gaussian"), layer(&j.p, "bin"), layer(&j.p, "median")];
+        let ids = [layers[0].id, layers[1].id, layers[2].id];
+        let r = j.p.recipes.get_mut(&1).unwrap();
+        let file = file_box(r).unwrap();
+        r.edit(|g| g.add_chain(OutRef::new(file, "HAADF"), &layers));
+        let Feed::Wired(after_gaussian) = j.p.feed_of(1, BoxId(ids[1])) else { panic!("not wired to a box") };
+        assert_eq!(after_gaussian.frame(0, &Stop::never()).unwrap().len(), 48);
+        let Feed::Wired(after_bin) = j.p.feed_of(1, BoxId(ids[2])) else { panic!("not wired to a box") };
+        assert_eq!(after_bin.frame(0, &Stop::never()).unwrap().len(), after_bin.info.w * after_bin.info.h);
+        assert!(after_bin.info.w < 8);
+        // A box wired to the file's channel on screen takes the file's own image.
+        assert!(matches!(j.p.feed_of(1, BoxId(ids[0])), Feed::Own));
+        // Another file's box, or one that is not there: nothing.
+        assert!(matches!(j.p.feed_of(2, BoxId(ids[0])), Feed::Nothing));
+        assert!(matches!(j.p.feed_of(1, BoxId(u64::MAX)), Feed::Nothing));
     }
 
     #[test]
@@ -1795,8 +1938,14 @@ mod tests {
         assert_eq!(s.line_end, j.out(j.median));
         // Of two sizes (a Bin between them): the two, and no difference.
         j.p.set_selection(vec![j.gaussian]);
+        j.p.unpick();
         j.p.pick_second(j.out(j.median));
         assert_eq!(j.p.save_choices(k, &[], true).choices.len(), 2);
+        // A third beside them is offered by its name too, and there is no difference of three.
+        j.p.pick_second(j.maths.clone());
+        let three = j.p.save_choices(k, &[], false);
+        assert_eq!(three.choices.len(), 3);
+        assert_eq!(three.choices[2].1, j.maths);
     }
 
     #[test]
@@ -1972,5 +2121,123 @@ mod tests {
             draw_settings(&mut j.p, &ctx, id, vec![e]);
         }
         assert!(wire(&j)[2].num().is_nan());
+    }
+
+    /// A file's filters as a filters file holds them: a Flatten with a ball radius of 1 nm, a Patch-PCA
+    /// at its Auto patch size, and a Mix of the two channels, on a 64 by 48 file of 0.1 nm pixels.
+    fn saved_filters(p: &mut LayerPanel) -> (String, ImageInfo) {
+        use fsb_engine::graph::Mix;
+        let info = two_channel_file(p, &["HAADF", "BF"]);
+        let info = ImageInfo { w: 64, h: 48, ..info };
+        p.begin_list((1, 0));
+        let mut flatten = Layer::new(p.reg.get("flatten").unwrap(), &info);
+        flatten.params[0] = Value::Choice(3);
+        flatten.params[3] = Value::Num(1.0);
+        let patch = Layer::new(p.reg.get("patch_pca").unwrap(), &info);
+        assert!(patch.params[0].num().is_nan(), "Auto");
+        p.add_row((1, 0), flatten);
+        p.add_row((1, 0), patch);
+        let mix = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(0)]);
+        let mix_id = mix.id;
+        p.recipes.get_mut(&1).unwrap().edit(|g| {
+            let file = g.nodes().iter().find(|n| matches!(n.what, What::File(_))).unwrap().id;
+            g.add(mix);
+            for key in ["HAADF", "BF"] {
+                g.connect(OutRef::new(file, key), DataKind::Image, InRef { node: mix_id, input: Mix::IN }).unwrap();
+            }
+        });
+        let file = FileId { key: 1, path: PathBuf::from("a.emd"), version: 0 };
+        let made = p.made_on(&file, "a.emd", &info, 1);
+        assert!(made.is_some());
+        (serde_json::to_string(&crate::filters::saved::filters_json(p.recipe(1).unwrap(), made.as_ref())).unwrap(), info)
+    }
+
+    fn radius(p: &LayerPanel, file: u64) -> f64 {
+        let n = p.recipe(file).unwrap().graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.id() == "flatten"))).unwrap();
+        n.v[3].num()
+    }
+
+    fn read_filters(text: &str, info: &ImageInfo) -> Recipe {
+        crate::filters::saved::filters_from(text, info, "HAADF", (None, None)).unwrap()
+    }
+
+    #[test]
+    fn loaded_filters_replace_what_the_file_has_and_find_their_channels_by_name_then_place_then_are_left_broken() {
+        let mut p = panel();
+        let (text, info) = saved_filters(&mut p);
+        let to = |key: u64| FileId { key, path: PathBuf::from(format!("{key}.emd")), version: 0 };
+        let finer = |channels: &[&str]| ImageInfo { w: 128, h: 96, scale: Some(0.05), channels: channels.iter().map(|c| c.to_string()).collect(), ..info.clone() };
+        // A file with a Gaussian of its own and its channels the other way round.
+        let two = finer(&["BF", "HAADF"]);
+        p.know_channels(2, &two.channels);
+        p.begin_list((2, 0));
+        let had = p.add_row((2, 0), layer(&p, "gaussian"));
+        let before = p.recipe(2).unwrap().clone();
+        assert!(p.load_filters(read_filters(&text, &info), &to(2), &two, 1, &HashSet::new()).unwrap().is_empty());
+        let r = p.recipe(2).unwrap();
+        assert!(r.graph().node(BoxId(had)).is_none() && r.fingerprint() != before.fingerprint(), "replaced, not added to");
+        assert!(p.is_graph(2));
+        assert_eq!(mix_sources(&p, 2), ["HAADF", "BF"], "by name");
+        // The same length in nm on pixels half the size; Auto is Auto.
+        assert_eq!(radius(&p, 2), 1.0);
+        let patch = r.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.id() == "patch_pca"))).unwrap();
+        assert!(patch.v[0].num().is_nan());
+        // What Undo does to bring back what was there.
+        let loaded = r.clone();
+        p.set_recipe(2, before.clone());
+        assert_eq!(p.recipe(2).unwrap().fingerprint_of_work(), before.fingerprint_of_work());
+        assert_ne!(loaded.fingerprint_of_work(), before.fingerprint_of_work());
+        // Names that are not there: the channels in the same places.
+        let other = finer(&["A", "B"]);
+        p.know_channels(3, &other.channels);
+        p.load_filters(read_filters(&text, &info), &to(3), &other, 1, &HashSet::new()).unwrap();
+        assert_eq!(mix_sources(&p, 3), ["A", "B"], "by place");
+        // A file with one channel: the wire from the second is left broken, named by its channel.
+        let one = finer(&["HAADF"]);
+        p.know_channels(4, &one.channels);
+        p.load_filters(read_filters(&text, &info), &to(4), &one, 1, &HashSet::new()).unwrap();
+        assert_eq!(mix_sources(&p, 4), ["HAADF", "BF"]);
+    }
+
+    #[test]
+    fn loaded_filters_with_no_file_they_were_made_on_are_brought_into_range() {
+        let mut p = panel();
+        let (text, info) = saved_filters(&mut p);
+        let mut j: serde_json::Value = serde_json::from_str(&text).unwrap();
+        j.as_object_mut().unwrap().remove("made_on");
+        let at = j["boxes"].as_array().unwrap().iter().position(|b| b["id"] == serde_json::json!("flatten")).unwrap();
+        j["boxes"][at]["settings"]["ball_radius"] = serde_json::json!(100.0);
+        let to = FileId { key: 2, path: PathBuf::from("2.emd"), version: 0 };
+        p.know_channels(2, &info.channels);
+        p.load_filters(read_filters(&j.to_string(), &info), &to, &info, 1, &HashSet::new()).unwrap();
+        // The most a 64 by 48 file of 0.1 nm pixels takes: half its short side.
+        assert!((radius(&p, 2) - 2.4).abs() < 1e-9, "{}", radius(&p, 2));
+        assert_eq!(mix_sources(&p, 2), ["HAADF", "BF"]);
+    }
+
+    #[test]
+    fn filters_made_on_another_kind_of_file_or_with_no_filters_are_refused_and_the_file_stays_as_it_was() {
+        let mut p = panel();
+        let (text, info) = saved_filters(&mut p);
+        let to = FileId { key: 2, path: PathBuf::from("2.emd"), version: 0 };
+        p.know_channels(2, &info.channels);
+        p.begin_list((2, 0));
+        p.add_row((2, 0), layer(&p, "gaussian"));
+        let before = p.recipe(2).unwrap().fingerprint();
+        let mut j: serde_json::Value = serde_json::from_str(&text).unwrap();
+        j["made_on"]["kind"] = serde_json::json!("4d");
+        let refused = p.load_filters(read_filters(&j.to_string(), &info), &to, &info, 1, &HashSet::new());
+        assert_eq!(refused.err().as_deref(), Some("Made for a 4D file"));
+        assert_eq!(p.recipe(2).unwrap().fingerprint(), before);
+        // No filters in it.
+        let empty = Recipe::new(Graph::of_file(FileSpec::Follow).0).to_filters_json(&fsb_engine::graph::Hooks::plain(), "x", None);
+        let refused = p.load_filters(read_filters(&empty.to_string(), &info), &to, &info, 1, &HashSet::new());
+        assert_eq!(refused.err().as_deref(), Some("No filters in this file"));
+        assert_eq!(p.recipe(2).unwrap().fingerprint(), before);
+        // Newer, and not filters: refused as it is read.
+        j["graph_version"] = serde_json::json!(99);
+        assert_eq!(crate::filters::saved::filters_from(&j.to_string(), &info, "HAADF", (None, None)).err().unwrap().to_string(), "Saved by a newer version");
+        assert_eq!(crate::filters::saved::filters_from("[1, 2", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
+        assert_eq!(crate::filters::saved::filters_from("{\"a\": 1}", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
     }
 }

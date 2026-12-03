@@ -243,9 +243,7 @@ impl App {
             self.layers.set_open(k.0, id, !now);
         }
         if let Some(id) = deleted {
-            if self.layers.second.as_ref().is_some_and(|o| o.node.0 == id) {
-                self.layers.second = None;
-            }
+            self.layers.unpick_node(id);
             self.layers.remove_row(k, id);
             let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
             self.layers.set_selection(left);
@@ -258,7 +256,7 @@ impl App {
                 }
             } else {
                 let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
-                self.layers.second = None;
+                self.layers.unpick();
                 self.layers.select_clicked(s);
                 self.layers.anchor = anchor;
             }
@@ -328,7 +326,7 @@ impl App {
                 }
             } else {
                 let now = if selected { Vec::new() } else { vec![ORIGINAL] };
-                self.layers.second = None;
+                self.layers.unpick();
                 self.layers.set_selection(now);
             }
         }
@@ -367,6 +365,9 @@ impl App {
                 }
             }
             let mut t = self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show);
+            if let Some(buttons) = super::filter_ui::of(o.filter.as_ref()).and_then(|x| x.buttons) {
+                buttons(self, ui, &o);
+            }
             // A box on the canvas has no row to hold Run: its settings do.
             if on_box && show == Show::Main && o.filter.slow() {
                 let frames = self.shown.as_ref().map_or(1, |s| s.nframes);

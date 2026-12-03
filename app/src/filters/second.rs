@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use fsb_engine::graph::{DataKind, FileId, FileSpec, Files, Graph, Node, OnDisk, OutputDef, Shape, What};
+use fsb_engine::graph::{BoxId, DataKind, FileId, FileSpec, Files, Graph, Node, OnDisk, OutputDef, Shape, What};
 use fsb_engine::task::{Poll, Task};
 
 use super::LayerPanel;
@@ -26,6 +26,8 @@ const NOT_AN_IMAGE: &str = "Not an image file";
 /// A file being added, and where its box goes on the canvas (None: a place of the window's choosing).
 struct Adding {
     at: Option<[f32; 2]>,
+    /// A second file's box that is to be given this file in place of the one it has.
+    replacing: Option<BoxId>,
     task: Task<Read>,
 }
 
@@ -113,7 +115,7 @@ impl LayerPanel {
             let outs = read_outputs(&path);
             Some((path, outs))
         });
-        self.seconds.adding.push(Adding { at, task });
+        self.seconds.adding.push(Adding { at, replacing: None, task });
     }
 
     /// Asks for a file in a dialog, then as [`LayerPanel::add_file`].
@@ -123,7 +125,21 @@ impl LayerPanel {
             let outs = read_outputs(&p);
             (p, outs)
         }));
-        self.seconds.adding.push(Adding { at, task });
+        self.seconds.adding.push(Adding { at, replacing: None, task });
+    }
+
+    /// Find file…: asks for a file, which then takes the place of the one a second file's box has.
+    pub(crate) fn find_file_from_dialog(&mut self, ctx: &egui::Context, file: u64, id: BoxId) {
+        let old = self.recipes.get(&file).and_then(|r| r.graph().node(id)).and_then(|n| if let What::File(FileSpec::Fixed(f)) = &n.what { Some(f.path.clone()) } else { None });
+        let mut dialog = rfd::AsyncFileDialog::new().add_filter("Microscope images", &fsb_engine::formats::extensions()).add_filter("All files", &["*"]);
+        if let Some(dir) = old.as_deref().and_then(Path::parent).filter(|d| d.is_dir()).or_else(|| self.source.as_ref().and_then(|s| s.path.parent())) {
+            dialog = dialog.set_directory(dir);
+        }
+        let task = crate::jobs::ask_then(ctx, dialog.pick_file(), |path, _| path.map(|p| {
+            let outs = read_outputs(&p);
+            (p, outs)
+        }));
+        self.seconds.adding.push(Adding { at: None, replacing: Some(id), task });
     }
 
     /// A tile from the browser is being dragged with the pointer here: if that is over the canvas,
@@ -151,14 +167,14 @@ impl LayerPanel {
         self.seconds.adding.retain_mut(|a| match a.task.poll() {
             Poll::Running => true,
             Poll::Done(read) => {
-                done.push((read, a.at));
+                done.push((read, a.at, a.replacing));
                 false
             }
             Poll::Lost => false,
         });
-        for (read, at) in done {
+        for (read, at, replacing) in done {
             if let Some((path, outs)) = read {
-                self.finish_adding(ctx, path, outs, at);
+                self.finish_adding(ctx, path, outs, at, replacing);
             }
         }
         // The file on screen: what it gives besides its images, read on a thread of its own.
@@ -222,7 +238,7 @@ impl LayerPanel {
 
     /// A file that was asked for has been read: its box goes into the graph of the file on screen,
     /// unless it can't be read or holds no image, which the canvas says.
-    fn finish_adding(&mut self, ctx: &egui::Context, path: PathBuf, outs: Outs, at: Option<[f32; 2]>) {
+    fn finish_adding(&mut self, ctx: &egui::Context, path: PathBuf, outs: Outs, at: Option<[f32; 2]>, replacing: Option<BoxId>) {
         let Some(k) = self.source.as_ref().map(|s| (s.id.0, s.id.1)) else { return };
         if !path.exists() {
             return self.canvas.say(ctx, NOT_FOUND);
@@ -233,6 +249,13 @@ impl LayerPanel {
         self.seconds.known.insert(path.clone(), outs);
         self.seconds.version += 1;
         let key = fsb_engine::listing::key_of(&path).unwrap_or(0);
+        if let Some(id) = replacing {
+            // The box keeps its place and wires: one step of Undo puts the old file back.
+            let Some(r) = self.recipes.get_mut(&k.0) else { return };
+            r.edit(|g| g.set_file(id, FileId { key, path, version: 0 }));
+            self.dirty = true;
+            return;
+        }
         let mut node = Node::new(What::File(FileSpec::Fixed(FileId { key, path, version: 0 })), Vec::new());
         if self.open_list(k).is_none() {
             return;
@@ -296,12 +319,12 @@ mod tests {
         std::fs::write(&text, "words").unwrap();
         let mut p = panel();
         // A file that isn't an image, and one that isn't there: said in the strip, nothing added.
-        p.finish_adding(&ctx, text.clone(), read_outputs(&text), None);
+        p.finish_adding(&ctx, text.clone(), read_outputs(&text), None, None);
         assert_eq!((p.canvas.said(), seconds(&p).len()), (Some("Not an image file"), 0));
-        p.finish_adding(&ctx, gone.clone(), Vec::new(), None);
+        p.finish_adding(&ctx, gone.clone(), Vec::new(), None, None);
         assert_eq!((p.canvas.said(), seconds(&p).len()), (Some("File not found"), 0));
         // An image: its box, on its file, where it was dropped, and what it gives is known.
-        p.finish_adding(&ctx, image.clone(), read_outputs(&image), Some([30.0, 40.0]));
+        p.finish_adding(&ctx, image.clone(), read_outputs(&image), Some([30.0, 40.0]), None);
         assert_eq!(seconds(&p), vec![(image.clone(), [30.0, 40.0])]);
         assert!(p.seconds.knows(&image));
         assert!(p.is_graph(1));
@@ -312,6 +335,26 @@ mod tests {
         p.remove_box(1, id.0);
         assert!(seconds(&p).is_empty());
         assert!(p.recipes[&1].graph().nodes().iter().any(|n| matches!(n.what, What::File(FileSpec::Follow))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_file_puts_another_file_in_a_second_file_box_keeping_its_place() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("stem_second_find_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("b.tif");
+        tiff(&image, 16);
+        let mut p = panel();
+        let mut node = Node::new(What::File(FileSpec::Fixed(FileId { key: 5, path: dir.join("gone.tif"), version: 0 })), Vec::new());
+        node.pos = [30.0, 40.0];
+        let id = node.id;
+        p.recipes.get_mut(&1).unwrap().edit(|g| g.add(node));
+        let stamp = p.recipes[&1].stamp();
+        p.finish_adding(&ctx, image.clone(), read_outputs(&image), None, Some(id));
+        assert_eq!(seconds(&p), vec![(image.clone(), [30.0, 40.0])]);
+        assert_ne!(p.recipes[&1].stamp(), stamp);
+        assert!(p.seconds.knows(&image));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -332,7 +375,7 @@ mod tests {
         let outs = read_outputs(&path);
         assert!(!outs.is_empty() && outs.iter().all(|o| o.0.kind == DataKind::FourD));
         let mut p = panel();
-        p.finish_adding(&ctx, path.clone(), outs, Some([10.0, 20.0]));
+        p.finish_adding(&ctx, path.clone(), outs, Some([10.0, 20.0]), None);
         assert_eq!((p.canvas.said(), seconds(&p)), (None, vec![(path.clone(), [10.0, 20.0])]));
         let _ = std::fs::remove_dir_all(&dir);
     }

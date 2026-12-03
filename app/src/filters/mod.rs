@@ -33,11 +33,13 @@ mod graph_face;
 mod pair;
 mod recipes;
 mod results;
-mod rows;
+pub(crate) mod rows;
 mod scan_view;
 mod section;
 mod settings;
 mod step;
+pub(crate) mod places;
+pub(crate) mod feed;
 pub(crate) mod saved;
 #[cfg(feature = "dev")]
 pub(crate) mod graph_script;
@@ -217,6 +219,8 @@ pub struct LayerPanel {
     clip: Option<fsb_engine::graph::Clip>,
     /// The output Ctrl+click picked as the second of a comparison with the one selected.
     second: Option<OutRef>,
+    /// The third and fourth outputs picked with Ctrl.
+    more: Vec<OutRef>,
     /// The Original row is selected: the file's own image is on screen.
     original: bool,
     /// The switch at the top of the Filters section says Graph, not List. One choice for the
@@ -373,6 +377,7 @@ impl LayerPanel {
             edit: None,
             clip: None,
             second: None,
+            more: Vec::new(),
             original: false,
             shifted: false,
             open_areas: Vec::new(),
@@ -547,7 +552,7 @@ impl LayerPanel {
         let changed = ids != self.selection();
         if changed {
             self.before = false;
-            self.second = None;
+            self.unpick();
         }
         self.original = ids == [ORIGINAL];
         if self.original {
@@ -603,7 +608,7 @@ impl LayerPanel {
             if let Some(a) = a.filter(|_| has_pane) {
                 let before = a.input_of(edit)?;
                 let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.lead().clone());
-                return Some(Probe { from_file: a.is_own(&before), before, after });
+                return Some(Probe { from_file: a.is_own(&before), before, after, more: Vec::new() });
             }
         }
         // As layers, a "With" says the level its wire comes from.
@@ -621,7 +626,7 @@ impl LayerPanel {
         let mode = if self.fft_beside() && mode == ViewMode::After { ViewMode::Before } else { mode };
         let (before, after) = probe_for_level(&on, &selected, mode, level)?;
         let a = self.asking(self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file)?)?;
-        Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: a.is_own(a.point(before)) })
+        Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: a.is_own(a.point(before)), more: Vec::new() })
     }
 
     /// A right-click on the FFT deleted a Bragg aperture this frame.
@@ -666,9 +671,9 @@ impl LayerPanel {
         let found = match w {
             Which::Final => return self.display_stats(image),
             Which::Residual | Which::Before => cmp.stats_of(w),
-            Which::After => {
-                let from = if cmp.shared { Which::Before } else { Which::After };
-                cmp.stats_of(from).or_else(|| cmp.stats_of(Which::After))
+            Which::After | Which::Third | Which::Fourth => {
+                let from = if cmp.shared { Which::Before } else { w };
+                cmp.stats_of(from).or_else(|| cmp.stats_of(w))
             }
         };
         found.unwrap_or_else(|| self.image_stats(image))
@@ -1048,7 +1053,7 @@ mod tests {
         /// After `before` and after `after` switched-on rows of the image's list.
         fn probe(p: &LayerPanel, before: usize, after: usize) -> Probe {
             let a = p.asking(p.source.as_ref().unwrap()).unwrap();
-            Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0 }
+            Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: before == 0, more: Vec::new() }
         }
 
         fn add(p: &mut LayerPanel, key: u64, f: Arc<dyn Filter>, params: Option<Vec<Value>>) -> u64 {
@@ -1120,6 +1125,51 @@ mod tests {
             assert_eq!(shows.map(&pr.after, &pr.before, [2.0, 1.0]), Some([4.0, 2.0]));
             // Halves of one size share the view as they always did.
             assert!(shows.split_view(first, &probe(&p, 1, 1), &raw).is_none());
+        }
+
+        #[test]
+        fn a_third_and_fourth_side_by_side_follow_the_first_through_a_bin() {
+            let (mut p, raw) = panel(6);
+            add(&mut p, 6, Arc::new(Bin), None);
+            let shows = p.shows().unwrap();
+            // Before and the fourth are the file's own pixels; the second and third are binned.
+            let mut pr = probe(&p, 0, 1);
+            let (own, binned) = (pr.before.clone(), pr.after.clone());
+            pr.more = vec![binned.clone(), own.clone()];
+            assert_eq!(pr.count(), 4);
+            let (third, fourth) = (shows.frame_info(Which::Third, Some(&pr), &raw), shows.frame_info(Which::Fourth, Some(&pr), &raw));
+            assert_eq!(((third.w, third.h), (fourth.w, fourth.h)), ((4, 3), (8, 6)));
+            let first = crate::picture::pane::PanZoom { zoom: 2.0, center: eframe::egui::vec2(4.0, 2.0), fit: false };
+            let v = shows.follow_view(first, &pr, &raw, Which::Third).unwrap();
+            assert_eq!((v.zoom, v.center), (4.0, eframe::egui::vec2(2.0, 1.0)));
+            assert!(shows.follow_view(first, &pr, &raw, Which::Fourth).is_none(), "the same pixels share the view");
+            // A point is carried to each of the others.
+            assert_eq!(shows.map(pr.out_of(Which::Before).unwrap(), pr.out_of(Which::Third).unwrap(), [4.0, 2.0]), Some([2.0, 1.0]));
+            assert_eq!(shows.map(pr.out_of(Which::Third).unwrap(), pr.out_of(Which::Fourth).unwrap(), [2.0, 1.0]), Some([4.0, 2.0]));
+        }
+
+        #[test]
+        fn a_third_and_fourth_share_the_firsts_contrast_unless_it_is_another_quantity() {
+            use crate::picture::compare::Came;
+            let (mut p, raw) = panel(7);
+            add(&mut p, 7, Arc::new(Bin), None);
+            let came = |key: u64, value: f32| {
+                let info = ImageInfo::of(&raw);
+                let image = Image { data: vec![value; 48].into(), w: 8, h: 6, frames: 1, part: Part::whole(8, 6, 1), info: Arc::new(info.clone()), values: Values::counts() };
+                let stats = Stats { sorted: vec![value], hist: vec![1], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
+                Some(Came { shown: Shown { picture: 0, ask: 0, key, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 }, info })
+            };
+            let mut cmp = Compare::default();
+            let mut pr = probe(&p, 0, 1);
+            pr.from_file = false;
+            pr.more = vec![pr.after.clone(), pr.before.clone()];
+            cmp.set_probe(Some(pr.clone()));
+            cmp.take_with(pr, [came(1, 1.0), came(2, 2.0), None], vec![came(3, 3.0), came(4, 4.0)], false, &raw, 0, 1 << 63);
+            let top = |p: &mut LayerPanel, w: Which, cmp: &Compare| p.stats_for(w, &raw, cmp).sorted[0];
+            cmp.shared = true;
+            assert_eq!([Which::Before, Which::After, Which::Third, Which::Fourth].map(|w| top(&mut p, w, &cmp)), [1.0, 1.0, 1.0, 1.0]);
+            cmp.shared = false;
+            assert_eq!([Which::Before, Which::After, Which::Third, Which::Fourth].map(|w| top(&mut p, w, &cmp)), [1.0, 2.0, 3.0, 4.0]);
         }
 
         #[test]

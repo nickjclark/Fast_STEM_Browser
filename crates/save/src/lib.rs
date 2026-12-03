@@ -30,7 +30,7 @@ pub mod units;
 pub mod video;
 
 pub use error::SaveError;
-pub use hdf5::{Compression, Hdf5Options, SaveReport, SavedGraph, SavedRecipe, read_graphs, read_recipes, save_hdf5};
+pub use hdf5::{Compression, Hdf5Options, SaveReport, SavedFilters, SavedGraph, SavedRecipe, read_filter_records, read_graphs, read_recipes, save_hdf5};
 pub use job::{Job, Progress, Stage};
 pub use meta::{Meta, MetaMap};
 pub use model::{Axis, BlockSource, Element, PixelType, Signal, Source};

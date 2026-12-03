@@ -99,7 +99,7 @@ pub struct State {
 /// The version of the messages this viewer speaks, which the trainer sends in `ready`: kept in step
 /// with the trainer's `PROTOCOL`. A trainer from before (none sent) or after is refused, as its
 /// replies would never be taken.
-const PROTOCOL: u64 = 2;
+const PROTOCOL: u64 = 3;
 const OTHER_TRAINER: &str = "The Noise2Void trainer (n2v_train) is from another version of the viewer: use the one that came with this one";
 
 /// Lines of the trainer's error output kept.
@@ -400,7 +400,7 @@ impl Session {
     }
 
     /// Denoise one image with the trainer's current weights, waiting for the result. `stop` is
-    /// asked every 20 ms; when it says so the wait ends (the trainer finishes on its own).
+    /// asked every 20 ms; when it says so the wait ends and the trainer is told to stop that image.
     pub fn denoise(&self, f: &Frame, output: Option<&str>, average_flips: Option<bool>, stop: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
@@ -436,6 +436,9 @@ impl Session {
                 return Err("The trainer has stopped".into());
             }
             if stop() {
+                drop(st);
+                // Best effort: the trainer drops what it was doing and stays, holding its model.
+                let _ = self.send(json!({"cmd": "cancel", "id": id}), &[]);
                 return Err("Stopped".into());
             }
             st = self.shared.changed.wait_timeout(st, Duration::from_millis(20)).unwrap().0;
@@ -600,6 +603,8 @@ fn take(st: &mut State, m: &Json, bytes: Vec<u8>, pixels: Option<Vec<f32>>) {
         }
         "note" => st.notes.push(text("text")),
         // A denoise request's error answers that request only.
+        // A denoise stopped on request: nobody waits for it by then.
+        "stopped" if m["id"].is_u64() => st.denoise_error = Some((m["id"].as_u64().unwrap_or(0), "Stopped".into())),
         "error" if m["id"].is_u64() => st.denoise_error = Some((m["id"].as_u64().unwrap_or(0), text("text"))),
         "error" => {
             let e = text("text");

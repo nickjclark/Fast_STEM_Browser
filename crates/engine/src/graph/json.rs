@@ -11,18 +11,20 @@ use fsb_save::RecipeValue;
 use serde_json::{Value as Json, json};
 
 use super::def::{Boxes, FilterBox};
+use super::filters_file::{FORMAT, Load, MadeOn};
 use super::graph::{BoxId, FileId, FileSpec, Graph, InRef, Node, OutRef, Recipe, Refused, What};
 use crate::layers::{Filter, ImageInfo, Kind, ParamDef, Params, Registry, Value};
 
-/// The version of the form written; a newer one is refused.
-const VERSION: u64 = 1;
+/// The version of the form written; a newer one is refused. Raised only when a program of the
+/// version before could not read what is written: a new box or setting does not raise it.
+pub(super) const VERSION: u64 = 1;
 
 /// A number as JSON: a finite one as it is, NaN, infinity as text.
-fn num_json(x: f64) -> Json {
+pub(super) fn num_json(x: f64) -> Json {
     if x.is_finite() { json!(x) } else { json!(x.to_string()) }
 }
 
-fn num_from(j: &Json) -> Option<f64> {
+pub(super) fn num_from(j: &Json) -> Option<f64> {
     j.as_f64().or_else(|| j.as_str()?.parse().ok())
 }
 
@@ -109,26 +111,30 @@ fn settings_json(defs: &[ParamDef], v: &Params) -> Json {
     Json::Object(keys_of(defs).into_iter().zip(v).map(|(k, x)| (k, value_json(x))).collect())
 }
 
-/// Settings read by name against `defs`: one the record lacks at its default, one of the wrong
-/// kind an error.
-fn settings_from(j: &Json, defs: &[ParamDef], owner: &str) -> Result<Params, String> {
+/// Settings read by name against `defs`, by an old name (`old`: pairs of old name and name now) where
+/// the name now isn't there: one the record lacks at its default, one of the wrong kind an error.
+fn settings_from(j: &Json, defs: &[ParamDef], owner: &str, old: &[(&'static str, &'static str)]) -> Result<Params, String> {
     keys_of(defs)
         .into_iter()
         .zip(defs)
-        .map(|(key, d)| match j.get(&key) {
+        .map(|(key, d)| match crate::layers::stored_as(&key, old).find_map(|k| j.get(k)) {
             None => Ok(d.default.clone()),
             Some(x) => value_of_kind(x, &d.default).ok_or_else(|| format!("{owner}: \"{key}\" is not the kind of setting it was")),
         })
         .collect()
 }
 
+/// A key as it is now: an old one listed in `old` (pairs of old key and key now) is replaced.
+fn key_now(key: &str, old: &[(&'static str, &'static str)]) -> String {
+    old.iter().find(|o| o.0 == key).map_or(key, |o| o.1).to_string()
+}
+
 /// What the caller supplies to read and write what a box holds that is not a setting (Noise2Void's
 /// model: the engine doesn't know where models are kept), and, for a list from an earlier version,
 /// what it needs to read one.
 pub struct Hooks<'a> {
-    /// A model kept as JSON, or None to write the box without it.
-    pub model_json: &'a dyn Fn(&crate::n2v::filter::Model) -> Option<Json>,
-    /// The filter a kept model makes, or None if it has gone: the box then comes back without it.
+    /// The filter a model's reference (`Filter::model_ref`) makes, or None: the box then comes back
+    /// without a model.
     pub model_from: &'a dyn Fn(&Json) -> Option<Arc<dyn Filter>>,
     /// For a list of filters from an earlier version ([`Recipe::from_json`]): None refuses one.
     pub list: Option<OldList<'a>>,
@@ -142,23 +148,20 @@ pub struct OldList<'a> {
     pub channel: &'a str,
 }
 
-fn no_model_json(_: &crate::n2v::filter::Model) -> Option<Json> {
-    None
-}
 fn no_model_from(_: &Json) -> Option<Arc<dyn Filter>> {
     None
 }
 
 impl Hooks<'static> {
-    /// No models kept, and no earlier list read.
+    /// No model read back, and no earlier list read.
     pub fn plain() -> Hooks<'static> {
-        Hooks { model_json: &no_model_json, model_from: &no_model_from, list: None }
+        Hooks { model_from: &no_model_from, list: None }
     }
 }
 
 impl Recipe {
     /// The recipe as JSON. A box is named by its place in `boxes`.
-    pub fn to_json(&self, hooks: &Hooks) -> Json {
+    pub fn to_json(&self, _hooks: &Hooks) -> Json {
         let g = self.graph();
         let place = |id: BoxId| g.nodes().iter().position(|n| n.id == id);
         let out = |o: &OutRef| place(o.node).map(|b| json!({ "box": b, "output": o.output }));
@@ -171,7 +174,7 @@ impl Recipe {
                     What::File(FileSpec::Fixed(f)) => json!({ "file": { "path": f.path.to_string_lossy(), "key": f.key, "version": f.version } }),
                     What::Box(def) => {
                         let mut j = json!({ "id": def.id(), "on": n.on, "settings": settings_json(&def.params(&[]), &n.v) });
-                        if let Some(m) = def.as_filter().and_then(|f| f.model()).and_then(|m| (hooks.model_json)(&m)) {
+                        if let Some(m) = def.as_filter().and_then(|f| f.model_ref()) {
                             j["model"] = m;
                         }
                         j
@@ -206,18 +209,30 @@ impl Recipe {
     ///
     /// The record of the filters in a saved file (`{"layers": [...]}`) loads as a straight line
     /// from the channel of `hooks.list`.
-    pub fn from_json(j: &Json, boxes: &Boxes, hooks: &Hooks) -> Result<Recipe, String> {
+    ///
+    /// A version above the program's is `Load::Newer`; what is neither a graph, nor a list of
+    /// filters with its version, is `Load::NotFilters`. A graph that holds `made_on` keeps it
+    /// ([`Recipe::made_on`]).
+    pub fn from_json(j: &Json, boxes: &Boxes, hooks: &Hooks) -> Result<Recipe, Load> {
+        if j.get("format").is_some_and(|f| f.as_str() != Some(FORMAT)) {
+            return Err(Load::NotFilters);
+        }
         if j.get("boxes").is_none() && j.get("layers").is_some() {
-            return from_list(j, hooks);
+            return match j.get("recipe_version").and_then(Json::as_u64) {
+                None | Some(0) => Err(Load::NotFilters),
+                Some(n) if n > fsb_save::RECIPE_VERSION => Err(Load::Newer),
+                Some(_) => from_list(j, hooks),
+            };
         }
         match j.get("graph_version").and_then(Json::as_u64) {
             Some(VERSION) => {}
-            Some(n) if n > VERSION => return Err(format!("The graph is in a newer format (version {n}, this viewer reads {VERSION})")),
-            _ => return Err("The graph is not readable".to_string()),
+            Some(n) if n > VERSION => return Err(Load::Newer),
+            _ => return Err(Load::NotFilters),
         }
-        let bad = |what: &str| format!("The graph is not readable: {what}");
+        let bad = |what: &str| Load::Bad(format!("The graph is not readable: {what}"));
         let mut g = Graph::default();
         let mut ids: Vec<BoxId> = Vec::new();
+        let mut olds: Vec<&'static [(&'static str, &'static str)]> = Vec::new();
         for b in j["boxes"].as_array().ok_or_else(|| bad("no boxes"))? {
             let what;
             let v;
@@ -231,12 +246,12 @@ impl Recipe {
                 on = true;
             } else {
                 let id = b["id"].as_str().ok_or_else(|| bad("a box with no id"))?;
-                let mut def = boxes.get(id).ok_or_else(|| format!("No box \"{id}\""))?;
-                // A model that has gone: the box comes back without it.
+                let mut def = boxes.get(id).ok_or_else(|| Load::Bad(format!("No filter \"{id}\"")))?;
+                // A model that cannot be read back: the box comes back without it.
                 if let Some(f) = b.get("model").filter(|m| !m.is_null()).and_then(|m| (hooks.model_from)(m)).filter(|f| f.id() == id) {
                     def = Arc::new(FilterBox(f));
                 }
-                let mut params = settings_from(&b["settings"], &def.params(&[]), def.name())?;
+                let mut params = settings_from(&b["settings"], &def.params(&[]), def.name(), def.old_settings())?;
                 if let Some(f) = def.as_filter() {
                     f.upgrade(&mut params);
                 }
@@ -248,19 +263,27 @@ impl Recipe {
             let label = b["label"].as_str().unwrap_or_default().to_string();
             let id = BoxId::fresh();
             ids.push(id);
+            olds.push(match &what {
+                What::Box(def) => def.old_keys(),
+                _ => &[],
+            });
             g.add(Node { id, what, v, on, pos, size, label });
         }
         let id_of = |b: &Json| b.as_u64().and_then(|b| ids.get(b as usize).copied()).ok_or_else(|| bad("a wire or end on a box that isn't there"));
-        let out_of = |o: &Json| Ok::<_, String>(OutRef { node: id_of(&o["box"])?, output: o["output"].as_str().ok_or_else(|| bad("an output with no key"))?.to_string() });
+        let old_of = |b: BoxId| ids.iter().position(|i| *i == b).map_or(&[][..], |p| olds[p]);
+        let out_of = |o: &Json| {
+            let node = id_of(&o["box"])?;
+            Ok::<_, Load>(OutRef { node, output: key_now(o["output"].as_str().ok_or_else(|| bad("an output with no key"))?, old_of(node)) })
+        };
         for w in j["wires"].as_array().map_or(&[][..], Vec::as_slice) {
             let from = out_of(&w["from"])?;
             let to_box = id_of(&w["to"]["box"])?;
-            let key = w["to"]["input"].as_str().ok_or_else(|| bad("a wire with no input"))?;
+            let key = key_now(w["to"]["input"].as_str().ok_or_else(|| bad("a wire with no input"))?, old_of(to_box));
             let def = g.def(to_box).ok_or_else(|| bad("a wire into a file"))?.clone();
-            let input = def.inputs().into_iter().find(|i| i.key == key).ok_or_else(|| format!("{}: no input \"{key}\"", def.name()))?;
-            let v = settings_from(&w["settings"], &input.per_wire, def.name())?;
+            let input = def.inputs().into_iter().find(|i| i.key == key).ok_or_else(|| Load::Bad(format!("{}: no input \"{key}\"", def.name())))?;
+            let v = settings_from(&w["settings"], &input.per_wire, def.name(), def.old_settings())?;
             let to = InRef { node: to_box, input: input.key };
-            g.connect(from, input.kind, to).map_err(|r| if r == Refused::Loop { "The wires make a loop".to_string() } else { bad("a wire that joins nothing") })?;
+            g.connect(from, input.kind, to).map_err(|r| if r == Refused::Loop { Load::Bad("The wires make a loop".to_string()) } else { bad("a wire that joins nothing") })?;
             let place = g.wires_into(to).len() - 1;
             g.set_wire(to, place, v);
         }
@@ -276,15 +299,16 @@ impl Recipe {
             r.fitted.push((id_of(&f["box"])?, keys));
         }
         r.arranged = j["arranged"].as_bool().unwrap_or(false);
+        r.made_on = j.get("made_on").and_then(MadeOn::from_json);
         Ok(r)
     }
 }
 
 /// The record of the filters in a saved file as a line of boxes from a channel of the file the
 /// browser is on, with the list's end as the channel's end.
-fn from_list(j: &Json, hooks: &Hooks) -> Result<Recipe, String> {
-    let list = hooks.list.as_ref().ok_or("A list of filters can only be read for an image")?;
-    let record = fsb_save::Recipe::from_json(j).map_err(|e| e.to_string())?;
+fn from_list(j: &Json, hooks: &Hooks) -> Result<Recipe, Load> {
+    let list = hooks.list.as_ref().ok_or_else(|| Load::Bad("A list of filters can only be read for an image".to_string()))?;
+    let record = fsb_save::Recipe::from_json(j).map_err(|e| Load::Bad(e.to_string()))?;
     let layers = crate::export::layers_of_recipe(&record, list.reg, list.info)?;
     let (g, end) = Graph::of_list(FileSpec::Follow, list.channel, &layers);
     let channel = OutRef::new(g.nodes()[0].id, list.channel);
@@ -295,8 +319,6 @@ fn from_list(j: &Json, hooks: &Hooks) -> Result<Recipe, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
     use crate::graph::{DataKind, Mix};
     use crate::lattice::LatticeKind;
@@ -410,28 +432,31 @@ mod tests {
     }
 
     #[test]
-    fn a_noise2void_comes_back_with_its_model_through_the_hooks() {
+    fn a_noise2void_names_its_model_and_comes_back_with_it_through_the_hooks() {
         let model = Model::new("run 3".into(), crate::n2v::stand_in::model_file(&json!({ "steps_done": 400 })), json!({ "steps_done": 400 }));
+        crate::n2v::filter::set_file(model.uid, PathBuf::from("some/where/run3.safetensors"));
         let mut n2v = layer("noise2void");
         n2v.filter = Arc::new(Noise2Void::with(model.clone()));
         let (g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[n2v]);
         let r = Recipe::new(g);
         let kept = model.clone();
-        let written = AtomicU64::new(0);
-        let write = |m: &Model| {
-            written.fetch_add(1, Ordering::Relaxed);
-            Some(json!({ "name": m.name, "uid": m.uid }))
+        let read_refs = std::sync::Mutex::new(Vec::new());
+        let read = |j: &Json| {
+            read_refs.lock().unwrap().push(j.clone());
+            (j["id"].as_u64() == Some(kept.uid)).then(|| Arc::new(Noise2Void::with(kept.clone())) as Arc<dyn Filter>)
         };
-        let read = |j: &Json| (j["uid"].as_u64() == Some(kept.uid)).then(|| Arc::new(Noise2Void::with(kept.clone())) as Arc<dyn Filter>);
-        let hooks = Hooks { model_json: &write, model_from: &read, list: None };
+        let hooks = Hooks { model_from: &read, list: None };
+        let text = r.to_json(&hooks);
+        let boxed = text["boxes"].as_array().unwrap().iter().find(|b| b["id"] == "noise2void").unwrap();
+        assert_eq!(boxed["model"], json!({ "name": "run3", "id": model.uid, "path": "some/where/run3.safetensors" }));
         let back = round(&r, &hooks);
-        assert_eq!(written.load(Ordering::Relaxed), 1);
+        assert_eq!(read_refs.lock().unwrap().len(), 1);
         assert_eq!(back.fingerprint(), r.fingerprint());
         let f = back.graph().nodes().iter().find_map(|n| if let What::Box(d) = &n.what { d.as_filter().filter(|f| f.model().is_some()) } else { None }).unwrap();
         assert_eq!(f.model().unwrap().name, "run 3");
-        // The model gone: the box comes back without it.
+        // The model gone: the box comes back without it, and says nothing but what the hook gives.
         let gone = |_: &Json| None;
-        let back = round(&r, &Hooks { model_json: &write, model_from: &gone, list: None });
+        let back = round(&r, &Hooks { model_from: &gone, list: None });
         assert!(back.graph().nodes().iter().all(|n| !matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.model().is_some()))));
     }
 
@@ -444,12 +469,12 @@ mod tests {
 
         let mut unknown = good.clone();
         unknown["boxes"][1]["id"] = json!("no_such_box");
-        assert!(read(&unknown).err().unwrap().contains("no_such_box"));
+        assert!(read(&unknown).err().unwrap().to_string().contains("no_such_box"));
 
         let mut wrong = good.clone();
         let key = wrong["boxes"][1]["settings"].as_object().unwrap().keys().next().unwrap().clone();
         wrong["boxes"][1]["settings"][&key] = json!({ "choice": 1 });
-        assert!(read(&wrong).err().unwrap().contains(&key));
+        assert!(read(&wrong).err().unwrap().to_string().contains(&key));
 
         // A setting the record lacks is its default.
         let mut lacking = good.clone();
@@ -458,15 +483,15 @@ mod tests {
 
         let mut looped = good.clone();
         looped["wires"].as_array_mut().unwrap().push(json!({ "from": { "box": 1, "output": "result" }, "to": { "box": 1, "input": "image" }, "settings": {} }));
-        assert!(read(&looped).err().unwrap().contains("loop"));
+        assert!(read(&looped).err().unwrap().to_string().contains("loop"));
         let (g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[layer("gaussian"), layer("median")]);
         let mut round_about = Recipe::new(g).to_json(&Hooks::plain());
         round_about["wires"].as_array_mut().unwrap().push(json!({ "from": { "box": 2, "output": "result" }, "to": { "box": 1, "input": "image" }, "settings": {} }));
-        assert!(read(&round_about).err().unwrap().contains("loop"));
+        assert!(read(&round_about).err().unwrap().to_string().contains("loop"));
 
         let mut newer = good;
         newer["graph_version"] = json!(VERSION + 1);
-        assert!(read(&newer).err().unwrap().contains("newer"));
+        assert!(read(&newer).err().unwrap().to_string().contains("newer"));
     }
 
     #[test]

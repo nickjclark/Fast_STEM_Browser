@@ -457,6 +457,12 @@ impl ParamDef {
     }
 }
 
+/// The names a setting called `key` may be stored under: its own, then each old name listed for it
+/// in `old` (pairs of old name and name now).
+pub fn stored_as<'a>(key: &'a str, old: &'a [(&'static str, &'static str)]) -> impl Iterator<Item = &'a str> {
+    std::iter::once(key).chain(old.iter().filter(move |o| o.1 == key).map(|o| o.0))
+}
+
 /// Other channels of the same file, at the same resolution and region as the layer's input.
 pub trait Channels: Sync {
     fn get(&self, channel: usize) -> Result<Plane, String>;
@@ -607,6 +613,12 @@ pub trait Filter: Send + Sync {
     /// Settings stored by an earlier version (a saved file's record of its filters, a remembered
     /// list), made into what they mean now.
     fn upgrade(&self, _v: &mut Params) {}
+    /// Names its settings were stored under before, as (old name, the name now): a saved file that
+    /// holds an old name is read as the setting that has the new one. A setting's name is
+    /// permanent; one that is renamed gets its entry here.
+    fn old_keys(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
     /// With these settings, the outputs it has: a box of the graph has one for each, and with
     /// `save_each` Save's "Each output" saves a file for each.
     fn outputs(&self, _v: &Params) -> Option<Outputs> {
@@ -776,6 +788,18 @@ pub trait Filter: Send + Sync {
     }
     /// Noise2Void's model, to keep with the settings remembered between sessions.
     fn model(&self) -> Option<Arc<crate::n2v::filter::Model>> {
+        None
+    }
+    /// It names a file that is not there (a Noise2Void model whose file is gone).
+    fn file_lost(&self) -> bool {
+        false
+    }
+    /// What it says about a result (`Cx::say`) is a warning, not a plain note.
+    fn note_warns(&self) -> bool {
+        false
+    }
+    /// Which model it holds, for a record: its name, number and file (`name`, `id`, `path`).
+    fn model_ref(&self) -> Option<serde_json::Value> {
         None
     }
     /// Slow layers: call `emit` with the current result after each iteration and return when

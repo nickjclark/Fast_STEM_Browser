@@ -26,6 +26,8 @@ pub(crate) enum Command {
     ActualPixels,
     NextChannel,
     KeepLayers,
+    SaveFilters,
+    LoadFilters,
     GraphFace,
     LayoutBrowse,
     LayoutGraph,
@@ -116,6 +118,8 @@ impl Command {
             Command::ActualPixels => "actual pixels",
             Command::NextChannel => "the file's next channel",
             Command::KeepLayers => "keep filters when changing image",
+            Command::SaveFilters => "save this file's filters to a file",
+            Command::LoadFilters => "put the filters of a saved file on this file",
             Command::GraphFace => "switch the Filters between the list and the graph",
             Command::LayoutBrowse => "the browser open, the right column at its usual width, the Filters as a list",
             Command::LayoutGraph => "the browser folded, the right column half the window, the Filters as a graph",
@@ -165,6 +169,8 @@ impl App {
             Command::ActualPixels => "Actual pixels",
             Command::NextChannel => "Next channel",
             Command::KeepLayers => "Keep filters when changing image",
+            Command::SaveFilters => "Save filters…",
+            Command::LoadFilters => "Load filters…",
             Command::GraphFace => "List / Graph",
             Command::LayoutBrowse => "Browse",
             Command::LayoutGraph => "Graph",
@@ -208,6 +214,8 @@ impl App {
         match c {
             Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers | Command::GraphFace | Command::LayoutBrowse | Command::LayoutGraph => true,
             Command::LayoutGraphWindow => cfg!(target_os = "windows"),
+            Command::SaveFilters => self.can_save_filters(),
+            Command::LoadFilters => self.can_load_filters(),
             Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
@@ -248,6 +256,8 @@ impl App {
             Command::ActualPixels => self.zoom_actual(ctx.pixels_per_point()),
             Command::NextChannel => self.next_channel(),
             Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
+            Command::SaveFilters => self.save_filters(),
+            Command::LoadFilters => self.load_filters(),
             Command::GraphFace => self.layers.toggle_graph_face(),
             Command::LayoutBrowse => self.apply_layout(Layout::Browse),
             Command::LayoutGraph => self.apply_layout(Layout::Graph),
@@ -281,7 +291,7 @@ impl App {
             }
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
-            Command::Blink => self.pic.cmp.blink_after = !self.pic.cmp.blink_after,
+            Command::Blink => self.pic.cmp.step_blink(),
         }
     }
 

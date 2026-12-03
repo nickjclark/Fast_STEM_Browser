@@ -302,8 +302,9 @@ the split, and both are on the bar for a filter's Before and After as much as fo
 Original row) and the picture compares the two results, the first one clicked on the left. The
 bar then reads the first box's name, the second's, Difference, Split image, Split FFT, Divider and
 Blink, and the picture opens on Split image. The two can be on one line or on different branches,
-and the file's channel (or Original) can be either. Ctrl+click a third and it takes the place of
-the second; Ctrl+click the second again to go back to one. Two of different sizes are shown side
+and the file's channel (or Original) can be either. Ctrl+click a third and a fourth to see up to
+four side by side, each named; the bar then reads Split image, Split FFT and Blink, which steps
+through all of them. A fifth replaces the fourth, and Ctrl+click one already picked takes it out. Two of different sizes are shown side
 by side with the same place under the pointer, and have no Difference. To see what a run of
 filters did together, select the top one and Ctrl+click the row under the run (or Original). With
 two compared there is no settings bar. Right-click a box and choose **Add Compare** to make a
@@ -1250,8 +1251,9 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   denoise the image twice). It works like any other filter: it runs on the frame on screen
   straight away, always at full size, and a series' frames are all done in the background, as
   for other filters. The first use starts the trainer and loads the model, which takes a few
-  seconds. Its result saves like any other. The filter keeps its model for the session; a saved
-  stack recalls it without the model.
+  seconds. Its result saves like any other. The filter keeps its model for the session; nothing
+  is written unless you press **Save model…** on the filter. With Remember on, a model saved to or
+  loaded from a file comes back from that file, and any other comes back as **Model not saved**.
 - The trainer is a separate program, so a crash on the graphics card can't take the viewer
   down, and Stop frees the card's memory.
 
@@ -1347,7 +1349,7 @@ changed.
 - **List or Graph**, at the top of the section (Ctrl+E switches): the file's filters as a list or as boxes joined by wires. See "The graph".
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the filters on the last image (the
-  stack, or the graph) come back at the next start. A saved stack can't yet be put on another file.
+  stack, or the graph) come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files. A second file or model a filters file uses is looked for beside the filters file, then at its full path, then by name beside the image; a model with no file is written beside the filters file on saving, and **Find file…** on a box that cannot find its file chooses another.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
 the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were

@@ -505,7 +505,10 @@ mod tests {
         let l2 = log.clone();
         set_starter(Some(Box::new(move || Ok(stand_in::logging(0, l2.clone())))));
         let meta = serde_json::json!({"settings": {"deco": false}, "steps_done": 10, "source": "im0.tif"});
-        let model = Model::new("trained on im0.tif".into(), stand_in::model_file(&meta), meta);
+        let model_path = dir.join("im0_n2v.safetensors");
+        std::fs::write(&model_path, stand_in::model_file(&meta)).unwrap();
+        let (bytes, meta) = crate::n2v::n2v_box::read_model_file(&model_path).unwrap();
+        let model = Model::new("im0_n2v".into(), bytes, meta);
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
