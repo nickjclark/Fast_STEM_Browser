@@ -177,6 +177,9 @@ pub struct LayerPanel {
     /// The boxes selected together on the canvas, the one clicked last among them (the picture is
     /// of that one); empty unless there are two or more. Boxes only, the file's included.
     group: Vec<u64>,
+    /// The box whose tool is beside the picture without it being selected (its Edit button was
+    /// pressed): the settings bar and the tools are its, the picture stays on the selection.
+    edit: Option<u64>,
     /// The boxes copied on the canvas, for pasting in this file or another's.
     clip: Option<fsb_engine::graph::Clip>,
     /// The output Ctrl+click picked as the second of a comparison with the one selected.
@@ -311,6 +314,7 @@ impl LayerPanel {
             several: Vec::new(),
             anchor: None,
             group: Vec::new(),
+            edit: None,
             clip: None,
             second: None,
             original: false,
@@ -360,6 +364,19 @@ impl LayerPanel {
     /// The selected layer when it is the only box selected: its settings bar, tools and views.
     pub(crate) fn solo(&self) -> Option<u64> {
         self.selected.filter(|_| self.group.is_empty())
+    }
+
+    /// The box the settings bar and the tools are for: the one whose Edit was pressed, else the
+    /// one selected.
+    pub(crate) fn in_hand(&self) -> Option<u64> {
+        self.edit.or_else(|| self.solo())
+    }
+
+    /// Brings a box's tool beside the picture (or puts it away with None). Until another box or
+    /// row is clicked.
+    pub(crate) fn set_edit(&mut self, id: Option<u64>) {
+        self.edit = id;
+        self.dirty = true;
     }
 
     /// The boxes selected together on the canvas, the last one clicked among them; none when one
@@ -418,6 +435,7 @@ impl LayerPanel {
     pub(crate) fn select_quietly(&mut self, id: u64) {
         self.selected = Some(id);
         self.group.clear();
+        self.edit = None;
         self.open_here(id);
     }
 
@@ -464,6 +482,7 @@ impl LayerPanel {
 
     fn select_ids(&mut self, mut ids: Vec<u64>) {
         self.group.clear();
+        self.edit = None;
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
         }
@@ -517,6 +536,17 @@ impl LayerPanel {
         if let Some(probe) = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s)).and_then(|a| self.pair_probe(&a)) {
             return Some(probe);
         }
+        // The tool of a box that is not the selected one: its input on the FFT beside the picture
+        // of the selection.
+        if let Some(edit) = self.edit.filter(|e| self.solo() != Some(*e)) {
+            let a = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s));
+            let has_pane = self.fft_beside() || self.active_rows().iter().any(|l| l.id == edit && filter_ui::of(l.filter.as_ref()).is_some_and(|x| x.edit.is_some()));
+            if let Some(a) = a.filter(|_| has_pane) {
+                let before = a.input_of(edit)?;
+                let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.lead().clone());
+                return Some(Probe { from_file: a.is_own(&before), before, after });
+            }
+        }
         // As layers, a "With" says the level its wire comes from.
         let layers = self.as_layers(file);
         let sel = self.selection();
@@ -542,7 +572,7 @@ impl LayerPanel {
 
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
-        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return false };
+        let Some(id) = self.edit.or_else(|| self.solo().filter(|_| self.second.is_none())) else { return false };
         self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
     }
 
@@ -665,7 +695,7 @@ impl LayerPanel {
     /// The corners of what the selected layer keeps of its input (a crop, a rotate), in its
     /// input's pixels, if it changes the size and `at`, the version on screen, is its input.
     pub fn kept_outline(&self, at: &ImageInfo) -> Option<Vec<[f64; 2]>> {
-        let id = self.selected?;
+        let id = self.in_hand()?;
         let a = self.asking(self.source.as_ref()?)?;
         // A row switched off has no place among the list's points.
         let out = a.points.iter().find(|o| o.node == BoxId(id))?;

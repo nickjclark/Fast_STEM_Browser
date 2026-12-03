@@ -257,6 +257,7 @@ fn twist_and_mismatch(a: &Object, b: &Object) -> (f64, f64) {
 /// The window's extras for Bragg filtering.
 pub(super) const FILTER_UI: FilterUi = FilterUi {
     id: "bragg",
+    edit: Some("Edit circles"),
     every_frame: Some(App::bragg_follow),
     step: Some(App::bragg_step),
     rows: Some(App::bragg_rows),

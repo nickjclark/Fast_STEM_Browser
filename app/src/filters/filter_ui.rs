@@ -36,13 +36,18 @@ pub(crate) struct FilterUi {
     /// What it draws over an FFT while it is selected, in cycles per image pixel; `pointer` is
     /// where the pointer is over the pane.
     pub fft_marks: Option<fn(&App, Rect, &FftImage, &FftView, Option<Pos2>) -> Option<Marks>>,
+    /// What the button that brings its tool beside the picture says: what it opens.
+    pub edit: Option<&'static str>,
 }
 
 impl FilterUi {
-    pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, open_view: None, input: None, fft_input: None, fft_marks: None };
+    pub(crate) const NONE: FilterUi = FilterUi { id: "", every_frame: None, step: None, rows: None, open_view: None, input: None, fft_input: None, fft_marks: None, edit: None };
 }
 
-const ALL: &[FilterUi] = &[super::bragg_ui::FILTER_UI, super::gpa_ui::FILTER_UI, crate::n2v::n2v_ui::FILTER_UI, super::crop_ui::FILTER_UI];
+/// Rotate's kept rectangle is drawn over its input.
+const ROTATE_UI: FilterUi = FilterUi { id: "rotate", edit: Some("Edit rectangle"), ..FilterUi::NONE };
+
+const ALL: &[FilterUi] = &[super::bragg_ui::FILTER_UI, super::gpa_ui::FILTER_UI, crate::n2v::n2v_ui::FILTER_UI, super::crop_ui::FILTER_UI, ROTATE_UI];
 
 /// Every filter's window extras.
 pub(crate) fn all() -> &'static [FilterUi] {
