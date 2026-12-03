@@ -316,6 +316,7 @@ impl<'a> Walk<'a> {
             Runs::WithRequest => self.work(node, def, o, at),
             Runs::OnRun if self.inline => self.work(node, def, o, at),
             Runs::OnRun if kind == Frames::Each => self.ran(node, def, o, at),
+            Runs::OnRun if kind == (Frames::Series { all_at_once: true }) => self.ran_whole(node, def, o),
             Runs::OnRun => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
             Runs::Background if self.inline => self.work(node, def, o, at),
             Runs::Background if kind == Frames::Each => self.background(node, def, o, at),
@@ -363,6 +364,49 @@ impl<'a> Walk<'a> {
             starter(ReadStart { req: req.clone(), name, owner: o.node, file: file.clone(), output: o.output.clone(), kind, read, scan, step });
         }
         Err(Miss::Absent(Absent::Working))
+    }
+
+    /// What the run of a box that runs on Run and makes every frame of its outputs at once has
+    /// made, or if it has not been run, what its main input brings where that is an output of the
+    /// same kind. The whole of it is kept under the run's one name, and what is given is the frame
+    /// asked for, a part of it.
+    fn ran_whole(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef) -> Result<Got, Cancelled> {
+        let key = self.names.base(node, def, Level::Full);
+        let (latest, revision) = {
+            let jobs = self.sh.jobs.lock().unwrap();
+            let job = jobs.get(&node.id).filter(|j| j.key == key && !j.latest.is_empty());
+            (job.and_then(|j| j.latest.iter().find(|l| l.0 == o.output).map(|l| l.1.clone())), job.map_or(0, |j| j.revision))
+        };
+        // A newer result arrived after the names were worked out: its arrival starts a new pass.
+        if revision != self.runs.get(&node.id).filter(|r| r.key == key).map_or(0, |r| r.revision) {
+            return Err(Cancelled);
+        }
+        let whole = match latest {
+            Some(d) => d,
+            None => {
+                let Some(main) = def.main_input() else { return Ok(Err(Miss::Absent(Absent::NotRun))) };
+                let Some(from) = self.req.wired(node, def, main) else { return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id }))) };
+                let d = match self.get(&from)? {
+                    Ok(d) => d,
+                    Err(m) => return Ok(Err(Miss::Absent(m.read_by(node.id, from.node)))),
+                };
+                let feeds = self.req.feeds(node, def, &|o| self.req.shape(o).cloned());
+                if def.outputs(&node.v, &feeds).iter().find(|x| x.key == o.output).map(|x| x.kind) != Some(d.kind()) {
+                    return Ok(Err(Miss::Absent(Absent::NotRun)));
+                }
+                d
+            }
+        };
+        let run_full = self.names.stored(o, Level::Full);
+        self.sh.cache.lock().unwrap().put(run_full, whole.clone(), node.id);
+        let d = framed(whole, self.frame.min(self.req.frames_of(o) - 1));
+        if self.lv == Level::Full {
+            return Ok(Ok(d));
+        }
+        let d = derive(&d, self.lv);
+        let at = self.names.name(o, self.lv);
+        self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
+        Ok(Ok(d))
     }
 
     /// What a box that has not been run gives: what its main input brings, or nothing.

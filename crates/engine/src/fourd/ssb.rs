@@ -654,7 +654,7 @@ fn fft2_complex(d: &mut [Complex<f32>], h: usize, w: usize, row: &dyn rustfft::F
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -675,7 +675,7 @@ mod tests {
     /// A weak phase object scanned with a disc-aperture probe: the pattern at each position is
     /// |FFT(probe x object)|^2 over a 32 x 32 window. The probe's disc has a radius of 8 pattern
     /// pixels; with a wavelength of 1 and a scan step of 1, its semi-angle is 8 / 32.
-    fn simulated() -> (Held, Vec<f32>, Optics) {
+    pub(crate) fn simulated() -> (Held, Vec<f32>, Optics) {
         simulated_with(&plain())
     }
 
