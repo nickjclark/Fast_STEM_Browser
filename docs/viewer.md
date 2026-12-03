@@ -378,7 +378,14 @@ frame's comparison was worked out only once it was on screen.
 - **Several channels in one file** (Velox detectors, EDS element maps, DM files with several
   images): the browser marks the file "4 ch", the tools bar has a channel list, and Image › Next
   channel steps through them. Info's full view lists every channel and marks the one shown.
-  Patch-PCA can denoise all channels together (Channels: All together), and Channel mix makes one
+  The list also holds the file's **4D scan** and each of its spectrum images (**EELS low-loss**,
+  **EELS core-loss**, **EDS**), after the images, once the file has been read. Picking one gives
+  it a first box if nothing reads it yet, a virtual detector for a scan or an energy window for a
+  spectrum image, and shows that box's image; the bottom row of the list is named by the scan or
+  spectrum image. The picture area takes its view from what is shown: the 4D view for the picture
+  of a scan, the spectrum view for the picture of a spectrum image, and none for an image made of
+  other images. Whatever the file is working on (reading patterns, a run) is listed over the
+  picture in every view. Patch-PCA can denoise all channels together (Channels: All together), and Channel mix makes one
   image from weighted channels. Filters belong to one file and channel; saving with filters saves
   one channel.
 - **Spectrum images** (Velox EELS and EDS, DM EELS): the browser marks a file holding them "EELS"

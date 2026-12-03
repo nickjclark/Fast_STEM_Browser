@@ -446,7 +446,8 @@ impl LayerPanel {
         let mut wanted = Vec::new();
         for n in g.nodes().iter().filter(|n| n.size != 0) {
             let outs: Vec<OutRef> = if matches!(n.what, What::File(_)) {
-                let mut wired: Vec<OutRef> = shapes.iter().map(|s| &s.0).filter(|o| o.node == n.id && o.output != REMOVED && g.wires().iter().any(|w| w.from == **o)).cloned().collect();
+                // A scan or a spectrum image has no small picture: the box that reads it has.
+                let mut wired: Vec<OutRef> = shapes.iter().map(|s| &s.0).filter(|o| o.node == n.id && o.output != REMOVED && !self.is_extra(a.src.id.0, o) && g.wires().iter().any(|w| w.from == **o)).cloned().collect();
                 if a.own.node == n.id && !wired.contains(&a.own) {
                     wired.push(a.own.clone());
                 }
