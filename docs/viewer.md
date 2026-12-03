@@ -775,7 +775,9 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
 ### Videos with filters
 
 When a video has filters switched on, the whole video is processed in the background (not with
-a crop, bin or rotate on: then each frame is worked out as it is shown).
+a crop, bin or rotate on: then each frame is worked out as it is shown). This holds for a graph
+too: the run is of the box on screen, with as many frames as that box has, so a Frames box in the
+line gives a shorter run.
 - **Order.** It starts at the frame on screen and works outward, favouring the frames ahead.
 - **Watching.** Scrolling and playback run through finished frames. They wait at the edge of what
   is ready, so the picture never switches between processed and original frames.
@@ -796,7 +798,7 @@ a crop, bin or rotate on: then each frame is worked out as it is shown).
 - **Keeping the window smooth.** The work runs on at most half the cores, at the lowest priority on
   Windows.
 - **Memory.** Finished frames use at most 4 GB or a quarter of the RAM, whichever is smaller,
-  counting the versions a comparison keeps. If the whole video doesn't fit, the frames around the
+  counting the versions a comparison keeps and the frames read ahead from the file's other channels. If the whole video doesn't fit, the frames around the
   current position are kept, and the frame counter and Filters section say how many.
 
 ### Saving
@@ -1311,6 +1313,11 @@ changed.
     press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
     feeds it. **Add** lists every box under its group, with a search line: type `med` and press
     Enter for Median. The box goes at the end of the selected box's line, as the Filters menu's do.
+  - **Frames.** Under **Series** in the Add menu, for a series. **First** and **Last** (counted
+    from 1) give those frames as a shorter series; the same number gives that one frame as an
+    image, which stays put while you step through the series. Last can't go below First: the
+    one you didn't move follows. Two Frames boxes off one series give two frames, or two groups,
+    to wire to different boxes. Wired from a single image it gives that image.
   - **Adding on the canvas.** Right-click empty canvas for the same menu; the box arrives where
     you clicked. Let go of a wire from an output on empty canvas for the menu of boxes that take
     what the wire carries; the one you choose arrives wired from it, with its first input where

@@ -373,16 +373,19 @@ impl LayerPanel {
         Some(self.asking(src)?.whole())
     }
 
-    /// The background video run of this image's list: the list's end on each of the first
-    /// `frames` frames, with the frames the window holds of the channel (`series`) handed over
-    /// and the file's other channels read from it a batch at a time.
+    /// The background video run of this image's list: the list's end on each of its frames (as
+    /// many as the end will have, else `frames`), with the frames the window holds of the channel
+    /// on screen (`series`) handed over and the file's other channels read from it a batch at a
+    /// time, the batches counted in the run's memory.
     pub(super) fn video_job(&self, src: &Arc<Source>, series: Arc<Vec<f32>>, frames: usize) -> Option<VideoJob> {
         let a = self.asking(src)?;
         let keys = self.channel_keys(src.id.0);
         let mut disk = OnDisk::new().reading_ahead();
         tell_channels(&mut disk, &a.file, keys, src, &self.siblings);
         disk.hold_series(&a.file, keys.get(src.id.1)?, src.plane.w, src.plane.h, series);
-        Some(VideoJob { graph: a.graph.clone(), files: Arc::new(disk), file: a.file.clone(), out: a.points.last()?.clone(), frames })
+        let out = a.points.last()?.clone();
+        let frames = a.shapes().iter().find(|s| s.0 == out).and_then(|s| if let Shape::Image { frames, .. } = &s.2 { Some(*frames) } else { None }).unwrap_or(frames);
+        Some(VideoJob { graph: a.graph.clone(), files: Arc::new(disk), file: a.file.clone(), out, frames })
     }
 
     /// Asks the engine for this image's list and, with a comparison on, its two points and their
@@ -728,10 +731,9 @@ mod tests {
     }
 
     #[test]
-    fn a_list_from_a_join_is_not_worked_out_as_a_video() {
+    fn a_list_from_a_join_is_worked_out_as_a_video_like_one_from_the_files_own_channel() {
         let (p, src, ..) = joined();
-        assert!(!p.runs_as_video((1, 1), &p.as_layers((1, 1))));
-        // Whereas the same filter from the file's own channel is.
+        assert!(p.runs_as_video((1, 1), &p.as_layers((1, 1))));
         let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
         q.know_channels(1, &src.info.channels);
         q.add_row((1, 1), Layer::new(q.reg.get("gaussian").unwrap(), &src.info));

@@ -73,6 +73,15 @@ fn row_at(g: &Graph, id: BoxId) -> Option<Row> {
     Some(Row { id: node.id.0, filter: filter.clone(), params: node.v.clone(), on: node.on, with })
 }
 
+/// A box's new settings after the box has brought them into line with each other (Last never
+/// below First).
+fn tidied(g: &Graph, id: BoxId, new: Params) -> Params {
+    match g.node(id) {
+        Some(Node { what: What::Box(def), v, .. }) => def.tidy_settings(v, &new),
+        _ => new,
+    }
+}
+
 /// The rows of the list ending at `end`, bottom first.
 fn rows_to(g: &Graph, end: &OutRef) -> Vec<Row> {
     g.route(end).rows.into_iter().filter_map(|row| row_at(g, row.node)).collect()
@@ -521,6 +530,7 @@ impl LayerPanel {
     pub(crate) fn set_params(&mut self, k: (u64, usize), id: u64, params: Params) {
         self.change_list(k, |r, _, end| {
             if row_of(r, end, id).is_some() {
+                let params = tidied(r.graph(), BoxId(id), params);
                 r.edit(|g| g.set(BoxId(id), params));
                 leave_by_choice(r, end, BoxId(id));
             }
@@ -556,6 +566,7 @@ impl LayerPanel {
         if r.graph().node(id).is_none() {
             return;
         }
+        let params = tidied(r.graph(), id, params);
         r.edit(|g| g.set(id, params));
         if let Some(end) = r.graph().end_through(id, &prefer) {
             leave_by_choice(r, &end, id);
@@ -1289,6 +1300,19 @@ mod tests {
         j.p.picked_channel(1);
         assert!(j.p.recipe(1).unwrap().shown().is_none() && j.p.rows(k).is_empty());
         assert!(!j.p.has_selection());
+    }
+
+    #[test]
+    fn a_changed_setting_is_brought_into_line_by_the_box_itself() {
+        let mut j = Joined::new();
+        let node = Node::new(What::Box(std::sync::Arc::new(fsb_engine::graph::FramesBox)), vec![Value::Num(2.0), Value::Num(5.0)]);
+        let id = node.id;
+        j.p.recipes.get_mut(&1).unwrap().edit(|g| g.add(node));
+        let v = |p: &LayerPanel| p.recipes[&1].graph().node(id).unwrap().v.iter().map(|v| v.num()).collect::<Vec<_>>();
+        j.p.set_box(1, id.0, vec![Value::Num(7.0), Value::Num(5.0)]);
+        assert_eq!(v(&j.p), [7.0, 7.0]);
+        j.p.set_box(1, id.0, vec![Value::Num(7.0), Value::Num(3.0)]);
+        assert_eq!(v(&j.p), [3.0, 3.0]);
     }
 
     #[test]

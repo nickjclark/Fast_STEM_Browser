@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 use super::data::{Data, DataKind, Feed, Image, Shape, Values};
-use super::def::{BoxDef, In, InputDef, Job, Made, OutputDef, SaveAs};
+use super::def::{BoxDef, Frames, In, InputDef, Job, Made, OutputDef, SaveAs};
 use crate::contrast::{display_stats, flat_top, percentile};
 use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 
@@ -247,6 +247,98 @@ impl BoxDef for Maths {
     }
 }
 
+/// Some of the frames of a series, from First to Last counted from 1. The same number gives that
+/// one frame as an image; a single image gives itself. It is never run: its output is the frames
+/// of its input.
+pub struct FramesBox;
+
+impl FramesBox {
+    pub const IMAGE: &'static str = "image";
+    pub const RESULT: &'static str = "result";
+    /// The places of its settings.
+    pub const FIRST: usize = 0;
+    pub const LAST: usize = 1;
+
+    /// How many frames the image wired in has, if one is.
+    fn in_frames(inputs: &[Vec<Feed>]) -> Option<usize> {
+        match inputs.first()?.first().map(|f| &f.shape)? {
+            Shape::Image { frames, .. } => Some(*frames),
+            _ => None,
+        }
+    }
+    /// First and Last, counted from 1.
+    fn range(v: &Params) -> (usize, usize) {
+        let at = |i: usize| v.get(i).map_or(1.0, |v| v.num());
+        let first = at(Self::FIRST).max(1.0) as usize;
+        (first, (at(Self::LAST).max(1.0) as usize).max(first))
+    }
+}
+
+impl BoxDef for FramesBox {
+    fn id(&self) -> &'static str {
+        "frames"
+    }
+    fn name(&self) -> &'static str {
+        "Frames"
+    }
+    fn group(&self) -> &'static str {
+        "Series"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: Self::IMAGE, name: "Image", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: Self::RESULT.to_string(), name: "Frames".to_string(), kind: DataKind::Image }]
+    }
+    fn params(&self, inputs: &[Vec<Feed>]) -> Vec<ParamDef> {
+        let n = Self::in_frames(inputs).unwrap_or(1).max(1);
+        let kind = Kind::Num { min: 1.0, max: n as f64, log: false, int: true, unit: Unit::None };
+        vec![
+            ParamDef { label: "First", kind: kind.clone(), default: Value::Num(1.0), show_if: None },
+            ParamDef { label: "Last", kind, default: Value::Num(n as f64), show_if: None },
+        ]
+    }
+    fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![inputs.first().and_then(|w| w.first()).map_or(Shape::Unknown(DataKind::Image), |f| f.shape.clone())]
+    }
+    fn run(&self, _: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        Err(FilterError::Msg("a box that picks frames is not run".into()))
+    }
+    fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
+        match Self::range(v) {
+            (first, last) if first == last => format!("{first}"),
+            (first, last) => format!("{first} to {last}"),
+        }
+    }
+    fn available(&self, inputs: &[Vec<Feed>]) -> bool {
+        Self::in_frames(inputs).is_some_and(|n| n > 1)
+    }
+    fn main_input(&self) -> Option<usize> {
+        Some(0)
+    }
+    fn frames(&self, v: &Params, inputs: &[Vec<Feed>]) -> Frames {
+        let (first, last) = Self::range(v);
+        // Held to the frames the input has, the last of them when both are past its end.
+        let (first, last) = match Self::in_frames(inputs) {
+            Some(n) => (first.min(n.max(1)), last.min(n.max(1))),
+            None => (first, last),
+        };
+        Frames::Picked { first: first - 1, count: last - first + 1 }
+    }
+    /// Last never goes below First: the one not moved follows.
+    fn tidy_settings(&self, old: &Params, new: &Params) -> Params {
+        let mut v = new.clone();
+        let at = |p: &Params, i: usize| p.get(i).map(|v| v.num());
+        if let (Some(first), Some(last)) = (at(&v, Self::FIRST), at(&v, Self::LAST)) {
+            if last < first {
+                let moved_first = at(old, Self::FIRST) != Some(first);
+                v[if moved_first { Self::LAST } else { Self::FIRST }] = Value::Num(if moved_first { first } else { last });
+            }
+        }
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU32;
@@ -480,5 +572,37 @@ mod tests {
         let half = vec![feed(wire(1.0, 0, 0.0, 1.0)), feed(wire(1.0, 0, 0.0, AUTO))];
         assert_eq!((Mix.reach(&on, &[auto.clone()]), Mix.reach(&on, &[half]), Mix.reach(&on, &[by_hand.clone()])), (None, None, Some(0)));
         assert_eq!((Mix.reach(&off, &[auto]), Mix.reach(&off, &[by_hand])), (Some(0), Some(0)));
+    }
+
+    // ---------------------------------------------------------------- Frames
+
+    #[test]
+    fn the_frames_box_keeps_last_from_going_below_first_by_moving_the_one_not_moved() {
+        let v = |a: f64, b: f64| vec![Value::Num(a), Value::Num(b)];
+        // First moved up past Last: Last follows.
+        assert_eq!(FramesBox.tidy_settings(&v(2.0, 5.0), &v(7.0, 5.0)), v(7.0, 7.0));
+        // Last moved down past First: First follows.
+        assert_eq!(FramesBox.tidy_settings(&v(4.0, 5.0), &v(4.0, 2.0)), v(2.0, 2.0));
+        // In order: as it is.
+        assert_eq!(FramesBox.tidy_settings(&v(2.0, 5.0), &v(3.0, 5.0)), v(3.0, 5.0));
+        assert_eq!(FramesBox.tidy_settings(&v(2.0, 5.0), &v(5.0, 5.0)), v(5.0, 5.0));
+    }
+
+    #[test]
+    fn the_frames_box_counts_from_1_is_offered_for_a_series_and_picks_what_it_says() {
+        let feed = |frames: usize| vec![vec![Feed { shape: Shape::Image { info: ImageInfo::default(), frames, values: Values::counts() }, v: Vec::new() }]];
+        assert_eq!((FramesBox.id(), FramesBox.name(), FramesBox.group(), FramesBox.main_input()), ("frames", "Frames", "Series", Some(0)));
+        assert_eq!((FramesBox.available(&feed(1)), FramesBox.available(&feed(9)), FramesBox.available(&[Vec::new()])), (false, true, false));
+        let params = FramesBox.params(&feed(9));
+        assert_eq!(params.iter().map(|p| (p.label, p.default.num())).collect::<Vec<_>>(), vec![("First", 1.0), ("Last", 9.0)]);
+        assert!(matches!(params[1].kind, Kind::Num { min, max, int: true, .. } if min == 1.0 && max == 9.0));
+        let picks = |a: f64, b: f64, n: usize| FramesBox.frames(&vec![Value::Num(a), Value::Num(b)], &feed(n));
+        assert_eq!(picks(3.0, 6.0, 9), Frames::Picked { first: 2, count: 4 });
+        assert_eq!(picks(5.0, 5.0, 9), Frames::Picked { first: 4, count: 1 });
+        assert_eq!(picks(1.0, 1.0, 1), Frames::Picked { first: 0, count: 1 });
+        assert_eq!(picks(8.0, 12.0, 9), Frames::Picked { first: 7, count: 2 });
+        assert_eq!(picks(20.0, 30.0, 9), Frames::Picked { first: 8, count: 1 });
+        assert_eq!(FramesBox.summary(&vec![Value::Num(3.0), Value::Num(6.0)], &feed(9)), "3 to 6");
+        assert_eq!(FramesBox.summary(&vec![Value::Num(5.0), Value::Num(5.0)], &feed(9)), "5");
     }
 }
