@@ -1784,6 +1784,73 @@ mod tests {
         assert_eq!(frame(&mut w, vec![event(true)]), vec![CanvasEvent::Delete(id)]);
     }
 
+    /// The sample drawn with these boxes selected and these the others selected with them.
+    fn frame_selected(w: &mut Window, selected: &[BoxId], also: &[BoxId], events: Vec<egui::Event>) -> Vec<CanvasEvent> {
+        let summary = |_: BoxId| String::new();
+        let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
+        let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected, also, second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+        let mut done = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| done = canvas.show(ui, &input, SCREEN).events);
+        out.textures_delta.clear();
+        done
+    }
+
+    #[test]
+    fn a_click_with_shift_adds_the_box_and_a_click_with_ctrl_is_still_the_second_of_two() {
+        let mut w = Window::new();
+        let at = w.at(w.rect_of(w.sample.median).center());
+        let click = |w: &mut Window, m: egui::Modifiers| {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: m };
+            w.frame(vec![egui::Event::PointerMoved(at)]);
+            w.frame(vec![egui::Event::ModifiersChanged(m), button(true)]);
+            let done = w.frame(vec![button(false)]);
+            w.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+            done
+        };
+        assert_eq!(click(&mut w, egui::Modifiers::SHIFT), vec![CanvasEvent::AddBox(w.sample.median)]);
+        assert_eq!(click(&mut w, egui::Modifiers::COMMAND), vec![CanvasEvent::SecondBox(w.sample.median)]);
+    }
+
+    #[test]
+    fn delete_removes_the_boxes_selected_with_the_one_clicked_last_and_ctrl_c_v_d_say_so_on_the_canvas() {
+        let mut w = Window::new();
+        let (a, b) = (w.sample.gaussian, w.sample.median);
+        let at = w.at(w.rect_of(b).center());
+        frame_selected(&mut w, &[b], &[a], vec![egui::Event::PointerMoved(at)]);
+        let key = |k, pressed| egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut deleted = frame_selected(&mut w, &[b], &[a], vec![key(egui::Key::Delete, true)]);
+        deleted.sort_by_key(|e| format!("{e:?}"));
+        assert_eq!(deleted, vec![CanvasEvent::Delete(b), CanvasEvent::Delete(a)].into_iter().map(|e| (format!("{e:?}"), e)).collect::<std::collections::BTreeMap<_, _>>().into_values().collect::<Vec<_>>());
+        let ctrl = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        assert_eq!(frame_selected(&mut w, &[b], &[a], vec![ctrl(egui::Key::C)]), vec![CanvasEvent::Copy]);
+        assert!(matches!(frame_selected(&mut w, &[b], &[a], vec![ctrl(egui::Key::V)]).as_slice(), [CanvasEvent::Paste(Some(_))]));
+        assert_eq!(frame_selected(&mut w, &[b], &[a], vec![ctrl(egui::Key::D)]), vec![CanvasEvent::Duplicate]);
+    }
+
+    #[test]
+    fn dragging_one_of_several_selected_moves_them_all_by_the_same() {
+        let mut w = Window::new();
+        let (a, b) = (w.sample.gaussian, w.sample.median);
+        let (ra, rb) = (w.rect_of(a), w.rect_of(b));
+        let start = w.at(rb.center());
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame_selected(&mut w, &[b], &[a], vec![egui::Event::PointerMoved(start)]);
+        frame_selected(&mut w, &[b], &[a], vec![button(start, true)]);
+        let mut moved = Vec::new();
+        for k in 1..=4 {
+            moved.extend(frame_selected(&mut w, &[b], &[a], vec![egui::Event::PointerMoved(start + vec2(0.0, 10.0) * k as f32)]));
+        }
+        let Some(CanvasEvent::MovedAll(all)) = moved.last().cloned() else { panic!("{moved:?}") };
+        let place = |id: BoxId| all.iter().find(|m| m.0 == id).map(|m| m.1).unwrap();
+        assert_eq!(all.len(), 2);
+        let (da, db) = (place(a)[1] - ra.top(), place(b)[1] - rb.top());
+        assert!(da > 5.0 && (da - db).abs() < 0.01, "{da} {db}");
+        // The one not dragged is drawn there at once too.
+        assert_eq!(w.canvas.moving_with.len(), 1);
+        frame_selected(&mut w, &[b], &[a], vec![button(start + vec2(0.0, 40.0), false)]);
+        assert!(w.canvas.moving.is_none() && w.canvas.moving_with.is_empty());
+    }
+
     /// The sample with a Mix that has two wires into it.
     fn with_mix() -> (Window, BoxId) {
         use fsb_engine::graph::{Mix, Node};

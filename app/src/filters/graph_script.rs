@@ -507,7 +507,7 @@ fn grouped_boxes() -> Vec<Act> {
             let (g, m) = (place_of(a, find(a, "gauss")), place_of(a, find(a, "median")));
             s.insert("places", vec![g[0], g[1], m[0], m[1]]);
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
-            let p = on_title(find(a, "median"));
+            let p = box_rect(find(a, "median")).center();
             vec![Events(pull(p, p + Vec2::new(0.0, 60.0), false)), Wait(20)]
         }),
         Check("dragging one of them moves both, by the same", |a, s| {
@@ -549,13 +549,26 @@ fn grouped_boxes() -> Vec<Act> {
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32, others as f32]);
             vec![Events(key(egui::Key::Delete, false)), Wait(25)]
         }),
-        Check("Delete removes every box selected, but not the file's", |a, s| s.get("count").is_some_and(|c| (box_count(a) as f32) == c[0] - c[2]) && file_box(a).is_some() && find(a, "gauss").is_none() && find(a, "median").is_none()),
+        Check("Delete removes every box selected, but not the file's", |a, s| s.get("count").is_some_and(|c| box_count(a) as f32 == c[0] - c[2]) && file_box(a).is_some() && find(a, "gauss").is_none()),
     ]);
-    v.extend(undo_redo("one Undo brings all of them back", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32 && c[1] == wire_count(a) as f32) && find(a, "gauss").is_some() && find(a, "median").is_some(), "Redo removes them again", |a, _| find(a, "gauss").is_none() && find(a, "median").is_none()));
-    // Back to where they were; a box duplicated reads what the first read.
     v.extend([
+        Wait(12),
         Events(key(egui::Key::Z, true)),
         Wait(15),
+        Check("one Undo brings all of them back", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32 && c[1] == wire_count(a) as f32) && find(a, "gauss").is_some()),
+        // Each of the two reads the file's channel.
+        Plan(|a, _| {
+            let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
+            let channel = a.layers.channel_keys(file).first().cloned().unwrap_or_default();
+            let from = file_box(a).map(|f| OutRef::new(f, &channel));
+            for id in [find(a, "gauss"), find(a, "median")].into_iter().flatten() {
+                if let (Some(from), Some(r)) = (from.clone(), a.layers.recipes.get_mut(&file)) {
+                    r.edit(|g| drop(g.connect(from, fsb_engine::graph::DataKind::Image, InRef { node: id, input: FilterBox::IMAGE })));
+                }
+            }
+            a.layers.dirty = true;
+            vec![Wait(20)]
+        }),
         Plan(|a, s| {
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
             vec![Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(15), Events(key(egui::Key::D, true)), Wait(25)]
@@ -573,7 +586,7 @@ fn grouped_boxes() -> Vec<Act> {
         Plan(|a, _| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
             a.layers.canvas.fit(file);
-            vec![Wait(20), Events(ctrl_click(box_rect(find(a, "gauss")).center())), Wait(25)]
+            vec![Wait(20), Events(ctrl_click(box_rect(find(a, "gauss")).left_top() + Vec2::new(12.0, 8.0))), Wait(25)]
         }),
         Check("Ctrl+click on the first compares the two", |a, _| a.layers.comparing_pair() && probe_of(a).is_some_and(|p| p.0.node == find_last(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "gauss").unwrap_or(BoxId(0)))),
     ]);

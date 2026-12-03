@@ -1063,6 +1063,29 @@ mod tests {
         }
 
         #[test]
+        fn boxes_selected_together_have_the_one_clicked_last_for_the_picture_and_no_tools_of_their_own() {
+            let (mut p, _) = panel(5);
+            let a = add(&mut p, 5, Arc::new(Bin), None);
+            let b = add(&mut p, 5, Arc::new(Crop), None);
+            p.set_selection(vec![b]);
+            // One selected is no group.
+            p.set_group(vec![b]);
+            assert!(p.group().is_empty() && p.solo() == Some(b));
+            p.set_group(vec![a, b]);
+            assert_eq!((p.group().to_vec(), p.selection(), p.solo(), p.selected_one()), (vec![a, b], vec![b], None, None));
+            // Another selection, or Esc, goes back to the one.
+            p.clear_group();
+            assert_eq!((p.selection(), p.solo()), (vec![b], Some(b)));
+            p.set_group(vec![a, b]);
+            p.set_selection(vec![a]);
+            assert!(p.group().is_empty());
+            // Nothing selected, no group.
+            p.deselect();
+            p.set_group(vec![a, b]);
+            assert!(p.group().is_empty());
+        }
+
+        #[test]
         fn opening_and_closing_a_box_change_no_stamp_and_are_the_row_being_open() {
             let (mut p, _) = panel(7);
             let id = add(&mut p, 7, Arc::new(Bin), None);
