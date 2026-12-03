@@ -252,6 +252,11 @@ pub trait BoxDef: Send + Sync {
     fn state_key(&self) -> u64 {
         0
     }
+    /// Its settings made for another file when some are in pixel units: the same physical sizes
+    /// there. Applied before [`BoxDef::carry`].
+    fn recalibrated(&self, v: &Params, _from: &ImageInfo, _to: &ImageInfo) -> Params {
+        v.clone()
+    }
     /// Its settings when it is carried to another file (Keep filters). True if the copy must wait
     /// switched off until the user acts.
     fn carry(&self, _from: &Params, _to: &mut Params, _inputs: &[Vec<Feed>]) -> bool {
@@ -505,6 +510,9 @@ impl BoxDef for FilterBox {
     }
     fn state_key(&self) -> u64 {
         self.0.model().map_or(0, |m| m.uid)
+    }
+    fn recalibrated(&self, v: &Params, from: &ImageInfo, to: &ImageInfo) -> Params {
+        self.0.recalibrated(v, from, to)
     }
     fn carry(&self, from: &Params, to: &mut Params, inputs: &[Vec<Feed>]) -> bool {
         self.0.carry(from, to, &info_of(inputs))

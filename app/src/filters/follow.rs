@@ -78,12 +78,13 @@ fn fingerprint(layers: &[Layer]) -> u64 {
 /// off because the last image couldn't run it. The result's flag says this image can't either.
 pub fn carried_layer(l: &Layer, from: &ImageInfo, to: &ImageInfo, parked: bool) -> (Layer, bool) {
     let mut out = Layer::new(l.filter.clone(), to);
-    if let Some(params) = carried_params(&l.filter.params(from), &l.filter.params(to), &l.params, from, to) {
+    let src = l.filter.recalibrated(&l.params, from, to);
+    if let Some(params) = carried_params(&l.filter.params(from), &l.filter.params(to), &src, from, to) {
         out.params = params;
     }
     // The filter's own say: Mains takes this file's scan timing; Bragg's lattices wait switched
     // off until Fit snaps them onto this image's spots.
-    let unfitted = l.filter.carry(&l.params, &mut out.params, to);
+    let unfitted = l.filter.carry(&src, &mut out.params, to);
     let can_run = l.filter.available(to);
     out.on = (l.on || parked) && can_run && !unfitted;
     let parks = (l.on || parked) && !can_run;
