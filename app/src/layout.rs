@@ -19,6 +19,8 @@ pub(crate) enum Layout {
     Browse,
     /// The browser folded, the right column half the window, the Filters on Graph.
     Graph,
+    /// As Browse, with the canvas in a window of its own (Windows only).
+    GraphWindow,
 }
 
 impl Layout {
@@ -26,9 +28,14 @@ impl Layout {
     /// and the Filters on Graph (not List).
     pub(crate) fn folds(self) -> (bool, bool, bool, bool) {
         match self {
-            Layout::Browse => (true, true, true, false),
+            Layout::Browse | Layout::GraphWindow => (true, true, true, false),
             Layout::Graph => (false, true, true, true),
         }
+    }
+
+    /// The canvas is in a window of its own.
+    pub(crate) fn in_window(self) -> bool {
+        self == Layout::GraphWindow
     }
 }
 
@@ -41,7 +48,14 @@ impl App {
         self.col.open = column;
         self.col.layers = filters;
         self.layers.graph_face = graph;
+        self.layers.set_window(l.in_window());
         self.layout_sizes = Some(l);
+    }
+
+    /// The Dock button, or the canvas window's close button: the canvas is in the panel again,
+    /// across half the window.
+    pub(crate) fn dock_canvas(&mut self) {
+        self.apply_layout(Layout::Graph);
     }
 
     /// `tick` records how long each part of the frame took, for the speed figures.
@@ -154,5 +168,8 @@ mod tests {
     fn each_layout_sets_the_folds_and_the_face() {
         assert_eq!(Layout::Browse.folds(), (true, true, true, false));
         assert_eq!(Layout::Graph.folds(), (false, true, true, true));
+        // The window's layout is the browsing one with the list in the panel.
+        assert_eq!(Layout::GraphWindow.folds(), Layout::Browse.folds());
+        assert!(Layout::GraphWindow.in_window() && !Layout::Browse.in_window() && !Layout::Graph.in_window());
     }
 }

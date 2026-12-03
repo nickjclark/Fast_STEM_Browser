@@ -26,7 +26,7 @@ impl App {
             ui.painter().line_segment([area.left_top() - Vec2::new(4.0, 0.0), area.left_bottom() - Vec2::new(4.0, 0.0)], Stroke::new(2.0, p.accent));
         }
         // On the canvas, empty space is the canvas's: a click there leaves the selection alone.
-        let on_canvas = self.layers.graph_on_screen();
+        let on_canvas = self.layers.graph_in_panel();
         if empty.clicked() && !on_canvas {
             let inside = empty.interact_pointer_pos().is_some_and(|q| self.layers.open_areas.iter().any(|r| r.contains(q)));
             if !inside {
@@ -41,18 +41,21 @@ impl App {
         // be shown as one.
         let graph = self.layers.graph_shown(k.0);
         let forced = self.layers.is_graph(k.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
-                    self.layers.graph_face = true;
-                }
-                let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
-                if list.clicked() {
-                    self.layers.graph_face = false;
-                }
-                self.layers.note_rect("graph_switch", list.rect);
+        // With the canvas in a window of its own the section holds the list, and has no switch.
+        if !self.layers.window_open {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
+                        self.layers.graph_face = true;
+                    }
+                    let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
+                    if list.clicked() {
+                        self.layers.graph_face = false;
+                    }
+                    self.layers.note_rect("graph_switch", list.rect);
+                });
             });
-        });
+        }
         if graph {
             // The canvas has the room the lines under it leave.
             let lines = [self.layers.video_key.and_then(|_| self.layers.video.status()).is_some(), self.layers.engine.progress().is_some() && self.layers.waiting_full];

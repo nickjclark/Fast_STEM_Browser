@@ -380,7 +380,12 @@ impl LayerPanel {
         let Some((r, end)) = self.end(k) else { return Vec::new() };
         let g = r.graph();
         let route = g.route(end);
-        let mut out: Vec<(String, OutRef)> = route.start.iter().map(|s| ("Original".to_string(), s.clone())).collect();
+        // The line's start is the file's own image, or the box it starts at.
+        let start_name = |s: &OutRef| match g.node(s.node).map(|n| &n.what) {
+            Some(What::Box(def)) => def.name().to_string(),
+            _ => "Original".to_string(),
+        };
+        let mut out: Vec<(String, OutRef)> = route.start.iter().map(|s| (start_name(s), s.clone())).collect();
         for row in route.rows.iter().take_while(|row| row.node != BoxId(id)) {
             let Some(n) = g.node(row.node) else { continue };
             let What::Box(def) = &n.what else { continue };
@@ -728,8 +733,13 @@ impl LayerPanel {
         }
     }
 
-    /// The Graph face is the one drawn for the image on screen.
+    /// The canvas is on screen, in the Filters section or in its own window.
     pub(crate) fn graph_on_screen(&self) -> bool {
+        self.window_open && self.source.is_some() || self.graph_in_panel()
+    }
+
+    /// The Graph face is the one drawn in the Filters section for the image on screen.
+    pub(crate) fn graph_in_panel(&self) -> bool {
         self.source.as_ref().is_some_and(|s| self.graph_shown(s.id.0))
     }
 
@@ -738,10 +748,11 @@ impl LayerPanel {
         self.graph_face = !self.graph_face;
     }
 
-    /// The Graph face is the one drawn for a file: the switch says Graph, or its filters are a
-    /// graph.
+    /// The Graph face is the one drawn in the Filters section for a file: the switch says Graph,
+    /// or its filters are a graph. With the canvas in a window of its own the section holds the
+    /// list.
     pub(crate) fn graph_shown(&self, file: u64) -> bool {
-        self.graph_face || self.is_graph(file)
+        !self.window_open && (self.graph_face || self.is_graph(file))
     }
 
     /// The keys of the files whose filters are a graph this session, for the mark on their tiles.
@@ -1572,6 +1583,48 @@ mod tests {
         }
         assert!(!p.graph_shown(1));
         assert!(p.graph_files().is_empty());
+    }
+
+    #[test]
+    fn with_the_canvas_in_its_own_window_the_section_holds_the_list_and_the_canvas_is_still_on_screen() {
+        let mut j = Joined::new();
+        let p = &mut j.p;
+        // File 1 is a graph: drawn as one in the section, unless the canvas has a window.
+        assert!(p.graph_shown(1) && p.graph_in_panel() && p.graph_on_screen());
+        p.set_window(true);
+        assert!(!p.graph_shown(1) && !p.graph_in_panel(), "the section draws the list");
+        assert!(p.graph_on_screen(), "the canvas is on screen, in its window");
+        // The switch saying Graph makes no difference while the window is open.
+        p.graph_face = true;
+        assert!(!p.graph_shown(1) && !p.graph_shown(2));
+        p.set_window(false);
+        assert!(p.graph_shown(1) && p.graph_shown(2) && p.graph_in_panel());
+        // With no image there is no canvas.
+        p.source = None;
+        p.set_window(true);
+        assert!(!p.graph_on_screen());
+    }
+
+    #[test]
+    fn a_list_that_starts_at_a_box_names_it_for_its_start_and_for_what_a_row_can_read() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        j.p.look_at(1, Some(j.out(j.median)));
+        let maths = j.maths.node;
+        assert_eq!(j.p.line_start(k), Some(maths.0), "the list starts at the Maths box");
+        let name = match &j.p.recipe(1).unwrap().graph().node(maths).unwrap().what {
+            What::Box(d) => d.name().to_string(),
+            _ => unreachable!(),
+        };
+        let choices = j.p.with_choices(k, j.median);
+        assert_eq!(choices[0].0, name, "the start is named by its box, not Original");
+        assert_eq!(choices[0].1, j.maths);
+        assert!(choices.iter().all(|c| c.0 != "Original"));
+        // The row after the start, and the start's own row, read it.
+        assert_eq!(j.p.rows(k).iter().map(|r| r.id).collect::<Vec<_>>(), [j.gaussian, j.bin, j.median]);
+        // A line that starts at the file's channel has Original for its start.
+        j.p.look_at(1, Some(OutRef::new(file_box(j.p.recipe(1).unwrap()).unwrap(), "HAADF")));
+        assert_eq!(j.p.line_start(k), None);
     }
 
     #[test]

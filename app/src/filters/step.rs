@@ -179,7 +179,7 @@ impl App {
         let siblings = self.sibling_sources(&s, id.2);
         self.layers.set_siblings(siblings);
         // The Graph face draws the file's own box, which a file with no filters has no recipe for.
-        if self.layers.graph_face && !self.layers.has_list((id.0, id.1)) {
+        if (self.layers.graph_face || self.layers.window_open) && !self.layers.has_list((id.0, id.1)) {
             self.layers.begin_list((id.0, id.1));
         }
         // Filters asked for on the command line go on the first image.
@@ -282,7 +282,7 @@ impl App {
         };
         let passing = self.layers.follow.passing(Instant::now(), key_held);
         // Small pictures for the canvas only while it was drawn last frame, and not while a file is passed.
-        self.layers.small_on = !passing && self.layers.canvas_seen > 0 && self.layers.canvas_seen + 1 >= ctx.cumulative_frame_nr();
+        self.layers.small_on = !passing && self.layers.canvas_seen > 0 && self.layers.canvas_seen + 1 >= super::frame_nr(ctx);
         if !self.layers.small_on {
             self.layers.small_seen.clear();
         }

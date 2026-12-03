@@ -29,6 +29,7 @@ pub(crate) enum Command {
     GraphFace,
     LayoutBrowse,
     LayoutGraph,
+    LayoutGraphWindow,
     Tick,
     TickAllShown,
     UntickAll,
@@ -118,6 +119,7 @@ impl Command {
             Command::GraphFace => "switch the Filters between the list and the graph",
             Command::LayoutBrowse => "the browser open, the right column at its usual width, the Filters as a list",
             Command::LayoutGraph => "the browser folded, the right column half the window, the Filters as a graph",
+            Command::LayoutGraphWindow => "the browser open and the Filters as a list, the graph in a window of its own",
             Command::Tick => "tick or untick the image (Ctrl+click a thumbnail too), for Batch",
             Command::TickAllShown => "tick every file the browser shows (after the filter box or the metadata filter), for Batch",
             Command::UntickAll => "untick every file",
@@ -166,6 +168,7 @@ impl App {
             Command::GraphFace => "List / Graph",
             Command::LayoutBrowse => "Browse",
             Command::LayoutGraph => "Graph",
+            Command::LayoutGraphWindow => "Graph in its own window",
             Command::Tick => "Tick",
             Command::TickAllShown => "Tick all shown",
             Command::UntickAll => "Untick all",
@@ -204,6 +207,7 @@ impl App {
     pub(crate) fn can(&self, c: Command) -> bool {
         match c {
             Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers | Command::GraphFace | Command::LayoutBrowse | Command::LayoutGraph => true,
+            Command::LayoutGraphWindow => cfg!(target_os = "windows"),
             Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
@@ -238,7 +242,7 @@ impl App {
             Command::ExportPng => self.open_save(save_ui::Kind::Png),
             Command::ExportFigure => self.figure.show = true,
             Command::ExportVideo => self.open_video_out(),
-            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Quit => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
             Command::Settings => self.open_settings(),
             Command::Fit => self.zoom_fit(),
             Command::ActualPixels => self.zoom_actual(ctx.pixels_per_point()),
@@ -247,6 +251,7 @@ impl App {
             Command::GraphFace => self.layers.toggle_graph_face(),
             Command::LayoutBrowse => self.apply_layout(Layout::Browse),
             Command::LayoutGraph => self.apply_layout(Layout::Graph),
+            Command::LayoutGraphWindow => self.apply_layout(Layout::GraphWindow),
             Command::Tick => {
                 if let Some(p) = self.sel_entry().map(|e| e.path.clone()) {
                     self.browser.toggle_tick(p);

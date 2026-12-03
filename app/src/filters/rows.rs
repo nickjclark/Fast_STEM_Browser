@@ -70,7 +70,7 @@ impl App {
         let ids: Vec<u64> = self.layers.rows(k).iter().rev().map(|l| l.id).collect();
         ui.spacing_mut().item_spacing.y = 2.0;
         if ids.is_empty() {
-            self.original_row(ui, info);
+            self.original_row(ui, k, info);
             return;
         }
         let selection = self.layers.selection();
@@ -211,7 +211,7 @@ impl App {
                 }
             }
         }
-        self.original_row(ui, info);
+        self.original_row(ui, k, info);
         // Dragging a row: show where it would land, and move it on release.
         if let Some(id) = self.layers.drag_row {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
@@ -267,8 +267,11 @@ impl App {
 
     /// The Original row at the bottom: the file's own image, which every layer starts from. It
     /// can't be switched off, moved or deleted. Selecting it shows the image as it is in the file.
-    fn original_row(&mut self, ui: &mut egui::Ui, info: &ImageInfo) {
+    /// For a line that starts at a box (a Mix) it is that box: its name and summary, its fold
+    /// arrow, and its settings under it when open; selecting it shows the box's result.
+    fn original_row(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
+        let start = self.layers.line_start(k).and_then(|id| Some((id, self.start_name(k.0, id)?)));
         let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
         self.layers.note_rect("original", rect);
         let selected = self.layers.original_selected();
@@ -285,13 +288,37 @@ impl App {
         painter.line_segment([icon.center() + egui::vec2(0.0, 1.0), icon.right_bottom() + egui::vec2(-2.0, -2.0)], Stroke::new(1.0, p.text2));
         let x = rect.left() + NAME_X;
         let clip = ui.painter().with_clip_rect(rect);
-        let name = clip.layout_no_wrap("Original".to_string(), egui::FontId::proportional(12.5), p.text);
+        let name = clip.layout_no_wrap(start.as_ref().map_or("Original", |s| s.1.as_str()).to_string(), egui::FontId::proportional(12.5), p.text);
         let name_w = name.size().x;
         clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
-        if let Some(c) = info.channels.get(info.channel).filter(|c| !c.is_empty()) {
-            clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(11.0), p.text3);
+        let sub = match &start {
+            Some((id, _)) => self.start_summary(k.0, *id),
+            None => info.channels.get(info.channel).cloned().unwrap_or_default(),
+        };
+        if !sub.is_empty() {
+            clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), p.text3);
         }
-        if row.clicked() {
+        // A box's row folds out to its settings.
+        let mut folded = None;
+        if let Some((id, _)) = &start {
+            let open = self.layers.is_open(k.0, *id);
+            let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
+            let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
+            triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
+            self.layers.note_rect("fold_original", fold);
+            if fold_r.clicked() {
+                folded = Some((*id, open));
+            }
+        }
+        if let Some((id, open)) = folded {
+            self.layers.set_open(k.0, id, !open);
+        }
+        if let Some((id, _)) = start.as_ref().filter(|s| self.layers.is_open(k.0, s.0)) {
+            if let Some(area) = self.open_row(ui, k.0, *id, 12) {
+                self.layers.open_areas.push(area);
+            }
+        }
+        if row.clicked() && folded.is_none() {
             if ui.input(|i| i.modifiers.command) && self.layers.has_selection() && !selected {
                 if let Some(out) = self.layers.row_output(ORIGINAL) {
                     self.layers.pick_second(out);
@@ -302,6 +329,20 @@ impl App {
                 self.layers.set_selection(now);
             }
         }
+    }
+
+    /// The name of the box a line starts at.
+    fn start_name(&self, file: u64, id: u64) -> Option<String> {
+        match &self.layers.recipe(file)?.graph().node(BoxId(id))?.what {
+            fsb_engine::graph::What::Box(def) => Some(def.name().to_string()),
+            fsb_engine::graph::What::File(_) => None,
+        }
+    }
+
+    /// What the box a line starts at is set to, in a few words.
+    fn start_summary(&self, file: u64, id: u64) -> String {
+        let Some(a) = self.layers.source.clone().and_then(|s| self.layers.asking(&s)) else { return String::new() };
+        self.box_summary(file, BoxId(id), &a.shapes())
     }
 
     /// A box's settings, drawn in its open row or on its opened box: its main settings if it has

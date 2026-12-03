@@ -175,6 +175,9 @@ pub(crate) struct CanvasInput<'a> {
     pub looks: &'a HashMap<BoxId, BoxLook>,
     /// The colour map of the image on screen, which the small pictures use.
     pub map: Colormap,
+    /// The strip's button for the canvas's window: None where there is no window to move to, else
+    /// whether the canvas is in it (the button then docks it).
+    pub window: Option<bool>,
 }
 
 /// What the window says of a box's small picture, for a box drawn with its picture.
@@ -254,6 +257,8 @@ pub(crate) enum CanvasEvent {
     Delete(BoxId),
     /// The Tidy button.
     Tidy,
+    /// The Window or Dock button: the canvas goes to a window of its own, or back to the panel.
+    Window,
     /// A wire was let go on an input: from this output, which carries `kind`, to the input. A wire
     /// picked up by its input end that was dropped on another input says which it was (`was`: the
     /// input and the place among its wires), and that one goes.
@@ -586,13 +591,13 @@ impl Canvas {
 
     /// Whether the point (on screen) is over the canvas as it was drawn in the last frame or this one.
     pub(crate) fn is_over(&self, ctx: &egui::Context, p: Pos2) -> bool {
-        let now = ctx.cumulative_frame_nr();
+        let now = super::frame_nr(ctx);
         self.seen.is_some_and(|(r, frame)| frame + 1 >= now && r.contains(p))
     }
 
     /// A tile from the browser is over the canvas at this point: a mark shows where it would go.
     pub(crate) fn drop_over(&mut self, ctx: &egui::Context, p: Pos2) {
-        self.dropping = Some((p, ctx.cumulative_frame_nr()));
+        self.dropping = Some((p, super::frame_nr(ctx)));
         ctx.request_repaint();
     }
 
@@ -612,6 +617,20 @@ impl Canvas {
     #[cfg(test)]
     pub(crate) fn said(&self) -> Option<&str> {
         self.notice.as_ref().map(|n| n.0.as_str())
+    }
+
+    /// What is being dragged on the canvas is let go of, with nothing written to the graph: a box
+    /// moved, a rectangle, a wire in hand, the Add menu.
+    pub(crate) fn drop_drag(&mut self) {
+        self.moving = None;
+        self.moving_with.clear();
+        self.band = None;
+        self.hand = None;
+        self.wire = None;
+        self.reason = None;
+        self.menu = None;
+        self.drop_on = None;
+        self.dropping = None;
     }
 
     /// A wire is in hand.
@@ -734,7 +753,7 @@ impl Canvas {
         ui.painter().rect_filled(strip, 0.0, p.bg3);
         ui.painter().line_segment([strip.left_bottom(), strip.right_bottom()], Stroke::new(1.0, p.line));
         crate::dev::note_rect("canvas", area);
-        self.seen = Some((area, ui.ctx().cumulative_frame_nr()));
+        self.seen = Some((area, super::frame_nr(ui.ctx())));
 
         let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(strip.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let add = strip_ui.small_button("Add");
@@ -745,6 +764,13 @@ impl Canvas {
         crate::dev::note_rect("canvas_fit", fit.rect);
         if tidy.clicked() {
             events.push(CanvasEvent::Tidy);
+        }
+        if let Some(open) = input.window {
+            let window = strip_ui.small_button(if open { "Dock" } else { "Window" });
+            crate::dev::note_rect("canvas_window", window.rect);
+            if window.clicked() {
+                events.push(CanvasEvent::Window);
+            }
         }
         if add.clicked() {
             self.strip = AddMenu { fresh: true, ..Default::default() };
@@ -1062,7 +1088,7 @@ impl Canvas {
             }
         }
         // A tile from the browser is over the canvas: the edge lights, and a box's place shows.
-        if let Some((at, frame)) = self.dropping.filter(|d| d.1 + 1 >= ui.ctx().cumulative_frame_nr() && area.contains(d.0)) {
+        if let Some((at, frame)) = self.dropping.filter(|d| d.1 + 1 >= super::frame_nr(ui.ctx()) && area.contains(d.0)) {
             let _ = frame;
             let scale = self.views.get(&input.file).map_or(1.0, |v| v.to_global.scaling);
             ui.painter().rect_stroke(area, 0.0, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
@@ -1489,7 +1515,7 @@ mod tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<CanvasEvent> {
             let (canvas, sample, ctx) = (&mut self.canvas, &self.sample, &self.ctx);
             let summary = |_: BoxId| String::new();
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY, window: None };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 done = canvas.show(ui, &input, SCREEN).events;
@@ -1504,7 +1530,7 @@ mod tests {
         }
 
         fn input(&self) -> CanvasInput<'_> {
-            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY }
+            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY, window: None }
         }
 
         fn rect_of(&self, id: BoxId) -> Rect {
@@ -1631,7 +1657,7 @@ mod tests {
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let summary = |_: BoxId| String::new();
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY, window: None };
             let (mut at, mut menu) = (Pos2::ZERO, false);
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 let add = canvas.show(ui, &input, SCREEN).add.unwrap();
@@ -1656,7 +1682,7 @@ mod tests {
         let kept = w.canvas.views[&1].to_global;
         let summary = |_: BoxId| String::new();
         let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY, window: None };
         let mut add = false;
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| add = canvas.show(ui, &input, SCREEN).add.is_some());
         out.textures_delta.clear();
@@ -1848,7 +1874,7 @@ mod tests {
         let summary = |_: BoxId| String::new();
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, also: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY, window: None };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| done = canvas.show(ui, &input, SCREEN).events);
             out.textures_delta.clear();
@@ -1864,7 +1890,7 @@ mod tests {
     fn frame_selected(w: &mut Window, selected: &[BoxId], also: &[BoxId], events: Vec<egui::Event>) -> Vec<CanvasEvent> {
         let summary = |_: BoxId| String::new();
         let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-        let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected, also, second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+        let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected, also, second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY, window: None };
         let mut done = Vec::new();
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| done = canvas.show(ui, &input, SCREEN).events);
         out.textures_delta.clear();
