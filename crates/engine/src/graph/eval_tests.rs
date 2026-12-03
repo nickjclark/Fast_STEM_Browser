@@ -134,7 +134,7 @@ impl Built {
 
     /// One picture of these asks, with the settings settled.
     fn request(&self, asks: Vec<Asked>, on_screen: Option<OnScreen>) -> Request {
-        Request { graph: Arc::new(self.graph.clone()), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen }], small: Vec::new(), settled: true }
+        Request { graph: Arc::new(self.graph.clone()), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen }], settled: true }
     }
 }
 
@@ -350,20 +350,88 @@ fn a_difference_is_the_first_minus_the_second_and_needs_one_size() {
     assert_eq!(absent(&wait(&e, all_full(1)).shown[0]), Some(&Absent::NoInput { because: plus }));
 }
 
+impl Built {
+    /// A request for small pictures of these outputs, each at frame 0.
+    fn small_request(&self, small: Vec<(OutRef, u32)>) -> SmallRequest {
+        SmallRequest { graph: Arc::new(self.graph.clone()), files: self.files.clone(), following: None, small: small.into_iter().map(|(o, px)| (o, 0, px)).collect() }
+    }
+}
+
+/// The small pictures made so far, once `ok` takes them.
+fn wait_small(e: &Engine, ok: impl Fn(&[(OutRef, u64, Image)]) -> bool) -> Vec<(OutRef, u64, Image)> {
+    let t = Instant::now();
+    loop {
+        if let Some(r) = e.poll_small().filter(|r| ok(r)) {
+            return r;
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "gave up waiting for small pictures that fit");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
-fn a_small_picture_comes_last_and_fits_its_size() {
+fn a_small_picture_fits_its_size_and_is_named_by_the_full_result() {
     let (mut b, files) = Built::new(vec![(1, "A", 2048, 10.0)]);
     let (plus, _) = b.plus(1.0, &OutRef::new(files[0], "A"));
     let e = engine();
-    let mut r = b.request(vec![Asked::Output(out(plus))], None);
-    r.small = vec![(out(plus), 0, 96)];
-    e.submit(r);
-    let r = wait(&e, |r| !r.small.is_empty());
-    assert!(all_full(1)(&r), "the picture's full result comes first");
-    let (o, name, small) = &r.small[0];
+    e.submit(b.request(vec![Asked::Output(out(plus))], None));
+    e.submit_small(b.small_request(vec![(out(plus), 96)]));
+    let r = wait(&e, all_full(1));
+    let small = wait_small(&e, |s| !s.is_empty());
+    let (o, name, small) = &small[0];
     assert!(*o == out(plus) && small.w <= 96 && small.w >= 48 && small.data[0] == 11.0, "{}", small.w);
     // It comes with the name of the result it is of: the full result's own.
     assert_eq!(*name, r.shown[0].key);
+}
+
+#[test]
+fn small_pictures_come_without_a_picture_and_one_by_one() {
+    let (mut b, files) = Built::new(vec![(1, "A", 256, 10.0)]);
+    let (one, _) = b.plus(1.0, &OutRef::new(files[0], "A"));
+    let (two, _) = b.plus(2.0, &OutRef::new(files[0], "A"));
+    let e = engine();
+    e.submit_small(b.small_request(vec![(out(one), 64), (out(two), 64)]));
+    let made = wait_small(&e, |s| s.len() == 2);
+    assert_eq!((made[0].0.clone(), made[1].0.clone()), (out(one), out(two)));
+    assert_eq!((made[0].2.data[0], made[1].2.data[0]), (11.0, 12.0));
+}
+
+#[test]
+fn a_new_ask_is_answered_while_the_small_pictures_are_held() {
+    static GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (mut b, files) = Built::new(vec![(1, "A", 256, 10.0)]);
+    let a = OutRef::new(files[0], "A");
+    let (held, _) = b.add(PerPixel { inputs: &["image"], outputs: &["out"], main: Some(0), each: |_, x, by| { while GATE.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(1)); } x[0] + by }, fails: false, log: Log::default() }, 1.0, std::slice::from_ref(&a));
+    let (plus, _) = b.plus(2.0, &a);
+    GATE.store(true, std::sync::atomic::Ordering::Relaxed);
+    let e = engine();
+    e.submit_small(b.small_request(vec![(out(held), 64)]));
+    std::thread::sleep(Duration::from_millis(200));
+    e.submit(b.request(vec![Asked::Output(out(plus))], None));
+    let r = wait(&e, all_full(1));
+    assert_eq!(value(&r.shown[0]), 12.0);
+    assert!(e.poll_small().is_none());
+    GATE.store(false, std::sync::atomic::Ordering::Relaxed);
+    let made = wait_small(&e, |s| !s.is_empty());
+    assert_eq!(made[0].2.data[0], 11.0);
+}
+
+#[test]
+fn a_changed_small_list_runs_no_box_again_and_a_kept_result_runs_none() {
+    let (mut b, files) = Built::new(vec![(1, "A", 256, 10.0)]);
+    let (plus, log) = b.plus(1.0, &OutRef::new(files[0], "A"));
+    let e = engine();
+    e.submit(b.request(vec![Asked::Output(out(plus))], None));
+    wait(&e, all_full(1));
+    let runs = log.lock().unwrap().len();
+    // The full result is kept: a small picture of it runs nothing.
+    e.submit_small(b.small_request(vec![(out(plus), 64)]));
+    wait_small(&e, |s| s.len() == 1);
+    // Another list: again nothing.
+    e.submit_small(b.small_request(vec![(out(plus), 32)]));
+    let made = wait_small(&e, |s| s.len() == 1);
+    assert!(made[0].2.w <= 32);
+    assert_eq!(log.lock().unwrap().len(), runs);
 }
 
 #[test]
@@ -373,10 +441,8 @@ fn a_small_pictures_name_changes_when_a_setting_behind_it_does() {
     // Each asked of an engine of its own, which has nothing kept.
     let name = |b: &Built| {
         let e = engine();
-        let mut r = b.request(vec![Asked::Output(out(plus))], None);
-        r.small = vec![(out(plus), 0, 64)];
-        e.submit(r);
-        wait(&e, |r| !r.small.is_empty()).small[0].1
+        e.submit_small(b.small_request(vec![(out(plus), 64)]));
+        wait_small(&e, |s| !s.is_empty())[0].1
     };
     let first = name(&b);
     assert_eq!(name(&b), first, "the same graph gives the same name");

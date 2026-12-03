@@ -211,6 +211,8 @@ pub struct LayerPanel {
     small_on: bool,
     /// The small pictures the canvas last wanted (`small_wanted`), to ask again when they change.
     small_seen: Vec<(fsb_engine::graph::OutRef, usize, u32)>,
+    /// The file and version the small pictures were last asked for.
+    small_for: Option<(u64, u64)>,
     /// The files whose filters are a graph, with the stamps of the recipes it was worked out from
     /// (`graph_files`).
     graph_marks: RefCell<(Vec<(u64, u64)>, HashSet<u64>)>,
@@ -312,6 +314,7 @@ impl LayerPanel {
             canvas_seen: 0,
             small_on: false,
             small_seen: Vec::new(),
+            small_for: None,
             graph_marks: RefCell::new((Vec::new(), HashSet::new())),
             #[cfg(feature = "dev")]
             demo: args.dev.graph_demo.clone(),
@@ -1022,7 +1025,7 @@ mod tests {
             let image = Image { data: plane.data, w: plane.w, h: plane.h, frames: 1, part: Part::whole(plane.w, plane.h, 1), info: Arc::new(info), values: Values::counts() };
             let stats = Stats { sorted: vec![0.0, 1.0], hist: vec![0; 256], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
             let shown = Shown { picture: 0, ask: 0, key: 77, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 };
-            let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes: Vec::new(), reading: Vec::new(), ms: 0.0, at: std::time::Instant::now() };
+            let results = Results { content: 0, shown: vec![shown], boxes: Vec::new(), reading: Vec::new(), ms: 0.0, at: std::time::Instant::now() };
             arrived(&Sent { content: 0, plain: 0, src, rows, probe: None }, results).unwrap()
         }
 

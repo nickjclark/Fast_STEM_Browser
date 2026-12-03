@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use super::ask::{Absent, Asked, BoxState, Picture, Reading, Request, Results, RunStatus, Shown, Stats};
+use super::ask::{Absent, Asked, BoxState, Picture, Reading, Request, Results, RunStatus, Shown, SmallRequest, Stats};
 use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
 use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
@@ -227,7 +227,7 @@ pub fn content_of(r: Request) -> u64 {
 /// and so does whatever hands it a frame worked out elsewhere.
 pub fn output_content(graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef) -> u64 {
     let picture = Picture { asks: vec![Asked::Output(out.clone())], frame: 0, on_screen: None };
-    content_of(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: vec![picture], small: Vec::new(), settled: true })
+    content_of(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: vec![picture], settled: true })
 }
 
 impl Engine {
@@ -261,6 +261,11 @@ impl Engine {
             out: Mutex::new(None),
             last: Mutex::new(None),
             busy_full: AtomicBool::new(false),
+            picture_busy: AtomicBool::new(false),
+            small: Mutex::new(SmallSt::default()),
+            small_cv: Condvar::new(),
+            small_gen: Arc::new(AtomicU64::new(0)),
+            small_out: Mutex::new(None),
             pool,
             queue,
             wake,
@@ -280,6 +285,8 @@ impl Engine {
         }));
         let s2 = sh.clone();
         std::thread::Builder::new().name("layers".into()).spawn(move || worker(s2)).unwrap();
+        let s3 = sh.clone();
+        std::thread::Builder::new().name("small".into()).spawn(move || small_worker(s3)).unwrap();
         Engine { sh }
     }
 
@@ -322,6 +329,37 @@ impl Engine {
         content
     }
 
+    /// Ask for small pictures, apart from the pictures: they are made when the picture's worker
+    /// has nothing in hand, one by one, in the idle lane. A request with the same outputs, named
+    /// the same, changes nothing; another stops the work for the last. An empty list stops it.
+    pub fn submit_small(&self, r: SmallRequest) {
+        let req = Req::with_small(Request { graph: r.graph, files: r.files, following: r.following, pictures: Vec::new(), settled: true }, r.small);
+        let mut st = self.sh.small.lock().unwrap();
+        if st.req.as_ref().is_some_and(|old| old.content == req.content) {
+            return;
+        }
+        self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
+        *self.sh.small_out.lock().unwrap() = None;
+        st.dirty = !req.small.is_empty();
+        st.req = Some(Arc::new(req));
+        drop(st);
+        self.sh.small_cv.notify_all();
+    }
+
+    /// Stop the small pictures in hand and forget the request for them.
+    pub fn stop_small(&self) {
+        let mut st = self.sh.small.lock().unwrap();
+        self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
+        *st = SmallSt::default();
+        *self.sh.small_out.lock().unwrap() = None;
+    }
+
+    /// The small pictures made so far for the newest small request, if there are more than at the
+    /// last call.
+    pub fn poll_small(&self) -> Option<Vec<(OutRef, u64, Image)>> {
+        self.sh.small_out.lock().unwrap().take()
+    }
+
     /// The newest results since the last call, if any.
     pub fn poll(&self) -> Option<Results> {
         self.sh.out.lock().unwrap().take()
@@ -335,7 +373,7 @@ impl Engine {
 
     /// As [`Engine::name_of`], for several outputs at once.
     pub fn names_of(&self, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, outs: &[OutRef], frame: usize) -> Vec<u64> {
-        let req = Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: false });
+        let req = Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), settled: false });
         let runs = self.sh.kept.ran();
         let mut names = Names::new(&req, frame, Some(&runs));
         outs.iter().map(|o| names.name(o, Level::Full)).collect()
@@ -355,6 +393,7 @@ impl Engine {
         drop(st);
         *self.sh.out.lock().unwrap() = None;
         *self.sh.last.lock().unwrap() = None;
+        self.stop_small();
     }
 
     /// Abandon the full-size work in hand. The quick result stays on screen; changing any
@@ -517,6 +556,9 @@ impl Drop for Engine {
         for j in self.sh.kept.reads.lock().unwrap().values() {
             j.read.flag().store(true, Ordering::Relaxed);
         }
+        self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
+        self.sh.small.lock().unwrap().quit = true;
+        self.sh.small_cv.notify_all();
         self.sh.m.lock().unwrap().quit = true;
         self.sh.cv.notify_all();
     }
@@ -549,7 +591,7 @@ pub struct Worked {
 /// engine in the background does it, by the same walk; there is no quick result first. What is
 /// worked out on the way stays in `kept`.
 pub fn work_out(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef, frame: usize, how: &Now) -> Result<Worked, Cancelled> {
-    let req = Arc::new(Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: true }));
+    let req = Arc::new(Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), settled: true }));
     let runs = HashMap::new();
     let mut behind = Vec::new();
     req.behind(out, &mut behind);

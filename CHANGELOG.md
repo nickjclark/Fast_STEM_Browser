@@ -4,6 +4,8 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- With the Graph open, clicking another box shows its picture at once whether or not the small pictures on the boxes are finished, and the small pictures appear one by one; scrolling the canvas never starts the big picture again.
+- `--threads N` holds the whole program to N of the processor's threads on Windows and Linux, the Noise2Void trainer included; `--verbose` says `Using N of M threads`. On a Mac each kind of background work is held to N.
 - Windows: the canvas can be in a window of its own, for a second screen. **View › Graph in its own window** or **Window** on the canvas's strip moves it; the main window keeps its ordinary shape and its Filters section shows the list, which for a line that starts at a Mix has the Mix as its bottom row, with its settings, where Original is for a line from the file. Clicking a box in either follows in the other; the arrow keys and shortcuts work from either window. **Dock** or the window's close button puts the canvas back in the panel; the window is not remembered between sessions.
 - A Blend's With, Mask's Apply to and Patch-PCA's Patches from name a line's start by its Mix when the line starts at one, not Original.
 

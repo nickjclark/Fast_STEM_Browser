@@ -45,6 +45,10 @@ rust-hdf5.workspace = true
 gif.workspace = true
 mp4.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Holding the program to some of the processor's threads (`lanes::init`).
+libc = "=0.2.191"
+
 [target.'cfg(windows)'.dependencies]
 # Setting how mimalloc, the viewer's memory on Windows, hands memory back (`tune_memory`).
 libmimalloc-sys = { version = "=0.1.49", default-features = false, features = ["extended"] }

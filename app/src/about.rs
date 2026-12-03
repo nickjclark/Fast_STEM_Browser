@@ -62,7 +62,7 @@ impl App {
         } else {
             "graphics card"
         };
-        let limit = self.args.threads.map_or(String::new(), |n| format!(", background work on at most {n} threads"));
+        let limit = self.args.threads.map_or(String::new(), |n| format!(", limited to {n} threads"));
         [
             version_line(),
             system_line() + &limit,

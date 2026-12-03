@@ -25,6 +25,11 @@ pub(super) struct Req {
 
 impl Req {
     pub(super) fn new(r: Request) -> Req {
+        Req::with_small(r, Vec::new())
+    }
+
+    /// As [`Req::new`], with the small pictures it is asked for as well.
+    pub(super) fn with_small(r: Request, small: Vec<(OutRef, usize, u32)>) -> Req {
         let mut filed = HashMap::new();
         for n in r.graph.nodes() {
             let file = match &n.what {
@@ -37,7 +42,7 @@ impl Req {
                 filed.insert(n.id, (f, outs));
             }
         }
-        let mut req = Req { graph: r.graph, files: r.files, pictures: r.pictures, small: r.small, filed, shapes: OnceLock::new(), kinds: OnceLock::new(), following: r.following, content: 0, work: 0, at: Instant::now() };
+        let mut req = Req { graph: r.graph, files: r.files, pictures: r.pictures, small, filed, shapes: OnceLock::new(), kinds: OnceLock::new(), following: r.following, content: 0, work: 0, at: Instant::now() };
         // Both from names as they are before anything has been run, so neither changes as a
         // box that runs on Run gets on.
         let (mut content, mut behind) = (Vec::new(), Vec::new());

@@ -285,6 +285,14 @@ pub(super) struct St {
     pub(super) start: Vec<BoxId>,
 }
 
+/// The small pictures' request and the thread that makes them.
+#[derive(Default)]
+pub(super) struct SmallSt {
+    pub(super) req: Option<Arc<Req>>,
+    pub(super) dirty: bool,
+    pub(super) quit: bool,
+}
+
 /// What is kept between walks: results by name, why boxes failed, the runs of boxes that run on
 /// Run, and how far the box running now has got.
 pub(super) struct Store {
@@ -460,6 +468,16 @@ pub(super) struct Shared {
     pub(super) last: Mutex<Option<(Arc<Req>, Sent, u64)>>,
     /// A box is running at full size: the bar shows.
     pub(super) busy_full: AtomicBool,
+    /// The picture's worker has a request in hand.
+    pub(super) picture_busy: AtomicBool,
+    /// The small pictures' request, and the thread that makes them (it waits on `small_cv`).
+    pub(super) small: Mutex<SmallSt>,
+    pub(super) small_cv: Condvar,
+    /// Counts the small request's changes: older work stops.
+    pub(super) small_gen: Arc<AtomicU64>,
+    /// The small pictures made so far for the request, each with the name of the full result it
+    /// is of.
+    pub(super) small_out: Mutex<Option<Vec<(OutRef, u64, Image)>>>,
     /// The engine's own threads, if it was given a number; else the picture lane works.
     pub(super) pool: Option<rayon::ThreadPool>,
     /// Gives runs their turns, one at a time.
@@ -484,6 +502,24 @@ impl Shared {
             Some(p) => p.install(f),
             None => crate::lanes::install(crate::lanes::Lane::Heavy, f),
         }
+    }
+
+    /// As [`Shared::install`], for work nobody is waiting for: in the idle lane.
+    pub(super) fn install_idle<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        match &self.pool {
+            Some(p) => p.install(f),
+            None => crate::lanes::install(crate::lanes::Lane::Idle, f),
+        }
+    }
+
+    /// The picture's worker is working, or has a request waiting.
+    pub(super) fn picture_waits(&self) -> bool {
+        self.picture_busy.load(Ordering::Relaxed) || self.m.lock().unwrap().dirty
+    }
+
+    /// What the small pictures' request asks for now: each output and its frame.
+    pub(super) fn small_wanted(&self) -> Vec<(OutRef, usize)> {
+        self.small.lock().unwrap().req.as_ref().map(|r| r.small.iter().map(|(o, f, _)| (o.clone(), *f)).collect()).unwrap_or_default()
     }
 
     /// Run `f` on one of the engine's threads without waiting.
@@ -627,7 +663,7 @@ mod big_tests {
             n.id = *id;
             graph.add(n);
         }
-        Req::new(Request { graph: Arc::new(graph), files: Arc::new(NoFiles), following: None, pictures: Vec::new(), small: Vec::new(), settled: false })
+        Req::new(Request { graph: Arc::new(graph), files: Arc::new(NoFiles), following: None, pictures: Vec::new(), settled: false })
     }
 
     #[test]

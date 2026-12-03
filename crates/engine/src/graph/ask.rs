@@ -43,11 +43,17 @@ pub struct Request {
     pub following: Option<FileId>,
     /// The pictures on screen, most wanted first.
     pub pictures: Vec<Picture>,
-    /// Small pictures for boxes on the canvas, made last: each output, the frame, and how many
-    /// pixels across at most.
-    pub small: Vec<(OutRef, usize, u32)>,
     /// The settings have stopped changing: go on to full size.
     pub settled: bool,
+}
+
+/// Small pictures for the boxes on the canvas, asked for apart from the pictures: each output, the
+/// frame, and how many pixels across at most. They are made when nothing else is being worked out.
+pub struct SmallRequest {
+    pub graph: Arc<Graph>,
+    pub files: Arc<dyn Files>,
+    pub following: Option<FileId>,
+    pub small: Vec<(OutRef, usize, u32)>,
 }
 
 /// Why an output isn't there.
@@ -114,16 +120,12 @@ pub struct Reading {
     pub totals: Option<Image>,
 }
 
-/// Results for a request. They come in parts: the pictures' quick results, their full ones, then
-/// the small pictures. Each carries the latest for every ask so far, so the newest is all the
-/// window needs.
+/// Results for a request. They come in parts: the pictures' quick results, then their full ones.
+/// Each carries the latest for every ask so far, so the newest is all the window needs.
 pub struct Results {
     /// Identifies the request: the graph's boxes that matter and what was wanted.
     pub content: u64,
     pub shown: Vec<Shown>,
-    /// Each with the name of the result it is of (the one the same output has at full size), so
-    /// that a caller keeps a picture until the name changes.
-    pub small: Vec<(OutRef, u64, Image)>,
     pub boxes: Vec<BoxState>,
     /// The files' scans and spectrum images that the request needs and that are being read.
     pub reading: Vec<Reading>,

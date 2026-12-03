@@ -186,7 +186,7 @@ impl Line {
             asks.extend([Asked::Output(before.clone()), Asked::Output(after.clone()), Asked::Difference(before.clone(), after.clone())]);
         }
         let on_screen = view.map(|v| OnScreen { x0: v.x0, y0: v.y0, x1: v.x1, y1: v.y1 });
-        Request { graph: self.graph.clone(), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: self.frame, on_screen }], small: Vec::new(), settled }
+        Request { graph: self.graph.clone(), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: self.frame, on_screen }], settled }
     }
 }
 
