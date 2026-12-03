@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui::{self, Modifiers, Pos2, Vec2};
-use fsb_engine::fourd::boxes::VirtualDetector;
+use fsb_engine::fourd::boxes::{FourDReduce, Ssb, VirtualDetector};
+use fsb_engine::fourd::reduce::{self, Method};
 use fsb_engine::fourd::shapes::DetShape;
-use fsb_engine::graph::{BoxId, Scan};
+use fsb_engine::graph::{BoxId, OutRef, Scan, What};
+use fsb_engine::layers::{Value};
 use fsb_engine::layers::Stop;
 use serde_json::json;
 
@@ -280,6 +282,237 @@ fn steps() -> Vec<Act> {
             let (now, was) = (picture(a).unwrap_or_default(), st.get("blurred").cloned().unwrap_or_default());
             let sharp = expected(a).unwrap_or_default();
             choice(a) == Some(5) && now.len() == was.len() && now != was && spread(&now) < spread(&sharp)
+        }),
+    ]
+    .into_iter()
+    .chain(box_steps())
+    .collect()
+}
+
+// ---------------------------------------------------------------- the 4D boxes added from the menu
+
+/// The first box in the file's graph with this id.
+fn box_of(a: &App, id: &str) -> Option<BoxId> {
+    let file = a.layers.file_on_screen()?.0;
+    a.layers.recipe(file)?.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == id)).map(|n| n.id)
+}
+
+/// The box that reads the scan for the picture.
+fn tool(a: &App) -> Option<BoxId> {
+    a.layers.scan_view()?.tool
+}
+
+/// A setting of a box, as the graph has it.
+fn setting(a: &App, id: BoxId, i: usize) -> Option<Value> {
+    a.layers.box_params(a.layers.file_on_screen()?.0, id)?.get(i).cloned()
+}
+
+/// Changes one setting of a box, as the bar does.
+fn change(a: &mut App, id: BoxId, i: usize, v: Value) {
+    let Some(file) = a.layers.file_on_screen().map(|f| f.0) else { return };
+    if let Some(mut p) = a.layers.box_params(file, id) {
+        p[i] = v;
+        a.layers.set_box(file, id.0, p);
+        a.layers.pane_changed(false, true);
+    }
+}
+
+/// The screen place of the Run button of the box the bar is for.
+fn run_button(a: &App) -> Pos2 {
+    a.layers.bar_id().map_or(Pos2::ZERO, |id| pos(&format!("box_run:{}", id.0)))
+}
+
+/// What the engine finds for the whole scan, kept for the checks that follow: the maps, the
+/// patterns, and what the scan rebuilt from the first two components makes of the sum.
+fn keep_pca(a: &App, st: &mut Store, k: usize) {
+    let Some(scan) = scan_of(a) else { return };
+    // As the box makes it: from the patterns as held, with no more binning.
+    let mask = scan.left_out.as_ref().map(|m| m.as_slice());
+    let Ok(prep) = reduce::prepare(&scan.held, scan.held.bin, mask, &Stop::never()) else { return };
+    let Ok(r) = reduce::run(&prep, Method::Pca, k, &Stop::never()) else { return };
+    for (i, m) in r.maps.iter().enumerate() {
+        st.insert(Box::leak(format!("map{i}").into_boxed_str()), m.clone());
+    }
+    for (i, m) in r.patterns.iter().enumerate() {
+        st.insert(Box::leak(format!("pattern{i}").into_boxed_str()), m.clone());
+    }
+    let own = fsb_engine::fourd::Detector { pixels: (0..(scan.held.det[0] * scan.held.det[1]) as u32).map(|p| (p, 1.0)).collect() }.without(mask);
+    if let Some(image) = scan.held.images_while(&[&own.pixels], &Stop::never()).ok().and_then(|mut i| i.pop()) {
+        st.insert("masked_sum", image);
+    }
+    let rebuilt = r.rebuilt(2);
+    let all = fsb_engine::fourd::Detector { pixels: (0..(rebuilt.det[0] * rebuilt.det[1]) as u32).map(|p| (p, 1.0)).collect() };
+    if let Some(image) = rebuilt.images_while(&[&all.pixels], &Stop::never()).ok().and_then(|mut i| i.pop()) {
+        st.insert("rebuilt", image);
+    }
+    st.insert("sum", scan.held.totals());
+}
+
+fn strip_item(a: &App, k: usize) -> Pos2 {
+    let r = places::get("4d_strip_items").unwrap_or(egui::Rect::ZERO);
+    let _ = a;
+    let side = r.height() - 22.0;
+    Pos2::new(r.left() + 8.0 + k as f32 * (side + 8.0) + side / 2.0, r.top() + 3.0 + side / 2.0)
+}
+
+fn box_steps() -> Vec<Act> {
+    vec![
+        Check("the Add menu lists the 4D boxes for a 4D file and no spectrum boxes", |a, _| {
+            let m = a.menu_boxes();
+            ["4D/PCA", "4D/NMF", "4D/SSB", "4D/Centre of mass", "4D/DPC", "4D/4D filters", "4D/Virtual detector"].iter().all(|n| m.iter().any(|x| x == n)) && !m.iter().any(|x| x.starts_with("Spectrum/"))
+        }),
+        Do(|a, _, _| {
+            a.add_box_named("fourd_pca");
+        }),
+        Wait(10),
+        Settled,
+        Check("PCA added from the menu is a second branch off the scan, drawn as a graph", |a, _| {
+            let Some(file) = a.layers.file_on_screen().map(|f| f.0) else { return false };
+            let (Some(pca), Some(view)) = (box_of(a, "fourd_pca"), a.layers.scan_view()) else { return false };
+            a.layers.is_graph(file) && a.layers.graph_shown(file) && tool(a) == Some(pca) && !a.layers.detectors_of(file, &view.scan).is_empty() && a.layers.bar_id() == Some(pca)
+        }),
+        Check("it has not been run, so there is no strip", |a, _| !a.fourd_comps_shown() && a.layers.comp_now().is_none()),
+        // Three components, so that what the engine finds is quick to find again here.
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "fourd_pca") {
+                change(a, pca, FourDReduce::COMPONENTS, Value::Num(3.0));
+            }
+        }),
+        Wait(10),
+        Settled,
+        Do(|a, st, ev| {
+            keep_pca(a, st, 3);
+            ev.extend(click_events_stay(run_button(a)));
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("Run makes the three components: a map for each in the strip", |a, _| a.fourd_comps_shown() && a.layers.comp_now().is_some_and(|c| c.maps.len() == 3 && c.maps.iter().all(Option::is_some))),
+        Check("the maps are what the engine finds", |a, st| {
+            let Some(c) = a.layers.comp_now() else { return false };
+            (0..3).all(|i| matches!((&c.maps[i], st.get(Box::leak(format!("map{i}").into_boxed_str()) as &str)), (Some(m), Some(w)) if near(&m.data, w)))
+        }),
+        Check("the first component's pattern is on the pattern pane, and its map is the picture", |a, st| {
+            let Some(c) = a.layers.comp_now() else { return false };
+            let pattern = matches!((&c.pattern, st.get("pattern0")), (Some(p), Some(w)) if near(&p.data, w));
+            let picture = matches!((picture(a), st.get("map0")), (Some(p), Some(w)) if near(&p, w));
+            pattern && picture && c.frame == 0 && a.fourd_component_shown() == Some(0)
+        }),
+        // A click on the third component in the strip.
+        Do(|a, _, ev| {
+            ev.extend(click_events_stay(strip_item(a, 2)));
+        }),
+        Wait(10),
+        Settled,
+        Wait(10),
+        Settled,
+        Check("a click on a component in the strip shows its map and its pattern", |a, st| {
+            let Some(c) = a.layers.comp_now() else { return false };
+            let pattern = matches!((&c.pattern, st.get("pattern2")), (Some(p), Some(w)) if near(&p.data, w));
+            let picture = matches!((picture(a), st.get("map2")), (Some(p), Some(w)) if near(&p, w));
+            pattern && picture && c.frame == 2 && a.fourd_component_shown() == Some(2)
+        }),
+        // Rebuild from two: the line leaves by the rebuilt scan, and a detector put after it reads that.
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "fourd_pca") {
+                change(a, pca, FourDReduce::REBUILD, Value::Choice(1));
+                change(a, pca, FourDReduce::REBUILD_FROM, Value::Num(2.0));
+            }
+        }),
+        Wait(10),
+        Settled,
+        Do(|a, _, ev| {
+            ev.extend(click_events_stay(run_button(a)));
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        // The rebuilt scan wired to a new detector, as a wire let go on empty canvas does.
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "fourd_pca") {
+                a.add_box_wired("virtual_detector", OutRef { node: pca, output: FourDReduce::REBUILT.to_string() });
+            }
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("a detector after the rebuilt scan shows the scan rebuilt from the first two components", |a, st| {
+            let (Some(p), Some(want), Some(sum)) = (picture(a), st.get("rebuilt"), st.get("sum")) else { return false };
+            near(&p, want) && !near(&p, sum)
+        }),
+        // Centre of mass, from the first detector: another branch off the scan.
+        Do(|a, _, _| {
+            if let Some(d) = box_of(a, "virtual_detector") {
+                a.layers.select_quietly(d.0);
+            }
+        }),
+        Wait(8),
+        Do(|a, _, _| {
+            a.add_box_named("centre_of_mass");
+        }),
+        Wait(20),
+        Settled,
+        Wait(30),
+        Settled,
+        Check("Centre of mass added from the menu has its settings under the picture and a picture the size of the scan", |a, _| {
+            let (Some(file), Some(com), Some(dims)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "centre_of_mass"), a.fourd_scan_dims()) else { return false };
+            let Some(l) = a.layers.result_pixels() else { return false };
+            tool(a) == Some(com) && a.layers.bar_id() == Some(com) && !a.layers.bar_is_detector(file, com) && (l.meta.w, l.meta.h) == (dims[1], dims[0]) && l.data.iter().all(|v| v.is_finite()) && spread(&l.data) > 0.0
+        }),
+        // SSB, from the first detector too, with a convergence angle typed in.
+        Do(|a, _, _| {
+            if let Some(d) = box_of(a, "virtual_detector") {
+                a.layers.select_quietly(d.0);
+            }
+        }),
+        Wait(8),
+        Do(|a, _, _| {
+            a.add_box_named("ssb");
+        }),
+        Wait(20),
+        Settled,
+        Do(|a, _, _| {
+            if let Some(s) = box_of(a, "ssb") {
+                change(a, s, Ssb::CONVERGENCE, Value::Num(25.0));
+            }
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("SSB added from the menu shows its phase, the size of the scan, and its settings under the picture", |a, _| {
+            let (Some(file), Some(ssb), Some(dims)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "ssb"), a.fourd_scan_dims()) else { return false };
+            let Some(l) = a.layers.result_pixels() else { return false };
+            tool(a) == Some(ssb) && a.layers.bar_id() == Some(ssb) && !a.layers.bar_is_detector(file, ssb) && (l.meta.w, l.meta.h) == (dims[1], dims[0]) && l.data.iter().all(|v| v.is_finite()) && spread(&l.data) > 0.0
+        }),
+        Do(|a, _, ev| {
+            if let Some(s) = box_of(a, "ssb") {
+                ev.extend(click_events_stay(pos(&format!("box_button:{}", s.0))));
+            }
+        }),
+        Wait(20),
+        Settled,
+        Wait(60),
+        Settled,
+        Check("Guess is counted in the box's settings and what it found is written into them", |a, _| {
+            let Some(s) = box_of(a, "ssb") else { return false };
+            let count = matches!(setting(a, s, Ssb::GUESS), Some(Value::Weights(w)) if w.first() == Some(&1.0));
+            let found = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().any(|i| setting(a, s, *i).is_some_and(|v| v.num() != 0.0));
+            count && found
+        }),
+        Events(key(egui::Key::Z, true)),
+        Wait(12),
+        Settled,
+        Check("one Undo takes back what the guess wrote and nothing else", |a, _| {
+            let Some(s) = box_of(a, "ssb") else { return false };
+            let count = matches!(setting(a, s, Ssb::GUESS), Some(Value::Weights(w)) if w.first() == Some(&1.0));
+            let back = [Ssb::DEFOCUS, Ssb::A1, Ssb::A2, Ssb::CS].iter().all(|i| setting(a, s, *i).is_some_and(|v| v.num() == 0.0));
+            count && back
         }),
     ]
 }

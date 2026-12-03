@@ -100,6 +100,10 @@ impl LayerPanel {
         let info = feeds.iter().flatten().find_map(|f| if let fsb_engine::graph::Shape::Image { info, .. } = &f.shape { Some(info.clone()) } else { None }).unwrap_or_else(ImageInfo::default);
         let mut own = Touched::default();
         let defs = def.params(feeds);
+        // In the bar, Run and what goes with it come first, where a scrolled bar still shows them.
+        if bar {
+            own |= self.box_run_controls(ui, p, file, id, def, vals);
+        }
         let mut cells = |ui: &mut egui::Ui, this: &mut Self| {
             for (pi, d) in defs.iter().enumerate().take(vals.len()) {
                 if d.show_if.is_some_and(|(c, allowed)| !allowed.contains(&vals[c].choice())) {
@@ -129,7 +133,9 @@ impl LayerPanel {
         } else {
             cells(ui, self);
         }
-        own |= self.box_run_controls(ui, p, file, id, def, vals);
+        if !bar {
+            own |= self.box_run_controls(ui, p, file, id, def, vals);
+        }
         // A line for each wire.
         let mut t = own;
         let mut wires = Vec::new();

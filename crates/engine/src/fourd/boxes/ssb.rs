@@ -388,6 +388,8 @@ mod tests {
         near(at(Ssb::A1), want.astig.0);
         near(at(Ssb::A2), want.trefoil.0);
         near(at(Ssb::CS), want.cs * 1e-3);
+        // The run that guessed says which guess it was.
+        assert_eq!(at(Ssb::GUESS), 1.0);
         let got = phase(made.unwrap());
         let object = ssb::run(&prep, &Optics { defocus: at(Ssb::DEFOCUS), astig: (at(Ssb::A1), at(Ssb::A1_ANGLE)), trefoil: (at(Ssb::A2), at(Ssb::A2_ANGLE)), cs: at(Ssb::CS) * 1e3, ..optics(&scan, 0.0) }, &Stop::never()).unwrap();
         close(&got.data.to_vec(), &object.iter().map(|v| v.arg()).collect::<Vec<f32>>());
@@ -441,6 +443,9 @@ mod tests {
         let labels = b.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
         assert_eq!(labels, ["Beam energy", "Convergence", "Scan step", "Defocus", "A1", "A1 angle", "A2", "A2 angle", "Cs", "Turn", "Mirror", "Guess"]);
         assert_eq!(b.params(&[]).len(), b.params(&[]).iter().map(|d| d.key()).collect::<std::collections::HashSet<_>>().len());
+        let units: Vec<&str> = b.params(&[]).iter().map(|d| match d.kind { Kind::Num { unit: Unit::Text(t), .. } | Kind::Auto { unit: Unit::Text(t), .. } => t, _ => "" }).collect();
+        assert_eq!(units, ["kV", "mrad", "pm", "nm", "nm", "°", "nm", "°", "µm", "°", "", ""]);
+        assert_eq!((b.bar(), b.button()), (true, Some((Ssb::GUESS, "Guess"))));
         assert_eq!(b.summary(&settings(f64::NAN, 0.0, 0), &[]), "");
         assert_eq!(b.summary(&settings(30.0, 2.5, 0), &[]), "Defocus 2.5 nm, Turn 30°");
         let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: None, convergence: None, kv: None, quad: false }, v: Vec::new() }]];

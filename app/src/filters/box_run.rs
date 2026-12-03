@@ -143,8 +143,13 @@ impl LayerPanel {
                         ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(label).size(10.0)));
                     });
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-                } else if ui.small_button("Run").clicked() {
-                    self.box_run.insert(node);
+                } else {
+                    let run = ui.small_button("Run");
+                    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
+                    self.note_rect(format_args!("box_run:{id}"), to_global.map_or(run.rect, |t| t * run.rect));
+                    if run.clicked() {
+                        self.box_run.insert(node);
+                    }
                 }
             }
             Runs::Background if self.engine.background_status(node).is_some_and(|s| s.0) => {
@@ -160,7 +165,10 @@ impl LayerPanel {
             _ => {}
         }
         if let Some((setting, label)) = def.button() {
-            if setting < vals.len() && ui.small_button(label).clicked() {
+            let button = ui.small_button(label);
+            let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
+            self.note_rect(format_args!("box_button:{id}"), to_global.map_or(button.rect, |t| t * button.rect));
+            if setting < vals.len() && button.clicked() {
                 let n = presses(&vals[setting]) + 1;
                 vals[setting] = Value::Weights(vec![n as f64]);
                 self.guessing.insert(node, (file, n));

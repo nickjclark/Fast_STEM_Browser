@@ -595,6 +595,7 @@ mod tests {
         assert_eq!(names, [("Maps".to_string(), DataKind::Image), ("Patterns".to_string(), DataKind::Image), ("Rebuilt".to_string(), DataKind::FourD)]);
         let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
         assert_eq!(labels, ["Components", "Region", "Rebuild from", "First components"]);
+        assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "patterns")), Some(("maps", "patterns")), true));
         assert_eq!(p.summary(&settings(8, 1, None), &[]), "8 components, Inside disc");
         assert_eq!(n.summary(&settings(1, 0, Some(1)), &[]), "1 component, Whole pattern, Rebuild from 1");
         assert_eq!((p.default_output(&settings(8, 0, None)), p.default_output(&settings(8, 0, Some(3))), p.leaves_by(&settings(8, 0, Some(3)))), (0, 2, "rebuilt".to_string()));

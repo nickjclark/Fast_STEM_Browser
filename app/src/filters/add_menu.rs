@@ -86,7 +86,7 @@ impl App {
     /// Every box with whether the menu lets it be chosen ([`offered`]). Without a wire, only the
     /// boxes that take something the line of the selected box (or of the list on screen) has an
     /// output of.
-    fn menu_entries(&self, shapes: &Shapes, from: Option<&OutRef>, on_line: bool) -> Vec<Entry> {
+    pub(super) fn menu_entries(&self, shapes: &Shapes, from: Option<&OutRef>, on_line: bool) -> Vec<Entry> {
         let image = self.layers.source.as_ref().map(|s| Shape::Image { info: s.info.clone(), frames: 1, values: Values::counts() });
         let wire = from.map(|o| shapes.iter().find(|s| s.0 == *o).map(|s| &s.2));
         let line = self.layers.source.as_ref().filter(|_| on_line).and_then(|s| {

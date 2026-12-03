@@ -12,6 +12,12 @@ use crate::picture::display::Slot;
 use crate::tools::overlays::shapes::outline_colour;
 
 impl App {
+    /// The pattern of a component is on the pattern pane, for the checks.
+    #[cfg(feature = "dev")]
+    pub(crate) fn fourd_component_shown(&self) -> Option<usize> {
+        self.fourd.comp_pat.as_ref().map(|(k, _)| k.1)
+    }
+
     /// The strip of components is drawn: the box that is the 4D view's tool has sent some.
     pub(crate) fn fourd_comps_shown(&self) -> bool {
         let tool = self.layers.scan_view().and_then(|v| v.tool);
@@ -54,6 +60,7 @@ impl App {
                 .collect();
             self.fourd.comp_tex = Some((c.seq, tex));
         }
+        self.layers.note_rect("4d_strip_items", rest);
         let tex = self.fourd.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
         if let Some(k) = crate::components::strip(ui, rest, &p, "4d components", tex, &report.scree, Some(c.frame), 0) {
             self.layers.set_comp(c.tool, k);

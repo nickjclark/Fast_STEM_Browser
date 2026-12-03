@@ -542,7 +542,13 @@ image, then **4D scan**; picking the summed image shows it as any image.
 The virtual detector's settings are under the picture while its box is selected: a ring of
 buttons for the ready-made detectors (**Sum**, **BF**, **ABF**, **ADF**, **HAADF**) and a second
 row for the shapes to draw (**Disc**, **Ring**, **Rectangle**, **Polygon**). The other 4D
-boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern) are in the Add menu's **4D** group.
+boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern, PCA, NMF, SSB) are in the Add menu's
+**4D** group, which is there while the line of the selected box has a 4D scan on it. A box that
+reads the scan the picture's line reads is a second branch: the Filters show the graph and the
+new box is selected. Centre of mass, DPC, PCA, NMF and SSB show their settings under the picture
+while their box is selected, side by side, with their units (kV, mrad, pm, nm, µm, °). A box that
+runs on **Run** (PCA, NMF) has **Run** and **Stop** there and says **Not run** on its box until
+it has been run.
 A box that reads the same scan as another is a second detector: the pattern draws it thinly, and
 a click on its rim selects its box. **Edit detector**, on the box or row of a detector that is
 not the picture's, brings its pattern and detector beside the picture of the box selected.
@@ -575,12 +581,14 @@ not the picture's, brings its pattern and detector beside the picture of the box
     (a ring detector's own centre if it is a ring), right less left and bottom less top over
     the total, so the patterns needn't be centred. It shares the centre of mass's turn.
     **Integrated** is iDPC.
-- **Decompose:** **PCA** or **NMF**, with the number of components, on the patterns as they are
-  after the 4D filters (bin them with the Bin filter for speed): on the held patterns, then at
-  full size when those are binned (above). The
-  components appear in a strip under the panes that scrolls left and right: each one's pattern,
-  number and share (of the variance for PCA, of the counts for NMF). Click one to show its map
-  as the scan image and its pattern on the pattern pane. PCA's
+- **PCA** and **NMF** boxes, with **Components**, **Region** (**Whole pattern**, **Inside disc**,
+  **Outside disc**; the disc and, for Outside disc, where the outside starts are outlined on the
+  pattern) and **Run**, on the patterns as they are after the 4D filters (bin them with the Bin
+  filter for speed): on the held patterns, then at full size when those are binned (above). Their
+  outputs are **Maps**, **Patterns** and **Rebuilt**. After a run the
+  components appear in a strip under the panes that scrolls left and right: each one's map,
+  number and share (of the variance for PCA, of the counts for NMF), and the scree plot at its
+  left. Click one to show its map as the scan image and its pattern on the pattern pane. PCA's
   patterns are grey at zero, lighter where positive and darker where negative; NMF's go from
   black at their lowest to white.
   - The large sums run on the graphics card when there is one (its name is shown with the
@@ -596,20 +604,22 @@ not the picture's, brings its pattern and detector beside the picture of the box
   - On a Mac the graphics share the computer's memory. They are used for the binned patterns only
     when their copy fits in what is free; otherwise the result says "processor", which is as fast
     there. Full-size results on a Mac run on the processor.
-  - **Rebuild from** with a number puts the data rebuilt from that many components (PCA: the
-    mean pattern plus them; NMF: their sum) in place of the data: detectors, centre of mass,
-    SSB and the pattern under the pointer all come from it. Switch it off to go back.
-- **Phase:** **SSB** (single side-band ptychography) makes the phase image (about half a second
-  for a 17 GB scan); **Show phase** shows it again after another image. **Guess** works out the
+  - **Rebuild from** with **First components** puts the data rebuilt from that many components
+    (PCA: the mean pattern plus them; NMF: their sum) on the **Rebuilt** output: a detector, centre
+    of mass or SSB box after it works on that. Run again after changing it.
+- **SSB** (single side-band ptychography) makes the **Phase** image (about half a second
+  for a 17 GB scan), in the background while its box is shown. **Guess** works out the
   probe's defocus, two-fold and three-fold astigmatism and spherical aberration from the data
-  (about 5 s for a 17 GB scan), fills them in and makes the phase with them. Three-fold
+  (about 5 s for a 17 GB scan), writes them into the settings as one step of Undo and makes the
+  phase with them. Three-fold
   astigmatism and Cs are only changed if the guessed ones make a sharper phase than those
   already set. Its settings are below:
-  beam energy, convergence semi-angle and scan step, filled in from the microscope's file
+  **Beam energy** (kV), **Convergence** (mrad) and **Scan step** (pm), filled in from the microscope's file
   beside the data when there is one (Diamond's `name.hdf` beside `name_data.mib` or
   `name_data.hdf5`, which also gives the scan image its scale in nm), and the aberrations
-  corrected: defocus, two-fold astigmatism (**A1**, size and angle), three-fold astigmatism
-  (**A2**, size and angle) and spherical aberration (**Cs**); angles are on the pattern's axes.
+  corrected: **Defocus** (nm), two-fold astigmatism (**A1**, nm, and **A1 angle**), three-fold
+  astigmatism (**A2**, nm, and **A2 angle**) and spherical aberration (**Cs**, µm); angles are
+  in degrees on the pattern's axes.
   Signs depend on the microscope's conventions, so try them both ways. Changing any setting, or
   the centre of mass's turn, redraws the phase almost at once. The bright disc
   is found in the mean pattern.
