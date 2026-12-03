@@ -478,7 +478,7 @@ impl App {
                 "sort": self.browser.sort.key(),
                 "subfolders": self.browser.recursive,
                 "side_bar": self.show_side,
-                "right_column": self.column_setting(),
+                "right_column": self.col.open,
                 "graph_face": self.layers.graph_face,
                 "colormap": self.pic.disp.image.cmap.key(),
                 "fft_colormap": self.pic.disp.fft.cmap.key(),

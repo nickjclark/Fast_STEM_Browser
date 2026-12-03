@@ -15,7 +15,7 @@ use crate::picture::compare::ViewMode;
 use crate::App;
 
 use super::{ReducedFrame, Stats, VideoFrame, follow};
-use super::asking::Source;
+use super::asking::{ScanNow, Source};
 use super::results::{from_run, offered_versions, pair_asks};
 
 /// The left-out list a Patch-PCA refit renumbered, if the settings should take it now: each list
@@ -69,8 +69,7 @@ impl App {
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
     pub(crate) fn layers_step(&mut self, ctx: &egui::Context) {
         self.layers.second_step(ctx);
-        // A 4D file's image with its filters off is shown as it is.
-        let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel && !self.filters_hidden());
+        let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel);
         let Some(s) = shown else {
             if self.layers.source.take().is_some() {
                 self.layers.clear_results();
@@ -306,7 +305,11 @@ impl App {
                 self.pic.cmp.shared = p.shares_contrast((id.0, id.1));
                 if let Some(content) = p.ask(&src, settled, self.pic.cmp.probe.clone()) {
                     crate::dev::trace::sent(|| content, settled);
-                    p.waiting_full = true;
+                    // The same request again, once its finished result has come (a drag let go
+                    // after a pause): the engine sends nothing new for it.
+                    let again = p.last_asked == content && p.answered == Some(content);
+                    p.last_asked = content;
+                    p.waiting_full = !again;
                 }
             }
             p.dirty = false;
@@ -409,6 +412,7 @@ impl App {
                         p.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }
+                p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
                 p.take(r, &s, &mut self.pic.cmp);
             }
         }

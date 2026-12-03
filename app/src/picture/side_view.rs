@@ -35,17 +35,12 @@ impl App {
     /// file's own image is the one its session makes.
     pub(crate) fn side_view(&self) -> Option<SideView> {
         let s = self.shown.as_ref()?;
-        let session = if self.spec.shows(s) {
-            Some(SideView::Spectrum)
-        } else if self.fourd.shows(s) {
-            Some(SideView::FourD)
-        } else {
-            None
-        };
+        let spectrum = || self.spec.shows(s).then_some(SideView::Spectrum);
         match self.layers.viewer() {
-            Viewer::Image => session,
-            Viewer::FourD { .. } => session.filter(|v| *v == SideView::FourD),
-            Viewer::Spectrum { .. } => session.filter(|v| *v == SideView::Spectrum),
+            Viewer::FourD { .. } => Some(SideView::FourD),
+            // The tool of a detector brought beside a picture of something else.
+            Viewer::Image => spectrum().or_else(|| self.layers.scan_view().map(|_| SideView::FourD)),
+            Viewer::Spectrum { .. } => spectrum(),
             Viewer::Plot => None,
         }
     }
@@ -64,7 +59,7 @@ impl App {
     /// the components under both when there are some.
     pub(crate) fn side_by_side(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, w: Which) {
         let comps = match view {
-            SideView::FourD => self.fourd.s.comps.is_some(),
+            SideView::FourD => false,
             SideView::Spectrum => self.spec.s.comps.is_some(),
         };
         let strip = if comps { STRIP_H } else { 0.0 };
@@ -90,6 +85,8 @@ impl App {
                 self.spec.s.hover = None;
             }
         }
+        self.layers.note_rect("4d_pattern", a);
+        self.layers.note_rect("4d_image", b);
         let slot = self.pic.slots.slot("main right");
         self.pic.drawn.push((Part::Image(w), b, true));
         self.image_in(ui, b, true, w, slot, 0, Some(view));
@@ -114,9 +111,7 @@ impl App {
         let work = self.layers.engine.work();
         match view {
             SideView::FourD => {
-                let mut jobs = self.fourd_bars();
-                jobs.extend(work);
-                jobs_box(ui, panes, &p, &jobs, self.fourd.s.failures().as_deref(), false);
+                jobs_box(ui, panes, &p, &work, None, false);
             }
             SideView::Spectrum => {
                 let mut jobs = self.spec.s.bars();
@@ -130,7 +125,7 @@ impl App {
             let r = Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max);
             ui.painter().rect_filled(r, 0.0, p.bg2);
             match view {
-                SideView::FourD => self.fourd_strip(ui, r),
+                SideView::FourD => {}
                 SideView::Spectrum => self.spectrum_strip(ui, r),
             }
         }

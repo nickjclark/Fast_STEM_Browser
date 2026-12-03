@@ -201,7 +201,7 @@ impl App {
     }
 
     /// A box's settings in a few words, for the tooltip of its title.
-    pub(super) fn box_summary(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> String {
+    pub(crate) fn box_summary(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> String {
         let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return String::new() };
         let Some((node, What::Box(def))) = g.node(id).map(|n| (n, &n.what)) else { return String::new() };
         def.summary(&node.v, &feeds_of(g, shapes, id, def))

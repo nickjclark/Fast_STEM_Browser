@@ -76,11 +76,11 @@ impl VirtualDetector {
         }
     }
 
-    pub(super) fn choice(v: &Params) -> usize {
+    pub fn choice(v: &Params) -> usize {
         v.get(Self::DETECTOR).map_or(0, |v| v.choice()).min(Self::DETECTORS.len() - 1)
     }
 
-    pub(super) fn points(v: &Params) -> &[f64] {
+    pub fn points(v: &Params) -> &[f64] {
         match v.get(Self::SHAPE) {
             Some(Value::Weights(w)) => w,
             _ => &[],
@@ -89,7 +89,7 @@ impl VirtualDetector {
 
     /// The detector on the patterns of `held` (its mean pattern places a preset), or None for
     /// Sum, which is the whole pattern.
-    pub(super) fn placed(v: &Params, held: &Held) -> Result<Option<DetShape>, FilterError> {
+    pub fn placed(v: &Params, held: &Held) -> Result<Option<DetShape>, FilterError> {
         let choice = Self::choice(v);
         if choice == 0 {
             return Ok(None);
@@ -265,6 +265,12 @@ impl BoxDef for VirtualDetector {
     }
     fn first_row_of(&self) -> Option<DataKind> {
         Some(DataKind::FourD)
+    }
+    fn bar(&self) -> bool {
+        true
+    }
+    fn edit_label(&self) -> Option<&'static str> {
+        Some("Edit detector")
     }
     fn quick_differs(&self) -> bool {
         true

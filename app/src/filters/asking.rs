@@ -71,6 +71,8 @@ pub(super) struct Asking {
     shapes: OnceCell<Arc<Vec<(OutRef, OutputDef, Shape)>>>,
     /// See [`Asking::viewer`]. Worked out when first needed.
     viewer: OnceCell<Viewer>,
+    /// The box whose tool is out beside the picture ([`LayerPanel::edit`]).
+    edit: Option<u64>,
 }
 
 impl Asking {
@@ -107,6 +109,16 @@ impl Asking {
         self.viewer.get_or_init(|| Viewer::of(self.lead(), &self.graph, &self.shapes())).clone()
     }
 
+    /// The scan or spectrum image the picture area draws its own pane for: the one the picture is
+    /// of, or the scan the box being edited reads when the picture is of something else.
+    pub(super) fn view_data(&self) -> Option<OutRef> {
+        if let Some(d) = self.viewer().data() {
+            return Some(d.clone());
+        }
+        let from = self.input_of(self.edit?)?;
+        self.shapes().iter().any(|s| s.0 == from && s.1.kind == graph::DataKind::FourD).then_some(from)
+    }
+
     /// A request for what the picture shows and, with `probe`, the image at the list's two points
     /// and their difference. When the picture is of a 4D scan or a spectrum image, a second
     /// picture asks for that scan or spectrum image itself, for the view.
@@ -116,7 +128,7 @@ impl Asking {
             asks.extend([Asked::Output(p.before.clone()), Asked::Output(p.after.clone()), Asked::Difference(p.before.clone(), p.after.clone())]);
         }
         let mut pictures = vec![Picture { asks, frame: self.src.id.2, on_screen }];
-        if let Some(data) = self.viewer().data() {
+        if let Some(data) = self.view_data() {
             pictures.push(Picture { asks: vec![Asked::Output(data.clone())], frame: 0, on_screen: None });
         }
         Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures, settled }
@@ -228,8 +240,37 @@ pub(crate) struct Arrived {
     pub compare: Option<(Probe, [Option<Came>; 3])>,
     /// The 4D scan or spectrum image the picture is of, when the view is of one and it is read.
     /// No statistics are made for it.
-    #[allow(dead_code)]
     pub data: Option<Data>,
+    /// The scans and spectrum images being read for the request.
+    pub reading: Vec<graph::Reading>,
+}
+
+/// What the engine last sent of the scan or spectrum image the picture area draws its own pane of:
+/// the data when it is read, and what is being read.
+#[derive(Clone)]
+pub(crate) struct ScanNow {
+    /// The file it is of.
+    pub file: u64,
+    pub data: Option<Data>,
+    pub reading: Vec<graph::Reading>,
+    /// The picture beside it is the finished result, not a quick one.
+    pub full: bool,
+    /// How many results the window had taken in when this one came.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub seq: u64,
+    /// The request it answers (`LayerPanel::last_asked`).
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    pub content: u64,
+}
+
+impl ScanNow {
+    /// The 4D scan, once it is read.
+    pub(crate) fn scan(&self) -> Option<&graph::Scan> {
+        match &self.data {
+            Some(Data::FourD(s)) => Some(s),
+            _ => None,
+        }
+    }
 }
 
 /// The engine's results for a request, as the panel takes them. The first thing shown is the
@@ -239,6 +280,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let src = &sent.src;
     let mut shown: [Option<Shown>; 4] = Default::default();
     let handle = r.shown.iter().find(|s| s.picture == 1).and_then(|s| s.data.as_ref().ok().cloned());
+    let reading = r.reading.clone();
     for s in r.shown {
         if let Some(place) = shown.get_mut(s.ask).filter(|_| s.picture == 0) {
             *place = Some(s);
@@ -275,6 +317,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         notes,
         compare,
         data: handle.clone(),
+        reading: reading.clone(),
     };
     let i = match lead.data {
         Ok(Data::Image(i)) => i,
@@ -285,6 +328,13 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
             let stats = graph::Stats { sorted, hist, hist_range, small: fsb_engine::loader::shrink4(&plane.data, plane.w, plane.h, 1) };
             let errors = on.first().map(|l| (l.id, m)).into_iter().collect();
             return Some(Arrived { ..of(plane, src.info.clone(), [0, 0, src.info.w, src.info.h], 1, stats, errors, None) });
+        }
+        // The scan is still being read: what has been added up so far, as the rough image.
+        Err(Absent::Working) => {
+            let t = reading.iter().find_map(|x| x.totals.clone())?;
+            let (sorted, hist, hist_range) = display_stats(&t.frame(0).data, 1 << 14);
+            let stats = graph::Stats { sorted, hist, hist_range, small: fsb_engine::loader::shrink4(&t.frame(0).data, t.w, t.h, 1) };
+            return Some(Arrived { full: false, ..of(t.frame(0), (*t.info).clone(), t.part.rect, t.part.step, stats, Vec::new(), None) });
         }
         _ => return None,
     };
@@ -324,8 +374,11 @@ const PROFILES_KEPT: usize = 8;
 /// The file on screen, as the engine reads it: each channel known by the key the file's recipe
 /// knows it by, the frame the window holds handed over as it is, and anything else of the file
 /// read from it.
-fn on_screen(file: &FileId, keys: &[String], extras: &[(OutputDef, Shape)], src: &Source, siblings: &[Arc<Source>], seconds: &[(FileId, Vec<(OutputDef, Shape)>)]) -> Arc<dyn Files> {
+fn on_screen(file: &FileId, keys: &[String], extras: &[(OutputDef, Shape)], convergence: Option<f64>, src: &Source, siblings: &[Arc<Source>], seconds: &[(FileId, Vec<(OutputDef, Shape)>)]) -> Arc<dyn Files> {
     let mut disk = OnDisk::new();
+    if let Some(mrad) = convergence {
+        disk.set_convergence(&file.path, mrad);
+    }
     tell_channels(&mut disk, file, keys, extras, src, siblings);
     for (f, outs) in seconds {
         disk.tell(f, outs.clone());
@@ -372,7 +425,7 @@ impl LayerPanel {
         let last = self.asking.borrow().clone();
         // The Original row selected on a list that starts at a box asks for that start.
         let start_selected = |apart: bool| self.original && apart;
-        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.seconds == self.seconds.version && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == (start_selected(a.start_apart) && !a.start_extra)) {
+        if let Some(a) = last.as_ref().filter(|a| a.edit == self.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.seconds == self.seconds.version && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == (start_selected(a.start_apart) && !a.start_extra)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -381,12 +434,21 @@ impl LayerPanel {
         let start_apart = has_start && points[0] != own;
         // The graph is copied when the recipe has changed, not when only the image has.
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
-        let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
-        let files = on_screen(&file, keys, self.seconds.extras(k.0), src, &self.siblings, &self.seconds.told(&graph));
+        // A convergence angle typed for the scan makes everything from it afresh, as a pixel size set
+        // by hand does for an image: the file is not read again.
+        let typed = self.convergence.get(&src.path).copied();
+        let file = FileId { key: k.0, path: src.path.clone(), version: src.version ^ typed.map_or(0, |m| m.to_bits().rotate_left(13) | 1) };
+        let extras: Vec<(OutputDef, Shape)> = self.seconds.extras(k.0).iter().cloned().map(|(d, mut s)| {
+            if let (Shape::FourD { convergence, .. }, Some(m)) = (&mut s, typed) {
+                *convergence = Some(m);
+            }
+            (d, s)
+        }).collect();
+        let files = on_screen(&file, keys, &extras, typed, src, &self.siblings, &self.seconds.told(&graph));
         // A scan or a spectrum image is not a picture: the list's result is what is shown.
         let start_extra = self.is_extra(k.0, &points[0]);
         let lead_start = start_selected(start_apart) && !start_extra;
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, seconds: self.seconds.version, points, own, start_apart, lead_start, start_extra, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new() });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, seconds: self.seconds.version, points, own, start_apart, lead_start, start_extra, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.edit });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -716,6 +778,61 @@ mod tests {
         p.picked_channel(k.0);
         assert!(matches!(p.viewer(), Viewer::Image) && !p.on_data(k.0));
         assert!(p.lit_output(k).is_none());
+    }
+
+    #[test]
+    fn the_scan_s_pane_follows_the_box_that_reads_it_and_a_convergence_typed_makes_the_scan_afresh() {
+        use fsb_engine::graph::DataKind;
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(0);
+        let k = (src.id.0, src.id.1);
+        let names = src.info.channels.clone();
+        p.know_channels(k.0, &names);
+        p.begin_list(k);
+        p.source = Some(src.clone());
+        let scan_shape = Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: None, det_step: None, convergence: None, kv: None, quad: false };
+        p.seconds.know_extras(k.0, vec![(OutputDef { key: "4D scan".into(), name: "4D scan".into(), kind: DataKind::FourD }, scan_shape)]);
+        assert!(p.scan_view().is_none() && p.scan_now().is_none());
+        assert!(p.pick_output(k, "4D scan", &names));
+        let detector = p.recipe(k.0).unwrap().graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.first_row_of() == Some(DataKind::FourD))).map(|n| n.id).unwrap();
+        // The pane is of the scan the picture leads back to, and the detector in hand is the one that makes it.
+        let view = p.scan_view().unwrap();
+        assert_eq!(view.tool, Some(detector));
+        assert_eq!(p.detectors_of(k.0, &view.scan).len(), 1);
+        let (id, params) = p.detector_in_hand(k.0, &view).unwrap();
+        assert_eq!(id, detector);
+        assert_eq!(fsb_engine::fourd::boxes::VirtualDetector::choice(&params), 0);
+        assert_eq!(p.scan_dims(), Some([8, 8]));
+        // The detector is selected: its settings bar is the virtual detector's own.
+        assert_eq!(p.bar_box(), Some((k.0, detector)));
+        // Its changes are steps of the whole graph's history, though the file is not a graph.
+        assert!(!p.is_graph(k.0) && p.graph_history(k.0));
+        // A convergence typed is the scan's, and the picture is asked for again.
+        p.set_convergence(21.5);
+        let a = p.asking(&src).unwrap();
+        let conv = |a: &Asking| a.shapes().iter().find_map(|s| if let Shape::FourD { convergence, .. } = &s.2 { *convergence } else { None });
+        assert_eq!(conv(&a), Some(21.5));
+        assert_ne!(a.file.version, src.version);
+        assert!(p.dirty);
+    }
+
+    #[test]
+    fn a_scan_still_being_read_shows_what_has_been_added_up_so_far_as_the_rough_picture() {
+        use fsb_engine::graph::{Part, Reading, Values};
+        use std::sync::Arc;
+        let src = source(0);
+        let info = Arc::new(ImageInfo { w: 4, h: 3, ..Default::default() });
+        let totals = Image { data: (0..12).map(|v| v as f32).collect::<Vec<f32>>().into(), w: 4, h: 3, frames: 1, part: Part::whole(4, 3, 1), info, values: Values::counts() };
+        let node = BoxId(7);
+        let reading = Reading { node, file: FileId { key: 1, path: PathBuf::new(), version: 0 }, output: "4D scan".into(), frac: 0.5, what: "Reading patterns".into(), totals: Some(totals) };
+        let shown = |picture| Shown { picture, ask: 0, key: 1, full: false, data: Err(Absent::Working), stats: None, cached: false, work_ms: 0.0 };
+        let results = |reading: Vec<Reading>| Results { content: 5, shown: vec![shown(0), shown(1)], boxes: Vec::new(), reading, ms: 0.0, at: Instant::now() };
+        let sent = Sent { content: 5, plain: 5, src, rows: Vec::new(), probe: None };
+        let got = arrived(&sent, results(vec![reading])).unwrap();
+        assert!(!got.full && got.data.is_none() && got.reading.len() == 1);
+        assert_eq!((got.plane.w, got.plane.h, got.plane.data.to_vec()[11]), (4, 3, 11.0));
+        // Nothing read so far: nothing to show.
+        assert!(arrived(&sent, results(Vec::new())).is_none());
     }
 
     #[test]

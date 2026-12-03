@@ -157,7 +157,7 @@ impl App {
         let normal = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut c = self.col;
-        let hidden = self.filters_hidden();
+        let hidden = false;
         let graph = !hidden && self.layers.graph_in_panel();
         if graph && c.layers && ui.available_width() >= WIDE_MIN {
             let full = ui.available_rect_before_wrap();
