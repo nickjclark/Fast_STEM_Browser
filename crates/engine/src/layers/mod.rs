@@ -312,6 +312,15 @@ impl ImageInfo {
     pub fn calibrated(&self) -> bool {
         self.scale.is_some_and(|s| s > 0.0 && s.is_finite())
     }
+    /// What a frequency in cycles per pixel of this image is on `to`, for the same physical
+    /// frequency: the ratio of the pixel sizes if both are calibrated in a unit of length,
+    /// otherwise 1 (the same cycles per pixel).
+    pub fn freq_ratio_to(&self, to: &ImageInfo) -> f64 {
+        match (self.nm_per_px(), to.nm_per_px()) {
+            (Some(a), Some(b)) => b / a,
+            _ => 1.0,
+        }
+    }
     /// Nanometres per pixel, if the image is calibrated in a length unit.
     pub fn nm_per_px(&self) -> Option<f64> {
         let f = crate::nm_per_unit(&self.unit)?;
@@ -580,6 +589,12 @@ pub trait Filter: Send + Sync {
     /// (Patch-PCA's components left out).
     fn renumbers(&self) -> Option<usize> {
         None
+    }
+    /// Its settings, made for another image when they are in pixel units (frequencies in cycles
+    /// per pixel, radii in FFT bins): the same physical spacings and sizes there. Applied to the
+    /// settings it had before [`Filter::carry`] and the rest of the carrying.
+    fn recalibrated(&self, v: &Params, _from: &ImageInfo, _to: &ImageInfo) -> Params {
+        v.clone()
     }
     /// Its settings when its layer is copied to another image (Filters › Keep filters when
     /// changing image): `from` are the settings it had, `to` what was carried over, which this
@@ -1026,6 +1041,54 @@ mod tests {
         let mut to = vec![Value::Num(3.0)];
         assert!(!g.filter.carry(&g.params, &mut to, &info()));
         assert_eq!(to, vec![Value::Num(3.0)]);
+    }
+
+    fn calibrated(w: usize, nm: f64) -> ImageInfo {
+        ImageInfo { w, h: w, scale: Some(nm), unit: "nm".into(), ..Default::default() }
+    }
+
+    /// A layer carried as the window and the graph carry it.
+    fn carried_across(l: &Layer, from: &ImageInfo, to: &ImageInfo) -> Params {
+        let src = l.filter.recalibrated(&l.params, from, to);
+        let mut out = crate::graph::carried_params(&l.filter.params(from), &l.filter.params(to), &src, from, to).unwrap();
+        l.filter.carry(&src, &mut out, to);
+        out
+    }
+
+    #[test]
+    fn carried_lattices_apertures_and_spots_keep_their_physical_size() {
+        let (a, b) = (calibrated(64, 0.1), calibrated(128, 0.2));
+        let mut lattice = bragg::Object { id: 4, radius: 6.0, ..bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true) };
+        lattice.leave_out(1, 0);
+        let mut l = bragg_with(&[lattice.clone()]);
+        l.params[bragg::RADIUS] = Value::Num(8.0);
+        let to = carried_across(&l, &a, &b);
+        let got = bragg::objects(&to[bragg::OBJECTS]);
+        assert_eq!(got.len(), 1);
+        // Twice the pixel size: twice the cycles per pixel, the same 1/nm.
+        assert!((got[0].g[0][0] / 0.2 - 2.0).abs() < 1e-12 && (got[0].g[1][1] / 0.17 - 2.0).abs() < 1e-12);
+        assert_eq!((got[0].id, got[0].order, got[0].left_out.clone()), (4, 2, lattice.left_out.clone()));
+        // The aperture is the same distance in 1/nm: bins follow the FFT's length and the pixel.
+        let nm = |r: f64, w: usize, px: f64| r / (w as f64 * px);
+        assert!((nm(got[0].radius, 128, 0.2) - nm(6.0, 64, 0.1)).abs() < 1e-12);
+        assert!((nm(to[bragg::RADIUS].num(), 128, 0.2) - nm(8.0, 64, 0.1)).abs() < 1e-12);
+        // The shared Aperture left at its default stays at its default.
+        let mut d = bragg_with(&[lattice.clone()]);
+        d.params[bragg::RADIUS] = layer("bragg").params[bragg::RADIUS].clone();
+        assert_eq!(carried_across(&d, &a, &b)[bragg::RADIUS], layer("bragg").params[bragg::RADIUS]);
+        // Strain's two spots.
+        let mut g = layer("gpa");
+        g.params[gpa::SPOTS] = gpa::spots_value([[0.2, 0.0], [0.0, 0.1]]);
+        let to = carried_across(&g, &a, &b);
+        assert_eq!(gpa::spots(&to), Some([[0.4, 0.0], [0.0, 0.2]]));
+        // An image without a calibration carries by pixels, whatever the other's pixel size.
+        let plain = ImageInfo { w: 64, h: 64, ..Default::default() };
+        assert_eq!(gpa::spots(&carried_across(&g, &plain, &b)), Some([[0.2, 0.0], [0.0, 0.1]]));
+        let kept = bragg::objects(&carried_across(&l, &plain, &b)[bragg::OBJECTS]);
+        assert_eq!((kept[0].g, kept[0].radius), (lattice.g, 12.0));
+        // The same pixel size and size: nothing changes.
+        assert_eq!(carried_across(&l, &a, &a)[bragg::RADIUS], Value::Num(8.0));
+        assert_eq!(bragg::objects(&carried_across(&l, &a, &a)[bragg::OBJECTS]), vec![lattice]);
     }
 
     #[test]

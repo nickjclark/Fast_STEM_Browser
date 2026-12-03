@@ -762,7 +762,9 @@ is in the settings bar under the main view, or drawn on the FFT, while the filte
     middle of the image at full detail ("Outputs, centre"), as shrinking the whole image would
     lose the lattice.
     Save, Export TIFF and Export PNG can write every output at once (Each output, below).
-  - **Moving to the next image** with Keep filters on: the filter's lattices come along, the
+  - **Moving to the next image** with Keep filters on: the filter's lattices come along, at the
+    same spacing in 1/nm and with the same aperture size when both images are calibrated in a
+    unit of length (otherwise at the same cycles per pixel), the
     filter switched off, and Fit shows in the accent colour. Fit (or **Fit all**, with several
     lattices) snaps them onto the new image's spots and switches the filter on. Spots placed one
     by one stay with their image. Going back to an image finds its spots and lattices as they were,
@@ -1500,7 +1502,8 @@ stay rectangular, because it blends between neighbouring tiles on a grid.
   direction.
 - **Fit** snaps both onto the image's spots: fitted as two spots of one lattice, using many of its
   spots, or failing that each to the spot nearest it.
-- **Moving to the next image** with Keep filters on: the spots come along, the filter switched
+- **Moving to the next image** with Keep filters on: the spots come along, at the same 1/nm when
+  both images are calibrated in a unit of length (otherwise at the same cycles per pixel), the filter switched
   off, and Fit shows in the accent colour; Fit snaps them onto the new image's spots and switches
   the filter on. The reference area stays with its image.
 - Without spots it shows "Pick two spots on the FFT".

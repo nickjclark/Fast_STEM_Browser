@@ -506,6 +506,34 @@ impl Filter for Bragg {
     fn lattices(&self, v: &Params) -> Vec<[[f64; 2]; 2]> {
         lattices_of(v).iter().map(|o| o.g).collect()
     }
+    /// Frequencies and radii for the other image: the same 1/nm and the same physical aperture
+    /// if both are calibrated in a unit of length, the same cycles per pixel if not. Radii are in
+    /// bins of the longer side's FFT, so they follow its length too.
+    fn recalibrated(&self, v: &Params, from: &ImageInfo, to: &ImageInfo) -> Params {
+        let mut out = v.clone();
+        let s = from.freq_ratio_to(to);
+        let bins = s * to.w.max(to.h).max(1) as f64 / from.w.max(from.h).max(1) as f64;
+        if out.len() <= OBJECTS || (s == 1.0 && bins == 1.0) {
+            return out;
+        }
+        if out[RADIUS].num() != self.params(from)[RADIUS].default.num() {
+            out[RADIUS] = Value::Num((out[RADIUS].num() * bins).clamp(1.0, MAX_RADIUS));
+        }
+        let list: Vec<Object> = objects(&v[OBJECTS])
+            .into_iter()
+            .map(|mut o| {
+                let at = |q: [f64; 2]| [q[0] * s, q[1] * s];
+                o.g = [at(o.g[0]), at(o.g[1])];
+                o.pts = o.pts.iter().map(|q| at(*q)).collect();
+                o.radius = (o.radius * bins).min(MAX_RADIUS);
+                o
+            })
+            .collect();
+        if !list.is_empty() {
+            out[OBJECTS] = with_rest(&list, rest_on(&v[OBJECTS]));
+        }
+        out
+    }
     /// Spots picked one by one stay with their image; its lattices come along, with their spots
     /// left out, switched off until Fit snaps them onto the new image's spots (Nick, 28 Nov). The
     /// rest's switch comes too.

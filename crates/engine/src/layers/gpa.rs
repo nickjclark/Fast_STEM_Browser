@@ -401,6 +401,16 @@ impl Filter for Gpa {
     fn fft_beside(&self) -> bool {
         true
     }
+    /// Its two spots at the same 1/nm on the other image if both are calibrated in a unit of
+    /// length, the same cycles per pixel if not.
+    fn recalibrated(&self, v: &Params, from: &ImageInfo, to: &ImageInfo) -> Params {
+        let mut out = v.clone();
+        let s = from.freq_ratio_to(to);
+        if let (Some(g), true) = (spots(v), s != 1.0) {
+            out[SPOTS] = spots_value([[g[0][0] * s, g[0][1] * s], [g[1][0] * s, g[1][1] * s]]);
+        }
+        out
+    }
     /// Its two spots come along to the next image, switched off until Fit snaps them onto that
     /// image's spots, as the FFT peak mask's lattices do.
     fn carry(&self, from: &Params, to: &mut Params, _info: &ImageInfo) -> bool {

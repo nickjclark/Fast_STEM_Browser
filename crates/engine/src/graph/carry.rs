@@ -116,8 +116,9 @@ impl Recipe {
             if image_known(&old_feeds) && image_known(&new_feeds) {
                 let (from, to) = (info_of(&old_feeds), info_of(&new_feeds));
                 let to_defs = def.params(&new_feeds);
-                let mut v = carried_params(&def.params(&old_feeds), &to_defs, &before.v, &from, &to).unwrap_or_else(|| to_defs.iter().map(|d| d.default.clone()).collect());
-                let unfitted = def.carry(&before.v, &mut v, &new_feeds);
+                let src = def.recalibrated(&before.v, &from, &to);
+                let mut v = carried_params(&def.params(&old_feeds), &to_defs, &src, &from, &to).unwrap_or_else(|| to_defs.iter().map(|d| d.default.clone()).collect());
+                let unfitted = def.carry(&src, &mut v, &new_feeds);
                 let was_on = before.on || parked.contains(&before.id);
                 let can_run = def.available(&new_feeds);
                 let switchable = def.main_input().is_some();
