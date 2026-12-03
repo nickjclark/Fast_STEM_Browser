@@ -291,6 +291,7 @@ impl Boxes {
         defs.push(Arc::new(super::boxes::Mix));
         defs.push(Arc::new(crate::spectrum::boxes::EnergyWindow));
         defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
+        defs.push(Arc::new(crate::fourd::boxes::VirtualDetector));
         defs.push(Arc::new(super::boxes::Save));
         Boxes { defs }
     }

@@ -18,6 +18,7 @@ use std::path::Path;
 use rayon::prelude::*;
 
 pub mod com;
+pub mod boxes;
 pub mod session;
 mod full;
 pub mod packed;
@@ -25,6 +26,7 @@ pub mod prep;
 pub mod profile;
 pub(crate) mod read;
 pub mod reduce;
+pub mod shapes;
 pub mod ssb;
 
 pub use full::{FullParts, Packed};

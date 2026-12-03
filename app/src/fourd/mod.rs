@@ -49,7 +49,6 @@ use fsb_engine::task::{Poll, Task};
 use fsb_engine::ResultId;
 
 use crate::{App, drop_later};
-use crate::tools::overlays::shapes::ShapeKind;
 use crate::picture::pane::PanZoom;
 
 mod bar;
@@ -62,6 +61,7 @@ mod pattern;
 mod scan;
 
 pub(crate) use detectors::{Det, DetShape, NewDet};
+use detectors::RegionKind;
 use detectors::{Part, first_detectors};
 use full::{FullJob, FullKey, FullOut};
 
@@ -303,7 +303,7 @@ impl FourDUi {
         }
         let h = self.s.held.as_ref()?;
         let [x0, y0, x1, y1] = self.pat_pick.unwrap_or([0.0, 0.0, (h.det[1] * h.bin) as f64, (h.det[0] * h.bin) as f64]);
-        Some(DetShape::Region(ShapeKind::Rect, vec![[x0, y0], [x1, y1]]))
+        Some(DetShape::Region(RegionKind::Rect, vec![[x0, y0], [x1, y1]]))
     }
 
     /// The image shows each pattern's sum: the whole pattern picked, as after reading.
@@ -802,10 +802,10 @@ mod tests {
         assert_eq!(pattern_cells([5.0, 3.0], [5.0, 3.0], [8, 8], 2), [4.0, 2.0, 6.0, 4.0]);
         assert_eq!(pattern_cells([40.0, -1.0], [2.5, 1.0], [8, 8], 2), [2.0, 0.0, 16.0, 2.0]);
         // The pixels a picked rectangle collects: the pixel clicked, or the rectangle dragged.
-        let one = DetShape::Region(ShapeKind::Rect, vec![[4.0, 2.0], [6.0, 4.0]]);
+        let one = DetShape::Region(RegionKind::Rect, vec![[4.0, 2.0], [6.0, 4.0]]);
         // Full pattern pixels 4-5 across and 2-3 down are held pixel 2 across, 1 down.
         assert_eq!(one.pixels([8, 8], 2, None).pixels, vec![(8 + 2, 1.0)]);
-        let all = DetShape::Region(ShapeKind::Rect, vec![[0.0, 0.0], [16.0, 16.0]]);
+        let all = DetShape::Region(RegionKind::Rect, vec![[0.0, 0.0], [16.0, 16.0]]);
         assert_eq!(all.pixels([8, 8], 2, None).pixels.len(), 64);
     }
 
