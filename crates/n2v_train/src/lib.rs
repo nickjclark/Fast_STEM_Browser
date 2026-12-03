@@ -10,7 +10,8 @@ pub mod net;
 pub mod proto;
 pub mod train;
 
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -38,6 +39,8 @@ pub struct State {
     /// Commands that came in during training other than stop and region, run after it.
     pub pending: VecDeque<Input>,
     pub quit: bool,
+    /// Numbers of denoise requests the viewer has withdrawn that haven't been seen to yet.
+    pub cancelled: HashSet<u64>,
     /// `started` was sent for the run going on.
     pub started: bool,
     bpp: HashMap<(usize, i64, i64), f64>,
@@ -53,14 +56,14 @@ impl State {
 }
 
 /// The version of the messages (README.md, "Messages"), sent in `ready`; the viewer refuses a trainer
-/// with another. 2: each denoise reply carries its request's number. Kept in step with the viewer's own
+/// with another. 2: each denoise reply carries its request's number. 3: `cancel` stops a denoise. Kept in step with the viewer's own
 /// (`fsb_engine::n2v::client`).
-pub const PROTOCOL: u64 = 2;
+pub const PROTOCOL: u64 = 3;
 
 /// Time with no command after which denoising's GPU memory is given back.
 const IDLE: Duration = Duration::from_secs(2);
 
-fn denoise_cmd(st: &mut State, out: &mut Out, cmd: &Cmd) -> Result<(), String> {
+fn denoise_cmd(st: &mut State, out: &mut Out, cmd: &Cmd, rx: &Receiver<Input>) -> Result<(), String> {
     let v = &cmd.v;
     let h = v.get("h").and_then(|x| x.as_u64()).ok_or("denoise: no h")? as usize;
     let w = v.get("w").and_then(|x| x.as_u64()).ok_or("denoise: no w")? as usize;
@@ -78,9 +81,30 @@ fn denoise_cmd(st: &mut State, out: &mut Out, cmd: &Cmd) -> Result<(), String> {
     let z: Vec<f32> = img.iter().map(|&x| ((x as f64 - mean) / scale) as f32).collect();
     let mut bpp = st.bpp(&m.settings);
     let p = denoise::pass_pixels(&m.net, st.dev, h * w, &mut bpp);
-    let o = denoise::render(&m.net, &z, h, w, st.dev, p, &how);
+    // While the network works, what the viewer sends is read between passes: a `cancel` for this request
+    // stops it, anything else waits its turn.
+    let id = v.get("id").and_then(|x| x.as_u64());
+    let cancelled = RefCell::new(std::mem::take(&mut st.cancelled));
+    let later = RefCell::new(Vec::new());
+    let stop = || {
+        while let Ok(i) = rx.try_recv() {
+            match i {
+                Input::Cmd(c) if c.name() == "cancel" => { if let Some(n) = c.v.get("id").and_then(|x| x.as_u64()) { cancelled.borrow_mut().insert(n); } }
+                i => later.borrow_mut().push(i),
+            }
+        }
+        id.is_some_and(|n| cancelled.borrow().contains(&n))
+    };
+    let o = denoise::render_stoppable(&m.net, &z, h, w, st.dev, p, &how, &stop);
     let (steps, settings) = (m.steps_done, m.settings.clone());
+    st.cancelled = cancelled.into_inner();
+    if let Some(n) = id { st.cancelled.retain(|c| *c > n); }
+    st.pending.extend(later.into_inner());
     st.set_bpp(&settings, bpp);
+    let Some(o) = o else {
+        out.send(json!({"msg": "stopped", "id": id}));
+        return Ok(());
+    };
     let y: Vec<f32> = o.iter().map(|&x| (x as f64 * scale + mean) as f32).collect();
     let mut reply = json!({"msg": "image", "step": steps, "final": true, "region": [0, 0, w, h]});
     // the request's number, so the viewer never takes a late reply for the next request
@@ -121,7 +145,9 @@ fn load_cmd(st: &mut State, out: &mut Out, cmd: &Cmd) -> Result<(), String> {
 fn handle(st: &mut State, out: &mut Out, cmd: &Cmd, rx: &Receiver<Input>) -> Result<(), String> {
     match cmd.name() {
         "train" => train::train(st, out, cmd, rx),
-        "denoise" => denoise_cmd(st, out, cmd),
+        "denoise" => denoise_cmd(st, out, cmd, rx),
+        // Nothing is being denoised: the request has been answered, or its cancel came ahead of it.
+        "cancel" => { if let Some(n) = cmd.v.get("id").and_then(|x| x.as_u64()) { st.cancelled.insert(n); } Ok(()) }
         "save" => save_cmd(st, out, cmd),
         "load" => load_cmd(st, out, cmd),
         "stop" | "region" => { eprintln!("{}: not training, nothing to do", cmd.name()); Ok(()) }
@@ -155,7 +181,7 @@ pub fn run() {
     gpu::set_mac_low(mac_low);
     let mut st = State {
         dev, half, cl: half || dev == Device::Cpu, precision: if mac_low { "bfloat16, denoising float16" } else if half { "bfloat16" } else { "float32" }.into(),
-        device_name: gpu::device_name(dev), current: None, loaded: None, pending: VecDeque::new(), quit: false,
+        device_name: gpu::device_name(dev), current: None, loaded: None, pending: VecDeque::new(), quit: false, cancelled: HashSet::new(),
         started: false, bpp: HashMap::new(),
     };
     let free_gb = gpu::free_memory(dev).map(|f| (f / gpu::GIB * 100.0).round() / 100.0);

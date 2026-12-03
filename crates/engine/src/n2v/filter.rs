@@ -287,8 +287,7 @@ impl Filter for Noise2Void {
                 }
                 Ok(d)
             }
-            // The trainer goes on with a denoise given up on and the next request waits behind it;
-            // its reply is dropped by its number, and the trainer stays, holding its model.
+            // The trainer has been told to stop that image and stays, holding its model.
             Err(_) if cx.stop.stale() => Err(FilterError::Cancelled),
             Err(e) => Err(FilterError::Msg(e)),
         }
@@ -298,12 +297,16 @@ impl Filter for Noise2Void {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU32;
+    use std::time::{Duration, Instant};
 
     use serde_json::json;
 
     use super::*;
     use crate::layers::{NoChannels, Stop};
     use crate::n2v::stand_in;
+
+    /// The starter is shared by the whole program: tests that set it take turns.
+    static STARTER_TURN: Mutex<()> = Mutex::new(());
 
     fn model(meta: Json) -> Arc<Model> {
         Model::new("m".into(), stand_in::model_file(&meta), meta)
@@ -378,8 +381,59 @@ mod tests {
 
     /// The stand-in multiplies by the loaded model's gain, loads a model once however many
     /// filters hold it, and the far pixel size is left as the box's note.
+    /// A setting dragged: each move gives the one before up. The trainer is started once, the
+    /// one given up on is stopped, and the last move's picture is its own.
+    #[test]
+    fn a_dragged_setting_starts_the_trainer_once_and_ends_on_the_last_picture() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let _turn = STARTER_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let starts = Arc::new(AtomicUsize::new(0));
+        let log: stand_in::Log = Default::default();
+        let (s2, l2) = (starts.clone(), log.clone());
+        set_starter(Some(Box::new(move || {
+            s2.fetch_add(1, Ordering::Relaxed);
+            Ok(stand_in::logging(0, l2.clone()))
+        })));
+        let f = Arc::new(Noise2Void::with(model(json!({"steps_done": 5}))));
+        let info = ImageInfo { w: 4, h: 4, scale: Some(0.0149), unit: "nm".into(), ..Default::default() };
+        let t0 = Instant::now();
+        let mut handles = Vec::new();
+        let mut flags: Vec<Arc<AtomicBool>> = Vec::new();
+        for m in 0..6 {
+            if let Some(prev) = flags.last() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            flags.push(flag.clone());
+            let (f, info) = (f.clone(), info.clone());
+            handles.push(std::thread::spawn(move || {
+                let stop = Stop::flag(flag);
+                // The moves before the last are the stand-in's slow image.
+                let first = if m < 5 { -2.0 } else { 8.0 };
+                let plane = Plane::new(4, 4, vec![first; 16]);
+                let (progress, note) = (AtomicU32::new(0), Mutex::new(None));
+                let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+                let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+                f.apply(&plane, &v, &cx)
+            }));
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let took = t0.elapsed();
+        let cmds = stand_in::commands(&log);
+        set_starter(None);
+        assert_eq!(results.last().unwrap().as_ref().unwrap(), &vec![4.0f32; 16]);
+        assert!(results[..5].iter().all(|r| matches!(r, Err(FilterError::Cancelled))));
+        assert_eq!(starts.load(Ordering::Relaxed), 1);
+        assert_eq!(cmds.iter().filter(|c| *c == "load").count(), 1);
+        assert!(cmds.iter().any(|c| c == "cancel"));
+        // Five 300 ms images left to finish would take 1.5 s.
+        assert!(took < Duration::from_millis(900), "{took:?}");
+    }
+
     #[test]
     fn the_stand_in_result_depends_on_the_model_and_a_model_is_loaded_once() {
+        let _turn = STARTER_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let log: stand_in::Log = Default::default();
         let l2 = log.clone();
         set_starter(Some(Box::new(move || Ok(stand_in::logging(0, l2.clone())))));

@@ -3,6 +3,7 @@
 //! graphics card. It "denoises" by halving the image (or multiplying it by the loaded model's `stand_in_gain`), and keeps a log of the commands it was sent.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -67,13 +68,14 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
         }
     });
     std::thread::spawn(move || {
-        send(&mut out, json!({"msg": "ready", "device": "Stand-in", "precision": "f32", "free_gb": 1.0, "protocol": 2}), &[]);
+        send(&mut out, json!({"msg": "ready", "device": "Stand-in", "precision": "f32", "free_gb": 1.0, "protocol": 3}), &[]);
         let mut model: Option<Vec<u8>> = None;
         // What the loaded model multiplies by: its header's `stand_in_gain`, 0.5 without one.
         let mut gain = 0.5f32;
-        let mut pending: Option<(Json, Vec<u8>)> = None;
+        let mut cancelled: HashSet<u64> = HashSet::new();
+        let mut pending: VecDeque<(Json, Vec<u8>)> = VecDeque::new();
         loop {
-            let Some((m, b)) = pending.take().or_else(|| rx.recv().ok()) else { return };
+            let Some((m, b)) = pending.pop_front().or_else(|| rx.recv().ok()) else { return };
             log.lock().unwrap().push(m.clone());
             match m["cmd"].as_str().unwrap_or("") {
                 "train" => {
@@ -110,7 +112,7 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
                                 send(&mut out, json!({"msg": "error", "text": "region: outside the image"}), &[]);
                                 continue;
                             }
-                            pending = Some(c);
+                            pending.push_back(c);
                         }
                     }
                     send(&mut out, json!({"msg": "image", "step": done, "final": true, "region": [0, 0, w, h]}), &shown);
@@ -125,9 +127,30 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
                         send(&mut out, json!({"msg": "error", "text": "no model", "id": m["id"]}), &[]);
                     } else {
                         let img = scaled(&b, gain);
-                        // A slow image: one the viewer gives up on before its reply comes.
-                        if img.first().is_some_and(|v| *v < 0.0) {
-                            std::thread::sleep(Duration::from_millis(300));
+                        let id = m["id"].as_u64();
+                        // A slow image: one the viewer gives up on before its reply comes. The wait is
+                        // in slices, between which a `cancel` for it is looked for as the trainer does between passes.
+                        let slices = if img.first().is_some_and(|v| *v < 0.0) { 30 } else { 1 };
+                        let mut stopped = false;
+                        for _ in 0..slices {
+                            while let Ok(c) = rx.try_recv() {
+                                if c.0["cmd"] == "cancel" {
+                                    log.lock().unwrap().push(c.0.clone());
+                                    if let Some(n) = c.0["id"].as_u64() { cancelled.insert(n); }
+                                } else {
+                                    pending.push_back(c);
+                                }
+                            }
+                            if id.is_some_and(|n| cancelled.contains(&n)) {
+                                stopped = true;
+                                break;
+                            }
+                            if slices > 1 { std::thread::sleep(Duration::from_millis(10)); }
+                        }
+                        if let Some(n) = id { cancelled.retain(|c| *c > n); }
+                        if stopped {
+                            send(&mut out, json!({"msg": "stopped", "id": m["id"]}), &[]);
+                            continue;
                         }
                         send(&mut out, json!({"msg": "image", "step": 0, "final": true, "region": [0, 0, w, h], "id": m["id"]}), &img);
                     }
@@ -150,6 +173,8 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
                         send(&mut out, json!({"msg": "model", "meta": meta}), &[]);
                     }
                 }
+                // Before its denoise is begun: noted, and the denoise is stopped at once.
+                "cancel" => { if let Some(n) = m["id"].as_u64() { cancelled.insert(n); } }
                 "quit" => return,
                 _ => {}
             }

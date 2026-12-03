@@ -151,6 +151,9 @@ Viewer to trainer, `{"cmd": …}`:
   that call. Works straight after `load`. An `id` (a number) comes back on the reply `image`, or
   on the `error`, so a late reply to a request the viewer gave up on (it moved to the next frame)
   is never taken as the answer to the next one.
+- `cancel`: `{"id"}`: stop the denoise with that `id`, between passes of the network; the reply is
+  `{"msg":"stopped","id"}` instead of `image`, and the program stays ready with its model. Read
+  while a denoise runs; a `cancel` for a request already answered does nothing.
 - `save`: `{"path"}` → `saved`. With `"path": null` no file is written: the reply
   `{"msg":"saved","path":null,"bytes":n}` carries the file's bytes instead.
 - `load`: `{"path"}` → `model`. With `"path": null, "bytes": n` the file's bytes follow the line.
@@ -186,7 +189,7 @@ units.
 How the trainer (`crates/n2v_train`) fills in the details:
 
 - `ready` also has `version`, and `protocol`, the version of these messages (2: denoise replies
-  carry their request's `id`). The viewer refuses a trainer whose `protocol` isn't its own, with
+  carry their request's `id`; 3: `cancel`). The viewer refuses a trainer whose `protocol` isn't its own, with
   a message, rather than waiting for replies it would never take. `train` may also carry `source` (the file's name) and `version`
   (the viewer's); they go into the model file, and a run without them keeps the earlier ones.
 - `load` also makes the model the current weights, so `denoise`, `save` and `from: "current"`
