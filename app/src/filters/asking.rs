@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, FileId, Files, Graph, Image, OnDisk, OnScreen, OutRef, OutputDef, Picture, REMOVED, Request, Results, Shape, Shown, What};
+use fsb_engine::graph::{self, Absent, Asked, BoxId, Curves, Data, FileId, Files, Graph, Image, OnDisk, OnScreen, OutRef, OutputDef, Picture, REMOVED, Request, Results, Shape, Shown, What};
 use fsb_engine::contrast::display_stats;
 use fsb_engine::layers::video::VideoJob;
 use fsb_engine::layers::{self, ImageInfo, Plane};
@@ -136,9 +136,9 @@ impl Asking {
         self.shapes().iter().find(|s| s.0 == *o).map(|s| s.1.kind)
     }
 
-    /// The components the 4D view shows: those of the box that reads the scan, if it finds some.
+    /// The components the view shows: those of the box that reads the scan or spectrum image, if it finds some.
     pub(super) fn comps(&self) -> Option<Comps> {
-        let Viewer::FourD { tool: Some(tool), .. } = self.viewer() else { return None };
+        let (Viewer::FourD { tool: Some(tool), .. } | Viewer::Spectrum { tool: Some(tool), .. }) = self.viewer() else { return None };
         let What::Box(def) = &self.graph.node(tool)?.what else { return None };
         let (maps, patterns) = def.components()?;
         let (maps, patterns) = (OutRef { node: tool, output: maps.to_string() }, OutRef { node: tool, output: patterns.to_string() });
@@ -165,7 +165,9 @@ impl Asking {
         }
         // Then the pattern of the component shown and the map of each component, for the strip.
         if let (Some(c), 2) = (&comps, pictures.len()) {
-            pictures.push(Picture { asks: vec![Asked::Output(c.patterns.clone())], frame: c.frame, on_screen: None });
+            // Spectra come all together; a pattern is of the one shown.
+            let frame = if self.kind_of(&c.patterns) == Some(graph::DataKind::Spectrum) { 0 } else { c.frame };
+            pictures.push(Picture { asks: vec![Asked::Output(c.patterns.clone())], frame, on_screen: None });
             pictures.extend((0..c.count).map(|k| Picture { asks: vec![Asked::Output(c.maps.clone())], frame: k, on_screen: None }));
         }
         Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures, settled }
@@ -287,6 +289,8 @@ pub(crate) struct Arrived {
     /// The components' pictures, when the request asked for them: the pattern of the one shown,
     /// then the map of each, by the picture they came with.
     pub parts: Vec<(usize, Image)>,
+    /// The spectra of the components, when the box finds spectra.
+    pub curves: Option<Arc<Curves>>,
 }
 
 /// What the engine last sent of the components of the box that is the 4D view's tool.
@@ -297,6 +301,8 @@ pub(crate) struct CompNow {
     /// The component whose pattern this is.
     pub frame: usize,
     pub pattern: Option<Image>,
+    /// The spectra of the components, for a box that finds spectra.
+    pub curves: Option<Arc<Curves>>,
     pub maps: Vec<Option<Image>>,
     /// Counts the sets taken in, so that what is drawn from them is made again for each.
     pub seq: u64,
@@ -349,10 +355,13 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     let handle = r.shown.iter().find(|s| s.picture == 1).and_then(|s| s.data.as_ref().ok().cloned());
     let reading = r.reading.clone();
     let mut parts: Vec<(usize, Image)> = Vec::new();
+    let mut curves = None;
     for s in r.shown {
         if s.picture >= 2 {
-            if let Ok(Data::Image(i)) = &s.data {
-                parts.push((s.picture, i.clone()));
+            match &s.data {
+                Ok(Data::Image(i)) => parts.push((s.picture, i.clone())),
+                Ok(Data::Spectrum(c)) if s.picture == 2 => curves = Some(c.clone()),
+                _ => {}
             }
         } else if let Some(place) = shown.get_mut(s.ask).filter(|_| s.picture == 0) {
             *place = Some(s);
@@ -392,6 +401,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         data_of: sent.data_of.clone(),
         reading: reading.clone(),
         parts: parts.clone(),
+        curves: curves.clone(),
     };
     let i = match lead.data {
         Ok(Data::Image(i)) => i,

@@ -458,7 +458,7 @@ impl App {
                 }
                 p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
                 let asking = p.asking(&src);
-                p.take_comps(id.0, &r.parts, r.full, asking.as_deref());
+                p.take_comps(id.0, &r.parts, r.curves.as_ref(), r.full, asking.as_deref());
                 p.take(r, &s, &mut self.pic.cmp);
             }
         }

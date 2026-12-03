@@ -68,7 +68,7 @@ pub const MOST_COMPS: usize = 32;
 
 /// The PCA of `region` of `s`, as components (Poisson weighting unless the data has negative
 /// values; many channels, as EDS has, binned to at most 2048).
-pub(crate) fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, String> {
+pub fn run_pca(s: &EelsSignal, region: &PcaRegion, ctl: &Control) -> Result<Comps, String> {
     let bin = region.channels.len().div_ceil(2048).max(1);
     let lim = limit();
     let run = |poisson: bool| {

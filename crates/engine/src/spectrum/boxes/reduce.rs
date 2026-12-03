@@ -228,6 +228,12 @@ impl BoxDef for SpectrumReduce {
     fn runs(&self, _: &Params) -> Runs {
         Runs::OnRun
     }
+    fn components(&self) -> Option<(&'static str, &'static str)> {
+        Some((Self::MAPS, Self::SPECTRA))
+    }
+    fn bar(&self) -> bool {
+        true
+    }
     /// A row with Rebuild from ticked leaves by the rebuilt spectrum image.
     fn default_output(&self, v: &Params) -> usize {
         if Self::rebuild(v).is_some() { 2 } else { 0 }
@@ -415,6 +421,7 @@ mod tests {
         assert_eq!(outs, [("Maps".to_string(), DataKind::Image), ("Spectra".to_string(), DataKind::Spectrum), ("Rebuilt".to_string(), DataKind::SpectrumImage)]);
         let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
         assert_eq!(labels, ["Components", "In the rectangle", "Rectangle", "In the energy window", "From", "To", "Rebuild from", "First components"]);
+        assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "spectra")), Some(("maps", "spectra")), true));
         assert_eq!(p.summary(&settings(4, None, None, None), &[]), "4 components");
         assert_eq!(n.summary(&settings(1, Some([0.0; 4]), Some((1.0, 2.0)), None), &[]), "1 component, In the rectangle, In the energy window");
         assert_eq!(p.summary(&settings(4, None, None, Some(2)), &[]), "4 components, Rebuild from 2");

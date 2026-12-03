@@ -21,6 +21,9 @@ pub(crate) enum SideView {
     Spectrum,
 }
 
+/// The height of the components' strip under the panes.
+const STRIP_H: f32 = 96.0;
+
 impl App {
     /// The view beside the image now, if any, by what the output on screen is ([`Viewer`]): the
     /// 4D view for the picture of a scan, the spectrum view for the picture of a spectrum image,
@@ -48,7 +51,10 @@ impl App {
 
     /// The main area in a side view: its own pane on the left, the image (`w`) on the right.
     pub(crate) fn side_by_side(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, w: Which) {
-        let comps = matches!(view, SideView::FourD) && self.fourd_comps_shown();
+        let comps = match view {
+            SideView::FourD => self.fourd_comps_shown(),
+            SideView::Spectrum => self.spectrum_comps_shown(),
+        };
         let strip = if comps { STRIP_H } else { 0.0 };
         let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
         let mid = crate::picture::main_view::beside_mid(panes, self.pic.beside_split);
@@ -100,7 +106,10 @@ impl App {
         if strip > 0.0 {
             let r = Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max);
             ui.painter().rect_filled(r, 0.0, p.bg2);
-            self.fourd_strip(ui, r);
+            match view {
+                SideView::FourD => self.fourd_strip(ui, r),
+                SideView::Spectrum => self.spectrum_strip(ui, r),
+            }
         }
         self.layers.note_rect("cursor_echo", Rect::NOTHING);
     }

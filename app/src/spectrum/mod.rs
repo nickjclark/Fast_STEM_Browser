@@ -28,6 +28,7 @@ use crate::App;
 use crate::axis::{self, Spacing};
 use crate::picture::pane::PanZoom;
 
+mod comps;
 #[cfg(feature = "dev")]
 pub(crate) mod script;
 
@@ -57,6 +58,11 @@ pub(crate) struct SpecUi {
     view: Option<(f64, f64)>,
     pub log: bool,
     plot_drag: Option<PlotDrag>,
+    /// The maps of the components' strip as pictures, for which set of components.
+    comp_tex: Option<(u64, Vec<egui::TextureHandle>)>,
+    /// Whether In the rectangle and In the energy window were ticked on the PCA or NMF box the
+    /// last time it was looked at.
+    ticks: Option<(BoxId, bool, bool)>,
 }
 
 /// The energy window a box's settings stand for: both ends Auto is none, one Auto runs to that end
@@ -139,6 +145,7 @@ impl App {
             let log = self.spec.log;
             self.spec = SpecUi { of: key, log, ..SpecUi::default() };
         }
+        self.spectrum_ticks();
         let Some(sig) = self.spectrum_signal() else { return };
         let f = &mut self.spec;
         if !f.sig.ptr_eq(&Arc::downgrade(&sig)) {
@@ -217,10 +224,11 @@ impl App {
         let font = egui::FontId::proportional(11.0);
         let Some(sig) = self.spectrum_signal() else { return };
         let hand = self.spectrum_hand();
-        let curve = {
+        // The spectrum of the component picked, when there is one; else the pointer's, the pick's or the whole image's.
+        let curve = self.spectrum_component_curve().or_else(|| {
             let f = &mut self.spec;
             f.picks.curve(&sig, f.hover, f.pick)
-        };
+        });
         let f = &mut self.spec;
         let window = hand.as_ref().and_then(|(_, _, v)| window_of(v, &sig.energy));
         let e = sig.energy.clone();

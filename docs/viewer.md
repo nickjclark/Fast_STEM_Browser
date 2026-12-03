@@ -429,10 +429,15 @@ Pick a spectrum image (**EELS low-loss**, **EELS core-loss**, **EDS**) in the ch
 - **PCA and NMF** are boxes (Add › Spectrum). **PCA** is HyperSpy's
   `decomposition(normalize_poissonian_noise=True)` (without the weighting, and saying so, when the
   data has negative values). **NMF** finds **Components** parts that are never negative, which
-  often look like real spectra. **In the rectangle** runs on the rectangle in the box's Area only;
-  **In the energy window** on the window's energies only. Many channels (EDS's 4096) are added in
+  often look like real spectra. The settings are under the picture with **Run** and **Stop**; the
+  box says **Not run** until it has run. **In the rectangle** runs on the rectangle only (ticking
+  it takes the rectangle dragged on the image); **In the energy window** on the window's energies
+  only (ticking it takes the Energy window's **From** and **To**). Many channels (EDS's 4096) are added in
   pairs first, and NMF adds more together when the spectra don't fit in memory. **Rebuild from n**
-  gives the data rebuilt from that many components. As a guide on this PC: PCA 0.8 s and NMF of 4
+  gives the data rebuilt from that many components on the **Rebuilt** output (not for a rectangle).
+  The components appear in a strip under the panes that scrolls left and right: each one's map,
+  number and share (of the variance for PCA, of the counts for NMF), and the scree plot at its
+  left. Click one to show its map as the image and its spectrum on the spectrum pane. As a guide on this PC: PCA 0.8 s and NMF of 4
   components 0.9 s for 78 × 81 × 2048; for a 771 × 732 EDS scan, PCA 12 s and NMF 3 s. EDS
   spectra of single positions hold only a few dozen X-rays, so NMF of a whole EDS scan fits
   poorly: use a smaller energy window around the lines of interest.

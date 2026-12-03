@@ -11,14 +11,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, Modifiers, Pos2};
-use fsb_engine::graph::BoxId;
-use fsb_engine::spectrum::{self as sp, Control, EelsSignal};
+use fsb_engine::graph::{BoxId, What};
+use fsb_engine::layers::Value;
+use fsb_engine::spectrum::boxes::{EnergyWindow, SpectrumReduce};
+use fsb_engine::spectrum::session::run_pca;
+use fsb_engine::spectrum::{self as sp, Control, EelsSignal, PcaRegion};
 use serde_json::json;
 
 use super::window_of;
 use crate::App;
 use crate::dev::places;
-use crate::filters::scripts::drag_events;
+use crate::filters::scripts::{click_events_stay, drag_events};
 
 /// What a step keeps for the checks after it.
 type Store = HashMap<&'static str, Vec<f32>>;
@@ -137,6 +140,12 @@ fn dragged_to(a: &App, from: f64, to: f64) -> bool {
 // ---------------------------------------------------------------- the steps
 
 fn steps() -> Vec<Act> {
+    let mut all = window_steps();
+    all.extend(pca_steps());
+    all
+}
+
+fn window_steps() -> Vec<Act> {
     vec![
         Settled,
         Check("a file with two spectrum images opens on its image", |a, _| !a.spectrum_on()),
@@ -231,6 +240,165 @@ fn steps() -> Vec<Act> {
         Wait(10),
         Settled,
         Check("Sum puts the window back to every energy and the picture is the engine's", |a, st| window(a).is_none() && is_engines(a, st)),
+    ]
+}
+
+// ---------------------------------------------------------------- PCA from the Add menu
+
+/// The screen place a thing noted by the window was drawn at.
+fn pos(name: &str) -> Pos2 {
+    places::get(name).map_or(Pos2::ZERO, |r| r.center())
+}
+
+/// The first box of the file's graph with this id.
+fn box_of(a: &App, id: &str) -> Option<BoxId> {
+    let file = a.layers.file_on_screen()?.0;
+    a.layers.recipe(file)?.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == id)).map(|n| n.id)
+}
+
+/// The box that reads the spectrum image for the picture.
+fn tool(a: &App) -> Option<BoxId> {
+    a.layers.spectrum_view()?.tool
+}
+
+/// A setting of a box, as the graph has it.
+fn change(a: &mut App, id: BoxId, i: usize, v: Value) {
+    let Some(file) = a.layers.file_on_screen().map(|f| f.0) else { return };
+    if let Some(mut p) = a.layers.box_params(file, id) {
+        p[i] = v;
+        a.layers.set_box(file, id.0, p);
+        a.layers.pane_changed(false, true);
+    }
+}
+
+/// The screen place of the Run button of the box the bar is for.
+fn run_button(a: &App) -> Pos2 {
+    a.layers.bar_id().map_or(Pos2::ZERO, |id| pos(&format!("box_run:{}", id.0)))
+}
+
+/// The screen place of component `k` in the strip.
+fn strip_item(k: usize) -> Pos2 {
+    let r = places::get("spectrum_strip_items").unwrap_or(egui::Rect::ZERO);
+    let side = r.height() - 22.0;
+    Pos2::new(r.left() + 8.0 + k as f32 * (side + 8.0) + side / 2.0, r.top() + 3.0 + side / 2.0)
+}
+
+/// What the maths finds for the whole image: each component's map and spectrum, kept for the checks after.
+fn keep_pca(a: &App, st: &mut Store, k: usize) {
+    let Some(sig) = signal(a) else { return };
+    let Ok(c) = run_pca(&sig, &PcaRegion::full(&sig), &Control::none()) else { return };
+    for i in 0..k.min(c.maps.len()) {
+        st.insert(Box::leak(format!("map{i}").into_boxed_str()), c.maps[i].clone());
+        st.insert(Box::leak(format!("spectrum{i}").into_boxed_str()), c.spectra[i].clone());
+    }
+}
+
+fn stored<'a>(st: &'a Store, what: &str, i: usize) -> Option<&'a Vec<f32>> {
+    st.get(format!("{what}{i}").as_str())
+}
+
+/// The component's spectrum on the pane is `want`, and which one it is.
+fn curve_is(a: &App, k: usize, want: Option<&Vec<f32>>) -> bool {
+    let (Some((c, _)), Some(want)) = (a.spectrum_component_curve(), want) else { return false };
+    let got: Vec<f32> = c.v.iter().map(|&x| x as f32).collect();
+    near(&got, want) && a.spectrum_component_shown() == Some(k)
+}
+
+fn pca_steps() -> Vec<Act> {
+    vec![
+        Check("the Add menu lists the spectrum boxes for a spectrum image and no 4D boxes", |a, _| {
+            let m = a.menu_boxes();
+            ["Spectrum/PCA", "Spectrum/NMF", "Spectrum/Energy window", "Spectrum/Sum spectrum"].iter().all(|n| m.iter().any(|x| x == n)) && !m.iter().any(|x| x.starts_with("4D/"))
+        }),
+        Do(|a, _, _| {
+            a.add_box_named("spectrum_pca");
+        }),
+        Wait(10),
+        Settled,
+        Check("PCA added from the menu is a branch off the spectrum image, with its settings under the picture", |a, _| {
+            let Some(pca) = box_of(a, "spectrum_pca") else { return false };
+            a.spectrum_on() && tool(a) == Some(pca) && a.layers.bar_id() == Some(pca)
+        }),
+        Check("it has not been run, so there is no strip", |a, _| !a.spectrum_comps_shown() && a.layers.comp_now().is_none() && a.spectrum_component_curve().is_none()),
+        // Three components, so that what the engine finds is quick to find again here.
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "spectrum_pca") {
+                change(a, pca, SpectrumReduce::COMPONENTS, Value::Num(3.0));
+            }
+        }),
+        Wait(10),
+        Settled,
+        Do(|a, st, ev| {
+            keep_pca(a, st, 3);
+            ev.extend(click_events_stay(run_button(a)));
+        }),
+        Wait(20),
+        Settled,
+        Wait(40),
+        Settled,
+        Wait(40),
+        Settled,
+        Check("Run makes the three components: a map for each in the strip", |a, _| a.spectrum_comps_shown() && a.layers.comp_now().is_some_and(|c| c.maps.len() == 3 && c.maps.iter().all(Option::is_some))),
+        Check("the scree has a bar for each component found", |a, _| tool(a).and_then(|t| a.layers.engine.run_detail(t)).is_some_and(|d| d.0.scree.len() >= 3)),
+        Check("the maps are what the maths finds", |a, st| {
+            let Some(c) = a.layers.comp_now() else { return false };
+            (0..3).all(|i| matches!((&c.maps[i], stored(st, "map", i)), (Some(m), Some(w)) if near(&m.data, w)))
+        }),
+        Check("the first component's map is the picture and its spectrum is on the spectrum pane", |a, st| {
+            let picture = matches!((picture(a), stored(st, "map", 0)), (Some(p), Some(w)) if near(&p, w));
+            picture && a.layers.comp_now().is_some_and(|c| c.frame == 0) && curve_is(a, 0, stored(st, "spectrum", 0))
+        }),
+        // A click on the third component in the strip.
+        Do(|_, _, ev| ev.extend(click_events_stay(strip_item(2)))),
+        Wait(10),
+        Settled,
+        Wait(10),
+        Settled,
+        Check("a click on a component in the strip shows its map and its spectrum", |a, st| {
+            let picture = matches!((picture(a), stored(st, "map", 2)), (Some(p), Some(w)) if near(&p, w));
+            picture && a.layers.comp_now().is_some_and(|c| c.frame == 2) && curve_is(a, 2, stored(st, "spectrum", 2))
+        }),
+        // A rectangle dragged on the image, then In the rectangle ticked: the box takes the rectangle.
+        Do(|a, _, ev| {
+            let (Some(s), Some(r)) = (signal(a), places::get("4d_image")) else { return };
+            let at = |fx: f32, fy: f32| a.pic.im.to_screen(r, egui::vec2(fx * s.nx as f32, fy * s.ny as f32));
+            ev.extend(drag_events(at(0.2, 0.2), at(0.5, 0.6), 10));
+        }),
+        Wait(10),
+        Settled,
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "spectrum_pca") {
+                change(a, pca, SpectrumReduce::IN_RECTANGLE, Value::Choice(1));
+            }
+        }),
+        Wait(10),
+        Settled,
+        Check("ticking In the rectangle writes the rectangle picked on the image into the box", |a, _| {
+            let (Some(pick), Some(pca), Some(file)) = (a.spec.pick, box_of(a, "spectrum_pca"), a.layers.file_on_screen().map(|f| f.0)) else { return false };
+            let Some(Value::Weights(w)) = a.layers.box_params(file, pca).map(|p| p[SpectrumReduce::RECTANGLE].clone()) else { return false };
+            pick.w >= 2 && pick.h >= 2 && w == [pick.x as f64, pick.y as f64, (pick.x + pick.w) as f64 - 0.5, (pick.y + pick.h) as f64 - 0.5]
+        }),
+        // An energy window set on the Energy window box, then In the energy window ticked.
+        Do(|a, _, _| {
+            let (Some(w), Some(e0), Some(e1)) = (all_windows(a).first().map(|w| w.0), energy_at(a, 0.3), energy_at(a, 0.5)) else { return };
+            change(a, w, EnergyWindow::FROM, Value::Num(e0));
+            change(a, w, EnergyWindow::TO, Value::Num(e1));
+        }),
+        Wait(10),
+        Settled,
+        Do(|a, _, _| {
+            if let Some(pca) = box_of(a, "spectrum_pca") {
+                change(a, pca, SpectrumReduce::IN_WINDOW, Value::Choice(1));
+            }
+        }),
+        Wait(10),
+        Settled,
+        Check("ticking In the energy window writes the Energy window's From and To into the box", |a, _| {
+            let (Some(pca), Some(file), Some(w)) = (box_of(a, "spectrum_pca"), a.layers.file_on_screen().map(|f| f.0), all_windows(a).first().map(|w| w.1.clone())) else { return false };
+            let Some(v) = a.layers.box_params(file, pca) else { return false };
+            let (from, to) = (v[SpectrumReduce::FROM].num(), v[SpectrumReduce::TO].num());
+            !from.is_nan() && from < to && from == w[EnergyWindow::FROM].num() && to == w[EnergyWindow::TO].num()
+        }),
     ]
 }
 
