@@ -7,7 +7,9 @@
 
 use std::fs::File;
 
-use super::{Result, SpectrumError as E};
+use std::sync::Arc;
+
+use super::{EelsSignal, Result, SpectrumError as E};
 use crate::reader::Px;
 
 /// A cube's numbers. `nx` spectra make a scan row; each spectrum has `ne` values of `px`.
@@ -31,6 +33,10 @@ pub(super) enum Backing {
     /// The sum of components: each spectrum (`ne` values) times its map (one value per scan
     /// position). Read as 32-bit floats.
     Rank { spectra: Vec<Vec<f32>>, maps: Vec<Vec<f32>> },
+    /// Another cube with each spectrum moved along the energy axis: `by` is how many channels,
+    /// one value per scan position. Read as 32-bit floats, linearly between channels, zero where
+    /// the move runs off the ends.
+    Shifted { inner: Arc<EelsSignal>, by: Arc<Vec<f32>> },
 }
 
 impl Store {
@@ -84,6 +90,27 @@ impl Store {
                     }
                 }
             }
+            Backing::Shifted { inner, by } => {
+                let isb = inner.store.spectrum_bytes();
+                let mut raw = vec![0u8; w * isb];
+                inner.store.read(y, x, w, &mut raw)?;
+                let (ne, mut s) = (self.ne, vec![0.0f32; self.ne]);
+                for (k, (o, r)) in out.chunks_exact_mut(sb).zip(raw.chunks_exact(isb)).enumerate() {
+                    super::access::to_f32(inner.px, r, &mut s);
+                    let d = by[y * self.nx + x + k];
+                    for (c, b) in o.chunks_exact_mut(4).enumerate() {
+                        let at = c as f64 + d as f64;
+                        let v = if at >= 0.0 && at <= (ne - 1) as f64 {
+                            let i = (at.floor() as usize).min(ne - 1);
+                            let f = (at - i as f64) as f32;
+                            if i + 1 < ne { s[i] + (s[i + 1] - s[i]) * f } else { s[i] }
+                        } else {
+                            0.0
+                        };
+                        b.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -95,6 +122,7 @@ impl Store {
             Backing::Dense(d) => d.len(),
             Backing::Events { starts, ch } => starts.len() * 8 + ch.len() * 2,
             Backing::Rank { spectra, maps } => spectra.iter().chain(maps).map(|v| v.len() * 4).sum(),
+            Backing::Shifted { by, .. } => by.len() * 4,
         }
     }
 }

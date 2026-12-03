@@ -12,7 +12,52 @@ use crate::App;
 use crate::column::{EDGE_W, edge_strip};
 use crate::routing::ArrowsOn;
 
+/// A starting arrangement of the panels, from the View menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Layout {
+    /// The browser open, the right column at its usual width, the Filters as a list.
+    Browse,
+    /// The browser folded, the right column half the window, the Filters on Graph.
+    Graph,
+    /// As Browse, with the canvas in a window of its own (Windows only).
+    GraphWindow,
+}
+
+impl Layout {
+    /// What the layout sets: the browser open, the right column open, its Filters section open,
+    /// and the Filters on Graph (not List).
+    pub(crate) fn folds(self) -> (bool, bool, bool, bool) {
+        match self {
+            Layout::Browse | Layout::GraphWindow => (true, true, true, false),
+            Layout::Graph => (false, true, true, true),
+        }
+    }
+
+    /// The canvas is in a window of its own.
+    pub(crate) fn in_window(self) -> bool {
+        self == Layout::GraphWindow
+    }
+}
+
 impl App {
+    /// Set the folds and the Graph/List face now, and the panels' widths at the next layout.
+    /// Afterwards every panel folds and resizes as usual.
+    pub(crate) fn apply_layout(&mut self, l: Layout) {
+        let (side, column, filters, graph) = l.folds();
+        self.show_side = side;
+        self.col.open = column;
+        self.col.layers = filters;
+        self.layers.graph_face = graph;
+        self.layers.set_window(l.in_window());
+        self.layout_sizes = Some(l);
+    }
+
+    /// The Dock button, or the canvas window's close button: the canvas is in the panel again,
+    /// across half the window.
+    pub(crate) fn dock_canvas(&mut self) {
+        self.apply_layout(Layout::Graph);
+    }
+
     /// `tick` records how long each part of the frame took, for the speed figures.
     pub(crate) fn layout(&mut self, ui: &mut egui::Ui, tick: &mut dyn FnMut(usize)) {
         let p = self.pal;
@@ -26,6 +71,20 @@ impl App {
 
         // The file browser. Dragging its edge far enough in folds it too. Its fold arrow is on a
         // thin strip on its inner side, between it and the image.
+        // A layout command: forget what the panels remember of their widths, so that the usual ones
+        // (or the layout's) apply this frame.
+        let sizes = self.layout_sizes.take();
+        let mut right_default = self.args.column.unwrap_or_else(|| (ui.available_width() * 0.3).clamp(280.0, 400.0));
+        if let Some(l) = sizes {
+            let (left_id, right_id) = (ui.scope_id().with("side"), ui.scope_id().with("right"));
+            ui.ctx().data_mut(|d| {
+                d.remove::<egui::PanelState>(left_id);
+                d.remove::<egui::PanelState>(right_id);
+            });
+            if l == Layout::Graph {
+                right_default = ui.ctx().content_rect().width() * 0.5;
+            }
+        }
         let mut left = self.show_side;
         let side = egui::Panel::left("side")
             .resizable(true)
@@ -49,8 +108,9 @@ impl App {
         self.col.swap_y = None;
         egui::Panel::right("right")
             .resizable(true)
-            .default_size((ui.available_width() * 0.3).clamp(280.0, 400.0))
-            .size_range(260.0..=760.0)
+            .default_size(right_default)
+            // Dragged as wide as the window allows, leaving room for the image.
+            .size_range(260.0..=(ui.ctx().content_rect().width() - 320.0).max(760.0))
             .frame(egui::Frame::NONE.fill(p.bg2))
             .show_collapsible(ui, &mut right, |ui| self.right_column(ui));
         let swap_y = self.col.swap_y.filter(|_| right);
@@ -97,5 +157,19 @@ impl App {
             }
         });
         self.arrow_area(main.response.rect, ArrowsOn::Images);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_layout_sets_the_folds_and_the_face() {
+        assert_eq!(Layout::Browse.folds(), (true, true, true, false));
+        assert_eq!(Layout::Graph.folds(), (false, true, true, true));
+        // The window's layout is the browsing one with the list in the panel.
+        assert_eq!(Layout::GraphWindow.folds(), Layout::Browse.folds());
+        assert!(Layout::GraphWindow.in_window() && !Layout::Browse.in_window() && !Layout::Graph.in_window());
     }
 }

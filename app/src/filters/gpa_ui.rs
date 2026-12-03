@@ -23,7 +23,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, CLICK_RATIO, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
 use super::filter_ui::FilterUi;
-use super::layer_views::contrast_colours;
+use crate::colours::contrast_colours;
 use super::rows::OpenLayer;
 use super::Touched;
 use crate::App;
@@ -141,6 +141,7 @@ fn refit(map: &fsb_engine::lattice::FftMap, g: [[f64; 2]; 2]) -> Result<[[f64; 2
 /// The window's extras for Strain (GPA).
 pub(super) const FILTER_UI: FilterUi = FilterUi {
     id: "gpa",
+    edit: Some("Edit spots"),
     every_frame: Some(App::gpa_follow),
     step: Some(App::gpa_step),
     rows: Some(App::gpa_rows),
@@ -441,7 +442,7 @@ impl App {
             (None, Some(r)) => ([[r[0] * w, r[1] * h], [r[2] * w, r[3] * h]], true),
             (None, None) => return None,
         };
-        let colour = crate::filters::layer_views::contrast_colour(self.pic.disp.shown(Slot::Image));
+        let colour = crate::colours::contrast_colour(self.pic.disp.shown(Slot::Image));
         let mut out = Marks::default();
         out.add(kept, scene::shape(ShapeKind::Rect, &corners, colour, 1.4, false));
         // Its name, over the top-left corner.

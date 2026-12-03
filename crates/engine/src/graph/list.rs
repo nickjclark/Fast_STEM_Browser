@@ -26,7 +26,7 @@ impl Graph {
     /// The input a list follows back through a box.
     pub fn main_in(&self, id: BoxId) -> Option<InRef> {
         let What::Box(def) = &self.node(id)?.what else { return None };
-        let main = def.inputs().into_iter().nth(def.main_input()?)?;
+        let main = def.inputs().into_iter().nth(def.follows()?)?;
         Some(InRef { node: id, input: main.key })
     }
 
@@ -75,12 +75,11 @@ impl Graph {
     /// (Bragg's and Strain's Output), so the next row reads that one. When the row is the list's
     /// last, the list's end moves instead: gives the new end.
     pub fn leave_by_choice(&mut self, end: &OutRef, id: BoxId) -> Option<OutRef> {
-        let route = self.route(end);
+        let route = self.route_as_wired(end);
         let at = route.rows.iter().position(|row| row.node == id)?;
         let node = self.node(id)?;
         let What::Box(def) = &node.what else { return None };
-        let outs = def.outputs(&node.v, &[]);
-        let key = outs.get(def.default_output(&node.v)).or(outs.first()).map(|o| o.key.clone())?;
+        let key = def.leaves_by(&node.v);
         if key == route.rows[at].leaves_by {
             return None;
         }

@@ -17,10 +17,14 @@ use std::sync::atomic::AtomicBool;
 use fsb_engine::sched::Stage;
 
 pub(crate) mod args;
+pub(crate) mod busy;
 pub(crate) mod places;
 pub(crate) mod trace;
 
 use crate::fourd::bench::FourDBench;
+use crate::fourd::script::FourDCheck;
+use crate::spectrum::script::SpectrumCheck;
+use crate::filters::graph_script::GraphBench;
 use crate::filters::scripts::{PcaBench, Script, VideoBench};
 use crate::out::save_ui::scripts::SaveTest;
 
@@ -35,9 +39,17 @@ pub(crate) struct Dev {
     /// `--bench-layers`, `--bench-video` and `--bench-pca`.
     pub(crate) script: Option<Script>,
     pub(crate) video: Option<VideoBench>,
+    /// `--bench-graph`.
+    pub(crate) graph: Option<GraphBench>,
     pub(crate) pca: Option<PcaBench>,
     /// `--bench-4d`.
     pub(crate) fourd: Option<FourDBench>,
+    /// `--bench-busy`.
+    pub(crate) busy: Option<busy::Busy>,
+    /// `--check-4d`.
+    pub(crate) fourd_check: Option<FourDCheck>,
+    /// `--check-spectrum`.
+    pub(crate) spectrum_check: Option<SpectrumCheck>,
     /// `--save-to`.
     pub(crate) save: Option<SaveTest>,
 }
@@ -50,8 +62,12 @@ impl Dev {
             switches: vec![],
             script: a.bench_layers.clone().map(Script::new),
             video: a.bench_video.clone().map(VideoBench::new),
+            graph: a.bench_graph.clone().map(GraphBench::new),
             pca: a.bench_pca.clone().map(PcaBench::new),
             fourd: a.bench_4d.clone().map(FourDBench::new),
+            busy: a.bench_busy.clone().map(|o| busy::Busy::new(o, a.busy_case.as_deref().unwrap_or(busy::CASES[0]))),
+            fourd_check: a.check_4d.clone().map(FourDCheck::new),
+            spectrum_check: a.check_spectrum.clone().map(SpectrumCheck::new),
             save: SaveTest::new(a),
         }
     }
@@ -86,6 +102,10 @@ impl App {
     /// Before the frame sees its input: the scripted checks' pointer and key events.
     pub(crate) fn dev_input(&mut self, raw: &mut egui::RawInput) {
         self.script_events(raw);
+        self.graph_script_events(raw);
+        self.busy_events(raw);
+        self.check_4d_events(raw);
+        self.check_spectrum_events(raw);
     }
 
     /// At the start of each frame: the browsing benchmark, which moves the selection, the scrolling
@@ -94,15 +114,30 @@ impl App {
         self.bench_step(ctx);
     }
 
+    /// At the start: the canvas window (`--graph-window`), drawn inside the main window when a
+    /// picture of the screen is to be saved.
+    pub(crate) fn dev_start_layout(&mut self) {
+        if self.args.dev.shot.is_some() {
+            self.ctx.set_embed_viewports(true);
+        }
+        if self.args.dev.graph_window {
+            self.apply_layout(crate::layout::Layout::GraphWindow);
+        }
+    }
+
     /// At the end of each frame, once everything is drawn: the screenshot and the other checks.
     pub(crate) fn dev_frame_end(&mut self, ctx: &egui::Context) {
         self.shot_step(ctx);
         self.measure_demo_step();
         self.save_test_step(ctx);
         self.bench_layers_step(ctx);
+        self.bench_graph_step(ctx);
         self.bench_video_step(ctx);
         self.bench_pca_step(ctx);
         self.bench_4d_step(ctx);
+        self.bench_busy_step(ctx);
+        self.check_4d_step(ctx);
+        self.check_spectrum_step(ctx);
         if self.dev.bench.is_some() {
             ctx.request_repaint();
         }

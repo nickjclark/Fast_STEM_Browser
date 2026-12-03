@@ -19,6 +19,20 @@ pub enum DataKind {
     Model,
 }
 
+impl DataKind {
+    /// What it is called to the user, in lower case.
+    pub fn name(&self) -> &'static str {
+        match self {
+            DataKind::Image => "image",
+            DataKind::Colour => "colour picture",
+            DataKind::SpectrumImage => "spectrum image",
+            DataKind::FourD => "4D scan",
+            DataKind::Spectrum => "spectrum",
+            DataKind::Model => "model",
+        }
+    }
+}
+
 /// What is on a wire: a handle to shared data, never a copy.
 #[derive(Clone)]
 pub enum Data {
@@ -96,13 +110,73 @@ impl Values {
     }
 }
 
-/// A picture in colour, four bytes a pixel.
+/// A picture in colour, four bytes a pixel (red, green, blue, 255).
 pub struct Rgba {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u8>,
     pub part: Part,
-    pub info: ImageInfo,
+    /// The whole picture at full size: its size, pixel size and channel names.
+    pub info: Arc<ImageInfo>,
+    /// How bright each pixel is (0 to 255), for its statistics, its FFT and the value beside it.
+    pub bright: PlaneData,
+}
+
+impl Rgba {
+    pub fn new(w: usize, h: usize, px: Vec<u8>, part: Part, info: Arc<ImageInfo>) -> Rgba {
+        let bright: Vec<f32> = px.chunks_exact(4).map(|c| 0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32).collect();
+        Rgba { w, h, px, part, info, bright: bright.into() }
+    }
+
+    /// Its brightness as an image: what the statistics and the FFT are made of.
+    pub fn as_image(&self) -> Image {
+        Image { data: self.bright.clone(), w: self.w, h: self.h, frames: 1, part: self.part, info: self.info.clone(), values: Values::counts() }
+    }
+
+    /// One pixel's three bytes.
+    pub fn rgb_at(&self, x: usize, y: usize) -> Option<[u8; 3]> {
+        (x < self.w && y < self.h).then(|| {
+            let i = (y * self.w + x) * 4;
+            [self.px[i], self.px[i + 1], self.px[i + 2]]
+        })
+    }
+
+    /// One pixel in every `k` each way, each the mean of the `k` x `k` it stands for.
+    pub fn reduced(&self, k: usize) -> Rgba {
+        let k = k.max(1);
+        let (nw, nh) = (self.w.div_ceil(k), self.h.div_ceil(k));
+        let mut px = vec![255u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                let (x1, y1) = (((x + 1) * k).min(self.w), ((y + 1) * k).min(self.h));
+                let mut sum = [0u32; 3];
+                for sy in y * k..y1 {
+                    for sx in x * k..x1 {
+                        let i = (sy * self.w + sx) * 4;
+                        sum[0] += self.px[i] as u32;
+                        sum[1] += self.px[i + 1] as u32;
+                        sum[2] += self.px[i + 2] as u32;
+                    }
+                }
+                let n = ((x1 - x * k) * (y1 - y * k)).max(1) as u32;
+                let o = (y * nw + x) * 4;
+                for c in 0..3 {
+                    px[o + c] = ((sum[c] + n / 2) / n) as u8;
+                }
+            }
+        }
+        Rgba::new(nw, nh, px, Part { rect: self.part.rect, step: self.part.step * k }, self.info.clone())
+    }
+
+    /// A rectangle of it, `w` x `h` from (`x0`, `y0`), at full size.
+    pub fn cropped(&self, x0: usize, y0: usize, w: usize, h: usize) -> Rgba {
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in y0..y0 + h {
+            px.extend_from_slice(&self.px[(y * self.w + x0) * 4..(y * self.w + x0 + w) * 4]);
+        }
+        let (px0, py0) = (self.part.rect[0] + x0, self.part.rect[1] + y0);
+        Rgba::new(w, h, px, Part { rect: [px0, py0, px0 + w, py0 + h], step: 1 }, self.info.clone())
+    }
 }
 
 /// A 4D scan as held in memory, with the file it came from.
@@ -110,9 +184,16 @@ pub struct Rgba {
 pub struct Scan {
     /// The patterns: binned for a quick result, full size for the finished one.
     pub held: Arc<Held>,
+    /// The full-size patterns, when `held` is binned: read from the file or packed in memory.
+    pub full: Option<Arc<Held>>,
     /// Pattern pixels to leave out (hot pixels, the detector's cross). Leaving them out changes
     /// no data.
     pub left_out: Option<Arc<Vec<bool>>>,
+    /// The same for the full-size patterns.
+    pub left_out_full: Option<Arc<Vec<bool>>>,
+    /// The width in pixels of the cross a Merlin Quad's raw frames have no mask for, left out of
+    /// the patterns; None when there is none.
+    pub cross: Option<usize>,
     /// The file: step sizes, its own marked pixels, and the patterns at full size.
     pub cube: Arc<Cube>,
     /// The microscope's settings, which SSB reads.
@@ -136,9 +217,11 @@ pub struct Curves {
 pub enum Shape {
     /// `frames` is as far as is known before the run: PCA's count of maps is only certain after.
     Image { info: ImageInfo, frames: usize, values: Values },
-    Colour { w: usize, h: usize },
+    Colour { info: ImageInfo },
     SpectrumImage { nx: usize, ny: usize, energy: EnergyAxis, step: Option<(f64, String)> },
-    FourD { scan: [usize; 2], det: [usize; 2], scan_step: Option<(f64, String)>, det_step: Option<(f64, String)> },
+    /// `convergence` in mrad and `kv`, where the file or the user gave them; `quad`: the frames
+    /// come from a Merlin Quad.
+    FourD { scan: [usize; 2], det: [usize; 2], scan_step: Option<(f64, String)>, det_step: Option<(f64, String)>, convergence: Option<f64>, kv: Option<f64>, quad: bool },
     Spectrum { n: usize, curves: usize, unit: String },
     Model { deconvolves: bool },
     /// Not known yet: a file not opened, or an input with no wire.

@@ -591,3 +591,178 @@ fn bragg_leaves_no_background_smear_at_the_edges() {
     assert!(edge < 0.5, "edge {edge}");
     assert!(middle < 0.25, "middle {middle}");
 }
+
+// ---------------------------------------------------------------- FFT filter: Low, Band and High
+
+/// A cosine that is one function of the image's cosine transform: `k` half-periods across `n`
+/// pixels along x, so its period is `2 n / k` pixels.
+fn half_periods(n: usize, k: usize, amplitude: f64) -> Vec<f64> {
+    (0..n * n).map(|at| amplitude * (PI * k as f64 * ((at % n) as f64 + 0.5) / n as f64).cos()).collect()
+}
+
+/// How much of the cosine with `k` half-periods a plane holds: its amplitude.
+fn held(part: &[f32], n: usize, k: usize) -> f64 {
+    let basis = half_periods(n, k, 1.0);
+    2.0 * part.iter().zip(&basis).map(|(p, b)| *p as f64 * b).sum::<f64>() / (n * n) as f64
+}
+
+/// A mean and three cosines of periods 64, 16 and 4 pixels, of amplitudes 3, 2 and 1.
+fn three_waves(n: usize) -> Vec<f32> {
+    let mut a = vec![100.0f64; n * n];
+    for (k, amplitude) in [(4, 3.0), (16, 2.0), (64, 1.0)] {
+        a.iter_mut().zip(half_periods(n, k, amplitude)).for_each(|(p, q)| *p += q);
+    }
+    a.iter().map(|v| *v as f32).collect()
+}
+
+/// The FFT filter's settings: Keep, Sharpness 4, the cut-offs in pixels of the full image, and
+/// the part (0 the result, 1 Low, 2 Band, 3 High).
+fn fft_with(keep: usize, fine: f64, coarse: f64, part: usize) -> impl FnOnce(&mut Params) {
+    move |v: &mut Params| {
+        v[0] = Value::Choice(keep);
+        v[1] = Value::Num(4.0);
+        v[2] = Value::Num(fine);
+        v[3] = Value::Num(coarse);
+        v[4] = Value::Choice(part);
+    }
+}
+
+fn range_of(a: &[f32]) -> f64 {
+    let (lo, hi) = a.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+    (hi - lo) as f64
+}
+
+/// Low, Band and High of one image, as the filter gives them.
+fn parts(p: &Plane, full: usize, step: f64, fine: f64, coarse: f64) -> [Vec<f32>; 3] {
+    [1, 2, 3].map(|part| run("fft", p, (full, full), step, fft_with(2, fine, coarse, part)).0.unwrap())
+}
+
+#[test]
+fn the_fft_filter_s_low_band_and_high_add_back_to_the_image_each_holding_its_own_waves() {
+    let n = 128;
+    let a = three_waves(n);
+    let p = Plane::new(n, n, a.clone());
+    // Full size, and a copy reduced by 2 whose cut-offs are given in pixels of the full image.
+    for (full, step, fine, coarse) in [(n, 1.0, 8.0, 32.0), (2 * n, 2.0, 16.0, 64.0)] {
+        let [low, band, high] = parts(&p, full, step, fine, coarse);
+        let worst = (0..n * n).map(|k| (low[k] + band[k] + high[k] - a[k]).abs()).fold(0.0, f32::max) as f64;
+        assert!(worst < 1e-5 * range_of(&a), "step {step}: the parts are {worst} from the image");
+        let [(l1, b1, h1), (l2, b2, h2), (l3, b3, h3)] = [4, 16, 64].map(|k| (held(&low, n, k), held(&band, n, k), held(&high, n, k)));
+        println!("step {step}: wave of period 64 in Low {:.3}; 16 in Band {:.3}; 4 in High {:.3}", l1 / 3.0, b2 / 2.0, h3);
+        assert!(l1 > 0.9 * 3.0 && b2 > 0.9 * 2.0 && h3 > 0.9 * 1.0, "{l1} {b2} {h3}");
+        // And little of any wave in a part that isn't its own.
+        assert!(b1.abs() < 0.3 && h1.abs() < 0.3 && l2.abs() < 0.2 && h2.abs() < 0.2 && l3.abs() < 0.1 && b3.abs() < 0.1, "{b1} {h1} {l2} {h2} {l3} {b3}");
+        // The mean is in Low.
+        assert!((mean(&low) - 100.0).abs() < 1e-3 && mean(&band).abs() < 1e-3 && mean(&high).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn with_one_cut_off_the_fft_filter_s_low_and_high_add_back_and_low_pass_is_its_low() {
+    let n = 128;
+    let a = three_waves(n);
+    let p = Plane::new(n, n, a.clone());
+    for (keep, fine, coarse) in [(0, 8.0, 99.0), (1, 99.0, 32.0)] {
+        let get = |part: usize| run("fft", &p, (n, n), 1.0, fft_with(keep, fine, coarse, part)).0.unwrap();
+        let (result, low, high) = (get(0), get(1), get(3));
+        let tol = (1e-5 * range_of(&a)) as f32;
+        assert!((0..n * n).all(|k| ((low[k] + high[k]) - a[k]).abs() < tol));
+        if keep == 0 {
+            // Keeping the low part is Low: the same pixels.
+            assert_eq!(result.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), low.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+        }
+        // A part that has no band to give: nothing is made.
+        assert!(run("fft", &p, (n, n), 1.0, fft_with(keep, fine, coarse, 2)).0.is_err());
+    }
+}
+
+#[test]
+fn the_fft_filter_s_result_is_the_same_pixels_for_every_keep_whatever_part_the_settings_could_ask() {
+    let n = 128;
+    let a = three_waves(n);
+    let p = Plane::new(n, n, a.clone());
+    let stop = Stop::never();
+    for (keep, fine, coarse, cuts) in [(0, 8.0, 99.0, (Some(8.0), None)), (1, 99.0, 32.0, (None, Some(32.0))), (2, 8.0, 32.0, (Some(8.0), Some(32.0)))] {
+        let want = dsp::bandpass(&a, n, n, cuts.0, cuts.1, BandShape::Butterworth(4), &stop).unwrap();
+        let got = run("fft", &p, (n, n), 1.0, fft_with(keep, fine, coarse, 0)).0.unwrap();
+        assert_eq!(got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), "keep {keep}");
+        // A list saved with four settings gives the same.
+        let old = run("fft", &p, (n, n), 1.0, |v| {
+            fft_with(keep, fine, coarse, 0)(v);
+            v.truncate(4);
+        })
+        .0
+        .unwrap();
+        assert_eq!(old, got, "keep {keep}, four settings");
+    }
+}
+
+#[test]
+fn the_fft_filter_has_the_parts_as_outputs_but_saves_only_the_result() {
+    let reg = Registry::builtin();
+    let f = reg.get("fft").unwrap();
+    let info = ImageInfo { w: 64, h: 64, ..Default::default() };
+    let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+    let names = |v: &Params| f.outputs(v).unwrap().each.into_iter().map(|e| (e.0, e.1, e.2)).collect::<Vec<_>>();
+    let all = |k: &[(usize, &str, &str)]| k.iter().map(|e| (e.0, e.1.to_string(), e.2.to_string())).collect::<Vec<_>>();
+    assert_eq!(names(&v), all(&[(0, "", "Result"), (1, "_low", "Low"), (2, "_band", "Band"), (3, "_high", "High")]));
+    // One cut-off: two parts.
+    v[0] = Value::Choice(0);
+    assert_eq!(names(&v), all(&[(0, "", "Result"), (1, "_low", "Low"), (3, "_high", "High")]));
+    v[0] = Value::Choice(1);
+    assert_eq!(names(&v), all(&[(0, "", "Result"), (1, "_low", "Low"), (3, "_high", "High")]));
+    let o = f.outputs(&v).unwrap();
+    assert!(!o.save_each && o.setting == 4);
+    // Save's Each output goes by what is meant to be saved one file each: Bragg's lattices.
+    let mut layer = Layer::new(f.clone(), &info);
+    assert!(outputs_of(&[layer.clone()]).is_none());
+    layer.params[0] = Value::Choice(2);
+    assert!(outputs_of(&[layer]).is_none());
+    let mut bragg = Layer::new(reg.get("bragg").unwrap(), &info);
+    bragg.params[bragg::OBJECTS] = bragg::to_value(&[bragg::Object::lattice(fsb_engine::lattice::LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.1]], 1, true)]);
+    assert!(outputs_of(&[bragg]).is_some_and(|o| o.1.save_each));
+    // The part is a setting that is never shown, and is the last.
+    let defs = f.params(&info);
+    assert_eq!((defs.len(), defs[4].label), (5, "Output"));
+    assert!(matches!(defs[4].show_if, Some((4, [])) ));
+}
+
+#[test]
+fn the_fft_filter_s_summary_and_plot_are_those_of_the_part() {
+    let reg = Registry::builtin();
+    let f = reg.get("fft").unwrap();
+    let info = ImageInfo { w: 128, h: 128, ..Default::default() };
+    let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+    fft_with(2, 8.0, 32.0, 0)(&mut v);
+    assert_eq!(f.summary(&v, &info), "keeps 8.0 px to 32.0 px, sharpness 4");
+    let say = |v: &mut Params, part: usize| {
+        v[4] = Value::Choice(part);
+        f.summary(v, &info)
+    };
+    assert_eq!((say(&mut v, 1), say(&mut v, 2), say(&mut v, 3)), ("Low, above 32.0 px".to_string(), "Band, 8.0 px to 32.0 px".to_string(), "High, below 8.0 px".to_string()));
+    // Each part's response, and the cut-offs that are drawn.
+    let shape = BandShape::Butterworth(4);
+    let lp = |f: f64, d: f64| dsp::band_gain(f, Some(d), None, shape);
+    for part in 1..=3 {
+        v[4] = Value::Choice(part);
+        let plot = f.plot(&v, &info).unwrap();
+        for i in 0..=500 {
+            let q = i as f64 / 1000.0;
+            let want = match part {
+                1 => lp(q, 32.0),
+                2 => lp(q, 8.0) - lp(q, 32.0),
+                _ => 1.0 - lp(q, 8.0),
+            };
+            assert!(((plot.response)(q) - want.clamp(0.0, 1.0)).abs() < 1e-12, "part {part} at {q}");
+        }
+        assert_eq!(plot.cutoffs, [vec![3], vec![2, 3], vec![2]][part - 1]);
+    }
+    // With one cut-off, both parts are at it.
+    fft_with(0, 8.0, 99.0, 1)(&mut v);
+    assert_eq!(f.summary(&v, &info), "Low, above 8.0 px");
+    v[4] = Value::Choice(3);
+    assert_eq!(f.summary(&v, &info), "High, below 8.0 px");
+    assert_eq!(f.plot(&v, &info).unwrap().cutoffs, vec![2]);
+    let data = f.tool_data(&Plane::new(8, 8, vec![0.0; 64]), &v, &info, &Stop::never()).unwrap();
+    assert_eq!(data.fft_mask.unwrap().rings, vec![1.0 / 8.0]);
+}

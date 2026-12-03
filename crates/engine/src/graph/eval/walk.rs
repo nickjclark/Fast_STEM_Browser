@@ -10,9 +10,19 @@ pub(super) fn run_matches(req: &Req, id: BoxId, j: &RunJob, runs: &HashMap<BoxId
     node.on && def.runs(&node.v) == Runs::OnRun && Names::new(req, req.frame_of(id), Some(runs)).base(node, def, Level::Full) == j.key
 }
 
+/// What a box that runs in the background answers with.
+pub(super) enum BgAnswer {
+    /// Results by output, their number, and whether they are the finished ones for the name.
+    Made(Vec<(String, Data)>, u64, bool),
+    Failed(String),
+    Working,
+    /// Stopped with nothing.
+    Ended,
+}
+
 /// A file's output at full size: kept from before, or read and kept.
 fn file_full(sh: &Store, req: &Req, o: &OutRef, frame: usize) -> Got {
-    let Some((file, shape, at)) = req.file_output(o, frame) else { return Err(Miss::Gone) };
+    let Some((file, shape, at)) = req.file_output(o, frame) else { return Err(req.file_miss(o)) };
     let name = file_name(file, &o.output, at);
     if let Some(d) = sh.cache.lock().unwrap().get(name) {
         return Ok(d);
@@ -23,7 +33,7 @@ fn file_full(sh: &Store, req: &Req, o: &OutRef, frame: usize) -> Got {
         _ => (ImageInfo { w: p.w, h: p.h, ..Default::default() }, Values::counts()),
     };
     let d = Data::Image(Image { part: Part::whole(p.w, p.h, 1), w: p.w, h: p.h, data: p.data, frames: 1, info: Arc::new(info), values });
-    sh.cache.lock().unwrap().put(name, d.clone());
+    sh.cache.lock().unwrap().put(name, d.clone(), o.node);
     Ok(d)
 }
 
@@ -66,7 +76,7 @@ impl Channels for FileChannels {
             return plane(full);
         }
         let d = derive(&full, self.lv);
-        self.sh.cache.lock().unwrap().put(at, d.clone());
+        self.sh.cache.lock().unwrap().put(at, d.clone(), o.node);
         plane(d)
     }
 }
@@ -184,6 +194,13 @@ pub(super) struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     pub(super) fn new(sh: &'a Arc<Store>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
+        sh.sweep(req);
+        Self::bare(sh, req, frame, lv, stop, runs, wanted)
+    }
+
+    /// As [`Walk::new`], without letting go of what is kept for boxes not in `req`: for a walk on
+    /// a request that may be an old one by now.
+    pub(super) fn bare(sh: &'a Arc<Store>, req: &'a Arc<Req>, frame: usize, lv: Level, stop: &'a Stop, runs: &'a HashMap<BoxId, Ran>, wanted: &'a [OutRef]) -> Self {
         Walk { sh, req, frame, lv, stop, names: Names::new(req, frame, Some(runs)), runs, wanted, to_run: 0, ran: 0, got: HashMap::new(), inline: false, quiet: false, told: None, channels: None }
     }
 
@@ -213,7 +230,7 @@ impl<'a> Walk<'a> {
     }
 
     /// What is kept under a name at this level, or at full size, which is then brought to it.
-    pub(super) fn kept(&self, at: u64, full: u64) -> Option<Data> {
+    pub(super) fn kept(&self, at: u64, full: u64, owner: BoxId) -> Option<Data> {
         let mut c = self.sh.cache.lock().unwrap();
         if let Some(d) = c.get(at) {
             return Some(d);
@@ -224,22 +241,29 @@ impl<'a> Walk<'a> {
         let d = c.get(full)?;
         drop(c);
         let d = derive(&d, self.lv);
-        self.sh.cache.lock().unwrap().put(at, d.clone());
+        self.sh.cache.lock().unwrap().put(at, d.clone(), owner);
         Some(d)
     }
 
     fn is_kept(&mut self, o: &OutRef) -> bool {
         let (at, full) = (self.names.stored(o, self.lv), self.names.stored(o, Level::Full));
         let c = self.sh.cache.lock().unwrap();
-        c.map.contains_key(&at) || c.map.contains_key(&full)
+        c.has(at) || c.has(full)
     }
 
     pub(super) fn find(&mut self, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
         let req = self.req;
         let Some((node, def)) = req.boxed(o.node) else {
+            // A scan or spectrum image is read in the background, and kept as long as the file
+            // output is in the graph.
+            if let Some((_, shape, _)) = req.file_output(o, self.frame) {
+                if matches!(shape.kind(), DataKind::FourD | DataKind::SpectrumImage) {
+                    return Ok(self.file_big(o, at));
+                }
+            }
             // A file's output, read at full size and brought to the level.
             let full = self.names.name(o, Level::Full);
-            if let Some(d) = self.kept(at, full) {
+            if let Some(d) = self.kept(at, full, o.node) {
                 return Ok(Ok(d));
             }
             return Ok(file_full(self.sh, req, o, self.frame).map(|d| {
@@ -247,7 +271,7 @@ impl<'a> Walk<'a> {
                     return d;
                 }
                 let d = derive(&d, self.lv);
-                self.sh.cache.lock().unwrap().put(at, d.clone());
+                self.sh.cache.lock().unwrap().put(at, d.clone(), o.node);
                 d
             }));
         };
@@ -267,7 +291,7 @@ impl<'a> Walk<'a> {
             return self.of_run(node, def, o, at);
         }
         let full = self.names.name(o, Level::Full);
-        if let Some(d) = self.kept(at, full) {
+        if let Some(d) = self.kept(at, full, o.node) {
             // Kept from a box that failed, it is the box's input passed on.
             if let Some(told) = self.told {
                 let failed = self.sh.errs.lock().unwrap().get(&full).cloned();
@@ -292,8 +316,188 @@ impl<'a> Walk<'a> {
             Runs::WithRequest => self.work(node, def, o, at),
             Runs::OnRun if self.inline => self.work(node, def, o, at),
             Runs::OnRun if kind == Frames::Each => self.ran(node, def, o, at),
+            Runs::OnRun if kind == (Frames::Series { all_at_once: true }) => self.ran_whole(node, def, o),
             Runs::OnRun => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
-            Runs::Background => Ok(Err(Miss::Absent(Absent::Failed("Boxes that run in the background can't be run yet".into())))),
+            Runs::Background if self.inline => self.work(node, def, o, at),
+            Runs::Background if kind == Frames::Each => self.background(node, def, o, at),
+            Runs::Background => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
+        }
+    }
+
+    /// A file's scan or spectrum image: kept from before, or read in the background (on the
+    /// caller's thread where the walk is for [`work_out`], or the store has no engine).
+    fn file_big(&mut self, o: &OutRef, at: u64) -> Got {
+        let req = self.req;
+        let Some((file, shape, _)) = req.file_output(o, self.frame) else { return Err(req.file_miss(o)) };
+        let name = file_name(file, &o.output, None);
+        let found = |sh: &Store| sh.cache.lock().unwrap().get(name);
+        if let Some(d) = self.kept(at, name, o.node) {
+            return Ok(d);
+        }
+        let (kind, scan, step) = match shape {
+            Shape::FourD { scan, scan_step, .. } => (DataKind::FourD, *scan, scan_step.clone()),
+            s => (s.kind(), [0, 0], None),
+        };
+        let patterns = scan[0] * scan[1];
+        let failed = |m: String| Miss::Absent(Absent::Failed(m));
+        if self.inline || self.sh.read_starter.get().is_none() {
+            let read = Read::new(Arc::new(AtomicBool::new(false)), if kind == DataKind::FourD { patterns } else { 0 });
+            let d = read_data(&*req.files, file, &o.output, kind, &read).map_err(failed)?;
+            self.sh.cache.lock().unwrap().put(name, d.clone(), o.node);
+            return Ok(d);
+        }
+        let mut reads = self.sh.reads.lock().unwrap();
+        // It may have finished since it was looked for.
+        if let Some(d) = found(self.sh) {
+            return Ok(d);
+        }
+        match reads.get(&name) {
+            Some(j) if j.running => return Err(Miss::Absent(Absent::Working)),
+            Some(j) if j.error.is_some() => return Err(failed(j.error.clone().unwrap_or_default())),
+            Some(j) if j.stopped => return Err(failed("Stopped".into())),
+            _ => {}
+        }
+        let read = Arc::new(Read::new(Arc::new(AtomicBool::new(false)), if kind == DataKind::FourD { patterns } else { 0 }));
+        reads.insert(name, ReadJob { owner: o.node, file: file.clone(), output: o.output.clone(), read: read.clone(), running: true, stopped: false, error: None, started: Instant::now(), totals: None });
+        drop(reads);
+        if let Some(starter) = self.sh.read_starter.get() {
+            starter(ReadStart { req: req.clone(), name, owner: o.node, file: file.clone(), output: o.output.clone(), kind, read, scan, step });
+        }
+        Err(Miss::Absent(Absent::Working))
+    }
+
+    /// What the run of a box that runs on Run and makes every frame of its outputs at once has
+    /// made, or if it has not been run, what its main input brings where that is an output of the
+    /// same kind. The whole of it is kept under the run's one name, and what is given is the frame
+    /// asked for, a part of it.
+    fn ran_whole(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef) -> Result<Got, Cancelled> {
+        let key = self.names.base(node, def, Level::Full);
+        let (latest, revision) = {
+            let jobs = self.sh.jobs.lock().unwrap();
+            let job = jobs.get(&node.id).filter(|j| j.key == key && !j.latest.is_empty());
+            (job.and_then(|j| j.latest.iter().find(|l| l.0 == o.output).map(|l| l.1.clone())), job.map_or(0, |j| j.revision))
+        };
+        // A newer result arrived after the names were worked out: its arrival starts a new pass.
+        if revision != self.runs.get(&node.id).filter(|r| r.key == key).map_or(0, |r| r.revision) {
+            return Err(Cancelled);
+        }
+        let whole = match latest {
+            Some(d) => d,
+            None => {
+                let Some(main) = def.main_input() else { return Ok(Err(Miss::Absent(Absent::NotRun))) };
+                let Some(from) = self.req.wired(node, def, main) else { return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id }))) };
+                let d = match self.get(&from)? {
+                    Ok(d) => d,
+                    Err(m) => return Ok(Err(Miss::Absent(m.read_by(node.id, from.node)))),
+                };
+                let feeds = self.req.feeds(node, def, &|o| self.req.shape(o).cloned());
+                if def.outputs(&node.v, &feeds).iter().find(|x| x.key == o.output).map(|x| x.kind) != Some(d.kind()) {
+                    return Ok(Err(Miss::Absent(Absent::NotRun)));
+                }
+                d
+            }
+        };
+        let run_full = self.names.stored(o, Level::Full);
+        self.sh.cache.lock().unwrap().put(run_full, whole.clone(), node.id);
+        let d = framed(whole, self.frame.min(self.req.frames_of(o) - 1));
+        if self.lv == Level::Full {
+            return Ok(Ok(d));
+        }
+        let d = derive(&d, self.lv);
+        let at = self.names.name(o, self.lv);
+        self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
+        Ok(Ok(d))
+    }
+
+    /// What a box that has not been run gives: what its main input brings, or nothing.
+    fn unrun(&mut self, node: &Node, def: &Arc<dyn BoxDef>) -> Result<Got, Cancelled> {
+        let Some(main) = def.main_input() else { return Ok(Err(Miss::Absent(Absent::NotRun))) };
+        let Some(from) = self.req.wired(node, def, main) else { return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id }))) };
+        Ok(self.get(&from)?.map_err(|m| Miss::Absent(m.read_by(node.id, from.node))))
+    }
+
+    /// Looks at the run of a box that runs in the background for its name now, and the answer it
+    /// gives with that answer's number. A name with no run gets one, started once the run for an
+    /// older name has stopped (that one is stopped here). The store must have a starter.
+    pub(super) fn bg_look(&mut self, node: &Node, def: &Arc<dyn BoxDef>) -> (BgAnswer, u64) {
+        let key = self.names.base(node, def, Level::Full);
+        let mut bg = self.sh.bg.lock().unwrap();
+        let mut begin: Option<Option<Standing>> = None;
+        let answer = match bg.get_mut(&node.id) {
+            Some(e) if e.key == key => {
+                if !e.latest.is_empty() {
+                    BgAnswer::Made(e.latest.clone(), e.revision, e.complete)
+                } else if let Some(m) = &e.error {
+                    BgAnswer::Failed(m.clone())
+                } else if let Some((d, r)) = &e.last {
+                    BgAnswer::Made(d.clone(), *r, false)
+                } else if e.running {
+                    BgAnswer::Working
+                } else {
+                    BgAnswer::Ended
+                }
+            }
+            // An older name: it is stopped, and the new one starts when it has stopped.
+            Some(e) => {
+                let stand = e.stand();
+                if e.running {
+                    e.replaced = true;
+                    e.stop.store(true, Ordering::Relaxed);
+                } else {
+                    begin = Some(stand.clone());
+                }
+                stand.map_or(BgAnswer::Working, |(d, r)| BgAnswer::Made(d, r, false))
+            }
+            None => {
+                begin = Some(None);
+                BgAnswer::Working
+            }
+        };
+        let number = match &answer {
+            BgAnswer::Made(_, r, _) => *r,
+            BgAnswer::Failed(_) => BG_FAILED,
+            BgAnswer::Working => 0,
+            BgAnswer::Ended => BG_ENDED,
+        };
+        let start = begin.map(|last| begin_bg(&mut bg, self.req, node.id, def.name().to_string(), self.frame, key, last));
+        drop(bg);
+        if let (Some(s), Some(starter)) = (start, self.sh.starter.get()) {
+            starter(s);
+        }
+        (answer, number)
+    }
+
+    /// What a box that runs in the background answers with: the result of its run for this name;
+    /// else the last it finished under any name; else nothing yet. A name with no run gets one,
+    /// started once the run for an older name has stopped.
+    fn background(&mut self, node: &Node, def: &Arc<dyn BoxDef>, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
+        for input in def.inputs() {
+            if !input.optional && self.req.graph.wires_into(InRef { node: node.id, input: input.key }).is_empty() {
+                return Ok(Err(Miss::Absent(Absent::NoInput { because: node.id })));
+            }
+        }
+        if self.sh.starter.get().is_none() {
+            return self.unrun(node, def);
+        }
+        let expected = self.names.bg_revision(node, def, self.frame);
+        let (answer, number) = self.bg_look(node, def);
+        // Something arrived after the names were worked out: its arrival starts a new pass.
+        if number != expected {
+            return Err(Cancelled);
+        }
+        match answer {
+            BgAnswer::Made(data, _, complete) => {
+                let Some(d) = data.iter().find(|l| l.0 == o.output).map(|l| derive(&l.1, self.lv)) else { return Ok(Err(Miss::Absent(Absent::Failed("It gave no result".into())))) };
+                // A scan or spectrum image is answered from the run each time: kept under every
+                // number it would stay as long as the box.
+                if complete && !Big::takes(&d) {
+                    self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
+                }
+                Ok(Ok(d))
+            }
+            BgAnswer::Failed(m) => self.passes(node, def, m),
+            BgAnswer::Working => Ok(Err(Miss::Absent(Absent::Working))),
+            BgAnswer::Ended => self.unrun(node, def),
         }
     }
 
@@ -317,7 +521,7 @@ impl<'a> Walk<'a> {
             }
             if let Some(d) = whole {
                 let d = derive(&framed(d, k), self.lv);
-                self.sh.cache.lock().unwrap().put(at, d.clone());
+                self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
                 return Ok(Ok(d));
             }
         }
@@ -362,7 +566,7 @@ impl<'a> Walk<'a> {
         };
         Ok(match difference(&a, &b) {
             Ok(d) => {
-                self.sh.cache.lock().unwrap().put(at, d.clone());
+                self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
                 Ok(d)
             }
             Err(m) => Err(Miss::Absent(Absent::Failed(m))),
@@ -394,7 +598,7 @@ impl<'a> Walk<'a> {
                 }
             }
         };
-        self.sh.cache.lock().unwrap().put(at, d.clone());
+        self.sh.cache.lock().unwrap().put(at, d.clone(), node.id);
         Ok(Ok(d))
     }
 
@@ -483,7 +687,7 @@ impl<'a> Walk<'a> {
             *self.sh.timing.lock().unwrap() = Some((started, expected));
         }
         let note = Mutex::new(None);
-        let on_run = def.runs(&node.v) == Runs::OnRun;
+        let on_run = def.runs(&node.v) != Runs::WithRequest;
         let result = {
             let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(b, v)| Wired { data: b.handed(), v }).collect()).collect();
             let of_file = if self.channels.is_none() { self.file_channels(node.id) } else { None };
@@ -492,7 +696,9 @@ impl<'a> Walk<'a> {
                 (None, Some(c)) => c,
                 (None, None) => &NoChannels,
             };
-            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: if full { Pass::Full } else { Pass::Quick }, frame, stop: self.stop, progress, note: &note, slow: None, channels };
+            let (sh, slot) = (self.sh, self.sh.slot(node.id));
+            let room = |n: u64| sh.fits(n);
+            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: if full { Pass::Full } else { Pass::Quick }, frame, stop: self.stop, progress, note: &note, slow: None, channels, kept: &slot, room: &room };
             // A box that runs on Run, run here to its end, counts by a finished result only: a
             // quick one it handed over is never kept as its result.
             let mut finished: Made = vec![None; outs.len()];
@@ -567,7 +773,7 @@ impl<'a> Walk<'a> {
                 let mut result = Err(Miss::Gone);
                 for (i, at_i, _, keep_i) in &named {
                     let Some(d) = made.get_mut(*i).and_then(Option::take) else { continue };
-                    self.sh.cache.lock().unwrap().put(*keep_i, d.clone());
+                    self.sh.cache.lock().unwrap().put(*keep_i, d.clone(), node.id);
                     // Of every frame made in one run, the one asked for: a part of the run's result.
                     let d = if all_at_once { framed(d, self.frame.min(self.req.frames_of(&refs[*i]) - 1)) } else { d };
                     if *i == asked {
@@ -593,7 +799,7 @@ impl<'a> Walk<'a> {
                     }
                     Ok(d) => {
                         for (i, at_i, _, keep_i) in &named {
-                            self.sh.cache.lock().unwrap().put(*keep_i, d.clone());
+                            self.sh.cache.lock().unwrap().put(*keep_i, d.clone(), node.id);
                             if *i != asked {
                                 self.got.insert(*at_i, Ok(d.clone()));
                             }
@@ -690,14 +896,29 @@ impl<'a> Walk<'a> {
         self.boxes(outs).into_iter().any(|(node, def, its)| {
             def.full_only(&node.v) && its.iter().any(|o| {
                 let full = self.names.stored(o, Level::Full);
-                !self.sh.cache.lock().unwrap().map.contains_key(&full)
+                !self.sh.cache.lock().unwrap().has(full)
             })
         })
     }
 
+    /// A box among `outs` makes a rougher result on the quick pass than on the full one.
+    pub(super) fn differs(&self, outs: &[OutRef]) -> bool {
+        self.boxes(outs).into_iter().any(|(_, def, _)| def.quick_differs())
+    }
+
     /// A box among `outs` that runs on Run has only a quick result so far.
     pub(super) fn interim(&mut self, outs: &[OutRef]) -> bool {
-        self.boxes(outs).into_iter().any(|(node, def, _)| def.runs(&node.v) == Runs::OnRun && self.names.run_of(node, def).is_some_and(|r| !r.complete))
+        self.boxes(outs).into_iter().any(|(node, def, _)| match def.runs(&node.v) {
+            Runs::OnRun => self.names.run_of(node, def).is_some_and(|r| !r.complete),
+            Runs::Background => {
+                let key = self.names.base(node, def, Level::Full);
+                match self.runs.get(&node.id) {
+                    Some(r) if r.key == key => !r.complete && (r.running || r.revision != 0),
+                    _ => true,
+                }
+            }
+            Runs::WithRequest => false,
+        })
     }
 
     /// How many pixels around a pixel of `o` affect it, through everything behind it: the
@@ -733,7 +954,18 @@ impl<'a> Walk<'a> {
     pub(super) fn states(&mut self, outs: &[OutRef]) -> Vec<BoxState> {
         let mut out = Vec::new();
         for (node, def, its) in self.boxes(outs) {
-            let state = if def.runs(&node.v) == Runs::OnRun {
+            let state = if def.runs(&node.v) == Runs::Background {
+                let key = self.names.base(node, def, Level::Full);
+                let bg = self.sh.bg.lock().unwrap();
+                let run = bg.get(&node.id).filter(|j| j.key == key);
+                let empty = run.is_some_and(|j| j.latest.is_empty());
+                BoxState {
+                    node: node.id,
+                    error: run.and_then(|j| j.error.clone()),
+                    note: run.filter(|j| j.stopped && !j.running).map(|_| "Stopped".to_string()),
+                    passed: def.main_input().is_some() && run.is_some_and(|j| empty && (j.error.is_some() || (!j.running && j.last.is_none()))),
+                }
+            } else if def.runs(&node.v) == Runs::OnRun {
                 let error = self.sh.jobs.lock().unwrap().get(&node.id).and_then(|j| j.error.clone());
                 BoxState { node: node.id, error, note: None, passed: self.names.run_of(node, def).is_none() }
             } else {

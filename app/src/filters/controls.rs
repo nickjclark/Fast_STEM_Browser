@@ -35,6 +35,8 @@ fn value_text(v: f64, unit: Unit, int: bool, info: &ImageInfo) -> String {
         Unit::Px => format!("{v:.1} px"),
         Unit::None if int => format!("{v:.0}"),
         Unit::None => format!("{v:.2}"),
+        Unit::Text(t) if int => format!("{v:.0} {t}"),
+        Unit::Text(t) => format!("{v:.2} {t}"),
     }
 }
 
@@ -47,13 +49,256 @@ fn slider_row(ui: &mut egui::Ui, p: &Pal, label: &str, v: &mut f64, (min, max, l
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
     ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+    let r = num_slider(ui, v, min, max, log, int);
+    drawn(ui, &r);
+    r
+}
+
+/// How far above 0 a log slider that starts at 0 first goes, as a fraction of its largest value
+/// (a Mix's weight: 0, then 0.001 up to 100).
+pub(crate) const LOG_FROM_ZERO: f64 = 1e-5;
+
+/// A number's slider with no value beside it. On a log scale that starts at 0 the left end is
+/// exactly 0 and the next step is the largest value times [`LOG_FROM_ZERO`].
+pub(super) fn num_slider(ui: &mut egui::Ui, v: &mut f64, min: f64, max: f64, log: bool, int: bool) -> egui::Response {
     let mut s = egui::Slider::new(v, min..=max).show_value(false).logarithmic(log);
+    if log && min <= 0.0 {
+        s = s.smallest_positive(max * LOG_FROM_ZERO);
+    }
     if int {
         s = s.integer();
     }
-    let r = ui.add(s);
-    drawn(ui, &r);
-    r
+    ui.add(s)
+}
+
+/// A weight as its line shows it.
+fn weight_text(w: f64) -> String {
+    if w == 0.0 {
+        "0".into()
+    } else if w < 0.1 {
+        format!("{w:.3}")
+    } else if w < 10.0 {
+        format!("{w:.2}")
+    } else {
+        format!("{w:.1}")
+    }
+}
+
+/// What a small picture holds, for a histogram of it: 64 bins over its own range, and the values
+/// Auto stands for (the 0.5 and 99.5 per cent points, as a Mix works them out).
+#[derive(Debug, PartialEq)]
+pub(crate) struct SmallStats {
+    pub hist: Vec<u32>,
+    pub range: (f32, f32),
+    pub auto: (f32, f32),
+}
+
+impl SmallStats {
+    pub(crate) fn of(data: &[f32]) -> Option<SmallStats> {
+        let (sorted, ..) = fsb_engine::contrast::display_stats(data, 1 << 16);
+        let (&lo, &hi) = (sorted.first()?, sorted.last()?);
+        let hi = if hi > lo { hi } else { fsb_engine::contrast::flat_top(lo) };
+        let mut hist = vec![0u32; 64];
+        for v in &sorted {
+            hist[(((v - lo) / (hi - lo) * 64.0) as usize).min(63)] += 1;
+        }
+        Some(SmallStats { hist, range: (lo, hi), auto: (fsb_engine::contrast::percentile(&sorted, 0.5), fsb_engine::contrast::percentile(&sorted, 99.5)) })
+    }
+}
+
+const RANGE_BARS_H: f32 = 40.0;
+const RANGE_HANDLE_H: f32 = 8.0;
+
+/// A small histogram with two handles, the Low and the High of the range a wire is brought to
+/// (NaN is Auto, which stands at `stats.auto`). Drag a handle to set that end only; double-click
+/// near one to give that end back to Auto. Greyed and still when `on` is false. Gives where it
+/// is drawn.
+pub(super) fn range_histogram(ui: &mut egui::Ui, p: &Pal, stats: &SmallStats, low: &mut f64, high: &mut f64, on: bool) -> (Touched, Rect) {
+    let mut t = Touched::default();
+    let w = ui.available_width().max(60.0) - 2.0;
+    let (all, resp) = ui.allocate_exact_size(egui::vec2(w, RANGE_BARS_H + RANGE_HANDLE_H + 2.0), if on { Sense::click_and_drag() } else { Sense::hover() });
+    let bars = Rect::from_min_size(all.min, egui::vec2(w, RANGE_BARS_H));
+    let (lo, hi) = stats.range;
+    let span = (hi - lo).max(f32::MIN_POSITIVE);
+    let eff = |v: f64, auto: f32| if v.is_nan() { auto } else { v as f32 };
+    let marks = [eff(*low, stats.auto.0), eff(*high, stats.auto.1)];
+    let x_of = |v: f32| bars.left() + ((v - lo) / span).clamp(0.0, 1.0) * bars.width();
+    let value_at = |x: f32| lo + ((x - bars.left()) / bars.width().max(1.0)).clamp(0.0, 1.0) * span;
+    let nearest = |x: f32| usize::from((x - x_of(marks[1])).abs() < (x - x_of(marks[0])).abs() || ((x_of(marks[1]) - x_of(marks[0])).abs() < 1.0 && x > x_of(marks[1])));
+    let grey = |c: egui::Color32| if on { c } else { c.gamma_multiply(0.4) };
+    let painter = ui.painter_at(all);
+    painter.rect_filled(bars, 3.0, grey(p.bgv));
+    let mx = stats.hist.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let bw = bars.width() / stats.hist.len().max(1) as f32;
+    for (k, &c) in stats.hist.iter().enumerate() {
+        if c > 0 {
+            let h = (c as f32).ln_1p() / mx.ln_1p() * (bars.height() - 3.0);
+            let x = bars.left() + k as f32 * bw;
+            painter.rect_filled(Rect::from_min_max(Pos2::new(x, bars.bottom() - h), Pos2::new(x + bw + 0.3, bars.bottom())), 0.0, grey(p.text3));
+        }
+    }
+    let held = ui.make_persistent_id(("range handle held", all.min.x as i32, all.min.y as i32));
+    if on && resp.drag_started() {
+        if let Some(q) = ui.input(|i| i.pointer.press_origin()) {
+            ui.data_mut(|d| d.insert_temp(held, nearest(q.x)));
+        }
+    }
+    let lit = if on { if resp.dragged() { ui.data(|d| d.get_temp::<usize>(held)) } else { resp.hover_pos().map(|q| nearest(q.x)) } } else { None };
+    for (i, &v) in marks.iter().enumerate() {
+        let x = x_of(v);
+        let set = !(if i == 0 { *low } else { *high }).is_nan();
+        let strong = lit == Some(i);
+        let colour = grey(if set || strong { p.accent } else { p.text2 });
+        painter.line_segment([Pos2::new(x, bars.top()), Pos2::new(x, bars.bottom())], Stroke::new(if strong { 2.0 } else { 1.2 }, colour));
+        let top = bars.bottom() + 1.0;
+        let s = if strong { 6.0 } else { 5.0 };
+        painter.add(egui::Shape::convex_polygon(vec![Pos2::new(x, top), Pos2::new(x - s, top + RANGE_HANDLE_H), Pos2::new(x + s, top + RANGE_HANDLE_H)], if set { colour } else { grey(p.bg2) }, Stroke::new(1.0, colour)));
+    }
+    if on {
+        if resp.double_clicked() {
+            if let Some(q) = resp.interact_pointer_pos() {
+                *if nearest(q.x) == 0 { &mut *low } else { &mut *high } = f64::NAN;
+                t |= Touched::SET;
+            }
+        } else if resp.dragged() {
+            if let (Some(which), Some(q)) = (ui.data(|d| d.get_temp::<usize>(held)), resp.interact_pointer_pos()) {
+                let v = value_at(q.x);
+                // The two never cross.
+                let new = if which == 0 { v.min(marks[1]) } else { v.max(marks[0]) } as f64;
+                let slot = if which == 0 { &mut *low } else { &mut *high };
+                if slot.to_bits() != new.to_bits() {
+                    *slot = new;
+                    t.changed = true;
+                }
+                t.dragging = true;
+            }
+        }
+        t.released |= resp.drag_stopped();
+    }
+    (t, all)
+}
+
+/// What a wire into a box has set: its name on the left, its tick settings (Invert) and its number
+/// (Weight) on the right, and the number's slider under them. `defs`, `v`: the wire's settings
+/// (`InputDef::per_wire`); a setting that is neither a number nor an Off/On choice is not drawn
+/// here. `drawn` is told where each setting's control is.
+/// With `ranges` (what its picture holds, and whether the box uses the ranges) the line also has a
+/// histogram with handles for its first two Auto settings (Low and High).
+pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[ParamDef], v: &mut Params, ranges: Option<(&SmallStats, bool)>, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
+    let mut t = Touched::default();
+    let number = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. }));
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (i, d) in defs.iter().enumerate() {
+                // More than two choices (an Overlay's colours): a list, each name with its swatch where it is a colour.
+                if let Kind::Choice(options) = &d.kind {
+                    if options.len() > 2 {
+                        let mut at = v[i].choice().min(options.len() - 1);
+                        let r = choice_list(ui, d.label, options, &mut at);
+                        drawn(i, r.rect);
+                        if at != v[i].choice() {
+                            v[i] = Value::Choice(at);
+                            t |= Touched::SET;
+                        }
+                        continue;
+                    }
+                }
+                if !matches!(&d.kind, Kind::Choice(o) if o.len() == 2) {
+                    continue;
+                }
+                let mut on = v[i].choice() == 1;
+                let r = ui.checkbox(&mut on, RichText::new(d.label).size(11.5));
+                drawn(i, r.rect);
+                if r.changed() {
+                    v[i] = Value::Choice(on as usize);
+                    t |= Touched::SET;
+                }
+            }
+            if let Some(n) = number {
+                ui.label(RichText::new(weight_text(v[n].num())).size(12.0));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(name).size(12.0).color(p.text2)).truncate().selectable(false));
+            });
+        });
+    });
+    if let Some(n) = number {
+        let Kind::Num { min, max, log, int, .. } = defs[n].kind else { return t };
+        let mut x = v[n].num();
+        ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+        // The arrow keys step it from 0 to the first value and up (egui's own move it by a pixel).
+        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        let focused = ui.memory(|m| m.focused());
+        let was = x;
+        let r = num_slider(ui, &mut x, min, max, log, int);
+        drawn(n, r.rect);
+        t.dragging |= r.dragged();
+        t.released |= r.drag_stopped();
+        if (left || right) && focused == Some(r.id) {
+            x = crate::routing::nudged(was, min, max, log, int, right);
+            t |= Touched::SET;
+            v[n] = Value::Num(x);
+        } else if r.changed() {
+            v[n] = Value::Num(x);
+            t.changed = true;
+        }
+    }
+    if let Some((stats, on)) = ranges {
+        let mut autos = defs.iter().enumerate().filter(|(_, d)| matches!(d.kind, Kind::Auto { .. })).map(|(i, _)| i);
+        if let (Some(lo), Some(hi)) = (autos.next(), autos.next()) {
+            let (mut a, mut b) = (v[lo].num(), v[hi].num());
+            let (r, at) = range_histogram(ui, p, stats, &mut a, &mut b, on);
+            drawn(lo, at);
+            if r.changed {
+                v[lo] = Value::Num(a);
+                v[hi] = Value::Num(b);
+            }
+            t |= r;
+        }
+    }
+    t
+}
+
+/// The colour a choice's name stands for, if it names one: its swatch.
+fn swatch_of(name: &str) -> Option<egui::Color32> {
+    let c = match name {
+        "Red" => [255, 64, 64],
+        "Green" => [64, 220, 64],
+        "Blue" => [90, 120, 255],
+        "Cyan" => [0, 220, 220],
+        "Magenta" => [240, 60, 240],
+        "Yellow" => [240, 220, 40],
+        "White" => [240, 240, 240],
+        _ => return None,
+    };
+    Some(egui::Color32::from_rgb(c[0], c[1], c[2]))
+}
+
+/// A list of more than two names, one of them chosen, each with a swatch of its colour when it
+/// names one.
+fn choice_list(ui: &mut egui::Ui, label: &str, options: &[&str], at: &mut usize) -> egui::Response {
+    let swatch = |ui: &mut egui::Ui, name: &str| {
+        if let Some(c) = swatch_of(name) {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2.0, c);
+        }
+    };
+    let id = ui.auto_id_with(("choice list", label));
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(RichText::new(options[*at]).size(11.5))
+        .width(80.0)
+        .show_ui(ui, |ui| {
+            for (n, name) in options.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    swatch(ui, name);
+                    if ui.selectable_label(*at == n, *name).clicked() {
+                        *at = n;
+                        ui.close();
+                    }
+                });
+            }
+        })
+        .response
 }
 
 /// A number: its label and value, and a slider.
@@ -76,15 +321,16 @@ pub(super) fn num_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Va
 }
 
 /// A number or Auto (stored as NaN): as a number, with a button for Auto. `found`: what Auto
-/// chose, once that is known. `in_pixels`: how many pixels a value comes to, for the settings
+/// chose, once that is known; `elsewhere`: it can't be, the box is not on the list on screen.
+/// `in_pixels`: how many pixels a value comes to, for the settings
 /// that say so under their slider.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn auto_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo, found: Option<f64>, in_pixels: &dyn Fn(f64) -> Option<usize>, drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> Touched {
+pub(super) fn auto_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo, found: Option<f64>, elsewhere: bool, in_pixels: &dyn Fn(f64) -> Option<usize>, drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> Touched {
     let Kind::Auto { min, max, log, int, unit } = &d.kind else { return Touched::default() };
     let mut t = Touched::default();
     let is_auto = val.num().is_nan();
     let mut v = if is_auto { found.unwrap_or(if *log { (min * max).sqrt() } else { (min + max) / 2.0 }) } else { val.num() };
-    let text = if is_auto && found.is_none() { "…".to_string() } else { value_text(v, *unit, *int, info) };
+    let text = if is_auto && found.is_none() { (if elsewhere { "Auto" } else { "…" }).to_string() } else { value_text(v, *unit, *int, info) };
     let shown = v;
     let right = |ui: &mut egui::Ui| {
         if ui.selectable_label(is_auto, RichText::new("Auto").size(11.0)).clicked() {
@@ -129,10 +375,19 @@ pub(super) fn choice_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut
     t
 }
 
-/// Options that can be on together, as buttons in a row.
+/// Options that can be on together, as buttons in a row; one option alone, as a tick.
 pub(super) fn flags_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value) -> Touched {
     let Kind::Flags(opts) = &d.kind else { return Touched::default() };
     let mut t = Touched::default();
+    // One option alone is a tick named by it.
+    if let [only] = opts {
+        let mut on = val.choice() & 1 == 1;
+        if ui.checkbox(&mut on, RichText::new(*only).size(12.0)).changed() {
+            *val = Value::Choice(on as usize);
+            t |= Touched::SET;
+        }
+        return t;
+    }
     ui.label(RichText::new(d.label).size(12.0).color(p.text2));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);

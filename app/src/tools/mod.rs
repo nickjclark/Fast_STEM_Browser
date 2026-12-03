@@ -20,6 +20,13 @@ pub(crate) mod overlays;
 pub(crate) mod region;
 
 /// A shorter name for a filter group, for the bar.
+/// The channel the picker was given: `ch` is the one it shows (none, `usize::MAX`, while what is
+/// shown comes from a box that joins channels) or the one clicked in its menu. None when nothing
+/// was picked.
+fn picked_channel(lit: Option<usize>, ch: usize) -> Option<usize> {
+    (ch != usize::MAX && Some(ch) != lit).then_some(ch)
+}
+
 fn short_group(group: &str) -> &str {
     match group {
         "Background and scan" => "Background",
@@ -78,22 +85,7 @@ impl App {
         let right = ui
             .scope_builder(row(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if self.spec.off && self.shown.as_ref().is_some_and(|s| crate::spectrum::has_spectra(s)) && ui.button("Spectrum").on_hover_text("Show the spectrum image").clicked() {
-                    self.spec.off = false;
-                }
-                if self.spectrum_on() {
-                    // A spectrum image: which one, and PCA; then the image filters.
-                    self.spectrum_menus(ui);
-                    ui.separator();
-                    self.filter_menus(ui);
-                } else if self.fourd_on() {
-                    // A 4D file: its own menus; the image filters too only when switched on.
-                    self.fourd_menus(ui);
-                    if !self.filters_hidden() {
-                        ui.separator();
-                        self.filter_menus(ui);
-                    }
-                } else if room >= ROOM_FOR_GROUPS {
+                if room >= ROOM_FOR_GROUPS {
                     self.filter_menus(ui);
                 } else {
                     let menu = ui.menu_button("Filters", |ui| self.filter_list(ui));
@@ -109,7 +101,7 @@ impl App {
     /// After, Before, Residual and the splits, centred in `space`. Shown only while a layer is
     /// selected.
     fn view_bar(&mut self, ui: &mut egui::Ui, space: Rect) {
-        if !self.layers.has_selection() || self.layers.original_selected() || space.width() <= 0.0 {
+        if !self.layers.has_selection() || (self.layers.original_selected() && !self.layers.comparing_pair()) || space.width() <= 0.0 {
             return;
         }
         // Centred using the width it took last frame.
@@ -124,15 +116,19 @@ impl App {
                 let own = self.layers.layer_views();
                 for m in self.layers.view_modes() {
                     let name = match m {
-                        ViewMode::Layer(k) => own.iter().find(|v| v.kind == k).map_or("", |v| v.name),
-                        _ => m.name(),
+                        ViewMode::Layer(k) => own.iter().find(|v| v.kind == k).map_or("", |v| v.name).to_string(),
+                        _ => self.layers.view_name(m),
                     };
                     if m == ViewMode::Layer(own.first().map_or(ViewKind::Marks, |v| v.kind)) {
                         // The layer's own views, after a gap.
                         ui.add_space(10.0);
                     }
-                    let b = ui.selectable_label(self.pic.cmp.mode == m, RichText::new(name).size(12.0));
-                    self.layers.note_rect(format_args!("view_{}", name.replace(' ', "_")), b.rect);
+                    let b = ui.selectable_label(self.pic.cmp.mode == m, RichText::new(&name).size(12.0));
+                    let key = match m {
+                        ViewMode::Layer(_) => name.replace(' ', "_"),
+                        _ => m.name().replace(' ', "_"),
+                    };
+                    self.layers.note_rect(format_args!("view_{key}"), b.rect);
                     all = all.union(b.rect);
                     if b.clicked() {
                         self.show_view(m);
@@ -176,19 +172,41 @@ impl App {
         }
     }
 
-    /// Which channel of the file is shown, when it has several.
+    /// Which output of the file is shown, when it has several: its image channels, then its 4D
+    /// scan and its spectrum images.
     fn channel_choice(&mut self, ui: &mut egui::Ui) {
         let sel = self.sel_entry().map(|e| e.key);
-        let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel && s.meta.channels.len() > 1) else { return };
-        let mut ch = self.channel;
-        let cur = s.meta.channels.get(ch).cloned().unwrap_or_default();
+        let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel) else { return };
+        let extras = self.layers.extra_outputs(s.key);
+        let total = s.meta.channels.len() + extras.len();
+        if total <= 1 {
+            return;
+        }
+        // No channel is lit while what is shown comes from a box that joins channels.
+        let k = (s.key, self.channel);
+        let lit = self.layers.lit_channel(k);
+        let lit_extra = self.layers.lit_output(k);
+        let mut ch = lit.unwrap_or(usize::MAX);
+        let text = match (s.meta.channels.get(ch), extras.iter().position(|e| Some(&e.0) == lit_extra.as_ref())) {
+            (Some(cur), _) => format!("{cur}  ({}/{total})", ch + 1),
+            (None, Some(at)) => format!("{}  ({}/{total})", extras[at].1, s.meta.channels.len() + at + 1),
+            _ => "Channels".to_string(),
+        };
+        let mut picked = None;
         ui.separator();
-        egui::ComboBox::from_id_salt("channel").selected_text(format!("{cur}  ({}/{})", ch + 1, s.meta.channels.len())).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("channel").selected_text(text).show_ui(ui, |ui| {
             for (k, n) in s.meta.channels.iter().enumerate() {
                 ui.selectable_value(&mut ch, k, n);
             }
+            for (key, name) in &extras {
+                if ui.selectable_label(lit_extra.as_ref() == Some(key), name).clicked() {
+                    picked = Some(key.clone());
+                }
+            }
         });
-        if ch != self.channel {
+        if let Some(key) = picked {
+            self.layers.pick_output(k, &key, &s.meta.channels);
+        } else if let Some(ch) = picked_channel(lit, ch) {
             self.set_channel(ch);
         }
     }
@@ -236,5 +254,23 @@ impl App {
         let (_, small) = self.parts();
         let slot = self.pic.slots.slot("small pane");
         self.draw_part(ui, rect, small, false, slot, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picked_channel;
+
+    #[test]
+    fn the_channel_picker_changes_the_channel_only_when_one_is_picked() {
+        // A channel lit and no other picked: nothing.
+        assert_eq!(picked_channel(Some(2), 2), None);
+        // Another picked.
+        assert_eq!(picked_channel(Some(2), 4), Some(4));
+        // No channel lit (a box that joins channels is shown) and none picked: nothing, and the
+        // image stays on its channel.
+        assert_eq!(picked_channel(None, usize::MAX), None);
+        // No channel lit and one picked, even the one the image is on: go to its end.
+        assert_eq!(picked_channel(None, 0), Some(0));
     }
 }

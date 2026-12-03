@@ -1,0 +1,698 @@
+//! The PCA and NMF boxes for a 4D scan: components of the patterns, their maps over the scan, and
+//! the scan rebuilt from the first few of them.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use super::detector::{VirtualDetector, data_of, step_of};
+use super::reporting;
+use crate::fourd::reduce::{self, Method, Prepared, Reduced};
+use crate::fourd::bright_disc;
+use crate::graph::{BoxDef, Data, DataKind, Feed, Frames, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
+use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, SlowReport, Unit, Value};
+use crate::ResultId;
+
+/// PCA or NMF of a scan's patterns, over the whole pattern, the bright disc or what is outside it.
+pub struct FourDReduce {
+    method: Method,
+}
+
+impl FourDReduce {
+    pub const SCAN: &'static str = "scan";
+    pub const MAPS: &'static str = "maps";
+    pub const PATTERNS: &'static str = "patterns";
+    pub const REBUILT: &'static str = "rebuilt";
+    /// The places of its settings.
+    pub const COMPONENTS: usize = 0;
+    pub const REGION: usize = 1;
+    pub const REBUILD: usize = 2;
+    pub const REBUILD_FROM: usize = 3;
+    pub const REGIONS: &'static [&'static str] = &["Whole pattern", "Inside disc", "Outside disc"];
+    /// Where Outside disc starts, in the disc's radii: the disc's own rim is bright.
+    pub const OUTSIDE_FROM: f64 = 1.2;
+    /// The most components.
+    pub const MOST: usize = 32;
+
+    pub fn pca() -> Self {
+        FourDReduce { method: Method::Pca }
+    }
+    pub fn nmf() -> Self {
+        FourDReduce { method: Method::Nmf }
+    }
+
+    /// How many components are asked for.
+    fn components(v: &Params) -> usize {
+        v.get(Self::COMPONENTS).map_or(8.0, |v| v.num()).round().clamp(1.0, Self::MOST as f64) as usize
+    }
+
+    fn region(v: &Params) -> usize {
+        v.get(Self::REGION).map_or(0, |v| v.choice()).min(Self::REGIONS.len() - 1)
+    }
+
+    /// How many components the scan is rebuilt from, if it is.
+    fn rebuild(v: &Params) -> Option<usize> {
+        v.get(Self::REBUILD).is_some_and(|v| v.choice() & 1 == 1).then(|| v.get(Self::REBUILD_FROM).map_or(1.0, |v| v.num()).round().max(1.0) as usize)
+    }
+
+    /// The look of the patterns: PCA's have both signs.
+    fn pattern_values(&self) -> Values {
+        match self.method {
+            Method::Pca => Values { unit: String::new(), look: Shading::Signed(fsb_colormaps::Colormap::ICEBURN) },
+            Method::Nmf => Values::counts(),
+        }
+    }
+
+    /// The patterns' image: the finest copy's size and pixel size.
+    fn pattern_info(det: [usize; 2], step: Option<(f64, String)>) -> ImageInfo {
+        let (scale, unit) = step.map_or((None, String::new()), |(s, u)| (Some(s), u));
+        ImageInfo { w: det[1], h: det[0], scale, unit, channels: vec!["Patterns".to_string()], channel: 0, timing: Default::default() }
+    }
+
+    /// The pattern pixels each region leaves out, on patterns of `det` with the bright disc at `c`
+    /// of radius `r` (in the same pixels): `base`, and for Inside disc everything beyond the
+    /// radius, for Outside disc everything within `OUTSIDE_FROM` times it. A pixel counts by its
+    /// centre.
+    fn region_mask(region: usize, base: Option<&[bool]>, det: [usize; 2], c: [f64; 2], r: f64) -> Option<Vec<bool>> {
+        if region == 0 {
+            return base.map(|b| b.to_vec());
+        }
+        let w = det[1];
+        let out = Self::OUTSIDE_FROM * r;
+        Some(
+            (0..det[0] * w)
+                .map(|p| {
+                    let d = ((p % w) as f64 + 0.5 - c[0]).hypot((p / w) as f64 + 0.5 - c[1]);
+                    base.is_some_and(|b| b[p]) || if region == 1 { d >= r } else { d < out }
+                })
+                .collect(),
+        )
+    }
+
+    /// How many matrix columns are kept when `mask` is left out of patterns binned `extra` more.
+    fn columns(det: [usize; 2], extra: usize, mask: Option<&[bool]>) -> u64 {
+        let (dh, dw) = (det[0] / extra, det[1] / extra);
+        (0..dh * dw).filter(|p| !mask.is_some_and(|m| (p / dw * extra..(p / dw + 1) * extra).any(|y| (p % dw * extra..(p % dw + 1) * extra).any(|x| m[y * det[1] + x])))).count() as u64
+    }
+}
+
+/// What a box keeps for one pass over the patterns: the matrix made from them, and the last
+/// components found from it. The graphics card's rule (`Ledger`) may empty it.
+#[derive(Default)]
+struct Cell(Mutex<Contents>);
+
+#[derive(Default)]
+struct Contents {
+    prep: Option<Arc<Prepared>>,
+    last: Option<(usize, Arc<Reduced>)>,
+}
+
+/// What the box keeps: a cell for the binned patterns and one for the full-size ones.
+#[derive(Default)]
+struct Last {
+    cells: [Arc<Cell>; 2],
+}
+
+impl Last {
+    fn bytes(&self) -> u64 {
+        self.cells.iter().filter_map(|c| c.0.lock().unwrap().last.clone()).map(|(_, r)| 4 * (r.maps.iter().chain(&r.patterns).map(|m| m.len()).sum::<usize>() as u64)).sum()
+    }
+}
+
+/// The matrices the boxes keep, one entry for each: so that PCA and NMF of the same patterns share
+/// one, and for the room on the graphics card, which for the patterns of one scan is never more
+/// than the whole scan's matrix. Before a matrix is made there, those used longest ago are emptied
+/// until the old and the new fit.
+struct Entry {
+    /// The boxes' cells that hold it.
+    cells: Vec<Weak<Cell>>,
+    /// The patterns it was made from.
+    data: ResultId,
+    /// Matrix elements on the card (0: on the processor).
+    units: u64,
+    used: u64,
+}
+
+static LEDGER: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+static USES: AtomicU64 = AtomicU64::new(0);
+
+/// Which of `kept` (a number, its elements on the card, when it was last used) to empty, those
+/// used longest ago first, so that what is left and `new` more come to no more than `whole`.
+fn to_empty(kept: &[(usize, u64, u64)], whole: u64, new: u64) -> Vec<usize> {
+    let mut order: Vec<&(usize, u64, u64)> = kept.iter().collect();
+    order.sort_by_key(|k| k.2);
+    let mut total: u64 = kept.iter().map(|k| k.1).sum::<u64>() + new;
+    let mut out = Vec::new();
+    for k in order {
+        if total <= whole {
+            break;
+        }
+        total -= k.1;
+        out.push(k.0);
+    }
+    out
+}
+
+/// Empty the cells that must make room for a matrix of `new` elements for the patterns `data`,
+/// whose whole matrix is `whole`; `mine` is the cell it goes into, which is let go of.
+fn make_room(data: ResultId, whole: u64, new: u64, mine: &Arc<Cell>) {
+    let mut ledger = LEDGER.lock().unwrap();
+    forget(&mut ledger, mine);
+    let kept: Vec<(usize, u64, u64)> = ledger.iter().enumerate().filter(|(_, e)| e.data == data && e.units > 0).map(|(i, e)| (i, e.units, e.used)).collect();
+    for i in to_empty(&kept, whole, new) {
+        // Every box that holds it lets go, or its room would not be freed.
+        for c in ledger[i].cells.drain(..).filter_map(|c| c.upgrade()) {
+            *c.0.lock().unwrap() = Contents::default();
+        }
+    }
+    ledger.retain(|e| !e.cells.is_empty());
+}
+
+/// Takes `cell`, and cells that are gone, out of the ledger.
+fn forget(ledger: &mut Vec<Entry>, cell: &Arc<Cell>) {
+    for e in ledger.iter_mut() {
+        e.cells.retain(|c| c.strong_count() > 0 && !std::ptr::eq(c.as_ptr(), Arc::as_ptr(cell)));
+    }
+    ledger.retain(|e| !e.cells.is_empty());
+}
+
+/// `cell` holds a matrix of `units` elements on the card, made or used again.
+fn on_card(data: ResultId, cell: &Arc<Cell>, units: u64) {
+    let prep = cell.0.lock().unwrap().prep.clone();
+    let mut ledger = LEDGER.lock().unwrap();
+    let used = USES.fetch_add(1, Ordering::Relaxed);
+    forget(&mut ledger, cell);
+    let same = |c: &Weak<Cell>| c.upgrade().is_some_and(|c| c.0.lock().unwrap().prep.as_ref().zip(prep.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+    match ledger.iter_mut().find(|e| e.cells.iter().any(same)) {
+        Some(e) => {
+            e.cells.push(Arc::downgrade(cell));
+            (e.data, e.units, e.used) = (data, units, used);
+        }
+        None => ledger.push(Entry { cells: vec![Arc::downgrade(cell)], data, units, used }),
+    }
+}
+
+/// A matrix another box holds that is the one wanted here.
+fn shared(held: &Arc<crate::fourd::Held>, bin: usize, mask: Option<&[bool]>) -> Option<Arc<Prepared>> {
+    let ledger = LEDGER.lock().unwrap();
+    ledger.iter().flat_map(|e| &e.cells).filter_map(|c| c.upgrade()).find_map(|c| c.0.lock().unwrap().prep.clone().filter(|p| p.made_from(held, bin, mask)))
+}
+
+impl FourDReduce {
+    /// The components of one pass over the patterns: from the kept matrix and components where
+    /// they are for these settings, else made.
+    fn pass(&self, job: &Job, scan: &Scan, full: bool, k: usize, last: &Last) -> Result<Arc<Reduced>, FilterError> {
+        let failed = |e: String| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) };
+        let (held, base, _) = data_of(scan, if full { Pass::Full } else { Pass::Quick });
+        let region = Self::region(job.v);
+        let mask = if region == 0 {
+            base.map(|b| b.to_vec())
+        } else {
+            let (c, r) = bright_disc(&held.mean, held.det).ok_or_else(|| FilterError::Msg("No bright disc".into()))?;
+            Self::region_mask(region, base, held.det, c, r)
+        };
+        // The full-size patterns are binned further only where the sums would not fit in memory.
+        let bin = if full { held.bin * reduce::full_size_bin(held, k) } else { held.bin };
+        let cell = &last.cells[full as usize];
+        let have = {
+            let c = cell.0.lock().unwrap();
+            c.prep.clone().filter(|p| p.made_from(held, bin, mask.as_deref())).map(|p| (p, c.last.clone().filter(|(n, _)| *n == k)))
+        };
+        let (prep, reduced) = match have {
+            Some((p, r)) => (p, r),
+            None => {
+                *cell.0.lock().unwrap() = Contents::default();
+                let prep = match shared(held, bin, mask.as_deref()) {
+                    Some(p) => p,
+                    None => {
+                        let extra = (bin / held.bin.max(1)).max(1);
+                        let n = (held.scan[0] * held.scan[1]) as u64;
+                        if held.is_rebuilt() && !(job.room)(4 * n * Self::columns(held.det, extra, mask.as_deref())) {
+                            return Err(FilterError::Msg("Not enough memory".into()));
+                        }
+                        let (stop, progress, note) = (job.stop, job.progress, job.note);
+                        if reduce::card().is_some() {
+                            make_room(held.id(), n * Self::columns(held.det, extra, None), n * Self::columns(held.det, extra, mask.as_deref()), cell);
+                        }
+                        Arc::new(reporting(progress, note, || reduce::prepare(held, bin, mask.as_deref(), stop)).map_err(failed)?)
+                    }
+                };
+                cell.0.lock().unwrap().prep = Some(prep.clone());
+                (prep, None)
+            }
+        };
+        // Listed whether or not it is used again now, so that the other box finds it.
+        let units = prep.card().map_or(0, |(_, cols, _)| cols as u64) * (held.scan[0] * held.scan[1]) as u64;
+        on_card(held.id(), cell, units);
+        if let Some((_, r)) = reduced {
+            return Ok(r);
+        }
+        let (stop, progress, note, method) = (job.stop, job.progress, job.note, self.method);
+        let r = Arc::new(reporting(progress, note, || reduce::run(&prep, method, k, stop)).map_err(failed)?);
+        cell.0.lock().unwrap().last = Some((k, r.clone()));
+        Ok(r)
+    }
+
+    /// The outputs for components found from `scan`'s patterns.
+    fn made(&self, v: &Params, scan: &Scan, r: &Reduced, wanted: &[bool]) -> Made {
+        let want = |o: usize| wanted.get(o).copied().unwrap_or(false);
+        let step = step_of(scan);
+        let finest = scan.full.as_ref().unwrap_or(&scan.held);
+        let det_step = scan.cube.det_step.as_ref().map(|s| (s.size * finest.bin as f64, s.unit.clone()));
+        let k = r.maps.len();
+        let maps = want(0).then(|| {
+            let info = VirtualDetector::info(r.scan, step, "Maps");
+            let (w, h) = (info.w, info.h);
+            Data::Image(Image { data: r.maps.concat().into(), w, h, frames: k, part: Part::whole(w, h, 1), info: Arc::new(info), values: Values::counts() })
+        });
+        let patterns = want(1).then(|| {
+            let info = Self::pattern_info(finest.det, det_step);
+            let (w, h) = (r.det[1], r.det[0]);
+            let part = Part { rect: [0, 0, info.w, info.h], step: (info.w / w.max(1)).max(1) };
+            Data::Image(Image { data: r.patterns.concat().into(), w, h, frames: r.patterns.len(), part, info: Arc::new(info), values: self.pattern_values() })
+        });
+        let rebuilt = want(2).then(|| match Self::rebuild(v) {
+            Some(n) => Data::FourD(Scan { held: Arc::new(r.rebuilt(n.min(k.max(1)))), full: None, left_out: None, left_out_full: None, ..scan.clone() }),
+            None => Data::FourD(scan.clone()),
+        });
+        vec![maps, patterns, rebuilt]
+    }
+}
+
+impl BoxDef for FourDReduce {
+    fn id(&self) -> &'static str {
+        if self.method == Method::Pca { "fourd_pca" } else { "fourd_nmf" }
+    }
+    fn name(&self) -> &'static str {
+        if self.method == Method::Pca { "PCA" } else { "NMF" }
+    }
+    fn group(&self) -> &'static str {
+        "4D"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: Self::SCAN, name: "4D scan", kind: DataKind::FourD, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![
+            OutputDef { key: Self::MAPS.to_string(), name: "Maps".to_string(), kind: DataKind::Image },
+            OutputDef { key: Self::PATTERNS.to_string(), name: "Patterns".to_string(), kind: DataKind::Image },
+            OutputDef { key: Self::REBUILT.to_string(), name: "Rebuilt".to_string(), kind: DataKind::FourD },
+        ]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        vec![
+            ParamDef { label: "Components", kind: Kind::Num { min: 1.0, max: Self::MOST as f64, log: false, int: true, unit: Unit::None }, default: Value::Num(8.0), show_if: None },
+            ParamDef { label: "Region", kind: Kind::Choice(Self::REGIONS), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "First components", kind: Kind::Num { min: 1.0, max: Self::MOST as f64, log: false, int: true, unit: Unit::None }, default: Value::Num(1.0), show_if: Some((Self::REBUILD, &[1])) },
+        ]
+    }
+    fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+            Some(shape @ Shape::FourD { scan, det, scan_step, det_step, .. }) => {
+                let k = Self::components(v);
+                vec![
+                    Shape::Image { info: VirtualDetector::info(*scan, scan_step.clone(), "Maps"), frames: k, values: Values::counts() },
+                    Shape::Image { info: Self::pattern_info(*det, det_step.clone()), frames: k, values: self.pattern_values() },
+                    shape.clone(),
+                ]
+            }
+            _ => vec![Shape::Unknown(DataKind::Image), Shape::Unknown(DataKind::Image), Shape::Unknown(DataKind::FourD)],
+        }
+    }
+
+    fn run(&self, job: &Job, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let Some(In::One(Data::FourD(scan))) = job.inputs.first().and_then(|w| w.first()).map(|w| &w.data) else { return Err(FilterError::Msg("Not wired".into())) };
+        if !job.wanted.iter().any(|w| *w) {
+            return Ok(vec![None; 3]);
+        }
+        job.stop.check()?;
+        let k = Self::components(job.v);
+        let last = job.kept.get::<Last>().unwrap_or_default();
+        let two = job.pass == Pass::Full && scan.full.as_ref().is_some_and(|f| f.det != scan.held.det);
+        let quick = self.pass(job, scan, false, k, &last)?;
+        job.kept.put(last.bytes(), Last { cells: last.cells.clone() });
+        let report = |r: &Reduced| {
+            if let Some(s) = job.slow {
+                let mut s = s.lock().unwrap();
+                *s = SlowReport { scree: r.weight.clone(), used: r.maps.len(), text: r.misfit.map_or(r.on.clone(), |m| format!("{}  ·  misfit {:.1} %", r.on, m * 100.0)), ..SlowReport::default() };
+            }
+        };
+        report(&quick);
+        let made = self.made(job.v, scan, &quick, job.wanted);
+        if !two {
+            return Ok(made);
+        }
+        emit(made, Quality::Interim);
+        job.stop.check()?;
+        // As many components as the binned run made.
+        let full = self.pass(job, scan, true, quick.maps.len(), &last)?;
+        job.kept.put(last.bytes(), Last { cells: last.cells.clone() });
+        report(&full);
+        let made = self.made(job.v, scan, &full, job.wanted);
+        emit(made.clone(), Quality::Complete);
+        Ok(made)
+    }
+
+    fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
+        let k = Self::components(v);
+        let mut s = format!("{k} {}, {}", if k == 1 { "component" } else { "components" }, Self::REGIONS[Self::region(v)]);
+        if let Some(n) = Self::rebuild(v) {
+            s += &format!(", Rebuild from {n}");
+        }
+        s
+    }
+    fn main_input(&self) -> Option<usize> {
+        Some(0)
+    }
+    fn frames(&self, _: &Params, _: &[Vec<Feed>]) -> Frames {
+        Frames::Series { all_at_once: true }
+    }
+    fn runs(&self, _: &Params) -> Runs {
+        Runs::OnRun
+    }
+    fn components(&self) -> Option<(&'static str, &'static str)> {
+        Some((Self::MAPS, Self::PATTERNS))
+    }
+    fn bar(&self) -> bool {
+        true
+    }
+    /// A row with Rebuild from ticked leaves by the rebuilt scan.
+    fn default_output(&self, v: &Params) -> usize {
+        if Self::rebuild(v).is_some() { 2 } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::fourd::{Detector, Held};
+    use crate::fourd::boxes::made_up::{read_scan, tiny_file};
+    use crate::graph::{Absent, Asked, Boxes, Engine, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, Picture, Request, Slot, What, Wired};
+    use crate::layers::{NoChannels, Stop};
+
+    fn settings(k: usize, region: usize, rebuild: Option<usize>) -> Params {
+        vec![Value::Num(k as f64), Value::Choice(region), Value::Choice(rebuild.is_some() as usize), Value::Num(rebuild.unwrap_or(1) as f64)]
+    }
+
+    type Seen = Vec<(Quality, Made)>;
+
+    fn run_on(def: &FourDReduce, scan: &Scan, v: &Params, pass: Pass, kept: &Slot, room: &(dyn Fn(u64) -> bool + Sync)) -> (Result<Made, FilterError>, Seen) {
+        let none = Vec::new();
+        let wired = vec![vec![Wired { data: In::One(Data::FourD(scan.clone())), v: &none }]];
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let mut seen = Vec::new();
+        let made = def.run(&Job { inputs: &wired, v, wanted: &[true; 3], pass, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept, room }, &mut |m, q| seen.push((q, m)));
+        (made, seen)
+    }
+
+    fn image(d: &Option<Data>) -> &Image {
+        match d {
+            Some(Data::Image(i)) => i,
+            _ => panic!("not an image"),
+        }
+    }
+
+    fn close(a: &[f32], b: &[f32]) {
+        assert_eq!(a.len(), b.len());
+        let range = b.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
+        let worst = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        assert!(worst <= 1e-5 * range, "worst difference {worst} of a range {range}");
+    }
+
+    /// The pixels an Inside or Outside disc keeps, worked out from the detector's own disc and ring.
+    fn kept_by(scan: &Scan, region: usize) -> Vec<bool> {
+        let held = &scan.held;
+        let (c, r) = bright_disc(&held.mean, held.det).unwrap();
+        let det = if region == 1 { Detector::ring(held.det, c[0], c[1], 0.0, r) } else { Detector::ring(held.det, c[0], c[1], FourDReduce::OUTSIDE_FROM * r, 1e6) };
+        let mut kept = vec![false; held.det[0] * held.det[1]];
+        det.pixels.iter().for_each(|(p, _)| kept[*p as usize] = true);
+        kept
+    }
+
+    #[test]
+    fn the_maps_and_patterns_are_what_the_maths_makes() {
+        let path = tiny_file("pca");
+        let scan = read_scan(&path);
+        let held = scan.held.clone();
+        let hot = scan.left_out.as_ref().map(|m| m.as_slice());
+        for def in [FourDReduce::pca(), FourDReduce::nmf()] {
+            let want = reduce::reduce(&held, def.method, 4, hot, &Stop::never()).unwrap();
+            let (made, seen) = run_on(&def, &scan, &settings(4, 0, None), Pass::Full, &Slot::default(), &|_| true);
+            let made = made.unwrap();
+            assert!(seen.is_empty(), "one pass makes no interim result");
+            let (maps, patterns) = (image(&made[0]), image(&made[1]));
+            assert_eq!((maps.w, maps.h, maps.frames, patterns.w, patterns.h, patterns.frames), (8, 8, 4, 16, 16, 4));
+            if def.method == Method::Pca {
+                close(&maps.data.to_vec(), &want.maps.concat());
+                close(&patterns.data.to_vec(), &want.patterns.concat());
+            } else {
+                // NMF's sums are added in an order that changes: the fit and the shares are as good.
+                let got = reduce::run(&reduce::prepare(&held, held.bin, hot, &Stop::never()).unwrap(), Method::Nmf, 4, &Stop::never()).unwrap();
+                assert!((got.misfit.unwrap() - want.misfit.unwrap()).abs() < 1e-3);
+                assert_eq!(maps.data.to_vec().len(), want.maps.concat().len());
+            }
+            // Not ticked, the scan goes through.
+            assert!(matches!(&made[2], Some(Data::FourD(s)) if Arc::ptr_eq(&s.held, &held)));
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn inside_and_outside_the_disc_leave_out_what_the_other_keeps_and_the_rim_between() {
+        let path = tiny_file("pcaregion");
+        let scan = read_scan(&path);
+        let held = scan.held.clone();
+        let (inside, outside) = (kept_by(&scan, 1), kept_by(&scan, 2));
+        let rim = (0..inside.len()).filter(|p| !inside[*p] && !outside[*p]).count();
+        assert!(rim > 0 && (0..inside.len()).all(|p| !(inside[p] && outside[p])));
+        let hot = scan.left_out.as_ref().map(|m| m.as_slice());
+        let (c, r) = bright_disc(&held.mean, held.det).unwrap();
+        for region in [1, 2] {
+            let kept = if region == 1 { &inside } else { &outside };
+            let mask = FourDReduce::region_mask(region, hot, held.det, c, r).unwrap();
+            assert!((0..mask.len()).all(|p| mask[p] == (!kept[p] || hot.is_some_and(|h| h[p]))));
+            let want = reduce::reduce(&held, Method::Pca, 3, Some(&mask), &Stop::never()).unwrap();
+            let (made, _) = run_on(&FourDReduce::pca(), &scan, &settings(3, region, None), Pass::Full, &Slot::default(), &|_| true);
+            let made = made.unwrap();
+            close(&image(&made[0]).data.to_vec(), &want.maps.concat());
+            close(&image(&made[1]).data.to_vec(), &want.patterns.concat());
+            // What was left out is zero in every pattern.
+            let patterns = image(&made[1]).data.to_vec();
+            for f in 0..3 {
+                assert!((0..256).all(|p| kept[p] || patterns[f * 256 + p] == 0.0));
+            }
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rebuilt_gives_the_same_detector_images_as_the_rebuilt_data() {
+        let path = tiny_file("pcarebuilt");
+        let scan = read_scan(&path);
+        let want = reduce::reduce(&scan.held, Method::Pca, 4, scan.left_out.as_ref().map(|m| m.as_slice()), &Stop::never()).unwrap();
+        let (made, _) = run_on(&FourDReduce::pca(), &scan, &settings(4, 0, Some(2)), Pass::Full, &Slot::default(), &|_| true);
+        let Some(Data::FourD(s)) = &made.unwrap()[2] else { panic!("not a scan") };
+        assert!(s.held.is_rebuilt() && s.full.is_none());
+        let det = Detector::ring(s.held.det, 8.0, 8.0, 0.0, 5.0);
+        let (got, expect) = (s.held.images(&[det.clone()]).remove(0), want.rebuilt(2).images(&[det]).remove(0));
+        close(&got, &expect);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_binned_scan_gives_the_binned_result_first_and_the_full_size_one_after() {
+        let path = tiny_file("pcabinned");
+        let one = read_scan(&path);
+        let raw = one.held.clone();
+        let binned = Arc::new(raw.binned(2));
+        let scan = Scan { held: binned.clone(), full: Some(raw.clone()), left_out: None, left_out_full: None, ..one };
+        let def = FourDReduce::pca();
+        let (made, seen) = run_on(&def, &scan, &settings(3, 0, None), Pass::Full, &Slot::default(), &|_| true);
+        let made = made.unwrap();
+        assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), vec![Quality::Interim, Quality::Complete]);
+        let quick = image(&seen[0].1[1]);
+        assert_eq!((quick.w, quick.info.w, quick.part.step), (8, 16, 2));
+        close(&quick.data.to_vec(), &reduce::reduce(&binned, Method::Pca, 3, None, &Stop::never()).unwrap().patterns.concat());
+        let full = image(&made[1]);
+        assert_eq!((full.w, full.part.step), (16, 1));
+        close(&full.data.to_vec(), &reduce::reduce(&raw, Method::Pca, 3, None, &Stop::never()).unwrap().patterns.concat());
+        close(&image(&made[0]).data.to_vec(), &reduce::reduce(&raw, Method::Pca, 3, None, &Stop::never()).unwrap().maps.concat());
+        // The quick pass alone stops at the binned result.
+        let (made, seen) = run_on(&def, &scan, &settings(3, 0, None), Pass::Quick, &Slot::default(), &|_| true);
+        assert!(seen.is_empty() && image(&made.unwrap()[1]).w == 8);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_matrix_and_the_components_are_kept_for_the_next_run() {
+        let path = tiny_file("pcakept");
+        let scan = read_scan(&path);
+        let def = FourDReduce::pca();
+        let kept = Slot::default();
+        run_on(&def, &scan, &settings(3, 0, None), Pass::Full, &kept, &|_| true).0.unwrap();
+        let first = kept.get::<Last>().unwrap();
+        let (prep, reduced) = {
+            let c = first.cells[0].0.lock().unwrap();
+            (c.prep.clone().unwrap(), c.last.clone().unwrap().1)
+        };
+        assert!(kept.bytes() > 0);
+        // Another rebuild count: the same components. Another count of them: the same matrix.
+        run_on(&def, &scan, &settings(3, 0, Some(2)), Pass::Full, &kept, &|_| true).0.unwrap();
+        {
+            let c = first.cells[0].0.lock().unwrap();
+            assert!(Arc::ptr_eq(c.prep.as_ref().unwrap(), &prep) && Arc::ptr_eq(&c.last.as_ref().unwrap().1, &reduced));
+        }
+        run_on(&def, &scan, &settings(5, 0, None), Pass::Full, &kept, &|_| true).0.unwrap();
+        {
+            let c = first.cells[0].0.lock().unwrap();
+            assert!(Arc::ptr_eq(c.prep.as_ref().unwrap(), &prep) && c.last.as_ref().unwrap().0 == 5);
+        }
+        // Another region needs another matrix.
+        run_on(&def, &scan, &settings(5, 1, None), Pass::Full, &kept, &|_| true).0.unwrap();
+        assert!(!Arc::ptr_eq(first.cells[0].0.lock().unwrap().prep.as_ref().unwrap(), &prep));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn nmf_after_pca_uses_the_matrix_pca_made() {
+        let path = tiny_file("pcashared");
+        let scan = read_scan(&path);
+        let (pca, nmf) = (Slot::default(), Slot::default());
+        run_on(&FourDReduce::pca(), &scan, &settings(3, 0, None), Pass::Full, &pca, &|_| true).0.unwrap();
+        run_on(&FourDReduce::nmf(), &scan, &settings(3, 0, None), Pass::Full, &nmf, &|_| true).0.unwrap();
+        let prep = |s: &Slot| s.get::<Last>().unwrap().cells[0].0.lock().unwrap().prep.clone().unwrap();
+        let first = prep(&pca);
+        assert!(Arc::ptr_eq(&first, &prep(&nmf)));
+        // Another region is another matrix. (On a graphics card the first may be let go for it.)
+        run_on(&FourDReduce::nmf(), &scan, &settings(3, 1, None), Pass::Full, &nmf, &|_| true).0.unwrap();
+        assert!(!Arc::ptr_eq(&first, &prep(&nmf)));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_copy_of_rebuilt_patterns_that_does_not_fit_says_so() {
+        let path = tiny_file("pcaroom");
+        let scan = read_scan(&path);
+        let (made, _) = run_on(&FourDReduce::pca(), &scan, &settings(3, 0, Some(2)), Pass::Full, &Slot::default(), &|_| true);
+        let Some(Data::FourD(rebuilt)) = &made.unwrap()[2] else { panic!("not a scan") };
+        let again = FourDReduce::nmf();
+        let (made, _) = run_on(&again, rebuilt, &settings(2, 0, None), Pass::Full, &Slot::default(), &|_| false);
+        assert!(matches!(made, Err(FilterError::Msg(m)) if m == "Not enough memory"));
+        let (made, _) = run_on(&again, rebuilt, &settings(2, 0, None), Pass::Full, &Slot::default(), &|_| true);
+        assert!(made.is_ok());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_cards_room_goes_to_the_matrices_used_most_lately() {
+        // The whole matrix is 100: a first of 40 (used first), a second of 40, and a third of 60
+        // arriving takes the room of whichever was used longest ago, and of the other if need be.
+        let kept = [(0, 40, 1), (1, 40, 2)];
+        assert_eq!(to_empty(&kept, 100, 20), Vec::<usize>::new());
+        assert_eq!(to_empty(&kept, 100, 60), vec![0]);
+        assert_eq!(to_empty(&kept, 100, 100), vec![0, 1]);
+        assert_eq!(to_empty(&[(0, 40, 5), (1, 40, 2)], 100, 60), vec![1]);
+        // Inside and Outside together are less than the whole: both stay.
+        assert!(to_empty(&[(0, 30, 1)], 100, 50).is_empty());
+        // The ledger empties the cells of one scan's patterns and no others.
+        let data = ResultId::fresh();
+        let cells: Vec<Arc<Cell>> = (0..3).map(|_| Arc::new(Cell::default())).collect();
+        for c in &cells {
+            c.0.lock().unwrap().last = Some((1, Arc::new(reduce::reduce(&read_tiny(), Method::Pca, 1, None, &Stop::never()).unwrap())));
+        }
+        on_card(data, &cells[0], 40);
+        on_card(data, &cells[1], 40);
+        on_card(ResultId::fresh(), &cells[2], 90);
+        let mine = Arc::new(Cell::default());
+        make_room(data, 100, 60, &mine);
+        assert!(cells[0].0.lock().unwrap().last.is_none());
+        assert!(cells[1].0.lock().unwrap().last.is_some() && cells[2].0.lock().unwrap().last.is_some());
+        // The first used again is the later one: the second goes.
+        cells[0].0.lock().unwrap().last = cells[2].0.lock().unwrap().last.clone();
+        on_card(data, &cells[0], 40);
+        make_room(data, 100, 60, &mine);
+        assert!(cells[1].0.lock().unwrap().last.is_none() && cells[0].0.lock().unwrap().last.is_some());
+    }
+
+    fn read_tiny() -> Arc<Held> {
+        let path = tiny_file("pcaledger");
+        let held = read_scan(&path).held.clone();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        held
+    }
+
+    #[test]
+    fn their_names_outputs_and_settings() {
+        let boxes = Boxes::builtin();
+        let (p, n) = (boxes.get("fourd_pca").expect("registered"), boxes.get("fourd_nmf").expect("registered"));
+        assert_eq!((p.name(), n.name(), p.group(), p.main_input(), p.runs(&Vec::new()), p.frames(&Vec::new(), &[])), ("PCA", "NMF", "4D", Some(0), Runs::OnRun, Frames::Series { all_at_once: true }));
+        let names = p.outputs(&Vec::new(), &[]).into_iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>();
+        assert_eq!(names, [("Maps".to_string(), DataKind::Image), ("Patterns".to_string(), DataKind::Image), ("Rebuilt".to_string(), DataKind::FourD)]);
+        let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
+        assert_eq!(labels, ["Components", "Region", "Rebuild from", "First components"]);
+        assert_eq!((p.components(), n.components(), p.bar()), (Some(("maps", "patterns")), Some(("maps", "patterns")), true));
+        assert_eq!(p.summary(&settings(8, 1, None), &[]), "8 components, Inside disc");
+        assert_eq!(n.summary(&settings(1, 0, Some(1)), &[]), "1 component, Whole pattern, Rebuild from 1");
+        assert_eq!((p.default_output(&settings(8, 0, None)), p.default_output(&settings(8, 0, Some(3))), p.leaves_by(&settings(8, 0, Some(3)))), (0, 2, "rebuilt".to_string()));
+        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: Some((0.5, "nm".into())), det_step: Some((0.2, "mrad".into())), convergence: None, kv: None, quad: false }, v: Vec::new() }]];
+        let shapes = p.shapes(&settings(5, 0, None), &feed);
+        let (Shape::Image { info: a, frames: fa, .. }, Shape::Image { info: b, frames: fb, .. }, Shape::FourD { .. }) = (&shapes[0], &shapes[1], &shapes[2]) else { panic!("wrong shapes") };
+        assert_eq!(((a.w, a.h, a.scale), fa, (b.w, b.h, b.scale), fb), ((8, 8, Some(0.5)), &5, (16, 16, Some(0.2)), &5));
+        assert!(matches!(p.shapes(&settings(5, 0, None), &[])[0], Shape::Unknown(DataKind::Image)));
+    }
+
+    /// A graph of the tiny file's scan into a PCA box, and the engine that runs it.
+    fn engine_rig(name: &str) -> (std::path::PathBuf, Graph, crate::graph::BoxId, Arc<dyn crate::graph::Files>) {
+        let path = tiny_file(name);
+        let file = Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: path.clone(), version: 0 })), Vec::new());
+        let pca = Node::new(What::Box(Arc::new(FourDReduce::pca())), settings(3, 0, None));
+        let (file_id, pca_id) = (file.id, pca.id);
+        let mut graph = Graph::default();
+        graph.add(file);
+        graph.add(pca);
+        graph.connect(OutRef::new(file_id, "4D scan"), DataKind::FourD, InRef { node: pca_id, input: "scan" }).unwrap();
+        (path, graph, pca_id, Arc::new(OnDisk::new()))
+    }
+
+    #[test]
+    fn run_makes_every_component_at_once_and_a_frame_of_them_is_asked_for() {
+        let (path, graph, pca, files) = engine_rig("pcaengine");
+        let e = Engine::new(1 << 28, Box::new(|| {}));
+        let graph = Arc::new(graph);
+        let ask = |outs: &[(&str, usize)]| Request {
+            graph: graph.clone(),
+            files: files.clone(),
+            following: None,
+            pictures: outs.iter().map(|(o, frame)| Picture { asks: vec![Asked::Output(OutRef::new(pca, o))], frame: *frame, on_screen: None }).collect(),
+            settled: true,
+        };
+        let wait = |ok: &dyn Fn(&crate::graph::Results) -> bool| {
+            let t = Instant::now();
+            loop {
+                if let Some(r) = e.poll().filter(|r| ok(r)) {
+                    return r;
+                }
+                assert!(t.elapsed() < Duration::from_secs(60), "gave up waiting for results that fit");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // Not run: no maps.
+        e.submit(ask(&[("maps", 0)]));
+        wait(&|r| r.shown.len() == 1 && matches!(r.shown[0].data, Err(Absent::NotRun)));
+        e.run(pca);
+        let r = wait(&|r| r.shown.len() == 1 && r.shown[0].data.is_ok() && r.shown[0].full);
+        let Ok(Data::Image(maps)) = &r.shown[0].data else { panic!("no maps") };
+        assert_eq!((maps.w, maps.h, maps.frames), (8, 8, 1));
+        // The third component.
+        e.submit(ask(&[("maps", 2)]));
+        let r = wait(&|r| r.shown.len() == 1 && r.shown[0].data.is_ok() && r.shown[0].full);
+        let Ok(Data::Image(third)) = &r.shown[0].data else { panic!("no maps") };
+        let held = read_scan(&path).held;
+        let want = reduce::reduce(&held, Method::Pca, 3, None, &Stop::never()).unwrap();
+        close(&third.data.to_vec(), &want.maps[2]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

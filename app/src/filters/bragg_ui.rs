@@ -22,7 +22,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
 use super::filter_ui::FilterUi;
-use super::layer_views::contrast_colours;
+use crate::colours::contrast_colours;
 use super::rows::OpenLayer;
 use super::Touched;
 use crate::App;
@@ -168,7 +168,8 @@ fn store(vals: &mut [Value], list: &[Object]) {
 fn with_added(vals: &mut [Value], obj: Object) {
     let mut list = bragg::objects(&vals[OBJECTS]);
     let rest = !list.is_empty() && bragg::rest_on(&vals[OBJECTS]);
-    list.push(Object { on: !rest, ..obj });
+    let id = if matches!(obj.shape, Shape::Lattice(_)) { bragg::next_id(&list) } else { 0 };
+    list.push(Object { on: !rest, id, ..obj });
     vals[OBJECTS] = bragg::with_rest(&list, rest);
 }
 
@@ -256,6 +257,7 @@ fn twist_and_mismatch(a: &Object, b: &Object) -> (f64, f64) {
 /// The window's extras for Bragg filtering.
 pub(super) const FILTER_UI: FilterUi = FilterUi {
     id: "bragg",
+    edit: Some("Edit circles"),
     every_frame: Some(App::bragg_follow),
     step: Some(App::bragg_step),
     rows: Some(App::bragg_rows),
@@ -811,7 +813,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Twist {twist:.2}°  ·  mismatch {mismatch:+.2} %  ·  moiré {}  {ang:.1}°", spacing_text(d, &o.info))).size(12.0).color(self.pal.text2));
             if ui.add_enabled(moire_usable(mg), egui::Button::new(RichText::new("+ Moiré").size(12.0))).clicked() {
-                list.push(Object::lattice(kind_of_pair(mg[0], mg[1]), mg, 1, true));
+                list.push(Object { id: bragg::next_id(&list), ..Object::lattice(kind_of_pair(mg[0], mg[1]), mg, 1, true) });
                 store(&mut o.vals, &list);
                 edited = true;
             }

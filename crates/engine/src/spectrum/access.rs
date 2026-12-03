@@ -185,6 +185,28 @@ impl EelsSignal {
         matches!(self.store.data, Backing::Events { .. } | Backing::Rank { .. })
     }
 
+    /// This cube with each spectrum moved along the energy axis by `by[i]` channels (one value for
+    /// each scan position): read through the original, as 32-bit floats, linearly between
+    /// channels, zero where the move runs off the ends. Nothing is read until the cube is.
+    pub fn shifted(self: &std::sync::Arc<Self>, by: Vec<f32>) -> EelsSignal {
+        EelsSignal {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            kind: self.kind,
+            nx: self.nx,
+            ny: self.ny,
+            ne: self.ne,
+            px: Px::F32,
+            energy: self.energy.clone(),
+            spatial: self.spatial.clone(),
+            acquisition: self.acquisition.clone(),
+            missing_rows: self.missing_rows,
+            notes: self.notes.clone(),
+            metadata: self.metadata.clone(),
+            store: super::store::Store { px: Px::F32, nx: self.nx, ne: self.ne, data: Backing::Shifted { inner: self.clone(), by: std::sync::Arc::new(by) } },
+        }
+    }
+
     /// Memory this cube's numbers take in the program: none when they are read from the file.
     pub fn memory_bytes(&self) -> usize {
         self.store.memory_bytes()

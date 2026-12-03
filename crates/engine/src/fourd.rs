@@ -18,12 +18,14 @@ use std::path::Path;
 use rayon::prelude::*;
 
 pub mod com;
-pub mod session;
+pub mod boxes;
 mod full;
 pub mod packed;
 pub mod prep;
 pub mod profile;
+pub(crate) mod read;
 pub mod reduce;
+pub mod shapes;
 pub mod ssb;
 
 pub use full::{FullParts, Packed};
@@ -89,7 +91,7 @@ pub fn set_handles_only(on: bool) {
 impl Data {
     /// The file read through handles, to be mapped later where that is safe.
     fn open(path: &Path) -> Result<Data, String> {
-        let n = if cfg!(windows) { std::thread::available_parallelism().map_or(4, |v| v.get()).min(64) } else { 1 };
+        let n = if cfg!(windows) { crate::lanes::cores().min(64) } else { 1 };
         let first = crate::reader::open_pixels(path).map_err(err)?;
         let len = first.metadata().map_err(err)?.len();
         let map = (!HANDLES_ONLY.load(std::sync::atomic::Ordering::Relaxed) && mapped_safely(path)).then(std::sync::OnceLock::new);
@@ -996,6 +998,11 @@ impl Held {
         self.id
     }
 
+    /// The memory this data takes in all: its patterns or maps, its mean pattern and its totals.
+    pub fn held_bytes(&self) -> u64 {
+        self.bytes() + 4 * (self.mean.len() + self.totals.as_ref().map_or(0, |t| t.len())) as u64
+    }
+
     fn n(&self) -> usize {
         self.scan[0] * self.scan[1]
     }
@@ -1191,6 +1198,12 @@ impl Held {
         Ok(self.totals_held())
     }
 
+    /// This data with its totals filled in, so nothing made from it waits to add them up.
+    pub fn with_totals(mut self, totals: Vec<f32>) -> Held {
+        self.totals = (totals.len() == self.n()).then_some(totals);
+        self
+    }
+
     fn totals_held(&self) -> Vec<f32> {
         if let Some(t) = &self.totals {
             return t.clone();
@@ -1384,45 +1397,27 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Run heavy 4D work (holding, PCA, NMF, SSB, the 4D filters) on worker threads of its own,
-/// two fewer than the cores, so the window's own parallel work (drawing patterns, detector
-/// images) never waits behind it. Everything parallel inside `work` stays on these threads.
+/// Run heavy 4D work (holding, PCA, NMF, SSB, the 4D filters) in the heavy lane, so the window's
+/// own parallel work (drawing patterns, detector images) never waits behind it. Everything
+/// parallel inside `work` stays on its threads.
 pub fn in_background<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     in_background_with(None, work)
 }
 
 /// As [`in_background`], reporting how far it has got into `progress` (see [`report`]).
 pub fn in_background_with<R: Send>(progress: Option<std::sync::Arc<Progress>>, work: impl FnOnce() -> R + Send) -> R {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let n = std::thread::available_parallelism().map_or(4, |v| v.get()).saturating_sub(2).max(1);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("4d-work-{i}")).build().ok()
-    });
-    let run = move || {
+    crate::lanes::install(crate::lanes::Lane::Heavy, move || {
         CURRENT.with(|c| *c.borrow_mut() = progress);
         let r = work();
         CURRENT.with(|c| *c.borrow_mut() = None);
         r
-    };
-    match pool {
-        Some(p) => p.install(run),
-        None => run(),
-    }
+    })
 }
 
-/// Run work the window is waiting to show (a detector's image, the centre of mass) on worker
-/// threads of its own, half the cores, apart from the heavy 4D work and from the window's own
-/// parallel work, so neither waits behind it.
+/// Run work the window is waiting to show (a detector's image, the centre of mass) in the
+/// picture lane, apart from the heavy 4D work, so it never waits behind it.
 pub fn for_the_view<R: Send>(work: impl FnOnce() -> R + Send) -> R {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let n = (std::thread::available_parallelism().map_or(4, |v| v.get()) / 2).max(2);
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("4d-view-{i}")).build().ok()
-    });
-    match pool {
-        Some(p) => p.install(work),
-        None => work(),
-    }
+    crate::lanes::install(crate::lanes::Lane::Picture, work)
 }
 
 /// How far a background job has got (`task::Progress`, which every background task has).

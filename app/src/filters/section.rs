@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use fsb_engine::graph::BoxId;
+use fsb_engine::graph::{BoxDef, BoxId, FilterBox};
 use fsb_engine::layers::{Filter, Layer, Value};
 use eframe::egui::{self, RichText, Sense, Stroke, Vec2};
 
@@ -11,7 +11,7 @@ use crate::picture::compare::ViewMode;
 use crate::routing::ArrowsOn;
 use crate::App;
 
-use super::{add_label, filter_ui};
+use super::{CANVAS_MIN, add_label, filter_ui};
 
 impl App {
     pub(crate) fn layers_section(&mut self, ui: &mut egui::Ui) {
@@ -21,11 +21,13 @@ impl App {
         // Behind the rows: a click on empty space deselects.
         let area = ui.max_rect();
         let empty = ui.interact(area, ui.scope_id().with("layers background"), Sense::click());
-        if matches!(self.arrows_now(), ArrowsOn::Layers | ArrowsOn::Slider(..)) {
+        if matches!(self.arrows_now(), ArrowsOn::Layers | ArrowsOn::Slider(..) | ArrowsOn::Canvas) {
             // The arrow keys are on the layers.
             ui.painter().line_segment([area.left_top() - Vec2::new(4.0, 0.0), area.left_bottom() - Vec2::new(4.0, 0.0)], Stroke::new(2.0, p.accent));
         }
-        if empty.clicked() {
+        // On the canvas, empty space is the canvas's: a click there leaves the selection alone.
+        let on_canvas = self.layers.graph_in_panel();
+        if empty.clicked() && !on_canvas {
             let inside = empty.interact_pointer_pos().is_some_and(|q| self.layers.open_areas.iter().any(|r| r.contains(q)));
             if !inside {
                 self.layers.deselect();
@@ -35,19 +37,32 @@ impl App {
         self.layers.open_areas.clear();
         ui.add_space(6.0);
         let (Some(k), Some(info)) = (key, info) else { return };
-        // The same stack two ways: the list, or nodes with the levels a filter also reads.
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.selectable_label(self.layers.nodes, RichText::new("Nodes").size(11.0)).clicked() {
-                    self.layers.nodes = true;
-                }
-                if ui.selectable_label(!self.layers.nodes, RichText::new("List").size(11.0)).clicked() {
-                    self.layers.nodes = false;
-                }
+        // The filters as a list, or as a graph of boxes. A file whose filters are a graph can only
+        // be shown as one.
+        let graph = self.layers.graph_shown(k.0);
+        let forced = self.layers.is_graph(k.0);
+        // With the canvas in a window of its own the section holds the list, and has no switch.
+        if !self.layers.window_open {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
+                        self.layers.graph_face = true;
+                    }
+                    let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
+                    if list.clicked() {
+                        self.layers.graph_face = false;
+                    }
+                    self.layers.note_rect("graph_switch", list.rect);
+                });
             });
-        });
-        if self.layers.nodes {
-            self.layer_nodes(ui, k, &info);
+        }
+        if graph {
+            // The canvas has the room the lines under it leave.
+            let lines = [self.layers.video_key.and_then(|_| self.layers.video.status()).is_some(), self.layers.engine.progress().is_some() && self.layers.waiting_full];
+            let below = 3.0 + if lines[0] { 16.0 } else { 0.0 } + if lines[1] { 16.0 } else { 0.0 };
+            let free = ui.available_rect_before_wrap();
+            let rect = egui::Rect::from_min_size(free.min, egui::vec2(free.width(), (free.height() - below).max(CANVAS_MIN)));
+            self.layer_graph(ui, k, rect);
         } else {
             self.layer_rows(ui, k, &info);
         }
@@ -83,21 +98,26 @@ impl App {
         self.pic.cmp.mode = m;
     }
 
-    /// Add this filter on top of the current image's stack and select it. False if there is no
-    /// image to add it to.
+    /// Add this filter at the end of the selected box's line, or of the list on screen, and
+    /// select it. False if there is no image to add it to.
     pub(crate) fn add_layer(&mut self, f: Arc<dyn Filter>) -> bool {
+        self.add_box(Arc::new(FilterBox(f)))
+    }
+
+    /// Add this box as [`App::add_layer`] does a filter: a box that joins is wired from the end
+    /// of the line by its first input. A slow filter starts by itself only if it is on the list
+    /// on screen.
+    pub(crate) fn add_box(&mut self, def: Arc<dyn BoxDef>) -> bool {
         let Some(src) = self.layers.source.clone() else { return false };
         let k = (src.id.0, src.id.1);
-        let slow = f.slow();
-        // On the image at the top of the stack, which a crop, bin or rotate may have changed.
-        let top = self.layers.asking(&src).and_then(|a| a.info_of(a.end())).unwrap_or_else(|| src.info.clone());
-        let id = self.layers.add_row(k, Layer::new(f, &top));
-        self.layers.set_selection(vec![id]);
-        self.layers.before = false;
-        self.layers.dirty = true;
-        if slow {
+        self.layers.begin_list(k);
+        let Some(a) = self.layers.asking(&src) else { return false };
+        let shapes = a.shapes();
+        let slow = def.as_filter().is_some_and(|f| f.slow());
+        let Some((id, _)) = self.layers.add_box_on_line(k, def, &shapes) else { return false };
+        if slow && self.layers.on_list(k, id) {
             // One click gives a fully automatic result, on the current frame.
-            self.layers.slow_want.insert(BoxId(id));
+            self.layers.slow_want.insert(id);
         }
         true
     }
@@ -177,10 +197,33 @@ impl App {
                 }
             }
         }
+        // The boxes that are not filters, each group under its heading.
+        let others: Vec<Arc<dyn BoxDef>> = self.layers.boxes.defs.iter().filter(|d| d.as_filter().is_none()).cloned().collect();
+        let mut add_box = None;
+        let mut groups: Vec<&str> = Vec::new();
+        for d in &others {
+            if !groups.contains(&d.group()) {
+                groups.push(d.group());
+            }
+        }
+        for group in groups {
+            ui.add_space(3.0);
+            ui.label(RichText::new(group).size(11.0).color(p.text3));
+            for d in others.iter().filter(|d| d.group() == group) {
+                let item = ui.add(egui::Button::new(d.name()));
+                self.layers.note_rect(format_args!("add_{}", d.id()), item.rect);
+                if item.clicked() {
+                    add_box = Some(d.clone());
+                    ui.close();
+                }
+            }
+        }
         if let Some(open) = view {
             open(self);
         } else if let Some(f) = add {
             self.add_layer(f);
+        } else if let Some(d) = add_box {
+            self.add_box(d);
         }
     }
 }

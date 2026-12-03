@@ -191,10 +191,15 @@ impl LayerPanel {
     }
 
     pub(super) fn clear_results(&mut self) {
+        self.scan_now = None;
+        self.plot_now = None;
+        self.comp_now = None;
+        self.answered = None;
         self.full = None;
         self.full_stats = None;
         self.pending = None;
         self.preview = None;
+        self.colour.clear();
         self.waiting_full = false;
     }
 
@@ -206,6 +211,7 @@ impl LayerPanel {
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
         self.version += 1;
+        self.colour.take(p.colour.clone(), p.full);
         crate::dev::trace::got(&p, self.version);
         let stats = Stats { sorted: Arc::new(p.stats.sorted), hist: Arc::new(p.stats.hist), hist_range: p.stats.hist_range };
         if !p.full {
@@ -213,6 +219,7 @@ impl LayerPanel {
             return;
         }
         self.waiting_full = false;
+        self.answered = Some(p.content);
         let key = p.key | RESULT_BIT;
         if self.full.as_ref().is_some_and(|f| f.key == key) {
             self.preview = None;

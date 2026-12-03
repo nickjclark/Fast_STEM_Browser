@@ -1497,6 +1497,7 @@ dependencies = [
  "fsb_save",
  "gif",
  "hdf5-pure 0.48.0",
+ "libc",
  "libmimalloc-sys",
  "memmap2",
  "mp4",
@@ -1522,6 +1523,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "pollster 1.0.3",
+ "rayon",
  "wgpu",
 ]
 

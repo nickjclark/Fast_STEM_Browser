@@ -4,6 +4,7 @@
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
+use super::graph::REMOVED;
 use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
 use crate::layers::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, LayerView, OpensOn, ParamDef, Params, Plane, Quality, Registry, Shading, SlowReport, Stop, Value};
 
@@ -81,6 +82,37 @@ pub struct Job<'a> {
     /// The other channels of the file the main input came from, for the two filters that read
     /// them directly (Channel mix, Patch-PCA's "All together").
     pub channels: &'a dyn Channels,
+    /// What this box keeps for itself between runs: one for each box in the graph, kept while the
+    /// box is, across changes of its settings. A box checks that what it kept still goes with
+    /// what it is given.
+    pub kept: &'a Slot,
+    /// Whether this many more bytes fit in memory, with some left over. A box that is about to
+    /// make a copy asks first and fails with "Not enough memory" if not.
+    pub room: &'a (dyn Fn(u64) -> bool + Sync),
+}
+
+/// What one box keeps between runs, with the memory it takes.
+#[derive(Default)]
+pub struct Slot(Mutex<Option<(u64, Arc<dyn std::any::Any + Send + Sync>)>>);
+
+impl Slot {
+    /// What is kept, if it is a `T`.
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.0.lock().unwrap().as_ref().and_then(|(_, a)| a.clone().downcast::<T>().ok())
+    }
+    /// Keep `value`, which takes `bytes` of memory, in place of what was kept.
+    pub fn put<T: Send + Sync + 'static>(&self, bytes: u64, value: T) {
+        let old = self.0.lock().unwrap().replace((bytes, Arc::new(value)));
+        drop(old);
+    }
+    pub fn clear(&self) {
+        let old = self.0.lock().unwrap().take();
+        drop(old);
+    }
+    /// The memory what is kept takes.
+    pub fn bytes(&self) -> u64 {
+        self.0.lock().unwrap().as_ref().map_or(0, |(b, _)| *b)
+    }
 }
 
 /// How a box's image outputs go with frames.
@@ -110,6 +142,14 @@ pub enum Runs {
     Background,
     /// In the background, only when the user presses Run.
     OnRun,
+}
+
+/// The format a box that writes its input to a file writes it in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveAs {
+    Hspy,
+    Tiff,
+    Png,
 }
 
 /// What kind of box this is. Every filter and tool is one of these; the engine and the window
@@ -142,20 +182,68 @@ pub trait BoxDef: Send + Sync {
     fn available(&self, _inputs: &[Vec<Feed>]) -> bool {
         true
     }
-    /// The input it passes through when it is switched off or fails, and that a Filters list
-    /// follows back through it. None for a box that joins things (Mix, Maths, Compare, Overlay)
-    /// or makes another kind of thing (a virtual detector).
+    /// For a box that compares two images, the places of the two inputs it compares. The window
+    /// shows what is wired into them as it shows two selected boxes.
+    fn compares(&self) -> Option<(usize, usize)> {
+        None
+    }
+    /// The input it passes through when it is switched off or fails. None for a box that joins
+    /// things (Mix, Maths, Compare, Overlay) or makes another kind of thing (a virtual detector).
     fn main_input(&self) -> Option<usize> {
         None
     }
+    /// The input a list follows back through the box. The main input unless the box says
+    /// otherwise: a box that makes another kind of thing has a `follows` input and no main one.
+    fn follows(&self) -> Option<usize> {
+        self.main_input()
+    }
+    /// The kind of output of a file that this box is the first row of: a file's output of that
+    /// kind with nothing read from it is given one of these, so that it has an image to show.
+    fn first_row_of(&self) -> Option<DataKind> {
+        None
+    }
+    /// The box has a settings bar under the picture, drawn by the window, in place of its settings
+    /// in the row alone (the virtual detector's choice of detector).
+    fn bar(&self) -> bool {
+        false
+    }
+    /// The key of its output of maps and the key of its output of what each map is made of
+    /// (patterns, spectra), if it finds components: the window shows them as a strip of pictures to
+    /// pick from.
+    fn components(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+    /// A setting that counts presses of a button, and what the button says (SSB's Guess).
+    fn button(&self) -> Option<(usize, &'static str)> {
+        None
+    }
+    /// What the button says that brings the box's tool beside the picture, if the box has one:
+    /// "Edit detector".
+    fn edit_label(&self) -> Option<&'static str> {
+        None
+    }
     /// The input its Removed is taken against: that input minus its first output. None if that
-    /// would mean nothing (edges, strain, a changed size), or if it has a Removed output of its
-    /// own (scan lines, mains). Patch-PCA's is "Patches from" when that is wired, else its image.
+    /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.
     fn removed_from(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {
         None
     }
     fn frames(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Frames {
         Frames::Each
+    }
+    /// Settings just changed by the user from `old` to `new`, brought into line with each other
+    /// (a Last that would go below First follows it). The settings as they are by default.
+    fn tidy_settings(&self, _old: &Params, new: &Params) -> Params {
+        new.clone()
+    }
+    /// Whether the range each wire is brought to (`Low` and `High` of a wire's settings) is used
+    /// with these settings; the window greys the handles when it is not.
+    fn wire_ranges_used(&self, _v: &Params) -> bool {
+        true
+    }
+    /// What a new wire into `input` starts with, when that depends on how many wires the input
+    /// already has (an Overlay's colours); None for the settings' own defaults.
+    fn wire_start(&self, _input: &str, _have: usize) -> Option<Params> {
+        None
     }
     fn runs(&self, _v: &Params) -> Runs {
         Runs::WithRequest
@@ -175,6 +263,16 @@ pub trait BoxDef: Send + Sync {
     fn default_output(&self, _v: &Params) -> usize {
         0
     }
+    /// The key of the output a new row of a Filters list leaves by: the one at `default_output`,
+    /// unless it says otherwise (a row showing what was removed leaves by the engine's `removed`).
+    fn leaves_by(&self, v: &Params) -> String {
+        let outs = self.outputs(v, &[]);
+        outs.get(self.default_output(v)).or(outs.first()).map_or_else(|| FilterBox::RESULT.to_string(), |o| o.key.clone())
+    }
+    /// What its Removed output is called.
+    fn removed_name(&self) -> &'static str {
+        "Removed"
+    }
     /// How many pixels around a pixel affect its result, for working on the part on screen; None
     /// if the whole image does.
     fn reach(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {
@@ -189,10 +287,20 @@ pub trait BoxDef: Send + Sync {
     fn state_key(&self) -> u64 {
         0
     }
+    /// Its settings made for another file when some are in pixel units: the same physical sizes
+    /// there. Applied before [`BoxDef::carry`].
+    fn recalibrated(&self, v: &Params, _from: &ImageInfo, _to: &ImageInfo) -> Params {
+        v.clone()
+    }
     /// Its settings when it is carried to another file (Keep filters). True if the copy must wait
     /// switched off until the user acts.
     fn carry(&self, _from: &Params, _to: &mut Params, _inputs: &[Vec<Feed>]) -> bool {
         false
+    }
+    /// For a box that writes what is wired into it to a file, the format its settings choose. None
+    /// for every other box. The engine never runs such a box; saving asks for what is wired in.
+    fn saves_as(&self, _v: &Params) -> Option<SaveAs> {
+        None
     }
     /// What the window shows when the box is selected, as a filter says.
     fn opens_on(&self) -> OpensOn {
@@ -215,9 +323,32 @@ pub struct Boxes {
 }
 
 impl Boxes {
-    /// Every built-in filter as a box, in Add-menu order.
+    /// Every built-in filter as a box, in Add-menu order, then the boxes that are not filters.
     pub fn builtin() -> Self {
-        Boxes { defs: Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect() }
+        let mut defs: Vec<Arc<dyn BoxDef>> = Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect();
+        defs.push(Arc::new(super::boxes::FramesBox));
+        defs.push(Arc::new(super::boxes::Maths));
+        defs.push(Arc::new(super::boxes::Compare));
+        defs.push(Arc::new(super::boxes::Mix));
+        defs.push(Arc::new(super::boxes::Overlay));
+        defs.push(Arc::new(crate::spectrum::boxes::EnergyWindow));
+        defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
+        defs.push(Arc::new(crate::spectrum::boxes::ZeroLossPeak));
+        defs.push(Arc::new(crate::spectrum::boxes::ShiftEnergy));
+        defs.push(Arc::new(crate::spectrum::boxes::SpectrumReduce::pca()));
+        defs.push(Arc::new(crate::spectrum::boxes::SpectrumReduce::nmf()));
+        defs.push(Arc::new(crate::fourd::boxes::VirtualDetector));
+        defs.push(Arc::new(crate::fourd::boxes::Prepare));
+        defs.push(Arc::new(crate::fourd::boxes::CentreOfMass::centre()));
+        defs.push(Arc::new(crate::fourd::boxes::CentreOfMass::dpc()));
+        defs.push(Arc::new(crate::fourd::boxes::Integrate));
+        defs.push(Arc::new(crate::fourd::boxes::MeanPattern));
+        defs.push(Arc::new(crate::fourd::boxes::PatternProfile));
+        defs.push(Arc::new(crate::fourd::boxes::FourDReduce::pca()));
+        defs.push(Arc::new(crate::fourd::boxes::FourDReduce::nmf()));
+        defs.push(Arc::new(crate::fourd::boxes::Ssb));
+        defs.push(Arc::new(super::boxes::Save));
+        Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {
         self.defs.iter().find(|d| d.id() == id).cloned()
@@ -251,13 +382,16 @@ impl FilterBox {
     /// when the filter gains outputs (a lattice drawn in Bragg); the others are keyed by what a
     /// saved file's name gains for them.
     fn outs(&self, v: &Params) -> Vec<(OutputDef, Params)> {
+        let mut v = v.clone();
+        self.0.as_box_settings(&mut v);
+        let v = &v;
         let image = |key: &str, name: &str| OutputDef { key: key.to_string(), name: name.to_string(), kind: DataKind::Image };
         let Some(o) = self.0.outputs(v).filter(|o| o.setting < v.len() && !o.each.is_empty()) else {
             return vec![(image(Self::RESULT, "Result"), v.clone())];
         };
         let mut out = Vec::new();
-        for (choice, added, name) in &o.each {
-            let key = added.trim_start_matches('_');
+        for (choice, added, name, given) in &o.each {
+            let key = if given.is_empty() { added.trim_start_matches('_') } else { given.as_str() };
             let mut with = v.clone();
             with[o.setting] = Value::Choice(*choice);
             out.push((image(if key.is_empty() { Self::RESULT } else { key }, name), with));
@@ -296,7 +430,7 @@ fn fed(inputs: &[Vec<Feed>]) -> Option<(&ImageInfo, usize, &Values)> {
 }
 
 /// The image's size and pixel size for a filter: nothing known is an image of no size.
-fn info_of(inputs: &[Vec<Feed>]) -> ImageInfo {
+pub(super) fn info_of(inputs: &[Vec<Feed>]) -> ImageInfo {
     fed(inputs).map_or_else(ImageInfo::default, |f| f.0.clone())
 }
 
@@ -319,7 +453,7 @@ impl BoxDef for FilterBox {
         self.0.group()
     }
     fn inputs(&self) -> Vec<InputDef> {
-        let mut out = vec![InputDef { key: Self::IMAGE, name: "Image", kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }];
+        let mut out = vec![InputDef { key: Self::IMAGE, name: self.0.input_name(), kind: DataKind::Image, optional: false, many: false, per_wire: Vec::new() }];
         if let Some((_, label)) = self.level_setting() {
             out.push(InputDef { key: Self::SECOND, name: label, kind: DataKind::Image, optional: true, many: false, per_wire: Vec::new() });
         }
@@ -385,6 +519,9 @@ impl BoxDef for FilterBox {
         Some(0)
     }
     fn removed_from(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
+        if self.0.no_removed() {
+            return None;
+        }
         let outs = self.outs(v);
         let first = &outs[0].1;
         if self.0.output_is_other_quantity(first) || self.0.output_info(first, &info_of(inputs)).is_some() {
@@ -405,6 +542,16 @@ impl BoxDef for FilterBox {
         let now = v.get(o.setting).map_or(0, |c| c.choice());
         o.each.iter().position(|e| e.0 == now).unwrap_or(0)
     }
+    fn leaves_by(&self, v: &Params) -> String {
+        if self.0.leaves_by_removed(v) {
+            return REMOVED.to_string();
+        }
+        let outs = self.outputs(v, &[]);
+        outs.get(self.default_output(v)).or(outs.first()).map_or_else(|| Self::RESULT.to_string(), |o| o.key.clone())
+    }
+    fn removed_name(&self) -> &'static str {
+        self.0.removed_name()
+    }
     fn reach(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
         self.0.reach(v, &info_of(inputs))
     }
@@ -413,6 +560,9 @@ impl BoxDef for FilterBox {
     }
     fn state_key(&self) -> u64 {
         self.0.model().map_or(0, |m| m.uid)
+    }
+    fn recalibrated(&self, v: &Params, from: &ImageInfo, to: &ImageInfo) -> Params {
+        self.0.recalibrated(v, from, to)
     }
     fn carry(&self, from: &Params, to: &mut Params, inputs: &[Vec<Feed>]) -> bool {
         self.0.carry(from, to, &info_of(inputs))

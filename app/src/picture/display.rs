@@ -447,7 +447,13 @@ impl App {
         }
     }
 
+    /// Black, white, gamma, the colour map and Log are greyed while the picture is in colour.
     fn image_display(&mut self, ui: &mut egui::Ui, full: bool) {
+        let grey_picture = !self.layers.colour_picture();
+        ui.add_enabled_ui(grey_picture, |ui| self.image_display_grey(ui, full));
+    }
+
+    fn image_display_grey(&mut self, ui: &mut egui::Ui, full: bool) {
         let p = self.pal;
         if full {
             cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, Slot::Image);

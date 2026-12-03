@@ -52,7 +52,7 @@ pub struct Hdf5Options {
 
 impl Default for Hdf5Options {
     fn default() -> Self {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let cores = rayon::current_num_threads();
         Hdf5Options {
             compression: Compression::default(),
             if_exists: IfExists::Refuse,
@@ -119,10 +119,11 @@ pub fn save_hdf5(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job) 
 
 fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, notes: &mut Vec<String>) -> Result<u64, SaveError> {
     let total: u64 = signals.iter().map(Signal::total_bytes).sum();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(opt.threads.max(1))
-        .build()
-        .map_err(|e| SaveError::Hdf5(e.to_string()))?;
+    // Called from a pool's thread, the writing works in that pool; else in a pool made for it.
+    let pool = match rayon::current_thread_index() {
+        Some(_) => None,
+        None => Some(rayon::ThreadPoolBuilder::new().num_threads(opt.threads.max(1)).build().map_err(|e| SaveError::Hdf5(e.to_string()))?),
+    };
     let file = H5File::options().best_effort_locking().create(path)?;
     file.set_attr_string("file_format", "HyperSpy")?;
     file.set_attr_string("file_format_version", "3.3")?;
@@ -138,10 +139,14 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
         g.set_attr_string("package", "hyperspy")?;
         g.set_attr_string("package_version", "2.4.0")?;
         write_tree(&g, &format!("/Experiments/{name}"), s, &mut shared, notes)?;
-        write_data(&g, s, opt, &pool, job, &mut done, total)?;
+        write_data(&g, s, opt, pool.as_ref(), job, &mut done, total)?;
     }
     let recipes: Vec<Value> = signals.iter().enumerate()
-        .filter_map(|(i, s)| s.recipe.as_ref().map(|r| json!({"index": i, "title": s.title, "recipe": r.to_json()})))
+        .filter_map(|(i, s)| match (&s.recipe, &s.graph) {
+            (Some(r), _) => Some(json!({"index": i, "title": s.title, "recipe": r.to_json()})),
+            (None, Some(g)) => Some(json!({"index": i, "title": s.title, "graph": g})),
+            (None, None) => None,
+        })
         .collect();
     if !recipes.is_empty() {
         let v = file.create_group("viewer")?;
@@ -157,8 +162,17 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
     Ok(total)
 }
 
-/// Read the layer stacks stored in a file. Empty if it has none.
-pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
+/// A graph stored in a file in place of a layer stack, as JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedGraph {
+    /// Position of the signal in the file.
+    pub index: usize,
+    pub title: String,
+    pub graph: Value,
+}
+
+/// The record of how each signal was made, as it is stored.
+fn read_record(path: &Path) -> Result<Vec<Value>, SaveError> {
     let file = H5File::options().best_effort_locking().open(path)?;
     let Ok(ds) = file.dataset("viewer/recipes_json") else {
         return Ok(Vec::new());
@@ -166,8 +180,32 @@ pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
     let bytes: Vec<u8> = ds.read_raw()?;
     let bad = || SaveError::Invalid("The filters stored in this file are not readable".into());
     let doc: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    Ok(doc.get("signals").and_then(Value::as_array).ok_or_else(bad)?.clone())
+}
+
+/// Read the graphs stored in a file in place of layer stacks. Empty if it has none.
+pub fn read_graphs(path: &Path) -> Result<Vec<SavedGraph>, SaveError> {
+    let bad = || SaveError::Invalid("The graph stored in this file is not readable".into());
     let mut out = Vec::new();
-    for e in doc.get("signals").and_then(Value::as_array).ok_or_else(bad)? {
+    for e in read_record(path)? {
+        let Some(graph) = e.get("graph") else { continue };
+        out.push(SavedGraph {
+            index: e.get("index").and_then(Value::as_u64).ok_or_else(bad)? as usize,
+            title: e.get("title").and_then(Value::as_str).ok_or_else(bad)?.to_string(),
+            graph: graph.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// Read the layer stacks stored in a file. Empty if it has none.
+pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
+    let bad = || SaveError::Invalid("The filters stored in this file are not readable".into());
+    let mut out = Vec::new();
+    for e in read_record(path)? {
+        if e.get("recipe").is_none() {
+            continue;
+        }
         out.push(SavedRecipe {
             index: e.get("index").and_then(Value::as_u64).ok_or_else(bad)? as usize,
             title: e.get("title").and_then(Value::as_str).ok_or_else(bad)?.to_string(),
@@ -414,7 +452,7 @@ fn create_dataset(g: &H5Group, s: &Signal, chunk: &[usize], comp: Compression) -
     }?)
 }
 
-fn write_data(g: &H5Group, s: &Signal, opt: &Hdf5Options, pool: &rayon::ThreadPool, job: &Job,
+fn write_data(g: &H5Group, s: &Signal, opt: &Hdf5Options, pool: Option<&rayon::ThreadPool>, job: &Job,
               done: &mut u64, total: u64) -> Result<(), SaveError> {
     let elem = s.pixel_type.bytes();
     let chunk = choose_chunks(&s.shape, &s.axes, elem, opt.chunk_bytes.max(elem));
@@ -434,11 +472,15 @@ fn write_data(g: &H5Group, s: &Signal, opt: &Hdf5Options, pool: &rayon::ThreadPo
     while i < n_chunks {
         job.check()?;
         let end = (i + batch).min(n_chunks);
-        let prepared: Vec<Result<Prepared, SaveError>> = pool.install(|| {
+        let prepare = || {
             (i..end).into_par_iter()
                 .map(|idx| prepare_chunk(s, &coords_of(idx), &chunk, opt.compression))
-                .collect()
-        });
+                .collect::<Vec<Result<Prepared, SaveError>>>()
+        };
+        let prepared = match pool {
+            Some(p) => p.install(prepare),
+            None => prepare(),
+        };
         for (k, p) in prepared.into_iter().enumerate() {
             let p = p?;
             let coords = coords_of(i + k);

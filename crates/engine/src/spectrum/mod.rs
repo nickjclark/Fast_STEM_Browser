@@ -12,19 +12,25 @@
 //! the current rayon pool.
 
 mod access;
+pub mod boxes;
 mod decompose;
 mod dm;
 mod eds;
 mod nmf;
-pub mod session;
+pub mod picks;
+mod comps;
 mod store;
 mod velox;
+mod zero_loss;
 
 use std::fmt;
 use std::ops::Range;
 
 pub use access::{EnergyIndex, WindowInfo};
+pub use comps::{Comps, Curve, MOST_COMPS, run_pca};
+pub(crate) use comps::{item_name, kind_label, limit, rebuilt, run_nmf, whole_map, with_control};
 pub use eds::EdsStreams;
+pub use zero_loss::{PLACE, Peak, Place, ZeroLoss, peak_of, search_channels, zero_loss, zero_loss_full};
 pub use nmf::{SpectrumNmf, nmf};
 pub use decompose::{ComponentAdvice, CountSource, PcaRegion, SpectrumDecomposition, binned_axis, decompose, decompose_binned};
 pub use fsb_pca::{Control, Setting};

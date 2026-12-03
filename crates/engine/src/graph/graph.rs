@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::data::{DataKind, Feed, Shape};
+use super::data::{DataKind, Feed, Scan, Shape};
+use super::read::Read;
 use super::def::{BoxDef, FilterBox, Frames, InputDef, OutputDef};
 use crate::layers::{Layer, ParamDef, Params, Plane, hash_params};
+use crate::spectrum::EelsSignal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoxId(pub u64);
@@ -76,15 +78,45 @@ pub struct Node {
     pub v: Params,
     /// Off: it passes its main input through. Only a box with a main input can be switched off.
     pub on: bool,
-    /// Where it sits on the canvas, and whether it is folded to its title.
+    /// Where it sits on the canvas, and how much of it is drawn: 0 its title only, 1 with its
+    /// picture, 2 with its main settings.
     pub pos: [f32; 2],
-    pub folded: bool,
+    pub size: u8,
+    /// A name the user gave the box. For a box that saves, the ending of its file's name; empty
+    /// until one is typed ([`Graph::ending_of`] then says what it is).
+    pub label: String,
 }
 
 impl Node {
     /// A new node with a number of its own, switched on.
     pub fn new(what: What, v: Params) -> Node {
-        Node { id: BoxId::fresh(), what, v, on: true, pos: [0.0, 0.0], folded: false }
+        Node { id: BoxId::fresh(), what, v, on: true, pos: [0.0, 0.0], size: 1, label: String::new() }
+    }
+}
+
+/// Boxes copied from a graph ([`Graph::copy_of`]), to paste in it or in another file's.
+#[derive(Clone)]
+pub struct Clip {
+    nodes: Vec<Node>,
+    inside: Vec<Wire>,
+    incoming: Vec<Incoming>,
+}
+
+/// A wire that came into a copied box from outside the copy.
+#[derive(Clone)]
+struct Incoming {
+    wire: Wire,
+    /// What it read is a file's box, so that another file's can stand in for it.
+    from_file: bool,
+}
+
+impl Clip {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+    /// The top left of the copied boxes on the canvas.
+    pub fn corner(&self) -> [f32; 2] {
+        self.nodes.iter().fold([f32::MAX, f32::MAX], |c, n| [c[0].min(n.pos[0]), c[1].min(n.pos[1])])
     }
 }
 
@@ -103,6 +135,20 @@ pub trait Files: Send + Sync {
     fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)>;
     /// One frame of one image output.
     fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<Plane, String>;
+    /// Memory taken now by frames read ahead of the one asked for, which a background run counts
+    /// in its budget. None for files read a frame at a time.
+    fn read_ahead_bytes(&self) -> usize {
+        0
+    }
+    /// A 4D file's scan, read into memory. Takes as long as the file does, so the engine calls it
+    /// in the background.
+    fn scan(&self, _file: &FileId, _output: &str, _read: &Read) -> Result<Scan, String> {
+        Err("Not a 4D scan".into())
+    }
+    /// A file's spectrum image, read (EDS decoded).
+    fn spectrum_image(&self, _file: &FileId, _output: &str, _read: &Read) -> Result<Arc<EelsSignal>, String> {
+        Err("Not a spectrum image".into())
+    }
 }
 
 /// The keys of a file's channels, from their names in order: what a file box's outputs are known
@@ -130,8 +176,8 @@ pub fn channel_keys(names: &[String]) -> Vec<String> {
 /// stays, drawn as broken, and what reads it is absent.
 #[derive(Clone, Default)]
 pub struct Graph {
-    nodes: Vec<Node>,
-    wires: Vec<Wire>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) wires: Vec<Wire>,
 }
 
 /// Why a change was refused. The graph is left as it was.
@@ -143,6 +189,23 @@ pub enum Refused {
     Missing,
 }
 
+impl Refused {
+    /// Why, in a few words with no full stop.
+    pub fn reason(&self) -> String {
+        match self {
+            Refused::Kind { from, to } => format!("Takes {}, not {}", with_article(to.name()), with_article(from.name())),
+            Refused::Loop => "Would make a loop".to_string(),
+            Refused::Missing => "Not in the graph".to_string(),
+        }
+    }
+}
+
+/// A name with "a" or "an" before it.
+fn with_article(name: &str) -> String {
+    let an = name.chars().next().is_some_and(|c| "aeiou".contains(c));
+    format!("{} {name}", if an { "an" } else { "a" })
+}
+
 /// A Filters list: the boxes from `start` to an endpoint, each joined to the next by its main
 /// input.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +214,19 @@ pub struct Route {
     /// when the first box's main input has no wire.
     pub start: Option<OutRef>,
     pub rows: Vec<Row>,
+}
+
+/// What [`Recipe::add_reading`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    /// Wired after the end of the line: it is the line's new end.
+    After,
+    /// Put on the wire along the line, between the box that makes what it reads and the next.
+    Between,
+    /// Wired to the box that makes what it reads, as a second reader: the file is a graph now.
+    Reader,
+    /// Nothing along the line makes what it reads: added with no wire.
+    Unwired,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -165,15 +241,18 @@ pub struct Row {
 /// graph's, so that the ends and what is shown are kept in step.
 #[derive(Clone, Default)]
 pub struct Recipe {
-    graph: Graph,
+    pub(super) graph: Graph,
     /// For each channel of a file, the output its Filters list ends at: what is shown and saved
     /// for that channel.
-    ends: Vec<End>,
+    pub(super) ends: Vec<End>,
     /// What the picture shows when that is not a channel's end: a Mix, a Compare box.
-    shown: Option<OutRef>,
+    pub(super) shown: Option<OutRef>,
     /// The outputs each file box had when the recipe was last fitted to its file, in order: how
     /// a channel's place is known when the next file has none of its name.
-    fitted: Vec<(BoxId, Vec<String>)>,
+    pub(super) fitted: Vec<(BoxId, Vec<String>)>,
+    /// Whether a box has been put where it is by hand. Until one has, the window lays the boxes
+    /// out itself after each change.
+    pub(super) arranged: bool,
     /// See [`Recipe::stamp`].
     stamp: u64,
 }
@@ -189,8 +268,8 @@ pub struct End {
 }
 
 /// How far apart the boxes of a list are put on the canvas, and how far below a list its copy.
-const ROW_STEP: f32 = 180.0;
-const COPY_STEP: f32 = 140.0;
+const ROW_STEP: f32 = 250.0;
+const COPY_STEP: f32 = 260.0;
 
 /// A wire's settings as its input gives them to begin with.
 fn defaults(per_wire: &[ParamDef]) -> Params {
@@ -227,7 +306,7 @@ impl Graph {
     fn places(&self, to: InRef) -> Vec<usize> {
         self.wires.iter().enumerate().filter(|(_, w)| w.to == to).map(|(i, _)| i).collect()
     }
-    fn def(&self, id: BoxId) -> Option<&Arc<dyn BoxDef>> {
+    pub(super) fn def(&self, id: BoxId) -> Option<&Arc<dyn BoxDef>> {
         match &self.node(id)?.what {
             What::Box(def) => Some(def),
             What::File(_) => None,
@@ -236,13 +315,13 @@ impl Graph {
     fn input_of(&self, to: InRef) -> Option<InputDef> {
         self.def(to.node)?.inputs().into_iter().find(|i| i.key == to.input)
     }
-    /// A box's main input, and its kind.
+    /// The input a list follows back through a box, and its kind.
     fn main_of(&self, id: BoxId) -> Option<(InRef, DataKind)> {
         let def = self.def(id)?;
-        let main = def.inputs().into_iter().nth(def.main_input()?)?;
+        let main = def.inputs().into_iter().nth(def.follows()?)?;
         Some((InRef { node: id, input: main.key }, main.kind))
     }
-    /// What a box reads by its main input.
+    /// What a box reads by the input a list follows.
     fn main_read(&self, id: BoxId) -> Option<OutRef> {
         let (main, _) = self.main_of(id)?;
         self.places(main).first().map(|&i| self.wires[i].from.clone())
@@ -254,11 +333,11 @@ impl Graph {
     }
     /// What each wire into each input of a box brings, with `shape_of` saying what an output will
     /// be, where that is known.
-    fn feeds(&self, id: BoxId, def: &Arc<dyn BoxDef>, shape_of: &dyn Fn(&OutRef) -> Option<Shape>) -> Vec<Vec<Feed>> {
+    pub(super) fn feeds(&self, id: BoxId, def: &Arc<dyn BoxDef>, shape_of: &dyn Fn(&OutRef) -> Option<Shape>) -> Vec<Vec<Feed>> {
         def.inputs().iter().map(|input| self.wires_into(InRef { node: id, input: input.key }).into_iter().map(|w| Feed { shape: shape_of(&w.from).unwrap_or(Shape::Unknown(input.kind)), v: w.v.clone() }).collect()).collect()
     }
     /// A box's outputs as far as the graph alone can say: with nothing known of what is wired in.
-    fn outputs_of(&self, id: BoxId) -> Vec<OutputDef> {
+    pub(super) fn outputs_of(&self, id: BoxId) -> Vec<OutputDef> {
         let Some((node, def)) = self.node(id).zip(self.def(id)) else { return Vec::new() };
         def.outputs(&node.v, &self.feeds(id, def, &|_| None))
     }
@@ -295,6 +374,124 @@ impl Graph {
         (self.kind_of(o) == Some(kind) && o.output != REMOVED).then(|| self.main_read(node)).flatten()
     }
 
+    /// Whether a box's first output is not the kind of the input a list follows through it.
+    fn changes_kind(&self, id: BoxId) -> bool {
+        let (Some((_, kind)), Some(first)) = (self.main_of(id), self.outputs_of(id).into_iter().next()) else { return false };
+        first.kind != kind
+    }
+
+    /// The inputs the wires from an output go into, in the order the wires were made.
+    pub fn readers(&self, from: &OutRef) -> Vec<InRef> {
+        self.wires.iter().filter(|w| w.from == *from).map(|w| w.to).collect()
+    }
+
+    /// The boxes that read an output by their main input.
+    fn main_readers(&self, from: &OutRef) -> Vec<BoxId> {
+        self.readers(from).into_iter().filter(|r| self.main_of(r.node).is_some_and(|(main, _)| main == *r)).map(|r| r.node).collect()
+    }
+
+    /// Where the branch an output is on ends: forward along the wires into main inputs for as
+    /// long as exactly one box reads what is reached, through that box's first output. It stops
+    /// at an output nothing reads that way. At a fork it goes on only into a box named in
+    /// `prefer` (the boxes of the list on screen), and then leaves by the output that list reads.
+    pub fn end_from(&self, from: &OutRef, prefer: &[BoxId]) -> OutRef {
+        let mut at = from.clone();
+        let mut seen = HashSet::from([at.node]);
+        loop {
+            let readers = self.main_readers(&at);
+            let next = match readers.as_slice() {
+                [one] => *one,
+                _ => match readers.iter().filter(|r| prefer.contains(r)).collect::<Vec<_>>().as_slice() {
+                    [one] => **one,
+                    _ => return at,
+                },
+            };
+            if !seen.insert(next) {
+                return at;
+            }
+            let outs = self.outputs_of(next);
+            // An output other than the first that a box of the list on screen is read from.
+            let by_list = outs.iter().skip(1).find(|d| self.main_readers(&OutRef { node: next, output: d.key.clone() }).iter().any(|r| prefer.contains(r)));
+            let Some(out) = by_list.or(outs.first()) else { return at };
+            at = OutRef { node: next, output: out.key.clone() };
+        }
+    }
+
+    /// Where the line a box is on ends: from the output of the box that a main input reads (the
+    /// first if none is), on as [`Graph::end_from`] goes, with the boxes in `prefer` taken at a
+    /// fork. None if the box has no output.
+    pub fn end_through(&self, id: BoxId, prefer: &[BoxId]) -> Option<OutRef> {
+        let outs = self.outputs_of(id);
+        let of = |key: &str| OutRef { node: id, output: key.to_string() };
+        let by = outs.iter().find(|d| !self.main_readers(&of(&d.key)).is_empty()).or(outs.first())?;
+        Some(self.end_from(&of(&by.key), prefer))
+    }
+
+    /// The boxes in an order where each comes after everything that feeds it.
+    pub(super) fn in_order(&self) -> Vec<BoxId> {
+        let mut left: HashMap<BoxId, usize> = self.nodes.iter().map(|n| (n.id, self.wires.iter().filter(|w| w.to.node == n.id && self.node(w.from.node).is_some()).count())).collect();
+        let mut ready: Vec<BoxId> = self.nodes.iter().filter(|n| left[&n.id] == 0).map(|n| n.id).collect();
+        let mut out = Vec::new();
+        while let Some(n) = ready.pop() {
+            out.push(n);
+            for w in self.wires.iter().filter(|w| w.from.node == n) {
+                if let Some(c) = left.get_mut(&w.to.node) {
+                    *c -= 1;
+                    if *c == 0 {
+                        ready.push(w.to.node);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Lays the boxes out left to right: each one column right of the furthest box that feeds
+    /// it, the boxes of a column below each other in the order of what feeds them. More than 8 in
+    /// a column go into a second column. `size` gives a box's width and height.
+    pub fn tidy(&mut self, size: &dyn Fn(&Node) -> [f32; 2]) {
+        let mut depth: HashMap<BoxId, usize> = HashMap::new();
+        for id in self.in_order() {
+            let d = self.wires.iter().filter(|w| w.to.node == id).map(|w| depth.get(&w.from.node).map_or(0, |d| d + 1)).max().unwrap_or(0);
+            depth.insert(id, d);
+        }
+        let columns = depth.values().copied().max().map_or(0, |m| m + 1);
+        let mut x = 0.0;
+        // Where each box ended up, to order the next column by what feeds it.
+        let mut placed: HashMap<BoxId, f32> = HashMap::new();
+        for c in 0..columns {
+            let mut ids: Vec<BoxId> = self.nodes.iter().filter(|n| depth.get(&n.id) == Some(&c)).map(|n| n.id).collect();
+            let rank = |g: &Graph, id: BoxId| -> f32 {
+                let ys: Vec<f32> = g.wires.iter().filter(|w| w.to.node == id).filter_map(|w| placed.get(&w.from.node).map(|y| *y + 22.0 * g.outputs_of(w.from.node).iter().position(|d| d.key == w.from.output).unwrap_or(0) as f32)).collect();
+                if ys.is_empty() { g.node(id).map_or(0.0, |n| n.pos[1]) } else { ys.iter().sum::<f32>() / ys.len() as f32 }
+            };
+            ids.sort_by(|a, b| rank(self, *a).total_cmp(&rank(self, *b)));
+            for part in ids.chunks(8) {
+                let (mut y, mut widest) = (0.0f32, 0.0f32);
+                for &id in part {
+                    let Some(n) = self.node(id) else { continue };
+                    let s = size(n);
+                    if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id) {
+                        n.pos = [x, y];
+                    }
+                    placed.insert(id, y);
+                    y += s[1] + 24.0;
+                    widest = widest.max(s[0]);
+                }
+                x += widest + 70.0;
+            }
+        }
+    }
+
+    /// The wires whose output is not among `shapes` (what [`Graph::shapes`] gave), by their place
+    /// in [`Graph::wires`]. A wire from a file's box counts only once the file has told of an
+    /// output: a file not read yet has none.
+    pub fn broken(&self, shapes: &[(OutRef, OutputDef, Shape)]) -> Vec<usize> {
+        let told = |node: BoxId| shapes.iter().any(|s| s.0.node == node);
+        let file = |node: BoxId| self.node(node).is_some_and(|n| matches!(n.what, What::File(_)));
+        self.wires.iter().enumerate().filter(|(_, w)| !shapes.iter().any(|s| s.0 == w.from) && (!file(w.from.node) || told(w.from.node))).map(|(i, _)| i).collect()
+    }
+
     /// A Filters list added as a line of boxes from one output. A layer's "With", "Apply to" or
     /// "Patches from" setting becomes a wire to the row it names. Gives the list's endpoint.
     /// Each box has its layer's number; a layer whose number is in the graph already is left out.
@@ -317,20 +514,43 @@ impl Graph {
                     self.wires.push(Wire { from: levels[level].clone(), to: InRef { node: id, input: FilterBox::SECOND }, v: Vec::new() });
                 }
             }
-            let outs = def.outputs(&l.params, &[]);
-            let leaves_by = outs.get(def.default_output(&l.params)).or(outs.first()).map_or_else(|| FilterBox::RESULT.to_string(), |o| o.key.clone());
-            at = OutRef { node: id, output: leaves_by };
+            at = OutRef { node: id, output: def.leaves_by(&l.params) };
             if l.on {
                 levels.push(at.clone());
             }
             pos[0] += ROW_STEP;
-            self.nodes.push(Node { id, what: What::Box(def), v: l.params.clone(), on: l.on, pos, folded: false });
+            self.nodes.push(Node { id, what: What::Box(def), v: l.params.clone(), on: l.on, pos, size: 1, label: String::new() });
         }
         at
     }
 
-    /// The list for an endpoint: back along main inputs until a file or a joining box.
+    /// The first output of a kind going back along the list that ends at `end`, the end itself
+    /// counting, as far back as the list's start. `shapes` is what [`Graph::shapes`] gave.
+    pub fn nearest(&self, end: &OutRef, kind: DataKind, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<OutRef> {
+        let route = self.route(end);
+        let is_kind = |o: &OutRef| shapes.iter().find(|s| s.0 == *o).map(|s| s.1.kind).or_else(|| self.kind_of(o)) == Some(kind);
+        let back = route.rows.iter().rev().map(|r| OutRef { node: r.node, output: r.leaves_by.clone() });
+        std::iter::once(end.clone()).chain(back.skip(1)).chain(route.start).find(is_kind)
+    }
+
+    /// The list for an endpoint: back along the inputs a list follows until a file or a joining box. A row
+    /// whose output is none of its box's is taken to leave by the box's default output
+    /// (a recipe made when the box had one output).
     pub fn route(&self, end: &OutRef) -> Route {
+        let mut route = self.route_as_wired(end);
+        for row in &mut route.rows {
+            let Some(What::Box(def)) = self.node(row.node).map(|n| &n.what) else { continue };
+            let v = &self.node(row.node).unwrap().v;
+            let outs = def.outputs(v, &[]);
+            if row.leaves_by != REMOVED && !outs.is_empty() && !outs.iter().any(|o| o.key == row.leaves_by) {
+                row.leaves_by = outs.get(def.default_output(v)).unwrap_or(&outs[0]).key.clone();
+            }
+        }
+        route
+    }
+
+    /// [`Graph::route`] with each row leaving by the output its wire is on.
+    pub(super) fn route_as_wired(&self, end: &OutRef) -> Route {
         let mut rows = Vec::new();
         let mut at = end.clone();
         let start = loop {
@@ -345,6 +565,21 @@ impl Graph {
         Route { start, rows }
     }
 
+    /// Copies boxes, for [`Recipe::paste`]: the boxes among `ids` that are not files, the wires
+    /// between them, and the wires that come into them from outside, each remembering what it read.
+    pub fn copy_of(&self, ids: &[BoxId]) -> Clip {
+        let nodes: Vec<Node> = self.nodes.iter().filter(|n| ids.contains(&n.id) && matches!(n.what, What::Box(_))).cloned().collect();
+        let held = |id: BoxId| nodes.iter().any(|n| n.id == id);
+        let inside = self.wires.iter().filter(|w| held(w.from.node) && held(w.to.node)).cloned().collect();
+        let incoming = self
+            .wires
+            .iter()
+            .filter(|w| held(w.to.node) && !held(w.from.node))
+            .map(|w| Incoming { wire: w.clone(), from_file: self.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(_))) })
+            .collect();
+        Clip { nodes, inside, incoming }
+    }
+
     /// Adds a node. One whose number is in the graph already is not added.
     pub fn add(&mut self, node: Node) {
         if self.node(node.id).is_none() {
@@ -352,9 +587,8 @@ impl Graph {
         }
     }
 
-    /// Adds a wire from an output of kind `kind` (the caller knows it from `shapes`; the graph
-    /// knows the input's own). Into an input that takes one, it replaces the wire there.
-    pub fn connect(&mut self, from: OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
+    /// Whether [`Graph::connect`] would make this wire, and if not why not. Changes nothing.
+    pub fn can_connect(&self, from: &OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
         let Some(input) = self.input_of(to) else { return Err(Refused::Missing) };
         if self.node(from.node).is_none() {
             return Err(Refused::Missing);
@@ -365,7 +599,16 @@ impl Graph {
         if from.node == to.node || self.reaches(to.node, from.node) {
             return Err(Refused::Loop);
         }
-        let wire = Wire { from, to, v: defaults(&input.per_wire) };
+        Ok(())
+    }
+
+    /// Adds a wire from an output of kind `kind` (the caller knows it from `shapes`; the graph
+    /// knows the input's own). Into an input that takes one, it replaces the wire there.
+    pub fn connect(&mut self, from: OutRef, kind: DataKind, to: InRef) -> Result<(), Refused> {
+        self.can_connect(&from, kind, to)?;
+        let Some(input) = self.input_of(to) else { return Err(Refused::Missing) };
+        let start = self.def(to.node).and_then(|d| d.wire_start(to.input, self.places(to).len()));
+        let wire = Wire { from, to, v: start.unwrap_or_else(|| defaults(&input.per_wire)) };
         match self.places(to).first() {
             Some(&i) if !input.many => self.wires[i] = wire,
             _ => self.wires.push(wire),
@@ -384,22 +627,23 @@ impl Graph {
             self.wires[i].v = v;
         }
     }
-    /// Switches a box on or off. Only a box with a main input can be switched off.
+    /// Switches a box on or off. Only a box with a main input can be switched off, and one
+    /// with none is left as it is.
     pub fn set_on(&mut self, node: BoxId, on: bool) {
-        let can = on || self.main_of(node).is_some();
+        let can = self.def(node).is_none_or(|d| d.main_input().is_some()) && (on || self.main_of(node).is_some());
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node && can) {
             n.on = on;
         }
     }
-    /// Moves a node on the canvas, or folds it to its title.
+    /// Moves a node on the canvas, or sets how much of it is drawn (`Node::size`).
     pub fn set_pos(&mut self, node: BoxId, pos: [f32; 2]) {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) {
             n.pos = pos;
         }
     }
-    pub fn set_folded(&mut self, node: BoxId, folded: bool) {
+    pub fn set_size(&mut self, node: BoxId, size: u8) {
         if let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) {
-            n.folded = folded;
+            n.size = size;
         }
     }
 
@@ -408,6 +652,10 @@ impl Graph {
         if let Some(&i) = self.places(to).get(place) {
             self.wires.remove(i);
         }
+    }
+    /// Removes every wire from an output.
+    pub fn disconnect_from(&mut self, from: &OutRef) {
+        self.wires.retain(|w| w.from != *from);
     }
     pub fn reorder(&mut self, to: InRef, place: usize, new_place: usize) {
         let at = self.places(to);
@@ -444,12 +692,36 @@ impl Graph {
     pub fn insert_on(&mut self, to: InRef, place: usize, node: Node) -> Result<(), Refused> {
         let (Some(&at), Some(input)) = (self.places(to).get(place), self.input_of(to)) else { return Err(Refused::Missing) };
         let What::Box(def) = &node.what else { return Ok(()) };
-        let inputs = def.inputs();
-        let Some(main) = def.main_input().and_then(|m| inputs.get(m)) else { return Ok(()) };
-        let Some(first) = def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).into_iter().next() else { return Ok(()) };
         if self.node(node.id).is_some() {
             return Ok(());
         }
+        if self.splice(at, &input, node.id, def, &node.v)? {
+            self.nodes.push(node);
+        }
+        Ok(())
+    }
+
+    /// Puts a box that is in the graph already, with no wires, on the `place`-th wire into an
+    /// input, as [`Graph::insert_on`] does a new one. Nothing is done for a box with wires or no
+    /// main input, or for a file.
+    pub fn put_on(&mut self, to: InRef, place: usize, id: BoxId) -> Result<(), Refused> {
+        let (Some(&at), Some(input)) = (self.places(to).get(place), self.input_of(to)) else { return Err(Refused::Missing) };
+        let Some(node) = self.node(id) else { return Err(Refused::Missing) };
+        let What::Box(def) = &node.what else { return Ok(()) };
+        if self.wires.iter().any(|w| w.from.node == id || w.to.node == id) {
+            return Ok(());
+        }
+        let (def, v) = (def.clone(), node.v.clone());
+        self.splice(at, &input, id, &def, &v)?;
+        Ok(())
+    }
+
+    /// The wire at `at`, which goes into `input`, now goes into the box's main input and comes
+    /// from the box's first output, where it was. False if the box has no main input.
+    fn splice(&mut self, at: usize, input: &InputDef, id: BoxId, def: &Arc<dyn BoxDef>, v: &Params) -> Result<bool, Refused> {
+        let inputs = def.inputs();
+        let Some(main) = def.follows().and_then(|m| inputs.get(m)) else { return Ok(false) };
+        let Some(first) = def.outputs(v, &vec![Vec::new(); inputs.len()]).into_iter().next() else { return Ok(false) };
         if main.kind != input.kind {
             return Err(Refused::Kind { from: input.kind, to: main.kind });
         }
@@ -457,10 +729,9 @@ impl Graph {
             return Err(Refused::Kind { from: first.kind, to: input.kind });
         }
         // The wire into `to` keeps its place and its settings there, and now comes from the box.
-        let from = std::mem::replace(&mut self.wires[at].from, OutRef { node: node.id, output: first.key });
-        self.wires.push(Wire { from, to: InRef { node: node.id, input: main.key }, v: defaults(&main.per_wire) });
-        self.nodes.push(node);
-        Ok(())
+        let from = std::mem::replace(&mut self.wires[at].from, OutRef { node: id, output: first.key });
+        self.wires.push(Wire { from, to: InRef { node: id, input: main.key }, v: defaults(&main.per_wire) });
+        Ok(true)
     }
 
     /// Moves a row of a list to another place in it. Anything else that reads the moved box goes
@@ -473,6 +744,10 @@ impl Graph {
         let route = self.route(end);
         let n = route.rows.len();
         if row >= n || to.min(n - 1) == row {
+            return Vec::new();
+        }
+        // A row that makes another kind of thing stays where it is.
+        if self.changes_kind(route.rows[row].node) {
             return Vec::new();
         }
         let mut order: Vec<&Row> = route.rows.iter().collect();
@@ -532,7 +807,7 @@ impl Graph {
     }
 
     /// The outputs of one node into `done`, after those of everything it reads.
-    fn shapes_into(&self, id: BoxId, files: &dyn Files, following: Option<&FileId>, done: &mut HashMap<BoxId, Vec<(OutputDef, Shape)>>) {
+    pub(super) fn shapes_into(&self, id: BoxId, files: &dyn Files, following: Option<&FileId>, done: &mut HashMap<BoxId, Vec<(OutputDef, Shape)>>) {
         let Some(node) = self.node(id) else { return };
         if done.contains_key(&id) {
             return;
@@ -575,7 +850,7 @@ impl Graph {
                 if let Some(from) = def.removed_from(&node.v, &feeds) {
                     if let Some(input) = def.inputs().get(from) {
                         let shape = feeds.get(from).and_then(|f| f.first()).map_or(Shape::Unknown(input.kind), |f| f.shape.clone());
-                        out.push((OutputDef { key: REMOVED.to_string(), name: "Removed".to_string(), kind: input.kind }, shape));
+                        out.push((OutputDef { key: REMOVED.to_string(), name: def.removed_name().to_string(), kind: input.kind }, shape));
                     }
                 }
                 out
@@ -612,7 +887,7 @@ impl Graph {
 
     /// Every output reached going back along the wires from `start`, itself first, each after
     /// the one it was reached from. A box's main input is followed before its others.
-    fn walk_back(&self, start: &OutRef) -> Reached {
+    pub(super) fn walk_back(&self, start: &OutRef) -> Reached {
         let mut out: Reached = vec![(start.clone(), None)];
         let mut seen: HashSet<OutRef> = HashSet::from([start.clone()]);
         // Depth first, so that the way a list goes is found before a side wire's short cut.
@@ -664,7 +939,7 @@ impl Graph {
     }
 
     /// A number for a node and everything behind it.
-    fn fp_node(&self, id: BoxId, memo: &mut HashMap<BoxId, u64>) -> u64 {
+    pub(super) fn fp_node(&self, id: BoxId, memo: &mut HashMap<BoxId, u64>) -> u64 {
         if let Some(k) = memo.get(&id) {
             return *k;
         }
@@ -674,7 +949,7 @@ impl Graph {
             Some((_, What::File(FileSpec::Follow))) => 1u8.hash(&mut s),
             Some((_, What::File(FileSpec::Fixed(f)))) => (2u8, f).hash(&mut s),
             Some((n, What::Box(def))) => {
-                (3u8, def.id(), def.state_key(), n.on).hash(&mut s);
+                (3u8, def.id(), def.state_key(), n.on, &n.label).hash(&mut s);
                 hash_params(&n.v, &mut s);
                 for input in def.inputs() {
                     let wires = self.wires_into(InRef { node: id, input: input.key });
@@ -708,7 +983,7 @@ impl Recipe {
     pub fn stamp(&self) -> u64 {
         self.stamp
     }
-    fn touch(&mut self) {
+    pub(super) fn touch(&mut self) {
         self.stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
     }
     /// Every other change to the graph goes through here.
@@ -716,6 +991,172 @@ impl Recipe {
         self.touch();
         change(&mut self.graph)
     }
+    /// A change to where boxes are or how much of them is drawn. It leaves the stamp alone: a
+    /// place on the canvas changes no list and no result. A box moved makes the recipe
+    /// [`arranged`](Recipe::arranged).
+    pub fn arrange(&mut self, change: impl FnOnce(&mut Graph)) {
+        let before: Vec<[f32; 2]> = self.graph.nodes.iter().map(|n| n.pos).collect();
+        change(&mut self.graph);
+        let after: Vec<[f32; 2]> = self.graph.nodes.iter().map(|n| n.pos).collect();
+        self.arranged |= before != after;
+    }
+    /// Lays the boxes out ([`Graph::tidy`]) without making the recipe arranged, for the window's
+    /// own tidying.
+    pub fn tidy(&mut self, size: &dyn Fn(&Node) -> [f32; 2]) {
+        self.graph.tidy(size);
+    }
+    /// Whether a box has been moved by hand.
+    pub fn arranged(&self) -> bool {
+        self.arranged
+    }
+    /// Makes the recipe arranged: the boxes stay where they are, as when one has been moved.
+    pub fn keep_arranged(&mut self) {
+        self.arranged = true;
+    }
+
+    /// After a change made on the canvas: a channel's end is where the branch it was on now ends,
+    /// so a box wired after the last one becomes the end, as a row added in the list does; an end
+    /// whose list no longer starts at its channel goes back to where the channel's branch ends.
+    /// The picture follows an end that moves.
+    pub fn settle_ends(&mut self) {
+        let g = &self.graph;
+        let mut moved: Vec<(OutRef, OutRef)> = Vec::new();
+        // A channel of the file that has a box wired from it and no end yet gets one where its branch ends.
+        let mut fresh: Vec<End> = Vec::new();
+        for w in g.wires() {
+            let from_file = g.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(FileSpec::Follow)));
+            if from_file && !self.ends.iter().chain(&fresh).any(|e| e.channel == w.from) {
+                fresh.push(End { channel: w.from.clone(), out: g.end_from(&w.from, &[]) });
+            }
+        }
+        let mut ends: Vec<End> = self
+            .ends
+            .iter()
+            .map(|e| {
+                let route = g.route(&e.out);
+                let prefer: Vec<BoxId> = route.rows.iter().map(|r| r.node).collect();
+                let out = if route.start.as_ref() == Some(&e.channel) { g.end_from(&e.out, &prefer) } else { g.end_from(&e.channel, &prefer) };
+                if out != e.out {
+                    moved.push((e.out.clone(), out.clone()));
+                }
+                End { channel: e.channel.clone(), out }
+            })
+            .collect();
+        if moved.is_empty() && fresh.is_empty() {
+            return;
+        }
+        self.touch();
+        ends.extend(fresh);
+        self.ends = ends;
+        if let Some(shown) = &self.shown {
+            if let Some((_, new)) = moved.iter().find(|(old, _)| old == shown) {
+                self.shown = Some(new.clone());
+            }
+        }
+    }
+
+    /// Whether the recipe is more than lines: lines are what the Filters list can hold, one line
+    /// from each channel of the following file, through boxes that each have an input a list
+    /// follows. A branch, a box that joins, a second file, a wire from another channel or a box
+    /// with nothing wired in makes it a graph.
+    pub fn is_graph(&self) -> bool {
+        let g = &self.graph;
+        if g.nodes.iter().filter(|n| matches!(n.what, What::File(_))).count() > 1 {
+            return true;
+        }
+        for n in &g.nodes {
+            match &n.what {
+                What::File(FileSpec::Follow) => {}
+                What::File(FileSpec::Fixed(_)) => return true,
+                What::Box(_) => {
+                    let Some((main, _)) = g.main_of(n.id) else { return true };
+                    if g.places(main).is_empty() {
+                        return true;
+                    }
+                }
+            }
+        }
+        let mut read = HashSet::new();
+        for (i, w) in g.wires.iter().enumerate() {
+            let Some(to) = g.node(w.to.node) else { return true };
+            if g.is_main_wire(i) {
+                // A box is read by main inputs once; so is each channel of a file.
+                let from_file = matches!(g.node(w.from.node).map(|n| &n.what), Some(What::File(_)));
+                if !read.insert(if from_file { (w.from.node, w.from.output.clone()) } else { (w.from.node, String::new()) }) {
+                    return true;
+                }
+            } else {
+                // A side wire comes from the line its box is on, or from where that line starts.
+                let route = g.route(&OutRef { node: to.id, output: String::new() });
+                let above = route.rows.iter().any(|r| r.node == w.from.node && r.node != to.id);
+                if !above && route.start.as_ref() != Some(&w.from) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Adds a box that reads a line, by the Add menu's rule. `src` is the nearest output on the
+    /// line, back from its end, of the kind the box's followed input takes.
+    /// After the line's end: wired after it, and the new end. Else, if the box's first output is
+    /// the kind of `src`: put on the wire that leaves `src` along the line. Else wired to `src`
+    /// as a second reader, and shown. With no `src` the box is added with no wire. A box with no
+    /// main input (Mix, Maths) is wired by its first input from the nearest output of that
+    /// input's kind, as a second reader, and shown.
+    pub fn add_reading(&mut self, line_end: &OutRef, node: Node, shapes: &[(OutRef, OutputDef, Shape)]) -> Added {
+        let g = &self.graph;
+        let id = node.id;
+        let What::Box(def) = &node.what else { return Added::Unwired };
+        let inputs = def.inputs();
+        let joins = def.follows().is_none();
+        let follows = def.follows().and_then(|f| inputs.get(f)).or_else(|| inputs.first());
+        let first = def.outputs(&node.v, &vec![Vec::new(); inputs.len()]).into_iter().next();
+        let src = follows.and_then(|f| g.nearest(line_end, f.kind, shapes).map(|s| (s, f.clone())));
+        let Some((src, follows)) = src else {
+            self.edit(|g| g.add(node));
+            return Added::Unwired;
+        };
+        let to = InRef { node: id, input: follows.key };
+        if src == *line_end && !joins {
+            let ok = self.edit(|g| {
+                g.add(node);
+                g.connect(src.clone(), follows.kind, to).is_ok()
+            });
+            if ok {
+                if let Some(first) = first {
+                    let new_end = OutRef { node: id, output: first.key };
+                    for e in self.ends.iter_mut().filter(|e| e.out == *line_end) {
+                        e.out = new_end.clone();
+                    }
+                    if self.shown.as_ref() == Some(line_end) {
+                        self.shown = Some(new_end);
+                    }
+                }
+            }
+            return Added::After;
+        }
+        if !joins && first.as_ref().is_some_and(|f| f.kind == follows.kind) {
+            // The row that reads `src` along the line, by the input its list follows.
+            let route = g.route(line_end);
+            let after = if route.start.as_ref() == Some(&src) { Some(0) } else { route.rows.iter().position(|r| r.node == src.node && r.leaves_by == src.output).map(|k| k + 1) };
+            if let Some((into, _)) = after.and_then(|k| route.rows.get(k)).and_then(|r| g.main_of(r.node)) {
+                if self.edit(|g| g.insert_on(into, 0, node.clone())).is_ok() {
+                    return Added::Between;
+                }
+            }
+        }
+        let shown = first.map(|f| OutRef { node: id, output: f.key });
+        self.edit(|g| {
+            g.add(node);
+            let _ = g.connect(src, follows.kind, to);
+        });
+        if shown.is_some() {
+            self.show(shown);
+        }
+        Added::Reader
+    }
+
     pub fn ends(&self) -> &[End] {
         &self.ends
     }
@@ -778,10 +1219,15 @@ impl Recipe {
 
     /// A copy with new numbers for its boxes (for the next file), ends and picture included.
     pub fn copied(&self) -> Recipe {
+        self.copied_by().0
+    }
+
+    /// [`Recipe::copied`], with the new number of each box by its old one.
+    pub(super) fn copied_by(&self) -> (Recipe, HashMap<BoxId, BoxId>) {
         let ids: HashMap<BoxId, BoxId> = self.graph.nodes.iter().map(|n| (n.id, BoxId::fresh())).collect();
         let id = |old: BoxId| ids.get(&old).copied().unwrap_or(old);
         let out = |o: &OutRef| OutRef { node: id(o.node), output: o.output.clone() };
-        Recipe {
+        let copy = Recipe {
             graph: Graph {
                 nodes: self.graph.nodes.iter().map(|n| Node { id: id(n.id), ..n.clone() }).collect(),
                 wires: self.graph.wires.iter().map(|w| Wire { from: out(&w.from), to: InRef { node: id(w.to.node), input: w.to.input }, v: w.v.clone() }).collect(),
@@ -789,14 +1235,26 @@ impl Recipe {
             ends: self.ends.iter().map(|e| End { channel: out(&e.channel), out: out(&e.out) }).collect(),
             shown: self.shown.as_ref().map(out),
             fitted: self.fitted.iter().map(|f| (id(f.0), f.1.clone())).collect(),
+            arranged: self.arranged,
             stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
-        }
+        };
+        (copy, ids)
     }
 
     /// A number that is the same for two recipes with the same boxes, settings, wires, ends and
     /// picture, whatever their boxes' numbers and places on the canvas: for undo and Keep filters
     /// to know whether anything changed.
     pub fn fingerprint(&self) -> u64 {
+        self.print(true)
+    }
+
+    /// [`Recipe::fingerprint`] with what the picture shows left out: looking at another box
+    /// changes no filter, so it is no step of undo.
+    pub fn fingerprint_of_work(&self) -> u64 {
+        self.print(false)
+    }
+
+    fn print(&self, with_shown: bool) -> u64 {
         let g = &self.graph;
         let mut memo = HashMap::new();
         // Each node with everything behind it, which takes in every wire; then the ends.
@@ -804,8 +1262,9 @@ impl Recipe {
         nodes.sort_unstable();
         let mut ends: Vec<(u64, u64)> = self.ends.iter().map(|e| (g.fp_out(&e.channel, &mut memo), g.fp_out(&e.out, &mut memo))).collect();
         ends.sort_unstable();
+        let shown = self.shown.as_ref().filter(|_| with_shown).map(|o| g.fp_out(o, &mut memo));
         let mut s = DefaultHasher::new();
-        (nodes, ends, self.shown.as_ref().map(|o| g.fp_out(o, &mut memo))).hash(&mut s);
+        (nodes, ends, shown).hash(&mut s);
         s.finish()
     }
 
@@ -840,15 +1299,52 @@ impl Recipe {
         new_end
     }
 
+    /// Pastes boxes copied with [`Graph::copy_of`], new numbers for each, the top left of them at
+    /// `at` on the canvas. A wire between two of them is remade between the new two. A wire that
+    /// came in from outside is remade if what it read is in this graph (the same box, or the same
+    /// file box), or, if it read a channel of a file, from the channel of that name (one of
+    /// `channels`) of this graph's following file; otherwise it is dropped. Gives the new
+    /// numbers, in the order the boxes were copied.
+    pub fn paste(&mut self, clip: &Clip, at: [f32; 2], channels: &[String]) -> Vec<BoxId> {
+        if clip.nodes.is_empty() {
+            return Vec::new();
+        }
+        self.touch();
+        let corner = clip.corner();
+        let ids: HashMap<BoxId, BoxId> = clip.nodes.iter().map(|n| (n.id, BoxId::fresh())).collect();
+        let follow = self.graph.nodes.iter().find(|n| matches!(n.what, What::File(FileSpec::Follow))).map(|n| n.id);
+        for n in &clip.nodes {
+            self.graph.nodes.push(Node { id: ids[&n.id], pos: [n.pos[0] - corner[0] + at[0], n.pos[1] - corner[1] + at[1]], size: n.size.min(1), ..n.clone() });
+        }
+        for w in &clip.inside {
+            self.graph.wires.push(Wire { from: OutRef { node: ids[&w.from.node], output: w.from.output.clone() }, to: InRef { node: ids[&w.to.node], input: w.to.input }, v: w.v.clone() });
+        }
+        for i in &clip.incoming {
+            let from = if self.graph.node(i.wire.from.node).is_some() {
+                Some(i.wire.from.clone())
+            } else if i.from_file && channels.contains(&i.wire.from.output) {
+                follow.map(|f| OutRef { node: f, output: i.wire.from.output.clone() })
+            } else {
+                None
+            };
+            if let Some(from) = from {
+                self.graph.wires.push(Wire { from, to: InRef { node: ids[&i.wire.to.node], input: i.wire.to.input }, v: i.wire.v.clone() });
+            }
+        }
+        clip.nodes.iter().map(|n| ids[&n.id]).collect()
+    }
+
     /// On a new file. A wire or an end on a channel the new file has under the same name stays;
     /// otherwise it goes to the channel in the same place; if there is none it is left broken
-    /// (a wire) or dropped (an end). Gives the wires left broken.
+    /// (a wire) or dropped (an end). Gives the wires left broken. Nothing that changes nothing
+    /// is a change to the recipe.
     ///
     /// A channel's place is its place in the file the recipe was fitted to before, so a recipe
     /// is fitted to its first file too. Two ends brought to one channel: the one there by name
     /// stays. A file whose outputs aren't known yet changes nothing.
     pub fn refit(&mut self, files: &dyn Files, following: Option<&FileId>) -> Vec<Wire> {
-        self.touch();
+        let state = |r: &Recipe| (r.graph.wires.iter().map(|w| w.from.clone()).collect::<Vec<_>>(), r.ends.iter().map(|e| (e.channel.clone(), e.out.clone())).collect::<Vec<_>>(), r.shown.clone(), r.fitted.clone());
+        let before = state(self);
         let mut broken = Vec::new();
         let boxes: Vec<(BoxId, FileSpec)> = self.graph.nodes.iter().filter_map(|n| if let What::File(f) = &n.what { Some((n.id, f.clone())) } else { None }).collect();
         for (id, spec) in boxes {
@@ -887,6 +1383,9 @@ impl Recipe {
             self.shown = self.shown.take().and_then(|o| fit(&o));
             self.fitted.retain(|f| f.0 != id);
             self.fitted.push((id, new));
+        }
+        if state(self) != before {
+            self.touch();
         }
         broken
     }

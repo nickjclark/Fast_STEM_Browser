@@ -475,3 +475,30 @@ fn info_describes_spectrum_images_as_open_does() {
     f.close().unwrap();
     assert!(lines(&images).is_empty());
 }
+
+#[test]
+fn a_file_with_two_eels_cubes_gives_each_as_an_output_and_reads_it_by_its_key() {
+    use fsb_engine::graph::{DataKind, FileId, Files, OnDisk, Read, Shape};
+    let p = tmp("as_outputs.emd");
+    write_dual(&p, None);
+    let disk = OnDisk::new();
+    let file = FileId { key: 1, path: p.clone(), version: 0 };
+    let outs = disk.outputs(&file);
+    let spectra: Vec<_> = outs.iter().filter(|o| o.0.kind == DataKind::SpectrumImage).collect();
+    // The file's images come first, then its spectrum images by kind, lowest energy first.
+    assert!(outs.iter().take_while(|o| o.0.kind == DataKind::Image).count() >= 1);
+    assert_eq!(spectra.iter().map(|o| o.0.key.as_str()).collect::<Vec<_>>(), ["EELS low-loss", "EELS core-loss"]);
+    assert_eq!(spectra.iter().map(|o| o.0.name.as_str()).collect::<Vec<_>>(), ["EELS low-loss (-5–27 eV)", "EELS core-loss (400–432 eV)"]);
+    let Shape::SpectrumImage { nx, ny, energy, step } = &spectra[1].1 else { panic!("not a spectrum image") };
+    assert_eq!((*nx, *ny, energy.offset, energy.channels), (NX, NY, 400.0, NE));
+    assert!(step.is_some());
+    // Read by key: the core-loss cube, and the same one again while it is held.
+    let read = Read::new(std::sync::Arc::new(AtomicBool::new(false)), 0);
+    let core = disk.spectrum_image(&file, "EELS core-loss", &read).unwrap();
+    assert_eq!((core.kind, core.nx, core.ny, core.ne), (LossKind::CoreLoss, NX, NY, NE));
+    let again = disk.spectrum_image(&FileId { version: 1, ..file.clone() }, "EELS core-loss", &read).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&core, &again));
+    let low = disk.spectrum_image(&file, "EELS low-loss", &read).unwrap();
+    assert_eq!(low.kind, LossKind::LowLoss);
+    assert!(disk.spectrum_image(&file, "nothing", &read).is_err());
+}

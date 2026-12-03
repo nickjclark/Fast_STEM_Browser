@@ -119,6 +119,9 @@ struct Run {
     job: Arc<VideoJob>,
     /// Bytes a finished frame takes.
     frame_bytes: usize,
+    /// Memory the files hold for frames read ahead ([`Files::read_ahead_bytes`]) when the frames
+    /// kept were last fitted: taken from the budget.
+    reserve: usize,
     /// Run the boxes that run on Run (patch-PCA) on every frame.
     run_slow: bool,
     /// Stopped by the user: finished frames stay, nothing new is processed.
@@ -146,7 +149,7 @@ struct Run {
 impl Run {
     /// How many frames fit in `budget`, with what else is kept of each.
     fn capacity(&self, budget: usize) -> usize {
-        (budget / (self.frame_bytes * (1 + self.also.len()))).clamp(1, self.frames.len().max(1))
+        (budget.saturating_sub(self.reserve) / (self.frame_bytes * (1 + self.also.len()))).clamp(1, self.frames.len().max(1))
     }
     /// Everything kept of frame `f` is there.
     fn has(&self, f: usize) -> bool {
@@ -233,6 +236,8 @@ struct Shared {
     cv: Condvar,
     pool: rayon::ThreadPool,
     budget: usize,
+    /// While a heavy job holds its turn or waits for it, no new frame is taken.
+    queue: Arc<crate::lanes::Queue>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -249,13 +254,18 @@ pub fn default_budget() -> usize {
 impl Video {
     /// `threads`: most threads to use. `wake` is called when there is something new to show.
     pub fn new(threads: usize, budget: usize, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_queue(threads, budget, crate::lanes::Queue::new(), wake)
+    }
+
+    /// As [`Video::new`], giving way to the heavy jobs of `queue`.
+    pub fn with_queue(threads: usize, budget: usize, queue: Arc<crate::lanes::Queue>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.max(1))
             .thread_name(|i| format!("video{i}"))
             .start_handler(|_| crate::background_priority(2))
             .build()
             .expect("thread pool");
-        let sh = Arc::new(Shared { m: Mutex::new(State::default()), cv: Condvar::new(), pool, budget, wake });
+        let sh = Arc::new(Shared { m: Mutex::new(State::default()), cv: Condvar::new(), pool, budget, queue, wake });
         let s2 = sh.clone();
         std::thread::Builder::new().name("video".into()).spawn(move || worker(s2)).unwrap();
         Video { sh }
@@ -278,6 +288,7 @@ impl Video {
             id: st.next_id,
             job: Arc::new(job),
             frame_bytes,
+            reserve: 0,
             run_slow,
             paused: false,
             frames: vec![None; n],
@@ -563,6 +574,16 @@ fn worker(sh: Arc<Shared>) {
                     return;
                 }
                 if let Some(r) = &mut st.run {
+                    if sh.queue.busy() {
+                        st = sh.cv.wait_timeout(st, std::time::Duration::from_millis(50)).unwrap().0;
+                        continue;
+                    }
+                    // Frames read ahead from the files take memory too: fewer are kept if they grow.
+                    let ahead = r.job.files.read_ahead_bytes();
+                    if ahead != r.reserve {
+                        r.reserve = ahead;
+                        r.refit(sh.budget);
+                    }
                     if let Some(f) = r.next() {
                         r.in_flight = Some(f);
                         r.frame_stop = Arc::new(AtomicBool::new(false));
@@ -726,6 +747,43 @@ pub(crate) mod tests {
         v.offer(key, 2, o, st.clone(), vec![(Asked::Output(mid.clone()), m.clone(), st)]);
         assert!(v.is_ready(2));
         assert!(Arc::ptr_eq(&v.frame_with_also(2).unwrap().also[0].1, &m));
+    }
+
+    /// Files that say they hold `ahead` bytes read ahead.
+    struct Ahead(Arc<dyn Files>, usize);
+
+    impl Files for Ahead {
+        fn outputs(&self, file: &FileId) -> Vec<(crate::graph::OutputDef, Shape)> {
+            self.0.outputs(file)
+        }
+        fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<Plane, String> {
+            self.0.image(file, output, frame)
+        }
+        fn read_ahead_bytes(&self) -> usize {
+            self.1
+        }
+    }
+
+    #[test]
+    fn frames_read_ahead_from_the_files_come_out_of_the_runs_memory() {
+        let frame = 24 * 16 * 4;
+        let (_, job, [.., end]) = two_filter_run();
+        let status = |ahead: usize| {
+            let job = VideoJob { graph: job.graph.clone(), files: Arc::new(Ahead(job.files.clone(), ahead)), file: job.file.clone(), out: end.clone(), frames: 3 };
+            let v = Video::new(1, 3 * frame, Box::new(|| {}));
+            v.start(job, 0, false);
+            wait_for(&v, 0);
+            let t = Instant::now();
+            loop {
+                let s = v.status().unwrap();
+                if s.limit != Some(3) || t.elapsed().as_secs() > 5 {
+                    return s.limit;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        assert_eq!(status(0), None);
+        assert_eq!(status(2 * frame), Some(1));
     }
 
     #[test]

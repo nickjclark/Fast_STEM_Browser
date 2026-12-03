@@ -110,6 +110,8 @@ enum Picking {
     Save(Dialog),
     /// A picture of the FFT pane.
     Panels(Vec<Panel>),
+    /// The colour picture on screen, as a PNG or an RGB TIFF.
+    Colour(Arc<fsb_engine::graph::Rgba>, Kind),
 }
 
 #[derive(Default)]
@@ -125,6 +127,9 @@ pub struct SavePanel {
     asking_close: bool,
     /// Told to stop the save and close: closes as soon as the save has ended.
     close_after: bool,
+    /// Save was chosen while the picture beside a scan was not yet the finished result: the
+    /// dialog opens when it is.
+    waiting: Option<Kind>,
 }
 
 /// What to do when the window is closed.
@@ -254,12 +259,61 @@ impl App {
         if self.save.busy() {
             return;
         }
+        if self.layers.colour_picture() {
+            return self.open_save_colour(kind);
+        }
+        if self.scan_result_pending() {
+            self.save.waiting = Some(kind);
+            self.save.message = Some(("Still reading".to_string(), false, Instant::now()));
+            return;
+        }
         let Some(capture) = self.capture() else {
             self.say_if_still_reading();
             return;
         };
         let what = if capture.filters_on() > 0 { What::Processed } else { What::Original };
         self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
+    }
+
+    /// Save the colour picture on screen: a PNG or an RGB TIFF of its bytes.
+    fn open_save_colour(&mut self, kind: Kind) {
+        let say = |s: &mut Self, text: &str| s.save.message = Some((text.to_string(), false, Instant::now()));
+        if kind == Kind::Hspy {
+            return say(self, "A colour picture saves as PNG or TIFF");
+        }
+        let Some(pic) = self.layers.colour.finished().cloned() else { return say(self, "Not finished") };
+        let source = self.shown_for_save().map(|s| s.path.clone()).unwrap_or_default();
+        let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        let rx = self.ask_path(&source, offered_name(&source, &stem, "_overlay", kind.ext()), kind);
+        self.save.picking = Some((rx, Picking::Colour(pic, kind)));
+    }
+
+    /// Write a colour picture's bytes on a background thread.
+    pub(super) fn start_colour(&mut self, pic: Arc<fsb_engine::graph::Rgba>, kind: Kind, path: PathBuf, if_exists: IfExists) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let status: Status = Arc::new(Mutex::new((0.0, "Writing".to_string())));
+        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |_| {
+            fsb_engine::background_priority(1);
+            export::guarded(|| {
+                let (scale, unit) = (pic.info.scale.unwrap_or(0.0), pic.info.unit.clone());
+                let done = match kind {
+                    Kind::Tiff => fsb_save::tiff::write_rgb(&path, pic.w, pic.h, &pic.px, scale, &unit, if_exists),
+                    _ => fsb_save::render::write_png(&path, &fsb_save::render::RgbaImage { width: pic.w, height: pic.h, rgba: pic.px.clone() }, scale, &unit, if_exists),
+                }
+                .map_err(|e| e.to_string())?;
+                let bytes = std::fs::metadata(&done).map_or(0, |m| m.len());
+                Ok(Outcome { path: Some(done), bytes, ..Default::default() })
+            })
+        });
+        match spawned {
+            Ok(work) => self.save.task = Some(Saving { label: format!("Saving {name}"), files: 1, copied: "", status, work, saved: Arc::new(AtomicUsize::new(0)) }),
+            Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
+        }
+    }
+
+    /// The picture is of a 4D scan or a spectrum image and is not yet the finished result.
+    fn scan_result_pending(&self) -> bool {
+        (self.fourd_on() || self.spectrum_on()) && self.layers.scan_now().is_some_and(|n| !n.full)
     }
 
     pub(crate) fn shown_for_save(&self) -> Option<Arc<fsb_engine::loader::Loaded>> {
@@ -292,11 +346,17 @@ impl App {
         // As the main view colours it: on a log scale if that is on, about zero in its own map
         // for a signed result.
         let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
-        let cores = self.args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
-        let (graph, out, keys) = self.layers.for_saving((s.key, s.channel), &info.channels);
+        let cores = fsb_engine::lanes::cores();
+        // What the picture shows, and the other outputs that can be saved from it.
+        let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == crate::picture::compare::ViewMode::Residual;
+        let for_saving = self.layers.save_choices((s.key, s.channel), &info.channels, residual);
+        let (graph, keys, line_end) = (for_saving.graph, for_saving.keys, for_saving.line_end);
+        let out = for_saving.choices.get(for_saving.shown).map_or_else(|| line_end.clone(), |c| c.1.clone());
         let total_frames = s.meta.frames.max(s.nframes);
         let file = fsb_engine::graph::FileId { key: s.key, path: s.path.clone(), version: s.version };
-        let files = export::held_files(&file, &keys, &info, total_frames, s.data.clone());
+        let files = export::held_files_with(&file, &keys, &info, total_frames, s.data.clone(), &self.layers.scan_outputs());
+        let outs: Vec<fsb_engine::graph::OutRef> = for_saving.choices.iter().map(|c| c.1.clone()).collect();
+        let held = self.layers.held_outputs(&graph, &outs);
         Some(Capture {
             file: s.path.clone(),
             file_key: s.key,
@@ -307,9 +367,12 @@ impl App {
             data: s.data.clone(),
             graph,
             out,
+            line_end,
+            choices: for_saving.choices,
             files,
             following: Some(file),
             finished: self.layers.finished_frames(s.nframes),
+            held,
             total_frames,
             shows_processed: self.layers.showing_processed(),
             look,
@@ -333,7 +396,7 @@ impl App {
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
             let c2 = cx.flag();
             fsb_engine::background_priority(1);
-            export::guarded(|| {
+            export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Picture, || {
                 let mut all = Outcome::default();
                 for r in &rs {
                     let mut o = export::run(r, c2.clone(), st.clone())?;
@@ -346,7 +409,7 @@ impl App {
                     s2.fetch_add(1, Ordering::Relaxed);
                 }
                 Ok(all)
-            })
+            }))
         });
         match spawned {
             Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved }),
@@ -362,7 +425,7 @@ impl App {
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
             let c2 = cx.flag();
             fsb_engine::background_priority(1);
-            export::guarded(|| {
+            export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Picture, || {
                 let im = if let [one] = panels.as_slice() { pane_export::draw_one(one) } else { pane_export::draw_all(&panels) };
                 if c2.load(Ordering::Relaxed) {
                     return Err("Cancelled".to_string());
@@ -378,7 +441,7 @@ impl App {
                         Ok(Outcome::default())
                     }
                 }
-            })
+            }))
         });
         match spawned {
             Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)) }),
@@ -425,7 +488,10 @@ impl App {
     fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, tiff: TiffType, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
         let format = kind.format(tiff);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let rs = if each { c.each_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
+        // Each box that saves writes its own file beside the one chosen.
+        let beside = c.save_box_requests(&path, scale_bar);
+        let mut rs = if each { c.each_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
+        rs.extend(beside);
         // None of them is the file being viewed.
         if rs.iter().any(|r| same_file(&r.path, &c.file)) {
             self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
@@ -462,6 +528,15 @@ impl App {
                             let (path, if_exists) = confirmed_path(p, Kind::Png);
                             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             self.start_panels(panels, Some((path, if_exists)), format!("Saving {name}"), "");
+                        }
+                        (Picking::Colour(pic, kind), Some(p)) => {
+                            let (path, if_exists) = confirmed_path(p, kind);
+                            let viewed = self.shown_for_save().map(|s| s.path.clone());
+                            if viewed.is_some_and(|v| same_file(&path, &v)) {
+                                self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+                            } else {
+                                self.start_colour(pic, kind, path, if_exists);
+                            }
                         }
                         _ => {}
                     }
@@ -502,6 +577,16 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 self.save.message = Some((text, failed, Instant::now()));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
+        if let Some(kind) = self.save.waiting {
+            if !(self.fourd_on() || self.spectrum_on()) {
+                self.save.waiting = None;
+            } else if !self.scan_result_pending() {
+                self.save.waiting = None;
+                self.open_save(kind);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }
@@ -562,7 +647,23 @@ impl App {
                     None => file_name.clone(),
                 };
                 let image = if d.kind == Kind::Png && nf > 1 { format!("{image}, frame {} of {nf}", d.capture.frame + 1) } else { image };
+                if let Some(name) = d.capture.out_name() {
+                    ui.label(RichText::new(name).strong());
+                }
                 ui.label(RichText::new(image).size(11.5).color(p.text2));
+                // The other outputs that can be saved from what the picture shows.
+                if d.capture.choices.len() > 1 {
+                    let now = d.capture.chosen();
+                    let names: Vec<String> = d.capture.choices.iter().map(|c| c.0.clone()).collect();
+                    ui.horizontal(|ui| {
+                        for (i, name) in names.iter().enumerate() {
+                            if ui.selectable_label(now == Some(i), name).clicked() && now != Some(i) {
+                                d.capture.choose(i);
+                                d.what = if d.capture.filters_on() > 0 { What::Processed } else { What::Original };
+                            }
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(active, |ui| {
                         if ui.selectable_label(d.what == What::Processed, "With filters").clicked() {

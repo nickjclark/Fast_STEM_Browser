@@ -33,6 +33,10 @@ pub(crate) struct Args {
     pub(crate) columns: Option<usize>,
     /// Filters to start with on the first image, by id.
     pub(crate) layers: Vec<String>,
+    /// The right column's width when the window opens, in points.
+    pub(crate) column: Option<f32>,
+    /// Open the Filters section as Graph.
+    pub(crate) graph: bool,
     /// Show the original (the "before" side) at start.
     pub(crate) before: bool,
     /// The view on the comparison bar to start in, by its name.
@@ -65,7 +69,7 @@ Usage: fast_stem_browser [folder or file] [options]
 Opens the folder, or the file's folder with the file selected.
 
 Options:
-  --threads N    Use at most N threads for background work
+  --threads N    Use only N of the processor's threads
   --integrated   Draw with the processor's built-in graphics
   --software     Draw without graphics hardware (software renderer)
   --verbose      Print details such as the graphics adapter in use

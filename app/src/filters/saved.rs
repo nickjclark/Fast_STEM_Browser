@@ -1,12 +1,13 @@
-//! The layers of the image on screen, kept with the other settings while "Remember my folders and
-//! settings" is on, and put back on that image at the next start. Only the build that saved them
-//! puts them back: another build's filters may take other settings. Anything that doesn't fit
-//! what the filters take now means no layers at all, never some of them.
+//! The recipe of the image on screen (its lines or its graph, with the boxes' places and any second
+//! file), kept with the other settings while "Remember my folders and settings" is on, and put back
+//! on that image at the next start. Only the build that saved it puts it back: another build's
+//! boxes may take other settings. Anything that doesn't fit what the boxes take now means no
+//! filters at all, never some of them.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use fsb_engine::layers::{ImageInfo, Kind, Layer, Registry, Value};
+use fsb_engine::graph::{Boxes, Hooks, Recipe, What};
 use serde_json::json;
 
 use super::LayerPanel;
@@ -20,55 +21,19 @@ pub(crate) fn build_stamp() -> Option<String> {
     Some(format!("{}-{}", m.len(), t.as_nanos()))
 }
 
-/// Layers waiting for their image to come on screen.
+/// A recipe waiting for its image to come on screen.
 pub(crate) struct Waiting {
     pub file: PathBuf,
-    /// As saved, to write back unchanged until they are put back.
+    /// As saved, to write back unchanged until it is put back.
     pub raw: Json,
 }
 
-fn value_json(v: &Value) -> Json {
-    match v {
-        Value::Num(x) if x.is_nan() => json!("auto"),
-        Value::Num(x) => json!(x),
-        Value::Choice(c) => json!({ "choice": c }),
-        Value::Weights(w) => json!({ "weights": w }),
-    }
-}
-
-/// A saved setting, if it is one the filter takes now.
-fn value_from(j: &Json, kind: &Kind, default: &Value) -> Option<Value> {
-    let v = match default {
-        Value::Num(_) if j.as_str() == Some("auto") => Value::Num(f64::NAN),
-        Value::Num(_) => Value::Num(j.as_f64()?),
-        Value::Choice(_) => Value::Choice(usize::try_from(j["choice"].as_u64()?).ok()?),
-        Value::Weights(d) => {
-            let w: Vec<f64> = j["weights"].as_array()?.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
-            // Picked points are any number; weights are one per channel.
-            if !matches!(kind, Kind::Points) && w.len() != d.len() {
-                return None;
-            }
-            Value::Weights(w)
-        }
-    };
-    let fits = match (kind, &v) {
-        (Kind::Num { min, max, .. } | Kind::Typed { min, max, .. }, Value::Num(x)) => (*min..=*max).contains(x),
-        (Kind::Auto { min, max, .. }, Value::Num(x)) => x.is_nan() || (*min..=*max).contains(x),
-        (Kind::Choice(names), Value::Choice(c)) => *c < names.len(),
-        (Kind::Flags(names), Value::Choice(c)) => *c >> names.len() == 0,
-        (Kind::Level, Value::Choice(_)) => true,
-        (Kind::Weights | Kind::Points, Value::Weights(_)) => true,
-        _ => false,
-    };
-    fits.then_some(v)
-}
-
-/// Where Noise2Void models kept with the remembered layers go: beside the settings file.
+/// Where Noise2Void models kept with the remembered filters go: beside the settings file.
 fn models_dir() -> Option<PathBuf> {
     Some(crate::prefs::settings_file()?.parent()?.join("n2v_models"))
 }
 
-/// A Noise2Void model kept with the layers (`layers_json`): its file and what it is. A filter
+/// A Noise2Void model kept with the recipe (`recipe_json`): its file and what it is. A filter
 /// stack came back with its Noise2Void filter but not the model, and said "no model".
 fn model_json(m: &fsb_engine::n2v::filter::Model, dir: Option<&Path>) -> Option<Json> {
     let dir = dir?;
@@ -87,69 +52,35 @@ fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>
     Some(std::sync::Arc::new(fsb_engine::n2v::filter::Noise2Void::with(model)))
 }
 
-/// The saved layers, made for `info`, or `None` if any of them doesn't fit.
-pub(crate) fn layers_from(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
-    let mut layers = layers_as_saved(raw, reg, info)?;
-    // Strain (GPA) took its spots from a lattice in the list then.
-    fsb_engine::layers::gpa::spots_from_old_lattice(&mut layers, info);
-    Some(layers)
-}
-
-/// Each saved layer as it was saved, or `None` if any of them doesn't fit.
-fn layers_as_saved(raw: &Json, reg: &Registry, info: &ImageInfo) -> Option<Vec<Layer>> {
-    raw["layers"]
-        .as_array()?
-        .iter()
-        .map(|l| {
-            let filter = match l.get("model").filter(|m| !m.is_null()) {
-                // A model that has gone: the filter comes back without it, as before.
-                Some(m) => model_from(m).or_else(|| reg.get(l["filter"].as_str()?))?,
-                None => reg.get(l["filter"].as_str()?)?,
-            };
-            let defs = filter.params(info);
-            let saved = l["settings"].as_array()?;
-            if saved.len() != defs.len() {
-                return None;
-            }
-            let params = saved.iter().zip(&defs).map(|(j, d)| value_from(j, &d.kind, &d.default)).collect::<Option<Vec<_>>>()?;
-            let mut layer = Layer::new(filter.clone(), info);
-            layer.params = params;
-            filter.upgrade(&mut layer.params);
-            layer.on = l["on"].as_bool()?;
-            Some(layer)
-        })
-        .collect()
-}
-
-/// What `layers_from` reads, for these layers on this file.
-pub(crate) fn layers_json(file: &Path, layers: &[Layer], build: Option<String>) -> Json {
+/// What the saved file holds: the file's whole recipe, with the build's stamp and the file it
+/// belongs to. Null if the recipe has no filters.
+pub(crate) fn recipe_json(file: &Path, r: &Recipe, build: Option<String>) -> Json {
+    if !r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))) {
+        return Json::Null;
+    }
     let dir = models_dir();
-    let list: Vec<Json> = layers
-        .iter()
-        .map(|l| {
-            let mut j = json!({ "filter": l.filter.id(), "on": l.on, "settings": l.params.iter().map(value_json).collect::<Vec<_>>() });
-            if let Some(m) = l.filter.model().and_then(|m| model_json(&m, dir.as_deref())) {
-                j["model"] = m;
-            }
-            j
-        })
-        .collect();
-    json!({ "build": build, "file": file.to_string_lossy(), "layers": list })
+    let write = |m: &fsb_engine::n2v::filter::Model| model_json(m, dir.as_deref());
+    let hooks = Hooks { model_json: &write, model_from: &model_from, list: None };
+    json!({ "build": build, "file": file.to_string_lossy(), "recipe": r.to_json(&hooks) })
+}
+
+/// The recipe `recipe_json` kept, or `None` if any of it doesn't fit what the boxes take now.
+pub(crate) fn recipe_from(raw: &Json) -> Option<Recipe> {
+    let hooks = Hooks { model_json: &|_| None, model_from: &model_from, list: None };
+    Recipe::from_json(&raw["recipe"], &Boxes::builtin(), &hooks).ok()
 }
 
 impl LayerPanel {
-    /// The layers to save: those of the image on screen, or the saved ones still waiting for it.
+    /// What to save: the recipe of the image on screen, or the saved one still waiting for its image.
     pub(crate) fn saved_json(&self) -> Json {
         if let Some(w) = &self.waiting {
             return w.raw.clone();
         }
         let Some(src) = self.source.as_ref() else { return Json::Null };
-        // As layers: a "With" is saved as the level its wire comes from.
-        let layers = self.as_layers((src.id.0, src.id.1));
-        if layers.is_empty() { Json::Null } else { layers_json(&src.path, &layers, build_stamp()) }
+        self.recipes.get(&src.id.0).map_or(Json::Null, |r| recipe_json(&src.path, r, build_stamp()))
     }
 
-    /// Layers saved last time, to put back when their image comes on screen. Ignored unless this
+    /// Filters saved last time, to put back when their image comes on screen. Ignored unless this
     /// is the build that saved them.
     pub(crate) fn wait_for(&mut self, raw: &Json) {
         let same_build = build_stamp().is_some_and(|b| raw["build"].as_str() == Some(b.as_str()));
@@ -157,24 +88,50 @@ impl LayerPanel {
             self.waiting = Some(Waiting { file: PathBuf::from(file), raw: raw.clone() });
         }
     }
+
+    /// Gives `file` the saved recipe, fitted to its channels, as the recipe it had on arriving.
+    /// False if it doesn't fit: the file then has none of it.
+    pub(crate) fn put_back(&mut self, file: u64, raw: &Json, channels: &[String]) -> bool {
+        let Some(recipe) = recipe_from(raw) else { return false };
+        for n in recipe.graph().nodes().iter().filter(|n| n.on) {
+            if matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.slow())) {
+                self.slow_want.insert(n.id);
+            }
+        }
+        self.recipes.insert(file, recipe);
+        self.know_channels(file, channels);
+        self.dirty = true;
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::asking::Source;
     use super::*;
+    use fsb_engine::graph::{DataKind, FileId, FileSpec, Graph, InRef, Mix, Node, OutRef};
+    use fsb_engine::layers::{ImageInfo, Layer, Plane, Value};
+    use std::sync::Arc;
 
-    #[test]
-    fn a_strain_kept_before_it_picked_its_own_spots_takes_the_lattice_in_its_list() {
-        use fsb_engine::lattice::LatticeKind;
-        use fsb_engine::layers::{bragg, gpa};
-        let reg = Registry::builtin();
-        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
-        let mut b = Layer::new(reg.get("bragg").unwrap(), &info);
-        b.params[bragg::OBJECTS] = bragg::to_value(&[bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.05]], 1, true)]);
-        let strain = Layer::new(reg.get("gpa").unwrap(), &info);
-        let raw = layers_json(Path::new("a.dm4"), &[b, strain], None);
-        let back = layers_from(&raw, &reg, &info).unwrap();
-        assert_eq!(gpa::spots(&back[1].params), Some([[0.1, 0.0], [0.0, 0.05]]));
+    fn info() -> ImageInfo {
+        ImageInfo { w: 4, h: 4, channels: vec!["A".into(), "B".into()], ..Default::default() }
+    }
+
+    /// A panel with an image on screen, as the file `x.emd`.
+    fn panel() -> LayerPanel {
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        p.know_channels(1, &info().channels);
+        p.source = Some(Arc::new(Source { id: (1, 0, 0), version: 0, info: info(), plane: Plane::new(4, 4, vec![0.0; 16]), path: PathBuf::from("x.emd"), frames: 1 }));
+        p
+    }
+
+    /// Through text, as on disk.
+    fn on_disk(j: &Json) -> Json {
+        serde_json::from_str(&j.to_string()).unwrap()
+    }
+
+    fn said(p: &LayerPanel) -> Vec<(&'static str, String, bool)> {
+        p.as_layers((1, 0)).iter().map(|l| (l.filter.id(), format!("{:?}", l.params), l.on)).collect()
     }
 
     #[test]
@@ -191,35 +148,106 @@ mod tests {
     }
 
     #[test]
-    fn layers_come_back_as_saved_or_not_at_all() {
-        let reg = Registry::builtin();
-        let info = ImageInfo { w: 64, h: 64, ..Default::default() };
-        let mut a = Layer::new(reg.get("patch_pca").unwrap(), &info);
+    fn lines_come_back_as_saved() {
+        let mut p = panel();
+        let mut a = Layer::new(p.reg.get("patch_pca").unwrap(), &info());
         a.params[1] = Value::Num(9.0);
         a.on = false;
-        let b = Layer::new(reg.get(reg.filters[0].id()).unwrap(), &info);
-        let raw = layers_json(Path::new("x.emd"), &[a.clone(), b.clone()], Some("s".into()));
-        // Through text, as on disk.
-        let raw: Json = serde_json::from_str(&raw.to_string()).unwrap();
-        let back = layers_from(&raw, &reg, &info).unwrap();
-        assert_eq!(back.len(), 2);
-        assert_eq!(back[0].filter.id(), "patch_pca");
-        assert!(!back[0].on);
-        for (x, y) in back[0].params.iter().zip(&a.params).chain(back[1].params.iter().zip(&b.params)) {
-            match (x, y) {
-                (Value::Num(p), Value::Num(q)) => assert!(p.to_bits() == q.to_bits()),
-                _ => assert_eq!(x, y),
-            }
-        }
-        // A filter that has gone, a setting more or fewer, or a value out of range: none at all.
+        p.add_row((1, 0), a);
+        p.add_row((1, 0), Layer::new(p.reg.get("gaussian").unwrap(), &info()));
+        let raw = on_disk(&p.saved_json());
+        assert_eq!(raw["file"], json!("x.emd"));
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        q.wait_for(&raw);
+        let w = q.waiting.take().unwrap();
+        assert_eq!(w.file, PathBuf::from("x.emd"));
+        assert!(q.put_back(1, &w.raw, &info().channels));
+        q.source = p.source.clone();
+        assert_eq!(said(&q), said(&p));
+        assert_eq!(said(&q)[0].0, "patch_pca");
+        assert!(!said(&q)[0].2);
+    }
+
+    #[test]
+    fn a_graph_with_a_mix_and_a_second_file_comes_back() {
+        let mut p = panel();
+        let (mut g, f) = Graph::of_file(FileSpec::Follow);
+        let other = Node::new(What::File(FileSpec::Fixed(FileId { key: 4, path: PathBuf::from("no_such_file_b.emd"), version: 2 })), Vec::new());
+        let o = other.id;
+        g.add(other);
+        let mix = {
+            let def = Boxes::builtin().get("mix").unwrap();
+            let v = def.params(&[]).into_iter().map(|d| d.default).collect();
+            Node::new(What::Box(def), v)
+        };
+        let m = mix.id;
+        g.add(mix);
+        let to = InRef { node: m, input: Mix::IN };
+        g.connect(OutRef::new(f, "A"), DataKind::Image, to).unwrap();
+        g.connect(OutRef::new(o, "B"), DataKind::Image, to).unwrap();
+        g.set_wire(to, 1, vec![Value::Num(3.0), Value::Choice(1), Value::Num(0.25), Value::Num(f64::NAN)]);
+        let mut r = Recipe::new(g);
+        r.show(Some(OutRef::new(m, Mix::RESULT)));
+        let print = r.fingerprint();
+        p.recipes.insert(1, r);
+        assert!(p.is_graph(1));
+        let raw = on_disk(&p.saved_json());
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(q.put_back(1, &raw, &info().channels));
+        assert!(q.is_graph(1));
+        let back = q.recipe(1).unwrap();
+        assert_eq!(back.fingerprint(), print);
+        // The second file has gone: its box is still there, and its wire.
+        assert!(back.graph().nodes().iter().any(|n| matches!(&n.what, What::File(FileSpec::Fixed(f)) if f.path == PathBuf::from("no_such_file_b.emd"))));
+        assert!(back.graph().wires().iter().any(|w| w.from.output == "B"));
+        assert!(back.shown().is_some());
+    }
+
+    #[test]
+    fn another_builds_record_and_the_old_list_are_not_read() {
+        let mut p = panel();
+        p.add_row((1, 0), Layer::new(p.reg.get("gaussian").unwrap(), &info()));
+        let raw = on_disk(&p.saved_json());
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        q.wait_for(&raw);
+        assert!(q.waiting.is_some());
+        let mut other = raw.clone();
+        other["build"] = json!("another-build");
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        q.wait_for(&other);
+        assert!(q.waiting.is_none());
+        other["build"] = Json::Null;
+        q.wait_for(&other);
+        assert!(q.waiting.is_none());
+        // A list as an earlier build wrote it: no filters, whatever the build.
+        let old = json!({ "build": build_stamp(), "file": "x.emd", "layers": [{ "filter": "gaussian", "on": true, "settings": [1.0] }] });
+        assert!(recipe_from(&old).is_none());
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(!q.put_back(1, &old, &info().channels));
+        assert!(q.recipe(1).is_none());
+    }
+
+    #[test]
+    fn a_setting_that_no_longer_fits_means_no_filters_at_all() {
+        let mut p = panel();
+        p.add_row((1, 0), Layer::new(p.reg.get("gaussian").unwrap(), &info()));
+        p.add_row((1, 0), Layer::new(p.reg.get("median").unwrap(), &info()));
+        let raw = on_disk(&p.saved_json());
         let mut gone = raw.clone();
-        gone["layers"][1]["filter"] = json!("no_such_filter");
-        assert!(layers_from(&gone, &reg, &info).is_none());
-        let mut short = raw.clone();
-        short["layers"][0]["settings"].as_array_mut().unwrap().pop();
-        assert!(layers_from(&short, &reg, &info).is_none());
-        let mut wide = raw.clone();
-        wide["layers"][0]["settings"][1] = json!(1e9);
-        assert!(layers_from(&wide, &reg, &info).is_none());
+        let boxes = gone["recipe"]["boxes"].as_array_mut().unwrap();
+        let at = boxes.iter().position(|b| b["id"] == json!("median")).unwrap();
+        boxes[at]["id"] = json!("no_such_filter");
+        let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        assert!(!q.put_back(1, &gone, &info().channels));
+        assert!(q.recipe(1).is_none());
+        assert!(q.put_back(1, &raw, &info().channels));
+    }
+
+    #[test]
+    fn a_file_with_no_filters_writes_nothing() {
+        let mut p = panel();
+        assert_eq!(p.saved_json(), Json::Null);
+        p.begin_list((1, 0));
+        assert_eq!(p.saved_json(), Json::Null);
     }
 }

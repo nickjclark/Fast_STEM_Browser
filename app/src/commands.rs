@@ -7,7 +7,7 @@
 
 use eframe::egui::{self, Key, Modifiers, RichText};
 
-use crate::{App, out::save_ui, style};
+use crate::{App, layout::Layout, out::save_ui, style};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Command {
@@ -26,6 +26,10 @@ pub(crate) enum Command {
     ActualPixels,
     NextChannel,
     KeepLayers,
+    GraphFace,
+    LayoutBrowse,
+    LayoutGraph,
+    LayoutGraphWindow,
     Tick,
     TickAllShown,
     UntickAll,
@@ -41,6 +45,7 @@ pub(crate) enum Command {
     NextFrame,
     Undo,
     Redo,
+    Blink,
 }
 
 /// A shortcut: the command, its keys, how they are written, and whether it works while typing
@@ -68,6 +73,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     sc(Command::Undo, Modifiers::COMMAND, Key::Z, "Ctrl+Z", false),
     sc(Command::Redo, Modifiers::COMMAND, Key::Y, "Ctrl+Y", false),
     sc(Command::TickAllShown, Modifiers::COMMAND, Key::A, "Ctrl+A", false),
+    sc(Command::GraphFace, Modifiers::COMMAND, Key::E, "Ctrl+E", false),
     sc(Command::Back, Modifiers::ALT, Key::ArrowLeft, "Alt+←", false),
     sc(Command::Back, Modifiers::NONE, Key::Backspace, "Backspace", false),
     sc(Command::Forward, Modifiers::ALT, Key::ArrowRight, "Alt+→", false),
@@ -76,6 +82,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     sc(Command::Tick, Modifiers::NONE, Key::T, "T", false),
     sc(Command::PrevFrame, Modifiers::NONE, Key::Comma, ",", false),
     sc(Command::NextFrame, Modifiers::NONE, Key::Period, ".", false),
+    sc(Command::Blink, Modifiers::NONE, Key::F, "F", false),
 ];
 
 /// Keys that aren't commands, for the shortcuts window.
@@ -109,6 +116,10 @@ impl Command {
             Command::ActualPixels => "actual pixels",
             Command::NextChannel => "the file's next channel",
             Command::KeepLayers => "keep filters when changing image",
+            Command::GraphFace => "switch the Filters between the list and the graph",
+            Command::LayoutBrowse => "the browser open, the right column at its usual width, the Filters as a list",
+            Command::LayoutGraph => "the browser folded, the right column half the window, the Filters as a graph",
+            Command::LayoutGraphWindow => "the browser open and the Filters as a list, the graph in a window of its own",
             Command::Tick => "tick or untick the image (Ctrl+click a thumbnail too), for Batch",
             Command::TickAllShown => "tick every file the browser shows (after the filter box or the metadata filter), for Batch",
             Command::UntickAll => "untick every file",
@@ -124,6 +135,7 @@ impl Command {
             Command::NextFrame => "next frame",
             Command::Undo => "undo",
             Command::Redo => "redo",
+            Command::Blink => "swap between the two compared, in Blink",
         }
     }
 
@@ -153,6 +165,10 @@ impl App {
             Command::ActualPixels => "Actual pixels",
             Command::NextChannel => "Next channel",
             Command::KeepLayers => "Keep filters when changing image",
+            Command::GraphFace => "List / Graph",
+            Command::LayoutBrowse => "Browse",
+            Command::LayoutGraph => "Graph",
+            Command::LayoutGraphWindow => "Graph in its own window",
             Command::Tick => "Tick",
             Command::TickAllShown => "Tick all shown",
             Command::UntickAll => "Untick all",
@@ -169,6 +185,7 @@ impl App {
             Command::NextFrame => "Next frame",
             Command::Undo => "Undo",
             Command::Redo => "Redo",
+            Command::Blink => "Blink",
         }
     }
 
@@ -189,7 +206,8 @@ impl App {
     /// Whether it can run now. A menu item that can't is greyed out, and its shortcut does nothing.
     pub(crate) fn can(&self, c: Command) -> bool {
         match c {
-            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers => true,
+            Command::OpenFolder | Command::OpenFile | Command::TypePath | Command::Quit | Command::Settings | Command::KeyboardShortcuts | Command::CopyDiagnostics | Command::About | Command::KeepLayers | Command::GraphFace | Command::LayoutBrowse | Command::LayoutGraph => true,
+            Command::LayoutGraphWindow => cfg!(target_os = "windows"),
             Command::Refresh => self.browser.folder.is_some(),
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
@@ -203,6 +221,7 @@ impl App {
             Command::PlayPause | Command::PrevFrame | Command::NextFrame | Command::ExportVideo => self.video_frames().is_some(),
             Command::Undo => self.can_undo(false),
             Command::Redo => self.can_undo(true),
+            Command::Blink => self.pic.cmp.mode == crate::picture::compare::ViewMode::Blink && self.pic.cmp.probe.is_some(),
         }
     }
 
@@ -223,12 +242,16 @@ impl App {
             Command::ExportPng => self.open_save(save_ui::Kind::Png),
             Command::ExportFigure => self.figure.show = true,
             Command::ExportVideo => self.open_video_out(),
-            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Quit => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
             Command::Settings => self.open_settings(),
             Command::Fit => self.zoom_fit(),
             Command::ActualPixels => self.zoom_actual(ctx.pixels_per_point()),
             Command::NextChannel => self.next_channel(),
             Command::KeepLayers => self.layers.follow.on = !self.layers.follow.on,
+            Command::GraphFace => self.layers.toggle_graph_face(),
+            Command::LayoutBrowse => self.apply_layout(Layout::Browse),
+            Command::LayoutGraph => self.apply_layout(Layout::Graph),
+            Command::LayoutGraphWindow => self.apply_layout(Layout::GraphWindow),
             Command::Tick => {
                 if let Some(p) = self.sel_entry().map(|e| e.path.clone()) {
                     self.browser.toggle_tick(p);
@@ -258,6 +281,7 @@ impl App {
             }
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
+            Command::Blink => self.pic.cmp.blink_after = !self.pic.cmp.blink_after,
         }
     }
 

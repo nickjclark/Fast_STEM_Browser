@@ -35,6 +35,10 @@ pub struct Picture {
     pub swapped: bool,
     /// Where the divider between the FFT and the image sits (Bragg), as a share of the width.
     pub beside_split: f32,
+    /// Where the Divider's line sits, as a share of the picture's width.
+    pub divide: f32,
+    /// The picture was clicked while no tool took the click: Blink swaps on it.
+    pub clicked: bool,
     /// The picture that also moves read-ahead along has been drawn this frame.
     pub primary_drawn: bool,
     /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
@@ -43,6 +47,8 @@ pub struct Picture {
     pub disp: display::Display,
     pub picker: cmap_picker::Picker,
     pub hover: Option<(usize, usize, f32)>,
+    /// The three bytes under the pointer when the picture is in colour.
+    pub hover_rgb: Option<[u8; 3]>,
     /// Which GPU drawing place each image pane has.
     pub slots: pane::PaneSlots,
     /// What each pane drew this frame, and where, for pictures of the panes.
@@ -70,11 +76,14 @@ impl Picture {
             im_small: pane::PanZoom::default(),
             swapped: false,
             beside_split: 0.5,
+            divide: 0.5,
+            clicked: false,
             primary_drawn: false,
             past_frame: None,
             disp,
             picker: Default::default(),
             hover: None,
+            hover_rgb: None,
             slots: Default::default(),
             drawn: Vec::new(),
             frame: 0,

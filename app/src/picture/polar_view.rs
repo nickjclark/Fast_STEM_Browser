@@ -263,7 +263,10 @@ impl App {
             self.draw_profiles(ui, pic, r, a, &polar, unit, m.nm_per_px.is_some(), &v, side);
         }
         self.pane_outline(ui, rect, Active::Fft);
-        self.fft_menu(&resp, Some(&m), which);
+        self.marks_right_polar(&resp, &v, pic, unit);
+        if !self.measure.took_right {
+            self.fft_menu(&resp, Some(&m), which);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1,14 +1,17 @@
 //! Filters > Keep filters when changing image. On by default, for the session, and nothing is
 //! written to disk. With it on, moving to another image gives that image copies of the layers
-//! you were just using. An image with a stack of its own keeps it. Slow layers that arrive with a
-//! copy start once the image has stayed on screen for a second, and stop if you move away first.
+//! you were just using, and moving to another file from one whose filters are a graph gives that
+//! file the graph, fitted to it. An image or file with filters of its own keeps them. Slow layers
+//! that arrive with a copy start once the image has stayed on screen for a second, and stop if
+//! you move away first.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use fsb_engine::layers::{ImageInfo, Kind, Layer, ParamDef, Stack, Unit, Value};
+use fsb_engine::graph::{BoxId, Recipe, What, carried_params};
+use fsb_engine::layers::{ImageInfo, Layer, Stack, Value};
 
 /// How long an image has to stay on screen before its layers start. A held key changes image
 /// faster than this, so it never starts work that would only be thrown away.
@@ -25,12 +28,35 @@ pub const SLOW_QUIET: Duration = Duration::from_secs(1);
 /// An image: its file key and channel.
 type ImageId = (u64, usize);
 
+/// What a file was looked at as: None for its images, else the key of the 4D scan or spectrum
+/// image its picture is made from.
+pub type Seen = Option<String>;
+
+/// A file reached while looking at a scan or spectrum image: it opens on the same one if it has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    pub to: ImageId,
+    /// The key of the scan or spectrum image left.
+    pub key: String,
+    /// Whether the file is given a graph carried from where it was left (it has none of its own).
+    pub carry: bool,
+}
+
 #[derive(Default)]
 pub struct Follow {
     /// The menu item.
     pub on: bool,
     /// The image the layers were last on.
     last: Option<(ImageId, ImageInfo)>,
+    /// Images whose filters are a graph, as the window has told it ([`Follow::mark_graph`]).
+    graphs: HashSet<ImageId>,
+    /// The file whose graph is carried on, for each kind of thing looked at, with how its image was.
+    sources: HashMap<Seen, (ImageId, ImageInfo)>,
+    /// The scan or spectrum image the file reached opens on, once its own are known.
+    opening: Option<Opening>,
+    /// How each file's graph looked when it was carried to it. One that has changed since is the
+    /// file's own.
+    graph_copies: HashMap<u64, u64>,
     /// Copies made on arrival, and how they looked then. One that has changed since is the
     /// image's own.
     copies: HashMap<ImageId, u64>,
@@ -66,72 +92,17 @@ fn fingerprint(layers: &[Layer]) -> u64 {
     h.finish()
 }
 
-/// The same setting, with an unset (NaN) value equal to itself.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
-        _ => a == b,
-    }
-}
-
-/// A length on the first image, as a value on the second: the same physical length if both are
-/// calibrated in a unit of length, otherwise the same number of pixels.
-fn carried_length(v: f64, from: &ImageInfo, to: &ImageInfo) -> f64 {
-    let pixels = v / from.px_len();
-    match (from.nm_per_px(), to.nm_per_px()) {
-        (Some(a), Some(b)) => pixels * a / b * to.px_len(),
-        _ => pixels * to.px_len(),
-    }
-}
-
-/// Within a setting's range, whole if it has to be.
-fn in_range(v: f64, min: f64, max: f64, int: bool) -> f64 {
-    let v = v.max(min).min(max.max(min));
-    if int { v.round().max(min.ceil()).min(max.max(min).floor().max(min.ceil())) } else { v }
-}
-
-/// One setting on the new image.
-fn carried_value(i: usize, from_def: &ParamDef, to_def: &ParamDef, v: &Value, from: &ImageInfo, to: &ImageInfo) -> Value {
-    // Spots picked by hand belong to the image they were picked on.
-    if matches!(to_def.kind, Kind::Points) {
-        return to_def.default.clone();
-    }
-    // A setting this image never offers, such as "all channels" on a single channel.
-    if to_def.show_if.is_some_and(|(c, allowed)| c == i && allowed.is_empty()) {
-        return to_def.default.clone();
-    }
-    // Left at the automatic value for its image: use the automatic value for this one.
-    if same(v, &from_def.default) {
-        return to_def.default.clone();
-    }
-    match (&to_def.kind, v) {
-        (Kind::Num { min, max, int, unit, .. } | Kind::Auto { min, max, int, unit, .. }, Value::Num(x)) => {
-            if x.is_nan() {
-                return Value::Num(*x);
-            }
-            let x = if matches!(unit, Unit::Length | Unit::Period) { carried_length(*x, from, to) } else { *x };
-            Value::Num(in_range(x, *min, *max, *int))
-        }
-        (Kind::Typed { min, max, .. }, Value::Num(x)) => Value::Num(x.max(*min).min(*max)),
-        (Kind::Choice(names), Value::Choice(c)) => Value::Choice((*c).min(names.len().saturating_sub(1))),
-        (Kind::Flags(names), Value::Choice(c)) => Value::Choice(*c & ((1usize << names.len()) - 1)),
-        // Weights go with the channels they were set for.
-        (Kind::Weights, Value::Weights(w)) if from.channels == to.channels && w.len() == to.channels.len().max(1) => v.clone(),
-        _ => to_def.default.clone(),
-    }
-}
-
 /// A copy of a layer for another image, with a new identity. `parked` says it was only switched
 /// off because the last image couldn't run it. The result's flag says this image can't either.
 pub fn carried_layer(l: &Layer, from: &ImageInfo, to: &ImageInfo, parked: bool) -> (Layer, bool) {
-    let (from_defs, to_defs) = (l.filter.params(from), l.filter.params(to));
     let mut out = Layer::new(l.filter.clone(), to);
-    if from_defs.len() == to_defs.len() && l.params.len() == to_defs.len() {
-        out.params = (0..to_defs.len()).map(|i| carried_value(i, &from_defs[i], &to_defs[i], &l.params[i], from, to)).collect();
+    let src = l.filter.recalibrated(&l.params, from, to);
+    if let Some(params) = carried_params(&l.filter.params(from), &l.filter.params(to), &src, from, to) {
+        out.params = params;
     }
     // The filter's own say: Mains takes this file's scan timing; Bragg's lattices wait switched
     // off until Fit snaps them onto this image's spots.
-    let unfitted = l.filter.carry(&l.params, &mut out.params, to);
+    let unfitted = l.filter.carry(&src, &mut out.params, to);
     let can_run = l.filter.available(to);
     out.on = (l.on || parked) && can_run && !unfitted;
     let parks = (l.on || parked) && !can_run;
@@ -154,9 +125,78 @@ impl Follow {
         Follow { on: true, ..Default::default() }
     }
 
-    /// The image `arrive` was last told of: the one the next image's copies are made from.
+    /// The image `arrive` was last told of.
     pub fn last_image(&self) -> Option<ImageId> {
         self.last.as_ref().map(|x| x.0)
+    }
+
+    /// What `arrive` was last told of that image.
+    pub fn last_info(&self) -> Option<&ImageInfo> {
+        self.last.as_ref().map(|x| &x.1)
+    }
+
+    /// Says whether an image's filters are a graph, before an arrival that leaves or reaches it.
+    pub fn mark_graph(&mut self, image: ImageId, graph: bool) {
+        if graph {
+            self.graphs.insert(image);
+        } else {
+            self.graphs.remove(&image);
+        }
+    }
+
+    /// The file `image` is left, looked at as `seen`: if its filters are a graph, it is the one
+    /// carried to the next file looked at as the same. Told before `arrive` moves on.
+    pub fn left_as(&mut self, image: ImageId, seen: Seen) {
+        match self.last_info().cloned().filter(|_| self.graphs.contains(&image)) {
+            Some(info) => self.sources.insert(seen, (image, info)),
+            None => self.sources.remove(&seen),
+        };
+    }
+
+    /// The graph arriving at `to` carries, if any: with the option on, that of the last file left
+    /// with a graph while looked at as `seen`, if it is another file. Its image and how it was.
+    pub fn source(&self, seen: &Seen, to: ImageId) -> Option<(ImageId, ImageInfo)> {
+        self.sources.get(seen).filter(|(from, _)| self.on && from.0 != to.0 && self.graphs.contains(from)).cloned()
+    }
+
+    /// The file reached opens on this scan or spectrum image, once it is known to have it.
+    pub fn open_on(&mut self, opening: Opening) {
+        self.opening = Some(opening);
+    }
+
+    /// What the file reached is waiting to open on.
+    pub fn opening(&self) -> Option<&Opening> {
+        self.opening.as_ref()
+    }
+
+    /// Done with, or no longer wanted.
+    pub fn opened(&mut self) {
+        self.opening = None;
+    }
+
+    /// Whether an arrival keeps the filters `to` has: a graph or lines it has made or changed,
+    /// but not a copy made on an arrival and left as it was. `recipe` is its file's; `lists` the
+    /// lists of the images of the arrival that are lines.
+    pub fn keeps_own(&self, to: ImageId, recipe: Option<&Recipe>, lists: &HashMap<ImageId, Stack>, has_run: &dyn Fn(u64) -> bool) -> bool {
+        let Some(r) = recipe.filter(|r| r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_)))) else { return false };
+        if self.graphs.contains(&to) {
+            return self.graph_copies.get(&to.0) != Some(&r.fingerprint());
+        }
+        // Lines of another channel of the file are the file's own too.
+        lists.get(&to).is_none() || keeps_own(lists.get(&to), self.copies.get(&to).copied(), has_run)
+    }
+
+    /// The boxes that are off only because the file left couldn't run them.
+    pub fn parked_boxes(&self) -> HashSet<BoxId> {
+        self.parked.iter().map(|id| BoxId(*id)).collect()
+    }
+
+    /// A file was given a graph carried to it: how it looked, the boxes switched off because it
+    /// can't run them, and the slow ones, which wait.
+    pub fn took_graph(&mut self, file: u64, print: u64, parked: &[BoxId], slow: &[BoxId]) {
+        self.graph_copies.insert(file, print);
+        self.parked.extend(parked.iter().map(|b| b.0));
+        self.not_run.extend(slow.iter().map(|b| b.0));
     }
 
     /// The image on screen has changed. With the option on, give it copies of the layers of the
@@ -174,10 +214,11 @@ impl Follow {
                 self.leaving.push(id);
             }
         }
-        if !self.on {
+        // Lines are copied onto lines: a file with a graph is neither copied onto nor from.
+        if !self.on || self.graphs.contains(&to) {
             return;
         }
-        let Some((from, from_info)) = last.filter(|x| x.0 != to) else { return };
+        let Some((from, from_info)) = last.filter(|x| x.0 != to && !self.graphs.contains(&x.0)) else { return };
         let Some(source) = stacks.get(&from).filter(|s| !s.layers.is_empty()) else { return };
         if keeps_own(stacks.get(&to), self.copies.get(&to).copied(), has_run) {
             return;
@@ -252,7 +293,7 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fsb_engine::layers::Registry;
+    use fsb_engine::layers::{Kind, Registry};
     use fsb_engine::layers::bragg::{self, OBJECTS as BRAGG_SPOTS};
     use fsb_engine::reader::ScanTiming;
 
@@ -338,7 +379,7 @@ mod tests {
         let a = image(256, Some(0.02));
         let mut b = layer("bragg", &a);
         let spot = bragg::Object::spot([0.1, 0.0], true);
-        let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
+        let lattice = bragg::Object { id: 1, ..bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true) };
         b.params[BRAGG_SPOTS] = bragg::to_value(&[spot, lattice.clone()]);
         let mut st = Stack::default();
         st.add(b);
@@ -623,7 +664,7 @@ mod tests {
     #[test]
     fn channel_weights_stay_only_on_the_same_channels() {
         let (a, same_names, other) = (channels(&["HAADF", "BF"]), channels(&["HAADF", "BF"]), channels(&["BF", "HAADF", "DF"]));
-        let mut l = layer("mix", &a);
+        let mut l = layer("channel_mix", &a);
         l.params[0] = Value::Weights(vec![0.5, 0.5]);
         assert_eq!(carried_layer(&l, &a, &same_names, false).0.params[0], Value::Weights(vec![0.5, 0.5]));
         assert_eq!(carried_layer(&l, &a, &other, false).0.params[0], Value::Weights(vec![1.0, 0.0, 0.0]));
@@ -632,13 +673,13 @@ mod tests {
     #[test]
     fn a_layer_this_image_cannot_run_is_off_and_comes_back_on_the_next_that_can() {
         let (two, one) = (channels(&["HAADF", "BF"]), channels(&["HAADF"]));
-        let l = layer("mix", &two);
+        let l = layer("channel_mix", &two);
         let (off, parks) = carried_layer(&l, &two, &one, false);
         assert!(!off.on && parks);
         let (back, parks) = carried_layer(&off, &one, &two, true);
         assert!(back.on && !parks);
         // Switched off by hand, it stays off.
-        let mut by_hand = layer("mix", &two);
+        let mut by_hand = layer("channel_mix", &two);
         by_hand.on = false;
         let (still, parks) = carried_layer(&by_hand, &two, &two, false);
         assert!(!still.on && !parks);
@@ -649,7 +690,7 @@ mod tests {
         let (mut f, mut stacks) = following();
         let (two, one) = (channels(&["HAADF", "BF"]), channels(&["HAADF"]));
         let mut st = Stack::default();
-        st.add(layer("mix", &two));
+        st.add(layer("channel_mix", &two));
         stacks.insert((1, 0), st);
         moved(&mut f, &mut stacks, &two, &one);
         let l = stacks[&(2, 0)].layers[0].clone();
@@ -701,5 +742,155 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What the window does before an arrival: says which of the two images have a graph.
+    fn arrive_at(f: &mut Follow, stacks: &mut HashMap<ImageId, Stack>, to: ImageId, info: &ImageInfo, graphs: &[ImageId]) {
+        if let Some(left) = f.last_image() {
+            f.mark_graph(left, graphs.contains(&left));
+        }
+        f.mark_graph(to, graphs.contains(&to));
+        f.arrive(stacks, to, info, Instant::now(), &never);
+    }
+
+    #[test]
+    fn lines_are_neither_copied_onto_a_graph_nor_from_one() {
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let (b, c, d) = ((1, 0), (2, 0), (3, 0));
+        let mut st = Stack::default();
+        st.add(layer("gaussian", &a));
+        stacks.insert(b, st);
+        arrive_at(&mut f, &mut stacks, b, &a, &[c]);
+        // Arriving at a file with a graph copies no lines onto it.
+        arrive_at(&mut f, &mut stacks, c, &a, &[c]);
+        assert!(!stacks.contains_key(&c));
+        // Leaving it, nothing is copied from it: the next file is given what the window carries
+        // (the graph), not lines.
+        arrive_at(&mut f, &mut stacks, d, &a, &[c]);
+        assert!(!stacks.contains_key(&d));
+    }
+
+    #[test]
+    fn nothing_changes_for_lines_when_no_graph_is_told() {
+        let (mut f, mut stacks) = following();
+        let a = image(256, Some(0.02));
+        let mut st = Stack::default();
+        st.add(layer("gaussian", &a));
+        stacks.insert((1, 0), st);
+        arrive_at(&mut f, &mut stacks, (1, 0), &a, &[]);
+        arrive_at(&mut f, &mut stacks, (2, 0), &a, &[]);
+        assert_eq!(stacks[&(2, 0)].layers.len(), 1);
+        assert!(f.source(&None, (3, 0)).is_none());
+    }
+
+    #[test]
+    fn a_graph_is_carried_only_with_the_option_on_and_to_another_file() {
+        let a = image(256, Some(0.02));
+        let mut f = Follow::new();
+        let (mut stacks, never) = (HashMap::new(), never);
+        f.mark_graph((1, 0), true);
+        f.arrive(&mut stacks, (1, 0), &a, Instant::now(), &never);
+        f.left_as((1, 0), None);
+        assert_eq!(f.source(&None, (2, 0)).map(|s| s.0), Some((1, 0)));
+        assert!(f.source(&None, (1, 3)).is_none(), "another channel of the file is no other file");
+        f.on = false;
+        assert!(f.source(&None, (2, 0)).is_none());
+    }
+
+    #[test]
+    fn what_is_carried_goes_by_what_was_looked_at() {
+        let a = image(256, Some(0.02));
+        let mut f = Follow::new();
+        let mut stacks = HashMap::new();
+        // An image file with a graph, then a 4D file with one, then an image file reached again.
+        f.mark_graph((1, 0), true);
+        f.mark_graph((2, 0), true);
+        f.arrive(&mut stacks, (1, 0), &a, Instant::now(), &never);
+        f.left_as((1, 0), None);
+        f.arrive(&mut stacks, (2, 0), &a, Instant::now(), &never);
+        f.left_as((2, 0), Some("4D scan".into()));
+        f.arrive(&mut stacks, (3, 0), &a, Instant::now(), &never);
+        assert_eq!(f.source(&None, (3, 0)).map(|s| s.0), Some((1, 0)), "an image gets the image file's");
+        assert_eq!(f.source(&Some("4D scan".into()), (3, 0)).map(|s| s.0), Some((2, 0)));
+        assert!(f.source(&Some("EELS core-loss".into()), (3, 0)).is_none(), "nothing was left looking at that");
+        // A file left that has no graph carries nothing of that kind on, and nothing of another.
+        f.mark_graph((3, 0), false);
+        f.left_as((3, 0), None);
+        assert!(f.source(&None, (4, 0)).is_none());
+        assert_eq!(f.source(&Some("4D scan".into()), (4, 0)).map(|s| s.0), Some((2, 0)));
+    }
+
+    /// A recipe with one box of this filter on the file's first channel.
+    fn recipe_with(id: &str, info: &ImageInfo) -> Recipe {
+        use fsb_engine::graph::{FileSpec, Graph, OutRef};
+        let (mut g, f) = Graph::of_file(FileSpec::Follow);
+        g.add_chain(OutRef::new(f, "HAADF"), &[layer(id, info)]);
+        Recipe::new(g)
+    }
+
+    #[test]
+    fn filters_a_file_has_are_its_own_unless_they_are_a_copy_left_as_it_was() {
+        let a = image(256, Some(0.02));
+        let mut f = Follow::new();
+        let lists = HashMap::new();
+        let to = (2, 0);
+        let bare = Recipe::new(fsb_engine::graph::Graph::of_file(fsb_engine::graph::FileSpec::Follow).0);
+        // Nothing, or a file box alone: nothing of its own.
+        assert!(!f.keeps_own(to, None, &lists, &never));
+        assert!(!f.keeps_own(to, Some(&bare), &lists, &never));
+        // Lines of another channel of the file are its own.
+        let lines = recipe_with("median", &a);
+        assert!(f.keeps_own(to, Some(&lines), &lists, &never));
+        // A graph is its own until it is one that was carried and has not been changed.
+        f.mark_graph(to, true);
+        assert!(f.keeps_own(to, Some(&lines), &lists, &never));
+        f.took_graph(2, lines.fingerprint(), &[], &[]);
+        assert!(!f.keeps_own(to, Some(&lines), &lists, &never));
+        let changed = recipe_with("gaussian", &a);
+        assert!(f.keeps_own(to, Some(&changed), &lists, &never));
+    }
+
+    #[test]
+    fn a_carried_copy_is_replaced_until_it_is_changed_and_a_file_with_filters_of_its_own_keeps_them() {
+        let a = image(256, Some(0.02));
+        let f = Follow::new();
+        let to = (2, 0);
+        let recipe = recipe_with("median", &a);
+        // Lines: a copy left as it was is replaced; changed, or run, it is kept.
+        let mut st = Stack::default();
+        st.add(layer("median", &a));
+        let mut copy = Follow::new();
+        copy.copies.insert(to, fingerprint(&st.layers));
+        let lists = HashMap::from([(to, st.clone())]);
+        assert!(!copy.keeps_own(to, Some(&recipe), &lists, &never));
+        assert!(copy.keeps_own(to, Some(&recipe), &lists, &|_| true), "run");
+        let mut edited = st.clone();
+        edited.layers[0].params[0] = Value::Num(9.0);
+        assert!(copy.keeps_own(to, Some(&recipe), &HashMap::from([(to, edited)]), &never), "changed");
+        // Lines the file made itself, with no copy on record, are kept.
+        assert!(f.keeps_own(to, Some(&recipe), &lists, &never));
+        // A graph carried to it, left as it was, is replaced; after one edit it is kept.
+        let mut g = Follow::new();
+        g.mark_graph(to, true);
+        g.took_graph(2, recipe.fingerprint(), &[], &[]);
+        assert!(!g.keeps_own(to, Some(&recipe), &HashMap::new(), &never));
+        assert!(g.keeps_own(to, Some(&recipe_with("gaussian", &a)), &HashMap::new(), &never));
+        // A graph the file had before any carry is kept.
+        let mut own = Follow::new();
+        own.mark_graph(to, true);
+        assert!(own.keeps_own(to, Some(&recipe), &HashMap::new(), &never));
+    }
+
+    #[test]
+    fn a_carried_graph_remembers_the_boxes_that_wait_and_the_ones_that_cannot_run() {
+        let a = image(256, Some(0.02));
+        let mut f = Follow::new();
+        let r = recipe_with("patch_pca", &a);
+        let slow = r.graph().nodes().iter().find(|n| matches!(n.what, What::Box(_))).unwrap().id;
+        f.took_graph(2, r.fingerprint(), &[BoxId(7)], &[slow]);
+        assert!(f.parked_boxes().contains(&BoxId(7)));
+        assert_eq!(f.row_note(7, false, false, false, false), Some("off: can't run here"));
+        assert_eq!(f.row_note(slow.0, true, true, false, false), Some("waiting"));
     }
 }

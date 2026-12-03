@@ -48,6 +48,16 @@ impl Plan {
 /// as quick. With it, the pixels to cut off around a part on screen, and the full size it is a
 /// part of.
 fn preview_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Option<Level>, usize, (usize, usize)) {
+    let found = reduced_level(req, p, plan, walk);
+    // A box behind the first ask that makes a rougher result on the quick pass has one at full size.
+    if found.0.is_none() && plan.per_ask.first().is_some_and(|outs| walk.differs(outs)) {
+        return (Some(Level::Quick), 0, (0, 0));
+    }
+    found
+}
+
+/// What [`preview_level`] gives from the image's size alone.
+fn reduced_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Option<Level>, usize, (usize, usize)) {
     let none = (None, 0, (0, 0));
     let sizes: Vec<(usize, usize)> = plan.all.iter().filter_map(|o| req.file_output(o, p.frame)).filter_map(|f| if let Shape::Image { info, .. } = f.1 { Some((info.w, info.h)) } else { None }).collect();
     let Some(&(w, h)) = sizes.iter().max_by_key(|s| s.0 * s.1) else { return none };
@@ -63,7 +73,7 @@ fn preview_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Optio
     let one_size = || {
         let mut first: Option<(usize, usize, Option<f64>)> = None;
         plan.all.iter().all(|o| match req.shape(o) {
-            Some(Shape::Image { info, .. }) => *first.get_or_insert((info.w, info.h, info.scale)) == (info.w, info.h, info.scale),
+            Some(Shape::Image { info, .. } | Shape::Colour { info }) => *first.get_or_insert((info.w, info.h, info.scale)) == (info.w, info.h, info.scale),
             _ => false,
         })
     };
@@ -104,6 +114,7 @@ fn preview_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Optio
 
 /// One thing ready to show, with its statistics as they are kept: they are copied once, into the
 /// results that go out.
+#[derive(Clone)]
 pub(super) struct Ready {
     pub(super) shown: Shown,
     pub(super) stats: Option<Arc<SideStats>>,
@@ -136,6 +147,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
             let (px, py) = (i.part.rect[0] + x, i.part.rect[1] + y);
             Data::Image(Image { data: data.into(), w, h, part: Part { rect: [px, py, px + w, py + h], step: 1 }, ..i })
         }
+        (Data::Colour(c), Some([x, y, w, h])) if x + w <= c.w && y + h <= c.h => Data::Colour(Arc::new(c.cropped(x, y, w, h))),
         (d, _) => d,
     };
     let full_level = lv == Level::Full;
@@ -144,7 +156,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
     let mut shown = Vec::new();
     for (ai, ask) in p.asks.iter().enumerate() {
         // Another branch than the first ask's, with a box that needs the full image: left out.
-        if !full_level && ai > 0 && walk.waits(&plan.per_ask[ai]) {
+        if !full_level && lv != Level::Quick && ai > 0 && walk.waits(&plan.per_ask[ai]) {
             continue;
         }
         let t = Instant::now();
@@ -166,6 +178,7 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
         // come one after another, and each would cost a shrunk copy.
         let stats = match &data {
             Ok(Data::Image(i)) => Some(stats_of(&sh.sides, i, if ai == 0 { full } else { full_level }, keep)),
+            Ok(Data::Colour(c)) => Some(stats_of(&sh.sides, &c.as_image(), if ai == 0 { full } else { full_level }, keep)),
             _ => None,
         };
         // The first ask is what the window keeps as an image of its own: a result no box changed
@@ -178,11 +191,10 @@ pub(super) fn show(sh: &Arc<Shared>, req: &Arc<Req>, pi: usize, plan: &Plan, (lv
 }
 
 /// What has gone out for a request so far: the latest for each ask, and how each box stands.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Sent {
     pub(super) shown: Vec<Ready>,
     pub(super) boxes: Vec<BoxState>,
-    pub(super) small: Vec<(OutRef, Image)>,
 }
 
 impl Sent {
@@ -196,19 +208,41 @@ impl Sent {
     }
 }
 
-fn publish(sh: &Shared, req: &Req, sent: &Sent, gen_id: u64) {
+/// What is going out for a request: what was sent, and the files being read for it.
+fn results_of(sh: &Shared, req: &Req, sent: &Sent) -> Results {
+    let ms = req.at.elapsed().as_secs_f64() * 1e3;
+    let shown = sent.shown.iter().map(|r| Shown { stats: r.stats.as_ref().map(|k| k.stats.clone()), ..r.shown.clone() }).collect();
+    let reading = sh.kept.reads.lock().unwrap().values().filter(|j| j.running && req.graph.node(j.owner).is_some()).map(|j| {
+        let (frac, what) = j.read.state();
+        Reading { node: j.owner, file: j.file.clone(), output: j.output.clone(), frac, what, totals: j.totals.clone() }
+    }).collect();
+    Results { content: req.content, shown, boxes: sent.boxes.clone(), reading, ms, at: Instant::now() }
+}
+
+fn publish(sh: &Shared, req: &Arc<Req>, sent: &Sent, gen_id: u64) {
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
-    let ms = req.at.elapsed().as_secs_f64() * 1e3;
-    let shown = sent.shown.iter().map(|r| Shown { stats: r.stats.as_ref().map(|k| k.stats.clone()), ..r.shown.clone() }).collect();
-    let results = Results { content: req.content, shown, small: sent.small.clone(), boxes: sent.boxes.clone(), ms, at: Instant::now() };
+    let results = results_of(sh, req, sent);
     // Checked again where it is written: new settings clear `out` after changing the generation.
     let mut out = sh.out.lock().unwrap();
     if sh.generation.load(Ordering::Relaxed) != gen_id {
         return;
     }
+    *sh.last.lock().unwrap() = Some((req.clone(), sent.clone(), gen_id));
     *out = Some(results);
+    drop(out);
+    (sh.wake)();
+}
+
+/// What was last published goes out again with how far the files being read have got.
+fn republish(sh: &Shared) {
+    let mut out = sh.out.lock().unwrap();
+    let Some((req, sent, gen_id)) = sh.last.lock().unwrap().clone() else { return };
+    if sh.generation.load(Ordering::Relaxed) != gen_id {
+        return;
+    }
+    *out = Some(results_of(sh, &req, &sent));
     drop(out);
     (sh.wake)();
 }
@@ -249,19 +283,26 @@ fn sync_runs(sh: &Shared, req: &Req) {
 /// Start a box that runs on Run: work out what is wired into it at full size, then run it on a
 /// thread of its own.
 fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result<(), Cancelled> {
-    let Some((node, def)) = req.boxed(id) else { return Ok(()) };
-    if !node.on || def.runs(&node.v) != Runs::OnRun || req.kind(id) != Frames::Each {
+    let Some((node, def)) = req.boxed(id) else {
+        // A file: what it was reading and was stopped or failed is read again.
+        sh.kept.restart_reads(id);
+        return Ok(());
+    };
+    if node.on && def.runs(&node.v) == Runs::Background && req.kind(id) == Frames::Each {
+        return restart_bg(sh, req, id);
+    }
+    if !node.on || def.runs(&node.v) != Runs::OnRun || !matches!(req.kind(id), Frames::Each | Frames::Series { all_at_once: true }) {
         return Ok(());
     }
     let frame = req.frame_of(id);
-    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
+    let runs = sh.kept.ran();
     // Every output of the box that anything asked for has behind it.
     let mut behind = Vec::new();
     for p in &req.pictures {
         behind.extend(Plan::of(req, p).all);
     }
-    for (o, _, _) in &req.small {
-        req.behind(o, &mut behind);
+    for (o, _) in sh.small_wanted() {
+        req.behind(&o, &mut behind);
     }
     let mut walk = Walk::new(&sh.kept, req, frame, Level::Full, stop, &runs, &behind);
     let Ok(brought) = walk.inputs(node, def, false)? else { return Ok(()) };
@@ -283,6 +324,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
         }
     }
     let home = req.homes(&home, frame);
+    let home_file = home.first().map(|h| h.0);
     let channels = walk.file_channels(id);
     let flag = Arc::new(AtomicBool::new(false));
     let (report, progress, stage) = {
@@ -298,6 +340,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             key,
             stop: flag.clone(),
             running: true,
+            queued: true,
             iterations: 0,
             latest: Vec::new(),
             complete: false,
@@ -307,18 +350,37 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             stage: stage.clone(),
             error: None,
             started: Instant::now(),
+            label: def.name().to_string(),
         });
         (report, progress, stage)
     };
     let (sh2, def, v) = (sh.clone(), def.clone(), node.v.clone());
+    let (file, label) = (home_file, def.name().to_string());
     std::thread::Builder::new()
         .name("slow layer".into())
         .spawn(move || {
             crate::background_priority(1);
             let st = Stop::flag(flag.clone());
+            // Its turn: one heavy job at a time. Stopped or replaced while it waits, it never runs.
+            let turn = sh2.queue.enter(crate::lanes::Ticket { file, quick: false, bulk: false, beside: false, label, stop: st.clone() });
+            let Ok(_turn) = turn else {
+                if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                    j.running = false;
+                    j.queued = false;
+                }
+                sh2.m.lock().unwrap().dirty = true;
+                sh2.cv.notify_all();
+                (sh2.wake)();
+                return;
+            };
+            if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                j.queued = false;
+            }
+            (sh2.wake)();
             let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Wired { data: In::One(d.clone()), v }).collect()).collect();
             let channels: &dyn Channels = channels.as_ref().map_or(&NoChannels, |c| c);
-            let job = Job { inputs: &wired, v: &v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels };
+            let (slot, room) = (sh2.kept.slot(id), |n: u64| sh2.kept.fits(n));
+            let job = Job { inputs: &wired, v: &v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels, kept: &slot, room: &room };
             // What the box hands over, into its run: unless a newer run of the box has replaced it.
             let take = |made: Made, complete: bool, only_new: bool| {
                 if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
@@ -341,7 +403,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
                 sh2.m.lock().unwrap().dirty = true;
                 sh2.cv.notify_all();
             };
-            let res = guarded(|| sh2.pool.install(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
+            let res = guarded(|| sh2.install_heavy(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
             // What it returns is its result, if that is not what it last handed over.
             let res = res.map(|made| take(made, true, true));
             if let Some(j) = sh2.kept.jobs.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
@@ -359,11 +421,252 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
     Ok(())
 }
 
-/// The small pictures of a request: each from a reduced copy where it can be.
-fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop) -> Result<Vec<(OutRef, Image)>, Cancelled> {
-    let mut made = Vec::new();
-    for (o, frame, px) in &req.small {
+/// Every box that runs in the background behind what the request asks for has a run for its
+/// name, or is stopped for the new one: a result made from what stood in is kept under its own
+/// name, so a walk may never reach the box.
+fn ensure_bg(sh: &Arc<Shared>, req: &Arc<Req>, stop: &Stop) -> Result<(), Cancelled> {
+    if sh.kept.starter.get().is_none() {
+        return Ok(());
+    }
+    let runs = sh.kept.ran();
+    let mut asked: Vec<(usize, Vec<OutRef>)> = req.pictures.iter().map(|p| (p.frame, Plan::of(req, p).all)).collect();
+    for (o, frame) in sh.small_wanted() {
+        let mut behind = Vec::new();
+        req.behind(&o, &mut behind);
+        asked.push((frame, behind));
+    }
+    for (frame, outs) in &asked {
+        let mut walk = Walk::new(&sh.kept, req, *frame, Level::Full, stop, &runs, outs);
+        for (node, def, _) in walk.boxes(outs) {
+            if def.runs(&node.v) == Runs::Background && req.kind(node.id) == Frames::Each && def.inputs().iter().all(|i| i.optional || !req.graph.wires_into(InRef { node: node.id, input: i.key }).is_empty()) {
+                walk.bg_look(node, def);
+            }
+        }
         stop.check()?;
+    }
+    Ok(())
+}
+
+/// Start the run of a box that runs in the background again, if none is running for it: for a
+/// box the user stopped, or to run it afresh.
+fn restart_bg(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId) -> Result<(), Cancelled> {
+    let Some((node, def)) = req.boxed(id) else { return Ok(()) };
+    if def.inputs().iter().any(|i| !i.optional && req.graph.wires_into(InRef { node: id, input: i.key }).is_empty()) {
+        return Ok(());
+    }
+    let frame = req.frame_of(id);
+    let runs = sh.kept.ran();
+    let key = Names::new(req, frame, Some(&runs)).base(node, def, Level::Full);
+    let start = {
+        let mut bg = sh.kept.bg.lock().unwrap();
+        if bg.get(&id).is_some_and(|e| e.running) {
+            return Ok(());
+        }
+        let last = bg.get(&id).and_then(|e| e.stand());
+        begin_bg(&mut bg, req, id, def.name().to_string(), frame, key, last)
+    };
+    start_bg(sh, start);
+    Ok(())
+}
+
+/// What a run in the background has done, as a line in the list of work going on.
+pub(super) fn bar_of(label: &str, queued: bool, progress: &AtomicU32, stage: &Mutex<Option<String>>, stop: &Arc<AtomicBool>) -> crate::task::Bar {
+    let said = stage.lock().unwrap().clone();
+    let (frac, what) = match (queued, said) {
+        (true, _) => (-1.0, format!("{label}: Waiting")),
+        (false, Some(s)) => (progress.load(Ordering::Relaxed) as f32 / 1000.0, format!("{label}: {s}")),
+        (false, None) => (progress.load(Ordering::Relaxed) as f32 / 1000.0, label.to_string()),
+    };
+    crate::task::Bar { frac, what, stop: Some(stop.clone()) }
+}
+
+/// A run of a box in the background ends: it is no longer running, stopped by the user if its
+/// stop was set and the box was not given a new name, and failed with `error` unless it was
+/// stopped before it had anything.
+fn end_bg(sh: &Shared, id: BoxId, flag: &Arc<AtomicBool>, error: Option<String>) {
+    let stale = flag.load(Ordering::Relaxed);
+    if let Some(j) = sh.kept.bg.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, flag)) {
+        j.running = false;
+        j.queued = false;
+        j.stopped = stale && !j.replaced;
+        if !(stale && j.latest.is_empty()) {
+            j.error = error;
+        }
+    }
+    sh.m.lock().unwrap().dirty = true;
+    sh.cv.notify_all();
+    (sh.wake)();
+}
+
+/// Run a box in the background on a thread of its own: its inputs at full size, then its turn,
+/// then the box. Its results go into its entry in the table as it hands them over.
+pub(super) fn start_bg(sh: &Arc<Shared>, s: BgStart) {
+    let sh2 = sh.clone();
+    std::thread::Builder::new()
+        .name("background box".into())
+        .spawn(move || {
+            crate::background_priority(1);
+            let BgStart { req, id, frame, flag, report, progress, stage, label } = s;
+            let st = Stop::flag(flag.clone());
+            let Some((node, def)) = req.boxed(id) else { return end_bg(&sh2, id, &flag, None) };
+            let runs = sh2.kept.ran();
+            let mut behind = Vec::new();
+            for i in def.inputs() {
+                for w in req.graph.wires_into(InRef { node: id, input: i.key }) {
+                    req.behind(&w.from, &mut behind);
+                }
+            }
+            let home_file = req.homes(&behind, frame).first().map(|h| h.0);
+            // What is wired into it, at full size. Not there yet (an input that runs in the
+            // background too): it ends, and starts again when its name has changed with that one.
+            let (brought, channels) = {
+                let mut walk = Walk::bare(&sh2.kept, &req, frame, Level::Full, &st, &runs, &behind);
+                let got = walk.inputs(node, def, false);
+                let channels = walk.file_channels(id);
+                match got {
+                    Ok(Ok(b)) => (b.into_iter().map(|wires| wires.into_iter().filter_map(|(b, v)| if let Brought::One(d) = b { Some((d, v)) } else { None }).collect()).collect::<Vec<Vec<(Data, Params)>>>(), channels),
+                    _ => return end_bg(&sh2, id, &flag, None),
+                }
+            };
+            let feeds: Vec<Vec<Feed>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Feed { shape: shape_of(d), v: v.clone() }).collect()).collect();
+            let outs: Vec<String> = def.outputs(&node.v, &feeds).into_iter().map(|d| d.key).collect();
+            let wanted = vec![true; outs.len()];
+            // Its turn: one heavy job at a time. Stopped or replaced while it waits, it never runs.
+            let turn = sh2.queue.enter(crate::lanes::Ticket { file: home_file, quick: false, bulk: false, beside: false, label, stop: st.clone() });
+            let Ok(_turn) = turn else { return end_bg(&sh2, id, &flag, None) };
+            if let Some(j) = sh2.kept.bg.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                j.queued = false;
+            }
+            (sh2.wake)();
+            let wired: Vec<Vec<Wired>> = brought.iter().map(|wires| wires.iter().map(|(d, v)| Wired { data: In::One(d.clone()), v }).collect()).collect();
+            let channels: &dyn Channels = channels.as_ref().map_or(&NoChannels, |c| c);
+            let (slot, room) = (sh2.kept.slot(id), |n: u64| sh2.kept.fits(n));
+            let job = Job { inputs: &wired, v: &node.v, wanted: &wanted, pass: Pass::Full, frame: 0, stop: &st, progress: &progress, note: &stage, slow: Some(&report), channels, kept: &slot, room: &room };
+            // What the box hands over, into its entry: unless a newer run has replaced it.
+            let take = |made: Made, complete: bool, only_new: bool| {
+                if let Some(j) = sh2.kept.bg.lock().unwrap().get_mut(&id).filter(|j| Arc::ptr_eq(&j.stop, &flag)) {
+                    let mut any = false;
+                    for (k, d) in outs.iter().zip(made) {
+                        let Some(d) = d else { continue };
+                        match j.latest.iter_mut().find(|l| l.0 == *k) {
+                            Some(l) if only_new && same_data(&l.1, &d) => continue,
+                            Some(l) => l.1 = d,
+                            None => j.latest.push((k.clone(), d)),
+                        }
+                        any = true;
+                    }
+                    if any {
+                        j.complete = complete;
+                        j.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                sh2.m.lock().unwrap().dirty = true;
+                sh2.cv.notify_all();
+                (sh2.wake)();
+            };
+            let res = guarded(|| sh2.install_heavy(|| def.run(&job, &mut |made, quality| take(made, quality == Quality::Complete, false))));
+            // What it returns is its result, if that is not what it last handed over.
+            let res = res.map(|made| take(made, true, true));
+            end_bg(&sh2, id, &flag, if let Err(FilterError::Msg(m)) = res { Some(m) } else { None });
+        })
+        .unwrap();
+}
+
+/// What a file's scan or spectrum image is as the file's own `Files` gives it.
+pub(super) fn read_data(files: &dyn Files, file: &FileId, output: &str, kind: DataKind, read: &Read) -> Result<Data, String> {
+    let run = std::panic::AssertUnwindSafe(|| match kind {
+        DataKind::FourD => files.scan(file, output, read).map(Data::FourD),
+        DataKind::SpectrumImage => files.spectrum_image(file, output, read).map(Data::SpectrumImage),
+        _ => Err("Not a scan or a spectrum image".to_string()),
+    });
+    std::panic::catch_unwind(run).unwrap_or_else(|_| Err("The file could not be read".into()))
+}
+
+/// How often a scan's totals so far go out.
+const TOTALS_EVERY: Duration = Duration::from_millis(250);
+
+/// The totals of the patterns read so far, as an image of the scan.
+fn totals_image(totals: Vec<f32>, scan: [usize; 2], step: &Option<(f64, String)>) -> Option<Image> {
+    let (h, w) = (scan[0], scan[1]);
+    (totals.len() == w * h && w * h > 0).then(|| {
+        let info = ImageInfo { w, h, scale: step.as_ref().map(|s| s.0), unit: step.as_ref().map_or_else(String::new, |s| s.1.clone()), ..Default::default() };
+        Image { data: totals.into(), w, h, frames: 1, part: Part::whole(w, h, 1), info: Arc::new(info), values: Values::counts() }
+    })
+}
+
+/// Read a file's scan or spectrum image on a thread of its own, with its totals going out every
+/// 250 ms. Its result goes into the second store for the file output, unless the output has left
+/// the graph.
+pub(super) fn start_read(sh: &Arc<Shared>, s: ReadStart) {
+    let sh2 = sh.clone();
+    std::thread::Builder::new()
+        .name("reading file".into())
+        .spawn(move || {
+            crate::background_priority(1);
+            let ReadStart { req, name, owner, file, output, kind, read, scan, step } = s;
+            let done = Arc::new(AtomicBool::new(false));
+            let ticker = {
+                let (sh3, read, done, step) = (sh2.clone(), read.clone(), done.clone(), step.clone());
+                std::thread::Builder::new().name("reading file totals".into()).spawn(move || {
+                    let mut last = Instant::now();
+                    while !done.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(10));
+                        if last.elapsed() < TOTALS_EVERY {
+                            continue;
+                        }
+                        last = Instant::now();
+                        let totals = read.totals().and_then(|t| totals_image(t, scan, &step));
+                        if done.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if let Some(j) = sh3.kept.reads.lock().unwrap().get_mut(&name).filter(|j| Arc::ptr_eq(&j.read, &read)) {
+                            j.totals = totals;
+                        }
+                        republish(&sh3);
+                    }
+                })
+            };
+            let res = sh2.install_heavy(|| read_data(&*req.files, &file, &output, kind, &read));
+            done.store(true, Ordering::Relaxed);
+            if let Ok(t) = ticker {
+                let _ = t.join();
+            }
+            let stale = read.flag().load(Ordering::Relaxed);
+            {
+                let mut reads = sh2.kept.reads.lock().unwrap();
+                if let Some(j) = reads.get_mut(&name).filter(|j| Arc::ptr_eq(&j.read, &read)) {
+                    j.running = false;
+                    j.totals = None;
+                    match res {
+                        Ok(d) if !stale => sh2.kept.cache.lock().unwrap().put(name, d, owner),
+                        Ok(_) => j.stopped = true,
+                        Err(_) if stale => j.stopped = true,
+                        Err(m) => j.error = Some(m),
+                    }
+                }
+            }
+            sh2.m.lock().unwrap().dirty = true;
+            sh2.cv.notify_all();
+            (sh2.wake)();
+        })
+        .unwrap();
+}
+
+/// The small pictures of a request, one by one: each from a reduced copy where it can be. Between
+/// pictures it waits while the picture's worker has anything in hand, and what is made so far goes
+/// out after each.
+fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, stop: &Stop, gen_id: u64) -> Result<(), Cancelled> {
+    let mut made = Vec::new();
+    let mut made_colour = Vec::new();
+    for (o, frame, px) in &req.small {
+        loop {
+            stop.check()?;
+            if !sh.picture_waits() {
+                break;
+            }
+            let st = sh.small.lock().unwrap();
+            drop(sh.small_cv.wait_timeout(st, Duration::from_millis(20)).unwrap());
+        }
         let px = (*px).max(1) as usize;
         let mut behind = Vec::new();
         req.behind(o, &mut behind);
@@ -371,17 +674,67 @@ fn small_pictures(sh: &Arc<Shared>, req: &Arc<Req>, runs: &HashMap<BoxId, Ran>, 
         let k = across.div_ceil(px);
         let reduced = k >= 2 && !Walk::new(&sh.kept, req, *frame, Level::Full, stop, runs, &behind).waits(&behind);
         let lv = if reduced { Level::Reduced(k as u32) } else { Level::Full };
-        let Ok(Data::Image(i)) = Walk::new(&sh.kept, req, *frame, lv, stop, runs, &behind).get(o)? else { continue };
-        let k = i.w.max(i.h).div_ceil(px);
-        let Data::Image(i) = (if k >= 2 { derive(&Data::Image(i), Level::Reduced(k as u32)) } else { own(Data::Image(i)) }) else { continue };
-        made.push((o.clone(), i));
+        let got = Walk::new(&sh.kept, req, *frame, lv, stop, runs, &behind).get(o)?;
+        let name = Names::new(req, *frame, Some(runs)).name(o, Level::Full);
+        match got {
+            Ok(Data::Image(i)) => {
+                let k = i.w.max(i.h).div_ceil(px);
+                let Data::Image(i) = (if k >= 2 { derive(&Data::Image(i), Level::Reduced(k as u32)) } else { own(Data::Image(i)) }) else { continue };
+                made.push((o.clone(), name, i));
+            }
+            Ok(Data::Colour(c)) => {
+                let k = c.w.max(c.h).div_ceil(px);
+                made_colour.push((o.clone(), name, if k >= 2 { Arc::new(c.reduced(k)) } else { c }));
+            }
+            _ => continue,
+        }
+        let mut out = sh.small_out.lock().unwrap();
+        if sh.small_gen.load(Ordering::Relaxed) != gen_id {
+            return Err(Cancelled);
+        }
+        *out = Some(made.clone());
+        *sh.small_colour_out.lock().unwrap() = Some(made_colour.clone());
+        drop(out);
+        (sh.wake)();
     }
-    Ok(made)
+    Ok(())
+}
+
+/// The thread that makes small pictures, in the idle lane: it starts again whenever the small
+/// request changes.
+pub(super) fn small_worker(sh: Arc<Shared>) {
+    crate::background_priority(2);
+    loop {
+        let (req, gen_id) = {
+            let mut st = sh.small.lock().unwrap();
+            loop {
+                if st.quit {
+                    return;
+                }
+                if st.dirty {
+                    st.dirty = false;
+                    break (st.req.clone(), sh.small_gen.load(Ordering::Relaxed));
+                }
+                st = sh.small_cv.wait(st).unwrap();
+            }
+        };
+        let Some(req) = req else { continue };
+        let stop = Stop::generation(sh.small_gen.clone(), gen_id);
+        let (s2, r2) = (sh.clone(), req.clone());
+        let work = std::panic::AssertUnwindSafe(|| {
+            let runs = s2.kept.ran();
+            let _ = s2.install_idle(|| small_pictures(&s2, &r2, &runs, &stop, gen_id));
+        });
+        // A crash in one box leaves its picture out: the full result shows it.
+        let _ = std::panic::catch_unwind(work);
+    }
 }
 
 pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<BoxId>) -> Result<(), Cancelled> {
     let stop = Stop::generation(sh.generation.clone(), gen_id);
     sync_runs(sh, req);
+    sh.kept.sweep_bg(req);
+    sh.kept.sweep(req);
     for (n, id) in starts.iter().enumerate() {
         if start_run(sh, req, *id, &stop).is_err() {
             // Overtaken by a newer request: start it from that one.
@@ -391,12 +744,14 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
             return Err(Cancelled);
         }
     }
-    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
+    ensure_bg(sh, req, &stop)?;
+    let runs = sh.kept.ran();
     let plans: Vec<Plan> = req.pictures.iter().map(|p| Plan::of(req, p)).collect();
     let mut sent = Sent::default();
     // The pictures still to work out at full size, and whether any had a quick result first.
     let mut left = Vec::new();
     let mut quick = false;
+    let mut differing = false;
     for (pi, plan) in plans.iter().enumerate() {
         let p = &req.pictures[pi];
         let mut walk = Walk::new(&sh.kept, req, p.frame, Level::Full, &stop, &runs, &plan.all);
@@ -406,7 +761,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
             None => continue,
         };
         let top = walk.names.stored(lead, Level::Full);
-        if sh.kept.cache.lock().unwrap().map.contains_key(&top) {
+        if sh.kept.cache.lock().unwrap().has(top) {
             if let Some(part) = show(sh, req, pi, plan, (Level::Full, 0, (0, 0)), &runs, &stop, true)? {
                 sent.take(pi, plan, part);
                 publish(sh, req, &sent, gen_id);
@@ -417,6 +772,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
         let (level, margin, whole) = preview_level(req, p, plan, &mut walk);
         if let Some(level) = level {
             quick = true;
+            differing |= plan.per_ask.first().is_some_and(|outs| walk.differs(outs));
             if let Some(part) = show(sh, req, pi, plan, (level, margin, whole), &runs, &stop, false)? {
                 sent.take(pi, plan, part);
                 publish(sh, req, &sent, gen_id);
@@ -426,9 +782,10 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
     if quick {
         // Wait for the settings to stop changing before the full-size work.
         let t = Instant::now();
+        let wait = if differing { SETTLE_DIFFERING } else { SETTLE };
         let mut st = sh.m.lock().unwrap();
-        while !st.settled && !st.quit && t.elapsed() < SETTLE && !stop.stale() {
-            let left = SETTLE.saturating_sub(t.elapsed());
+        while !st.settled && !st.quit && t.elapsed() < wait && !stop.stale() {
+            let left = wait.saturating_sub(t.elapsed());
             st = sh.cv.wait_timeout(st, left).unwrap().0;
         }
         drop(st);
@@ -448,10 +805,6 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
             }
         }
     }
-    if !req.small.is_empty() {
-        sent.small = small_pictures(sh, req, &runs, &stop)?;
-        publish(sh, req, &sent, gen_id);
-    }
     Ok(())
 }
 
@@ -459,7 +812,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
 /// that the view doesn't stay on "working".
 fn show_after_crash(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64) {
     sh.busy_full.store(false, Ordering::Relaxed);
-    let runs = snapshot(&sh.kept.jobs.lock().unwrap());
+    let runs = sh.kept.ran();
     let mut sent = Sent::default();
     for (pi, p) in req.pictures.iter().enumerate() {
         let mut names = Names::new(req, p.frame, Some(&runs));
@@ -485,19 +838,25 @@ pub(super) fn worker(sh: Arc<Shared>) {
                 }
                 if st.dirty {
                     st.dirty = false;
+                    sh.picture_busy.store(true, Ordering::Relaxed);
                     break (st.req.clone(), sh.generation.load(Ordering::Relaxed), std::mem::take(&mut st.start));
                 }
                 st = sh.cv.wait(st).unwrap();
             }
         };
-        let Some(req) = req else { continue };
+        let Some(req) = req else {
+            sh.picture_busy.store(false, Ordering::Relaxed);
+            continue;
+        };
         let (s2, r2) = (sh.clone(), req.clone());
         let work = std::panic::AssertUnwindSafe(|| {
-            let _ = sh.pool.install(move || run(&s2, &r2, gen_id, starts));
+            let _ = sh.install(move || run(&s2, &r2, gen_id, starts));
         });
         if std::panic::catch_unwind(work).is_err() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| show_after_crash(&sh, &req, gen_id)));
         }
+        sh.picture_busy.store(false, Ordering::Relaxed);
+        sh.small_cv.notify_all();
     }
 }
 

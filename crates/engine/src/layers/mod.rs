@@ -90,8 +90,11 @@ pub struct Outputs {
     /// The choice setting that picks which output the layer gives.
     pub setting: usize,
     /// Each output: its choice, what is added to the file name for it (nothing for the first,
-    /// which keeps the name chosen), and its name.
-    pub each: Vec<(usize, String, String)>,
+    /// which keeps the name chosen), its name, and its key on a box (empty: the ending without
+    /// its underscore, and `result` for no ending).
+    pub each: Vec<(usize, String, String, String)>,
+    /// Save's "Each output" saves a file for each of them.
+    pub save_each: bool,
 }
 
 /// The finest spacing of a lattice given by its reciprocal basis, in pixels, if it has one.
@@ -163,10 +166,10 @@ pub fn links_due(layers: &[Layer], map: MapLevels) -> Vec<(usize, usize, Value)>
     out
 }
 
-/// The last layer switched on whose results can be saved one file each ([`Filter::outputs`]):
-/// its place in `layers`, and its outputs.
+/// The last layer switched on whose results are saved one file each ([`Filter::outputs`] with
+/// `save_each`): its place in `layers`, and its outputs.
 pub fn outputs_of(layers: &[Layer]) -> Option<(usize, Outputs)> {
-    layers.iter().enumerate().rev().filter(|(_, l)| l.on).find_map(|(i, l)| l.filter.outputs(&l.params).map(|o| (i, o)))
+    layers.iter().enumerate().rev().filter(|(_, l)| l.on).find_map(|(i, l)| l.filter.outputs(&l.params).filter(|o| o.save_each).map(|o| (i, o)))
 }
 
 /// A single-channel float image, shared without copying.
@@ -309,6 +312,15 @@ impl ImageInfo {
     pub fn calibrated(&self) -> bool {
         self.scale.is_some_and(|s| s > 0.0 && s.is_finite())
     }
+    /// What a frequency in cycles per pixel of this image is on `to`, for the same physical
+    /// frequency: the ratio of the pixel sizes if both are calibrated in a unit of length,
+    /// otherwise 1 (the same cycles per pixel).
+    pub fn freq_ratio_to(&self, to: &ImageInfo) -> f64 {
+        match (self.nm_per_px(), to.nm_per_px()) {
+            (Some(a), Some(b)) => b / a,
+            _ => 1.0,
+        }
+    }
     /// Nanometres per pixel, if the image is calibrated in a length unit.
     pub fn nm_per_px(&self) -> Option<f64> {
         let f = crate::nm_per_unit(&self.unit)?;
@@ -393,6 +405,8 @@ pub enum Unit {
     Length,
     /// A length shown as a period and a spatial frequency.
     Period,
+    /// A plain number with this written after it (kV, mrad, nm).
+    Text(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -578,6 +592,12 @@ pub trait Filter: Send + Sync {
     fn renumbers(&self) -> Option<usize> {
         None
     }
+    /// Its settings, made for another image when they are in pixel units (frequencies in cycles
+    /// per pixel, radii in FFT bins): the same physical spacings and sizes there. Applied to the
+    /// settings it had before [`Filter::carry`] and the rest of the carrying.
+    fn recalibrated(&self, v: &Params, _from: &ImageInfo, _to: &ImageInfo) -> Params {
+        v.clone()
+    }
     /// Its settings when its layer is copied to another image (Filters › Keep filters when
     /// changing image): `from` are the settings it had, `to` what was carried over, which this
     /// may change. Returns true when the copy must wait switched off until the user acts.
@@ -587,9 +607,15 @@ pub trait Filter: Send + Sync {
     /// Settings stored by an earlier version (a saved file's record of its filters, a remembered
     /// list), made into what they mean now.
     fn upgrade(&self, _v: &mut Params) {}
-    /// With these settings, results it can save one file each ("Each output" when saving).
+    /// With these settings, the outputs it has: a box of the graph has one for each, and with
+    /// `save_each` Save's "Each output" saves a file for each.
     fn outputs(&self, _v: &Params) -> Option<Outputs> {
         None
+    }
+    /// How many settings at the end a list saved by an earlier version may lack: they come back
+    /// at their defaults.
+    fn added_settings(&self) -> usize {
+        0
     }
     /// It is added from a view of its own rather than straight from the Add menu (Noise2Void is
     /// trained there first). Its menu item opens that view.
@@ -647,6 +673,27 @@ pub trait Filter: Send + Sync {
     /// With these settings its output is a different quantity from its input (edges, entropy, or
     /// what was removed), so a comparison gives before and after their own contrast.
     fn output_is_other_quantity(&self, _v: &Params) -> bool {
+        false
+    }
+    /// What its box calls its Removed output: the engine makes it as its input less its result.
+    fn removed_name(&self) -> &'static str {
+        "Removed"
+    }
+    /// With these settings its row in a Filters list shows what was removed: the row then leaves
+    /// by the box's Removed, and the box itself always works out the corrected image
+    /// ([`Filter::as_box_settings`]).
+    fn leaves_by_removed(&self, _v: &Params) -> bool {
+        false
+    }
+    /// The settings its box runs with: a filter whose own choice of what to show is the engine's
+    /// Removed sets that choice to its result.
+    fn as_box_settings(&self, _v: &mut Params) {}
+    /// What its box calls its first input.
+    fn input_name(&self) -> &'static str {
+        "Image"
+    }
+    /// Its box has no Removed output (a blend, a mask, local contrast).
+    fn no_removed(&self) -> bool {
         false
     }
     /// A plot of the filter's response, if it has one.
@@ -711,6 +758,13 @@ pub trait Filter: Send + Sync {
     fn available(&self, _info: &ImageInfo) -> bool {
         true
     }
+    /// Whether the Filters menu and the Add menu list it. A filter that is not offered still runs
+    /// where an older list holds it.
+    fn offered(&self) -> bool {
+        true
+    }
+    /// Drops what the filter holds from earlier runs, so that a timed run does all its work again.
+    fn forget_kept(&self) {}
     /// A slow layer: it runs in the background only when asked to, through [`Filter::iterate`].
     fn slow(&self) -> bool {
         false
@@ -742,8 +796,9 @@ pub struct Registry {
     pub filters: Vec<Arc<dyn Filter>>,
 }
 
-/// Filters that had another name: the old name, the filter now, and its Method then.
-const OLD_NAMES: &[(&str, &str, usize)] = &[("wiener", "fourier_noise", 0), ("absf", "fourier_noise", 1)];
+/// Filters that had another name: the old name, the filter now, and its Method then, if it had
+/// one.
+const OLD_NAMES: &[(&str, &str, Option<usize>)] = &[("wiener", "fourier_noise", Some(0)), ("absf", "fourier_noise", Some(1)), ("mix", "channel_mix", None)];
 
 impl Registry {
     /// Every built-in filter, in Add-menu order. A new filter is one more line here.
@@ -787,16 +842,16 @@ impl Registry {
             return Some((f, Vec::new()));
         }
         let &(_, id, choice) = OLD_NAMES.iter().find(|o| o.0 == name)?;
-        Some((self.get(id)?, vec![(filters::FOURIER_METHOD, Value::Choice(choice))]))
+        Some((self.get(id)?, choice.map(|c| vec![(filters::FOURIER_METHOD, Value::Choice(c))]).unwrap_or_default()))
     }
     /// The id a filter has now, for an id or an older name.
     pub fn id_now(name: &str) -> &str {
         OLD_NAMES.iter().find(|o| o.0 == name).map_or(name, |o| o.1)
     }
-    /// The filters under their menu headings, in the order the headings first appear.
+    /// The filters the menus offer ([`Filter::offered`]) under their headings, in the order the headings first appear.
     pub fn grouped(&self) -> Vec<(&'static str, Vec<Arc<dyn Filter>>)> {
         let mut out: Vec<(&'static str, Vec<Arc<dyn Filter>>)> = Vec::new();
-        for f in &self.filters {
+        for f in self.filters.iter().filter(|f| f.offered()) {
             match out.iter_mut().find(|g| g.0 == f.group()) {
                 Some(g) => g.1.push(f.clone()),
                 None => out.push((f.group(), vec![f.clone()])),
@@ -976,7 +1031,7 @@ mod tests {
 
     #[test]
     fn a_bragg_layer_carried_to_another_image_keeps_its_lattices_and_waits() {
-        let lattice = bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true);
+        let lattice = bragg::Object { id: 4, ..bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true) };
         let b = bragg_with(&[bragg::Object::spot([0.1, 0.0], true), lattice.clone()]);
         let mut to = layer("bragg").params;
         assert!(b.filter.carry(&b.params, &mut to, &info()));
@@ -992,12 +1047,61 @@ mod tests {
         assert_eq!(to, vec![Value::Num(3.0)]);
     }
 
+    fn calibrated(w: usize, nm: f64) -> ImageInfo {
+        ImageInfo { w, h: w, scale: Some(nm), unit: "nm".into(), ..Default::default() }
+    }
+
+    /// A layer carried as the window and the graph carry it.
+    fn carried_across(l: &Layer, from: &ImageInfo, to: &ImageInfo) -> Params {
+        let src = l.filter.recalibrated(&l.params, from, to);
+        let mut out = crate::graph::carried_params(&l.filter.params(from), &l.filter.params(to), &src, from, to).unwrap();
+        l.filter.carry(&src, &mut out, to);
+        out
+    }
+
+    #[test]
+    fn carried_lattices_apertures_and_spots_keep_their_physical_size() {
+        let (a, b) = (calibrated(64, 0.1), calibrated(128, 0.2));
+        let mut lattice = bragg::Object { id: 4, radius: 6.0, ..bragg::Object::lattice(LatticeKind::Hexagonal, [[0.2, 0.0], [0.1, 0.17]], 2, true) };
+        lattice.leave_out(1, 0);
+        let mut l = bragg_with(&[lattice.clone()]);
+        l.params[bragg::RADIUS] = Value::Num(8.0);
+        let to = carried_across(&l, &a, &b);
+        let got = bragg::objects(&to[bragg::OBJECTS]);
+        assert_eq!(got.len(), 1);
+        // Twice the pixel size: twice the cycles per pixel, the same 1/nm.
+        assert!((got[0].g[0][0] / 0.2 - 2.0).abs() < 1e-12 && (got[0].g[1][1] / 0.17 - 2.0).abs() < 1e-12);
+        assert_eq!((got[0].id, got[0].order, got[0].left_out.clone()), (4, 2, lattice.left_out.clone()));
+        // The aperture is the same distance in 1/nm: bins follow the FFT's length and the pixel.
+        let nm = |r: f64, w: usize, px: f64| r / (w as f64 * px);
+        assert!((nm(got[0].radius, 128, 0.2) - nm(6.0, 64, 0.1)).abs() < 1e-12);
+        assert!((nm(to[bragg::RADIUS].num(), 128, 0.2) - nm(8.0, 64, 0.1)).abs() < 1e-12);
+        // The shared Aperture left at its default stays at its default.
+        let mut d = bragg_with(&[lattice.clone()]);
+        d.params[bragg::RADIUS] = layer("bragg").params[bragg::RADIUS].clone();
+        assert_eq!(carried_across(&d, &a, &b)[bragg::RADIUS], layer("bragg").params[bragg::RADIUS]);
+        // Strain's two spots.
+        let mut g = layer("gpa");
+        g.params[gpa::SPOTS] = gpa::spots_value([[0.2, 0.0], [0.0, 0.1]]);
+        let to = carried_across(&g, &a, &b);
+        assert_eq!(gpa::spots(&to), Some([[0.4, 0.0], [0.0, 0.2]]));
+        // An image without a calibration carries by pixels, whatever the other's pixel size.
+        let plain = ImageInfo { w: 64, h: 64, ..Default::default() };
+        assert_eq!(gpa::spots(&carried_across(&g, &plain, &b)), Some([[0.2, 0.0], [0.0, 0.1]]));
+        let kept = bragg::objects(&carried_across(&l, &plain, &b)[bragg::OBJECTS]);
+        assert_eq!((kept[0].g, kept[0].radius), (lattice.g, 12.0));
+        // The same pixel size and size: nothing changes.
+        assert_eq!(carried_across(&l, &a, &a)[bragg::RADIUS], Value::Num(8.0));
+        assert_eq!(bragg::objects(&carried_across(&l, &a, &a)[bragg::OBJECTS]), vec![lattice]);
+    }
+
     #[test]
     fn only_patch_pca_renumbers_and_only_noise2void_is_added_from_a_view() {
         for f in &Registry::builtin().filters {
             assert_eq!(f.renumbers(), (f.id() == "patch_pca").then_some(pca_layer::LEAVE_OUT_PARAM), "{}", f.id());
             assert_eq!(f.added_from_view(), f.id() == "noise2void", "{}", f.id());
-            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()), None, "{}: no outputs of its own by default", f.id());
+            // Strain's eight maps are always there; Bragg's lattices come as they are drawn.
+            assert_eq!(f.outputs(&f.params(&info()).into_iter().map(|d| d.default).collect()).filter(|o| o.save_each).map(|o| o.each.len()), (f.id() == "gpa").then_some(8), "{}: no outputs to save one file each by default", f.id());
         }
         assert_eq!(Value::Weights(vec![2.0, 0.0, 3.6, -1.0]).numbers(), vec![2, 4]);
     }

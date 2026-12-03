@@ -95,6 +95,9 @@ pub struct Signal<'a> {
     pub original_metadata: Meta,
     /// The layer stack, if any.
     pub recipe: Option<crate::Recipe>,
+    /// The graph that made the image, as JSON, where it is not a plain line of layers (which the
+    /// `recipe` holds). A signal has one or the other.
+    pub graph: Option<serde_json::Value>,
 }
 
 impl<'a> Signal<'a> {
@@ -102,7 +105,7 @@ impl<'a> Signal<'a> {
         Signal {
             title: title.into(), pixel_type, shape, axes, source,
             signal_type: String::new(), quantity: "Intensity".into(),
-            metadata: Meta::map(), original_metadata: Meta::map(), recipe: None,
+            metadata: Meta::map(), original_metadata: Meta::map(), recipe: None, graph: None,
         }
     }
 

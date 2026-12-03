@@ -127,6 +127,17 @@ fn check_all_frames(chunked: bool, name: &str) {
 }
 
 #[test]
+fn a_save_of_a_line_records_its_list_of_filters() {
+    let d = folder("record");
+    let file = d.join("in.emd");
+    write_emd(&file, 2, false);
+    let r = request(&file, &d.join("with.hspy"), 2, Format::Hspy, None);
+    run(&r).unwrap();
+    assert_eq!(fsb_save::read_recipes(&d.join("with.hspy")).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_processed_save_covers_frames_beyond_those_in_memory() {
     check_all_frames(false, "plain");
     // A processed save covers frames beyond those in memory when chunked.
@@ -270,6 +281,7 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         files: Arc::new(fsb_engine::graph::OnDisk::new()),
         following: None,
         finished: vec![None],
+        held: Vec::new(),
         total_frames: 1,
         shows_processed: true,
         look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
@@ -278,6 +290,8 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
         threads: 2,
         made: None,
         pixel_size: None,
+        line_end: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        choices: Vec::new(),
         own_type: "uint16".into(),
     };
     c.set_list(&[layer]);

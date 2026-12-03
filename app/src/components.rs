@@ -46,6 +46,7 @@ pub(crate) fn scree_plot(ui: &mut egui::Ui, p: &Pal, scree: &[f64], used: usize,
 /// The components' pictures in a row across `rect`, scrolling left and right, each with its
 /// number and share (a fraction): the one `shown` outlined, the first `marked` (those used)
 /// outlined thinly in the accent colour. The one clicked, if one was.
+#[allow(dead_code)]
 pub(crate) fn strip(ui: &mut egui::Ui, rect: Rect, p: &Pal, id: &str, tex: &[egui::TextureHandle], share: &[f64], shown: Option<usize>, marked: usize) -> Option<usize> {
     let side = (rect.height() - 22.0).max(24.0);
     let mut clicked = None;

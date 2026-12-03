@@ -3,7 +3,7 @@
 mod list_engine;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -66,9 +66,44 @@ impl Filter for Slowish {
     }
 }
 
-/// A fake slow layer standing in for patch-PCA or Noise2Void: each iteration adds 1.
+/// Permits a test hands out, one per result a `FakeSlow` makes. The test lets one go and waits for that result, so no clock decides the order.
+#[derive(Clone, Default)]
+struct Gate(Arc<(Mutex<usize>, Condvar)>);
+
+impl Gate {
+    /// Lets `n` more results through.
+    fn open(&self, n: usize) {
+        *self.0 .0.lock().unwrap() += n;
+        self.0 .1.notify_all();
+    }
+    /// Permits not yet taken.
+    fn left(&self) -> usize {
+        *self.0 .0.lock().unwrap()
+    }
+    /// Takes one permit, waiting for it; a stop ends the wait.
+    fn take(&self, cx: &Cx) -> Result<(), FilterError> {
+        let mut n = self.0 .0.lock().unwrap();
+        while *n == 0 {
+            cx.stop.check()?;
+            n = self.0 .1.wait_timeout(n, Duration::from_millis(5)).unwrap().0;
+        }
+        *n -= 1;
+        Ok(())
+    }
+}
+
+/// Waits until `cond` holds. The limit is only a way out of a hang; the panic names what was waited for.
+fn until(what: &str, mut cond: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !cond() {
+        assert!(t.elapsed() < Duration::from_secs(120), "gave up waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A fake slow layer standing in for patch-PCA or Noise2Void: each iteration adds 1. It makes a result only when the test has given its `gate` a permit.
 struct FakeSlow {
-    per_iter: Duration,
+    gate: Gate,
     max: usize,
 }
 
@@ -97,7 +132,7 @@ impl Filter for FakeSlow {
     fn iterate(&self, p: &Plane, _: &Params, cx: &Cx, emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
         let mut cur = p.data.to_vec();
         for _ in 0..self.max {
-            std::thread::sleep(self.per_iter);
+            self.gate.take(cx)?;
             cx.stop.check()?;
             cur.iter_mut().for_each(|v| *v += 1.0);
             emit(cur.clone());
@@ -117,16 +152,16 @@ fn engine(budget: usize) -> Engine {
 
 /// Wait for a full-resolution result that satisfies `ok`.
 fn wait_full(e: &Engine, ok: impl Fn(&Published) -> bool) -> Published {
-    let t = Instant::now();
-    loop {
+    let mut found = None;
+    until("a full result that fits", || {
         if let Some(p) = e.poll() {
             if p.full && ok(&p) {
-                return p;
+                found = Some(p);
             }
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "timed out");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        found.is_some()
+    });
+    found.unwrap()
 }
 
 fn value(p: &Published) -> f32 {
@@ -237,7 +272,9 @@ fn stale_work_is_dropped_and_submit_never_blocks() {
     }
     e.submit(s.clone(), &st.layers, None, true);
     wait_full(&e, |p| value(p) == 209.0);
-    assert!(worst < Duration::from_millis(20), "submit took {worst:?}");
+    // Each run takes 200 ms: a submit that waited for one would take at least that long. Under
+    // a busy machine a submit that doesn't wait still takes some milliseconds now and then.
+    assert!(worst < Duration::from_millis(100), "submit took {worst:?}");
     assert_eq!(done.load(Ordering::SeqCst), 1, "only the newest request should finish");
 }
 
@@ -308,8 +345,9 @@ fn large_image_gets_a_preview_then_the_full_result() {
 fn slow_layer_publishes_each_iteration_and_stops_keeping_the_latest() {
     let s = source(64, 64, 7);
     let n = Arc::new(AtomicUsize::new(0));
+    let gate = Gate::default();
     let mut st = Stack::default();
-    let slow = st.add(Layer::new(Arc::new(FakeSlow { per_iter: Duration::from_millis(15), max: 10_000 }), &s.info));
+    let slow = st.add(Layer::new(Arc::new(FakeSlow { gate: gate.clone(), max: 10_000 }), &s.info));
     let above = st.add(layer(Add(n.clone(), "above"), &s.info, 100.0));
     let e = engine(1 << 30);
     e.submit(s.clone(), &st.layers, None, true);
@@ -317,40 +355,29 @@ fn slow_layer_publishes_each_iteration_and_stops_keeping_the_latest() {
     wait_full(&e, |p| value(p) == 110.0);
     e.run_slow(slow);
     // Each iteration reaches the view, through the layer above it.
-    let mut seen = Vec::new();
-    let t = Instant::now();
-    while seen.len() < 5 && t.elapsed() < Duration::from_secs(10) {
-        if let Some(p) = e.poll() {
-            if p.full && value(&p) > 110.0 {
-                seen.push(value(&p));
-            }
-        }
-        std::thread::sleep(Duration::from_millis(1));
+    for k in 1..=5 {
+        gate.open(1);
+        wait_full(&e, |p| value(p) == 110.0 + k as f32);
     }
-    assert!(seen.len() >= 5, "got {seen:?}");
-    assert!(seen.windows(2).all(|w| w[1] > w[0]), "{seen:?}");
     assert!(e.slow_status(slow).unwrap().running);
-    // Editing the layer above works while it runs, and doesn't stop it.
+    // Editing the layer above works while it runs, and does not stop it. The filter is held at the gate: that submit returns is the proof it never waits.
     let i = st.index(above).unwrap();
     st.layers[i].params[0] = Value::Num(1000.0);
-    let t0 = Instant::now();
     e.submit(s.clone(), &st.layers, None, true);
-    assert!(t0.elapsed() < Duration::from_millis(20));
     wait_full(&e, |p| value(p) > 1010.0);
     assert!(e.slow_status(slow).unwrap().running);
     // Stop: the latest result stays.
     e.stop_slow(slow);
-    let t = Instant::now();
-    while e.slow_status(slow).unwrap().running {
-        assert!(t.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the slow layer to stop", || !e.slow_status(slow).unwrap().running);
     let done = e.slow_status(slow).unwrap();
-    assert!(done.iterations >= 5 && done.current);
+    assert!(done.iterations == 5 && done.current);
     let expect = 10.0 + done.iterations as f32 + 1000.0;
     wait_full(&e, |p| value(p) == expect);
-    std::thread::sleep(Duration::from_millis(60));
+    // It must really have stopped: permits given now are not taken and no result follows.
+    gate.open(3);
     assert_eq!(e.slow_status(slow).unwrap().iterations, done.iterations, "it must really have stopped");
+    assert_eq!(gate.left(), 3, "it must really have stopped");
+    assert!(!e.slow_status(slow).unwrap().running);
 }
 
 #[test]
@@ -361,15 +388,13 @@ fn finished_slow_results_are_kept_for_only_a_few_other_images() {
     for k in 0..7u64 {
         let s = source(64, 64, 100 + k);
         let mut st = Stack::default();
-        let slow = st.add(Layer::new(Arc::new(FakeSlow { per_iter: Duration::from_millis(1), max: 2 }), &s.info));
+        let gate = Gate::default();
+        let slow = st.add(Layer::new(Arc::new(FakeSlow { gate: gate.clone(), max: 2 }), &s.info));
         e.submit(s.clone(), &st.layers, None, true);
         wait_full(&e, |p| p.source == s.id);
         e.run_slow(slow);
-        let t = Instant::now();
-        while e.slow_status(slow).is_none_or(|x| x.running || x.iterations < 2) {
-            assert!(t.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        gate.open(2);
+        until("the slow layer to finish both iterations", || e.slow_status(slow).is_some_and(|x| !x.running && x.iterations >= 2));
         wait_full(&e, |p| p.source == s.id && value(p) == 12.0);
         ids.push(slow);
     }
@@ -385,26 +410,20 @@ fn slow_layer_stops_when_a_layer_below_it_changes() {
     let s = source(64, 64, 8);
     let mut st = Stack::default();
     let below = st.add(layer(Add(Arc::new(AtomicUsize::new(0)), "below"), &s.info, 1.0));
-    let slow = st.add(Layer::new(Arc::new(FakeSlow { per_iter: Duration::from_millis(5), max: 100_000 }), &s.info));
+    let gate = Gate::default();
+    let slow = st.add(Layer::new(Arc::new(FakeSlow { gate: gate.clone(), max: 100_000 }), &s.info));
     let e = engine(1 << 30);
     e.submit(s.clone(), &st.layers, None, true);
     wait_full(&e, |p| value(p) == 11.0);
     e.run_slow(slow);
-    let t = Instant::now();
-    while e.slow_status(slow).is_none_or(|x| x.iterations < 2) {
-        assert!(t.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    gate.open(2);
+    until("two iterations", || e.slow_status(slow).is_some_and(|x| x.iterations >= 2));
     let i = st.index(below).unwrap();
     st.layers[i].params[0] = Value::Num(5.0);
     e.submit(s.clone(), &st.layers, None, true);
     // Its old result no longer applies: the input shows through.
     wait_full(&e, |p| value(p) == 15.0);
-    let t = Instant::now();
-    while e.slow_status(slow).is_some_and(|x| x.running) {
-        assert!(t.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the slow layer to stop", || !e.slow_status(slow).is_some_and(|x| x.running));
     assert!(!e.slow_status(slow).unwrap().current);
 }
 
@@ -643,7 +662,7 @@ fn the_fake_slow_layer_is_not_in_the_add_menu() {
     let r = Registry::builtin();
     assert!(r.filters.iter().all(|f| f.id() != "fake_slow"));
     assert_eq!(r.filters.iter().filter(|f| f.slow()).map(|f| f.id()).collect::<Vec<_>>(), ["patch_pca"]);
-    for id in ["gaussian", "median", "nlm", "fft", "mains", "fourier_noise", "local_wiener", "bragg", "flatten", "scanlines", "despike", "clahe", "sobel", "entropy", "mix"] {
+    for id in ["gaussian", "median", "nlm", "fft", "mains", "fourier_noise", "local_wiener", "bragg", "flatten", "scanlines", "despike", "clahe", "sobel", "entropy", "channel_mix"] {
         assert!(r.get(id).is_some(), "{id}");
     }
 }
@@ -904,6 +923,11 @@ fn old_filter_names_still_give_their_filter() {
     assert!(reg.by_name("gaussian").unwrap().1.is_empty());
     assert!(reg.by_name("no_such_filter").is_none());
     assert_eq!(Registry::id_now("absf"), "fourier_noise");
+    // Channel mix was called mix: it comes back by that name, with no setting of its own.
+    let (f, set) = reg.by_name("mix").unwrap();
+    assert_eq!((f.id(), set.is_empty()), ("channel_mix", true));
+    assert!(reg.get("mix").is_none());
+    assert_eq!(Registry::id_now("mix"), "channel_mix");
     assert_eq!(Registry::id_now("median"), "median");
 }
 #[test]
@@ -981,4 +1005,142 @@ fn a_frame_given_by_its_place_in_a_series_filters_as_a_copy_of_it() {
         }
     }
     assert!(checked >= 30, "only {checked} results compared");
+}
+
+/// One image with a gated slow layer on it, submitted; `(source, layer, gate)`.
+fn gated(e: &Engine, id: u64, max: usize) -> (Arc<Source>, u64, Gate) {
+    let s = source(64, 64, id);
+    let gate = Gate::default();
+    let mut st = Stack::default();
+    let slow = st.add(Layer::new(Arc::new(FakeSlow { gate: gate.clone(), max }), &s.info));
+    e.submit(s.clone(), &st.layers, None, true);
+    wait_full(e, |p| p.source == s.id);
+    (s, slow, gate)
+}
+
+/// Runs the layer and waits until it holds the turn and has made one result.
+fn running_first(e: &Engine, slow: u64, gate: &Gate) {
+    e.run_slow(slow);
+    gate.open(1);
+    until("the first run's first result", || e.slow_status(slow).is_some_and(|x| x.iterations >= 1));
+    assert!(!e.slow_status(slow).unwrap().queued);
+}
+
+#[test]
+fn a_second_run_waits_for_the_first_and_then_runs() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 200, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 201, 1);
+    e.run_slow(second);
+    until("the second run to be queued", || e.slow_status(second).is_some_and(|x| x.running && x.queued) && q.state().1.len() == 1);
+    g2.open(1);
+    assert_eq!(q.state().1.len(), 1);
+    assert_eq!(e.slow_status(second).unwrap().iterations, 0);
+    assert_eq!(g2.left(), 1);
+    e.stop_slow(first);
+    until("the second run to start and finish", || e.slow_status(second).is_some_and(|x| !x.running && x.iterations == 1));
+    assert!(!e.slow_status(second).unwrap().queued);
+    until("the queue to empty", || !q.busy());
+}
+
+#[test]
+fn stop_on_a_queued_run_takes_it_out_and_it_never_runs() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 210, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 211, 5);
+    e.run_slow(second);
+    until("the second run to be queued", || e.slow_status(second).is_some_and(|x| x.queued));
+    e.stop_slow(second);
+    until("the second run to leave", || e.slow_status(second).is_some_and(|x| !x.running) && q.state().1.is_empty());
+    e.stop_slow(first);
+    until("the first run to end", || !q.busy());
+    g2.open(1);
+    // Nothing holds the turn, so nothing is running it.
+    assert!(!q.busy());
+    assert_eq!(e.slow_status(second).unwrap().iterations, 0);
+    assert_eq!(g2.left(), 1);
+}
+
+#[test]
+fn the_file_on_screen_goes_first_and_single_jobs_go_before_bulk() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 220, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 221, 10_000);
+    e.run_slow(second);
+    until("the second run to be queued", || e.slow_status(second).is_some_and(|x| x.queued));
+    let (s3, third, g3) = gated(&e, 222, 10_000);
+    e.run_slow(third);
+    until("two runs queued", || q.state().1.len() == 2);
+    // A bulk job that arrived before them all gives way to both.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q2 = q.clone();
+    let bulk = std::thread::spawn(move || {
+        let turn = q2.enter(fsb_engine::lanes::Ticket { file: Some(1), quick: true, bulk: true, beside: false, label: "bulk".into(), stop: fsb_engine::task::Stop::never() }).unwrap();
+        tx.send(()).unwrap();
+        drop(turn);
+    });
+    until("three waiting", || q.state().1.len() == 3);
+    // The third image is on screen: its run goes before the second's.
+    q.set_front(Some(s3.id.0));
+    g2.open(1);
+    g3.open(1);
+    e.stop_slow(first);
+    until("the third run to start", || e.slow_status(third).is_some_and(|x| !x.queued && x.iterations >= 1));
+    assert!(e.slow_status(second).unwrap().queued);
+    e.stop_slow(third);
+    until("the second run to start", || e.slow_status(second).is_some_and(|x| !x.queued && x.iterations >= 1));
+    assert!(rx.try_recv().is_err(), "the bulk job went before a single one");
+    e.stop_slow(second);
+    rx.recv_timeout(Duration::from_secs(60)).unwrap();
+    bulk.join().unwrap();
+}
+
+#[test]
+fn a_replaced_run_leaves_the_queue() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e, 230, 10_000);
+    running_first(&e, first, &g1);
+    let (_, second, g2) = gated(&e, 231, 1);
+    e.run_slow(second);
+    until("the run to be queued", || q.state().1.len() == 1);
+    e.run_slow(second);
+    // Only the newer one stays.
+    until("the older ticket to leave", || q.state().1.len() == 1);
+    e.stop_slow(first);
+    g2.open(1);
+    until("the run to finish", || e.slow_status(second).is_some_and(|x| !x.running && x.iterations == 1));
+    until("the queue to empty", || !q.busy());
+    assert_eq!(g2.left(), 0);
+}
+
+#[test]
+fn engines_with_queues_of_their_own_do_not_wait_for_each_other() {
+    let e1 = engine(1 << 30);
+    let e2 = engine(1 << 30);
+    let (_, first, g1) = gated(&e1, 240, 10_000);
+    running_first(&e1, first, &g1);
+    let (_, second, g2) = gated(&e2, 241, 1);
+    running_first(&e2, second, &g2);
+}
+
+#[test]
+fn dropping_an_engine_frees_its_waiting_runs() {
+    let q = fsb_engine::lanes::Queue::new();
+    let e1 = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, first, g1) = gated(&e1, 250, 10_000);
+    running_first(&e1, first, &g1);
+    let e2 = Engine::with_queue(1 << 30, q.clone(), Box::new(|| {}));
+    let (_, second, _g2) = gated(&e2, 251, 1);
+    e2.run_slow(second);
+    until("the run to be queued", || q.state().1.len() == 1);
+    drop(e2);
+    until("the waiting run to be freed", || q.state().1.is_empty());
+    assert!(q.busy());
 }

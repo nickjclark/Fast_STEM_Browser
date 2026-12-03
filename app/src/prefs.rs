@@ -377,6 +377,9 @@ impl App {
         }
         self.show_side = flag("side_bar").unwrap_or(self.show_side);
         self.col.open = flag("right_column").unwrap_or(self.col.open);
+        if !self.args.graph {
+            self.layers.graph_face = flag("graph_face").unwrap_or(self.layers.graph_face);
+        }
         let map = |k: &str, family: Family| view[k].as_str().and_then(Colormap::from_key).filter(|c| c.family() == family);
         if self.args.cmap.is_none() {
             if let Some(c) = map("colormap", Family::Sequential) {
@@ -475,7 +478,8 @@ impl App {
                 "sort": self.browser.sort.key(),
                 "subfolders": self.browser.recursive,
                 "side_bar": self.show_side,
-                "right_column": self.column_setting(),
+                "right_column": self.col.open,
+                "graph_face": self.layers.graph_face,
                 "colormap": self.pic.disp.image.cmap.key(),
                 "fft_colormap": self.pic.disp.fft.cmap.key(),
                 "residual_colormap": self.pic.disp.image.residual.cmap.key(),

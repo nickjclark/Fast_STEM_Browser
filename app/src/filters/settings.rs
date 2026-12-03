@@ -67,7 +67,8 @@ impl App {
         if filter.slow() && show != Show::Main {
             let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
             let frame = self.pic.frame.min(frames.saturating_sub(1));
-            t |= self.layers.slow_controls(ui, &p, frames, frame, k, id, &filter.name().to_string(), vals, show == Show::All);
+            let runs = self.layers.on_list(k, BoxId(id));
+            t |= self.layers.slow_controls(ui, &p, frames, frame, k, id, &filter.name().to_string(), vals, show == Show::All, runs);
         }
         if show != Show::Bar {
             if let Some(n) = self.layers.notes.get(&id).filter(|_| !self.layers.errors.contains_key(&id)) {
@@ -148,8 +149,10 @@ impl App {
         match &d.kind {
             Kind::Num { .. } => num_control(ui, &p, d, val, info, &mut |ui, r| self.slider_drawn(ui, r, id, filter, pi)),
             Kind::Auto { .. } => {
-                let found = self.layers.auto_found(id, pi);
-                auto_control(ui, &p, d, val, info, found, &|v| filter.in_pixels(pi, v, info), &mut |ui, r| self.slider_drawn(ui, r, id, filter, pi))
+                // What Auto chose is known for the list on screen only.
+                let on_list = self.layers.on_list(k, BoxId(id));
+                let found = if on_list { self.layers.auto_found(id, pi) } else { None };
+                auto_control(ui, &p, d, val, info, found, !on_list, &|v| filter.in_pixels(pi, v, info), &mut |ui, r| self.slider_drawn(ui, r, id, filter, pi))
             }
             Kind::Choice(_) => choice_control(ui, &p, d, val),
             Kind::Flags(_) => flags_control(ui, &p, d, val),
@@ -173,7 +176,11 @@ impl App {
     /// the scripted checks (the selected layer's), and starting to drag it opens the view that
     /// follows it.
     fn slider_drawn(&mut self, ui: &egui::Ui, r: &egui::Response, id: u64, filter: &Arc<dyn Filter>, pi: usize) {
-        self.slider_for_arrows(ui, r.rect, id, pi);
+        // On a box of the canvas the slider is in the canvas's own layer: the arrow keys stay with the list's.
+        match ui.ctx().layer_transform_to_global(ui.layer_id()) {
+            Some(to_global) => self.layers.note_rect(format_args!("box_slider:{id}:{pi}"), to_global * r.rect),
+            None => self.slider_for_arrows(ui, r.rect, id, pi),
+        }
         if self.layers.selected == Some(id) {
             self.layers.note_rect(format_args!("slider{pi}"), r.rect);
         }
@@ -243,7 +250,8 @@ impl LayerPanel {
     /// Run and Stop for a slow layer, its progress, the scree plot and the peaks overlay.
     /// `frames`: how many frames the image has; `frame`: the one on screen.
     #[allow(clippy::too_many_arguments)]
-    fn slow_controls(&mut self, ui: &mut egui::Ui, p: &Pal, frames: usize, frame: usize, k: (u64, usize), id: u64, name: &str, vals: &mut Params, with_run: bool) -> Touched {
+    /// `runs`: the box is on the list on screen, where its run is kept.
+    pub(super) fn slow_controls(&mut self, ui: &mut egui::Ui, p: &Pal, frames: usize, frame: usize, k: (u64, usize), id: u64, name: &str, vals: &mut Params, with_run: bool, runs: bool) -> Touched {
         let (mut changed, mut released) = (false, false);
         let status = self.engine.run_status(BoxId(id));
         let detail = self.engine.run_detail(BoxId(id));
@@ -255,16 +263,17 @@ impl LayerPanel {
             // The row itself has Run, Stop and the progress.
         } else if running {
             let fraction = detail.as_ref().map_or(0.0, |d| d.1);
+            let label = if status.as_ref().is_some_and(|x| x.queued) { "Waiting" } else { name };
             ui.horizontal(|ui| {
                 if ui.small_button("Stop").clicked() {
                     self.engine.stop_run(BoxId(id));
                 }
-                ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(name).size(10.0)));
+                ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new(label).size(10.0)));
             });
         } else if !whole {
             ui.horizontal(|ui| {
                 let label = if frames > 1 { format!("Run on frame {}", frame + 1) } else { "Run".to_string() };
-                if ui.small_button(label).clicked() {
+                if ui.add_enabled(runs, egui::Button::new(label).small()).on_disabled_hover_text("Select it to run").clicked() {
                     self.slow_issued.remove(&BoxId(id));
                     self.slow_want.insert(BoxId(id));
                 }
@@ -274,7 +283,7 @@ impl LayerPanel {
         if frames > 1 && with_run {
             ui.horizontal(|ui| {
                 if !whole {
-                    if ui.small_button(format!("Run on all {frames} frames")).clicked() {
+                    if ui.add_enabled(runs, egui::Button::new(format!("Run on all {frames} frames")).small()).on_disabled_hover_text("Select it to run").clicked() {
                         self.engine.stop_run(BoxId(id));
                         self.whole = whole_key;
                         self.dirty = true;

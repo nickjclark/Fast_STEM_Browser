@@ -23,6 +23,7 @@ impl Dev {
 
 impl App {
     pub(crate) fn dev_input(&mut self, _: &mut egui::RawInput) {}
+    pub(crate) fn dev_start_layout(&mut self) {}
     pub(crate) fn dev_frame_start(&mut self, _: &egui::Context) {}
     pub(crate) fn dev_frame_end(&mut self, _: &egui::Context) {}
 }
@@ -45,10 +46,10 @@ pub(crate) mod args {
 
     /// The dev build's options, for a clear message when one is given here.
     const DEV_ONLY: &[&str] = &[
-        "--bench", "--bench-4d", "--bench-layers", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
+        "--bench", "--bench-4d", "--bench-layers", "--bench-graph", "--bench-pca", "--bench-video", "--bench-busy", "--busy-case", "--scroll-speed", "--screenshot", "--layers",
         "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
-        "--offscreen", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
-        "--columns", "--size", "--unpaced",
+        "--offscreen", "--graph-window", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
+        "--columns", "--size", "--unpaced", "--graph", "--graph-demo", "--column",
     ];
 
     pub(crate) const HELP_NOTE: &str = "";
@@ -83,7 +84,7 @@ mod tests {
 
     #[test]
     fn a_test_option_says_it_needs_the_dev_build() {
-        for o in ["--bench", "--screenshot", "--offscreen", "--open", "--cmap"] {
+        for o in ["--bench", "--bench-busy", "--screenshot", "--offscreen", "--open", "--cmap"] {
             let e = parse(&[o.to_string(), "x".to_string()]).err().unwrap();
             assert!(e.contains("dev build"), "{e}");
         }

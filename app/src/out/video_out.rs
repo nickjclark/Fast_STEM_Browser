@@ -265,11 +265,16 @@ impl App {
             return;
         }
         (r.path, r.if_exists) = (path, if_exists);
-        let status: Status = Arc::new(Mutex::new((0.0, "Starting".to_string())));
+        let queue = self.layers.queue.clone();
+        let status: Status = Arc::new(Mutex::new((0.0, if queue.busy() { "Waiting" } else { "Starting" }.to_string())));
         let st = status.clone();
         let spawned = Task::spawn_named("video", crate::repaint(&self.ctx), move |cx| {
             fsb_engine::background_priority(1);
-            fsb_engine::export::guarded(|| series::run(&r, &o, cx.flag(), st))
+            // One turn for the whole export, behind single jobs.
+            let ticket = fsb_engine::lanes::Ticket { file: None, quick: false, bulk: true, beside: false, label: "Export video".into(), stop: fsb_engine::task::Stop::flag(cx.flag()) };
+            let Ok(_turn) = queue.enter(ticket) else { return Err("Stopped".to_string()) };
+            st.lock().unwrap().1 = "Starting".to_string();
+            fsb_engine::export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Heavy, || series::run(&r, &o, cx.flag(), st)))
         });
         match spawned {
             Ok(task) => self.video_out.work = Some((task, status)),

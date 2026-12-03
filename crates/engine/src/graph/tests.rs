@@ -508,7 +508,7 @@ fn run_box(b: &FilterBox, v: &Params, image: &Image, second: Option<&Image>, wan
     let wire = |i: &Image| vec![Wired { data: In::One(Data::Image(i.clone())), v: &none }];
     let inputs = [wire(image), second.map_or_else(Vec::new, wire)];
     let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
-    b.run(&Job { inputs: &inputs, v, wanted, pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels }, emit)
+    b.run(&Job { inputs: &inputs, v, wanted, pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels, kept: &Slot::default(), room: &|_| true }, emit)
 }
 
 fn bits(d: &[f32]) -> Vec<u32> {
@@ -590,6 +590,115 @@ fn every_filter_s_box_gives_exactly_what_the_filter_gives() {
     assert_eq!((bits(&got.frame(0).data), got.part), (bits(&want.data), half.part));
 }
 
+/// The outputs of every filter's box, by key and name, and what they are.
+#[test]
+fn every_filter_s_box_names_its_outputs_as_the_boxes_document_does() {
+    let boxes = Boxes::builtin();
+    let fed = |n: usize| -> Vec<Vec<Feed>> { (0..n).map(|_| vec![Feed { shape: Shape::Image { info: info(), frames: 1, values: Values::counts() }, v: Vec::new() }]).collect() };
+    let names = |id: &str| -> Vec<(String, String)> {
+        let l = layer(id);
+        let b = FilterBox(l.filter.clone());
+        let mut out: Vec<_> = b.outputs(&l.params, &[]).into_iter().map(|o| (o.key, o.name)).collect();
+        if b.removed_from(&l.params, &fed(1)).is_some() {
+            out.push((REMOVED.to_string(), b.removed_name().to_string()));
+        }
+        out
+    };
+    let pair = |k: &str, n: &str| (k.to_string(), n.to_string());
+    // Every filter has a Removed, but those that make another quantity or size, and the three that join.
+    for d in boxes.defs.iter().filter(|d| d.as_filter().is_some()) {
+        let id = d.id();
+        let got = names(id);
+        let removed = match id {
+            "sobel" | "entropy" | "gpa" | "crop" | "bin" | "rotate" | "channel_mix" | "blend" | "mask" | "clahe" => None,
+            "flatten" => Some("Background"),
+            "bragg" => continue,
+            _ => Some("Removed"),
+        };
+        assert_eq!(got.iter().find(|o| o.0 == REMOVED).map(|o| o.1.as_str()), removed, "{id}: {got:?}");
+    }
+    assert_eq!(names("flatten"), vec![pair("result", "Result"), pair("removed", "Background")]);
+    // Scan lines and mains have Corrected and Removed: the engine's.
+    for id in ["scanlines", "mains"] {
+        assert_eq!(names(id), vec![pair("result", "Result"), pair("removed", "Removed")], "{id}");
+    }
+    assert_eq!(names("blend"), vec![pair("result", "Result")]);
+    assert_eq!(names("clahe"), vec![pair("result", "Result")]);
+    assert_eq!(names("mask"), vec![pair("result", "Masked"), pair("mask", "Mask")]);
+    // Mask's first input is what the mask is made from, its second the level it is applied to.
+    let ins = |id: &str| boxes.get(id).unwrap().inputs().iter().map(|i| i.name).collect::<Vec<_>>();
+    assert_eq!(ins("mask"), ["Mask from", "Apply to"]);
+    assert_eq!(ins("blend"), ["Image", "With"]);
+    assert_eq!(ins("gaussian"), ["Image"]);
+}
+
+#[test]
+fn noise2void_with_a_deconvolving_model_has_denoised_and_deconvolved() {
+    use crate::n2v::filter::{Model, Noise2Void};
+    let plain = Noise2Void::default();
+    let v: Params = plain.params(&info()).into_iter().map(|d| d.default).collect();
+    assert_eq!(FilterBox(Arc::new(plain)).outputs(&v, &[]).len(), 1);
+    let meta = serde_json::json!({ "settings": { "deco": true } });
+    let deco = Noise2Void::with(Model::new("m".into(), Vec::new(), meta));
+    let v: Params = deco.params(&info()).into_iter().map(|d| d.default).collect();
+    let b = FilterBox(Arc::new(deco));
+    assert_eq!(b.outputs(&v, &[]).iter().map(|o| (o.key.as_str(), o.name.as_str())).collect::<Vec<_>>(), [("result", "Denoised"), ("deconvolved", "Deconvolved")]);
+    assert!(!b.0.outputs(&v).unwrap().save_each);
+}
+
+#[test]
+fn mask_gives_the_mask_as_0_to_1_and_the_image_masked_by_it() {
+    let info = ImageInfo { w: 32, h: 24, scale: Some(0.1), unit: "nm".into(), ..Default::default() };
+    let plane = made_up(32, 24);
+    let image = on_wire(&plane, &info);
+    let other = Plane::new(32, 24, plane.data.iter().map(|x| 200.0 - x).collect());
+    let second = on_wire(&other, &info);
+    let mut l = Layer::new(Registry::builtin().get("mask").unwrap(), &info);
+    l.params[4] = Value::Num(0.6);
+    let got = run_box(&FilterBox(l.filter.clone()), &l.params, &image, Some(&second), &[true, true], &NoChannels, &mut |_, _| {}).unwrap();
+    let (Some(Data::Image(masked)), Some(Data::Image(mask))) = (&got[0], &got[1]) else { panic!("no images") };
+    let mask = mask.frame(0).data.to_vec();
+    assert!(mask.iter().all(|k| (0.0..=1.0).contains(k)));
+    assert!(mask.iter().any(|k| *k > 0.0 && *k < 1.0) && mask.iter().any(|k| *k == 1.0) && mask.iter().any(|k| *k == 0.0));
+    let s = 0.6f32;
+    let want: Vec<f32> = other.data.iter().zip(&mask).map(|(a, k)| a * (1.0 - s * (1.0 - k))).collect();
+    assert_eq!(bits(&masked.frame(0).data), bits(&want));
+}
+
+#[test]
+fn a_row_showing_what_was_removed_leaves_by_the_engine_s_removed_and_its_pixels_are_unchanged() {
+    let info = ImageInfo { w: 32, h: 24, scale: Some(0.1), unit: "nm".into(), ..Default::default() };
+    let plane = made_up(32, 24);
+    let image = on_wire(&plane, &info);
+    let mut l = Layer::new(Registry::builtin().get("scanlines").unwrap(), &info);
+    l.params[2] = Value::Choice(1);
+    let corrected = l.params.clone();
+    l.params[4] = Value::Choice(1);
+    let b = FilterBox(l.filter.clone());
+    assert_eq!(b.leaves_by(&corrected), "result");
+    assert_eq!(b.leaves_by(&l.params), REMOVED);
+    // The box works out the corrected image whatever Show says, and its Removed is against its input.
+    let feed = vec![vec![Feed { shape: Shape::Image { info: info.clone(), frames: 1, values: Values::counts() }, v: Vec::new() }]];
+    assert_eq!(b.removed_from(&l.params, &feed), Some(0));
+    let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+    let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+    let before = l.filter.apply(&plane, &l.params, &cx).unwrap();
+    let made = run_box(&b, &l.params, &image, None, &[true], &NoChannels, &mut |_, _| {}).unwrap();
+    let Some(Data::Image(result)) = &made[0] else { panic!("no image") };
+    let want = l.filter.apply(&plane, &corrected, &cx).unwrap();
+    assert_eq!(bits(&result.frame(0).data), bits(&want));
+    let removed: Vec<f32> = plane.data.iter().zip(result.frame(0).data.iter()).map(|(a, b)| a - b).collect();
+    assert_eq!(bits(&removed), bits(&before));
+
+    // In a list: the row leaves by `removed`, and moves back when Show does.
+    let (mut g, end) = Graph::of_list(FileSpec::Fixed(file(1)), "image", &[l.clone()]);
+    assert_eq!(end.output, REMOVED);
+    let id = BoxId(l.id);
+    let end = g.set_row(&end, id, corrected.clone());
+    assert_eq!(end.output, "result");
+    assert_eq!(g.set_row(&end, id, l.params.clone()).output, REMOVED);
+}
+
 /// A slow filter that hands over a quick result and then its finished one.
 struct TwoSteps;
 impl Filter for TwoSteps {
@@ -638,16 +747,24 @@ fn a_slow_filter_s_box_runs_on_run_and_shows_each_result_it_is_handed() {
     let Some(Data::Image(made)) = &made[0] else { panic!("no image") };
     assert_eq!(made.frame(0).data[0], plane.data[0] + 2.0);
     for d in &Boxes::builtin().defs {
-        // Noise2Void applies a trained model: quick, so it runs with the request.
-        let slow = d.id() == "patch_pca";
-        assert_eq!(d.runs(&Vec::new()), if slow { Runs::OnRun } else { Runs::WithRequest }, "{}", d.id());
+        // Noise2Void applies a trained model: quick, so it runs with the request. PCA and NMF of a
+        // scan or spectrum image run on Run, SSB and the zero-loss peak by themselves in the background.
+        let way = match d.id() {
+            "patch_pca" | "fourd_pca" | "fourd_nmf" | "spectrum_pca" | "spectrum_nmf" => Runs::OnRun,
+            "ssb" | "zero_loss_peak" => Runs::Background,
+            _ => Runs::WithRequest,
+        };
+        assert_eq!(d.runs(&Vec::new()), way, "{}", d.id());
     }
 }
 
 #[test]
 fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     let boxes = Boxes::builtin();
-    assert_eq!(boxes.defs.iter().map(|d| d.id()).collect::<Vec<_>>(), Registry::builtin().filters.iter().map(|f| f.id()).collect::<Vec<_>>());
+    // The filters come first and in the filters' order; what follows them is not a filter.
+    let filters: Vec<_> = boxes.defs.iter().filter(|d| d.as_filter().is_some()).cloned().collect();
+    assert_eq!(filters.iter().map(|d| d.id()).collect::<Vec<_>>(), Registry::builtin().filters.iter().map(|f| f.id()).collect::<Vec<_>>());
+    assert!(boxes.defs[..filters.len()].iter().all(|d| d.as_filter().is_some()));
     let fed = |n: usize| -> Vec<Vec<Feed>> { (0..n).map(|_| vec![Feed { shape: Shape::Image { info: info(), frames: 1, values: Values::counts() }, v: Vec::new() }]).collect() };
     let inputs = |id: &str| boxes.get(id).unwrap().inputs().iter().map(|i| (i.key, i.name, i.kind, i.optional, i.many)).collect::<Vec<_>>();
     let outputs = |l: &Layer| FilterBox(l.filter.clone()).outputs(&l.params, &[]).iter().map(|o| (o.key.clone(), o.name.clone(), o.kind)).collect::<Vec<_>>();
@@ -656,13 +773,14 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
 
     // Every filter: its image, which is its main input; and one more only for the three that
     // read another level of their list.
-    for d in &boxes.defs {
+    for d in &filters {
         let second = match d.id() {
             "blend" => Some("With"),
             "mask" => Some("Apply to"),
             "patch_pca" => Some("Patches from"),
             _ => None,
         };
+        let image = if d.id() == "mask" { ("image", "Mask from", DataKind::Image, false, false) } else { image };
         let want: Vec<_> = std::iter::once(image).chain(second.map(|name| ("second", name, DataKind::Image, true, false))).collect();
         assert_eq!(inputs(d.id()), want, "{}", d.id());
         assert_eq!(d.main_input(), Some(0));
@@ -676,7 +794,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     assert_eq!((gaussian.removed_from(&v, &fed(1)), gaussian.default_output(&v), gaussian.frames(&v, &fed(1))), (Some(0), 0, Frames::Each));
     assert!(gaussian.reach(&v, &fed(1)).is_some() && !gaussian.summary(&v, &fed(1)).is_empty());
     assert_eq!(outputs(&layer("blend")), one);
-    assert_eq!(outputs(&layer("mask")), one);
+    assert_eq!(outputs(&layer("mask")), vec![("result".to_string(), "Masked".to_string(), DataKind::Image), ("mask".to_string(), "Mask".to_string(), DataKind::Image)]);
 
     // Patch-PCA: what it removed is taken against the image its patches are cut from.
     let pca = layer("patch_pca");
@@ -684,7 +802,7 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     assert_eq!(outputs(&pca), one);
     assert_eq!((b.removed_from(&pca.params, &fed(1)), b.removed_from(&pca.params, &fed(2))), (Some(0), Some(1)));
     let blend = layer("blend");
-    assert_eq!(FilterBox(blend.filter.clone()).removed_from(&blend.params, &fed(2)), Some(0));
+    assert_eq!(FilterBox(blend.filter.clone()).removed_from(&blend.params, &fed(2)), None);
     // Edges are another quantity and a crop another size: nothing was removed.
     for id in ["sobel", "crop", "bin", "gpa"] {
         let l = layer(id);
@@ -700,6 +818,22 @@ fn a_filter_s_box_has_the_filter_s_inputs_and_outputs() {
     let b = FilterBox(lattice.filter.clone());
     assert_eq!((b.default_output(&lattice.params), b.shapes(&lattice.params, &fed(1)).len(), b.shapes(&lattice.params, &[]).len()), (2, 3, 3));
     assert!(matches!(b.shapes(&lattice.params, &[])[0], Shape::Unknown(DataKind::Image)));
+    // Strain: eight outputs, none keyed result; a new row leaves by εxx.
+    let strain = layer("gpa");
+    let keys: Vec<String> = outputs(&strain).into_iter().map(|o| o.0).collect();
+    assert_eq!(keys, ["spot1", "spot2", "exx", "eyy", "exy", "rotation", "hydrostatic", "max_shear"]);
+    let names: Vec<String> = outputs(&strain).into_iter().map(|o| o.1).collect();
+    assert_eq!(names, ["Along spot 1", "Along spot 2", "εxx", "εyy", "εxy", "Rotation", "Hydrostatic", "Max shear"]);
+    assert_eq!(FilterBox(strain.filter.clone()).leaves_by(&strain.params), "exx");
+    // A lattice is keyed by its own number: deleting the one before it changes its name, not its key.
+    let mut two = bragg_with_a_lattice(0);
+    let numbered = |id: u32| bragg::Object { id, ..bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.125]], 1, true) };
+    two.params[bragg::OBJECTS] = bragg::to_value(&[numbered(2), numbered(5)]);
+    let named = |l: &Layer| outputs(l).into_iter().map(|o| (o.0, o.1)).collect::<Vec<_>>();
+    let pair = |k: &str, n: &str| (k.to_string(), n.to_string());
+    assert_eq!(named(&two), [pair("result", "Result"), pair("lattice2", "Lattice 1"), pair("lattice5", "Lattice 2"), pair("rest", "The rest")]);
+    two.params[bragg::OBJECTS] = bragg::to_value(&[numbered(5)]);
+    assert_eq!(named(&two), [pair("result", "Result"), pair("lattice5", "Lattice 1"), pair("rest", "The rest")]);
     // A size-changing filter says its size, and carries a point as the filter does.
     let mut bin = layer("bin");
     bin.params[geometry::FACTOR] = Value::Num(4.0);
@@ -760,7 +894,7 @@ fn a_copied_recipe_has_new_numbers_and_the_same_fingerprint() {
     let mut moved = r.clone();
     moved.edit(|g| {
         g.set_pos(id(1), [300.0, -40.0]);
-        g.set_folded(id(0), true);
+        g.set_size(id(0), 2);
     });
     assert_eq!(moved.fingerprint(), r.fingerprint());
     // A setting, a box switched off, a wire, an end or the picture each change it.
@@ -883,4 +1017,1009 @@ fn a_file_s_channels_are_keyed_by_name_with_no_two_the_same() {
     assert_eq!(keys(&["Channel 2", ""]), ["Channel 2", "Channel 2 2"]);
     assert_eq!(keys(&["Fe", "Fe 2", "", "Fe"])[..2], keys(&["Fe", "Fe 2"])[..]);
     assert_eq!(keys(&keys(&["Fe", "Fe", ""]).iter().map(|k| k.as_str()).collect::<Vec<_>>()), keys(&["Fe", "Fe", ""]));
+}
+
+/// A graph with a file and a gaussian, median and sobel line on its HAADF channel, as a recipe.
+fn line() -> (Recipe, OutRef, Vec<BoxId>) {
+    let layers = [layer("gaussian"), layer("median"), layer("sobel")];
+    let ids: Vec<BoxId> = layers.iter().map(|l| BoxId(l.id)).collect();
+    let (g, channel, end) = listed(&layers);
+    let mut r = Recipe::new(g);
+    r.set_end(channel.clone(), end);
+    (r, channel, ids)
+}
+
+fn added(r: &mut Recipe, node: Node) -> BoxId {
+    let id = node.id;
+    r.edit(|g| g.add(node));
+    id
+}
+
+#[test]
+fn a_wire_asked_about_is_answered_as_making_it_would() {
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let (a, b, j) = (boxed("gaussian"), boxed("median"), join());
+    let (a, b, j) = {
+        let ids = (a.id, b.id, j.id);
+        g.add(a);
+        g.add(b);
+        g.add(j);
+        ids
+    };
+    g.connect(OutRef::new(f, "HAADF"), DataKind::Image, image_of(a)).unwrap();
+    g.connect(result(a), DataKind::Image, image_of(b)).unwrap();
+    let cases = [
+        (OutRef::new(f, "HAADF"), DataKind::Image, image_of(b)),
+        (OutRef::new(f, "Sum"), DataKind::Spectrum, image_of(a)),
+        (result(b), DataKind::Image, image_of(a)),
+        (result(a), DataKind::Image, image_of(a)),
+        (result(a), DataKind::Image, second_of(b)),
+        (result(BoxId::fresh()), DataKind::Image, image_of(b)),
+        (result(b), DataKind::Image, images_of(j)),
+        (result(b), DataKind::Spectrum, images_of(j)),
+        (OutRef::new(j, "out"), DataKind::Image, image_of(a)),
+        (OutRef::new(j, "out"), DataKind::Image, image_of(b)),
+    ];
+    for (from, kind, to) in cases {
+        let before = wires(&g);
+        let asked = g.can_connect(&from, kind, to);
+        assert_eq!(wires(&g), before, "asking changed the graph");
+        assert_eq!(asked, g.clone().connect(from.clone(), kind, to), "{from:?} to {to:?}");
+    }
+    assert!(g.can_connect(&result(b), DataKind::Image, images_of(j)).is_ok());
+    assert_eq!(g.can_connect(&result(b), DataKind::Image, image_of(a)), Err(Refused::Loop));
+}
+
+#[test]
+fn a_refusal_gives_its_reason_in_a_few_words() {
+    assert_eq!(Refused::Kind { from: DataKind::Image, to: DataKind::Model }.reason(), "Takes a model, not an image");
+    assert_eq!(Refused::Kind { from: DataKind::Model, to: DataKind::Spectrum }.reason(), "Takes a spectrum, not a model");
+    assert_eq!(Refused::Loop.reason(), "Would make a loop");
+    assert_eq!(Refused::Missing.reason(), "Not in the graph");
+    let kinds = [DataKind::Image, DataKind::Colour, DataKind::SpectrumImage, DataKind::FourD, DataKind::Spectrum, DataKind::Model];
+    let names: std::collections::HashSet<&str> = kinds.iter().map(|k| k.name()).collect();
+    assert_eq!(names.len(), kinds.len());
+}
+
+#[test]
+fn a_box_has_a_size_that_changes_no_fingerprint_and_boxes_are_set_apart() {
+    let layers = [layer("gaussian"), layer("median")];
+    let (mut g, _, end) = listed(&layers);
+    let id = BoxId(layers[0].id);
+    assert!(g.nodes().iter().all(|n| n.size == 1) && boxed("sobel").size == 1);
+    let before = g.fingerprint_of(&end);
+    g.set_size(id, 0);
+    g.set_size(BoxId::fresh(), 2);
+    assert_eq!(g.node(id).unwrap().size, 0);
+    assert_eq!(g.fingerprint_of(&end), before);
+    // A list's boxes are further apart than a box with its picture is wide.
+    let x = |i: usize| g.node(BoxId(layers[i].id)).unwrap().pos[0];
+    assert_eq!(x(1) - x(0), 250.0);
+}
+
+#[test]
+fn every_wire_from_an_output_is_taken_off_and_what_reads_it_is_listed() {
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let (a, b, j) = (boxed("gaussian"), boxed("median"), join());
+    let (a, b, j) = {
+        let ids = (a.id, b.id, j.id);
+        g.add(a);
+        g.add(b);
+        g.add(j);
+        ids
+    };
+    let ch = OutRef::new(f, "HAADF");
+    for to in [image_of(a), image_of(b), images_of(j)] {
+        g.connect(ch.clone(), DataKind::Image, to).unwrap();
+    }
+    g.connect(result(a), DataKind::Image, images_of(j)).unwrap();
+    assert_eq!(g.readers(&ch), vec![image_of(a), image_of(b), images_of(j)]);
+    assert_eq!(g.readers(&result(b)), Vec::<InRef>::new());
+    g.disconnect_from(&ch);
+    assert_eq!(wires(&g), vec![(a, "result".to_string(), j, "images")]);
+    assert!(g.readers(&ch).is_empty());
+    // An output with no wires: nothing happens.
+    g.disconnect_from(&ch);
+    assert_eq!(g.wires().len(), 1);
+}
+
+#[test]
+fn a_box_in_the_graph_is_put_on_a_wire() {
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    let loose = boxed("despike");
+    let loose_id = loose.id;
+    g.add(loose);
+    assert_eq!(g.put_on(image_of(id(1)), 0, loose_id), Ok(()));
+    assert_eq!(rows(&g, &end), vec![id(0), loose_id, id(1)]);
+    assert_eq!((read_by(&g, image_of(loose_id)), read_by(&g, image_of(id(1)))), (Some(result(id(0))), Some(result(loose_id))));
+    assert_eq!(g.nodes().len(), 4);
+    // It has wires now: nothing is done.
+    let before = wires(&g);
+    assert_eq!(g.put_on(image_of(id(0)), 0, loose_id), Ok(()));
+    assert_eq!(wires(&g), before);
+    // No wire there, a box that isn't there, a box with no main input, a file: refused or nothing.
+    let other = boxed("sobel");
+    let other_id = other.id;
+    g.add(other);
+    assert_eq!(g.put_on(image_of(id(0)), 5, other_id), Err(Refused::Missing));
+    assert_eq!(g.put_on(image_of(id(0)), 0, BoxId::fresh()), Err(Refused::Missing));
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    assert_eq!(g.put_on(image_of(id(0)), 0, j_id), Ok(()));
+    assert_eq!(g.put_on(image_of(id(0)), 0, channel.node), Ok(()));
+    assert_eq!(wires(&g), before);
+    // A box that works on a spectrum is refused.
+    let odd = Node::new(What::Box(Arc::new(Join { spectrum_through: true })), Vec::new());
+    let odd_id = odd.id;
+    g.add(odd);
+    assert_eq!(g.put_on(image_of(id(0)), 0, odd_id), Err(Refused::Kind { from: DataKind::Image, to: DataKind::Spectrum }));
+    assert_eq!(wires(&g), before);
+    // On a wire into an input that takes many, the wire keeps its place and settings.
+    g.connect(result(id(0)), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(end.clone(), DataKind::Image, images_of(j_id)).unwrap();
+    g.set_wire(images_of(j_id), 0, vec![Value::Num(4.0)]);
+    assert_eq!(g.put_on(images_of(j_id), 0, other_id), Ok(()));
+    assert_eq!(g.wires_into(images_of(j_id)).iter().map(|w| (w.from.clone(), w.v[0].num())).collect::<Vec<_>>(), vec![(result(other_id), 4.0), (end, 1.0)]);
+}
+
+#[test]
+fn the_end_of_a_branch_is_found_along_main_inputs() {
+    let layers = [layer("gaussian"), layer("median"), layer("sobel")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    // A line: from the channel, or from the middle, it ends at the last.
+    assert_eq!(g.end_from(&channel, &[]), end);
+    assert_eq!(g.end_from(&result(id(1)), &[]), end);
+    assert_eq!(g.end_from(&end, &[]), end);
+    // A box that reads it by a joining input doesn't count.
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(end.clone(), DataKind::Image, images_of(j_id)).unwrap();
+    assert_eq!(g.end_from(&channel, &[]), end);
+    // A fork: it stops, unless the list on screen goes one way.
+    let branch = boxed("despike");
+    let branch_id = branch.id;
+    g.add(branch);
+    g.connect(result(id(0)), DataKind::Image, image_of(branch_id)).unwrap();
+    assert_eq!(g.end_from(&channel, &[]), result(id(0)));
+    assert_eq!(g.end_from(&channel, &[id(1), id(2)]), end);
+    assert_eq!(g.end_from(&channel, &[branch_id]), result(branch_id));
+    assert_eq!(g.end_from(&channel, &[id(1), branch_id]), result(id(0)));
+    // A row that leaves by an output that isn't its first: the list on screen says so.
+    let layers = [layer("gaussian"), bragg_with_a_lattice(bragg::lattice_output(1)), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (g, channel, end) = listed(&layers);
+    assert_eq!(end, OutRef::new(id(2), "result"));
+    assert_eq!(g.end_from(&channel, &[]), OutRef::new(id(1), "result"));
+    assert_eq!(g.end_from(&channel, &[id(1), id(2)]), end);
+    // From the lattice, the line goes on to the last.
+    assert_eq!(g.end_from(&OutRef::new(id(1), "lattice1"), &[]), end);
+}
+
+#[test]
+fn the_end_of_the_line_through_a_box_leaves_it_by_the_output_that_is_read() {
+    let layers = [layer("gaussian"), layer("median"), layer("sobel")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (g, _, end) = listed(&layers);
+    for i in 0..3 {
+        assert_eq!(g.end_through(id(i), &[]), Some(end.clone()));
+    }
+    // A box that leaves by an output other than its first: that one is followed.
+    let layers = [layer("gaussian"), bragg_with_a_lattice(bragg::lattice_output(1)), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (g, _, end) = listed(&layers);
+    assert_eq!(g.end_through(id(1), &[]), Some(end.clone()));
+    assert_eq!(g.end_through(id(2), &[]), Some(end));
+    assert_eq!(g.end_through(BoxId(u64::MAX), &[]), None);
+}
+
+#[test]
+fn what_the_picture_shows_is_no_part_of_the_recipe_s_work() {
+    let (r, channels, layers) = recipe();
+    let id = |i: usize| BoxId(layers[i].id);
+    let mut looked = r.clone();
+    looked.show(Some(result(id(1))));
+    assert_ne!(looked.fingerprint(), r.fingerprint());
+    assert_eq!(looked.fingerprint_of_work(), r.fingerprint_of_work());
+    // A setting, a box off, a wire or an end change it.
+    let mut set = r.clone();
+    set.edit(|g| g.set(id(0), vec![Value::Num(2.5)]));
+    assert_ne!(set.fingerprint_of_work(), r.fingerprint_of_work());
+    let mut ended = r.clone();
+    ended.set_end(channels[0].clone(), result(id(1)));
+    assert_ne!(ended.fingerprint_of_work(), r.fingerprint_of_work());
+    // With nothing shown the two numbers are the same one.
+    assert_eq!(r.fingerprint(), r.fingerprint_of_work());
+}
+
+#[test]
+fn boxes_are_laid_out_each_right_of_what_feeds_it() {
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(channel.node, "BF"), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(end, DataKind::Image, images_of(j_id)).unwrap();
+    g.tidy(&|_| [100.0, 50.0]);
+    let pos = |b: BoxId| g.node(b).unwrap().pos;
+    assert!(pos(channel.node)[0] < pos(id(0))[0] && pos(id(0))[0] < pos(id(1))[0] && pos(id(1))[0] < pos(j_id)[0]);
+    assert_eq!(pos(id(1))[0] - pos(id(0))[0], 170.0);
+    assert_eq!(pos(channel.node), [0.0, 0.0]);
+    for p in g.nodes() {
+        for q in g.nodes() {
+            assert!(p.id == q.id || p.pos != q.pos);
+        }
+    }
+    // More than 8 in a column go into a second.
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let ids: Vec<BoxId> = (0..10)
+        .map(|_| {
+            let n = boxed("gaussian");
+            let id = n.id;
+            g.add(n);
+            g.connect(OutRef::new(f, "HAADF"), DataKind::Image, image_of(id)).unwrap();
+            id
+        })
+        .collect();
+    g.tidy(&|n| if n.id == ids[0] { [160.0, 60.0] } else { [100.0, 50.0] });
+    let xs: Vec<f32> = ids.iter().map(|b| g.node(*b).unwrap().pos[0]).collect();
+    assert_eq!(xs.iter().filter(|x| **x == 170.0).count(), 8);
+    // The second column starts after the widest of the first.
+    assert_eq!(xs.iter().filter(|x| **x != 170.0).copied().collect::<Vec<_>>(), vec![170.0 + 160.0 + 70.0; 2]);
+    // The order of a column is kept.
+    assert_eq!(g.node(ids[0]).unwrap().pos[1], 0.0);
+    assert_eq!(g.node(ids[1]).unwrap().pos[1], 84.0);
+}
+
+#[test]
+fn a_wire_is_broken_when_its_output_is_not_there() {
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, _, _) = listed(&layers);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(id(0), "nowhere"), DataKind::Image, images_of(j_id)).unwrap();
+    let files = Named(vec![(1, vec!["HAADF", "BF"]), (2, vec!["Other"])]);
+    // The file's channel is there, the output a box doesn't have isn't.
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(1)))), vec![2]);
+    // Another file has not the channel: its wire is broken too.
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(2)))), vec![0, 2]);
+    // A file not read yet has no outputs: its wires are not drawn broken.
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(9)))), vec![2]);
+    assert_eq!(g.broken(&g.shapes(&files, None)), vec![2]);
+}
+
+#[test]
+fn a_place_on_the_canvas_changes_no_stamp_and_a_box_moved_makes_the_recipe_arranged() {
+    let (mut r, _, ids) = line();
+    let stamp = r.stamp();
+    assert!(!r.arranged());
+    r.arrange(|g| g.set_size(ids[0], 2));
+    assert!(!r.arranged());
+    r.tidy(&|_| [100.0, 50.0]);
+    assert!(!r.arranged());
+    r.arrange(|g| g.set_pos(ids[1], [300.0, -40.0]));
+    assert!(r.arranged());
+    assert_eq!(r.graph().node(ids[1]).unwrap().pos, [300.0, -40.0]);
+    assert_eq!(r.stamp(), stamp);
+    // A copy is as arranged as the original.
+    assert!(r.copied().arranged());
+    // A box put where it already was is not a move.
+    let (mut r, _, ids) = line();
+    let at = r.graph().node(ids[1]).unwrap().pos;
+    r.arrange(|g| g.set_pos(ids[1], at));
+    assert!(!r.arranged());
+}
+
+#[test]
+fn a_box_wired_after_a_channel_s_last_box_becomes_its_end() {
+    let (mut r, channel, ids) = line();
+    let end = result(ids[2]);
+    assert_eq!(r.end_of(&channel), Some(&end));
+    // Nothing changed: nothing happens, not even a new stamp.
+    let stamp = r.stamp();
+    r.settle_ends();
+    assert_eq!((r.end_of(&channel), r.stamp()), (Some(&end), stamp));
+    // A box inserted in the middle: the end is where it was.
+    r.edit(|g| g.insert_on(image_of(ids[1]), 0, boxed("despike")).unwrap());
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&end));
+    // A box appended: it is the end, and the picture follows.
+    r.show(Some(end.clone()));
+    let last = added(&mut r, boxed("bin"));
+    r.edit(|g| g.connect(end.clone(), DataKind::Image, image_of(last)).unwrap());
+    r.settle_ends();
+    assert_eq!((r.end_of(&channel), r.shown()), (Some(&result(last)), Some(&result(last))));
+    // A fork made after the end: it stays where it is.
+    let (a, b) = (added(&mut r, boxed("sobel")), added(&mut r, boxed("sobel")));
+    r.edit(|g| {
+        g.connect(result(last), DataKind::Image, image_of(a)).unwrap();
+        g.connect(result(last), DataKind::Image, image_of(b)).unwrap();
+    });
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&result(last)));
+    // One of the two taken off: the other is the end.
+    r.edit(|g| g.disconnect(image_of(b), 0));
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&result(a)));
+    // Its first wire taken off: the end goes back to where the channel's branch ends, the channel.
+    r.edit(|g| g.disconnect(image_of(ids[0]), 0));
+    r.settle_ends();
+    assert_eq!(r.end_of(&channel), Some(&channel));
+}
+
+#[test]
+fn a_recipe_is_lines_until_something_makes_it_a_graph() {
+    assert!(!Recipe::default().is_graph());
+    assert!(!Recipe::new(Graph::of_file(FileSpec::Follow).0).is_graph());
+    let (r, channels, layers) = recipe();
+    assert!(!r.is_graph());
+    let id = |i: usize| BoxId(layers[i].id);
+    let is_graph_after = |change: &dyn Fn(&mut Graph)| {
+        let mut c = r.clone();
+        c.edit(change);
+        c.is_graph()
+    };
+    // A branch, a box that joins, a box with nothing wired in, a second file.
+    assert!(is_graph_after(&|g| {
+        let n = boxed("despike");
+        let new = n.id;
+        g.add(n);
+        g.connect(result(id(0)), DataKind::Image, image_of(new)).unwrap();
+    }));
+    assert!(is_graph_after(&|g| g.add(join())));
+    assert!(is_graph_after(&|g| g.add(boxed("despike"))));
+    assert!(is_graph_after(&|g| g.add(Node::new(What::File(FileSpec::Follow), Vec::new()))));
+    assert!(is_graph_after(&|g| g.add(Node::new(What::File(FileSpec::Fixed(file(7))), Vec::new()))));
+    // A box with its main input unwired.
+    assert!(is_graph_after(&|g| g.disconnect(image_of(id(1)), 0)));
+    // Two lines from one channel.
+    assert!(is_graph_after(&|g| {
+        let n = boxed("despike");
+        let new = n.id;
+        g.add(n);
+        g.connect(channels[1].clone(), DataKind::Image, image_of(new)).unwrap();
+    }));
+    // A side wire from another channel; from the same line it is lines.
+    assert!(is_graph_after(&|g| g.connect(channels[1].clone(), DataKind::Image, second_of(id(2))).unwrap()));
+    assert!(!is_graph_after(&|g| g.connect(channels[0].clone(), DataKind::Image, second_of(id(2))).unwrap()));
+    assert!(!is_graph_after(&|g| g.connect(result(id(1)), DataKind::Image, second_of(id(2))).unwrap()));
+    // Delete what made it a graph and it is lines again.
+    let mut c = r.clone();
+    let j = added(&mut c, join());
+    assert!(c.is_graph());
+    c.remove(j);
+    assert!(!c.is_graph());
+}
+
+#[test]
+fn the_fft_filter_s_box_has_low_band_and_high_and_a_wire_on_band_breaks_when_keep_leaves_band_pass() {
+    let fft = layer("fft");
+    let (mut g, channel, _) = listed(&[fft.clone()]);
+    let id = BoxId(fft.id);
+    let j = join();
+    let j_id = j.id;
+    g.add(j);
+    g.connect(OutRef::new(id, "band"), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(OutRef::new(id, "high"), DataKind::Image, images_of(j_id)).unwrap();
+    let files = Named(vec![(1, vec!["HAADF"])]);
+    let outputs = |g: &Graph| g.shapes(&files, Some(&file(1))).into_iter().filter(|s| s.0.node == id).map(|s| (s.0.output, s.1.name)).collect::<Vec<_>>();
+    let named = |k: &[(&str, &str)]| k.iter().map(|k| (k.0.to_string(), k.1.to_string())).collect::<Vec<_>>();
+    // Band-pass: two cut-offs and three parts, and what was removed.
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("low", "Low"), ("band", "Band"), ("high", "High"), ("removed", "Removed")]));
+    assert!(g.broken(&g.shapes(&files, Some(&file(1)))).is_empty());
+    // Low-pass: one cut-off, two parts. The wire on Band is left, to an output that isn't there.
+    let mut v = g.node(id).unwrap().v.clone();
+    v[0] = Value::Choice(0);
+    g.set(id, v.clone());
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("low", "Low"), ("high", "High"), ("removed", "Removed")]));
+    assert_eq!(g.broken(&g.shapes(&files, Some(&file(1)))), vec![1]);
+    assert_eq!(g.wires()[1].from, OutRef::new(id, "band"));
+    // Band-pass again: the wire is there as it was.
+    v[0] = Value::Choice(2);
+    g.set(id, v);
+    assert!(g.broken(&g.shapes(&files, Some(&file(1)))).is_empty());
+    // A list with the filter's four settings of before has the one output.
+    let mut old = layer("fft").params;
+    old.truncate(4);
+    g.set(id, old);
+    assert_eq!(outputs(&g), named(&[("result", "Result"), ("removed", "Removed")]));
+    let _ = channel;
+}
+
+/// Files whose channels each have an image of their own: file `key` has these (name, image).
+struct Like(Vec<(u64, Vec<(&'static str, ImageInfo)>)>);
+
+impl Files for Like {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let chans = self.0.iter().find(|f| f.0 == file.key).map_or(&[][..], |f| &f.1[..]);
+        chans.iter().map(|(n, i)| (OutputDef { key: n.to_string(), name: n.to_string(), kind: DataKind::Image }, Shape::Image { info: i.clone(), frames: 1, values: Values::counts() })).collect()
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Err("no pixels".into())
+    }
+}
+
+/// An image `w` square, `nm` per pixel, with these channels.
+fn scaled(w: usize, nm: Option<f64>, channels: &[&str]) -> ImageInfo {
+    ImageInfo { w, h: w, scale: nm, unit: if nm.is_some() { "nm".into() } else { String::new() }, channels: channels.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+}
+
+/// A recipe of one list on HAADF, fitted to file 1, and what its outputs are on file 1.
+fn list_on(layers: &[Layer], files: &dyn Files) -> (Recipe, Vec<(OutRef, OutputDef, Shape)>) {
+    let (g, channel, end) = listed(layers);
+    let mut r = Recipe::new(g);
+    r.set_end(channel, end);
+    assert!(r.refit(files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(files, Some(&file(1)));
+    (r, old)
+}
+
+fn settings(r: &Recipe, id: BoxId) -> Params {
+    r.graph().node(id).unwrap().v.clone()
+}
+
+/// The `i`-th box of a recipe's first list, by place (a carried recipe has new numbers).
+fn nth(r: &Recipe, i: usize) -> BoxId {
+    let end = r.ends()[0].out.clone();
+    r.graph().route(&end).rows[i].node
+}
+
+fn layer_in(id: &str, info: &ImageInfo) -> Layer {
+    Layer::new(Registry::builtin().get(id).unwrap(), info)
+}
+
+#[test]
+fn a_line_carried_to_another_file_has_the_settings_a_list_carried_gives() {
+    let big = scaled(1024, Some(0.02), &["HAADF"]);
+    let mut fft = layer_in("fft", &big);
+    fft.params[2] = Value::Num(0.4);
+    fft.params[3] = Value::Num(20.0);
+    let clahe = layer_in("clahe", &big);
+    let patch = layer_in("patch_pca", &big);
+    let mut median = layer_in("median", &big);
+    median.on = false;
+    let layers = [fft.clone(), clahe.clone(), patch.clone(), median.clone()];
+    let carry = |to: ImageInfo| {
+        let files = Like(vec![(1, vec![("HAADF", big.clone())]), (2, vec![("HAADF", to)])]);
+        let (r, old) = list_on(&layers, &files);
+        r.carried(&files, Some(&file(2)), &old, &Default::default())
+    };
+    // The same nm on another magnification.
+    let other = scaled(512, Some(0.05), &["HAADF"]);
+    let c = carry(other.clone());
+    let (f, cl, p, m) = (nth(&c.recipe, 0), nth(&c.recipe, 1), nth(&c.recipe, 2), nth(&c.recipe, 3));
+    assert!((settings(&c.recipe, f)[2].num() - 0.4).abs() < 1e-9 && (settings(&c.recipe, f)[3].num() - 20.0).abs() < 1e-9);
+    // A feature larger than the new image comes down to its largest; one below two pixels comes
+    // up to two.
+    let small = carry(scaled(128, Some(0.02), &["HAADF"]));
+    assert!((settings(&small.recipe, nth(&small.recipe, 0))[3].num() - 128.0 * 0.02).abs() < 1e-9);
+    let coarse = carry(scaled(512, Some(0.5), &["HAADF"]));
+    assert!((settings(&coarse.recipe, nth(&coarse.recipe, 0))[2].num() - 1.0).abs() < 1e-9);
+    // Auto is worked out again, and a setting left Auto stays Auto.
+    assert_eq!(settings(&c.recipe, cl)[0], layer_in("clahe", &other).params[0]);
+    assert!(settings(&c.recipe, p)[0].num().is_nan());
+    // A box switched off stays off; the copy has numbers of its own; nothing is broken or parked.
+    assert!(!c.recipe.graph().node(m).unwrap().on);
+    assert!(c.recipe.graph().nodes().iter().all(|n| ![fft.id, clahe.id, patch.id, median.id].contains(&n.id.0)));
+    assert!(c.broken.is_empty() && c.parked.is_empty());
+    // A length in another unit is converted; without a calibration the pixels stay.
+    let mut angstrom = scaled(1024, Some(0.2), &["HAADF"]);
+    angstrom.unit = "Å".into();
+    let mut in_angstrom = fft.clone();
+    in_angstrom.params[2] = Value::Num(0.5);
+    let files = Like(vec![(1, vec![("HAADF", big.clone())]), (2, vec![("HAADF", angstrom)])]);
+    let (r, old) = list_on(&[in_angstrom], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert!((settings(&c.recipe, nth(&c.recipe, 0))[2].num() - 5.0).abs() < 1e-9);
+    let files = Like(vec![(1, vec![("HAADF", big.clone())]), (2, vec![("HAADF", scaled(1024, None, &["HAADF"]))])]);
+    let (r, old) = list_on(&[fft], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert!((settings(&c.recipe, nth(&c.recipe, 0))[2].num() - 20.0).abs() < 1e-9, "0.4 nm at 0.02 nm a pixel is 20 pixels");
+}
+
+#[test]
+fn a_box_the_next_file_cannot_run_is_switched_off_and_comes_back_where_it_can() {
+    let two = scaled(256, Some(0.02), &["HAADF", "BF"]);
+    let one = scaled(256, Some(0.02), &["HAADF"]);
+    let mix = layer_in("channel_mix", &two);
+    let files = Like(vec![(1, vec![("HAADF", two.clone()), ("BF", two.clone())]), (2, vec![("HAADF", one.clone())]), (3, vec![("HAADF", two.clone()), ("BF", two.clone())])]);
+    let (r, old) = list_on(&[mix.clone()], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    let id = nth(&c.recipe, 0);
+    assert!(!c.recipe.graph().node(id).unwrap().on);
+    assert_eq!(c.parked, vec![id]);
+    // On to a file that can run it: it is on again, as it was before the file that couldn't.
+    let on_one = c.recipe.graph().shapes(&files, Some(&file(2)));
+    let back = c.recipe.carried(&files, Some(&file(3)), &on_one, &c.parked.iter().copied().collect());
+    assert!(back.recipe.graph().node(nth(&back.recipe, 0)).unwrap().on && back.parked.is_empty());
+    // Switched off by hand, it stays off and is not parked.
+    let mut by_hand = r.clone();
+    by_hand.edit(|g| g.set_on(BoxId(mix.id), false));
+    let c = by_hand.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert!(!c.recipe.graph().node(nth(&c.recipe, 0)).unwrap().on && c.parked.is_empty());
+}
+
+#[test]
+fn a_bragg_lattice_comes_along_switched_off_until_fit() {
+    let a = scaled(256, Some(0.02), &["HAADF"]);
+    let files = Like(vec![(1, vec![("HAADF", a.clone())]), (2, vec![("HAADF", a.clone())])]);
+    let (r, old) = list_on(&[bragg_with_a_lattice(0)], &files);
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    let node = c.recipe.graph().node(nth(&c.recipe, 0)).unwrap();
+    assert!(!node.on);
+    assert_eq!(bragg::objects(&node.v[bragg::OBJECTS]).len(), 1);
+}
+
+/// A Mix of the file's HAADF and DF channels, with the second wire's own settings.
+fn mix_of_two() -> (Recipe, ImageInfo, Params) {
+    let info = scaled(128, Some(0.1), &["HAADF", "DF"]);
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let mix = boxed("mix");
+    let id = mix.id;
+    g.add(mix);
+    for key in ["HAADF", "DF"] {
+        g.connect(OutRef::new(f, key), DataKind::Image, InRef { node: id, input: Mix::IN }).unwrap();
+    }
+    let wire_two = vec![Value::Num(3.0), Value::Choice(1), Value::Num(f64::NAN), Value::Num(f64::NAN)];
+    g.set_wire(InRef { node: id, input: Mix::IN }, 1, wire_two.clone());
+    let mut r = Recipe::new(g);
+    r.show(Some(OutRef::new(id, Mix::RESULT)));
+    (r, info, wire_two)
+}
+
+/// What the Mix's wires come from, by place, on a carried recipe, and their settings.
+fn mix_reads(r: &Recipe) -> Vec<(String, Params)> {
+    let mix = r.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == "mix")).unwrap().id;
+    r.graph().wires_into(InRef { node: mix, input: Mix::IN }).iter().map(|w| (w.from.output.clone(), w.v.clone())).collect()
+}
+
+fn read_keys(r: &Recipe) -> Vec<String> {
+    mix_reads(r).into_iter().map(|w| w.0).collect()
+}
+
+#[test]
+fn a_mix_finds_its_channels_by_name_then_by_place_and_a_missing_one_leaves_its_wire_broken() {
+    let (mut r, info, wire_two) = mix_of_two();
+    let like = |names: &[&'static str]| names.iter().map(|n| (*n, info.clone())).collect::<Vec<_>>();
+    let files = Like(vec![(1, like(&["HAADF", "DF"])), (2, like(&["DF", "HAADF"])), (3, like(&["A", "B", "C"])), (4, like(&["Only"])), (5, like(&["HAADF", "BF", "DF"]))]);
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(&files, Some(&file(1)));
+    // The same names in another order: by name, with the wires' own settings as they were.
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    assert_eq!(read_keys(&c.recipe), ["HAADF", "DF"]);
+    assert_eq!(format!("{:?}", mix_reads(&c.recipe)[1].1), format!("{:?}", wire_two));
+    assert!(c.broken.is_empty());
+    // Other names: by place.
+    let c = r.carried(&files, Some(&file(3)), &old, &Default::default());
+    assert_eq!(read_keys(&c.recipe), ["A", "B"]);
+    // Fewer channels: the second wire stays, broken, and the Mix is still there, shown.
+    let c = r.carried(&files, Some(&file(4)), &old, &Default::default());
+    assert_eq!(read_keys(&c.recipe), ["Only", "DF"]);
+    assert_eq!(c.broken.len(), 1);
+    assert!(c.recipe.shown().is_some(), "the picture stays on the Mix");
+    let shapes = c.recipe.graph().shapes(&files, Some(&file(4)));
+    assert_eq!(c.recipe.graph().broken(&shapes).len(), 1);
+    // Carried on to a file that has DF, the wire works again.
+    let on = c.recipe.carried(&files, Some(&file(5)), &shapes, &Default::default());
+    assert_eq!(read_keys(&on.recipe), ["HAADF", "DF"]);
+    let shapes = on.recipe.graph().shapes(&files, Some(&file(5)));
+    assert!(on.recipe.graph().broken(&shapes).is_empty());
+}
+
+#[test]
+fn a_file_box_that_is_fixed_is_left_alone_when_a_recipe_is_carried() {
+    let a = scaled(64, Some(0.1), &["HAADF", "DF"]);
+    let (mut g, follow) = Graph::of_file(FileSpec::Follow);
+    let fixed = Node::new(What::File(FileSpec::Fixed(file(9))), Vec::new());
+    let fixed_id = fixed.id;
+    g.add(fixed);
+    let m = boxed("maths");
+    let mid = m.id;
+    g.add(m);
+    g.connect(OutRef::new(follow, "HAADF"), DataKind::Image, InRef { node: mid, input: Maths::A }).unwrap();
+    g.connect(OutRef::new(fixed_id, "DF"), DataKind::Image, InRef { node: mid, input: Maths::B }).unwrap();
+    let mut r = Recipe::new(g);
+    let files = Like(vec![(1, vec![("HAADF", a.clone())]), (2, vec![("DF", a.clone()), ("HAADF", a.clone())]), (9, vec![("HAADF", a.clone()), ("DF", a.clone())])]);
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(&files, Some(&file(1)));
+    let c = r.carried(&files, Some(&file(2)), &old, &Default::default());
+    let from_fixed = |w: &Wire| matches!(c.recipe.graph().node(w.from.node).map(|n| &n.what), Some(What::File(FileSpec::Fixed(_))));
+    let wires: Vec<(String, bool)> = c.recipe.graph().wires().iter().map(|w| (w.from.output.clone(), from_fixed(w))).collect();
+    assert_eq!(wires, vec![("HAADF".to_string(), false), ("DF".to_string(), true)]);
+    assert!(c.broken.is_empty());
+}
+
+#[test]
+fn fitting_a_recipe_again_to_the_same_file_changes_nothing() {
+    let (mut r, info, _) = mix_of_two();
+    let files = Like(vec![(1, vec![("HAADF", info.clone()), ("DF", info.clone())])]);
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    let stamp = r.stamp();
+    assert!(r.refit(&files, Some(&file(1))).is_empty());
+    assert_eq!(r.stamp(), stamp, "nothing changed");
+}
+
+/// A box that changes the kind of what it reads: its one input is followed by a list. With
+/// `passes` it is also the input it passes through when off, as a filter's is.
+struct Change {
+    from: DataKind,
+    to: DataKind,
+    passes: bool,
+}
+
+impl BoxDef for Change {
+    fn id(&self) -> &'static str {
+        "change"
+    }
+    fn name(&self) -> &'static str {
+        "Change"
+    }
+    fn group(&self) -> &'static str {
+        "Test"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: "in", name: "In", kind: self.from, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: "out".into(), name: "Out".into(), kind: self.to }]
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        Vec::new()
+    }
+    fn shapes(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![Shape::Unknown(self.to)]
+    }
+    fn run(&self, _: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        Err(FilterError::Msg("a test box".into()))
+    }
+    fn main_input(&self) -> Option<usize> {
+        self.passes.then_some(0)
+    }
+    fn follows(&self) -> Option<usize> {
+        Some(0)
+    }
+}
+
+/// "Scan to image": follows its input and passes nothing through.
+fn scan_to_image() -> Node {
+    Node::new(What::Box(Arc::new(Change { from: DataKind::FourD, to: DataKind::Image, passes: false })), Vec::new())
+}
+/// "Scan to scan": the same kind in and out.
+fn scan_to_scan() -> Node {
+    Node::new(What::Box(Arc::new(Change { from: DataKind::FourD, to: DataKind::FourD, passes: true })), Vec::new())
+}
+fn out_of(node: BoxId) -> OutRef {
+    OutRef::new(node, "out")
+}
+fn in_of(node: BoxId) -> InRef {
+    InRef { node, input: "in" }
+}
+
+/// A file with one scan, "Scan".
+struct Scans;
+
+impl Files for Scans {
+    fn outputs(&self, _: &FileId) -> Vec<(OutputDef, Shape)> {
+        vec![(OutputDef { key: "Scan".into(), name: "Scan".into(), kind: DataKind::FourD }, Shape::Unknown(DataKind::FourD))]
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Err("no pixels".into())
+    }
+}
+
+/// The file's scan, read by a scan to scan, then a scan to image, then a Gaussian.
+struct Through {
+    g: Graph,
+    scan: OutRef,
+    to_scan: BoxId,
+    to_image: BoxId,
+    gauss: BoxId,
+}
+
+fn through() -> Through {
+    let (mut g, f) = Graph::of_file(FileSpec::Follow);
+    let scan = OutRef::new(f, "Scan");
+    let (a, b, c) = (scan_to_scan(), scan_to_image(), boxed("gaussian"));
+    let ids = (a.id, b.id, c.id);
+    for n in [a, b, c] {
+        g.add(n);
+    }
+    let (a, b, c) = ids;
+    g.connect(scan.clone(), DataKind::FourD, in_of(a)).unwrap();
+    g.connect(out_of(a), DataKind::FourD, in_of(b)).unwrap();
+    g.connect(out_of(b), DataKind::Image, image_of(c)).unwrap();
+    Through { g, scan, to_scan: a, to_image: b, gauss: c }
+}
+
+#[test]
+fn a_list_follows_back_through_a_box_that_changes_the_kind() {
+    let t = through();
+    let end = result(t.gauss);
+    let route = t.g.route(&end);
+    assert_eq!(route.start, Some(t.scan.clone()));
+    assert_eq!(route.rows.iter().map(|r| r.node).collect::<Vec<_>>(), vec![t.to_scan, t.to_image, t.gauss]);
+    // It is still a line, and the end is found forward from the channel.
+    let mut r = Recipe::new(t.g.clone());
+    assert!(!r.is_graph());
+    assert_eq!(t.g.end_from(&t.scan, &[]), end);
+    // A second box that reads the scan makes a branch.
+    let second = scan_to_image();
+    let second_id = second.id;
+    r.edit(|g| {
+        g.add(second);
+        g.connect(out_of(t.to_scan), DataKind::FourD, in_of(second_id)).unwrap();
+    });
+    assert!(r.is_graph());
+    // A box with no input a list follows is a graph too; a box that changes the kind cannot be switched off.
+    let mut g = t.g.clone();
+    g.set_on(t.to_image, false);
+    assert!(g.node(t.to_image).unwrap().on);
+    g.set_on(t.to_scan, false);
+    assert!(!g.node(t.to_scan).unwrap().on);
+}
+
+#[test]
+fn a_row_that_changes_the_kind_is_not_moved() {
+    let mut t = through();
+    let end = result(t.gauss);
+    let before = wires(&t.g);
+    assert!(t.g.move_row(&end, 1, 0).is_empty());
+    assert!(t.g.move_row(&end, 1, 2).is_empty());
+    assert!(t.g.move_row(&end, 0, 1).is_empty());
+    assert_eq!(wires(&t.g), before);
+}
+
+#[test]
+fn the_nearest_output_of_a_kind_is_found_back_along_the_line() {
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let end = result(t.gauss);
+    assert_eq!(t.g.nearest(&end, DataKind::Image, &shapes), Some(end.clone()));
+    assert_eq!(t.g.nearest(&end, DataKind::FourD, &shapes), Some(out_of(t.to_scan)));
+    assert_eq!(t.g.nearest(&out_of(t.to_scan), DataKind::FourD, &shapes), Some(out_of(t.to_scan)));
+    assert_eq!(t.g.nearest(&end, DataKind::Spectrum, &shapes), None);
+    // A line that starts at a box that joins stops there.
+    let mut g = t.g.clone();
+    let (j, after) = (join(), boxed("median"));
+    let (j_id, after_id) = (j.id, after.id);
+    g.add(j);
+    g.add(after);
+    g.connect(end.clone(), DataKind::Image, images_of(j_id)).unwrap();
+    g.connect(OutRef::new(j_id, "out"), DataKind::Image, image_of(after_id)).unwrap();
+    let shapes = g.shapes(&Scans, Some(&file(1)));
+    assert_eq!(g.nearest(&result(after_id), DataKind::Image, &shapes), Some(result(after_id)));
+    assert_eq!(g.nearest(&result(after_id), DataKind::FourD, &shapes), None);
+}
+
+#[test]
+fn a_box_added_to_read_a_line_goes_after_it_on_it_beside_it_or_nowhere() {
+    // After the end of the line: wired on, and the line's end, and the picture, move to it.
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let mut r = Recipe::new(t.g.clone());
+    r.set_end(t.scan.clone(), out_of(t.to_scan));
+    r.show(Some(out_of(t.to_scan)));
+    let n = scan_to_scan();
+    let n_id = n.id;
+    assert_eq!(r.add_reading(&out_of(t.to_scan), n, &shapes), Added::After);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), Some(out_of(t.to_scan)));
+    assert_eq!(r.end_of(&t.scan), Some(&out_of(n_id)));
+    assert_eq!(r.shown(), Some(&out_of(n_id)));
+
+    // On the line: the kind it makes is the kind it reads, so it goes between.
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let mut r = Recipe::new(t.g.clone());
+    let n = scan_to_scan();
+    let n_id = n.id;
+    assert_eq!(r.add_reading(&result(t.gauss), n, &shapes), Added::Between);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), Some(out_of(t.to_scan)));
+    assert_eq!(read_by(r.graph(), in_of(t.to_image)), Some(out_of(n_id)));
+    assert_eq!(rows(r.graph(), &result(t.gauss)), vec![t.to_scan, n_id, t.to_image, t.gauss]);
+    assert!(!r.is_graph());
+
+    // Beside the line: it makes another kind, so it reads the scan as a second reader and is shown.
+    let t = through();
+    let shapes = t.g.shapes(&Scans, Some(&file(1)));
+    let mut r = Recipe::new(t.g.clone());
+    let n = scan_to_image();
+    let n_id = n.id;
+    assert_eq!(r.add_reading(&result(t.gauss), n, &shapes), Added::Reader);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), Some(out_of(t.to_scan)));
+    assert_eq!(rows(r.graph(), &result(t.gauss)), vec![t.to_scan, t.to_image, t.gauss]);
+    assert_eq!(r.shown(), Some(&out_of(n_id)));
+    assert!(r.is_graph());
+
+    // Nothing along the line makes what it reads: added with no wire.
+    let (g, channel, end) = listed(&[layer("gaussian")]);
+    let mut r = Recipe::new(g);
+    let shapes = r.graph().shapes(&Named(vec![(1, vec!["HAADF"])]), Some(&file(1)));
+    let n = scan_to_image();
+    let n_id = n.id;
+    let wires_before = r.graph().wires().len();
+    assert_eq!(r.add_reading(&end, n, &shapes), Added::Unwired);
+    assert!(r.graph().node(n_id).is_some());
+    assert_eq!(r.graph().wires().len(), wires_before);
+    assert_eq!(read_by(r.graph(), in_of(n_id)), None);
+    let _ = channel;
+}
+
+#[test]
+fn a_box_with_no_main_input_added_to_read_a_line_is_wired_from_its_end_by_its_first_input_and_shown() {
+    let (g, _, end) = listed(&[layer("gaussian")]);
+    let mut r = Recipe::new(g);
+    let shapes = r.graph().shapes(&Named(vec![(1, vec!["HAADF"])]), Some(&file(1)));
+    let mix = boxed("mix");
+    let mix_id = mix.id;
+    assert_eq!(r.add_reading(&end, mix, &shapes), Added::Reader);
+    assert_eq!(read_by(r.graph(), InRef { node: mix_id, input: "in" }), Some(end.clone()));
+    assert_eq!(r.shown(), Some(&OutRef::new(mix_id, "result")));
+    assert!(r.is_graph());
+    // The line it was added to still ends where it did.
+    assert_eq!(rows(r.graph(), &end).len(), 1);
+}
+
+#[test]
+fn boxes_are_copied_with_their_wires_and_pasted_in_the_graph_or_in_another_files() {
+    // A file, a Gaussian and a Median in a line, and a Gaussian from the file's other channel.
+    let layers = [layer("gaussian"), layer("median")];
+    let id = |i: usize| BoxId(layers[i].id);
+    let (mut g, channel, end) = listed(&layers);
+    let bf = OutRef::new(channel.node, "BF");
+    let other = layer("gaussian");
+    let other_id = BoxId(other.id);
+    g.add_chain(bf.clone(), &[other]);
+    let mut r = Recipe::new(g);
+    r.set_end(channel.clone(), end.clone());
+    let keys: Vec<String> = ["HAADF", "BF"].iter().map(|k| k.to_string()).collect();
+
+    // Two joined boxes: both are in the copy, the file's box is not, and one wire comes in.
+    let clip = r.graph().copy_of(&[id(0), id(1), channel.node]);
+    assert!(!clip.is_empty());
+    let before = r.graph().nodes().len();
+    let made = r.paste(&clip, [500.0, 300.0], &keys);
+    assert_eq!(made.len(), 2);
+    assert_eq!(r.graph().nodes().len(), before + 2);
+    assert!(made.iter().all(|m| ![id(0), id(1), other_id].contains(m)));
+    // They read what the first two read: the channel, and the first of them.
+    assert_eq!(read_by(r.graph(), image_of(made[0])), Some(channel.clone()));
+    assert_eq!(read_by(r.graph(), image_of(made[1])), Some(result(made[0])));
+    // The first line is as it was, and the new boxes have the same fingerprint behind them.
+    assert_eq!(rows(r.graph(), &end), vec![id(0), id(1)]);
+    assert_eq!(r.graph().fingerprint_of(&result(made[1])), r.graph().fingerprint_of(&end));
+    // They are put with their top left at the place asked for.
+    let at = |i: usize| r.graph().node(made[i]).unwrap().pos;
+    assert_eq!([at(0)[0].min(at(1)[0]), at(0)[1].min(at(1)[1])], [500.0, 300.0]);
+    // A box alone: it reads what the first read, so what it read is read twice.
+    let one = r.graph().copy_of(&[id(1)]);
+    let again = r.paste(&one, [0.0, 0.0], &keys);
+    assert_eq!(read_by(r.graph(), image_of(again[0])), Some(result(id(0))));
+    assert_eq!(r.graph().wires().iter().filter(|w| w.from == result(id(0))).count(), 2);
+
+    // Another file's graph: a box that read the first file's box reads the second's own channel
+    // of that name; one that read a box of the first is left with nothing wired in.
+    let (g2, channel2, _) = listed(&[layer("median")]);
+    let mut r2 = Recipe::new(g2);
+    let clip = r.graph().copy_of(&[id(0), other_id, id(1)]);
+    let made = r2.paste(&clip, [0.0, 0.0], &keys);
+    assert_eq!(made.len(), 3);
+    assert_eq!(read_by(r2.graph(), image_of(made[0])), Some(channel2.clone()));
+    assert_eq!(read_by(r2.graph(), image_of(made[2])), Some(OutRef::new(channel2.node, "BF")));
+    assert_eq!(read_by(r2.graph(), image_of(made[1])), Some(result(made[0])));
+    // A channel the other file has not got is not wired.
+    let mut r3 = Recipe::new(listed(&[]).0);
+    let made = r3.paste(&clip, [0.0, 0.0], &["HAADF".to_string()]);
+    assert!(read_by(r3.graph(), image_of(made[2])).is_none());
+    // Nothing copied, nothing pasted; a file's box is never copied.
+    assert!(r.paste(&r.graph().copy_of(&[channel.node]).clone(), [0.0, 0.0], &keys).is_empty());
+    assert!(r.paste(&r.graph().copy_of(&[]).clone(), [0.0, 0.0], &keys).is_empty());
+}
+
+/// Files that each give a 4D scan (scan size, pattern size) and a spectrum image (energy offset and
+/// channels, 1 eV a channel), by key.
+struct ScanFiles(Vec<(u64, [usize; 2], f64, usize)>);
+
+impl Files for ScanFiles {
+    fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
+        let Some(f) = self.0.iter().find(|f| f.0 == file.key) else { return Vec::new() };
+        let energy = crate::spectrum::EnergyAxis { offset: f.2, dispersion: 1.0, unit: "eV".into(), channels: f.3, calibrated: true };
+        vec![
+            (OutputDef { key: "4D scan".into(), name: "4D scan".into(), kind: DataKind::FourD }, Shape::FourD { scan: [8, 8], det: f.1, scan_step: None, det_step: None, convergence: None, kv: None, quad: false }),
+            (OutputDef { key: "EELS core-loss".into(), name: "EELS core-loss".into(), kind: DataKind::SpectrumImage }, Shape::SpectrumImage { nx: 8, ny: 8, energy, step: None }),
+        ]
+    }
+    fn image(&self, _: &FileId, _: &str, _: usize) -> Result<Plane, String> {
+        Err("no pixels".into())
+    }
+}
+
+/// A file box with `def` reading its output `key`, optionally through 4D filters set to `bin`
+/// (0 off, 1 is 2 x 2): the recipe and the box.
+fn read_from_file(def: &str, key: &str, kind: DataKind, v: Params, bin: Option<usize>) -> (Recipe, BoxId) {
+    let (mut g, file_box) = Graph::of_file(FileSpec::Follow);
+    let mut from = OutRef::new(file_box, key);
+    if let Some(bin) = bin {
+        let mut prepare = boxed("prepare");
+        if let What::Box(d) = &prepare.what {
+            let at = d.params(&[]).iter().position(|p| p.label == "Bin").unwrap();
+            prepare.v[at] = Value::Choice(bin);
+        }
+        let id = prepare.id;
+        g.add(prepare);
+        g.connect(from, kind, InRef { node: id, input: "scan" }).unwrap();
+        from = OutRef::new(id, "scan");
+    }
+    let mut node = boxed(def);
+    node.v = v;
+    let id = node.id;
+    let input = match &node.what {
+        What::Box(d) => d.inputs().first().unwrap().key,
+        _ => unreachable!(),
+    };
+    g.add(node);
+    g.connect(from, kind, InRef { node: id, input }).unwrap();
+    (Recipe::new(g), id)
+}
+
+fn carried_to(r: &Recipe, files: &ScanFiles) -> Carried {
+    let mut r = r.clone();
+    assert!(r.refit(files, Some(&file(1))).is_empty());
+    let old = r.graph().shapes(files, Some(&file(1)));
+    r.carried(files, Some(&file(2)), &old, &Default::default())
+}
+
+fn box_of(c: &Carried, name: &str) -> BoxId {
+    c.recipe.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == name)).unwrap().id
+}
+
+#[test]
+fn a_detector_carried_to_another_scan_is_kept_where_it_fits_and_is_sum_where_it_does_not() {
+    // A disc of radius 4 at (8, 8), drawn on 16 x 16 patterns.
+    let disc = vec![Value::Choice(5), Value::Weights(vec![8.0, 8.0, 4.0])];
+    let (r, _) = read_from_file("virtual_detector", "4D scan", DataKind::FourD, disc.clone(), None);
+    let same = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [32, 32], 0.0, 100)]));
+    assert_eq!(settings(&same.recipe, box_of(&same, "virtual_detector")), disc);
+    let small = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [6, 6], 0.0, 100)]));
+    assert_eq!(settings(&small.recipe, box_of(&small, "virtual_detector"))[0], Value::Choice(0));
+    // A preset stays a preset.
+    let (bf, _) = read_from_file("virtual_detector", "4D scan", DataKind::FourD, vec![Value::Choice(1), Value::Weights(Vec::new())], None);
+    let c = carried_to(&bf, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [6, 6], 0.0, 100)]));
+    assert_eq!(settings(&c.recipe, box_of(&c, "virtual_detector"))[0], Value::Choice(1));
+}
+
+#[test]
+fn a_detector_after_binning_is_compared_with_the_full_size_patterns() {
+    // Drawn on full-size 16 x 16 patterns; binned 2 x 2 they are 8 x 8, and the disc still fits.
+    let disc = vec![Value::Choice(5), Value::Weights(vec![8.0, 8.0, 4.0])];
+    let (r, _) = read_from_file("virtual_detector", "4D scan", DataKind::FourD, disc.clone(), Some(1));
+    let c = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [16, 16], 0.0, 100)]));
+    assert_eq!(settings(&c.recipe, box_of(&c, "virtual_detector")), disc, "kept: it lies inside the full-size patterns");
+    let c = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 0.0, 100), (2, [8, 8], 0.0, 100)]));
+    assert_eq!(settings(&c.recipe, box_of(&c, "virtual_detector"))[0], Value::Choice(0), "Sum: patterns of 8 x 8 binned are 4 x 4");
+}
+
+#[test]
+fn an_energy_window_carried_to_a_spectrum_image_is_kept_in_ev_where_it_lies_inside_and_is_auto_where_it_does_not() {
+    let (r, _) = read_from_file("energy_window", "EELS core-loss", DataKind::SpectrumImage, vec![Value::Num(450.0), Value::Num(480.0)], None);
+    let inside = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 420.0, 200)]));
+    let v = settings(&inside.recipe, box_of(&inside, "energy_window"));
+    assert_eq!((v[0].num(), v[1].num()), (450.0, 480.0));
+    let outside = carried_to(&r, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 0.0, 100)]));
+    let v = settings(&outside.recipe, box_of(&outside, "energy_window"));
+    assert!(v[0].num().is_nan() && v[1].num().is_nan());
+    let mut ranged = boxed("spectrum_pca").v;
+    (ranged[3], ranged[4], ranged[5]) = (Value::Choice(1), Value::Num(450.0), Value::Num(480.0));
+    let (pca, _) = read_from_file("spectrum_pca", "EELS core-loss", DataKind::SpectrumImage, ranged, None);
+    let kept = carried_to(&pca, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 420.0, 200)]));
+    assert_eq!(settings(&kept.recipe, box_of(&kept, "spectrum_pca"))[4].num(), 450.0);
+    let c = carried_to(&pca, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 0.0, 100)]));
+    assert!(settings(&c.recipe, box_of(&c, "spectrum_pca"))[4].num().is_nan());
 }

@@ -83,6 +83,12 @@ pub(crate) enum Event {
     ReadAgain,
     /// No file is selected any more: the image goes.
     Cleared,
+    /// A file's tile is being dragged, with the pointer here (screen points).
+    TileDragged { at: egui::Pos2 },
+    /// A file's tile was let go here (screen points).
+    TileDropped { path: PathBuf, at: egui::Pos2 },
+    /// Add to graph, from the menu of a file's tile.
+    AddToGraph { path: PathBuf },
 }
 
 /// The events of one call into the browser, in the order they happened.

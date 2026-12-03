@@ -117,6 +117,8 @@ pub struct Published {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlowStatus {
     pub running: bool,
+    /// Waiting for its turn.
+    pub queued: bool,
     pub iterations: u64,
     /// The result still matches the layers below and the layer's settings.
     pub current: bool,
@@ -184,7 +186,7 @@ impl Line {
             asks.extend([Asked::Output(before.clone()), Asked::Output(after.clone()), Asked::Difference(before.clone(), after.clone())]);
         }
         let on_screen = view.map(|v| OnScreen { x0: v.x0, y0: v.y0, x1: v.x1, y1: v.y1 });
-        Request { graph: self.graph.clone(), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: self.frame, on_screen }], small: Vec::new(), settled }
+        Request { graph: self.graph.clone(), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: self.frame, on_screen }], settled }
     }
 }
 
@@ -281,6 +283,11 @@ impl Engine {
     /// As [`Engine::new`], using at most `threads` threads for image work.
     pub fn with_threads(budget: usize, threads: Option<usize>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         Engine { graph: graph::Engine::with_threads(budget, threads, wake), sent: Mutex::new(Vec::new()) }
+    }
+
+    /// As [`Engine::with_threads`], taking its turns from `queue`.
+    pub fn with_queue(budget: usize, queue: Arc<fsb_engine::lanes::Queue>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        Engine { graph: graph::Engine::with_queue(budget, None, queue, wake), sent: Mutex::new(Vec::new()) }
     }
 
     /// Ask for this stack on this image. `settled` means the settings have stopped changing
@@ -384,7 +391,7 @@ impl Engine {
     }
 
     pub fn slow_status(&self, layer: u64) -> Option<SlowStatus> {
-        self.graph.run_status(BoxId(layer)).map(|s| SlowStatus { running: s.running, iterations: s.iterations, current: s.current, complete: s.complete })
+        self.graph.run_status(BoxId(layer)).map(|s| SlowStatus { running: s.running, queued: s.queued, iterations: s.iterations, current: s.current, complete: s.complete })
     }
 }
 

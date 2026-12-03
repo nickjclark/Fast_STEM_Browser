@@ -15,6 +15,8 @@ mod about;
 mod args;
 mod axis;
 mod browse;
+mod canvas_window;
+mod colours;
 mod column;
 mod commands;
 mod components;
@@ -34,6 +36,7 @@ mod layout;
 mod n2v;
 mod out;
 mod picture;
+mod plot;
 mod prefs;
 mod routing;
 mod spectrum;
@@ -103,17 +106,23 @@ struct App {
     hand_scales: tools::measure_ui::HandScales,
     /// Undo and Redo, per image.
     history: history::History,
+    /// What the last Undo or Redo did, for the status line, and when.
+    undone: Option<(String, Instant)>,
     /// A table being saved as CSV.
     csv_jobs: Vec<out::csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd::FourDUi,
     spec: spectrum::SpecUi,
+    /// The plot in the picture area: the part of the axis shown, and Log.
+    plot: plot::PlotView,
     n2v: n2v::n2v_ui::N2vUi,
     /// The square the FFT can be taken from.
     region: tools::region::Region,
 
     // panels
     show_side: bool,
+    /// A layout command's wish for the panels' widths, met by the next frame's layout.
+    layout_sizes: Option<layout::Layout>,
     /// Image details and speed figures, under the layers.
     /// The right column's sections.
     col: column::Column,
@@ -150,6 +159,8 @@ struct App {
     arrows: ArrowsOn,
     /// Where each place the arrows can belong to is on screen this frame.
     arrow_areas: Vec<([f32; 4], ArrowsOn)>,
+    /// An arrow key was held on a setting in the canvas window in its last frame.
+    window_keys_held: bool,
     save: out::save_ui::SavePanel,
 }
 
@@ -164,12 +175,12 @@ fn channel_on_select(shown: Option<(u64, usize)>, key: Option<u64>) -> usize {
 
 impl App {
     fn new(ctx: egui::Context, args: Args, cache: Cache, thumbs_dir: PathBuf, uploaded: picture::view::Uploaded, gpu: picture::view::Gpu, t_main: Instant) -> Self {
-        let threads = args.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2));
+        let threads = fsb_engine::lanes::threads(fsb_engine::lanes::Lane::Idle);
         let c1 = ctx.clone();
         let sched = Scheduler::new(threads, cache, Box::new(move || c1.request_repaint()));
         let prefs = prefs::Prefs::new(&ctx, sched.cache(), thumbs_dir, args.scripted(), args.cache.is_some());
         let c2 = ctx.clone();
-        let loader = Loader::new(args.threads.map_or(3, |n| n.min(3)), 4 << 30, Box::new(move || c2.request_repaint()));
+        let loader = Loader::new(fsb_engine::lanes::cores().min(3), 4 << 30, Box::new(move || c2.request_repaint()));
         // Images read ahead go straight on to the GPU from the loading thread.
         let g = gpu.clone();
         loader.set_hook(Box::new(move |l| g.offer(l)));
@@ -193,18 +204,21 @@ impl App {
             pending: None,
             pending_frames: 0,
             last_switch: None,
-            fft: picture::fft_pane::FftPane::new(&ctx_for_fft, args.threads),
+            fft: picture::fft_pane::FftPane::new(&ctx_for_fft, Some(fsb_engine::lanes::cores())),
             marks: tools::marks::Spots::new(),
             measure: Default::default(),
             hand_scales: Default::default(),
             history: Default::default(),
+            undone: None,
             csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
+            plot: Default::default(),
             n2v: Default::default(),
             region: tools::region::Region::default(),
             pic: picture::panel::Picture::new(uploaded, gpu, picture::display::Display::new(args.cmap.unwrap_or(Colormap::TORCH))),
             show_side: true,
+            layout_sizes: None,
             col: Default::default(),
             info: Default::default(),
             show_keys: false,
@@ -227,10 +241,15 @@ impl App {
             layers: layer_panel,
             arrows: ArrowsOn::Images,
             arrow_areas: Vec::new(),
+            window_keys_held: false,
             save: Default::default(),
             args,
         };
         app.apply_saved();
+        if app.args.graph {
+            app.apply_layout(layout::Layout::Graph);
+        }
+        app.dev_start_layout();
         if let Some(p) = app.args.open.clone().or_else(|| app.args.paths.first().cloned()) {
             let ev = app.browser.load(p, None);
             app.browser_events(ev);
@@ -250,14 +269,9 @@ impl App {
         }
     }
 
-    /// The pixel size set by hand on `own` (the image as read) changed: show the image with it. A
-    /// 4D file's image is made again from the one on screen, its detector's: it was swapped for
-    /// the file's summed image.
+    /// The pixel size set by hand on `own` (the image as read) changed: show the image with it.
     pub(crate) fn rescaled(&mut self, own: Arc<Loaded>) {
-        match remade_from(self.fourd_on(), self.shown.as_deref()) {
-            Some(data) => self.fourd_show(data),
-            None => self.replace_shown(own),
-        }
+        self.replace_shown(own);
     }
 
     /// The window's title: the selected file's name, then the program's.
@@ -287,6 +301,17 @@ impl App {
                 Event::FileClicked => self.layers.deselect(),
                 Event::Selected { forward, same_file } => self.show_selected(forward, same_file),
                 Event::ReadAgain => self.request_loads(true),
+                Event::TileDragged { at } => {
+                    if let Some(at) = self.canvas_point(at) {
+                        self.layers.tile_over(&self.ctx, at);
+                    }
+                }
+                Event::TileDropped { path, at, .. } => {
+                    if let Some(at) = self.canvas_point(at) {
+                        self.layers.tile_dropped(&self.ctx, path, at);
+                    }
+                }
+                Event::AddToGraph { path } => self.layers.add_file(&self.ctx, path, None),
                 Event::Cleared => {
                     self.shown = None;
                     self.pending = None;
@@ -350,7 +375,8 @@ impl App {
 
     /// The browser's panel.
     pub(crate) fn side_bar(&mut self, ui: &mut egui::Ui) {
-        let ev = self.browser.side_bar(ui, self.pal, &mut self.dev);
+        let graphs = self.layers.graph_files();
+        let ev = self.browser.side_bar(ui, self.pal, &mut self.dev, &graphs);
         self.browser_events(ev);
     }
 
@@ -467,7 +493,8 @@ impl App {
         }
     }
 
-    fn keys(&mut self, ctx: &egui::Context) {
+    /// The keys pressed in the window whose frame is running (`in_window`: the canvas window's).
+    fn keys(&mut self, ctx: &egui::Context, in_window: bool) {
         let ev = self.browser.nav_keys(ctx);
         self.browser_events(ev);
         self.shortcut_keys(ctx);
@@ -489,10 +516,15 @@ impl App {
             }
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        // Esc closes an open menu first, and otherwise backs out of the layers.
-        if esc && !egui::Popup::is_any_open(ctx) {
-            self.layers.deselect();
-            self.arrows = ArrowsOn::Images;
+        // Esc closes an open menu first, then drops a wire in hand, and otherwise backs out of the layers.
+        if esc && !egui::Popup::is_any_open(ctx) && !self.layers.wire_in_hand() {
+            if self.layers.group().is_empty() {
+                self.layers.deselect();
+                self.arrows = ArrowsOn::Images;
+            } else {
+                // Several selected together: back to the one clicked last.
+                self.layers.clear_group();
+            }
         }
         let n = self.browser.order.len();
         let cols = if self.browser.grid { self.browser.cols.max(1) } else { 1 };
@@ -509,7 +541,11 @@ impl App {
         // Left or Right held on a setting: previews while it repeats, the full result once let go.
         let nudges = |a| matches!(route(a, false, on, video.is_some()), Action::NudgeLess(_) | Action::NudgeMore(_));
         let held = ctx.input(|i| (i.key_down(Key::ArrowLeft) && nudges(Arrow::Left)) || (i.key_down(Key::ArrowRight) && nudges(Arrow::Right)));
-        self.layers.nudge_held(held);
+        // Held in the canvas window: the main window's frame, which has no key, doesn't let go.
+        self.layers.nudge_held(held || (!in_window && self.window_keys_held));
+        if in_window {
+            self.window_keys_held = held;
+        }
         let (home, end, pd, pu) = ctx.input(|i| (i.key_pressed(Key::Home), i.key_pressed(Key::End), i.key_pressed(Key::PageDown), i.key_pressed(Key::PageUp)));
         let pressed = ctx.input(|i| {
             [(Key::ArrowLeft, Arrow::Left), (Key::ArrowRight, Arrow::Right), (Key::ArrowUp, Arrow::Up), (Key::ArrowDown, Arrow::Down)].into_iter().find(|(k, _)| i.key_pressed(*k)).map(|(_, a)| a)
@@ -573,6 +609,10 @@ impl App {
     }
 
     fn set_channel(&mut self, ch: usize) {
+        // A channel picked shows that channel's own end, whatever else was looked at.
+        if let Some(e) = self.sel_entry() {
+            self.layers.picked_channel(e.key);
+        }
         if ch == self.channel {
             return;
         }
@@ -583,13 +623,6 @@ impl App {
             self.pending_frames = 0;
         }
     }
-}
-
-/// The pixels a 4D file's image on screen is made again from when its pixel size changes (its
-/// first frame), or None for any other image, which is shown afresh from the file.
-fn remade_from(fourd_on: bool, shown: Option<&Loaded>) -> Option<Vec<f32>> {
-    let s = shown.filter(|_| fourd_on)?;
-    s.data.get(..s.meta.w * s.meta.h).map(|d| d.to_vec())
 }
 
 /// The listed file a key moves to from place `target`, of `n` listed: past either end, the last
@@ -660,14 +693,19 @@ impl App {
                 self.item(ui, C::TickAllShown);
                 self.item(ui, C::UntickAll);
             });
-            if !self.filters_hidden() {
-                let filters = ui.menu_button("Filters", |ui| {
-                    self.filter_list(ui);
-                    ui.separator();
-                    self.item(ui, C::KeepLayers);
-                });
-                self.layers.note_rect("filters_menu", filters.response.rect);
-            }
+            ui.menu_button("View", |ui| {
+                self.item(ui, C::LayoutBrowse);
+                self.item(ui, C::LayoutGraph);
+                if cfg!(target_os = "windows") {
+                    self.item(ui, C::LayoutGraphWindow);
+                }
+            });
+            let filters = ui.menu_button("Filters", |ui| {
+                self.filter_list(ui);
+                ui.separator();
+                self.item(ui, C::KeepLayers);
+            });
+            self.layers.note_rect("filters_menu", filters.response.rect);
             ui.menu_button("Help", |ui| {
                 self.item(ui, C::KeyboardShortcuts);
                 self.item(ui, C::CopyDiagnostics);
@@ -726,7 +764,12 @@ fn curved_arrow(centre: egui::Pos2, r: f32, back: bool) -> (Vec<egui::Pos2>, [eg
 impl App {
     /// What the arrow keys act on now.
     pub(crate) fn arrows_now(&self) -> ArrowsOn {
-        self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id))
+        let on = self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id));
+        // With no canvas on screen the arrows can't be on it.
+        match on {
+            ArrowsOn::Canvas if !self.layers.graph_on_screen() => ArrowsOn::Images,
+            on => on,
+        }
     }
 
     /// Record where a place the arrows can belong to is drawn this frame.
@@ -751,6 +794,7 @@ impl App {
     pub(crate) fn start_drawing_images(&mut self) {
         self.pic.slots.begin_frame();
         self.pic.hover = None;
+        self.pic.hover_rgb = None;
         self.fft.hover = None;
         self.pic.primary_drawn = false;
         self.pic.drawn.clear();
@@ -760,8 +804,11 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.dev_input(raw);
-        self.pic.picker.take_keys(raw);
+        // The scripted runs and the colour picker's keys belong to the main window only.
+        if raw.viewport_id == egui::ViewportId::ROOT {
+            self.dev_input(raw);
+            self.pic.picker.take_keys(raw);
+        }
     }
 
     fn on_exit(&mut self) {
@@ -797,7 +844,7 @@ impl eframe::App for App {
         };
         self.poll_background();
         tick(0);
-        self.keys(&ctx);
+        self.keys(&ctx, false);
         let ev = self.browser.nav_step(&ctx);
         self.browser_events(ev);
         self.fourd_step(&ctx);
@@ -816,12 +863,14 @@ impl eframe::App for App {
         self.figure_window(&ctx);
         self.video_out_window(&ctx);
         self.settings_window(&ctx);
+        self.canvas_window(&ctx);
         self.layer_tools_step(&ctx);
         self.prefs_step();
         tick(3);
         self.browser.update_wanted();
         tick(4);
         self.title_step(&ctx);
+        self.marks_menu(&ctx);
         self.measure.took_right = false;
         self.save_step(&ctx);
         self.csv_step();
@@ -897,6 +946,12 @@ fn main() -> eframe::Result {
     attach_console();
     let t_main = Instant::now();
     let args = parse_args();
+    fsb_engine::lanes::init(args.threads);
+    if args.verbose {
+        if let Some(said) = fsb_engine::lanes::using() {
+            eprintln!("{said}");
+        }
+    }
     about::crash_message(!args.scripted());
     fsb_save::set_software(about::version_line());
     // Thumbnails go to disk only with --cache or when turned on in Settings.
@@ -983,17 +1038,6 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use crate::args::cache_base;
-    use fsb_engine::loader;
-    use fsb_engine::thumb::ThumbMeta;
-
-    #[test]
-    fn a_4d_file_s_image_is_made_again_from_the_one_on_screen_when_its_scale_changes() {
-        let meta = ThumbMeta { w: 2, h: 2, frames: 1, ..Default::default() };
-        let shown = loader::loaded_from(1, 0, "a.mib".into(), meta, vec![1.0, 2.0, 3.0, 4.0], 1, 7);
-        assert_eq!(remade_from(true, Some(&shown)), Some(vec![1.0, 2.0, 3.0, 4.0]));
-        assert_eq!(remade_from(false, Some(&shown)), None);
-        assert_eq!(remade_from(true, None), None);
-    }
 
     #[test]
     fn a_hidden_file_at_either_end_stays_put_on_a_move_off_that_end() {

@@ -19,6 +19,7 @@ pub fn tune_memory() {
     }
 }
 
+pub mod align;
 pub mod columns;
 pub mod contrast;
 pub mod export;
@@ -26,6 +27,7 @@ pub mod fft;
 pub mod formats;
 pub mod fourd;
 pub mod graph;
+pub mod lanes;
 pub mod lattice;
 pub mod layers;
 pub mod listing;
@@ -193,6 +195,10 @@ pub fn memory_room(held: u64) -> Option<u64> {
 /// Main memory free now without anything moving to disk, or `None` if the system doesn't say.
 /// `held`: bytes the caller knows are taken, for a system that can't say.
 pub fn memory_free(held: u64) -> Option<u64> {
+    // Test switch: say this many GB (a number) are free, whatever the computer has.
+    if let Some(gb) = std::env::var("STEM_FREE_GB").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|g| *g >= 0.0) {
+        return Some((gb * (1u64 << 30) as f64) as u64);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -221,6 +227,12 @@ pub fn memory_free(held: u64) -> Option<u64> {
     {
         memory_room(held)
     }
+}
+
+/// The computer's main memory, or `None` if the system doesn't say: the other half of
+/// [`memory_free`].
+pub fn memory_total() -> Option<u64> {
+    system_ram()
 }
 
 /// Bytes free or freeable at once from `vm_stat`'s report: its free, inactive, speculative and

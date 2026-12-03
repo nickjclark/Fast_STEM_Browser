@@ -1,8 +1,7 @@
 //! The frame the 4D and spectrum views share in the main area: the view's own pane on the left
 //! (the diffraction pattern, the spectrum), the image on the right, each pane's buttons at its
-//! top right, the divider between them, the work going on, and the components in a strip under
-//! both. Each view draws its own panes, buttons and picks (`fourd`, `spectrum`); this lays
-//! them out and says which view is on.
+//! top right, the divider between them and the work going on. Each view draws its own panes,
+//! buttons and picks (`fourd`, `spectrum`); this lays them out and says which view is on.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use fsb_engine::task::Bar;
 
 use crate::App;
 use crate::picture::compare::{Part, Which};
+use crate::picture::viewer::Viewer;
 use crate::style::Pal;
 
 /// A view that takes the main area beside the image: a file's 4D-STEM data, or its spectrum image.
@@ -25,17 +25,17 @@ pub(crate) enum SideView {
 const STRIP_H: f32 = 96.0;
 
 impl App {
-    /// The view beside the image now, if any: the one whose file (and, for 4D, channel) is the
-    /// image shown. A file is in one at most, as a file with spectrum images is never read as 4D
-    /// (`has_spectra`); were both ever on, the spectrum view would be the one.
+    /// The view beside the image now, if any, by what the output on screen is ([`Viewer`]): the
+    /// 4D view for the picture of a scan, the spectrum view for the picture of a spectrum image,
+    /// none for an image made of images or a plot. For an image, the tool of a box whose Edit was
+    /// pressed (a detector, an energy window) brings its view beside it.
     pub(crate) fn side_view(&self) -> Option<SideView> {
-        let s = self.shown.as_ref()?;
-        if self.spec.shows(s) {
-            Some(SideView::Spectrum)
-        } else if self.fourd.shows(s) {
-            Some(SideView::FourD)
-        } else {
-            None
+        self.shown.as_ref()?;
+        match self.layers.viewer() {
+            Viewer::FourD { .. } => Some(SideView::FourD),
+            Viewer::Image => self.layers.scan_view().map(|_| SideView::FourD).or_else(|| self.layers.spectrum_view().map(|_| SideView::Spectrum)),
+            Viewer::Spectrum { .. } => Some(SideView::Spectrum),
+            Viewer::Plot => None,
         }
     }
 
@@ -49,12 +49,11 @@ impl App {
         self.side_view() == Some(SideView::Spectrum)
     }
 
-    /// The main area in a side view: its own pane on the left, the image (`w`) on the right, and
-    /// the components under both when there are some.
+    /// The main area in a side view: its own pane on the left, the image (`w`) on the right.
     pub(crate) fn side_by_side(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, w: Which) {
         let comps = match view {
-            SideView::FourD => self.fourd.s.comps.is_some(),
-            SideView::Spectrum => self.spec.s.comps.is_some(),
+            SideView::FourD => self.fourd_comps_shown(),
+            SideView::Spectrum => self.spectrum_comps_shown(),
         };
         let strip = if comps { STRIP_H } else { 0.0 };
         let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
@@ -76,9 +75,11 @@ impl App {
             SideView::Spectrum => {
                 self.spectrum_plot(ui, a);
                 // Said again by the image's input while the pointer is on it.
-                self.spec.s.hover = None;
+                self.spec.hover = None;
             }
         }
+        self.layers.note_rect("4d_pattern", a);
+        self.layers.note_rect("4d_image", b);
         let slot = self.pic.slots.slot("main right");
         self.pic.drawn.push((Part::Image(w), b, true));
         self.image_in(ui, b, true, w, slot, 0, Some(view));
@@ -100,18 +101,8 @@ impl App {
         self.side_corner(ui, b, view, false);
         self.beside_divider(ui, panes, mid);
         let p = self.pal;
-        match view {
-            SideView::FourD => {
-                let jobs = self.fourd_bars();
-                jobs_box(ui, panes, &p, &jobs, self.fourd.s.failures().as_deref(), false);
-            }
-            SideView::Spectrum => {
-                let jobs = self.spec.s.bars();
-                if jobs_box(ui, panes, &p, &jobs, self.spec.s.error.as_deref(), true) {
-                    self.spec.s.error = None;
-                }
-            }
-        }
+        let work = self.layers.engine.work();
+        jobs_box(ui, panes, &p, &work, None, false);
         if strip > 0.0 {
             let r = Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max);
             ui.painter().rect_filled(r, 0.0, p.bg2);
@@ -149,7 +140,7 @@ impl App {
 /// The work going on, at the bottom left of `rect`: each with how far it has got and a Stop, and
 /// above them `note` (what went wrong), with × to clear it if `clearable`. True when × was
 /// pressed.
-fn jobs_box(ui: &mut egui::Ui, rect: Rect, p: &Pal, jobs: &[Bar], note: Option<&str>, clearable: bool) -> bool {
+pub(crate) fn jobs_box(ui: &mut egui::Ui, rect: Rect, p: &Pal, jobs: &[Bar], note: Option<&str>, clearable: bool) -> bool {
     if jobs.is_empty() && note.is_none() {
         return false;
     }

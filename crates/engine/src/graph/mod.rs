@@ -7,21 +7,34 @@
 //! read through [`Files`]; [`OnDisk`] reads them from disk, with what the caller holds handed over.
 
 mod ask;
+#[cfg(test)]
+mod bg_tests;
+mod boxes;
+mod carry;
 mod data;
 mod def;
 mod disk;
 mod eval;
 #[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod files_tests;
 #[allow(clippy::module_inception)]
 mod graph;
+mod json;
 mod list;
+mod read;
+mod saving;
 #[cfg(test)]
 mod tests;
 
-pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunStatus, Shown, Stats};
+pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Reading, Request, Results, RunStatus, Shown, SmallRequest, Stats};
+pub use boxes::{Compare, FramesBox, Maths, Mix, Overlay, Save};
+pub use carry::{Carried, carried_params};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
-pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, Series, Wired};
+pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, SaveAs, Series, Slot, Wired};
 pub use disk::{OnDisk, keys_for};
+pub use read::Read;
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};
-pub use graph::{BoxId, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};
+pub use json::{Hooks, OldList, recipe_value, value_from, value_json, value_of_kind, value_of_recipe};
+pub use graph::{Added, BoxId, Clip, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};

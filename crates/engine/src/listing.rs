@@ -24,6 +24,13 @@ pub struct Entry {
     pub key: u64,
 }
 
+/// The key a listing gives the file at `path`, as it is now: None if it can't be looked at.
+pub fn key_of(path: &Path) -> Option<u64> {
+    let m = fs::metadata(path).ok()?;
+    let mtime = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+    Some(fnv(&[path.to_string_lossy().as_bytes(), &m.len().to_le_bytes(), &mtime.to_le_bytes()]))
+}
+
 #[cfg(windows)]
 pub(crate) fn online_only(m: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;

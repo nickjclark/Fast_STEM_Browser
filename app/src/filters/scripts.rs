@@ -60,108 +60,32 @@ impl App {
                 self.layers.clear_rows(k);
                 let l = Layer::new(f.clone(), &src.info);
                 // Drag the first slider visible with the default settings.
-                let defs = f.params(&src.info);
-                sc.param = defs.iter().enumerate().find_map(|(i, d)| {
-                    let shown = d.show_if.is_none_or(|(c, a)| a.contains(&l.params[c].choice()));
-                    match d.kind {
-                        Kind::Num { min, max, log, .. } if shown => Some((i, min, max, log)),
-                        _ => None,
-                    }
-                });
+                sc.drag.param = drag_param(&l.params, &f, &src.info);
                 let added = self.layers.add_row(k, l);
                 self.layers.select_quietly(added);
                 self.layers.dirty = true;
-                // Without a slider, the layer is just added: nothing is dragged.
-                self.layers.dragging_slider = sc.param.is_some();
-                sc.frames.clear();
-                trace::take();
-                // Without a slider, adding the layer is what is timed.
-                trace::released();
-                sc.release = Instant::now();
-                sc.moved_at = sc.release;
+                self.drag_begin(&mut sc.drag);
                 sc.next(2);
             }
             2 => {
-                sc.frames.push(frame_ms);
-                let id = self.layers.selected.unwrap();
-                // A slow sweep through the middle of the range, new value every frame. It is let
-                // go on a value the sweep never reached, so its full result can't have been worked
-                // out during a pause, and with the results held forgotten it isn't in the cache.
-                // The pointer moves the slider 60 times a second, as a mouse does.
-                let release = el > 1.2;
-                let t = if release { 0.85 } else { 0.5 + 0.2 * (el * 2.5).sin() };
-                let move_now = release || now >= sc.moved_at + std::time::Duration::from_millis(16);
-                if let (true, Some((pi, min, max, log)), Some(l)) = (move_now, sc.param, self.layers.row(k, id)) {
-                    sc.moved_at = now;
-                    let v = if log { (min.ln() + t * (max.ln() - min.ln())).exp() } else { min + t * (max - min) };
-                    let v = if matches!(l.filter.params(&src.info)[pi].kind, Kind::Num { int: true, .. }) { v.round() } else { v };
-                    self.layers.set_param(k, id, pi, Value::Num(v));
-                    self.layers.dirty = true;
-                    if !release {
-                        trace::moved();
-                    }
-                }
-                self.layers.dragging_slider = !release && sc.param.is_some();
-                if release {
-                    let name = self.layers.reg.filters[sc.filter].id();
-                    let fr: Vec<f64> = sc.frames.iter().skip(2).copied().collect();
-                    sc.res.insert(format!("drag_{name}"), json!({"frame_ms": stats_json(&fr), "slider": sc.param.is_some()}));
-                    self.layers.released = true;
-                    if sc.param.is_some() {
-                        self.layers.engine.forget_results();
-                        self.layers.dirty = true;
-                        trace::released();
-                        sc.release = Instant::now();
-                    }
-                    // A slow layer (Patch-PCA) runs only when asked: the check asks, as its button does.
-                    sc.slow = self.layers.reg.filters[sc.filter].slow();
-                    if sc.slow {
-                        self.layers.slow_want.insert(BoxId(id));
-                    }
+                let name = self.layers.reg.filters[sc.filter].id();
+                if self.drag_frame(&mut sc.drag, k, &src.info, frame_ms) {
+                    let fr: Vec<f64> = sc.drag.frames.iter().skip(2).copied().collect();
+                    sc.res.insert(format!("drag_{name}"), json!({"frame_ms": stats_json(&fr), "slider": sc.drag.param.is_some()}));
                     sc.next(70);
                 }
             }
             70 => {
                 // Wait for the final result on screen, and its FFT when the pane is open.
-                let id = self.layers.selected.unwrap();
                 let name = self.layers.reg.filters[sc.filter].id();
-                let content = self.layers.asking(&src).map_or(0, |a| a.plain());
-                let key = sc.slow.then(|| self.layers.result_key(&src)).flatten();
-                let complete = !sc.slow || self.layers.engine.run_status(BoxId(id)).is_some_and(|s| s.complete);
-                let fft = self.fft.asked.as_ref().is_some_and(|a| !a.is_empty());
-                let image_key = |k: u64| k | RESULT_BIT;
-                // A slow layer's run that ended in an error (Noise2Void without a model).
-                let slow_error = if sc.slow { self.layers.engine.run_detail(BoxId(id)).and_then(|d| d.2) } else { None };
-                let (done, errors) = trace::peek(|l| {
-                    let f = trace::final_of(l, content, image_key, key);
-                    let fft_ok = !fft || f.is_some_and(|(g, _)| l.fft_shown.iter().any(|d| d.0 == image_key(g.key)));
-                    (complete && f.is_some() && fft_ok, slow_error.is_some() || l.got.iter().any(|g| g.content == content && g.errors))
-                });
-                let limit = if sc.slow { 40.0 } else { 15.0 };
-                if done || errors || el > limit {
-                    let log = trace::take();
-                    let (mut v, mut problems) = trace::report(&log, sc.release, content, image_key, fft, key);
-                    if sc.slow {
-                        // A slow layer's first result (a preview), and its finished one.
-                        let after = |g: &&trace::Got| g.content == content && !g.passed_through && g.t3 >= sc.release;
-                        let first = log.got.iter().find(after).map(|g| g.t3.duration_since(sc.release).as_secs_f64() * 1e3);
-                        v["slow_first_result_taken_ms"] = first.into();
-                    }
-                    if errors && !done {
-                        // It could not run (Noise2Void without a model): nothing to time.
-                        v["could_not_run"] = slow_error.or_else(|| self.layers.errors.get(&id).cloned()).into();
-                        problems.clear();
-                    } else if !done {
-                        v["timed_out_after_s"] = limit.into();
-                    }
-                    eprintln!("{name}: done {done}, errors {errors}, {el:.2} s, {problems:?}");
-                    sc.problems.extend(problems.into_iter().map(|p| format!("{name}: {p}")));
-                    if let Some(d) = sc.res.get_mut(&format!("drag_{name}")) {
-                        d["timing"] = v;
-                    }
-                    sc.filter += 1;
-                    sc.next(1);
+                let Some(end) = self.drag_wait(&mut sc.drag, &src, None) else { return false };
+                eprintln!("{name}: done {}, errors {}, {el:.2} s, {:?}", end.done, end.errors, end.problems);
+                sc.problems.extend(end.problems.into_iter().map(|p| format!("{name}: {p}")));
+                if let Some(d) = sc.res.get_mut(&format!("drag_{name}")) {
+                    d["timing"] = end.timing;
                 }
+                sc.filter += 1;
+                sc.next(1);
             }
             3 => {
                 // Real pointer input on the real controls: a stack of three layers.
@@ -837,6 +761,165 @@ impl App {
 }
 
 impl LayerPanel {
+    /// Puts a fixed graph on the image `k` (`--graph-demo`): `mix` (the first two channels into a
+    /// Mix), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, and all of them
+    /// into a Mix that adds them as they are) or `overlay` (the first channel twice, white and red) or `branches` (a Gaussian, a Median and a Wiener
+    /// filter, each off the channel).
+    pub(crate) fn graph_demo(&mut self, name: &str, k: (u64, usize)) {
+        use fsb_engine::graph::{DataKind, InRef, Mix, Node, Overlay, OutRef, What};
+        let Some(info) = self.source.as_ref().map(|s| s.info.clone()) else { return };
+        self.begin_list(k);
+        let Some(channel) = self.channel_out(k) else { return };
+        let keys = self.channel_keys(k.0).to_vec();
+        let layer = |p: &LayerPanel, id: &str| Layer::new(p.reg.get(id).expect("a filter of that name"), &info);
+        let (gaussian, median, wiener, fft) = (layer(self, "gaussian"), layer(self, "median"), layer(self, "local_wiener"), layer(self, "fft"));
+        let twelve: Vec<Layer> = (0..12)
+            .map(|i| {
+                let mut l = layer(self, "gaussian");
+                l.params[0] = Value::Num(0.5 + 0.25 * i as f64);
+                l
+            })
+            .collect();
+        let pca = [layer(self, "patch_pca"), layer(self, "patch_pca")];
+        let mix = |normalise: bool| Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(usize::from(normalise))]);
+        let Some(r) = self.recipes.get_mut(&k.0) else { return };
+        let file = channel.node;
+        let shows = match name {
+            "mix" => {
+                let node = mix(true);
+                let id = node.id;
+                let second = keys.get(1).or(keys.first()).cloned().unwrap_or_default();
+                r.edit(|g| {
+                    g.add(node);
+                    for key in [keys.first().cloned().unwrap_or_default(), second] {
+                        let _ = g.connect(OutRef::new(file, &key), DataKind::Image, InRef { node: id, input: Mix::IN });
+                    }
+                });
+                Some(OutRef::new(id, Mix::RESULT))
+            }
+            "bands" => {
+                let node = mix(false);
+                let id = node.id;
+                let (fft_id, gaussian_id) = (BoxId(fft.id), BoxId(gaussian.id));
+                r.edit(|g| {
+                    g.add_chain(channel.clone(), std::slice::from_ref(&fft));
+                    g.add_chain(OutRef::new(fft_id, "high"), std::slice::from_ref(&gaussian));
+                    g.add(node);
+                    for from in [OutRef::new(fft_id, "low"), OutRef::new(fft_id, "band"), OutRef::new(gaussian_id, "result")] {
+                        let _ = g.connect(from, DataKind::Image, InRef { node: id, input: Mix::IN });
+                    }
+                });
+                Some(OutRef::new(id, Mix::RESULT))
+            }
+            // The first channel twice, white and red, each from 0 to 255: a picture whose colours can be worked out.
+            "overlay" => {
+                let node = Node::new(What::Box(Arc::new(Overlay)), vec![Value::Choice(1)]);
+                let id = node.id;
+                let first = keys.first().cloned().unwrap_or_default();
+                r.edit(|g| {
+                    g.add(node);
+                    for colour in [6, 0] {
+                        let _ = g.connect(OutRef::new(file, &first), DataKind::Image, InRef { node: id, input: Overlay::IN });
+                        let at = g.wires_into(InRef { node: id, input: Overlay::IN }).len() - 1;
+                        g.set_wire(InRef { node: id, input: Overlay::IN }, at, vec![Value::Num(1.0), Value::Choice(colour), Value::Num(0.0), Value::Num(255.0)]);
+                    }
+                });
+                Some(OutRef::new(id, Overlay::PICTURE))
+            }
+            // Patch-PCA on each of the first two channels, as two branches.
+            "two_runs" => {
+                r.edit(|g| {
+                    for (l, key) in pca.iter().zip(&keys) {
+                        g.add_chain(OutRef::new(file, key), std::slice::from_ref(l));
+                    }
+                });
+                None
+            }
+            "twelve" => {
+                r.edit(|g| {
+                    for l in &twelve {
+                        g.add_chain(channel.clone(), std::slice::from_ref(l));
+                    }
+                });
+                None
+            }
+            "branches" => {
+                r.edit(|g| {
+                    for l in [&gaussian, &median, &wiener] {
+                        g.add_chain(channel.clone(), std::slice::from_ref(l));
+                    }
+                });
+                None
+            }
+            other => {
+                eprintln!("No graph called {other}");
+                return;
+            }
+        };
+        r.settle_ends();
+        self.dirty = true;
+        if shows.is_some() {
+            self.look_at(k.0, shows);
+        }
+    }
+
+    /// Asks for a slow layer's run, as its button does; with `again`, after stopping its last run and
+    /// forgetting what was kept, so that the run does all its work again.
+    pub(crate) fn busy_run(&mut self, id: u64, again: bool) {
+        if again {
+            self.engine.stop_run(BoxId(id));
+            self.engine.forget_results();
+            self.reg.filters.iter().for_each(|f| f.forget_kept());
+        }
+        self.slow_want.insert(BoxId(id));
+        self.dirty = true;
+    }
+
+    /// The image the layers are of.
+    pub(crate) fn busy_source(&self) -> Option<Arc<super::asking::Source>> {
+        self.source.clone()
+    }
+
+    /// The layer or box selected.
+    pub(crate) fn busy_selected(&self) -> Option<u64> {
+        self.selected
+    }
+
+    /// The picture is to be worked out again.
+    pub(crate) fn busy_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Brings the line through this box onto the screen, with the box selected.
+    pub(crate) fn busy_show(&mut self, file: u64, id: u64) {
+        self.look_at(file, Some(fsb_engine::graph::OutRef::new(BoxId(id), "result")));
+        self.select_quietly(id);
+        self.dirty = true;
+    }
+
+    /// What the picture is of.
+    pub(crate) fn busy_shown(&self, file: u64) -> Option<fsb_engine::graph::OutRef> {
+        self.recipe(file)?.shown().cloned()
+    }
+
+    /// Brings this output onto the screen.
+    pub(crate) fn busy_look(&mut self, file: u64, out: fsb_engine::graph::OutRef) {
+        self.look_at(file, Some(out));
+        self.dirty = true;
+    }
+
+    /// How many channels the file has.
+    pub(crate) fn channel_count(&self, file: u64) -> usize {
+        self.channel_keys(file).len()
+    }
+
+    /// The canvas's small pictures are still being made.
+    pub(crate) fn small_pending(&self) -> bool {
+        let Some(src) = self.source.as_ref() else { return false };
+        let Some(a) = self.asking(src) else { return false };
+        self.small_wanted(&a).iter().any(|w| !self.canvas.has_small(&w.0))
+    }
+
     /// The selected layer's extras are still being worked out.
     pub(crate) fn tool_busy(&self) -> bool {
         self.extras.bragg.fft.busy() || self.extras.gpa.fft.busy() || self.extras.data_job.is_some()
@@ -888,18 +971,12 @@ pub(crate) struct Script {
     pub(crate) step: u32,
     pub(crate) t: Instant,
     pub(crate) filter: usize,
-    pub(crate) param: Option<(usize, f64, f64, bool)>,
-    pub(crate) frames: Vec<f64>,
+    /// The slider drag being timed.
+    pub(crate) drag: Drag,
     pub(crate) events: Vec<Vec<egui::Event>>,
     pub(crate) value0: f64,
     pub(crate) value1: f64,
     pub(crate) res: serde_json::Map<String, serde_json::Value>,
-    /// T0 of letting the slider go, for the filter being timed.
-    pub(crate) release: Instant,
-    /// When the slider last moved.
-    pub(crate) moved_at: Instant,
-    /// The filter being timed is slow (runs only when asked).
-    pub(crate) slow: bool,
     /// Impossible or missing timings: the check fails if there are any.
     pub(crate) problems: Vec<String>,
     /// What a check keeps between its steps.
@@ -910,11 +987,153 @@ impl Script {
     pub(crate) fn new(out: std::path::PathBuf) -> Self {
         trace::start();
         places::start();
-        Script { out, step: 0, t: Instant::now(), filter: 0, param: None, frames: vec![], events: vec![], value0: 0.0, value1: 0.0, res: Default::default(), release: Instant::now(), moved_at: Instant::now(), slow: false, problems: vec![], store: serde_json::Value::Null }
+        Script { out, step: 0, t: Instant::now(), filter: 0, drag: Drag::new(), events: vec![], value0: 0.0, value1: 0.0, res: Default::default(), problems: vec![], store: serde_json::Value::Null }
     }
     pub(crate) fn next(&mut self, s: u32) {
         self.step = s;
         self.t = Instant::now();
+    }
+}
+
+// ---------------------------------------------------------------- one slider drag, timed
+
+/// One slider dragged and let go, timed: `--bench-layers` makes one for each filter and
+/// `--bench-busy` makes one while other work goes on.
+pub(crate) struct Drag {
+    /// The slider dragged: its place in the layer's settings and its range.
+    pub(crate) param: Option<(usize, f64, f64, bool)>,
+    /// The window's frame times from the start of the drag.
+    pub(crate) frames: Vec<f64>,
+    /// When the drag began.
+    pub(crate) started: Instant,
+    /// When the slider last moved.
+    pub(crate) moved_at: Instant,
+    /// T0 of letting the slider go.
+    pub(crate) release: Instant,
+    /// When the wait for the final result began.
+    pub(crate) waiting: Instant,
+    /// The layer is slow (runs only when asked).
+    pub(crate) slow: bool,
+}
+
+impl Drag {
+    pub(crate) fn new() -> Drag {
+        Drag { param: None, frames: vec![], started: Instant::now(), moved_at: Instant::now(), release: Instant::now(), waiting: Instant::now(), slow: false }
+    }
+}
+
+/// What a drag measured once its final result was drawn (or it gave up waiting).
+pub(crate) struct DragEnd {
+    pub(crate) timing: serde_json::Value,
+    pub(crate) problems: Vec<String>,
+    pub(crate) done: bool,
+    pub(crate) errors: bool,
+}
+
+/// The first slider of the layer that is shown with its default settings: its place and range.
+pub(crate) fn drag_param(params: &[Value], f: &Arc<dyn Filter>, info: &ImageInfo) -> Option<(usize, f64, f64, bool)> {
+    f.params(info).iter().enumerate().find_map(|(i, d)| {
+        let shown = d.show_if.is_none_or(|(c, a)| a.contains(&params[c].choice()));
+        match d.kind {
+            Kind::Num { min, max, log, .. } if shown => Some((i, min, max, log)),
+            _ => None,
+        }
+    })
+}
+
+impl App {
+    /// The layer is selected and in place: the drag starts. Without a slider, adding the layer is
+    /// what is timed.
+    pub(crate) fn drag_begin(&mut self, d: &mut Drag) {
+        self.layers.dragging_slider = d.param.is_some();
+        d.frames.clear();
+        trace::take();
+        trace::released();
+        d.started = Instant::now();
+        d.release = d.started;
+        d.moved_at = d.started;
+    }
+
+    /// One frame of the drag of the selected layer: a slow sweep through the middle of the range,
+    /// a new value every 16 ms as a mouse gives, and after 1.2 s the slider is let go on a value
+    /// the sweep never reached, so that its full result can't have been worked out during a pause
+    /// and, with the results held forgotten, isn't in the cache. Gives true on the frame it is
+    /// let go.
+    pub(crate) fn drag_frame(&mut self, d: &mut Drag, k: (u64, usize), info: &ImageInfo, frame_ms: f64) -> bool {
+        d.frames.push(frame_ms);
+        let now = Instant::now();
+        let el = now.duration_since(d.started).as_secs_f64();
+        let id = self.layers.selected.unwrap();
+        let release = el > 1.2;
+        let t = if release { 0.85 } else { 0.5 + 0.2 * (el * 2.5).sin() };
+        let move_now = release || now >= d.moved_at + std::time::Duration::from_millis(16);
+        if let (true, Some((pi, min, max, log)), Some(l)) = (move_now, d.param, self.layers.row(k, id)) {
+            d.moved_at = now;
+            let v = if log { (min.ln() + t * (max.ln() - min.ln())).exp() } else { min + t * (max - min) };
+            let v = if matches!(l.filter.params(info)[pi].kind, Kind::Num { int: true, .. }) { v.round() } else { v };
+            self.layers.set_param(k, id, pi, Value::Num(v));
+            self.layers.dirty = true;
+            if !release {
+                trace::moved();
+            }
+        }
+        self.layers.dragging_slider = !release && d.param.is_some();
+        if !release {
+            return false;
+        }
+        self.layers.released = true;
+        if d.param.is_some() {
+            self.layers.engine.forget_results();
+            self.layers.dirty = true;
+            trace::released();
+            d.release = Instant::now();
+        }
+        // A slow layer (Patch-PCA) runs only when asked: the check asks, as its button does.
+        d.slow = self.layers.row(k, id).is_some_and(|l| l.filter.slow());
+        if d.slow {
+            self.layers.slow_want.insert(BoxId(id));
+        }
+        d.waiting = Instant::now();
+        true
+    }
+
+    /// After the release: waits for the final result on screen, and its FFT when the pane is open,
+    /// and gives what was measured. A slow layer's wait is longer.
+    pub(crate) fn drag_wait(&mut self, d: &mut Drag, src: &Arc<Source>, limit: Option<f64>) -> Option<DragEnd> {
+        let el = d.waiting.elapsed().as_secs_f64();
+        let id = self.layers.selected.unwrap();
+        let content = self.layers.asking(src).map_or(0, |a| a.plain());
+        let key = d.slow.then(|| self.layers.result_key(src)).flatten();
+        let complete = !d.slow || self.layers.engine.run_status(BoxId(id)).is_some_and(|s| s.complete);
+        let fft = self.fft.asked.as_ref().is_some_and(|a| !a.is_empty());
+        let image_key = |k: u64| k | RESULT_BIT;
+        // A slow layer's run that ended in an error (Noise2Void without a model).
+        let slow_error = if d.slow { self.layers.engine.run_detail(BoxId(id)).and_then(|d| d.2) } else { None };
+        let (done, errors) = trace::peek(|l| {
+            let f = trace::final_of(l, content, image_key, key);
+            let fft_ok = !fft || f.is_some_and(|(g, _)| l.fft_shown.iter().any(|d| d.0 == image_key(g.key)));
+            (complete && f.is_some() && fft_ok, slow_error.is_some() || l.got.iter().any(|g| g.content == content && g.errors))
+        });
+        let limit = limit.unwrap_or(if d.slow { 40.0 } else { 15.0 });
+        if !(done || errors || el > limit) {
+            return None;
+        }
+        let log = trace::take();
+        let (mut v, mut problems) = trace::report(&log, d.release, content, image_key, fft, key);
+        if d.slow {
+            // A slow layer's first result (a preview), and its finished one.
+            let after = |g: &&trace::Got| g.content == content && !g.passed_through && g.t3 >= d.release;
+            let first = log.got.iter().find(after).map(|g| g.t3.duration_since(d.release).as_secs_f64() * 1e3);
+            v["slow_first_result_taken_ms"] = first.into();
+        }
+        if errors && !done {
+            // It could not run (Noise2Void without a model): nothing to time.
+            v["could_not_run"] = slow_error.or_else(|| self.layers.errors.get(&id).cloned()).into();
+            problems.clear();
+        } else if !done {
+            v["timed_out_after_s"] = limit.into();
+        }
+        Some(DragEnd { timing: v, problems, done, errors })
     }
 }
 

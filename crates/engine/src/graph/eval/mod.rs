@@ -18,9 +18,13 @@
 //!
 //! [`work_out`] works out one output on the caller's thread, with the same walk.
 //!
-//! Not here yet: boxes that run in the background ([`Runs::Background`]), and a box that works on
-//! a whole series and runs on Run, in the background. An output of one is absent, with the
-//! reason.
+//! A box that runs in the background ([`Runs::Background`]) is started where a walk meets it with
+//! no result for its name, and goes on until its box leaves the graph or its name changes. Until
+//! its result is there the last it finished stands in. It takes its turn in the queue that runs
+//! on Run use, one heavy job at a time.
+//!
+//! Not here yet: a box that works on a whole series and runs on Run or in the background. An
+//! output of one is absent, with the reason.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -30,10 +34,11 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use super::ask::{Absent, Asked, BoxState, Picture, Request, Results, RunStatus, Shown, Stats};
-use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
+use super::ask::{Absent, Asked, BoxState, Picture, Reading, Request, Results, RunStatus, Shown, SmallRequest, Stats};
+use super::data::{Data, DataKind, Feed, Image, Part, Rgba, Shape, Values};
 use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, Wired};
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
+use super::read::Read;
 use crate::contrast::display_stats;
 use crate::layers::{Cancelled, Channels, FilterError, ImageInfo, NoChannels, Params, Plane, Quality, SlowReport, Stop, WeakData, dsp, guarded, hash_params};
 
@@ -47,6 +52,8 @@ const REGION_MAX: f64 = 1_600_000.0;
 const MARGIN_MAX: usize = 256;
 /// Start the full-size result this long after the last change, even during a drag.
 const SETTLE: Duration = Duration::from_millis(150);
+/// As [`SETTLE`], where a box behind the picture makes a rougher result on the quick pass.
+const SETTLE_DIFFERING: Duration = Duration::from_millis(250);
 /// Default limit on results kept.
 pub const DEFAULT_BUDGET: usize = 4 << 30;
 /// What every ask of a request is absent with after a crash outside any one box.
@@ -58,6 +65,9 @@ const OTHER_IMAGES_KEPT: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Level {
     Full,
+    /// The whole image at full size, on the quick pass: only a box that makes a rougher result
+    /// there (`quick_differs`) tells it from `Full`.
+    Quick,
     /// The whole image, one pixel for every so many each way.
     Reduced(u32),
     /// A part of it at full size, in full-size pixels.
@@ -78,14 +88,21 @@ fn file_name(file: &FileId, output: &str, frame: Option<usize>) -> u64 {
 
 /// A full-size result's name at a level.
 fn level_name(full: u64, lv: Level) -> u64 {
-    if lv == Level::Full { full } else { h((full, lv)) }
+    if matches!(lv, Level::Full | Level::Quick) { full } else { h((full, lv)) }
 }
 
-/// Something at full size brought to a level. Only an image has levels.
+/// Something at full size brought to a level. Only an image and a colour picture have levels.
 fn derive(d: &Data, lv: Level) -> Data {
+    if let Data::Colour(c) = d {
+        return match lv {
+            Level::Full | Level::Quick => d.clone(),
+            Level::Reduced(k) => Data::Colour(Arc::new(c.reduced(k as usize))),
+            Level::Crop { x0, y0, w, h } => Data::Colour(Arc::new(c.cropped(x0 as usize, y0 as usize, w as usize, h as usize))),
+        };
+    }
     let Data::Image(i) = d else { return d.clone() };
     match lv {
-        Level::Full => d.clone(),
+        Level::Full | Level::Quick => d.clone(),
         Level::Reduced(k) => {
             let (data, w, h) = dsp::box_down(&i.data, i.w, i.h, k as usize);
             Data::Image(Image { data: data.into(), w, h, part: Part { rect: i.part.rect, step: i.part.step * k as usize }, ..i.clone() })
@@ -115,10 +132,12 @@ fn framed(d: Data, k: usize) -> Data {
     }
 }
 
+/// What the image cache counts: images and colour pictures. Scans and spectrum images are
+/// counted by the second store (`Big`).
 fn bytes_of(d: &Data) -> usize {
     match d {
         Data::Image(i) => i.data.len() * 4,
-        Data::Colour(c) => c.px.len(),
+        Data::Colour(c) => c.px.len() + c.bright.len() * 4,
         _ => 0,
     }
 }
@@ -140,14 +159,14 @@ fn same_data(a: &Data, b: &Data) -> bool {
 fn shape_of(d: &Data) -> Shape {
     match d {
         Data::Image(i) => Shape::Image { info: (*i.info).clone(), frames: i.frames, values: i.values.clone() },
-        Data::Colour(c) => Shape::Colour { w: c.w, h: c.h },
+        Data::Colour(c) => Shape::Colour { info: (*c.info).clone() },
         d => Shape::Unknown(d.kind()),
     }
 }
 
 /// The first minus the second, for two images of one size and pixel size: across a crop, bin or
 /// rotation the same pixel is not the same place.
-fn difference(a: &Data, b: &Data) -> Result<Data, String> {
+pub(crate) fn difference(a: &Data, b: &Data) -> Result<Data, String> {
     let (Data::Image(a), Data::Image(b)) = (a, b) else { return Err("not two images".into()) };
     if (a.info.w, a.info.h, a.info.scale) != (b.info.w, b.info.h, b.info.scale) || (a.w, a.h) != (b.w, b.h) {
         return Err("sizes differ".into());
@@ -215,7 +234,7 @@ pub fn content_of(r: Request) -> u64 {
 /// and so does whatever hands it a frame worked out elsewhere.
 pub fn output_content(graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef) -> u64 {
     let picture = Picture { asks: vec![Asked::Output(out.clone())], frame: 0, on_screen: None };
-    content_of(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: vec![picture], small: Vec::new(), settled: true })
+    content_of(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: vec![picture], settled: true })
 }
 
 impl Engine {
@@ -224,28 +243,58 @@ impl Engine {
         Self::with_threads(budget, None, wake)
     }
 
-    /// As [`Engine::new`], using at most `threads` threads for image work.
+    /// As [`Engine::new`]; with `Some(n)` the engine has a pool of `n` threads of its own, else it
+    /// works in the picture lane.
     pub fn with_threads(budget: usize, threads: Option<usize>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
-        let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(2)).max(1);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("layers{i}"))
-            .start_handler(|_| crate::background_priority(1))
-            .build()
-            .expect("thread pool");
+        Self::with_queue(budget, threads, crate::lanes::Queue::new(), wake)
+    }
+
+    /// As [`Engine::with_threads`], with the queue that gives heavy jobs their turns: given, so that
+    /// other heavy work of the program shares it.
+    pub fn with_queue(budget: usize, threads: Option<usize>, queue: Arc<crate::lanes::Queue>, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+        let pool = threads.map(|n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n.max(1))
+                .thread_name(|i| format!("layers{i}"))
+                .start_handler(|_| crate::background_priority(1))
+                .build()
+                .expect("thread pool")
+        });
         let sh = Arc::new(Shared {
             m: Mutex::new(St::default()),
             cv: Condvar::new(),
             generation: Arc::new(AtomicU64::new(0)),
             kept: Arc::new(Store::new(budget)),
             out: Mutex::new(None),
+            last: Mutex::new(None),
             busy_full: AtomicBool::new(false),
+            picture_busy: AtomicBool::new(false),
+            small: Mutex::new(SmallSt::default()),
+            small_cv: Condvar::new(),
+            small_gen: Arc::new(AtomicU64::new(0)),
+            small_out: Mutex::new(None),
+            small_colour_out: Mutex::new(None),
             pool,
+            queue,
             wake,
             sides: Mutex::new(Vec::new()),
         });
+        let weak = Arc::downgrade(&sh);
+        let _ = sh.kept.starter.set(Box::new(move |s| {
+            if let Some(sh) = weak.upgrade() {
+                start_bg(&sh, s);
+            }
+        }));
+        let weak = Arc::downgrade(&sh);
+        let _ = sh.kept.read_starter.set(Box::new(move |s| {
+            if let Some(sh) = weak.upgrade() {
+                start_read(&sh, s);
+            }
+        }));
         let s2 = sh.clone();
         std::thread::Builder::new().name("layers".into()).spawn(move || worker(s2)).unwrap();
+        let s3 = sh.clone();
+        std::thread::Builder::new().name("small".into()).spawn(move || small_worker(s3)).unwrap();
         Engine { sh }
     }
 
@@ -258,6 +307,9 @@ impl Engine {
         let settled = r.settled;
         let req = Req::new(r);
         let content = req.content;
+        // A box that has left the graph stops, whatever else changed.
+        self.sh.kept.sweep_bg(&req);
+        self.sh.kept.sweep_reads(&req);
         let mut st = self.sh.m.lock().unwrap();
         // With the same work behind it: whether what is asked for changed, or the part on screen.
         let same = st.req.as_ref().filter(|old| old.work == req.work).map(|old| (old.content != req.content, old.pictures.iter().map(|p| p.on_screen).ne(req.pictures.iter().map(|p| p.on_screen))));
@@ -274,6 +326,7 @@ impl Engine {
                 // Results for the old settings not yet collected would be taken as these (and as
                 // finished, so the new run's progress and Stop wouldn't show).
                 *self.sh.out.lock().unwrap() = None;
+                *self.sh.last.lock().unwrap() = None;
                 st.req = Some(Arc::new(req));
                 st.settled = settled;
                 st.dirty = true;
@@ -282,6 +335,45 @@ impl Engine {
         drop(st);
         self.sh.cv.notify_all();
         content
+    }
+
+    /// Ask for small pictures, apart from the pictures: they are made when the picture's worker
+    /// has nothing in hand, one by one, in the idle lane. A request with the same outputs, named
+    /// the same, changes nothing; another stops the work for the last. An empty list stops it.
+    pub fn submit_small(&self, r: SmallRequest) {
+        let req = Req::with_small(Request { graph: r.graph, files: r.files, following: r.following, pictures: Vec::new(), settled: true }, r.small);
+        let mut st = self.sh.small.lock().unwrap();
+        if st.req.as_ref().is_some_and(|old| old.content == req.content) {
+            return;
+        }
+        self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
+        *self.sh.small_out.lock().unwrap() = None;
+        *self.sh.small_colour_out.lock().unwrap() = None;
+        st.dirty = !req.small.is_empty();
+        st.req = Some(Arc::new(req));
+        drop(st);
+        self.sh.small_cv.notify_all();
+    }
+
+    /// Stop the small pictures in hand and forget the request for them.
+    pub fn stop_small(&self) {
+        let mut st = self.sh.small.lock().unwrap();
+        self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
+        *st = SmallSt::default();
+        *self.sh.small_out.lock().unwrap() = None;
+        *self.sh.small_colour_out.lock().unwrap() = None;
+    }
+
+    /// The small pictures made so far for the newest small request, if there are more than at the
+    /// last call.
+    pub fn poll_small(&self) -> Option<Vec<(OutRef, u64, Image)>> {
+        self.sh.small_out.lock().unwrap().take()
+    }
+
+    /// The small pictures of the outputs that are colour pictures, made so far, as
+    /// [`Engine::poll_small`] gives the others.
+    pub fn poll_small_colour(&self) -> Option<Vec<(OutRef, u64, Arc<Rgba>)>> {
+        self.sh.small_colour_out.lock().unwrap().take()
     }
 
     /// The newest results since the last call, if any.
@@ -297,8 +389,8 @@ impl Engine {
 
     /// As [`Engine::name_of`], for several outputs at once.
     pub fn names_of(&self, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, outs: &[OutRef], frame: usize) -> Vec<u64> {
-        let req = Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: false });
-        let runs = snapshot(&self.sh.kept.jobs.lock().unwrap());
+        let req = Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), settled: false });
+        let runs = self.sh.kept.ran();
         let mut names = Names::new(&req, frame, Some(&runs));
         outs.iter().map(|o| names.name(o, Level::Full)).collect()
     }
@@ -316,6 +408,8 @@ impl Engine {
         st.dirty = false;
         drop(st);
         *self.sh.out.lock().unwrap() = None;
+        *self.sh.last.lock().unwrap() = None;
+        self.stop_small();
     }
 
     /// Abandon the full-size work in hand. The quick result stays on screen; changing any
@@ -344,15 +438,32 @@ impl Engine {
         let mut c = self.sh.kept.cache.lock().unwrap();
         c.map.clear();
         c.bytes = 0;
+        drop(c);
+        self.sh.kept.forget_big();
+    }
+
+    /// Forgets the results held and what this box keeps for itself, so that its next run does all
+    /// its work again. The scans and spectrum images read are kept: for timing a run.
+    pub fn forget_run(&self, node: BoxId) {
+        let mut c = self.sh.kept.cache.lock().unwrap();
+        c.map.clear();
+        c.bytes = 0;
+        drop(c);
+        self.sh.kept.forget_slot(node);
+    }
+
+    /// Bytes of 4D scans and spectrum images kept, and of what boxes keep for themselves.
+    pub fn big_bytes(&self) -> u64 {
+        self.sh.kept.big_bytes()
     }
 
     pub fn cache_entries(&self) -> usize {
         self.sh.kept.cache.lock().unwrap().map.len()
     }
 
-    /// Runs `work` on the engine's threads, at their low priority.
+    /// Runs `work` on the engine's threads.
     pub fn spawn(&self, work: impl FnOnce() + Send + 'static) {
-        self.sh.pool.spawn(work);
+        self.sh.spawn(work);
     }
 
     /// What says that something is ready, as the engine was given it: for work handed to
@@ -376,6 +487,30 @@ impl Engine {
         if let Some(j) = self.sh.kept.jobs.lock().unwrap().get(&node) {
             j.stop.store(true, Ordering::Relaxed);
         }
+        if let Some(j) = self.sh.kept.bg.lock().unwrap().get(&node) {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        for j in self.sh.kept.reads.lock().unwrap().values().filter(|j| j.owner == node) {
+            j.read.flag().store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// What is working, in the order it started: runs on Run and in the background, each with how
+    /// far it has got (below 0: no fraction) and its Stop.
+    pub fn work(&self) -> Vec<crate::task::Bar> {
+        let mut rows: Vec<(Instant, crate::task::Bar)> = Vec::new();
+        for j in self.sh.kept.jobs.lock().unwrap().values().filter(|j| j.running) {
+            rows.push((j.started, bar_of(&j.label, j.queued, &j.progress, &j.stage, &j.stop)));
+        }
+        for j in self.sh.kept.bg.lock().unwrap().values().filter(|j| j.running) {
+            rows.push((j.started, bar_of(&j.label, j.queued, &j.progress, &j.stage, &j.stop)));
+        }
+        for j in self.sh.kept.reads.lock().unwrap().values().filter(|j| j.running) {
+            let (frac, what) = j.read.state();
+            rows.push((j.started, crate::task::Bar { frac, what: if what.is_empty() { "Reading".to_string() } else { what }, stop: Some(j.read.flag().clone()) }));
+        }
+        rows.sort_by_key(|r| r.0);
+        rows.into_iter().map(|r| r.1).collect()
     }
 
     /// Stop the runs that have this output of this file behind them, on any frame. Their latest
@@ -399,10 +534,26 @@ impl Engine {
 
     /// What a box's run found, how far it has got (0 to 1) and any error.
     pub fn run_detail(&self, node: BoxId) -> Option<(SlowReport, f32, Option<String>)> {
+        if let Some(j) = self.sh.kept.bg.lock().unwrap().get(&node) {
+            let r = j.report.lock().unwrap().clone();
+            return Some((r, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.error.clone()));
+        }
         let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node)?;
         let r = j.report.lock().unwrap().clone();
         Some((r, j.progress.load(Ordering::Relaxed) as f32 / 1000.0, j.error.clone()))
+    }
+
+    /// A box that runs on Run has its turn and is working, on any image.
+    pub fn holding(&self) -> bool {
+        self.sh.kept.jobs.lock().unwrap().values().any(|j| j.running && !j.queued)
+    }
+
+    /// Stop the box that has its turn, on any image. Runs waiting for theirs go on to start.
+    pub fn stop_holding(&self) {
+        for j in self.sh.kept.jobs.lock().unwrap().values().filter(|j| j.running && !j.queued) {
+            j.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     /// A box that runs on Run is working, on any image.
@@ -410,12 +561,20 @@ impl Engine {
         self.sh.kept.jobs.lock().unwrap().values().any(|j| j.running)
     }
 
+    /// A box that runs in the background: whether it is working now, and whether its latest result
+    /// is a finished one. None before it has started.
+    pub fn background_status(&self, node: BoxId) -> Option<(bool, bool)> {
+        let bg = self.sh.kept.bg.lock().unwrap();
+        let j = bg.get(&node)?;
+        Some((j.running, !j.latest.is_empty() && j.complete))
+    }
+
     pub fn run_status(&self, node: BoxId) -> Option<RunStatus> {
         let req = self.sh.m.lock().unwrap().req.clone();
         let jobs = self.sh.kept.jobs.lock().unwrap();
         let j = jobs.get(&node)?;
         let current = req.as_ref().is_some_and(|r| run_matches(r, node, j, &snapshot(&jobs)));
-        Some(RunStatus { running: j.running, iterations: j.iterations, current, complete: !j.latest.is_empty() && j.complete })
+        Some(RunStatus { running: j.running, queued: j.running && j.queued, iterations: j.iterations, current, complete: !j.latest.is_empty() && j.complete })
     }
 }
 
@@ -425,6 +584,15 @@ impl Drop for Engine {
         for j in self.sh.kept.jobs.lock().unwrap().values() {
             j.stop.store(true, Ordering::Relaxed);
         }
+        for j in self.sh.kept.bg.lock().unwrap().values() {
+            j.stop.store(true, Ordering::Relaxed);
+        }
+        for j in self.sh.kept.reads.lock().unwrap().values() {
+            j.read.flag().store(true, Ordering::Relaxed);
+        }
+        self.sh.small_gen.fetch_add(1, Ordering::Relaxed);
+        self.sh.small.lock().unwrap().quit = true;
+        self.sh.small_cv.notify_all();
         self.sh.m.lock().unwrap().quit = true;
         self.sh.cv.notify_all();
     }
@@ -457,7 +625,7 @@ pub struct Worked {
 /// engine in the background does it, by the same walk; there is no quick result first. What is
 /// worked out on the way stays in `kept`.
 pub fn work_out(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, following: Option<&FileId>, out: &OutRef, frame: usize, how: &Now) -> Result<Worked, Cancelled> {
-    let req = Arc::new(Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), small: Vec::new(), settled: true }));
+    let req = Arc::new(Req::new(Request { graph: graph.clone(), files: files.clone(), following: following.cloned(), pictures: Vec::new(), settled: true }));
     let runs = HashMap::new();
     let mut behind = Vec::new();
     req.behind(out, &mut behind);
@@ -473,4 +641,12 @@ pub fn work_out(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, followi
         (Err(c), _) => Err(c),
         (Ok(got), first) => Ok(Worked { name, data: got.map_err(|m| m.asked(out.node)), failed: first.map(|(node, m, _)| (node, m)) }),
     }
+}
+
+/// For each output, whether its name on the quick pass at full size differs from its full one.
+#[cfg(test)]
+pub(super) fn quick_names_differ(r: Request, outs: &[OutRef]) -> Vec<bool> {
+    let req = Req::new(r);
+    let mut names = Names::new(&req, 0, None);
+    outs.iter().map(|o| names.name(o, Level::Quick) != names.name(o, Level::Full)).collect()
 }

@@ -193,7 +193,7 @@ impl App {
         if !self.region.on {
             return None;
         }
-        let colour = crate::filters::layer_views::contrast_colour(self.pic.disp.shown(Slot::Image));
+        let colour = crate::colours::contrast_colour(self.pic.disp.shown(Slot::Image));
         Some(marks_of(self.region.area(w, h, nm_per_px), self.region.round, colour, nm_per_px))
     }
 }
