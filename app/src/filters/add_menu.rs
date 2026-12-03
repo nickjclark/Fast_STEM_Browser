@@ -149,9 +149,6 @@ impl App {
 
     /// A box chosen from the menu on the canvas, put where it was asked for.
     fn add_at(&mut self, k: (u64, usize), shapes: &Shapes, d: Arc<dyn BoxDef>, menu: &AddMenu) {
-        if let Some(open) = open_view_of(&d) {
-            return open(self);
-        }
         let inputs = d.inputs();
         let mut feeds = vec![Vec::new(); inputs.len()];
         if let (Some((from, _)), Some(input)) = (&menu.from, takes_in(&d)) {
@@ -162,6 +159,7 @@ impl App {
         }
         let mut node = Node::new(What::Box(d.clone()), d.params(&feeds).into_iter().map(|p| p.default).collect());
         node.pos = if menu.from.is_some() { pos_for_input(menu.at) } else { menu.at };
+        node.size = size_added(&d);
         let id = node.id;
         if self.layers.add_box_at(k, node, menu.from.clone()) && d.as_filter().is_some_and(|f| f.slow()) && self.layers.on_list(k, id) {
             // One click gives a fully automatic result, on the current frame.
@@ -203,6 +201,12 @@ fn offered(defs: &[Arc<dyn BoxDef>], wire: Option<Option<&Shape>>, image: Option
         .collect()
 }
 
+/// How much of a box is drawn when it is added: a filter that is trained in a view of its own has no
+/// model then, and is opened out for its buttons.
+fn size_added(d: &Arc<dyn BoxDef>) -> u8 {
+    if d.as_filter().is_some_and(|f| f.added_from_view()) { 2 } else { 1 }
+}
+
 /// The view a filter is added from, if it is one that is.
 fn open_view_of(d: &Arc<dyn BoxDef>) -> Option<fn(&mut App)> {
     let f = d.as_filter().filter(|f| f.added_from_view())?;
@@ -231,6 +235,14 @@ mod tests {
         // Something no box takes: none, and none for an output that is not there.
         assert!(names(Some(Some(&Shape::Unknown(DataKind::Spectrum)))).is_empty());
         assert!(names(Some(None)).is_empty());
+    }
+
+    #[test]
+    fn a_filter_trained_in_a_view_is_added_opened_out_and_the_others_as_they_were() {
+        let boxes = Boxes::builtin();
+        assert_eq!(size_added(&boxes.get("noise2void").unwrap()), 2);
+        assert_eq!(size_added(&boxes.get("gaussian").unwrap()), 1);
+        assert_eq!(size_added(&boxes.get("mix").unwrap()), 1);
     }
 
     #[test]

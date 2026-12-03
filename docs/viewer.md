@@ -1251,8 +1251,9 @@ The first time the view opens it offers them, as an add-on downloaded once from 
   denoise the image twice). It works like any other filter: it runs on the frame on screen
   straight away, always at full size, and a series' frames are all done in the background, as
   for other filters. The first use starts the trainer and loads the model, which takes a few
-  seconds. Its result saves like any other. The filter keeps its model for the session; a saved
-  stack recalls it without the model.
+  seconds. Its result saves like any other. The filter keeps its model for the session; nothing
+  is written unless you press **Save model…** on the filter. With Remember on, a model saved to or
+  loaded from a file comes back from that file, and any other comes back as **Model not saved**.
 - The trainer is a separate program, so a crash on the graphics card can't take the viewer
   down, and Stop frees the card's memory.
 

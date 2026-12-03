@@ -103,6 +103,7 @@ impl App {
     }
 
     pub(crate) fn layers_step(&mut self, ctx: &egui::Context) {
+        self.n2v_box_step();
         #[cfg(feature = "dev")]
         if self.args.dev.actual_pixels && self.pic.im.fit && self.pic.im.center != egui::Vec2::ZERO {
             self.pic.im.actual_pixels(ctx.pixels_per_point());

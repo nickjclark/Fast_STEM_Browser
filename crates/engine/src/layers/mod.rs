@@ -790,6 +790,14 @@ pub trait Filter: Send + Sync {
     fn model(&self) -> Option<Arc<crate::n2v::filter::Model>> {
         None
     }
+    /// What it says about a result (`Cx::say`) is a warning, not a plain note.
+    fn note_warns(&self) -> bool {
+        false
+    }
+    /// Which model it holds, for a record: its name, number and file (`name`, `id`, `path`).
+    fn model_ref(&self) -> Option<serde_json::Value> {
+        None
+    }
     /// Slow layers: call `emit` with the current result after each iteration and return when
     /// done or when `cx.stop` is set. The latest emitted result is kept.
     fn iterate(&self, _input: &Plane, _v: &Params, _cx: &Cx, _emit: &mut dyn FnMut(Vec<f32>)) -> Result<(), FilterError> {
