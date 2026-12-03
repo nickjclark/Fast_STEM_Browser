@@ -683,7 +683,7 @@ impl LayerPanel {
         let r = self.engine.poll()?;
         let sent = self.sent.iter().find(|s| s.content == r.content)?;
         let plain = sent.plain;
-        let absent = r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_) | Data::Spectrum(_)))));
+        let absent = (!r.shown.is_empty() && !r.shown.iter().any(|s| s.picture == 0 && s.ask == 0)) || r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_) | Data::Spectrum(_)))));
         let plot = r.shown.iter().find(|s| s.picture == 0 && s.ask == 0).and_then(|s| match &s.data {
             Ok(Data::Spectrum(c)) => Some((sent.src.id.0, c.clone())),
             _ => None,
