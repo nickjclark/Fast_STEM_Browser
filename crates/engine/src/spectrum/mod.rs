@@ -21,6 +21,7 @@ pub mod picks;
 mod comps;
 mod store;
 mod velox;
+pub mod xray_lines;
 mod zero_loss;
 
 use std::fmt;
