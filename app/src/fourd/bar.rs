@@ -43,7 +43,9 @@ impl App {
         let mut set = None;
         ui.horizontal(|ui| {
             for (i, name) in VirtualDetector::DETECTORS.iter().enumerate().take(5) {
-                if ui.selectable_label(choice == i && self.fourd.tool.is_none(), *name).clicked() {
+                let b = ui.selectable_label(choice == i && self.fourd.tool.is_none(), *name);
+                self.layers.note_rect(format_args!("4d_det_{name}"), b.rect);
+                if b.clicked() {
                     set = Some(i);
                 }
             }

@@ -425,7 +425,7 @@ impl App {
     pub(crate) fn history_step(&mut self, ctx: &egui::Context) {
         // The first row a scan or spectrum image was given is the program's own change.
         for file in self.layers.take_first_rows() {
-            if self.layers.is_graph(file) {
+            if self.layers.graph_history(file) {
                 self.history.window_graph(file);
             }
         }
@@ -437,7 +437,7 @@ impl App {
         let tidied = self.layers.take_tidied();
         // Boxes the window moved to make room for one opened out were not moved by hand.
         let shifted = self.layers.take_shifted();
-        if self.layers.is_graph(image.0) {
+        if self.layers.graph_history(image.0) {
             self.graph_history_step(image, by_hand, tidied, shifted);
             return;
         }
@@ -530,7 +530,7 @@ impl App {
 
     pub(crate) fn can_undo(&self, redo: bool) -> bool {
         let Some(image) = self.history_image() else { return false };
-        if self.layers.is_graph(image.0) {
+        if self.layers.graph_history(image.0) {
             return self.history.graphs.get(&image.0).is_some_and(|l| l.can_step(redo));
         }
         self.history.lines.get(&image).is_some_and(|l| if redo { !l.redo.is_empty() } else { !l.undo.is_empty() }) || (redo && self.history.graph_ahead(image.0, self.layers.recipe(image.0)))
@@ -541,7 +541,7 @@ impl App {
     pub(crate) fn undo(&mut self, redo: bool) {
         let Some(image) = self.history_image() else { return };
         let word = if redo { "Redo" } else { "Undo" };
-        if self.layers.is_graph(image.0) {
+        if self.layers.graph_history(image.0) {
             if let Some((snap, from)) = self.history.graph_step(image.0, redo) {
                 let said = if redo { said_graph(&from, &snap) } else { said_graph(&snap, &from) };
                 self.restore_graph(image, snap);

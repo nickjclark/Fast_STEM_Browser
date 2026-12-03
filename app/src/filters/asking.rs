@@ -257,6 +257,8 @@ pub(crate) struct ScanNow {
     pub full: bool,
     /// How many results the window had taken in when this one came.
     pub seq: u64,
+    /// The request it answers (`LayerPanel::last_asked`).
+    pub content: u64,
 }
 
 impl ScanNow {

@@ -31,6 +31,8 @@ use crate::picture::pane::PanZoom;
 mod bar;
 #[cfg(feature = "dev")]
 pub(crate) mod bench;
+#[cfg(feature = "dev")]
+pub(crate) mod script;
 mod detectors;
 mod full;
 mod pattern;
@@ -121,6 +123,18 @@ pub(crate) struct FourDUi {
 }
 
 impl FourDUi {
+    /// The pattern pane has a picture of a pattern.
+    #[cfg(feature = "dev")]
+    pub(crate) fn has_pattern(&self) -> bool {
+        self.tex.is_some()
+    }
+
+    /// The values of the pattern the pane shows.
+    #[cfg(feature = "dev")]
+    pub(crate) fn shown_pattern(&self) -> Option<Vec<f32>> {
+        self.shown_pat.as_ref().map(|p| p.0.to_vec())
+    }
+
     /// The sum of the patterns at scan positions `r` of `held`, once made: off the window's
     /// thread, from the last sum made (a rectangle being dragged out changes a strip at a time).
     pub(super) fn pick_pattern(&mut self, held: &Arc<Held>, r: [usize; 4], ctx: &egui::Context) -> Option<Arc<Vec<f64>>> {

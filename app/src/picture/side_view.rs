@@ -85,6 +85,8 @@ impl App {
                 self.spec.s.hover = None;
             }
         }
+        self.layers.note_rect("4d_pattern", a);
+        self.layers.note_rect("4d_image", b);
         let slot = self.pic.slots.slot("main right");
         self.pic.drawn.push((Part::Image(w), b, true));
         self.image_in(ui, b, true, w, slot, 0, Some(view));

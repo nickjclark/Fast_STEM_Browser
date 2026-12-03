@@ -86,6 +86,24 @@ impl LayerPanel {
         def.bar().then_some((file, id))
     }
 
+    /// The finished picture on screen, once the engine has made it.
+    #[cfg(feature = "dev")]
+    pub(crate) fn result_pixels(&self) -> Option<std::sync::Arc<fsb_engine::loader::Loaded>> {
+        self.full.clone()
+    }
+
+    /// Why the picture is not final, for a check that waits for it.
+    #[cfg(feature = "dev")]
+    pub(crate) fn why_unsettled(&self) -> String {
+        format!("dragging {} waiting_full {} dirty {} pending {} preview {} full {} released {} slow {}", self.dragging_slider, self.waiting_full, self.dirty, self.pending.is_some(), self.preview.is_some(), self.full.is_some(), self.released, self.slow_pending())
+    }
+
+    /// What the last request sent to the engine was identified by.
+    #[cfg(feature = "dev")]
+    pub(crate) fn last_asked(&self) -> u64 {
+        self.last_asked
+    }
+
     /// A setting was changed from a pane of the picture area, through `set_box`: the picture is
     /// asked for again. `dragging` while a drag goes on (only quick results are asked for);
     /// `released` when it ends, or the change is a click.

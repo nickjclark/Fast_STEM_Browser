@@ -30,18 +30,19 @@ pub(crate) struct FourDBench {
     whole: bool,
     /// The number of the last result taken when the last change was made.
     seq: u64,
-    /// The drag: when each move was made and not yet answered, the time each answer took, and how
-    /// many moves have been made.
-    moves: std::collections::VecDeque<Instant>,
+    /// The drag: when each move was made and not yet answered, with the request that was sent for
+    /// it, the time each answer took, and how many moves have been made.
+    moves: Vec<(Instant, Option<u64>)>,
     answers: Vec<f64>,
     made: usize,
-    last_seen: u64,
+    last_asked: u64,
+    last_move: Option<Instant>,
     session: Option<Session>,
 }
 
 impl FourDBench {
     pub(crate) fn new(out: PathBuf) -> FourDBench {
-        FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false, seq: 0, moves: Default::default(), answers: Vec::new(), made: 0, last_seen: 0, session: None }
+        FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false, seq: 0, moves: Vec::new(), answers: Vec::new(), made: 0, last_asked: 0, last_move: None, session: None }
     }
 }
 
@@ -111,19 +112,27 @@ impl App {
                     b.made = 0;
                     b.moves.clear();
                     b.answers.clear();
-                    b.last_seen = seq;
+                    b.last_asked = self.layers.last_asked();
                 }
             }
             3 => {
                 let Some(s) = scan.as_ref() else { return self.dev.fourd = Some(b) };
-                // Each new result answers the oldest move not yet answered.
-                if seq != b.last_seen {
-                    b.last_seen = seq;
-                    if let Some(at) = b.moves.pop_front() {
-                        b.answers.push(at.elapsed().as_secs_f64() * 1e3);
+                // The request each move was sent as, and the moves each result answers.
+                let asked = self.layers.last_asked();
+                if asked != b.last_asked {
+                    b.last_asked = asked;
+                    if let Some(m) = b.moves.iter_mut().find(|m| m.1.is_none()) {
+                        m.1 = Some(asked);
                     }
                 }
-                if b.made < DRAG_MOVES {
+                if let Some(c) = now.as_ref().map(|n| n.content) {
+                    if let Some(at) = b.moves.iter().position(|m| m.1 == Some(c)) {
+                        let (t, _) = b.moves.remove(at);
+                        b.answers.push(t.elapsed().as_secs_f64() * 1e3);
+                    }
+                }
+                // One move a frame at 60 frames a second.
+                if b.made < DRAG_MOVES && b.last_move.is_none_or(|t| t.elapsed().as_secs_f64() >= 1.0 / 60.0) {
                     let (_, params) = {
                         let Some((file, _)) = self.layers.file_on_screen() else { return self.dev.fourd = Some(b) };
                         let Some(view) = self.layers.scan_view() else { return self.dev.fourd = Some(b) };
@@ -142,14 +151,15 @@ impl App {
                     };
                     self.bench_detector(Some(shape), 0);
                     self.layers.pane_changed(true, false);
-                    b.moves.push_back(Instant::now());
+                    b.moves.push((Instant::now(), None));
+                    b.last_move = Some(Instant::now());
                     b.made += 1;
                     if b.made == DRAG_MOVES {
                         self.layers.pane_changed(false, true);
                         b.seq = seq;
                         b.t = Instant::now();
                     }
-                } else if seq > b.seq && full || b.t.elapsed().as_secs_f64() > 20.0 {
+                } else if b.made >= DRAG_MOVES && (seq > b.seq && full || b.t.elapsed().as_secs_f64() > 20.0) {
                     let mut a = b.answers.clone();
                     a.sort_by(f64::total_cmp);
                     let median = a.get(a.len() / 2).copied().unwrap_or(f64::NAN);

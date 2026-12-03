@@ -182,6 +182,9 @@ pub struct LayerPanel {
     /// What the engine last sent for the scan or spectrum image the picture area draws its own
     /// pane of, for the file on screen.
     scan_now: Option<ScanNow>,
+    /// What the last request sent to the engine was identified by.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code))]
+    last_asked: u64,
     /// The convergence semi-angle in mrad typed for a file's scan, by its path.
     convergence: HashMap<std::path::PathBuf, f64>,
     /// The one selected layer: the views compare it, and the settings bar is for it.
@@ -339,6 +342,7 @@ impl LayerPanel {
             looked: HashMap::new(),
             first_rows: Vec::new(),
             scan_now: None,
+            last_asked: 0,
             convergence: HashMap::new(),
             selected: None,
             several: Vec::new(),

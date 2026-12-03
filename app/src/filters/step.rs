@@ -305,6 +305,7 @@ impl App {
                 self.pic.cmp.shared = p.shares_contrast((id.0, id.1));
                 if let Some(content) = p.ask(&src, settled, self.pic.cmp.probe.clone()) {
                     crate::dev::trace::sent(|| content, settled);
+                    p.last_asked = content;
                     p.waiting_full = true;
                 }
             }
@@ -408,7 +409,7 @@ impl App {
                         p.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }
-                p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1 });
+                p.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), reading: r.reading.clone(), full: r.full, seq: p.version + 1, content: r.content });
                 p.take(r, &s, &mut self.pic.cmp);
             }
         }

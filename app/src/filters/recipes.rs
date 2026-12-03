@@ -305,6 +305,13 @@ impl LayerPanel {
         self.recipes.get(&file)
     }
 
+    /// The file's history is of its whole graph, not of its lines of filters: it is a graph, or it
+    /// holds a box that is not a filter (a virtual detector, an energy window), which a line of
+    /// filters does not keep.
+    pub(crate) fn graph_history(&self, file: u64) -> bool {
+        self.recipes.get(&file).is_some_and(|r| r.is_graph() || r.graph().nodes().iter().any(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_none())))
+    }
+
     /// Whether the file's filters are more than lines ([`Recipe::is_graph`]).
     pub(crate) fn is_graph(&self, file: u64) -> bool {
         self.recipes.get(&file).is_some_and(Recipe::is_graph)
