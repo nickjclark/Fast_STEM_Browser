@@ -309,6 +309,8 @@ impl Boxes {
         defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
         defs.push(Arc::new(crate::spectrum::boxes::ZeroLossPeak));
         defs.push(Arc::new(crate::spectrum::boxes::ShiftEnergy));
+        defs.push(Arc::new(crate::spectrum::boxes::SpectrumReduce::pca()));
+        defs.push(Arc::new(crate::spectrum::boxes::SpectrumReduce::nmf()));
         defs.push(Arc::new(crate::fourd::boxes::VirtualDetector));
         defs.push(Arc::new(crate::fourd::boxes::Prepare));
         defs.push(Arc::new(crate::fourd::boxes::CentreOfMass::centre()));

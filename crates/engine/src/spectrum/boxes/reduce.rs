@@ -1,0 +1,419 @@
+//! The PCA and NMF boxes for a spectrum image: components of its spectra, their maps over the
+//! scan, and the spectrum image rebuilt from the first few of them.
+
+use std::sync::{Arc, Weak};
+
+use super::energy_window::EnergyWindow;
+use super::sum_spectrum::SumSpectrum;
+use super::{controlled, fed, signal_in};
+use crate::fourd::boxes::reporting;
+use crate::fourd::reduce::Method;
+use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, Frames, Image, InputDef, Job, Made, OutputDef, Part, Runs, Shape, Values};
+use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, SlowReport, Unit, Value};
+use crate::spectrum::session::{Comps, MOST_COMPS, rebuilt, run_nmf, run_pca, whole_map};
+use crate::spectrum::{EelsSignal, PcaRegion, Rect};
+
+/// PCA or NMF of a spectrum image's spectra: all of them, or those In the rectangle and In the
+/// energy window.
+pub struct SpectrumReduce {
+    method: Method,
+}
+
+/// What a box keeps: the components last found, and what they were found from and with.
+struct Last {
+    of: Weak<EelsSignal>,
+    region: PcaRegion,
+    method: Method,
+    /// NMF's count of components; PCA finds the same whatever the count shown.
+    k: usize,
+    comps: Arc<Comps>,
+}
+
+impl SpectrumReduce {
+    pub const SPECTRUM_IMAGE: &'static str = "spectrum_image";
+    pub const MAPS: &'static str = "maps";
+    pub const SPECTRA: &'static str = "spectra";
+    pub const REBUILT: &'static str = "rebuilt";
+    /// The places of its settings.
+    pub const COMPONENTS: usize = 0;
+    pub const IN_RECTANGLE: usize = 1;
+    pub const RECTANGLE: usize = 2;
+    pub const IN_WINDOW: usize = 3;
+    pub const FROM: usize = 4;
+    pub const TO: usize = 5;
+    pub const REBUILD: usize = 6;
+    pub const REBUILD_FROM: usize = 7;
+
+    pub fn pca() -> Self {
+        SpectrumReduce { method: Method::Pca }
+    }
+    pub fn nmf() -> Self {
+        SpectrumReduce { method: Method::Nmf }
+    }
+
+    /// How many components are asked for.
+    fn components(v: &Params) -> usize {
+        v.get(Self::COMPONENTS).map_or(4.0, |v| v.num()).round().clamp(1.0, MOST_COMPS as f64) as usize
+    }
+
+    fn ticked(v: &Params, at: usize) -> bool {
+        v.get(at).is_some_and(|v| v.choice() & 1 == 1)
+    }
+
+    /// How many components the spectrum image is rebuilt from, if it is.
+    fn rebuild(v: &Params) -> Option<usize> {
+        Self::ticked(v, Self::REBUILD).then(|| v.get(Self::REBUILD_FROM).map_or(1.0, |v| v.num()).round().max(1.0) as usize)
+    }
+
+    /// The scan positions and channels the settings leave for the decomposition. A rectangle
+    /// of fewer than two positions across either way is the whole scan.
+    fn region(v: &Params, sig: &EelsSignal) -> PcaRegion {
+        let rect = Self::ticked(v, Self::IN_RECTANGLE).then(|| SumSpectrum::area(&v.get(Self::RECTANGLE).cloned().into_iter().collect(), sig.nx, sig.ny).filter(|r| r.w >= 2 && r.h >= 2)).flatten().unwrap_or(Rect::full(sig.nx, sig.ny));
+        let channels = if Self::ticked(v, Self::IN_WINDOW) { EnergyWindow::channels(&shifted(v), &sig.energy) } else { 0..sig.ne };
+        PcaRegion { rect, channels }
+    }
+
+    /// The components of `region` of `sig`: those kept where they were found for these settings,
+    /// else found.
+    fn found(&self, job: &Job, sig: &Arc<EelsSignal>, region: &PcaRegion, k: usize) -> Result<Arc<Comps>, FilterError> {
+        let wanted_k = if self.method == Method::Nmf { k } else { 0 };
+        if let Some(l) = job.kept.get::<Last>() {
+            if Weak::ptr_eq(&l.of, &Arc::downgrade(sig)) && l.region == *region && l.method == self.method && l.k == wanted_k {
+                return Ok(l.comps.clone());
+            }
+        }
+        let made = match self.method {
+            Method::Pca => controlled(job, |ctl| run_pca(sig, region, ctl)),
+            Method::Nmf => reporting(job.progress, job.note, || run_nmf(sig, region, k, job.stop)),
+        };
+        let comps = Arc::new(made.map_err(|e| if job.stop.stale() { FilterError::Cancelled } else { FilterError::Msg(e) })?);
+        let bytes = 4 * comps.spectra.iter().chain(&comps.maps).map(|m| m.len()).sum::<usize>() as u64;
+        job.kept.put(bytes, Last { of: Arc::downgrade(sig), region: region.clone(), method: self.method, k: wanted_k, comps: comps.clone() });
+        Ok(comps)
+    }
+
+    /// The channels and curves in the spectra, for the settings on a spectrum image of `channels`.
+    fn spectra_size(v: &Params, axis: &crate::spectrum::EnergyAxis, k: usize) -> (usize, usize) {
+        let n = if Self::ticked(v, Self::IN_WINDOW) { EnergyWindow::channels(&shifted(v), axis).len() } else { axis.channels };
+        (n / n.div_ceil(2048).max(1), k)
+    }
+}
+
+/// The settings with From and To in the places an energy window has them.
+fn shifted(v: &Params) -> Params {
+    vec![v.get(SpectrumReduce::FROM).cloned().unwrap_or(Value::Num(f64::NAN)), v.get(SpectrumReduce::TO).cloned().unwrap_or(Value::Num(f64::NAN))]
+}
+
+impl BoxDef for SpectrumReduce {
+    fn id(&self) -> &'static str {
+        if self.method == Method::Pca { "spectrum_pca" } else { "spectrum_nmf" }
+    }
+    fn name(&self) -> &'static str {
+        if self.method == Method::Pca { "PCA" } else { "NMF" }
+    }
+    fn group(&self) -> &'static str {
+        "Spectrum"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        vec![InputDef { key: Self::SPECTRUM_IMAGE, name: "Spectrum image", kind: DataKind::SpectrumImage, optional: false, many: false, per_wire: Vec::new() }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![
+            OutputDef { key: Self::MAPS.to_string(), name: "Maps".to_string(), kind: DataKind::Image },
+            OutputDef { key: Self::SPECTRA.to_string(), name: "Spectra".to_string(), kind: DataKind::Spectrum },
+            OutputDef { key: Self::REBUILT.to_string(), name: "Rebuilt".to_string(), kind: DataKind::SpectrumImage },
+        ]
+    }
+    fn params(&self, inputs: &[Vec<Feed>]) -> Vec<ParamDef> {
+        let (min, max) = fed(inputs).map_or((-1e6, 1e6), |(_, _, e, _)| (e.offset.min(e.end()), e.offset.max(e.end())));
+        let energy = Kind::Auto { min, max, log: false, int: false, unit: Unit::None };
+        let count = Kind::Num { min: 1.0, max: MOST_COMPS as f64, log: false, int: true, unit: Unit::None };
+        vec![
+            ParamDef { label: "Components", kind: count.clone(), default: Value::Num(4.0), show_if: None },
+            ParamDef { label: "In the rectangle", kind: Kind::Flags(&["In the rectangle"]), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "Rectangle", kind: Kind::Points, default: Value::Weights(Vec::new()), show_if: Some((Self::IN_RECTANGLE, &[1])) },
+            ParamDef { label: "In the energy window", kind: Kind::Flags(&["In the energy window"]), default: Value::Choice(0), show_if: None },
+            ParamDef { label: "From", kind: energy.clone(), default: Value::Num(f64::NAN), show_if: Some((Self::IN_WINDOW, &[1])) },
+            ParamDef { label: "To", kind: energy, default: Value::Num(f64::NAN), show_if: Some((Self::IN_WINDOW, &[1])) },
+            ParamDef { label: "Rebuild from", kind: Kind::Flags(&["Rebuild from"]), default: Value::Choice(0), show_if: Some((Self::IN_RECTANGLE, &[0])) },
+            ParamDef { label: "First components", kind: count, default: Value::Num(1.0), show_if: Some((Self::REBUILD, &[1])) },
+        ]
+    }
+    fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+            Some(shape @ Shape::SpectrumImage { nx, ny, energy, step }) => {
+                let (n, curves) = Self::spectra_size(v, energy, Self::components(v));
+                vec![
+                    Shape::Image { info: EnergyWindow::info(*nx, *ny, step), frames: curves, values: Values::counts() },
+                    Shape::Spectrum { n, curves, unit: energy.unit.clone() },
+                    shape.clone(),
+                ]
+            }
+            _ => vec![Shape::Unknown(DataKind::Image), Shape::Unknown(DataKind::Spectrum), Shape::Unknown(DataKind::SpectrumImage)],
+        }
+    }
+
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let sig = signal_in(job)?;
+        if !job.wanted.iter().any(|w| *w) {
+            return Ok(vec![None; 3]);
+        }
+        job.stop.check()?;
+        let want = |o: usize| job.wanted.get(o).copied().unwrap_or(false);
+        let region = Self::region(job.v, &sig);
+        let k = Self::components(job.v);
+        let comps = self.found(job, &sig, &region, k)?;
+        // PCA keeps every component it found; the count asked for is how many are shown.
+        let shown = if self.method == Method::Pca { k.min(comps.spectra.len()) } else { comps.spectra.len() };
+        if let Some(s) = job.slow {
+            *s.lock().unwrap() = SlowReport { scree: comps.scree.clone(), used: shown, suggested: comps.suggested.as_ref().map_or(0, |s| s.0), text: comps.notes.join("  ·  "), ..SlowReport::default() };
+        }
+        let maps = want(0).then(|| {
+            let step = (sig.spatial.unit == "nm").then(|| (sig.spatial.dx, sig.spatial.unit.clone()));
+            let info = EnergyWindow::info(sig.nx, sig.ny, &step);
+            let data: Vec<f32> = comps.maps[..shown].iter().flat_map(|m| whole_map(m, comps.rect, sig.nx, sig.ny)).collect();
+            Data::Image(Image { data: data.into(), w: sig.nx, h: sig.ny, frames: shown, part: Part::whole(sig.nx, sig.ny, 1), info: Arc::new(info), values: Values::counts() })
+        });
+        let spectra = want(1).then(|| {
+            let each = comps.spectra[..shown].iter().enumerate().map(|(i, s)| (format!("{} {}", comps.method, i + 1), s.iter().map(|&x| x as f64).collect())).collect();
+            Data::Spectrum(Arc::new(Curves { start: comps.energy.offset, step: comps.energy.dispersion, unit: comps.energy.unit.clone(), value_unit: String::new(), each }))
+        });
+        let rebuilt_data = if want(2) {
+            Some(match Self::rebuild(job.v) {
+                Some(n) if comps.rect == Rect::full(sig.nx, sig.ny) => Data::SpectrumImage(Arc::new(rebuilt(&sig, &comps, n).map_err(FilterError::Msg)?)),
+                Some(_) => {
+                    *job.note.lock().unwrap() = Some("Only components of the whole image can be rebuilt".into());
+                    Data::SpectrumImage(sig.clone())
+                }
+                None => Data::SpectrumImage(sig.clone()),
+            })
+        } else {
+            None
+        };
+        Ok(vec![maps, spectra, rebuilt_data])
+    }
+
+    fn summary(&self, v: &Params, _: &[Vec<Feed>]) -> String {
+        let k = Self::components(v);
+        let mut s = format!("{k} {}", if k == 1 { "component" } else { "components" });
+        if Self::ticked(v, Self::IN_RECTANGLE) {
+            s += ", In the rectangle";
+        }
+        if Self::ticked(v, Self::IN_WINDOW) {
+            s += ", In the energy window";
+        }
+        if let Some(n) = Self::rebuild(v) {
+            s += &format!(", Rebuild from {n}");
+        }
+        s
+    }
+    fn main_input(&self) -> Option<usize> {
+        Some(0)
+    }
+    fn frames(&self, _: &Params, _: &[Vec<Feed>]) -> Frames {
+        Frames::Series { all_at_once: true }
+    }
+    fn runs(&self, _: &Params) -> Runs {
+        Runs::OnRun
+    }
+    /// A row with Rebuild from ticked leaves by the rebuilt spectrum image.
+    fn default_output(&self, v: &Params) -> usize {
+        if Self::rebuild(v).is_some() { 2 } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::made_up::{run, signal};
+    use super::*;
+    use crate::graph::{Boxes, Pass, Slot};
+    use crate::spectrum::{Control, decompose_binned, nmf};
+    use crate::layers::Stop;
+
+    fn settings(k: usize, rect: Option<[f64; 4]>, window: Option<(f64, f64)>, rebuild: Option<usize>) -> Params {
+        vec![
+            Value::Num(k as f64),
+            Value::Choice(rect.is_some() as usize),
+            Value::Weights(rect.map_or(Vec::new(), |r| r.to_vec())),
+            Value::Choice(window.is_some() as usize),
+            Value::Num(window.map_or(f64::NAN, |w| w.0)),
+            Value::Num(window.map_or(f64::NAN, |w| w.1)),
+            Value::Choice(rebuild.is_some() as usize),
+            Value::Num(rebuild.unwrap_or(1) as f64),
+        ]
+    }
+
+    fn made(def: &SpectrumReduce, sig: &Arc<EelsSignal>, v: &Params, kept: &Slot) -> Made {
+        // `run` asks for the first output only: ask for all three.
+        let none = Vec::new();
+        let inputs = [vec![crate::graph::Wired { data: crate::graph::In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
+        let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let job = Job { inputs: &inputs, v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::layers::NoChannels, kept, room: &|_| true };
+        def.run(&job, &mut |_: Made, _: Quality| {}).unwrap()
+    }
+
+    fn maps_of(m: &Made) -> &Image {
+        match &m[0] {
+            Some(Data::Image(i)) => i,
+            _ => panic!("no maps"),
+        }
+    }
+
+    fn curves_of(m: &Made) -> &Arc<Curves> {
+        match &m[1] {
+            Some(Data::Spectrum(c)) => c,
+            _ => panic!("no spectra"),
+        }
+    }
+
+    fn same(a: &[f32], b: &[f32]) {
+        assert_eq!(a.len(), b.len());
+        let range = b.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
+        let worst = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        assert!(worst <= 1e-5 * range, "worst difference {worst} of a range {range}");
+    }
+
+    /// What the session finds for a region, by the same call.
+    fn session_pca(sig: &EelsSignal, region: &PcaRegion) -> Comps {
+        run_pca(sig, region, &Control::none()).unwrap()
+    }
+
+    #[test]
+    fn pca_gives_the_sessions_maps_and_spectra() {
+        let sig = Arc::new(signal());
+        let want = session_pca(&sig, &PcaRegion::full(&sig));
+        let m = made(&SpectrumReduce::pca(), &sig, &settings(3, None, None, None), &Slot::default());
+        let (maps, curves) = (maps_of(&m), curves_of(&m));
+        assert_eq!((maps.w, maps.h, maps.frames, curves.each.len(), curves.each[0].1.len()), (8, 6, 3, 3, 40));
+        assert_eq!((curves.start, curves.step, curves.unit.as_str(), curves.each[1].0.as_str()), (100.0, 0.5, "eV", "PCA 2"));
+        same(&maps.data.to_vec(), &want.maps[..3].concat());
+        for (i, (_, c)) in curves.each.iter().enumerate() {
+            same(&c.iter().map(|&x| x as f32).collect::<Vec<_>>(), &want.spectra[i]);
+        }
+        // Not ticked, the data goes through.
+        assert!(matches!(&m[2], Some(Data::SpectrumImage(s)) if Arc::ptr_eq(s, &sig)));
+    }
+
+    #[test]
+    fn a_rectangle_and_an_energy_window_decompose_only_those() {
+        let sig = Arc::new(signal());
+        let region = PcaRegion { rect: Rect { x: 1, y: 1, w: 4, h: 3 }, channels: 4..30 };
+        let want = session_pca(&sig, &region);
+        let v = settings(2, Some([1.0, 1.0, 4.5, 3.5]), Some((102.0, 114.5)), None);
+        assert_eq!(SpectrumReduce::region(&v, &sig), region);
+        let m = made(&SpectrumReduce::pca(), &sig, &v, &Slot::default());
+        // The maps of a rectangle are placed in the whole image, as the session shows them.
+        same(&maps_of(&m).data.to_vec()[..48], &whole_map(&want.maps[0], want.rect, 8, 6));
+        let curves = curves_of(&m);
+        assert_eq!((curves.each[0].1.len(), curves.start), (26, 102.0));
+        // A rectangle under two across is the whole scan.
+        assert_eq!(SpectrumReduce::region(&settings(2, Some([1.0, 1.0, 1.5, 3.5]), None, None), &sig).rect, Rect::full(8, 6));
+    }
+
+    #[test]
+    fn nmf_finds_the_count_asked_for() {
+        let sig = Arc::new(signal());
+        let region = PcaRegion::full(&sig);
+        let want = nmf(&sig, &region, 1, 3, crate::spectrum::session::limit(), &Stop::never()).unwrap();
+        let m = made(&SpectrumReduce::nmf(), &sig, &settings(3, None, None, None), &Slot::default());
+        let (maps, curves) = (maps_of(&m), curves_of(&m));
+        assert_eq!((maps.frames, curves.each.len(), curves.each[0].0.as_str()), (3, 3, "NMF 1"));
+        assert_eq!(maps.data.len(), want.maps.concat().len());
+        // Which component is which may differ between runs: the share each takes does not.
+        let (mut a, mut b) = (want.share.clone(), made_share(&sig));
+        a.sort_by(f64::total_cmp);
+        b.sort_by(f64::total_cmp);
+        assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-3), "{a:?} {b:?}");
+    }
+
+    fn made_share(sig: &Arc<EelsSignal>) -> Vec<f64> {
+        run_nmf(sig, &PcaRegion::full(sig), 3, &Stop::never()).unwrap().share
+    }
+
+    #[test]
+    fn the_data_rebuilds_from_the_first_components_and_only_for_the_whole_image() {
+        let sig = Arc::new(signal());
+        let kept = Slot::default();
+        let want = {
+            let c = session_pca(&sig, &PcaRegion::full(&sig));
+            rebuilt(&sig, &c, 2).unwrap()
+        };
+        let m = made(&SpectrumReduce::pca(), &sig, &settings(3, None, None, Some(2)), &kept);
+        let Some(Data::SpectrumImage(r)) = &m[2] else { panic!("no spectrum image") };
+        assert!(!Arc::ptr_eq(r, &sig));
+        for (x, y) in [(0, 0), (5, 3), (7, 5)] {
+            same(&r.spectrum(x, y).unwrap().iter().map(|&v| v as f32).collect::<Vec<_>>(), &want.spectrum(x, y).unwrap().iter().map(|&v| v as f32).collect::<Vec<_>>());
+        }
+        // The components of a rectangle cannot rebuild it: the data goes through, with a note.
+        let (made_rect, note) = run(&SpectrumReduce::pca(), &sig, &settings(3, Some([1.0, 1.0, 4.0, 4.0]), None, None), Pass::Full, &Slot::default());
+        assert!(made_rect.is_ok() && note.is_none());
+        let none = Vec::new();
+        let inputs = [vec![crate::graph::Wired { data: crate::graph::In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
+        let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let v = settings(3, Some([1.0, 1.0, 4.0, 4.0]), None, Some(2));
+        let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::layers::NoChannels, kept: &Slot::default(), room: &|_| true };
+        let out = SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
+        assert!(matches!(&out[2], Some(Data::SpectrumImage(s)) if Arc::ptr_eq(s, &sig)));
+        assert!(note.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn the_components_are_kept_until_the_region_or_the_data_changes() {
+        let sig = Arc::new(signal());
+        let (def, kept) = (SpectrumReduce::pca(), Slot::default());
+        made(&def, &sig, &settings(3, None, None, None), &kept);
+        let first = kept.get::<Last>().unwrap().comps.clone();
+        assert!(kept.bytes() > 0);
+        // Another count shown, and a rebuild, use the same components.
+        made(&def, &sig, &settings(2, None, None, Some(2)), &kept);
+        assert!(Arc::ptr_eq(&kept.get::<Last>().unwrap().comps, &first));
+        // Another region makes new ones.
+        made(&def, &sig, &settings(2, None, Some((102.0, 110.0)), None), &kept);
+        assert!(!Arc::ptr_eq(&kept.get::<Last>().unwrap().comps, &first));
+        // NMF finds new ones for another count.
+        let (nmf_def, kept) = (SpectrumReduce::nmf(), Slot::default());
+        made(&nmf_def, &sig, &settings(2, None, None, None), &kept);
+        let two = kept.get::<Last>().unwrap().comps.clone();
+        made(&nmf_def, &sig, &settings(3, None, None, None), &kept);
+        assert!(!Arc::ptr_eq(&kept.get::<Last>().unwrap().comps, &two));
+    }
+
+    #[test]
+    fn the_scree_goes_out_through_the_report() {
+        let sig = Arc::new(signal());
+        let none = Vec::new();
+        let inputs = [vec![crate::graph::Wired { data: crate::graph::In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
+        let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let slow = std::sync::Mutex::new(SlowReport::default());
+        let v = settings(3, None, None, None);
+        let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: Some(&slow), channels: &crate::layers::NoChannels, kept: &Slot::default(), room: &|_| true };
+        SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
+        let want = decompose_binned(&sig, &PcaRegion::full(&sig), 1, &crate::spectrum::SpectrumSettings { poisson: crate::spectrum::Setting::Value(true), memory_limit: crate::spectrum::session::limit(), ..Default::default() }, &Control::none()).unwrap();
+        let s = slow.lock().unwrap();
+        assert_eq!((s.used, s.scree.len()), (3, want.explained_ratio().len()));
+        assert!(s.suggested >= 1);
+    }
+
+    #[test]
+    fn their_names_outputs_and_settings() {
+        let boxes = Boxes::builtin();
+        let (p, n) = (boxes.get("spectrum_pca").expect("registered"), boxes.get("spectrum_nmf").expect("registered"));
+        assert_eq!((p.name(), n.name(), p.group(), p.main_input(), p.runs(&Vec::new()), p.frames(&Vec::new(), &[])), ("PCA", "NMF", "Spectrum", Some(0), Runs::OnRun, Frames::Series { all_at_once: true }));
+        let outs = p.outputs(&Vec::new(), &[]).into_iter().map(|o| (o.name, o.kind)).collect::<Vec<_>>();
+        assert_eq!(outs, [("Maps".to_string(), DataKind::Image), ("Spectra".to_string(), DataKind::Spectrum), ("Rebuilt".to_string(), DataKind::SpectrumImage)]);
+        let labels = p.params(&[]).iter().map(|d| d.label).collect::<Vec<_>>();
+        assert_eq!(labels, ["Components", "In the rectangle", "Rectangle", "In the energy window", "From", "To", "Rebuild from", "First components"]);
+        assert_eq!(p.summary(&settings(4, None, None, None), &[]), "4 components");
+        assert_eq!(n.summary(&settings(1, Some([0.0; 4]), Some((1.0, 2.0)), None), &[]), "1 component, In the rectangle, In the energy window");
+        assert_eq!(p.summary(&settings(4, None, None, Some(2)), &[]), "4 components, Rebuild from 2");
+        assert_eq!((p.default_output(&settings(4, None, None, None)), p.default_output(&settings(4, None, None, Some(3))), p.leaves_by(&settings(4, None, None, Some(3)))), (0, 2, "rebuilt".to_string()));
+        let sig = signal();
+        let feed = vec![vec![Feed { shape: Shape::SpectrumImage { nx: sig.nx, ny: sig.ny, energy: sig.energy.clone(), step: Some((0.25, "nm".into())) }, v: Vec::new() }]];
+        let shapes = p.shapes(&settings(5, None, None, None), &feed);
+        let (Shape::Image { info, frames, .. }, Shape::Spectrum { n, curves, unit }, Shape::SpectrumImage { .. }) = (&shapes[0], &shapes[1], &shapes[2]) else { panic!("wrong shapes") };
+        assert_eq!(((info.w, info.h, info.scale), frames, (n, curves, unit.as_str())), ((8, 6, Some(0.25)), &5, (&40, &5, "eV")));
+        let shapes = p.shapes(&settings(5, None, Some((102.0, 110.5)), None), &feed);
+        assert!(matches!(&shapes[1], Shape::Spectrum { n: 18, .. }));
+        assert!(matches!(p.shapes(&settings(5, None, None, None), &[])[0], Shape::Unknown(DataKind::Image)));
+    }
+}
