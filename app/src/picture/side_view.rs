@@ -21,6 +21,9 @@ pub(crate) enum SideView {
     Spectrum,
 }
 
+/// The height of the components' strip under the panes.
+const STRIP_H: f32 = 96.0;
+
 impl App {
     /// The view beside the image now, if any, by what the output on screen is ([`Viewer`]): the
     /// 4D view for the picture of a scan, the spectrum view for the picture of a spectrum image,
