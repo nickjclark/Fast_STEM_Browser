@@ -211,7 +211,8 @@ mod tests {
         assert_eq!(all.len(), defs.len());
         // The same image, as a filter's own check sees it.
         for (d, on) in &all {
-            let want = d.as_filter().is_none_or(|f| f.available(&ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() }));
+            // Frames is offered for a series only, and this image is a single one.
+            let want = if d.id() == "frames" { false } else { d.as_filter().is_none_or(|f| f.available(&ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() })) };
             assert_eq!(*on, want, "{}", d.id());
         }
         // The groups are the boxes' own, in the order the boxes are.

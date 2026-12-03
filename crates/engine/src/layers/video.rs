@@ -749,6 +749,43 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&v.frame_with_also(2).unwrap().also[0].1, &m));
     }
 
+    /// Files that say they hold `ahead` bytes read ahead.
+    struct Ahead(Arc<dyn Files>, usize);
+
+    impl Files for Ahead {
+        fn outputs(&self, file: &FileId) -> Vec<(crate::graph::OutputDef, Shape)> {
+            self.0.outputs(file)
+        }
+        fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<Plane, String> {
+            self.0.image(file, output, frame)
+        }
+        fn read_ahead_bytes(&self) -> usize {
+            self.1
+        }
+    }
+
+    #[test]
+    fn frames_read_ahead_from_the_files_come_out_of_the_runs_memory() {
+        let frame = 24 * 16 * 4;
+        let (_, job, [.., end]) = two_filter_run();
+        let status = |ahead: usize| {
+            let job = VideoJob { graph: job.graph.clone(), files: Arc::new(Ahead(job.files.clone(), ahead)), file: job.file.clone(), out: end.clone(), frames: 3 };
+            let v = Video::new(1, 3 * frame, Box::new(|| {}));
+            v.start(job, 0, false);
+            wait_for(&v, 0);
+            let t = Instant::now();
+            loop {
+                let s = v.status().unwrap();
+                if s.limit != Some(3) || t.elapsed().as_secs() > 5 {
+                    return s.limit;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        assert_eq!(status(0), None);
+        assert_eq!(status(2 * frame), Some(1));
+    }
+
     #[test]
     fn keeps_the_nearest_frames_with_more_ahead() {
         assert_eq!(keep_range(50, 1, 100), (50, 50));
