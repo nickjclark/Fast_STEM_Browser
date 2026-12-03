@@ -14,7 +14,7 @@ use fsb_engine::loader::Loaded;
 use fsb_engine::task::{Poll, Task};
 
 use crate::App;
-use crate::filters::saved::{filters_from, filters_text};
+use crate::filters::saved::{filters_from, filters_text, model_from};
 use crate::jobs;
 
 /// What saving gives: the name of the file written, or why it could not be.
@@ -64,8 +64,8 @@ fn filters_in(path: &Path, info: &ImageInfo, channel: &str, channel_name: &str) 
     let records = fsb_save::read_filter_records(path).map_err(|_| said(&Load::NotFilters))?;
     let record = records.iter().find(|r| r.title == channel_name).or(records.first()).ok_or("No filters in this file")?;
     let reg = fsb_engine::layers::Registry::builtin();
-    // A model a record names is not read back here: the box comes without it.
-    let hooks = Hooks { model_json: &|_| None, model_from: &|_| None, list: Some(OldList { reg: &reg, info, channel }) };
+    // A model the record names is read from its file, as for remembered filters.
+    let hooks = Hooks { model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
     Recipe::from_json(&record.record, &Boxes::builtin(), &hooks).map_err(|e| said(&e))
 }
 

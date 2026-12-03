@@ -31,7 +31,7 @@ pub(crate) struct Waiting {
 /// The Noise2Void filter a model's reference names (`Filter::model_ref`): with the model read from
 /// its file, or saying why there is none. A reference an earlier build wrote (the model's own copy
 /// in a folder beside the settings) is read as it was.
-fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>> {
+pub(crate) fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>> {
     use fsb_engine::n2v::filter::{Lost, Model, Noise2Void, set_file};
     if let Some(copy) = j["file"].as_str() {
         let model = Model::new(j["name"].as_str()?.to_string(), std::fs::read(copy).ok()?, j["meta"].clone());
