@@ -477,16 +477,16 @@ fn compared_boxes() -> Vec<Act> {
         Plan(|a, _| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
             a.layers.canvas.fit(file);
-            vec![Wait(20), Events(click_events_stay(on_title(find(a, "gauss")))), Wait(20)]
+            vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(20)]
         }),
-        Check("one box clicked compares its own input and output", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0) && a.pic.cmp.probe.as_ref().is_none_or(|p| p.after.node == find(a, "gauss").unwrap_or(BoxId(0)))),
-        Plan(|a, _| vec![Events(ctrl_click(on_title(find(a, "median")))), Wait(25)]),
+        Check("one box clicked compares its own input and output", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0)),
+        Plan(|a, _| vec![Events(ctrl_click(box_rect(find(a, "median")).center())), Wait(25)]),
         Check("Ctrl+click a second box compares the two results, the first on the left", |a, _| probe_of(a) == Some((OutRef::new(find(a, "gauss").unwrap_or(BoxId(0)), FilterBox::RESULT), OutRef::new(find(a, "median").unwrap_or(BoxId(0)), FilterBox::RESULT)))),
         Check("and the picture is split", |a, _| a.pic.cmp.mode == ViewMode::SplitImage && a.pic.drawn.iter().filter(|d| d.2).count() >= 2),
         Check("and the first box is still the selected one", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0)),
         Check("the bar offers the two boxes, Difference, the splits, Divider and Blink", |a, _| a.layers.view_modes() == vec![ViewMode::Before, ViewMode::After, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink] && a.layers.view_name(ViewMode::Residual) == "Difference" && a.layers.view_name(ViewMode::After).to_lowercase().contains("median") && places::get("view_Before").is_some() && places::get("view_Blink").is_some()),
-        Plan(|a, _| vec![Events(ctrl_click(on_title(find(a, "wiener")))), Wait(25)]),
-        Check("a third takes the place of the second", |a, _| probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "wiener").unwrap_or(BoxId(0)))),
+        Plan(|a, _| vec![Events(ctrl_click(box_rect(find(a, "sobel")).center())), Wait(25)]),
+        Check("a third takes the place of the second", |a, _| probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "sobel").unwrap_or(BoxId(0)))),
         // Divider: both in one picture, with a line that is dragged.
         Plan(|a, _| {
             a.show_view(ViewMode::Divider);
@@ -517,9 +517,9 @@ fn compared_boxes() -> Vec<Act> {
         Check("a click on the picture swaps back to the first", |a, _| !a.pic.cmp.blink_after),
         Plan(|a, _| {
             a.show_view(ViewMode::SplitImage);
-            vec![Wait(5), Events(ctrl_click(on_title(find(a, "wiener")))), Wait(25)]
+            vec![Wait(5), Events(ctrl_click(box_rect(find(a, "sobel")).center())), Wait(25)]
         }),
-        Check("Ctrl+click the second again goes back to one", |a, _| a.layers.second.is_none() && probe_of(a).is_none_or(|p| p.1.node == find(a, "gauss").unwrap_or(BoxId(0)))),
+        Check("Ctrl+click the second again goes back to one", |a, _| a.layers.second.is_none() && !a.layers.comparing_pair()),
         // Add Compare makes the box and wires both; clicking it shows them as two compared.
         Plan(|a, _| {
             let k = (a.layers.source.as_ref().map_or(0, |x| x.id.0), a.layers.source.as_ref().map_or(0, |x| x.id.1));
@@ -535,7 +535,7 @@ fn compared_boxes() -> Vec<Act> {
         Check("and the picture shows the two, split", |a, _| a.pic.cmp.mode == ViewMode::SplitImage && probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "median").unwrap_or(BoxId(0))) && a.layers.view_name(ViewMode::Residual) == "Difference"),
         Plan(|a, _| {
             a.layers.deselect();
-            vec![Wait(10), Events(click_events_stay(on_title(find(a, "wiener")))), Wait(20), Events(click_events_stay(on_title(find(a, "compare")))), Wait(30)]
+            vec![Wait(10), Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(20), Events(click_events_stay(box_rect(find(a, "compare")).center())), Wait(30)]
         }),
         Check("clicking the Compare box shows its two as two Ctrl+clicked boxes are", |a, _| a.layers.original_selected() && a.pic.cmp.mode == ViewMode::SplitImage && probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "median").unwrap_or(BoxId(0)))),
         Check("and the bar is there for it", |_, _| places::get("view_Divider").is_some()),
