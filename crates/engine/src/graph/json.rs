@@ -179,6 +179,9 @@ impl Recipe {
                 };
                 j["pos"] = json!(n.pos);
                 j["size"] = json!(n.size);
+                if !n.label.is_empty() {
+                    j["label"] = json!(n.label);
+                }
                 j
             })
             .collect();
@@ -242,9 +245,10 @@ impl Recipe {
             }
             let pos = b["pos"].as_array().and_then(|p| Some([p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32])).unwrap_or([0.0, 0.0]);
             let size = b["size"].as_u64().map_or(1, |s| s.min(2) as u8);
+            let label = b["label"].as_str().unwrap_or_default().to_string();
             let id = BoxId::fresh();
             ids.push(id);
-            g.add(Node { id, what, v, on, pos, size });
+            g.add(Node { id, what, v, on, pos, size, label });
         }
         let id_of = |b: &Json| b.as_u64().and_then(|b| ids.get(b as usize).copied()).ok_or_else(|| bad("a wire or end on a box that isn't there"));
         let out_of = |o: &Json| Ok::<_, String>(OutRef { node: id_of(&o["box"])?, output: o["output"].as_str().ok_or_else(|| bad("an output with no key"))?.to_string() });

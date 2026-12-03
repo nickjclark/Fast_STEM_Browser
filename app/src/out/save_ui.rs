@@ -96,8 +96,6 @@ struct Saving {
     work: Task<Result<Outcome, String>>,
     /// Files written so far: they stay when a later one fails or is cancelled.
     saved: Arc<AtomicUsize>,
-    /// A file written holds no record of the filters ([`export::Request::record`]).
-    unrecorded: bool,
 }
 
 /// What a save of `files` files that stopped with `e` says, with how many were written first
@@ -295,7 +293,11 @@ impl App {
         // for a signed result.
         let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
         let cores = fsb_engine::lanes::cores();
-        let (graph, out, keys) = self.layers.for_saving((s.key, s.channel), &info.channels);
+        // What the picture shows, and the other outputs that can be saved from it.
+        let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == crate::picture::compare::ViewMode::Residual;
+        let for_saving = self.layers.save_choices((s.key, s.channel), &info.channels, residual);
+        let (graph, keys, line_end) = (for_saving.graph, for_saving.keys, for_saving.line_end);
+        let out = for_saving.choices.get(for_saving.shown).map_or_else(|| line_end.clone(), |c| c.1.clone());
         let total_frames = s.meta.frames.max(s.nframes);
         let file = fsb_engine::graph::FileId { key: s.key, path: s.path.clone(), version: s.version };
         let files = export::held_files(&file, &keys, &info, total_frames, s.data.clone());
@@ -309,6 +311,8 @@ impl App {
             data: s.data.clone(),
             graph,
             out,
+            line_end,
+            choices: for_saving.choices,
             files,
             following: Some(file),
             finished: self.layers.finished_frames(s.nframes),
@@ -322,8 +326,6 @@ impl App {
             made: if self.fourd_on() { self.fourd_image_name() } else if self.spectrum_on() { self.spectrum_image_name() } else { None },
             pixel_size: self.loader.get(s.key, s.channel).and_then(|r| r.ok()).and_then(|own| self.hand_scales.of(&own)),
             own_type: s.meta.dtype.clone(),
-            // A record holds a list of filters, which a graph is not.
-            record: !self.layers.is_graph(s.key),
         })
     }
 
@@ -332,7 +334,6 @@ impl App {
         let status: Status = Arc::new(Mutex::new((0.0, String::new())));
         let st = status.clone();
         let files = rs.len();
-        let unrecorded = rs.iter().any(|r| r.what == What::Processed && !r.record && matches!(r.format, Format::Hspy));
         let saved = Arc::new(AtomicUsize::new(0));
         let s2 = saved.clone();
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
@@ -354,7 +355,7 @@ impl App {
             }))
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved, unrecorded }),
+            Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -386,7 +387,7 @@ impl App {
             }))
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)), unrecorded: false }),
+            Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)) }),
             Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
@@ -430,7 +431,10 @@ impl App {
     fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, tiff: TiffType, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
         let format = kind.format(tiff);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let rs = if each { c.each_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
+        // Each box that saves writes its own file beside the one chosen.
+        let beside = c.save_box_requests(&path, scale_bar);
+        let mut rs = if each { c.each_output(format, path, if_exists, scale_bar) } else { vec![c.request(format, what, all, path, if_exists, scale_bar)] };
+        rs.extend(beside);
         // None of them is the file being viewed.
         if rs.iter().any(|r| same_file(&r.path, &c.file)) {
             self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
@@ -484,12 +488,11 @@ impl App {
             };
             if let Some(res) = answer {
                 let label = t.label.clone();
-                let (copied, files, saved, unrecorded) = (t.copied, t.files, t.saved.load(Ordering::Relaxed), t.unrecorded);
+                let (copied, files, saved) = (t.copied, t.files, t.saved.load(Ordering::Relaxed));
                 self.save.task = None;
                 self.save.asking_close = false;
                 let text = match &res {
                     Ok(o) => match &o.path {
-                        Some(_) if unrecorded => "Saved without its filter record".to_string(),
                         Some(_) if files > 1 => format!("Saved {files} files ({})", human(o.bytes)),
                         Some(p) => format!("Saved {} ({})", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), human(o.bytes)),
                         None => copied.to_string(),
@@ -553,6 +556,7 @@ impl App {
 
     fn save_windows(&mut self, ctx: &egui::Context) {
         self.close_question(ctx);
+        self.save_box_window(ctx);
         let p = self.pal;
         // The options.
         if let Some(mut d) = self.save.dialog.take() {
@@ -568,7 +572,23 @@ impl App {
                     None => file_name.clone(),
                 };
                 let image = if d.kind == Kind::Png && nf > 1 { format!("{image}, frame {} of {nf}", d.capture.frame + 1) } else { image };
+                if let Some(name) = d.capture.out_name() {
+                    ui.label(RichText::new(name).strong());
+                }
                 ui.label(RichText::new(image).size(11.5).color(p.text2));
+                // The other outputs that can be saved from what the picture shows.
+                if d.capture.choices.len() > 1 {
+                    let now = d.capture.chosen();
+                    let names: Vec<String> = d.capture.choices.iter().map(|c| c.0.clone()).collect();
+                    ui.horizontal(|ui| {
+                        for (i, name) in names.iter().enumerate() {
+                            if ui.selectable_label(now == Some(i), name).clicked() && now != Some(i) {
+                                d.capture.choose(i);
+                                d.what = if d.capture.filters_on() > 0 { What::Processed } else { What::Original };
+                            }
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(active, |ui| {
                         if ui.selectable_label(d.what == What::Processed, "With filters").clicked() {

@@ -280,7 +280,7 @@ Split image and Split FFT. One filter compares its input with its output. Severa
 of the lowest with the output of the highest. Before and After share one contrast, unless the
 filter's output is a different quantity. Residuals use a diverging colour map, `iceburn` unless you
 choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
-the final image. Click the bar, and Left and Right step through its views. **Saving and copying always use the final image**, whatever the view.
+the final image. Click the bar, and Left and Right step through its views. **Copying uses the final image**, whatever the view. Save writes what the picture shows (see Saving).
 
 Selecting a filter opens on After, except Crop and Rotate, which open on Split image so their
 rectangle can be drawn on the input. Set aside: each filter opening on the view that suited it
@@ -805,8 +805,17 @@ a crop, bin or rotate on: then each frame is worked out as it is shown).
 **Export PNG** write those formats. Right-click the image or the FFT to copy the panels, or the FFT
 alone, to the clipboard.
 
-- **With filters or Original.** With filters saves the result and stores the filter stack in the file
-  as its recipe. Original saves the data as recorded, in its own pixel type. Original can include
+- **What is saved** is what the picture shows: the selected box's result, or with nothing selected
+  the end of the line on screen. The dialog names it (for example "Gaussian blur") and offers the
+  others: with one box selected, its Removed (saved when Residual is on screen); with several, the
+  result of each. Copying always uses the final image.
+- **Save boxes.** A Save box (Add menu, group Output) wired to any output has a Format (HyperSpy,
+  TIFF, PNG) and a name ending, `_` and the name of the output by default. Select it alone to change
+  both. File › Save writes each wired Save box's file beside the file chosen, as `name_ending`; a
+  name taken is kept and the new file gets another.
+- **With filters or Original.** With filters saves the result and stores in the file how it was
+  made: the filter stack, or, when more than a line of filters is behind it (a Mix, say), the part
+  of the graph behind it. Original saves the data as recorded, in its own pixel type. Original can include
   all the file's channels.
 - **This output or Each output**, with filters and an FFT peak mask (Bragg) that has a lattice, or Strain:
   Each output writes one file per output, one after another: the result of the switches in the
@@ -825,10 +834,12 @@ alone, to the clipboard.
   size, pick it in the browser's metadata filter, then Image › Tick all shown or Ctrl+A): the filters on the image on
   screen run on every ticked file, carried as Keep filters carries them (lengths in nm, Auto
   settings worked out again), on each file's image of the same name as the one on screen (HAADF,
-  say; a file without one uses its first). Each result is saved in the folder chosen as
+  say; a file without one uses its first). A graph runs the same way: a second file box stays on
+  its own file. Each Save box in the graph writes its file in the folder chosen, named after the
+  ticked file with the box's ending; with no Save box, what the picture shows is saved as
   `name_filtered.hspy` (or `.tif`, `.png`; the ending can be changed). Original saves the files as
-  they are. An existing file is never replaced: a new one is saved beside it. A file the filters
-  can't run on, or can't be read, is passed over and listed at the end. Cancel stops after the
+  they are. An existing file is never replaced: a new one is saved beside it. A file the graph
+  can't run on, or can't be read, is passed over and listed at the end with the reason. Cancel stops after the
   file being saved.
 - **4D-STEM images** (a detector image, CoM, DPC, iDPC, SSB, a component) are saved as they are on
   screen, under their name (for example `iDPC`), with the scan's pixel size. The 4D file isn't

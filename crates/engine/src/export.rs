@@ -13,7 +13,7 @@ use fsb_save::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
 use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, SaveError, Signal, Source, save_hdf5};
 use serde_json::{Value, json};
 
-use crate::graph::{BoxId, FileId, Files, Graph, OnDisk, OutRef, OutputDef, Shape};
+use crate::graph::{BoxId, FileId, Files, Graph, Hooks, OnDisk, OutRef, OutputDef, SaveAs, Shape};
 use crate::layers::video::{self, LayerFailure};
 pub use crate::layers::outputs_of;
 use crate::layers::{ImageInfo, Layer, Value as LayerValue};
@@ -208,9 +208,6 @@ pub struct Request {
     pub made: Option<String>,
     /// A pixel size set by hand in the viewer, in nm: saved in place of the file's.
     pub pixel_size: Option<f64>,
-    /// The filters are written into the saved file as a record of what was done to the image. A
-    /// record holds a list of filters, so a graph's save has none.
-    pub record: bool,
 }
 
 /// What the user chose to save, copied when they chose Save. The save uses this copy, so
@@ -248,8 +245,12 @@ pub struct Capture {
     pub made: Option<String>,
     /// See [`Request::pixel_size`].
     pub pixel_size: Option<f64>,
-    /// See [`Request::record`].
-    pub record: bool,
+    /// Where the channel's filters end on screen: the output the frames the viewer has already
+    /// processed (`finished`) are of.
+    pub line_end: OutRef,
+    /// What the picture shows and what else can be saved from it, each with its name; `out` is
+    /// one of them. Empty for a tool's capture.
+    pub choices: Vec<(String, OutRef)>,
     /// The file's pixel type ("uint16", "float32", ...), for the TIFF choices.
     pub own_type: String,
 }
@@ -258,6 +259,61 @@ impl Capture {
     /// The filters made a list of `layers` on the channel: for tools and tests.
     pub fn set_list(&mut self, layers: &[Layer]) {
         (self.graph, self.out, self.files, self.following) = list_on(&self.file, self.file_key, &self.info, self.info.channels.len(), self.total_frames, &self.data, layers);
+        self.line_end = self.out.clone();
+        self.choices.clear();
+    }
+
+    /// Save what the `i`-th of the choices is. The frames the viewer has processed are of the
+    /// line's end, and the contrast on screen is the picture's: another output has neither.
+    pub fn choose(&mut self, i: usize) {
+        if let Some((_, out)) = self.choices.get(i) {
+            self.out = out.clone();
+        }
+    }
+
+    /// Which of the choices `out` is, if it is one.
+    pub fn chosen(&self) -> Option<usize> {
+        self.choices.iter().position(|c| c.1 == self.out)
+    }
+
+    /// The name of the saved output, when it is a box's.
+    pub fn out_name(&self) -> Option<&str> {
+        let i = self.chosen()?;
+        matches!(self.graph.node(self.out.node).map(|n| &n.what), Some(crate::graph::What::Box(_))).then(|| self.choices[i].0.as_str())
+    }
+
+    /// The saved output is the line's end, which the viewer has worked on and shows.
+    fn at_line_end(&self) -> bool {
+        self.out == self.line_end
+    }
+
+    /// The key of the file's own channel in the graph.
+    pub fn channel_key(&self) -> String {
+        let keys = crate::graph::keys_for(&self.info.channels, self.info.channels.len().max(self.channel + 1));
+        keys[self.channel.min(keys.len() - 1)].clone()
+    }
+
+    /// One save for each box that saves in the graph, beside `chosen`: its name with the box's
+    /// ending, in the box's format. A name already taken is kept and the new file gets another.
+    pub fn save_box_requests(&self, chosen: &Path, scale_bar: bool) -> Vec<Request> {
+        let stem = chosen.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.graph
+            .savers()
+            .into_iter()
+            .map(|(id, how, from)| {
+                let (format, ext) = match how {
+                    SaveAs::Hspy => (Format::Hspy, "hspy"),
+                    SaveAs::Tiff => (Format::Tiff { ty: TiffType::Own }, "tif"),
+                    SaveAs::Png => (Format::Png, "png"),
+                };
+                let path = chosen.with_file_name(format!("{stem}{}.{ext}", self.graph.ending_of(id)));
+                let mut c = self.clone();
+                c.out = from.clone();
+                let route = c.graph.route(&from);
+                let own = route.rows.is_empty() && from.output == self.channel_key() && matches!(c.graph.node(from.node).map(|n| &n.what), Some(crate::graph::What::File(_)));
+                c.request(format, if own { What::Original } else { What::Processed }, false, path, IfExists::KeepBoth, scale_bar)
+            })
+            .collect()
     }
 
     /// The filters saved, as a list: the rows from the file's channel to `out`.
@@ -276,7 +332,7 @@ impl Capture {
         let processed = what == What::Processed;
         // The contrast on screen if that is what is saved, otherwise the same percentiles of
         // the data being saved.
-        let on_screen = self.shows_processed == processed;
+        let on_screen = if processed { self.shows_processed && self.at_line_end() } else { !self.shows_processed };
         let look = if on_screen { self.look } else { self.unseen };
         Request {
             path,
@@ -296,12 +352,11 @@ impl Capture {
             out: if processed { self.out.clone() } else { self.graph.route(&self.out).start.unwrap_or_else(|| self.out.clone()) },
             files: self.files.clone(),
             following: self.following.clone(),
-            finished: if processed { self.finished.clone() } else { Vec::new() },
+            finished: if processed && self.at_line_end() { self.finished.clone() } else { Vec::new() },
             look: Look { look, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
             threads: self.threads,
             made: self.made.clone(),
             pixel_size: self.pixel_size,
-            record: self.record,
         }
     }
 
@@ -417,6 +472,27 @@ pub fn recipe_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Recipe
         out.push(RecipeLayer { filter: l.filter.id().to_string(), on: l.on, settings, about: l.filter.about() });
     }
     Ok(Recipe { layers: out })
+}
+
+/// How a saved file records what was done to its image.
+#[derive(Clone)]
+pub enum Record {
+    /// The filters from the file's channel to the output, when that is a plain line of them.
+    List(Recipe),
+    /// The part of the graph behind the output as JSON ([`crate::graph::Recipe::to_json`]), with
+    /// the output shown, when it is more than a plain line.
+    Graph(Value),
+}
+
+/// The record of what made `out`: its list of filters if the graph behind it is a plain line,
+/// else that graph.
+pub fn record_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Record, String> {
+    let mut behind = crate::graph::Recipe::new(graph.behind(out));
+    if !behind.is_graph() {
+        return recipe_of(graph, out, info).map(Record::List);
+    }
+    behind.show(Some(out.clone()));
+    Ok(Record::Graph(behind.to_json(&Hooks::plain())))
 }
 
 /// The filters in a saved file's record ([`recipe_of`]) as layers for an image `info`: each
@@ -666,7 +742,7 @@ fn pixel_type(p: Px) -> PixelType {
 
 // ---------------------------------------------------------------- saving
 
-fn signal<'a>(title: &str, ty: PixelType, n: usize, h: usize, w: usize, pixels: Source<'a>, src: &SourceInfo, file: &Path, recipe: Option<Recipe>) -> Signal<'a> {
+fn signal<'a>(title: &str, ty: PixelType, n: usize, h: usize, w: usize, pixels: Source<'a>, src: &SourceInfo, file: &Path, record: Option<Record>) -> Signal<'a> {
     let (mut shape, mut axes) = (
         vec![h, w],
         vec![Axis::new("y", src.y.scale, src.y.offset, &src.y.unit, false), Axis::new("x", src.x.scale, src.x.offset, &src.x.unit, false)],
@@ -699,7 +775,11 @@ fn signal<'a>(title: &str, ty: PixelType, n: usize, h: usize, w: usize, pixels: 
         s.metadata.set("General.time", Meta::Str(t.clone()));
     }
     s.original_metadata = Meta::from_json(&src.original);
-    s.recipe = recipe;
+    match record {
+        Some(Record::List(r)) => s.recipe = Some(r),
+        Some(Record::Graph(g)) => s.graph = Some(g),
+        None => {}
+    }
     s
 }
 
@@ -1111,7 +1191,7 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                 }
             }
         }
-        let recipe = (r.what == What::Processed && r.record).then(|| recipe_of(&r.graph, &r.out, &r.info)).transpose()?;
+        let record = (r.what == What::Processed).then(|| record_of(&r.graph, &r.out, &r.info)).transpose()?;
         let signals: Vec<Signal> = channels
             .iter()
             .map(|c| {
@@ -1119,7 +1199,10 @@ pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outco
                     Some(s) => Source::Blocks(s),
                     None => Source::Memory(&c.bytes),
                 };
-                signal(&c.title, c.ty, c.frames, c.h, c.w, source, &c.info, &r.file, recipe.clone())
+                signal(&c.title, c.ty, c.frames, c.h, c.w, source, &c.info, &r.file, record.as_ref().map(|r| match r {
+                    Record::List(l) => Record::List(l.clone()),
+                    Record::Graph(g) => Record::Graph(g.clone()),
+                }))
             })
             .collect();
         // A failure while making frames says more than the writer's error about it.
@@ -1221,7 +1304,8 @@ mod tests {
             threads: 2,
             made: None,
             pixel_size: None,
-            record: true,
+            line_end: OutRef::new(BoxId(0), ""),
+            choices: Vec::new(),
             own_type: "uint16".into(),
         };
         c.set_list(&layers);
@@ -1336,7 +1420,8 @@ mod tests {
             threads: 1,
             made: None,
             pixel_size: None,
-            record: true,
+            line_end: OutRef::new(BoxId(0), ""),
+            choices: Vec::new(),
             own_type: "uint16".into(),
         };
         c.set_list(&layers);

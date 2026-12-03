@@ -142,7 +142,11 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
         write_data(&g, s, opt, pool.as_ref(), job, &mut done, total)?;
     }
     let recipes: Vec<Value> = signals.iter().enumerate()
-        .filter_map(|(i, s)| s.recipe.as_ref().map(|r| json!({"index": i, "title": s.title, "recipe": r.to_json()})))
+        .filter_map(|(i, s)| match (&s.recipe, &s.graph) {
+            (Some(r), _) => Some(json!({"index": i, "title": s.title, "recipe": r.to_json()})),
+            (None, Some(g)) => Some(json!({"index": i, "title": s.title, "graph": g})),
+            (None, None) => None,
+        })
         .collect();
     if !recipes.is_empty() {
         let v = file.create_group("viewer")?;
@@ -158,8 +162,17 @@ fn write_file(path: &Path, signals: &[Signal], opt: &Hdf5Options, job: &Job, not
     Ok(total)
 }
 
-/// Read the layer stacks stored in a file. Empty if it has none.
-pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
+/// A graph stored in a file in place of a layer stack, as JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedGraph {
+    /// Position of the signal in the file.
+    pub index: usize,
+    pub title: String,
+    pub graph: Value,
+}
+
+/// The record of how each signal was made, as it is stored.
+fn read_record(path: &Path) -> Result<Vec<Value>, SaveError> {
     let file = H5File::options().best_effort_locking().open(path)?;
     let Ok(ds) = file.dataset("viewer/recipes_json") else {
         return Ok(Vec::new());
@@ -167,8 +180,32 @@ pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
     let bytes: Vec<u8> = ds.read_raw()?;
     let bad = || SaveError::Invalid("The filters stored in this file are not readable".into());
     let doc: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    Ok(doc.get("signals").and_then(Value::as_array).ok_or_else(bad)?.clone())
+}
+
+/// Read the graphs stored in a file in place of layer stacks. Empty if it has none.
+pub fn read_graphs(path: &Path) -> Result<Vec<SavedGraph>, SaveError> {
+    let bad = || SaveError::Invalid("The graph stored in this file is not readable".into());
     let mut out = Vec::new();
-    for e in doc.get("signals").and_then(Value::as_array).ok_or_else(bad)? {
+    for e in read_record(path)? {
+        let Some(graph) = e.get("graph") else { continue };
+        out.push(SavedGraph {
+            index: e.get("index").and_then(Value::as_u64).ok_or_else(bad)? as usize,
+            title: e.get("title").and_then(Value::as_str).ok_or_else(bad)?.to_string(),
+            graph: graph.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// Read the layer stacks stored in a file. Empty if it has none.
+pub fn read_recipes(path: &Path) -> Result<Vec<SavedRecipe>, SaveError> {
+    let bad = || SaveError::Invalid("The filters stored in this file are not readable".into());
+    let mut out = Vec::new();
+    for e in read_record(path)? {
+        if e.get("recipe").is_none() {
+            continue;
+        }
         out.push(SavedRecipe {
             index: e.get("index").and_then(Value::as_u64).ok_or_else(bad)? as usize,
             title: e.get("title").and_then(Value::as_str).ok_or_else(bad)?.to_string(),

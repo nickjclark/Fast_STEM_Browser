@@ -7,10 +7,22 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, OutputDef, Recipe, Shape, What, channel_keys};
+use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, OutputDef, REMOVED, Recipe, Shape, What, channel_keys};
 use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::{LayerPanel, ORIGINAL};
+
+/// What a save can write, as [`LayerPanel::save_choices`] gives it.
+pub(crate) struct ForSaving {
+    pub graph: Arc<Graph>,
+    /// The end of the list on screen.
+    pub line_end: OutRef,
+    pub keys: Vec<String>,
+    /// The outputs that can be saved, each with its name.
+    pub choices: Vec<(String, OutRef)>,
+    /// The one the picture shows.
+    pub shown: usize,
+}
 
 /// A row of a channel's list, as its box in the graph has it.
 #[derive(Clone)]
@@ -170,6 +182,55 @@ impl LayerPanel {
         }
         let (g, out) = Graph::of_list(FileSpec::Follow, &keys[k.1], &[]);
         (Arc::new(g), out, keys)
+    }
+
+    /// What File > Save can write for the image on screen: the graph, the end of the list on screen
+    /// and the keys of the channel ([`LayerPanel::for_saving`]), with the outputs that can be saved,
+    /// each named, and which of them the picture shows. With nothing selected, only the list's
+    /// end. With one box selected, its result and its Removed, and with `residual` on screen the
+    /// Removed is what is shown. With several, the result of each, the last shown.
+    pub(crate) fn save_choices(&self, k: (u64, usize), names: &[String], residual: bool) -> ForSaving {
+        let (graph, end, keys) = self.for_saving(k, names);
+        let g = &*graph;
+        let name_of = |o: &OutRef| match g.node(o.node).map(|n| &n.what) {
+            Some(What::Box(def)) if o.output == REMOVED => def.removed_name().to_string(),
+            Some(What::Box(def)) => def.name().to_string(),
+            _ => o.output.clone(),
+        };
+        let rows = g.route(&end).rows;
+        // The output of a selected box that the picture shows: the end where that is its box's.
+        let result = |id: BoxId| -> Option<OutRef> {
+            if end.node == id && end.output != REMOVED {
+                return Some(end.clone());
+            }
+            if let Some(row) = rows.iter().find(|r| r.node == id) {
+                return Some(OutRef { node: id, output: row.leaves_by.clone() });
+            }
+            let (node, What::Box(def)) = g.node(id).map(|n| (n, &n.what))? else { return None };
+            (!def.outputs(&node.v, &vec![Vec::new(); def.inputs().len()]).is_empty()).then(|| OutRef { node: id, output: def.leaves_by(&node.v) })
+        };
+        let mut boxes: Vec<BoxId> = self.selection().into_iter().filter(|id| *id != ORIGINAL).map(BoxId).filter(|id| g.node(*id).is_some_and(|n| matches!(n.what, What::Box(_)))).collect();
+        boxes.sort_by_key(|id| rows.iter().position(|r| r.node == *id).unwrap_or(usize::MAX));
+        let mut choices: Vec<(String, OutRef)> = Vec::new();
+        let mut shown = 0;
+        for id in &boxes {
+            let Some(out) = result(*id) else { continue };
+            choices.push((name_of(&out), out));
+            if let (true, Some(removed)) = (boxes.len() == 1, g.removed_of(*id)) {
+                if choices[0].1 != removed {
+                    choices.push((name_of(&removed), removed));
+                    shown = if residual { 1 } else { 0 };
+                }
+            }
+        }
+        if boxes.len() > 1 {
+            shown = choices.len().saturating_sub(1);
+        }
+        if choices.is_empty() {
+            choices.push((name_of(&end), end.clone()));
+            shown = 0;
+        }
+        ForSaving { graph, line_end: end, keys, choices, shown }
     }
 
     /// A file's channel keys in its recipe, in the channels' order.
@@ -501,6 +562,14 @@ impl LayerPanel {
         r.edit(|g| g.set(id, params));
         if let Some(end) = r.graph().end_through(id, &prefer) {
             leave_by_choice(r, &end, id);
+        }
+    }
+
+    /// Gives a box anywhere in the file's graph a label (`Node::label`).
+    pub(crate) fn set_box_label(&mut self, file: u64, id: u64, label: String) {
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        if r.graph().node(BoxId(id)).is_some_and(|n| n.label != label) {
+            r.edit(|g| g.set_label(BoxId(id), label));
         }
     }
 
@@ -1399,5 +1468,63 @@ mod tests {
         }
         assert!(!p.graph_shown(1));
         assert!(p.graph_files().is_empty());
+    }
+
+    #[test]
+    fn what_a_save_writes_is_what_the_picture_shows_and_the_others_are_named() {
+        let mut j = Joined::new();
+        let k = (1, 0);
+        let name = |p: &LayerPanel, id: u64| p.box_row(1, id).unwrap().filter.name().to_string();
+        let removed = |id: u64| OutRef::new(BoxId(id), fsb_engine::graph::REMOVED);
+        j.p.look_at(1, Some(j.out(j.median)));
+        // Nothing selected: the end of the line on screen, as a save has always written.
+        j.p.deselect();
+        let none = j.p.save_choices(k, &[], false);
+        assert_eq!((none.choices.clone(), none.shown, none.line_end.clone()), (vec![(name(&j.p, j.median), j.out(j.median))], 0, j.out(j.median)));
+        assert_eq!(none.line_end, j.p.for_saving(k, &[]).1);
+        // One box selected: its result, then its Removed; with Residual on screen that one is shown.
+        j.p.set_selection(vec![j.gaussian]);
+        let one = j.p.save_choices(k, &[], false);
+        assert_eq!(one.choices, vec![(name(&j.p, j.gaussian), j.out(j.gaussian)), ("Removed".to_string(), removed(j.gaussian))]);
+        assert_eq!((one.shown, one.line_end.clone()), (0, j.out(j.median)));
+        assert_eq!(j.p.save_choices(k, &[], true).shown, 1);
+        // A box with no Removed (Bin changes the size) has only its result, Residual or not.
+        j.p.set_selection(vec![j.bin]);
+        let bin = j.p.save_choices(k, &[], true);
+        assert_eq!((bin.choices, bin.shown), (vec![(name(&j.p, j.bin), j.out(j.bin))], 0));
+        // Two selected: each in the order of the line, the later one shown, and no Removed.
+        j.p.set_selection(vec![j.median, j.gaussian]);
+        let two = j.p.save_choices(k, &[], false);
+        assert_eq!((two.choices, two.shown), (vec![(name(&j.p, j.gaussian), j.out(j.gaussian)), (name(&j.p, j.median), j.out(j.median))], 1));
+        // The Original row selected: the end of the line, as before.
+        j.p.set_selection(vec![ORIGINAL]);
+        assert_eq!(j.p.save_choices(k, &[], false).choices.len(), 1);
+    }
+
+    #[test]
+    fn a_save_box_is_a_box_of_a_graph_that_no_line_runs_through() {
+        use fsb_engine::graph::Save;
+        let mut j = Joined::new();
+        let k = (1, 0);
+        j.p.look_at(1, Some(j.out(j.median)));
+        let node = Node::new(What::Box(Arc::new(Save)), vec![Value::Choice(1)]);
+        let id = node.id;
+        let median = j.out(j.median);
+        j.p.recipes.get_mut(&1).unwrap().edit(|g| {
+            g.add(node);
+            g.connect(median.clone(), DataKind::Image, InRef { node: id, input: Save::IN }).unwrap();
+        });
+        // The line on screen still ends at the Median, and the Save box is not a row.
+        assert_eq!(j.p.rows(k).iter().map(|r| r.id).collect::<Vec<_>>(), [j.gaussian, j.bin, j.median]);
+        assert_eq!(j.p.for_saving(k, &[]).1, median);
+        // Selected alone it has no result of its own to save: the line's end is.
+        j.p.set_selection(vec![id.0]);
+        assert_eq!(j.p.save_choices(k, &[], false).choices.len(), 1);
+        // Its label is part of the recipe, and typing one changes nothing it reads.
+        let before = j.p.recipe(1).unwrap().fingerprint();
+        j.p.set_box_label(1, id.0, "_x".into());
+        assert_ne!(j.p.recipe(1).unwrap().fingerprint(), before);
+        assert_eq!(j.p.recipe(1).unwrap().graph().ending_of(id), "_x");
+        assert_eq!(j.p.for_saving(k, &[]).1, median);
     }
 }
