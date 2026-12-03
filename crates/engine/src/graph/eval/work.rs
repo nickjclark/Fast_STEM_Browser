@@ -289,7 +289,7 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
     if node.on && def.runs(&node.v) == Runs::Background && req.kind(id) == Frames::Each {
         return restart_bg(sh, req, id);
     }
-    if !node.on || def.runs(&node.v) != Runs::OnRun || req.kind(id) != Frames::Each {
+    if !node.on || def.runs(&node.v) != Runs::OnRun || !matches!(req.kind(id), Frames::Each | Frames::Series { all_at_once: true }) {
         return Ok(());
     }
     let frame = req.frame_of(id);

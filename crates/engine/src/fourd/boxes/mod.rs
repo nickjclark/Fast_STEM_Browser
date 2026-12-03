@@ -4,11 +4,43 @@ mod com;
 mod detector;
 mod mean_pattern;
 mod prepare;
+mod reduce;
+mod ssb;
 
 pub use com::{CentreOfMass, Integrate};
 pub use detector::VirtualDetector;
 pub use mean_pattern::MeanPattern;
 pub use prepare::Prepare;
+pub use reduce::FourDReduce;
+pub use ssb::Ssb;
+
+/// Runs `work` in the heavy lane with the progress it reports (`fourd::report`) going to the job's
+/// bar and message.
+fn reporting<R: Send>(progress: &std::sync::atomic::AtomicU32, note: &std::sync::Mutex<Option<String>>, work: impl FnOnce() -> R + Send) -> R {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let p = crate::fourd::Progress::new();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                let (frac, what) = p.get();
+                progress.store((frac * 1000.0) as u32, Ordering::Relaxed);
+                if !what.is_empty() {
+                    *note.lock().unwrap() = Some(what);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        });
+        let _done = Done(&done);
+        crate::fourd::in_background_with(Some(p.clone()), work)
+    })
+}
 
 /// What the tests of the boxes are given.
 #[cfg(test)]

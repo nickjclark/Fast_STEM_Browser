@@ -346,7 +346,7 @@ impl<'a> Names<'a> {
         }
         let revision = match (self.inline, way, frame) {
             (true, _, _) => u64::MAX,
-            (_, Runs::OnRun, f) => f.and_then(|f| self.run_at(node, def, f)).map_or(0, |r| r.revision),
+            (_, Runs::OnRun, f) => self.run_at(node, def, f.unwrap_or(self.frame)).map_or(0, |r| r.revision),
             (_, _, Some(f)) => self.bg_revision(node, def, f),
             (_, _, None) => 0,
         };
