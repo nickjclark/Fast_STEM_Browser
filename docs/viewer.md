@@ -1348,7 +1348,7 @@ changed.
 - **List or Graph**, at the top of the section (Ctrl+E switches): the file's filters as a list or as boxes joined by wires. See "The graph".
 - Each image and channel has its own stack, kept while the app is open. Save stores it in the
   `.hspy` file; with Remember my folders and settings on, the filters on the last image (the
-  stack, or the graph) come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back).
+  stack, or the graph) come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
 the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were
