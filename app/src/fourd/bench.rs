@@ -43,12 +43,14 @@ pub(crate) struct FourDBench {
     /// The box being timed, the frames since it was added, and the picture on screen when it was set.
     tool: Option<BoxId>,
     frames: usize,
+    /// The patterns' size as first held.
+    det0: [usize; 2],
     shown: Option<std::sync::Arc<fsb_engine::loader::Loaded>>,
 }
 
 impl FourDBench {
     pub(crate) fn new(out: PathBuf) -> FourDBench {
-        FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false, seq: 0, moves: Vec::new(), answers: Vec::new(), made: 0, last_asked: 0, last_move: None, tool: None, frames: 0, shown: None }
+        FourDBench { out, step: 0, t: Instant::now(), res: Default::default(), whole: false, seq: 0, moves: Vec::new(), answers: Vec::new(), made: 0, last_asked: 0, last_move: None, tool: None, frames: 0, det0: [0; 2], shown: None }
     }
 }
 
@@ -110,6 +112,7 @@ impl App {
                     note(&mut b, "held", serde_json::json!({"s": el, "bin": s.held.bin, "det": s.held.det}));
                     let copy = s.full.as_ref().map(|h| serde_json::json!({"det": h.det, "packed_bytes": h.bytes(), "from_file": h.full_from_file()}));
                     b.whole = copy.is_none();
+                    b.det0 = s.held.det;
                     note(&mut b, "full_copy", copy.unwrap_or(serde_json::Value::Null));
                     next(&mut b);
                 }
@@ -254,15 +257,22 @@ impl App {
                                 "prepare" => {
                                     self.bench_set(file, id, Prepare::CENTRE, Value::Choice(1));
                                     self.bench_set(file, id, Prepare::BIN, Value::Choice(1));
+                                    // The picture is the detector's again, so the scan shown is the filtered one.
+                                    if let Some(d) = self.bench_box("virtual_detector") {
+                                        self.layers.select_quietly(d.0);
+                                    }
                                 }
                                 _ => self.layers.engine.run(id),
                             }
                             b.shown = self.layers.result_pixels();
                             next(&mut b);
+                            b.frames = 0;
                         }
                     }
                     _ => {
-                        let Some(id) = b.tool else { return self.dev.fourd = Some(b) };
+                        // A few frames for the new settings to reach the engine before its answer is taken.
+                        b.frames += 1;
+                        let Some(id) = b.tool.filter(|_| b.frames >= 5) else { return self.dev.fourd = Some(b) };
                         let engine = &self.layers.engine;
                         let (report, error) = engine.run_detail(id).map_or((Default::default(), None), |r| (r.0, r.2));
                         let (working, complete) = match box_id {
@@ -307,7 +317,8 @@ impl App {
                                 }
                                 _ => {
                                     // The 4D filters: centred and binned 2 x 2.
-                                    if !working && complete {
+                                    let binned = scan.as_ref().is_some_and(|s| s.held.det[0] * 2 <= b.det0[0] + 1) && full;
+                                    if !working && complete && binned {
                                         let held = scan.as_ref().map(|s| (s.held.det, s.held.bin));
                                         let full = scan.as_ref().and_then(|s| s.full.as_ref()).map(|h| (h.det, h.bin));
                                         note(&mut b, "centred_binned_s", serde_json::json!({"s": el, "held": held, "full": full}));
@@ -322,7 +333,7 @@ impl App {
             _ => {}
         }
         if b.t.elapsed().as_secs_f64() > 300.0 {
-            let msg = format!("step {} did not finish", b.step);
+            let msg = format!("step {} did not finish: {}", b.step, self.layers.why_unsettled());
             note(&mut b, "error", msg.into());
             done = true;
         }
