@@ -173,7 +173,6 @@ impl LayerPanel {
         r.keep_arranged();
         self.second = None;
         self.look_at(k.0, Some(out));
-        self.opens = Some(ViewMode::SplitImage);
         self.dirty = true;
     }
 }

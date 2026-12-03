@@ -244,6 +244,9 @@ impl App {
                 self.layers.dirty = true;
             }
             CanvasEvent::Delete(id) => {
+                if self.layers.second.as_ref().is_some_and(|o| o.node == id) {
+                    self.layers.second = None;
+                }
                 self.layers.remove_box(file, id.0);
                 let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id.0).collect();
                 self.layers.set_selection(left);

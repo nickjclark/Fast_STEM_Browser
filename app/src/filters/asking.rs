@@ -732,6 +732,98 @@ mod tests {
         assert!(q.wanted_probe((1, 1), ViewMode::SplitImage).unwrap().from_file);
     }
 
+    /// A second Gaussian after the first, and a branch from the file's channel that is on no line.
+    fn two_more(p: &mut LayerPanel, src: &Arc<Source>) -> (u64, OutRef) {
+        let g2 = p.add_row((1, 1), Layer::new(p.reg.get("gaussian").unwrap(), &src.info));
+        let file = p.recipes[&1].graph().nodes()[0].id;
+        let side = Layer::new(p.reg.get("median").unwrap(), &src.info);
+        let side_id = side.id;
+        p.recipes.get_mut(&1).unwrap().edit(|g| drop(g.add_chain(OutRef::new(file, "BF"), &[side])));
+        (g2, OutRef::new(BoxId(side_id), "result"))
+    }
+
+    #[test]
+    fn two_selected_compare_their_results_on_one_line_or_across_branches_and_a_third_replaces_the_second() {
+        use crate::picture::compare::ViewMode;
+        let (mut p, src, maths, g1) = joined();
+        let (g2, branch) = two_more(&mut p, &src);
+        let out = |id: u64| OutRef::new(BoxId(id), "result");
+        // One selected: its own input and output, as before.
+        p.set_selection(vec![g1]);
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap().before, maths);
+        // Ctrl+click a second on the same line: the first's result and the second's.
+        p.pick_second(out(g2));
+        let probe = p.wanted_probe((1, 1), ViewMode::Before).unwrap();
+        assert_eq!(probe, Probe { before: out(g1), after: out(g2), from_file: false });
+        assert_eq!(p.opens, Some(ViewMode::SplitImage));
+        assert_eq!(p.view_modes(), vec![ViewMode::Before, ViewMode::After, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink]);
+        assert_eq!([p.view_name(ViewMode::Before), p.view_name(ViewMode::After), p.view_name(ViewMode::Residual)], ["Gaussian blur", "Gaussian blur", "Difference"].map(String::from));
+        // A third puts itself in place of the second, on another branch too.
+        p.pick_second(branch.clone());
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::After).unwrap(), Probe { before: out(g1), after: branch.clone(), from_file: false });
+        assert_eq!(p.view_name(ViewMode::After), "Median");
+        // The Original row (the Maths output) as one of the two.
+        p.pick_second(maths.clone());
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::After).unwrap().after, maths);
+        p.pick_second(branch.clone());
+        // The same one again goes back to one.
+        p.pick_second(branch.clone());
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap().after, out(g1));
+        assert!(!p.comparing_pair());
+        // The Original row first, a filter second.
+        p.set_selection(vec![super::super::ORIGINAL]);
+        p.pick_second(out(g2));
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::Before).unwrap(), Probe { before: maths.clone(), after: out(g2), from_file: false });
+        // Another box clicked alone: back to one.
+        p.set_selection(vec![g2]);
+        assert!(!p.comparing_pair());
+        // The same box as the first is no second.
+        p.pick_second(out(g2));
+        assert!(!p.comparing_pair());
+    }
+
+    #[test]
+    fn a_compare_box_selected_compares_what_is_wired_into_it_and_unwired_has_nothing_to_compare() {
+        use crate::picture::compare::ViewMode;
+        use fsb_engine::graph::{Compare, DataKind, InRef, Node, What};
+        let (mut p, src, maths, g1) = joined();
+        let (_, branch) = two_more(&mut p, &src);
+        let node = Node::new(What::Box(Arc::new(Compare)), Vec::new());
+        let id = node.id;
+        p.recipes.get_mut(&1).unwrap().edit(|g| {
+            g.add(node);
+            g.connect(OutRef::new(BoxId(g1), "result"), DataKind::Image, InRef { node: id, input: Compare::A }).unwrap();
+        });
+        let diff = OutRef::new(id, Compare::DIFFERENCE);
+        p.look_at(1, Some(diff.clone()));
+        assert!(p.original_selected());
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage), None, "B has no wire");
+        p.recipes.get_mut(&1).unwrap().edit(|g| drop(g.connect(branch.clone(), DataKind::Image, InRef { node: id, input: Compare::B })));
+        p.look_at(1, Some(diff.clone()));
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap(), Probe { before: OutRef::new(BoxId(g1), "result"), after: branch.clone(), from_file: false });
+        assert!(p.comparing_pair());
+        assert_eq!(p.opens, Some(ViewMode::SplitImage));
+        let _ = maths;
+    }
+
+    #[test]
+    fn add_compare_makes_the_box_wires_both_and_looks_at_it() {
+        use crate::picture::compare::ViewMode;
+        use fsb_engine::graph::{Compare, InRef};
+        let (mut p, src, _, g1) = joined();
+        let (_, branch) = two_more(&mut p, &src);
+        p.set_selection(vec![g1]);
+        p.pick_second(branch.clone());
+        p.add_compare((1, 1));
+        let g = p.recipes[&1].graph();
+        let node = g.nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.compares().is_some())).unwrap();
+        let from = |input: &'static str| g.wires_into(InRef { node: node.id, input }).first().map(|w| w.from.clone());
+        assert_eq!((from(Compare::A), from(Compare::B)), (Some(OutRef::new(BoxId(g1), "result")), Some(branch.clone())));
+        assert!(p.original_selected() && p.second.is_none());
+        assert_eq!(p.opens, Some(ViewMode::SplitImage));
+        assert_eq!(p.wanted_probe((1, 1), ViewMode::SplitImage).unwrap().after, branch);
+    }
+
     #[test]
     fn a_line_starts_at_the_join_or_at_the_channel() {
         let (p, src, maths, _) = joined();

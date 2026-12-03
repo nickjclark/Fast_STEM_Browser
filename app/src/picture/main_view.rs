@@ -36,6 +36,7 @@ impl App {
 
     pub(crate) fn main_area(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
+        self.layers.note_rect("main_picture", rect);
         let (parts, _) = self.parts();
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
             self.tiles_view(ui, rect);

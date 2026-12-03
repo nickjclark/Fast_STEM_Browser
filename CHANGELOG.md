@@ -4,6 +4,10 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Ctrl+click a second box on the Graph, or a second row of the list, and the picture compares the two results, the first one clicked on the left; the bar names them, with **Difference**, Split image, Split FFT, **Divider** and **Blink**. Ctrl+click a third to replace the second, or the second again to go back to one. Ctrl+click no longer adds rows to a larger selection (Shift+click still takes the rows between). Right-click a box with two compared and choose **Add Compare** to make a Compare box from them.
+- Graph: a new box, **Compare** (under **Combine**), takes A and B; click it and the picture shows them as two boxes Ctrl+clicked. Its **Difference** output (A minus B) is an image like any other. File › Save with two compared offers each of the two and their Difference.
+- **Divider** (one picture, Before left of a line you drag and After right of it) and **Blink** (one picture; click it or press **F** to swap) are two more views on the bar, for a filter's Before and After as much as for two boxes.
+
 - Graph: on an opened Mix each image wired in has a small histogram with two handles for the range it is brought to before mixing. Auto puts them at the 0.5 and 99.5 per cent points; drag a handle to set that end, double-click it for Auto again. They are greyed while Normalise is off.
 - Graph: a box opened out now holds the settings of a **Mix** (a line for each image wired in, named by what it is, with a Weight slider from 0 up to 100 on a log scale, an Invert tick, and a Normalise tick), of a **Maths** (Operation), of **Frames** (First and Last) and of a **Save** box (Format and a Name for its file's ending, which replace the small window that showed for a Save box selected alone). Dragging a weight is one step of Undo and does not select the box or change the picture. **Channel mix** is no longer in the menus (the Mix does what it did); a list that holds one still opens and gives the same picture.
 - 4D files: the bar while a scan too large for memory is read says "Reading patterns, binned 2 × 2" (or 4 × 4, 8 × 8).

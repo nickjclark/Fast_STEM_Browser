@@ -231,6 +231,9 @@ impl App {
             self.layers.set_open(k.0, id, !now);
         }
         if let Some(id) = deleted {
+            if self.layers.second.as_ref().is_some_and(|o| o.node.0 == id) {
+                self.layers.second = None;
+            }
             self.layers.remove_row(k, id);
             let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
             self.layers.set_selection(left);

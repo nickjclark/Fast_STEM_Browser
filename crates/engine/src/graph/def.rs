@@ -293,9 +293,9 @@ impl Boxes {
         let mut defs: Vec<Arc<dyn BoxDef>> = Registry::builtin().filters.into_iter().map(|f| Arc::new(FilterBox(f)) as Arc<dyn BoxDef>).collect();
         defs.push(Arc::new(super::boxes::FramesBox));
         defs.push(Arc::new(super::boxes::Maths));
+        defs.push(Arc::new(super::boxes::Compare));
         defs.push(Arc::new(super::boxes::Mix));
         defs.push(Arc::new(super::boxes::Save));
-        defs.push(Arc::new(super::boxes::Compare));
         Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {
