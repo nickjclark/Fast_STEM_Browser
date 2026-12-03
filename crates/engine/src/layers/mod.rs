@@ -829,7 +829,7 @@ impl Registry {
     pub fn id_now(name: &str) -> &str {
         OLD_NAMES.iter().find(|o| o.0 == name).map_or(name, |o| o.1)
     }
-    /// The filters under their menu headings, in the order the headings first appear.
+    /// The filters the menus offer ([`Filter::offered`]) under their headings, in the order the headings first appear.
     pub fn grouped(&self) -> Vec<(&'static str, Vec<Arc<dyn Filter>>)> {
         let mut out: Vec<(&'static str, Vec<Arc<dyn Filter>>)> = Vec::new();
         for f in self.filters.iter().filter(|f| f.offered()) {

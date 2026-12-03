@@ -1649,4 +1649,19 @@ mod tests {
         assert!(up > 1.0 && up < 1.2);
         assert_eq!(nudged(100.0, min, max, true, false, true), 100.0);
     }
+
+    #[test]
+    fn a_save_box_opened_out_draws_its_format_and_changes_nothing_until_asked() {
+        let mut j = Joined::new();
+        let node = Node::new(What::Box(Arc::new(fsb_engine::graph::Save)), vec![Value::Choice(0)]);
+        let id = node.id;
+        j.p.recipes.get_mut(&1).unwrap().edit(|g| g.add(node));
+        crate::dev::places::start();
+        let ctx = eframe::egui::Context::default();
+        let stamp = j.p.recipe(1).unwrap().stamp();
+        draw_settings(&mut j.p, &ctx, id.0, vec![]);
+        draw_settings(&mut j.p, &ctx, id.0, vec![]);
+        assert!(crate::dev::places::get(&format!("box_setting:{}:0", id.0)).is_some());
+        assert_eq!(j.p.recipe(1).unwrap().stamp(), stamp);
+    }
 }

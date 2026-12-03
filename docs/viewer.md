@@ -812,8 +812,8 @@ alone, to the clipboard.
   others: with one box selected, its Removed (saved when Residual is on screen); with several, the
   result of each. Copying always uses the final image.
 - **Save boxes.** A Save box (Add menu, group Output) wired to any output has a Format (HyperSpy,
-  TIFF, PNG) and a name ending, `_` and the name of the output by default. Select it alone to change
-  both. File › Save writes each wired Save box's file beside the file chosen, as `name_ending`; a
+  TIFF, PNG) and a name ending, `_` and the name of the output by default. Open the box (the arrow
+  on its title) to change both. File › Save writes each wired Save box's file beside the file chosen, as `name_ending`; a
   name taken is kept and the new file gets another.
 - **With filters or Original.** With filters saves the result and stores in the file how it was
   made: the filter stack, or, when more than a line of filters is behind it (a Mix, say), the part
@@ -1351,6 +1351,14 @@ changed.
     the box off; × deletes it. Drag a box to move it; until one is moved or added on the canvas the
     boxes are laid out for you, and from then on wiring leaves them where they are; **Tidy** lays
     them out again.
+  - **Mix, Maths, Frames and Save opened out.** A Mix has a line for each image wired in, named by
+    what it is ("HAADF", "After Gaussian blur"), with a **Weight** slider (0 at its left end, then
+    0.001 to 100 on a log scale; Left and Right on the slider step it) and an **Invert** tick, and
+    a **Normalise** tick for the whole box. A Maths has its **Operation**, a Frames its First and
+    Last, a Save its **Format** and a **Name** for the ending of its file's name. Each change is
+    one step of Undo, and a slider dragged is one. The box grows by a line for each wire, and the
+    boxes under it move down. Dragging a weight does not select the box or change the picture
+    shown.
   - Click a box to select it, as its row would be: the picture shows it, with the comparison
     views for it. Click an output's name to show that output. A click on the empty canvas leaves
     the selection alone; Esc deselects.
@@ -1414,7 +1422,7 @@ using, with their settings and on/off state.
 | Contrast and edges | CLAHE (local contrast) | Tile size, clip limit | Follows scikit-image's `equalize_adapthist`; the result is put back in the image's value range |
 | | Sobel edges | None | Edge strength |
 | | Local entropy | Window size; square, circular or Gaussian-weighted; 32–256 grey levels | Shannon entropy in the window |
-| Channels | Channel mix | A weight for each channel of the file | Weighted sum of the filter below and the file's other channels. Only offered for files with several channels |
+| Channels | Channel mix (set aside: Mix does this) | A weight for each channel of the file | Weighted sum of the filter below and the file's other channels. No longer in the menus; a list that holds one still opens and gives the same picture |
 | Combine | Mask | Apply to (the original or a filter below: the original by default); Threshold, in % of the range, or Auto; Softness (%); Keep: Bright or Dark; Strength | Keeps the level chosen where the filter below is bright (or dark) and takes the rest away, by Strength. The filter below decides, so a blurred copy can mask the original: Gaussian, then Mask applied to the original. Auto splits the values in two (Otsu) |
 | | Blend | With (the original or a filter below: the original by default); Amount | Mixes the filter below with the image chosen: Amount 0 is the filter below, 1 that image. With the original, how much of a filter to keep |
 | Size | Crop | Left, Top, Width, Height (pixels) | Keeps a rectangle of the image. A new crop keeps the whole image |
