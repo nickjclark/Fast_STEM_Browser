@@ -31,6 +31,10 @@ pub(crate) struct DevArgs {
     pub(crate) bench_pca: Option<PathBuf>,
     /// Test run: a 4D file's tools, binned and then at full size, timed into this file.
     pub(crate) bench_4d: Option<PathBuf>,
+    /// Test run: a drag, a jump or a click timed with nothing else going on and while other work is, written to this file.
+    pub(crate) bench_busy: Option<PathBuf>,
+    /// Which case `--bench-busy` runs (the first, `slider_while_run`, if none is named).
+    pub(crate) busy_case: Option<String>,
     /// Test run: the 4D view played with pointer and key events, its checks written to this file.
     pub(crate) check_4d: Option<PathBuf>,
     /// Test run: the spectrum view played with pointer and key events, its checks written to this file.
@@ -46,17 +50,17 @@ pub(crate) struct DevArgs {
 impl DevArgs {
     /// A test or benchmark run, which must not use the person's saved settings.
     pub(crate) fn scripted(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.check_4d.is_some() || self.check_spectrum.is_some() || self.save_to.is_some() || self.shot.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.bench_busy.is_some() || self.check_4d.is_some() || self.check_spectrum.is_some() || self.save_to.is_some() || self.shot.is_some()
     }
 
     /// A run that needs a folder or file to open.
     pub(crate) fn needs_file(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.check_4d.is_some() || self.check_spectrum.is_some() || self.save_to.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_pca.is_some() || self.bench_4d.is_some() || self.bench_busy.is_some() || self.check_4d.is_some() || self.check_spectrum.is_some() || self.save_to.is_some()
     }
 
     /// A timing run, which measures real frame times rather than the monitor's refresh.
     pub(crate) fn timed(&self) -> bool {
-        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_4d.is_some()
+        self.bench.is_some() || self.bench_layers.is_some() || self.bench_graph.is_some() || self.bench_video.is_some() || self.bench_4d.is_some() || self.bench_busy.is_some()
     }
 }
 
@@ -106,6 +110,8 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--bench-video" => d.bench_video = path(),
         "--bench-pca" => d.bench_pca = path(),
         "--bench-4d" => d.bench_4d = path(),
+        "--bench-busy" => d.bench_busy = path(),
+        "--busy-case" => d.busy_case = Some(next.to_string()),
         "--save-to" => d.save_to = path(),
         "--save-original" => d.save_original = true,
         "--save-all" => d.save_all = true,
@@ -123,6 +129,21 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
 pub(crate) fn check(a: &Args) -> Result<(), String> {
     if a.dev.needs_file() && a.open.is_none() && a.paths.is_empty() {
         return Err("This option needs a folder or file to open.".into());
+    }
+    if a.dev.bench_busy.is_some() {
+        let case = a.dev.busy_case.as_deref().unwrap_or(super::busy::CASES[0]);
+        if !super::busy::CASES.contains(&case) {
+            return Err(format!("--busy-case is one of: {}.", super::busy::CASES.join(", ")));
+        }
+        // A file that is not there skips its case, with a line in the result.
+        let file = a.open.clone().or_else(|| a.paths.first().cloned());
+        // (Not under test, where ending the process would end the tests.)
+        if let (false, Some(out), Some(file)) = (cfg!(test), &a.dev.bench_busy, file.filter(|f| !f.exists())) {
+            let why = format!("{} is not here", file.display());
+            let _ = std::fs::write(out, serde_json::to_string_pretty(&serde_json::json!({"case": case, "skipped": why})).unwrap());
+            println!("{case}: skipped, {why}");
+            std::process::exit(0);
+        }
     }
     Ok(())
 }
@@ -144,6 +165,18 @@ mod tests {
         assert!(a.offscreen && a.scripted());
         assert_eq!(a.size, Some((800.0, 600.0)));
         assert!(a.paths.len() == 1 && a.paths[0].ends_with("folder"));
+    }
+
+    #[test]
+    fn the_busy_run_reads_its_case_and_skips_a_missing_file() {
+        let Ok(Cli::Run(a)) = run(&["--bench-busy", "out.json", "--busy-case", "jump", "folder"]) else { panic!() };
+        assert_eq!(a.dev.bench_busy, Some(PathBuf::from("out.json")));
+        assert_eq!(a.dev.busy_case.as_deref(), Some("jump"));
+        assert!(a.scripted() && a.dev.timed());
+        let e = run(&["--bench-busy", "out.json", "--busy-case", "nothing", "folder"]).err().unwrap();
+        assert!(e.contains("slider_while_run"), "{e}");
+        let e = run(&["--bench-busy", "out.json"]).err().unwrap();
+        assert!(e.contains("needs a folder or file"), "{e}");
     }
 
     #[test]

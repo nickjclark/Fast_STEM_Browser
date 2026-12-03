@@ -46,7 +46,7 @@ pub(crate) mod args {
 
     /// The dev build's options, for a clear message when one is given here.
     const DEV_ONLY: &[&str] = &[
-        "--bench", "--bench-4d", "--bench-layers", "--bench-graph", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
+        "--bench", "--bench-4d", "--bench-layers", "--bench-graph", "--bench-pca", "--bench-video", "--bench-busy", "--busy-case", "--scroll-speed", "--screenshot", "--layers",
         "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
         "--offscreen", "--graph-window", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
         "--columns", "--size", "--unpaced", "--graph", "--graph-demo", "--column",
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn a_test_option_says_it_needs_the_dev_build() {
-        for o in ["--bench", "--screenshot", "--offscreen", "--open", "--cmap"] {
+        for o in ["--bench", "--bench-busy", "--screenshot", "--offscreen", "--open", "--cmap"] {
             let e = parse(&[o.to_string(), "x".to_string()]).err().unwrap();
             assert!(e.contains("dev build"), "{e}");
         }

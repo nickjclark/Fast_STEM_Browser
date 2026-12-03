@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicBool;
 use fsb_engine::sched::Stage;
 
 pub(crate) mod args;
+pub(crate) mod busy;
 pub(crate) mod places;
 pub(crate) mod trace;
 
@@ -43,6 +44,8 @@ pub(crate) struct Dev {
     pub(crate) pca: Option<PcaBench>,
     /// `--bench-4d`.
     pub(crate) fourd: Option<FourDBench>,
+    /// `--bench-busy`.
+    pub(crate) busy: Option<busy::Busy>,
     /// `--check-4d`.
     pub(crate) fourd_check: Option<FourDCheck>,
     /// `--check-spectrum`.
@@ -62,6 +65,7 @@ impl Dev {
             graph: a.bench_graph.clone().map(GraphBench::new),
             pca: a.bench_pca.clone().map(PcaBench::new),
             fourd: a.bench_4d.clone().map(FourDBench::new),
+            busy: a.bench_busy.clone().map(|o| busy::Busy::new(o, a.busy_case.as_deref().unwrap_or(busy::CASES[0]))),
             fourd_check: a.check_4d.clone().map(FourDCheck::new),
             spectrum_check: a.check_spectrum.clone().map(SpectrumCheck::new),
             save: SaveTest::new(a),
@@ -99,6 +103,7 @@ impl App {
     pub(crate) fn dev_input(&mut self, raw: &mut egui::RawInput) {
         self.script_events(raw);
         self.graph_script_events(raw);
+        self.busy_events(raw);
         self.check_4d_events(raw);
         self.check_spectrum_events(raw);
     }
@@ -130,6 +135,7 @@ impl App {
         self.bench_video_step(ctx);
         self.bench_pca_step(ctx);
         self.bench_4d_step(ctx);
+        self.bench_busy_step(ctx);
         self.check_4d_step(ctx);
         self.check_spectrum_step(ctx);
         if self.dev.bench.is_some() {

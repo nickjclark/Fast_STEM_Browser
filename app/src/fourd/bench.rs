@@ -56,7 +56,7 @@ impl FourDBench {
 
 impl App {
     /// Sets the detector of the box that makes the picture, as a change in the settings does.
-    fn bench_detector(&mut self, shape: Option<DetShape>, preset: usize) {
+    pub(crate) fn bench_detector(&mut self, shape: Option<DetShape>, preset: usize) {
         let Some((file, _)) = self.layers.file_on_screen() else { return };
         let Some(view) = self.layers.scan_view() else { return };
         let Some((id, mut params)) = self.layers.detector_in_hand(file, &view) else { return };
@@ -76,7 +76,7 @@ impl App {
     }
 
     /// The first box of the file on screen with this id.
-    fn bench_box(&self, id: &str) -> Option<BoxId> {
+    pub(crate) fn bench_box(&self, id: &str) -> Option<BoxId> {
         let file = self.layers.file_on_screen()?.0;
         self.layers.recipe(file)?.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.id() == id)).map(|n| n.id)
     }
