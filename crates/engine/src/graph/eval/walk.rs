@@ -22,7 +22,7 @@ pub(super) enum BgAnswer {
 
 /// A file's output at full size: kept from before, or read and kept.
 fn file_full(sh: &Store, req: &Req, o: &OutRef, frame: usize) -> Got {
-    let Some((file, shape, at)) = req.file_output(o, frame) else { return Err(Miss::Gone) };
+    let Some((file, shape, at)) = req.file_output(o, frame) else { return Err(req.file_miss(o)) };
     let name = file_name(file, &o.output, at);
     if let Some(d) = sh.cache.lock().unwrap().get(name) {
         return Ok(d);
@@ -327,7 +327,7 @@ impl<'a> Walk<'a> {
     /// caller's thread where the walk is for [`work_out`], or the store has no engine).
     fn file_big(&mut self, o: &OutRef, at: u64) -> Got {
         let req = self.req;
-        let Some((file, shape, _)) = req.file_output(o, self.frame) else { return Err(Miss::Gone) };
+        let Some((file, shape, _)) = req.file_output(o, self.frame) else { return Err(req.file_miss(o)) };
         let name = file_name(file, &o.output, None);
         let found = |sh: &Store| sh.cache.lock().unwrap().get(name);
         if let Some(d) = self.kept(at, name, o.node) {

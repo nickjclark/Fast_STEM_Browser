@@ -519,4 +519,53 @@ mod tests {
         assert!(told.image(&made, "DF", 0).is_err(), "not held, and not on disk");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_mix_of_a_channel_of_each_of_two_files_names_the_file_box_that_is_gone() {
+        use super::super::{Asked, Engine, Graph, InRef, Mix, Node, OutRef, Picture, Request, What};
+        use crate::layers::Value;
+        let dir = std::env::temp_dir().join(format!("stem_two_files_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.tif"), dir.join("b.tif"));
+        tiff_pages(&a, 16, 1);
+        tiff_pages(&b, 16, 1);
+        let (fa, fb) = (FileId { key: 1, path: a.clone(), version: 0 }, FileId { key: 2, path: b.clone(), version: 0 });
+        let (na, nb) = (Node::new(What::File(super::super::FileSpec::Fixed(fa.clone())), Vec::new()), Node::new(What::File(super::super::FileSpec::Fixed(fb.clone())), Vec::new()));
+        let mix = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(1)]);
+        let (ida, idb, idm) = (na.id, nb.id, mix.id);
+        let mut g = Graph::default();
+        g.add(na);
+        g.add(nb);
+        g.add(mix);
+        let (ka, kb) = (OnDisk::new().outputs(&fa)[0].0.key.clone(), OnDisk::new().outputs(&fb)[0].0.key.clone());
+        for (id, k) in [(ida, &ka), (idb, &kb)] {
+            g.connect(OutRef::new(id, k), DataKind::Image, InRef { node: idm, input: Mix::IN }).unwrap();
+        }
+        let g = Arc::new(g);
+        let ask = |files: OnDisk| Request { graph: g.clone(), files: Arc::new(files), following: None, pictures: vec![Picture { asks: vec![Asked::Output(OutRef::new(idm, Mix::RESULT))], frame: 0, on_screen: None }], small: Vec::new(), settled: true };
+        let wait = |e: &Engine| {
+            let t = std::time::Instant::now();
+            loop {
+                if let Some(r) = e.poll().filter(|r| r.shown.len() == 1 && r.shown[0].full) {
+                    return r;
+                }
+                assert!(t.elapsed() < std::time::Duration::from_secs(60), "gave up waiting");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let e = Engine::new(1 << 28, Box::new(|| {}));
+        e.submit(ask(OnDisk::new()));
+        assert!(wait(&e).shown[0].data.is_ok(), "both files are read");
+        // The second file gone: it is told as having no outputs, and the Mix names its box.
+        std::fs::remove_file(&b).unwrap();
+        let mut told = OnDisk::new();
+        told.tell(&fa, OnDisk::new().outputs(&fa));
+        told.tell(&fb, Vec::new());
+        assert!(told.outputs(&fb).is_empty());
+        let e = Engine::new(1 << 28, Box::new(|| {}));
+        e.submit(ask(told));
+        let r = wait(&e);
+        assert_eq!(r.shown[0].data.as_ref().err(), Some(&super::super::Absent::NoInput { because: idb }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

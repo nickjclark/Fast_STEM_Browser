@@ -454,6 +454,7 @@ fn steps() -> Vec<Act> {
     v.extend(compared_boxes());
     v.extend(grouped_boxes());
     v.extend(edited_box());
+    v.extend(second_files());
     v.push(Wait(10));
     v
 }
@@ -918,6 +919,38 @@ impl App {
             }
         }
     }
+}
+
+/// How many second file boxes the graph has.
+fn second_count(a: &App) -> usize {
+    graph(a).map_or(0, |g| g.nodes().iter().filter(|n| matches!(n.what, What::File(fsb_engine::graph::FileSpec::Fixed(_)))).count())
+}
+
+/// The tile of a file in the browser, other than the one on screen, that is drawn.
+fn other_tile(a: &App) -> Option<Pos2> {
+    let on = a.sel_entry().map(|e| e.key);
+    a.browser.files.iter().filter(|e| Some(e.key) != on).find_map(|e| places::get(&format!("tile:{}", e.key))).map(|r| r.center())
+}
+
+/// A file's tile dragged from the browser onto the canvas is a second file box there; let go
+/// anywhere else it is nothing.
+fn second_files() -> Vec<Act> {
+    vec![
+        Plan(|a, s| {
+            s.insert("seconds", vec![second_count(a) as f32]);
+            let Some(tile) = other_tile(a) else { return vec![] };
+            // Let go over the picture, which is not the canvas: nothing happens.
+            let off = places::get("canvas").map_or(tile, |c| Pos2::new(c.left() - 40.0, c.center().y));
+            vec![Events(drag_events(tile, off, 12)), Wait(40)]
+        }),
+        Check("a tile of the browser let go off the canvas adds nothing", |a, s| other_tile(a).is_some() && s.get("seconds") == Some(&vec![second_count(a) as f32])),
+        Plan(|a, _| {
+            let Some(tile) = other_tile(a) else { return vec![] };
+            vec![Events(drag_events(tile, empty_spot(a), 12)), Wait(60)]
+        }),
+        Check("a tile of the browser let go on the canvas adds a second file box", |a, s| s.get("seconds").is_some_and(|n| n[0] + 1.0 == second_count(a) as f32)),
+        Check("and the browser has not moved to that file", |a, _| a.sel_entry().is_some_and(|e| graph(a).is_some_and(|g| !g.nodes().iter().any(|n| matches!(&n.what, What::File(fsb_engine::graph::FileSpec::Fixed(f)) if f.key == e.key))))),
+    ]
 }
 
 /// A filter's tool beside the picture of another box: a Crop reading the channel, a Median selected;

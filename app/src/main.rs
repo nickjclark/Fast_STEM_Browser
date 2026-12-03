@@ -297,6 +297,9 @@ impl App {
                 Event::FileClicked => self.layers.deselect(),
                 Event::Selected { forward, same_file } => self.show_selected(forward, same_file),
                 Event::ReadAgain => self.request_loads(true),
+                Event::TileDragged { at } => self.layers.tile_over(&self.ctx, at),
+                Event::TileDropped { path, at, .. } => self.layers.tile_dropped(&self.ctx, path, at),
+                Event::AddToGraph { path } => self.layers.add_file(&self.ctx, path, None),
                 Event::Cleared => {
                     self.shown = None;
                     self.pending = None;

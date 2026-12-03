@@ -397,6 +397,12 @@ pub(crate) struct Canvas {
     strip: AddMenu,
     /// The wire a box being dragged would go in if it were let go now: the input and the place.
     drop_on: Option<(InRef, usize)>,
+    /// Where the canvas was drawn last, and in which frame: what a tile from the browser is let go on.
+    seen: Option<(Rect, u64)>,
+    /// A tile from the browser is over the canvas here, as of this frame.
+    dropping: Option<(Pos2, u64)>,
+    /// A message in the strip and the time it was said.
+    notice: Option<(String, f64)>,
 }
 
 /// A box, with what drawing it needs.
@@ -578,6 +584,36 @@ impl Canvas {
         self.drop_on
     }
 
+    /// Whether the point (on screen) is over the canvas as it was drawn in the last frame or this one.
+    pub(crate) fn is_over(&self, ctx: &egui::Context, p: Pos2) -> bool {
+        let now = ctx.cumulative_frame_nr();
+        self.seen.is_some_and(|(r, frame)| frame + 1 >= now && r.contains(p))
+    }
+
+    /// A tile from the browser is over the canvas at this point: a mark shows where it would go.
+    pub(crate) fn drop_over(&mut self, ctx: &egui::Context, p: Pos2) {
+        self.dropping = Some((p, ctx.cumulative_frame_nr()));
+        ctx.request_repaint();
+    }
+
+    /// A point on the screen, as a place on the canvas of the file's view.
+    pub(crate) fn place_of(&self, file: u64, p: Pos2) -> Option<[f32; 2]> {
+        let q = self.views.get(&file)?.to_global.inverse() * p;
+        Some([q.x, q.y])
+    }
+
+    /// Says something in the strip for a few seconds.
+    pub(crate) fn say(&mut self, ctx: &egui::Context, what: &str) {
+        self.notice = Some((what.to_string(), ctx.input(|i| i.time)));
+        ctx.request_repaint();
+    }
+
+    /// The message in the strip (for the checks).
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn said(&self) -> Option<&str> {
+        self.notice.as_ref().map(|n| n.0.as_str())
+    }
+
     /// A wire is in hand.
     pub(crate) fn wire_in_hand(&self) -> bool {
         self.hand.is_some()
@@ -698,6 +734,7 @@ impl Canvas {
         ui.painter().rect_filled(strip, 0.0, p.bg3);
         ui.painter().line_segment([strip.left_bottom(), strip.right_bottom()], Stroke::new(1.0, p.line));
         crate::dev::note_rect("canvas", area);
+        self.seen = Some((area, ui.ctx().cumulative_frame_nr()));
 
         let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(strip.shrink2(vec2(6.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let add = strip_ui.small_button("Add");
@@ -711,6 +748,14 @@ impl Canvas {
         }
         if add.clicked() {
             self.strip = AddMenu { fresh: true, ..Default::default() };
+        }
+        if let Some((what, at)) = &self.notice {
+            if ui.input(|i| i.time) - at < 5.0 {
+                ui.painter().text(strip.right_center() - vec2(8.0, 0.0), egui::Align2::RIGHT_CENTER, what, egui::FontId::proportional(PORT_FONT), p.warn);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            } else {
+                self.notice = None;
+            }
         }
 
         let view = self.views.entry(input.file).or_default();
@@ -1016,6 +1061,13 @@ impl Canvas {
                 ui.ctx().request_repaint();
             }
         }
+        // A tile from the browser is over the canvas: the edge lights, and a box's place shows.
+        if let Some((at, frame)) = self.dropping.filter(|d| d.1 + 1 >= ui.ctx().cumulative_frame_nr() && area.contains(d.0)) {
+            let _ = frame;
+            let scale = self.views.get(&input.file).map_or(1.0, |v| v.to_global.scaling);
+            ui.painter().rect_stroke(area, 0.0, Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
+            ui.painter().rect_filled(Rect::from_min_size(at, vec2(BOX_W, TITLE_H) * scale), 4.0, p.accent.gamma_multiply(0.5));
+        }
         CanvasOut { events, opened, add: Some(add) }
     }
 
@@ -1106,10 +1158,25 @@ impl Canvas {
         let name = match &n.what {
             What::Box(def) => def.name().to_string(),
             What::File(FileSpec::Follow) => short_name(input.file_name),
+            What::File(FileSpec::Fixed(_)) if !gives_outputs(input, id) => FILE_NOT_FOUND.to_string(),
             What::File(FileSpec::Fixed(f)) => short_name(&f.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned())),
         };
-        let text_rect = Rect::from_min_max(pos2(r.left() + 26.0, title.top()), pos2(right, title.bottom()));
-        painter.with_clip_rect(text_rect.intersect(cui.clip_rect())).text(pos2(r.left() + 26.0, title.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(TITLE_FONT), if n.on { p.text } else { p.text3 });
+        // A second file's box has a small lock: it stays on its file.
+        let locked = matches!(n.what, What::File(FileSpec::Fixed(_)));
+        let name_x = if locked { r.left() + 38.0 } else { r.left() + 26.0 };
+        if locked {
+            let c = pos2(r.left() + 31.0, title.center().y + 1.0);
+            let lock = if n.on { p.text2 } else { p.text3 };
+            painter.rect_filled(Rect::from_center_size(c + vec2(0.0, 2.0), vec2(8.0, 6.0)), 1.0, lock);
+            painter.add(egui::Shape::line(vec![c + vec2(-2.5, -0.5), c + vec2(-2.5, -3.0), c + vec2(2.5, -3.0), c + vec2(2.5, -0.5)], Stroke::new(1.3, lock)));
+        }
+        let text_rect = Rect::from_min_max(pos2(name_x, title.top()), pos2(right, title.bottom()));
+        painter.with_clip_rect(text_rect.intersect(cui.clip_rect())).text(pos2(name_x, title.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(TITLE_FONT), if n.on { p.text } else { p.text3 });
+        if let (Some(resp), What::File(FileSpec::Fixed(f))) = (body, &n.what) {
+            if resp.hovered() && cui.input(|i| i.pointer.latest_pos()).is_some_and(|q| title.contains(screen_back(to_global, q))) {
+                resp.clone().on_hover_text(f.path.to_string_lossy());
+            }
+        }
         if let Some(resp) = body {
             resp.context_menu(|ui| {
                 if ui.add_enabled(n.size > 0, egui::Button::new("Smaller")).clicked() {
@@ -1149,7 +1216,8 @@ impl Canvas {
                 continue;
             }
             let lacked = wires.iter().find(|(_, w)| input.graph.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(_))));
-            unwired.get_or_insert_with(|| lacked.map_or("Not wired".to_string(), |(_, w)| format!("{}: not in this file", w.from.output)));
+            let gone = lacked.is_some_and(|(_, w)| input.graph.node(w.from.node).is_some_and(|n| matches!(n.what, What::File(FileSpec::Fixed(_)))) && !gives_outputs(input, w.from.node));
+            unwired.get_or_insert_with(|| if gone { format!("Not wired: {FILE_NOT_FOUND}") } else { lacked.map_or("Not wired".to_string(), |(_, w)| format!("{}: not in this file", w.from.output)) });
         }
         let aimed_in = |row: usize| aim.filter(|a| a.node == id && a.over == Some(Over::In(row)));
         let aimed_out = |row: usize| aim.filter(|a| a.node == id && a.over == Some(Over::Out(row)));
@@ -1250,6 +1318,14 @@ impl Canvas {
             }
         }
     }
+}
+
+/// What a second file's box is called when its file can't be read.
+pub(crate) const FILE_NOT_FOUND: &str = "File not found";
+
+/// Whether the file box gives any output.
+fn gives_outputs(input: &CanvasInput, id: BoxId) -> bool {
+    input.shapes.iter().any(|s| s.0.node == id)
 }
 
 /// A point on the screen as the canvas's own layer has it.
