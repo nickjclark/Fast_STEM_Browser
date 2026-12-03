@@ -287,8 +287,7 @@ impl Filter for Noise2Void {
                 }
                 Ok(d)
             }
-            // The trainer goes on with a denoise given up on and the next request waits behind it;
-            // its reply is dropped by its number, and the trainer stays, holding its model.
+            // The trainer has been told to stop that image and stays, holding its model.
             Err(_) if cx.stop.stale() => Err(FilterError::Cancelled),
             Err(e) => Err(FilterError::Msg(e)),
         }
