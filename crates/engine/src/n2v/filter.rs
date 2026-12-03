@@ -284,14 +284,9 @@ impl Filter for Noise2Void {
                 }
                 Ok(d)
             }
-            Err(_) if cx.stop.stale() => {
-                // The trainer goes on with a denoise given up on, and the next model load waited
-                // behind it, failing after a minute: it is ended, and the next use starts another.
-                if let Some((s, _)) = slot.take() {
-                    s.kill();
-                }
-                Err(FilterError::Cancelled)
-            }
+            // The trainer goes on with a denoise given up on and the next request waits behind it;
+            // its reply is dropped by its number, and the trainer stays, holding its model.
+            Err(_) if cx.stop.stale() => Err(FilterError::Cancelled),
             Err(e) => Err(FilterError::Msg(e)),
         }
     }
