@@ -187,24 +187,41 @@ impl App {
         }
     }
 
-    /// Which channel of the file is shown, when it has several.
+    /// Which output of the file is shown, when it has several: its image channels, then its 4D
+    /// scan and its spectrum images.
     fn channel_choice(&mut self, ui: &mut egui::Ui) {
         let sel = self.sel_entry().map(|e| e.key);
-        let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel && s.meta.channels.len() > 1) else { return };
+        let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel) else { return };
+        let extras = self.layers.extra_outputs(s.key);
+        let total = s.meta.channels.len() + extras.len();
+        if total <= 1 {
+            return;
+        }
         // No channel is lit while what is shown comes from a box that joins channels.
-        let lit = self.layers.lit_channel((s.key, self.channel));
+        let k = (s.key, self.channel);
+        let lit = self.layers.lit_channel(k);
+        let lit_extra = self.layers.lit_output(k);
         let mut ch = lit.unwrap_or(usize::MAX);
-        let text = match s.meta.channels.get(ch) {
-            Some(cur) => format!("{cur}  ({}/{})", ch + 1, s.meta.channels.len()),
-            None => "Channels".to_string(),
+        let text = match (s.meta.channels.get(ch), extras.iter().position(|e| Some(&e.0) == lit_extra.as_ref())) {
+            (Some(cur), _) => format!("{cur}  ({}/{total})", ch + 1),
+            (None, Some(at)) => format!("{}  ({}/{total})", extras[at].1, s.meta.channels.len() + at + 1),
+            _ => "Channels".to_string(),
         };
+        let mut picked = None;
         ui.separator();
         egui::ComboBox::from_id_salt("channel").selected_text(text).show_ui(ui, |ui| {
             for (k, n) in s.meta.channels.iter().enumerate() {
                 ui.selectable_value(&mut ch, k, n);
             }
+            for (key, name) in &extras {
+                if ui.selectable_label(lit_extra.as_ref() == Some(key), name).clicked() {
+                    picked = Some(key.clone());
+                }
+            }
         });
-        if let Some(ch) = picked_channel(lit, ch) {
+        if let Some(key) = picked {
+            self.layers.pick_output(k, &key, &s.meta.channels);
+        } else if let Some(ch) = picked_channel(lit, ch) {
             self.set_channel(ch);
         }
     }

@@ -12,6 +12,7 @@ use fsb_engine::task::Bar;
 
 use crate::App;
 use crate::picture::compare::{Part, Which};
+use crate::picture::viewer::Viewer;
 use crate::style::Pal;
 
 /// A view that takes the main area beside the image: a file's 4D-STEM data, or its spectrum image.
@@ -25,17 +26,27 @@ pub(crate) enum SideView {
 const STRIP_H: f32 = 96.0;
 
 impl App {
-    /// The view beside the image now, if any: the one whose file (and, for 4D, channel) is the
-    /// image shown. A file is in one at most, as a file with spectrum images is never read as 4D
-    /// (`has_spectra`); were both ever on, the spectrum view would be the one.
+    /// The view beside the image now, if any, by what the output on screen is ([`Viewer`]): the
+    /// 4D view for the picture of a scan, the spectrum view for the picture of a spectrum image,
+    /// none for an image made of images or a plot. The panes of the two views are drawn by the
+    /// sessions of `fourd` and `spectrum`, which stand for a file that is open in them: where the
+    /// output is a scan or spectrum image and no session of that file is open, there is no pane
+    /// to draw. For an image, the session of the file shown decides, as it has always done: a 4D
+    /// file's own image is the one its session makes.
     pub(crate) fn side_view(&self) -> Option<SideView> {
         let s = self.shown.as_ref()?;
-        if self.spec.shows(s) {
+        let session = if self.spec.shows(s) {
             Some(SideView::Spectrum)
         } else if self.fourd.shows(s) {
             Some(SideView::FourD)
         } else {
             None
+        };
+        match self.layers.viewer() {
+            Viewer::Image => session,
+            Viewer::FourD { .. } => session.filter(|v| *v == SideView::FourD),
+            Viewer::Spectrum { .. } => session.filter(|v| *v == SideView::Spectrum),
+            Viewer::Plot => None,
         }
     }
 
@@ -100,13 +111,16 @@ impl App {
         self.side_corner(ui, b, view, false);
         self.beside_divider(ui, panes, mid);
         let p = self.pal;
+        let work = self.layers.engine.work();
         match view {
             SideView::FourD => {
-                let jobs = self.fourd_bars();
+                let mut jobs = self.fourd_bars();
+                jobs.extend(work);
                 jobs_box(ui, panes, &p, &jobs, self.fourd.s.failures().as_deref(), false);
             }
             SideView::Spectrum => {
-                let jobs = self.spec.s.bars();
+                let mut jobs = self.spec.s.bars();
+                jobs.extend(work);
                 if jobs_box(ui, panes, &p, &jobs, self.spec.s.error.as_deref(), true) {
                     self.spec.s.error = None;
                 }
@@ -149,7 +163,7 @@ impl App {
 /// The work going on, at the bottom left of `rect`: each with how far it has got and a Stop, and
 /// above them `note` (what went wrong), with × to clear it if `clearable`. True when × was
 /// pressed.
-fn jobs_box(ui: &mut egui::Ui, rect: Rect, p: &Pal, jobs: &[Bar], note: Option<&str>, clearable: bool) -> bool {
+pub(crate) fn jobs_box(ui: &mut egui::Ui, rect: Rect, p: &Pal, jobs: &[Bar], note: Option<&str>, clearable: bool) -> bool {
     if jobs.is_empty() && note.is_none() {
         return false;
     }

@@ -263,6 +263,9 @@ impl BoxDef for VirtualDetector {
     fn follows(&self) -> Option<usize> {
         Some(0)
     }
+    fn first_row_of(&self) -> Option<DataKind> {
+        Some(DataKind::FourD)
+    }
     fn quick_differs(&self) -> bool {
         true
     }

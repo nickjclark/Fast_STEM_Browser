@@ -12,6 +12,7 @@ use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::{LayerPanel, ORIGINAL};
 use crate::picture::compare::ViewMode;
+use crate::picture::viewer::Viewer;
 
 /// What a save can write, as [`LayerPanel::save_choices`] gives it.
 pub(crate) struct ForSaving {
@@ -142,11 +143,17 @@ impl LayerPanel {
 
     /// A file's recipe is fitted to the channels it is known by, so that a later file's
     /// channels can be matched to them by place ([`Recipe::refit`]).
-    fn fit(&mut self, file: u64) {
+    pub(super) fn fit(&mut self, file: u64) {
         let (Some(r), Some(keys)) = (self.recipes.get_mut(&file), self.keys.get(&file)) else { return };
+        // A wire from the file's scan or a spectrum image waits until the file has said what it holds.
+        let beyond = file_box(r).is_some_and(|b| r.graph().wires().iter().any(|w| w.from.node == b && !keys.contains(&w.from.output)));
+        if beyond && !self.seconds.knows_extras(file) {
+            return;
+        }
         let id = FileId { key: file, path: PathBuf::new(), version: 0 };
         let mut disk = OnDisk::new();
         disk.tell_like(&id, keys, &ImageInfo::default(), 1);
+        disk.tell_also(&id, self.seconds.extras(file));
         for (f, outs) in self.seconds.told(r.graph()) {
             disk.tell(&f, outs);
         }
@@ -162,12 +169,14 @@ impl LayerPanel {
         let left = FileId { key: from, path: PathBuf::new(), version: 0 };
         let mut then = OnDisk::new();
         then.tell_like(&left, self.channel_keys(from), from_info, 1);
+        then.tell_also(&left, self.seconds.extras(from));
         for (f, outs) in self.seconds.told(r.graph()) {
             then.tell(&f, outs);
         }
         let old = r.graph().shapes(&then, Some(&left));
         let mut now = OnDisk::new();
         now.tell_like(to, self.channel_keys(to.key), info, frames);
+        now.tell_also(to, self.seconds.extras(to.key));
         for (f, outs) in self.seconds.told(r.graph()) {
             now.tell(&f, outs);
         }
@@ -826,10 +835,98 @@ impl LayerPanel {
         let Some((r, end)) = self.end(k) else { return Some(k.1) };
         let start = r.graph().route(end).start?;
         let own = file_box(r)?;
-        if start.node != own {
+        if start.node != own || self.is_extra(k.0, &start) {
             return None;
         }
         Some(self.channel_keys(k.0).iter().position(|key| *key == start.output).unwrap_or(k.1))
+    }
+
+    /// An output of the file's box that is its 4D scan or one of its spectrum images, not one of
+    /// the channels the window lists.
+    pub(super) fn is_extra(&self, file: u64, o: &OutRef) -> bool {
+        self.recipes.get(&file).and_then(file_box) == Some(o.node) && self.seconds.extras(file).iter().any(|e| e.0.key == o.output)
+    }
+
+    /// What the file gives besides its images, each with its name: the 4D scan and the spectrum
+    /// images, listed after the channels.
+    pub(crate) fn extra_outputs(&self, file: u64) -> Vec<(String, String)> {
+        self.seconds.extras(file).iter().map(|e| (e.0.key.clone(), e.0.name.clone())).collect()
+    }
+
+    /// The scan or spectrum image the list on screen starts at, by its key in the file.
+    pub(crate) fn lit_output(&self, k: (u64, usize)) -> Option<String> {
+        let (r, end) = self.end(k)?;
+        let start = r.graph().route(end).start?;
+        self.is_extra(k.0, &start).then_some(start.output)
+    }
+
+    /// The name of the scan or spectrum image the list on screen starts at: what its bottom row
+    /// is called.
+    pub(crate) fn start_output_name(&self, k: (u64, usize)) -> Option<String> {
+        let key = self.lit_output(k)?;
+        self.extra_outputs(k.0).into_iter().find(|e| e.0 == key).map(|e| e.1)
+    }
+
+    /// The view the picture area is in, from what the picture shows.
+    pub(crate) fn viewer(&self) -> Viewer {
+        self.source.as_ref().and_then(|s| self.asking(s)).map_or(Viewer::Image, |a| a.viewer())
+    }
+
+    /// The files given a first row since this was last called.
+    pub(crate) fn take_first_rows(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.first_rows)
+    }
+
+    /// A scan or spectrum image of the file was picked in the channel list: the picture goes to
+    /// its line. A scan or spectrum image that nothing reads is given its first row, a virtual
+    /// detector or an energy window, which is selected and shown. That is the program's own
+    /// change, not a step of Undo (`take_first_rows`). Gives whether the picture went.
+    pub(crate) fn pick_output(&mut self, k: (u64, usize), key: &str, names: &[String]) -> bool {
+        let Some((def, shape)) = self.seconds.extras(k.0).iter().find(|e| e.0.key == key).map(|e| (e.0.clone(), e.1.clone())) else { return false };
+        self.know_channels(k.0, names);
+        if self.open_list(k).is_none() {
+            return false;
+        }
+        let Some(file) = self.recipes.get(&k.0).and_then(|r| file_box(r).and_then(|b| r.graph().node(b))).map(|n| (n.id, n.pos)) else { return false };
+        let out = OutRef::new(file.0, key);
+        let Some(r) = self.recipes.get(&k.0) else { return false };
+        let read = r.graph().wires().iter().find(|w| w.from == out).and_then(|w| r.graph().node(w.to.node)).and_then(|n| Some(OutRef { node: n.id, output: node_leaves(n)? }));
+        let reader = match read {
+            Some(reader) => reader,
+            None => {
+                let Some(row) = self.boxes.defs.iter().find(|d| d.first_row_of() == Some(def.kind)).cloned() else { return false };
+                let mut feeds = vec![Vec::new(); row.inputs().len()];
+                if let Some(at) = takes_in(&row).and_then(|i| row.inputs().iter().position(|x| x.key == i.key)) {
+                    feeds[at] = vec![Feed { shape, v: Vec::new() }];
+                }
+                let mut node = Node::new(What::Box(row.clone()), row.params(&feeds).into_iter().map(|d| d.default).collect());
+                node.pos = [file.1[0] + NEW_STEP, file.1[1]];
+                let reader = OutRef { node: node.id, output: node_leaves(&node).unwrap_or_default() };
+                if !self.add_box_at(k, node, Some((out, def.kind))) {
+                    return false;
+                }
+                self.first_rows.push(k.0);
+                reader
+            }
+        };
+        // The picture goes to the end of the line from it.
+        let prefer = self.line_boxes(k.0);
+        let Some(r) = self.recipes.get_mut(&k.0) else { return false };
+        let end = r.graph().end_from(&reader, &prefer);
+        if r.shown() != Some(&end) {
+            r.show(Some(end));
+        }
+        self.looked.insert(k.0, k.1);
+        self.set_selection(vec![reader.node.0]);
+        true
+    }
+
+    /// The file's picture is of a line from its scan or a spectrum image: set by picking one in
+    /// the channel list, with or without its image on screen.
+    pub(crate) fn on_data(&self, file: u64) -> bool {
+        let Some(r) = self.recipes.get(&file) else { return false };
+        let Some(shown) = r.shown() else { return false };
+        r.graph().route(shown).start.is_some_and(|s| self.is_extra(file, &s))
     }
 
     /// Puts back a file's whole recipe, as undo had it. What the picture shows stays unless its

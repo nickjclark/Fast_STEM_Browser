@@ -272,6 +272,8 @@ impl App {
     fn original_row(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = self.pal;
         let start = self.layers.line_start(k).and_then(|id| Some((id, self.start_name(k.0, id)?)));
+        // A line that starts at the file's scan or a spectrum image is named by it.
+        let output = self.layers.start_output_name(k);
         let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
         self.layers.note_rect("original", rect);
         let selected = self.layers.original_selected();
@@ -288,11 +290,12 @@ impl App {
         painter.line_segment([icon.center() + egui::vec2(0.0, 1.0), icon.right_bottom() + egui::vec2(-2.0, -2.0)], Stroke::new(1.0, p.text2));
         let x = rect.left() + NAME_X;
         let clip = ui.painter().with_clip_rect(rect);
-        let name = clip.layout_no_wrap(start.as_ref().map_or("Original", |s| s.1.as_str()).to_string(), egui::FontId::proportional(12.5), p.text);
+        let name = clip.layout_no_wrap(start.as_ref().map(|s| s.1.as_str()).or(output.as_deref()).unwrap_or("Original").to_string(), egui::FontId::proportional(12.5), p.text);
         let name_w = name.size().x;
         clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
         let sub = match &start {
             Some((id, _)) => self.start_summary(k.0, *id),
+            None if output.is_some() => String::new(),
             None => info.channels.get(info.channel).cloned().unwrap_or_default(),
         };
         if !sub.is_empty() {

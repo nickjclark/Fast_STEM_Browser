@@ -34,22 +34,36 @@ impl App {
         compare::layout_beside(self.pic.cmp.probe.is_some(), self.pic.cmp.mode, self.pic.swapped, self.layers.fft_beside(), self.pic.cmp.blink_after)
     }
 
+    /// The main area: the picture in the view its output has, and the work going on over it.
     pub(crate) fn main_area(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let beside = self.main_pictures(ui);
+        // The 4D and spectrum views list the work in their own box, with what they are doing.
+        if !beside {
+            let work = self.layers.engine.work();
+            let p = self.pal;
+            crate::picture::side_view::jobs_box(ui, rect, &p, &work, None, false);
+        }
+    }
+
+    /// The picture or pictures in the main area. True when a side view drew them.
+    fn main_pictures(&mut self, ui: &mut egui::Ui) -> bool {
         let rect = ui.max_rect();
         self.layers.note_rect("main_picture", rect);
         let (parts, _) = self.parts();
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Layer(ViewKind::Tiles) {
             self.tiles_view(ui, rect);
-            return;
+            return false;
         }
         if self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Divider && matches!(parts.as_slice(), [Part::Image(_), Part::Image(_)]) {
             self.divider_view(ui, rect, &parts);
-            return;
+            return false;
         }
         if let (Some(view), [Part::Image(w)]) = (self.side_view(), parts.as_slice()) {
             // A 4D-STEM file or a spectrum image: the view's own pane on the left, the image on
             // the right, each with its own buttons; the components in a strip under both.
             self.side_by_side(ui, rect, view, *w);
+            return true;
         } else if let [fft, left, right] = parts.as_slice() {
             // The FFT beside a split (Bragg): the FFT on the left, the two halves sharing the right.
             let mid = beside_mid(rect, self.pic.beside_split);
@@ -114,6 +128,7 @@ impl App {
             }
             }
         }
+        false
     }
 
     /// Both versions in one picture: the first left of a line that is dragged, the second right

@@ -754,7 +754,7 @@ impl App {
 
     /// The image filters are hidden and not run: a 4D file is shown and its Filters switch is off.
     pub(crate) fn filters_hidden(&self) -> bool {
-        self.fourd_on() && !self.fourd.filters
+        self.fourd_on() && !self.fourd.filters && !self.shown.as_ref().is_some_and(|s| self.layers.on_data(s.key))
     }
 
     /// The right-hand column as the user left it (`column_as_left`).
