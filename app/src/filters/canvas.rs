@@ -11,7 +11,7 @@ use fsb_engine::graph::{BoxId, DataKind, FileSpec, Graph, Image, InRef, InputDef
 use fsb_engine::layers::Shading;
 use fsb_engine::{Colormap, Look, Mode};
 
-use super::draw_eye;
+use super::{OPEN, draw_eye};
 use crate::style::Pal;
 
 /// A box's width, the heights of its title, of a row for an input or output, and of its picture,
@@ -32,7 +32,8 @@ const AIM: f32 = 12.0;
 const NAME_MAX: usize = 22;
 
 /// A box's size on the canvas: `size` is 0 for its title only, else it has a row for each of its
-/// `inputs` or `outputs` (whichever are more) and its picture.
+/// `inputs` or `outputs` (whichever are more) and its picture. A box opened out has its settings
+/// under that, as tall as they come out when drawn (`Canvas::note_height`).
 pub(crate) fn box_size(size: u8, inputs: usize, outputs: usize) -> [f32; 2] {
     if size == 0 {
         return [BOX_W, TITLE_H];
@@ -218,8 +219,11 @@ pub(crate) enum CanvasEvent {
     Output(OutRef),
     /// A box was dragged to this place.
     Moved(BoxId, [f32; 2]),
-    /// The arrow on a box's title: it is now drawn this much (`Node::size`).
+    /// The arrow on a box's title, or Smaller and Larger: it is now drawn this much (`Node::size`).
     Size(BoxId, u8),
+    /// A box's settings take this much more height than they did (less if negative): the boxes
+    /// under it in its column move by as much.
+    Grew(BoxId, f32),
     /// The eye on a box.
     Switch(BoxId, bool),
     /// The × on a box.
@@ -297,13 +301,28 @@ struct Gestures {
 
 pub(crate) struct CanvasOut {
     pub events: Vec<CanvasEvent>,
+    /// The boxes opened out in view, whose settings the caller draws.
+    pub opened: Vec<Opened>,
     /// The Add button, for the caller to hang its menu on.
     pub add: Option<Response>,
+}
+
+/// A box opened out, for the caller to draw its settings in: where, in the canvas's own layer.
+pub(crate) struct Opened {
+    pub id: BoxId,
+    /// The room for them, as wide as the box and with no end below.
+    pub space: Rect,
+    pub clip: Rect,
+    pub layer: egui::LayerId,
 }
 
 /// What is kept of one file's canvas.
 struct View {
     to_global: TSTransform,
+    /// How tall the settings of each box opened out came to when last drawn.
+    heights: HashMap<BoxId, f32>,
+    /// How much of those heights the boxes under each have been moved down for.
+    applied: HashMap<BoxId, f32>,
     /// Show everything, for this many frames: the canvas's area settles over the first few.
     fit_wanted: u8,
     /// The order the boxes are drawn in: the last is on top.
@@ -312,7 +331,7 @@ struct View {
 
 impl Default for View {
     fn default() -> View {
-        View { to_global: TSTransform::IDENTITY, fit_wanted: 3, order: Vec::new() }
+        View { to_global: TSTransform::IDENTITY, heights: HashMap::new(), applied: HashMap::new(), fit_wanted: 3, order: Vec::new() }
     }
 }
 
@@ -349,6 +368,8 @@ struct Placed<'a> {
     outputs: Vec<&'a (OutRef, OutputDef, Shape)>,
     /// How much of it is drawn: 0 its title only, else with its picture.
     size: u8,
+    /// Opened out: its settings are under its picture.
+    open: bool,
     pos: [f32; 2],
     rect: Rect,
 }
@@ -539,10 +560,28 @@ impl Canvas {
         if from == to {
             return;
         }
+        // The boxes go with the places they were moved to, so with what they were moved for.
+        let kept = self.views.get(&from).map(|v| (v.heights.clone(), v.applied.clone()));
         if let Some(v) = self.views.get(&from).filter(|v| v.fit_wanted == 0) {
-            let view = View { to_global: v.to_global, fit_wanted: 0, order: v.order.clone() };
+            let (heights, applied) = kept.unwrap_or_default();
+            let view = View { to_global: v.to_global, heights, applied, fit_wanted: 0, order: v.order.clone() };
             self.views.insert(to, view);
+        } else if let Some((heights, applied)) = kept.filter(|k| !k.0.is_empty() || !k.1.is_empty()) {
+            let view = self.views.entry(to).or_default();
+            view.heights = heights;
+            view.applied = applied;
         }
+    }
+
+    /// How tall the settings of the box opened out are, as drawn; whether that is not what it was.
+    pub(crate) fn note_height(&mut self, file: u64, id: BoxId, h: f32) -> bool {
+        let old = self.views.entry(file).or_default().heights.insert(id, h);
+        old.is_none_or(|o| (o - h).abs() > 0.5)
+    }
+
+    /// The height of each box opened out in the file, for laying the boxes out.
+    pub(crate) fn heights(&self, file: u64) -> HashMap<BoxId, f32> {
+        self.views.get(&file).map_or_else(HashMap::new, |v| v.heights.clone())
     }
 
     /// Takes in small pictures made for this file. One whose name is the one already held is not
@@ -589,9 +628,11 @@ impl Canvas {
                 let outputs: Vec<&(OutRef, OutputDef, Shape)> = input.shapes.iter().filter(|s| s.0.node == node.id).collect();
                 let slots = input_slots(input.graph, node.id, &inputs);
                 let size = node.size.min(1);
+                let open = node.size == OPEN && matches!(node.what, What::Box(_));
+                let extra = if open { self.views.get(&input.file).and_then(|v| v.heights.get(&node.id)).copied().unwrap_or(0.0) } else { 0.0 };
                 let pos = self.moving.filter(|m| m.0 == node.id).map_or(node.pos, |m| m.1);
-                let rect = Rect::from_min_size(pos2(pos[0], pos[1]), vec2(BOX_W, box_size(size, slots.len(), outputs.len())[1]));
-                Placed { node, inputs, slots, outputs, size, pos, rect }
+                let rect = Rect::from_min_size(pos2(pos[0], pos[1]), vec2(BOX_W, box_size(size, slots.len(), outputs.len())[1] + extra));
+                Placed { node, inputs, slots, outputs, size, open, pos, rect }
             })
             .collect()
     }
@@ -846,7 +887,27 @@ impl Canvas {
                 None => events.extend(input.selected.iter().filter(|id| input.graph.node(**id).is_some_and(|n| matches!(n.what, What::Box(_)))).map(|id| CanvasEvent::Delete(*id))),
             }
         }
-        CanvasOut { events, add: Some(add) }
+
+        // Boxes opened out: where the caller draws their settings, and how far the boxes under one
+        // have to move for the height they came to.
+        let opened: Vec<Opened> = order
+            .iter()
+            .filter_map(|id| at(*id).filter(|b| b.open && viewport.expand(60.0).intersects(b.rect)))
+            .map(|b| Opened { id: b.node.id, space: Rect::from_min_size(pos2(b.rect.left() + 8.0, b.rect.top() + box_size(1, b.slots.len(), b.outputs.len())[1]), vec2(BOX_W - 16.0, 2000.0)), clip: cui.clip_rect(), layer })
+            .collect();
+        let view = self.views.entry(input.file).or_default();
+        view.heights.retain(|id, _| input.graph.node(*id).is_some());
+        view.applied.retain(|id, _| input.graph.node(*id).is_some());
+        for n in input.graph.nodes() {
+            let target = if n.size == OPEN { view.heights.get(&n.id).copied().unwrap_or(0.0) } else { 0.0 };
+            let was = view.applied.get(&n.id).copied().unwrap_or(0.0);
+            if (target - was).abs() > 0.5 {
+                view.applied.insert(n.id, target);
+                events.push(CanvasEvent::Grew(n.id, target - was));
+                ui.ctx().request_repaint();
+            }
+        }
+        CanvasOut { events, opened, add: Some(add) }
     }
 
     /// One box: its frame, title with the arrow, eye and ×, its inputs and outputs, and the
@@ -887,11 +948,20 @@ impl Canvas {
         // The arrow that steps a box between its title only and its picture.
         let arrow = Rect::from_center_size(pos2(r.left() + 13.0, title.center().y), vec2(20.0, 20.0));
         let step = cui.interact(arrow, base.with(("size", id.0)), Sense::click());
+        crate::dev::note_rect(format_args!("arrow:{}", id.0), screen(arrow));
+        // Title only, then with its picture, then opened out with its settings (the file's box has none).
+        let most = if matches!(n.what, What::File(_)) { 1 } else { OPEN };
         if step.clicked() {
-            events.push(CanvasEvent::Size(id, if n.size == 0 { 1 } else { 0 }));
+            events.push(CanvasEvent::Size(id, if n.size >= most { 0 } else { n.size + 1 }));
         }
         let c = arrow.center();
-        let points = if b.size == 0 { vec![c + vec2(-3.0, -5.0), c + vec2(4.0, 0.0), c + vec2(-3.0, 5.0)] } else { vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)] };
+        let points = if b.size == 0 {
+            vec![c + vec2(-3.0, -5.0), c + vec2(4.0, 0.0), c + vec2(-3.0, 5.0)]
+        } else if b.open {
+            vec![c + vec2(-5.0, 3.0), c + vec2(5.0, 3.0), c + vec2(0.0, -4.0)]
+        } else {
+            vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 4.0)]
+        };
         painter.add(egui::Shape::convex_polygon(points, if step.hovered() { p.text } else { p.text2 }, Stroke::NONE));
 
         // The eye, on a box with a main input, and the ×, on every box but the file's own.
@@ -927,6 +997,18 @@ impl Canvas {
         };
         let text_rect = Rect::from_min_max(pos2(r.left() + 26.0, title.top()), pos2(right, title.bottom()));
         painter.with_clip_rect(text_rect.intersect(cui.clip_rect())).text(pos2(r.left() + 26.0, title.center().y), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(TITLE_FONT), if n.on { p.text } else { p.text3 });
+        if let Some(resp) = body {
+            resp.context_menu(|ui| {
+                if ui.add_enabled(n.size > 0, egui::Button::new("Smaller")).clicked() {
+                    events.push(CanvasEvent::Size(id, n.size - 1));
+                    ui.close();
+                }
+                if ui.add_enabled(n.size < most, egui::Button::new("Larger")).clicked() {
+                    events.push(CanvasEvent::Size(id, n.size + 1));
+                    ui.close();
+                }
+            });
+        }
         if let Some(resp) = body.filter(|_| !is_file) {
             if resp.hovered() && cui.input(|i| i.pointer.latest_pos()).is_some_and(|q| title.contains(screen_back(to_global, q))) {
                 let summary = (input.summary)(id);
@@ -1170,7 +1252,7 @@ mod tests {
     #[test]
     fn the_view_of_a_file_goes_with_its_filters_to_the_next_only_once_fitted() {
         let mut c = Canvas::default();
-        c.views.insert(1, View { to_global: TSTransform { scaling: 0.5, translation: vec2(3.0, 4.0) }, fit_wanted: 0, order: vec![BoxId(7)] });
+        c.views.insert(1, View { to_global: TSTransform { scaling: 0.5, translation: vec2(3.0, 4.0) }, heights: HashMap::new(), applied: HashMap::new(), fit_wanted: 0, order: vec![BoxId(7)] });
         c.carry_view(1, 2);
         assert_eq!(c.views[&2].to_global.scaling, 0.5);
         assert_eq!(c.views[&2].fit_wanted, 0);
@@ -1324,8 +1406,8 @@ mod tests {
         let id = w.sample.gaussian;
         let r = w.rect_of(id);
         let mid = r.top() + TITLE_H * 0.5;
-        // The arrow at the left steps the box to its title only.
-        assert_eq!(w.click(pos2(r.left() + 13.0, mid)), vec![CanvasEvent::Size(id, 0)]);
+        // The arrow at the left steps the box on: from its picture to opened out.
+        assert_eq!(w.click(pos2(r.left() + 13.0, mid)), vec![CanvasEvent::Size(id, 2)]);
         // The cross at the right; the eye left of it.
         assert_eq!(w.click(pos2(r.right() - 13.0, mid)), vec![CanvasEvent::Delete(id)]);
         assert_eq!(w.click(pos2(r.right() - 35.0, mid)), vec![CanvasEvent::Switch(id, false)]);

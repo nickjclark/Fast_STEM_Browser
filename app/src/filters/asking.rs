@@ -472,8 +472,15 @@ impl LayerPanel {
     /// The radial FFT of a row's input, for its plot. Gives the one for that input if it is kept,
     /// else the latest one straight away while the new one is worked out in the background.
     pub(super) fn profile_for(&self, src: &Arc<Source>, layer: u64) -> Option<Arc<Profile>> {
-        let Some((a, i)) = self.asking(src).and_then(|a| a.row(layer).map(|i| (a, i))) else { return self.last_profile() };
-        let key = self.engine.name_of(&a.graph, &a.files, Some(&a.file), &a.points[i], src.id.2);
+        // A row of the list has its input among the list's points; any other box reads what is wired
+        // into it.
+        let Some((a, input, i)) = self.asking(src).and_then(|a| match a.row(layer) {
+            Some(i) => Some((a.clone(), a.points[i].clone(), i)),
+            None => a.input_of(layer).map(|o| (a.clone(), o.clone(), usize::from(!a.is_own(&o)))),
+        }) else {
+            return self.last_profile();
+        };
+        let key = self.engine.name_of(&a.graph, &a.files, Some(&a.file), &input, src.id.2);
         let found = self.profiles.latest.lock().unwrap().iter().find(|p| p.key == key).cloned();
         let have = found.clone().or_else(|| self.last_profile());
         if found.is_none() {

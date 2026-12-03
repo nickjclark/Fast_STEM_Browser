@@ -450,7 +450,76 @@ fn steps() -> Vec<Act> {
         Check("and the boxes stay where they are", |a, _| places_of(a).last() == Some(&1.0)),
     ]);
     v.extend(undo_redo("Undo takes it out of the wire", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).is_empty(), "Redo puts it in again", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).len() == 1));
+    v.extend(opened_boxes());
     v.push(Wait(10));
+    v
+}
+
+/// The slider of the first setting of a box opened out.
+fn box_slider(id: Option<BoxId>) -> Pos2 {
+    pos(&format!("box_slider:{}:0", id.map_or(0, |i| i.0)))
+}
+
+fn size_of(a: &App, id: Option<BoxId>) -> Option<u8> {
+    graph(a)?.node(id?).map(|n| n.size)
+}
+
+fn params_of(a: &App, id: Option<BoxId>) -> Vec<f64> {
+    graph(a).and_then(|g| g.node(id?)).map_or_else(Vec::new, |n| n.v.iter().map(|v| v.num()).collect())
+}
+
+/// What a box's settings on the canvas do: the arrow opens it, a slider on it changes it and leaves
+/// the selection, the picture and its place alone, and a row opened in the list is the box opened.
+fn opened_boxes() -> Vec<Act> {
+    let mut v = vec![
+        // Look at the Median, then open the Gaussian out by its arrow: one step from the picture.
+        Plan(|a, _| {
+            let p = box_rect(find(a, "median")).center();
+            vec![Events(click_events_stay(p)), Wait(15)]
+        }),
+        Plan(|a, s| {
+            let g = find(a, "gauss");
+            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            s.insert("shown", a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect());
+            vec![Events(click_events_stay(pos(&format!("arrow:{}", g.map_or(0, |i| i.0))))), Wait(15)]
+        }),
+        Check("the arrow's next step opens the box out", |a, _| size_of(a, find(a, "gauss")) == Some(2)),
+        Check("and opening it picks nothing else", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Plan(|a, s| {
+            let g = find(a, "gauss");
+            s.insert("params", params_of(a, g).iter().map(|x| *x as f32).collect());
+            s.insert("place", places_of(a));
+            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            s.insert("shown", a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect());
+            let p = box_slider(g);
+            vec![Events(pull(p, p + Vec2::new(25.0, 0.0), false)), Wait(20)]
+        }),
+        Check("a slider on an opened box has a place on screen", |a, _| box_slider(find(a, "gauss")) != Pos2::ZERO),
+        Check("dragging it changes the box's setting", |a, s| s.get("params").is_some_and(|p| p.iter().map(|x| *x as f64).collect::<Vec<_>>() != params_of(a, find(a, "gauss")))),
+        Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Check("nor what the picture shows", |a, s| s.get("shown") == Some(&a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect::<Vec<_>>())),
+        Check("nor the box's place", |a, s| s.get("place").is_some_and(|p| p[..p.len() - 1] == places_of(a)[..p.len() - 1])),
+        Check("the box is still open", |a, _| size_of(a, find(a, "gauss")) == Some(2)),
+    ];
+    // A row opened in the list is its box opened out.
+    v.push(Plan(|a, _| {
+        let file = a.layers.source.as_ref().map_or(0, |s| s.id.0);
+        if let Some(id) = find(a, "median") {
+            a.layers.set_open(file, id.0, false);
+            a.layers.set_open(file, id.0, true);
+        }
+        a.layers.graph_face = false;
+        vec![Wait(6)]
+    }));
+    v.push(Check("a row opened in the list is its box opened out", |a, _| size_of(a, find(a, "median")) == Some(2)));
+    v.push(Plan(|a, _| {
+        a.layers.graph_face = true;
+        vec![Wait(10)]
+    }));
+    v.push(Check("and switching to the graph shows it open", |a, _| size_of(a, find(a, "median")) == Some(2) && box_rect(find(a, "median")).height() > box_rect(find(a, "sobel")).height() + 20.0));
+    // Going round the arrow's steps.
+    v.push(Plan(|a, _| vec![Events(click_events_stay(pos(&format!("arrow:{}", find(a, "median").map_or(0, |i| i.0))))), Wait(10)]));
+    v.push(Check("the arrow after the third step closes the box to its title", |a, _| size_of(a, find(a, "median")) == Some(0)));
     v
 }
 

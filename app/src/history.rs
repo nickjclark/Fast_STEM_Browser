@@ -429,8 +429,10 @@ impl App {
         }
         let by_hand = self.hand_scales.set_on.take() == Some(image.0);
         let tidied = self.layers.take_tidied();
+        // Boxes the window moved to make room for one opened out were not moved by hand.
+        let shifted = self.layers.take_shifted();
         if self.layers.is_graph(image.0) {
-            self.graph_history_step(image, by_hand, tidied);
+            self.graph_history_step(image, by_hand, tidied, shifted);
             return;
         }
         // Lines again (or still): a graph's history ends, and the recipe is kept for a graph made
@@ -445,7 +447,7 @@ impl App {
             self.history.window_scale(image, scale);
         }
         let change = match self.history.lines.get(&image).and_then(|l| l.now.as_ref()) {
-            Some(n) => classify(n.print == print, moved(&n.places, &places), self.layers.arranged(image.0), tidied),
+            Some(n) => classify(n.print == print, moved(&n.places, &places), self.layers.arranged(image.0) && !shifted, tidied),
             None => Change::Other,
         };
         if change == Change::Nothing {
@@ -472,7 +474,7 @@ impl App {
     /// Once a frame, for a file whose filters are a graph: a finished change to the recipe, the
     /// measurements, the pixel size or where the boxes sit becomes a step back. Looking at another
     /// box, or opening one, is none.
-    fn graph_history_step(&mut self, image: (u64, usize), by_hand: bool, tidied: bool) {
+    fn graph_history_step(&mut self, image: (u64, usize), by_hand: bool, tidied: bool, shifted: bool) {
         let file = image.0;
         let scale = self.loader.get(file, image.1).and_then(|r| r.ok()).and_then(|own| self.hand_scales.source(&own));
         if !by_hand {
@@ -483,7 +485,7 @@ impl App {
         let places = self.layers.places(file);
         let known = self.history.graphs.get(&file).map(|l| (l.now.print, l.now.channel, l.now.recipe.fingerprint_of_work(), moved(&l.now.places, &places)));
         let change = match known {
-            Some((p, _, _, mv)) => classify(p == print, mv, self.layers.arranged(file), tidied),
+            Some((p, _, _, mv)) => classify(p == print, mv, self.layers.arranged(file) && !shifted, tidied),
             None => Change::Other,
         };
         if change == Change::Nothing {
