@@ -303,6 +303,11 @@ impl Boxes {
         defs.push(Arc::new(crate::spectrum::boxes::EnergyWindow));
         defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
         defs.push(Arc::new(crate::fourd::boxes::VirtualDetector));
+        defs.push(Arc::new(crate::fourd::boxes::Prepare));
+        defs.push(Arc::new(crate::fourd::boxes::CentreOfMass::centre()));
+        defs.push(Arc::new(crate::fourd::boxes::CentreOfMass::dpc()));
+        defs.push(Arc::new(crate::fourd::boxes::Integrate));
+        defs.push(Arc::new(crate::fourd::boxes::MeanPattern));
         defs.push(Arc::new(super::boxes::Save));
         Boxes { defs }
     }
