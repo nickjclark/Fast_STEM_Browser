@@ -1,10 +1,11 @@
 //! The list of layers: one compact row each. The arrow on a row opens or closes its settings in
-//! place, and any number of rows can be open; clicking a row selects it and opens it too. A filter
+//! place, and any number of rows can be open; clicking a row selects it and opens it too. A row
+//! open is its box opened out on the canvas, and what an opened box holds is drawn by the same
+//! function ([`App::open_row`]). A filter
 //! with a plot, measurements or tools of its own has its main settings in its row and the rest in
 //! the settings bar under the main view while it is selected, also here; any other filter has all
 //! its settings in its row.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use fsb_engine::graph::BoxId;
@@ -19,30 +20,6 @@ use crate::App;
 const ROW: f32 = 30.0;
 /// Where a row's name starts, after the grip, the eye and the fold arrow.
 const NAME_X: f32 = 56.0;
-
-/// The rows whose settings are open in the list, by layer. Apart from the selection: selecting a
-/// row opens it, but closes no other.
-#[derive(Default)]
-pub(crate) struct OpenRows(HashSet<u64>);
-
-impl OpenRows {
-    pub(crate) fn is_open(&self, id: u64) -> bool {
-        self.0.contains(&id)
-    }
-    pub(crate) fn open(&mut self, id: u64) {
-        self.0.insert(id);
-    }
-    /// The fold arrow: open a closed row, close an open one.
-    pub(crate) fn toggle(&mut self, id: u64) {
-        if !self.0.remove(&id) {
-            self.0.insert(id);
-        }
-    }
-    /// A deleted row.
-    pub(crate) fn forget(&mut self, id: u64) {
-        self.0.remove(&id);
-    }
-}
 
 /// Whether a filter gets the settings bar under the main view: only for what a row has no room
 /// for. That is a plot (not one drawn in its row), what its tool measured, the window's own rows
@@ -114,7 +91,7 @@ impl App {
             }
             self.layers.note_rect(format_args!("eye{d}"), eye);
             // Open or close its settings, without selecting it.
-            let open = self.layers.open_rows.is_open(*id);
+            let open = self.layers.is_open(k.0, *id);
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
             let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
             triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
@@ -216,7 +193,9 @@ impl App {
                 self.layers.drag_row = Some(*id);
             }
             if open {
-                self.open_row(ui, k, *id);
+                if let Some(area) = self.open_row(ui, k.0, *id, 12) {
+                    self.layers.open_areas.push(area);
+                }
             }
         }
         self.original_row(ui, info);
@@ -247,7 +226,8 @@ impl App {
             self.layers.dirty = true;
         }
         if let Some(id) = folded {
-            self.layers.open_rows.toggle(id);
+            let now = self.layers.is_open(k.0, id);
+            self.layers.set_open(k.0, id, !now);
         }
         if let Some(id) = deleted {
             self.layers.remove_row(k, id);
@@ -293,16 +273,28 @@ impl App {
         }
     }
 
-    /// Layer `id`'s row, open: its main settings if it has the settings bar, otherwise all of them.
-    /// Changing them changes that filter only: the selection and the views stay as they are.
-    pub(super) fn open_row(&mut self, ui: &mut egui::Ui, k: (u64, usize), id: u64) {
-        let Some(mut o) = self.layer_at(id).filter(|o| o.k == k) else { return };
+    /// A box's settings, drawn in its open row or on its opened box: its main settings if it has
+    /// the settings bar, otherwise all of them. `left` is the space before them. Changing them
+    /// changes that filter only: the selection and the views stay as they are. Gives the area
+    /// they take, as the drawing's own coordinates have it.
+    pub(super) fn open_row(&mut self, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
+        let mut o = self.layers.box_at(file, id)?;
         let show = if o.has_more() { Show::Main } else { Show::All };
-        let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
-            self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show)
+        let on_box = ui.ctx().layer_transform_to_global(ui.layer_id()).is_some();
+        let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
+            let mut t = self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show);
+            // A box on the canvas has no row to hold Run: its settings do.
+            if on_box && show == Show::Main && o.filter.slow() {
+                let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
+                let frame = self.pic.frame.min(frames.saturating_sub(1));
+                let runs = self.layers.on_list(o.k, BoxId(id));
+                let pal = self.pal;
+                t |= self.layers.slow_controls(ui, &pal, frames, frame, o.k, id, &o.filter.name().to_string(), &mut o.vals, true, runs);
+            }
+            t
         });
-        self.layers.open_areas.push(inner.response.rect);
         self.apply_settings(&o, inner.inner);
+        Some(inner.response.rect)
     }
 
     /// The selected layer, with what drawing its settings needs.
@@ -344,11 +336,14 @@ impl App {
 
     /// Keep settings changed in the row or the bar.
     pub(super) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
-        if t.changed {
-            if self.layers.row(o.k, o.id).is_some() {
+        if t.changed && self.layers.box_row(o.k.0, o.id).is_some() {
+            // A box on the list on screen is changed through the list; any other where it is.
+            if self.layers.on_list(o.k, BoxId(o.id)) {
                 self.layers.set_params(o.k, o.id, o.vals.clone());
-                self.layers.dirty = true;
+            } else {
+                self.layers.set_box(o.k.0, o.id, o.vals.clone());
             }
+            self.layers.dirty = true;
         }
         self.layers.dragging_slider |= t.dragging;
         self.layers.released |= t.released;
@@ -358,7 +353,6 @@ impl App {
 impl super::LayerPanel {
     /// A filter's box anywhere in the file's graph, on the list on screen or not, with what
     /// drawing its settings needs: its own input's size and pixel size come from the graph.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn box_at(&self, file: u64, id: u64) -> Option<OpenLayer> {
         let src = self.source.as_ref().filter(|s| s.id.0 == file)?;
         let k = (file, src.id.1);
@@ -388,7 +382,7 @@ impl OpenLayer {
 
 #[cfg(test)]
 mod tests {
-    use super::{OpenRows, run_text, wants_bar};
+    use super::{run_text, wants_bar};
     use fsb_engine::layers::{ImageInfo, Layer, Registry};
     use std::time::Duration;
 
@@ -398,21 +392,6 @@ mod tests {
         let reg = Registry::builtin();
         let barred: Vec<&str> = reg.filters.iter().filter(|f| wants_bar(f.as_ref(), &Layer::new((*f).clone(), &info).params, &info)).map(|f| f.id()).collect();
         assert_eq!(barred, ["patch_pca", "fourier_noise", "bragg", "gpa", "scanlines", "mains"]);
-    }
-
-    #[test]
-    fn rows_stay_open_until_closed_or_deleted() {
-        let mut open = OpenRows::default();
-        open.open(3);
-        open.open(5);
-        open.open(3);
-        assert!(open.is_open(3) && open.is_open(5) && !open.is_open(4));
-        open.toggle(3);
-        assert!(!open.is_open(3) && open.is_open(5));
-        open.toggle(3);
-        assert!(open.is_open(3));
-        open.forget(5);
-        assert!(!open.is_open(5) && open.is_open(3));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use fsb_engine::layers::Params;
 use eframe::egui::{self, Rect};
 
 use super::canvas::{BoxLook, CanvasEvent, CanvasInput, box_size, port_counts};
-use super::ORIGINAL;
+use super::{OPEN, ORIGINAL};
 use crate::routing::ArrowsOn;
 use crate::App;
 
@@ -110,6 +110,17 @@ impl App {
         };
         self.layers.canvas = canvas;
         self.arrow_area(rect, ArrowsOn::Canvas);
+        // The settings of the boxes opened out, as their rows in the list have them.
+        for o in &out.opened {
+            let mut cui = ui.new_child(egui::UiBuilder::new().layer_id(o.layer).max_rect(o.space).id_salt(("settings on box", file, o.id.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+            cui.set_clip_rect(o.clip.intersect(o.space));
+            if self.open_row(&mut cui, file, o.id.0, 0).is_some() {
+                let h = cui.min_rect().height() + 4.0;
+                if self.layers.canvas.note_height(file, o.id, h) {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         if let Some(add) = out.add {
             self.strip_menu(&add, &shapes);
         }
@@ -172,9 +183,14 @@ impl App {
     fn tidy(&mut self, file: u64, shapes: &[(OutRef, OutputDef, Shape)]) {
         let Some(r) = self.layers.recipes.get(&file) else { return };
         let counts = port_counts(r.graph(), shapes);
+        let heights = self.layers.canvas.heights(file);
         self.layers.tidy_boxes(file, &|n| {
             let (inputs, outputs) = counts.get(&n.id).copied().unwrap_or((0, 0));
-            box_size(n.size.min(1), inputs, outputs)
+            let mut size = box_size(n.size.min(1), inputs, outputs);
+            if n.size == OPEN {
+                size[1] += heights.get(&n.id).copied().unwrap_or(0.0);
+            }
+            size
         });
     }
 
@@ -209,6 +225,14 @@ impl App {
             }
             CanvasEvent::Moved(id, pos) => self.layers.move_box(file, id.0, pos),
             CanvasEvent::Size(id, size) => self.layers.set_box_size(file, id.0, size),
+            // Boxes the user has placed stay in their columns; boxes the window placed are laid out again.
+            CanvasEvent::Grew(id, by) => {
+                if self.layers.arranged(file) {
+                    self.layers.shift_below(file, id.0, by);
+                } else {
+                    self.tidy(file, shapes);
+                }
+            }
             CanvasEvent::Switch(id, on) => {
                 self.layers.switch_box(file, id.0, on);
                 self.layers.dirty = true;

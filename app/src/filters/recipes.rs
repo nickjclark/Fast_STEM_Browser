@@ -426,7 +426,6 @@ impl LayerPanel {
     /// Removes a row. A "With", "Apply to" or "Patches from" that read it goes with it: that
     /// filter reads its own input.
     pub(crate) fn remove_row(&mut self, k: (u64, usize), id: u64) {
-        self.open_rows.forget(id);
         self.change_list(k, |r, _, end| {
             if row_of(r, end, id).is_none() {
                 return;
@@ -477,7 +476,6 @@ impl LayerPanel {
     }
 
     /// A filter's box anywhere in the file's graph, as a row.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn box_row(&self, file: u64, id: u64) -> Option<Row> {
         row_at(self.recipes.get(&file)?.graph(), BoxId(id))
     }
@@ -490,7 +488,6 @@ impl LayerPanel {
 
     /// Changes the settings of a box anywhere in the file's graph, on the list on screen or not.
     /// A changed Output moves the wire the box leaves by.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_box(&mut self, file: u64, id: u64, params: Params) {
         let prefer = self.line_boxes(file);
         let Some(r) = self.recipes.get_mut(&file) else { return };
@@ -516,7 +513,6 @@ impl LayerPanel {
     /// "With", "Apply to" or "Patches from" that read it goes with it, and each channel's end
     /// settles where its branch now ends. Nothing is done for the file's box.
     pub(crate) fn remove_box(&mut self, file: u64, id: u64) {
-        self.open_rows.forget(id);
         let Some(r) = self.recipes.get_mut(&file) else { return };
         let g = r.graph();
         if !g.node(BoxId(id)).is_some_and(|n| matches!(n.what, What::Box(_))) {
@@ -540,6 +536,22 @@ impl LayerPanel {
         if let Some(r) = self.recipes.get_mut(&file) {
             r.arrange(|g| g.set_size(BoxId(id), size));
         }
+    }
+
+    /// The boxes under a box in its column move down by `by` (up if negative), as one opened out
+    /// grows. Not a change to the filters, and not a move by hand.
+    pub(crate) fn shift_below(&mut self, file: u64, id: u64, by: f32) {
+        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(top) = r.graph().node(BoxId(id)).map(|n| n.pos) else { return };
+        let below: Vec<BoxId> = r.graph().nodes().iter().filter(|n| n.id != BoxId(id) && n.pos[1] > top[1] && (n.pos[0] - top[0]).abs() < super::canvas::BOX_W).map(|n| n.id).collect();
+        r.arrange(|g| {
+            for b in below {
+                if let Some(p) = g.node(b).map(|n| n.pos) {
+                    g.set_pos(b, [p[0], p[1] + by]);
+                }
+            }
+        });
+        self.shifted = true;
     }
 
     /// Lays the file's boxes out on the canvas ([`Recipe::tidy`]); `size` gives a box's width and
@@ -699,10 +711,13 @@ impl LayerPanel {
     pub(crate) fn replace_list(&mut self, k: (u64, usize), layers: Vec<Layer>) {
         self.change_list(k, |r, channel, _| {
             let Some(end) = r.end_of(channel) else { return };
+            // A box still there stays as open as it was.
+            let sizes: Vec<(BoxId, u8)> = r.graph().route(end).rows.iter().filter_map(|row| Some((row.node, r.graph().node(row.node)?.size))).collect();
             for row in r.graph().route(end).rows {
                 r.remove(row.node);
             }
             let end = r.edit(|g| g.add_chain(channel.clone(), &layers));
+            r.arrange(|g| sizes.iter().for_each(|(id, size)| g.set_size(*id, *size)));
             r.set_end(channel.clone(), end);
         });
     }

@@ -76,15 +76,16 @@ pub(super) fn num_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Va
 }
 
 /// A number or Auto (stored as NaN): as a number, with a button for Auto. `found`: what Auto
-/// chose, once that is known. `in_pixels`: how many pixels a value comes to, for the settings
+/// chose, once that is known; `elsewhere`: it can't be, the box is not on the list on screen.
+/// `in_pixels`: how many pixels a value comes to, for the settings
 /// that say so under their slider.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn auto_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo, found: Option<f64>, in_pixels: &dyn Fn(f64) -> Option<usize>, drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> Touched {
+pub(super) fn auto_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value, info: &ImageInfo, found: Option<f64>, elsewhere: bool, in_pixels: &dyn Fn(f64) -> Option<usize>, drawn: &mut dyn FnMut(&egui::Ui, &egui::Response)) -> Touched {
     let Kind::Auto { min, max, log, int, unit } = &d.kind else { return Touched::default() };
     let mut t = Touched::default();
     let is_auto = val.num().is_nan();
     let mut v = if is_auto { found.unwrap_or(if *log { (min * max).sqrt() } else { (min + max) / 2.0 }) } else { val.num() };
-    let text = if is_auto && found.is_none() { "…".to_string() } else { value_text(v, *unit, *int, info) };
+    let text = if is_auto && found.is_none() { (if elsewhere { "Auto" } else { "…" }).to_string() } else { value_text(v, *unit, *int, info) };
     let shown = v;
     let right = |ui: &mut egui::Ui| {
         if ui.selectable_label(is_auto, RichText::new("Auto").size(11.0)).clicked() {

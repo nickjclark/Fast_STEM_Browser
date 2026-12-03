@@ -83,6 +83,8 @@ const BAR_PLOT: f32 = 620.0;
 
 /// The canvas is never shorter than this.
 pub(crate) const CANVAS_MIN: f32 = 240.0;
+/// A box's size (`Node::size`) when it is opened out to hold its settings.
+pub(crate) const OPEN: u8 = 2;
 
 /// The Original row at the bottom of the list: the file's own image. Layer ids start at 1.
 pub const ORIGINAL: u64 = 0;
@@ -191,8 +193,9 @@ pub struct LayerPanel {
     /// A fixed graph to put on the first image (`--graph-demo`).
     #[cfg(feature = "dev")]
     demo: Option<String>,
-    /// The rows whose settings are open in the list, apart from the selection.
-    open_rows: rows::OpenRows,
+    /// A box was moved by the window itself, to make room for one opened out: not a step of Undo
+    /// (`take_shifted`).
+    shifted: bool,
     /// Where the open rows' settings are, so that a click there doesn't count as empty space.
     open_areas: Vec<Rect>,
     before: bool,
@@ -298,7 +301,7 @@ impl LayerPanel {
             several: Vec::new(),
             anchor: None,
             original: false,
-            open_rows: Default::default(),
+            shifted: false,
             open_areas: Vec::new(),
             before: args.before,
             source: None,
@@ -341,23 +344,51 @@ impl LayerPanel {
         self.selected
     }
 
-    /// Layer `id`'s row has its settings open in the list.
+    /// Layer `id`'s row has its settings open in the list, which is its box opened out on the canvas.
     pub fn row_open(&self, id: u64) -> bool {
-        self.open_rows.is_open(id)
+        self.source.as_ref().is_some_and(|s| self.is_open(s.id.0, id))
+    }
+
+    /// A box of the file is opened out: it holds its settings, in the list and on the canvas alike
+    /// (`Node::size` is 2).
+    pub(crate) fn is_open(&self, file: u64, id: u64) -> bool {
+        self.recipes.get(&file).and_then(|r| r.graph().node(BoxId(id))).is_some_and(|n| n.size == OPEN)
+    }
+
+    /// Opens a box of the file out, or closes it to its picture. Not a change to the filters.
+    pub(crate) fn set_open(&mut self, file: u64, id: u64, open: bool) {
+        if self.is_open(file, id) == open || self.recipes.get(&file).is_none_or(|r| r.graph().node(BoxId(id)).is_none()) {
+            return;
+        }
+        if let Some(r) = self.recipes.get_mut(&file) {
+            r.arrange(|g| g.set_size(BoxId(id), if open { OPEN } else { 1 }));
+        }
+    }
+
+    /// Opens the box of the image on screen out.
+    fn open_here(&mut self, id: u64) {
+        if let Some(file) = self.source.as_ref().map(|s| s.id.0) {
+            self.set_open(file, id, true);
+        }
+    }
+
+    /// Boxes were moved by the window to make room: the next change of places is no step.
+    pub(crate) fn take_shifted(&mut self) -> bool {
+        std::mem::take(&mut self.shifted)
     }
 
     /// Select one layer and open its row, and nothing else a selection does: for filters added at
     /// the start and the scripted checks.
     pub(crate) fn select_quietly(&mut self, id: u64) {
         self.selected = Some(id);
-        self.open_rows.open(id);
+        self.open_here(id);
     }
 
     /// The selection after a click on a row: one row clicked alone opens too, even if it was
     /// selected and closed.
     fn select_clicked(&mut self, ids: Vec<u64>) {
         if let [one] = ids.as_slice() {
-            self.open_rows.open(*one);
+            self.open_here(*one);
         }
         self.set_selection(ids);
     }
@@ -415,7 +446,7 @@ impl LayerPanel {
             self.several.clear();
             // A layer just selected opens its row, and on the view that suits it.
             if changed {
-                self.open_rows.open(*one);
+                self.open_here(*one);
                 if let Some(mode) = self.active_rows().iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref())) {
                     self.opens = Some(mode);
                 }
@@ -969,13 +1000,13 @@ mod tests {
             assert!(p.row_open(a) && p.row_open(b));
             assert_eq!(p.selected_one(), Some(b));
             // Closed by its arrow, it stays closed while several are selected or none.
-            p.open_rows.toggle(a);
+            p.set_open(4, a, false);
             p.set_selection(vec![a, b]);
             p.deselect();
             assert!(!p.row_open(a) && p.row_open(b));
             // Clicked again while selected, a closed row opens.
             p.set_selection(vec![a]);
-            p.open_rows.toggle(a);
+            p.set_open(4, a, false);
             p.select_clicked(vec![a]);
             assert!(p.row_open(a));
             p.remove_row((4, 0), b);
