@@ -1033,8 +1033,6 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
     use crate::args::cache_base;
-    use fsb_engine::loader;
-    use fsb_engine::thumb::ThumbMeta;
 
     #[test]
     fn a_hidden_file_at_either_end_stays_put_on_a_move_off_that_end() {

@@ -454,24 +454,31 @@ differently. The right column starts collapsed, as for 4D-STEM.
 ### 4D-STEM
 
 A 4D-STEM file is listed with the other files. Opening one shows two panes side by side: the
-diffraction pattern on the left and the scan image on the right. The right column starts
-collapsed (it comes back as it was for the next ordinary image). Drag the line between the
-panes to share the width differently.
+diffraction pattern on the left and, on the right, the scan image of a **virtual detector** on
+**Sum** (each pattern's total counts), which the file's graph reads from its **4D scan**. The
+right column stays open, and under the panes are the detector's settings. Drag the line between
+the panes to share the width differently. The channel list names the file's outputs: its summed
+image, then **4D scan**; picking the summed image shows it as any image.
 
-- **Both panes show the sum until you pick something on the other one.** The scan image is
-  each pattern's total counts; the pattern is the sum of all the patterns.
+- **Both panes show the sum until you pick something on the scan image.** The pattern is the
+  mean of all the patterns.
   - **Click the scan image** to see the pattern at that scan position; **drag** a rectangle to
     see the sum of its patterns. It follows the rectangle as you drag. While the patterns are
-    still being read, a click shows that one pattern straight from the file.
-  - **Click the pattern** to see that pixel's scan image; **drag** a rectangle of pattern pixels
-    to see their sum. On binned patterns a pixel is a binned one.
-  - What is picked is outlined in white. **Sum**, at the pane's top right, goes back to the sum;
-    so does a click beside the image or pattern.
-- **The scan image** can also be a detector's image, a component's map, the centre of mass or
-  the SSB phase. Its label at the top left says which (Sum, Pixel, Disc, Ring, PCA 2, CoM x, SSB
-  phase and so on).
-- **The pattern** can also be the chosen component's. Its label says which (Sum, a scan
-  position, or the rectangle summed).
+    still being read, a click shows that one pattern straight from the file. What is picked is
+    outlined in white and is how you look: it is not a step of Undo and is let go when you leave
+    the file. **Sum**, at the pattern's top right, goes back to the sum of all of them.
+  - **Click the pattern** to make that pixel the detector, **drag** a rectangle of pattern pixels
+    to make their sum the detector: a rectangle detector, shown on the scan image as you drag.
+    This works while the detector is **Sum** or a rectangle; with a ring placed, a press away from
+    it does nothing. On binned patterns a pixel is a binned one.
+- **The scan image** is the picture of the box you are looking at: the virtual detector's, or
+  what a filter above it makes of it (a Gaussian blur above it blurs the image, and the ring on
+  the pattern can still be dragged). Its label at the top left names the detector (Sum, BF, Ring
+  1.2–3 α and so on) and, while the image is made from binned patterns, ends "binned 4 × 4"; the
+  finished one replaces it a moment after you stop. While the patterns are read, it is the sum of
+  those read so far, and "Reading patterns" shows at the bottom left.
+- **The pattern** is the mean pattern, a scan position's, or a rectangle's sum, with the detector
+  drawn on it. Its label says which (Sum, a scan position, or the rectangle summed).
 - **Moving about:** wheel or pinch to zoom, two fingers on a trackpad or a right-drag or
   middle-drag to pan (a left drag picks),
   double-click to fit. **Each pane has its own Fit and 1:1** at its top right; the pattern's also
@@ -481,22 +488,23 @@ panes to share the width differently.
   gamma, the colour map and Reset view. With the right column open, its Display section shows
   the same for the pattern while the pattern pane was the last pressed, with the full colour-map
   list. Black and white are fractions of each pattern's own range (0 to its 99.9th percentile),
-  so the look carries over as the pointer moves. A component's pattern uses the same map: a PCA
-  component's from minus to plus its largest value, an NMF component's from its lowest to its
-  highest. The components strip stays grey.
+  so the look carries over as the pointer moves. The pattern's right-click menu also has the
+  **Convergence** angle, in mrad: from the microscope's file when it gives one, else typed in. It
+  makes everything made from the scan afresh (a PCA has to be run again); the file is not read
+  again.
 - **Profiles**, at the pattern's top right, shows the pattern's radial and angle profiles in a
   strip under it, about the bright disc's centre. The radial one is against mrad once the
   convergence angle is known (pixels before), on the pattern's Log or Normal scale; the angle one
   goes round the whole turn, 0 to 360°, anticlockwise from the right. As under the FFT, drag on
   one to choose the band the other averages over, double-click it to go back to all of it, and
   right-click either for **Save CSV…** (both profiles as a table). They follow the pattern shown:
-  the sum, a scan position, a rectangle's sum or a component. Pixels left out of the detectors
+  the sum, a scan position or a rectangle's sum. Pixels left out of the detectors
   (the file's mask, the cross, hot pixels) are left out of the profiles too.
 - **Measuring** works on both panes, as it does on the FFT: the pane last pressed is the one
   measured. On the pattern, Distance and Angle read in mrad once the bright disc and the
   convergence angle are known (in pixels before), and a measuring tool out takes presses before
   the detectors do. The convergence angle is known when the microscope's file beside the data
-  gives it (see Phase), or once it is typed in the Detectors or Phase menu.
+  gives it, or once it is typed in the pattern's right-click menu.
 - **Reading:** the summed image opens at once, made from about 4000 patterns spread over the
   scan (also the browser's thumbnail). Every pattern is then read into memory in the
   background, and the summed image sharpens to the exact one as they arrive. If they don't fit
@@ -531,32 +539,33 @@ panes to share the width differently.
   Detector images and the centre of mass are made in the background too: the image on screen
   stays until the new one is ready.
 
-The 4D menus are on the tools bar, where the image filters' menus are for an ordinary image.
+The virtual detector's settings are under the picture while its box is selected: a ring of
+buttons for the ready-made detectors (**Sum**, **BF**, **ABF**, **ADF**, **HAADF**) and a second
+row for the shapes to draw (**Disc**, **Ring**, **Rectangle**, **Polygon**). The other 4D
+boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern) are in the Add menu's **4D** group.
+A box that reads the same scan as another is a second detector: the pattern draws it thinly, and
+a click on its rim selects its box. **Edit detector**, on the box or row of a detector that is
+not the picture's, brings its pattern and detector beside the picture of the box selected.
 
-- **Detectors:** the menu starts with the ready-made BF, ABF, ADF and HAADF (below). Under
-  **Custom**, **+ Disc**, **+ Ring** and **+ Rectangle** add one by dragging on the pattern;
-  **+ Polygon** by clicking its corners, closed by clicking the first corner again or
-  double-clicking. **BF** and **HAADF** are placed from the mean pattern's bright disc when the
-  file has been read (ADF if HAADF would reach past the pattern); the image stays the sum until
-  you choose one. Set aside: an unnamed disc and ring called Disc and Ring, which confused. The list picks the detector that makes the image (clicking its rim on the pattern does
-  too), and × deletes one.
-  - **BF**, **ABF**, **ADF** and **HAADF** place a ready-made ring on the bright disc, whose edge
-    is the probe's convergence semi-angle (α) whatever the camera length: BF 0 to α (the whole
-    disc), ABF α/2 to α, ADF 1.2 α to 3 α (just clear of the disc's soft edge) and HAADF 3 α to
-    6 α. A ring reaching past the pattern's farthest corner is cut there; past its nearest edge,
-    the camera's edges cut it. Each button's tip gives its range, and the list shows each
-    detector's range, in mrad once the convergence angle is known (**Convergence**, below them:
-    from the microscope's file, or typed once), else in pattern pixels. Drag them afterwards like
-    any detector; pressing the button again puts it back.
+- **Detectors:** one detector to a box; a second is a second box.
+  - **Sum** is each pattern's total. **BF**, **ABF**, **ADF** and **HAADF** place a ready-made
+    ring on the bright disc when the file has been read (ADF if HAADF would reach past the
+    pattern). **Disc**, **Ring** and **Rectangle** arm a tool: drag on the pattern to draw one;
+    **Polygon** by clicking its corners, closed by clicking the first corner again or
+    double-clicking. A ready-made detector placed on a different scan sits on that scan's disc.
+  - **BF**, **ABF**, **ADF** and **HAADF** are rings whose edge is the probe's convergence
+    semi-angle (α) whatever the camera length: BF 0 to α (the whole disc), ABF α/2 to α, ADF 1.2 α
+    to 3 α (just clear of the disc's soft edge) and HAADF 3 α to 6 α. A ring reaching past the
+    pattern's farthest corner is cut there; past its nearest edge, the camera's edges cut it. The
+    detector's label gives its range, in mrad once the convergence angle is known, else in
+    pattern pixels.
   - Drag a detector's outer or inner rim to resize it, a rectangle's or polygon's corner to
-    reshape it, and the inside of the one making the image to move it. Elsewhere, a press on the
-    pattern picks pixels (above), so a ring's hole and the inside of a detector not in use pick
-    pixels too. Right-click a rim, or the inside of the one in use, to delete it.
-  - The image follows while you drag, even on a large scan: each move only adds and takes away
-    the pattern pixels the detector gains and loses.
+    reshape it, and its inside to move it. Dragging a ready-made detector makes it a Disc (BF) or
+    a Ring with the shape it had. Each move is a change of the box's settings: the image follows
+    while you drag, even on a large scan, and the whole drag is one step of Undo.
   - **Centre of mass:** **x**, **y**, **Size** or **Integrated** show the centre of mass of each
     pattern over the chosen detector's area (the whole pattern while the sum is shown), in
-    pattern pixels from its mean. It follows the detector while it is dragged. The turn between the pattern's axes and the scan's (and
+    pattern pixels from its mean. The turn between the pattern's axes and the scan's (and
     whether they are mirrored) is found as the one that leaves the field with the least curl;
     it can be set by hand, and **Auto** finds it again. A turn and the same turn plus 180° look
     alike but make an integrated image of opposite sign. **Integrated** (iCoM) is the phase whose
@@ -571,7 +580,7 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
   full size when those are binned (above). The
   components appear in a strip under the panes that scrolls left and right: each one's pattern,
   number and share (of the variance for PCA, of the counts for NMF). Click one to show its map
-  as the scan image and its pattern on the pattern pane; choosing a detector goes back. PCA's
+  as the scan image and its pattern on the pattern pane. PCA's
   patterns are grey at zero, lighter where positive and darker where negative; NMF's go from
   black at their lowest to white.
   - The large sums run on the graphics card when there is one (its name is shown with the
@@ -614,10 +623,6 @@ The 4D menus are on the tools bar, where the image filters' menus are for an ord
     Merlin Quad's chips meet and the pixels are wider; its width is how many pixels either side
     of the middle (1: the two middle rows and columns). On by itself for a Merlin Quad's MIB
     file, which has no mask.
-  - **Image filters on the virtual image:** shows the image filters' menus and list again, and
-    runs them on the scan image. Off at first, so filters carried over from the last image
-    don't change a 4D image unseen.
-
   Centring and binning make a new copy of the held patterns in the background (a second or two
   for a 17 GB scan), so the file takes about twice the memory while they are on; Stop puts the
   setting back. Changing any 4D filter stops a PCA, NMF, SSB or Guess that is running, as it

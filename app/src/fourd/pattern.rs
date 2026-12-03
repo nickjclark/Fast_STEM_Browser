@@ -623,6 +623,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dragging_a_detector_moves_or_reshapes_it() {
+        let ring = DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 30.0 };
+        // The outer rim goes where the pointer is, the inner one keeps clear of it.
+        let (out, part) = dragged(&ring, Part::Outer, [50.0 + 40.0, 50.0]);
+        assert_eq!(out, DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 40.0 });
+        assert_eq!(part, Part::Outer);
+        let (inner, _) = dragged(&ring, Part::Inner, [50.0 + 45.0, 50.0]);
+        assert_eq!(inner, DetShape::Ring { c: [50.0, 50.0], r0: 29.5, r1: 30.0 });
+        // The whole detector moves by how far the pointer has moved since the last frame.
+        let (moved, part) = dragged(&ring, Part::Move([60.0, 60.0]), [63.0, 58.0]);
+        assert_eq!(moved, DetShape::Ring { c: [53.0, 48.0], r0: 10.0, r1: 30.0 });
+        assert_eq!(part, Part::Move([63.0, 58.0]));
+        // A rectangle's corner.
+        let rect = DetShape::Region(RegionKind::Rect, vec![[10.0, 10.0], [20.0, 20.0]]);
+        let (r, _) = dragged(&rect, Part::Handle(2), [30.0, 40.0]);
+        assert_ne!(r, rect);
+        // A drawn detector is the settings of a virtual detector, and back.
+        for shape in [ring, rect] {
+            let (choice, pts) = VirtualDetector::settings_of(&shape);
+            assert_eq!(VirtualDetector::drawn(choice, &pts), Some(shape));
+        }
+    }
+
+    #[test]
     fn a_pattern_is_coloured_between_its_black_and_white() {
         // 1000 pixels 0 to 999: the automatic white is the 99.9th percentile, 998.
         let pat: Vec<f32> = (0..1000).map(|v| v as f32).collect();

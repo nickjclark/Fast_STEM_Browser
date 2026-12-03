@@ -284,7 +284,6 @@ impl App {
 mod tests {
     use super::detectors::pattern_cells;
     use super::scan::scan_cells;
-    use super::*;
     use super::detectors::{DetShape, RegionKind};
     use eframe::egui::Vec2;
 

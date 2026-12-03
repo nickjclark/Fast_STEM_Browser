@@ -779,6 +779,61 @@ mod tests {
     }
 
     #[test]
+    fn the_scan_s_pane_follows_the_box_that_reads_it_and_a_convergence_typed_makes_the_scan_afresh() {
+        use fsb_engine::graph::DataKind;
+        let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
+        let src = source(0);
+        let k = (src.id.0, src.id.1);
+        let names = src.info.channels.clone();
+        p.know_channels(k.0, &names);
+        p.begin_list(k);
+        p.source = Some(src.clone());
+        let scan_shape = Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: None, det_step: None, convergence: None, kv: None, quad: false };
+        p.seconds.know_extras(k.0, vec![(OutputDef { key: "4D scan".into(), name: "4D scan".into(), kind: DataKind::FourD }, scan_shape)]);
+        assert!(p.scan_view().is_none() && p.scan_now().is_none());
+        assert!(p.pick_output(k, "4D scan", &names));
+        let detector = p.recipe(k.0).unwrap().graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.first_row_of() == Some(DataKind::FourD))).map(|n| n.id).unwrap();
+        // The pane is of the scan the picture leads back to, and the detector in hand is the one that makes it.
+        let view = p.scan_view().unwrap();
+        assert_eq!(view.tool, Some(detector));
+        assert_eq!(p.detectors_of(k.0, &view.scan).len(), 1);
+        let (id, params) = p.detector_in_hand(k.0, &view).unwrap();
+        assert_eq!(id, detector);
+        assert_eq!(fsb_engine::fourd::boxes::VirtualDetector::choice(&params), 0);
+        assert_eq!(p.scan_dims(), Some([8, 8]));
+        // The detector is selected: its settings bar is the virtual detector's own.
+        assert_eq!(p.bar_box(), Some((k.0, detector)));
+        // Its changes are steps of the whole graph's history, though the file is not a graph.
+        assert!(!p.is_graph(k.0) && p.graph_history(k.0));
+        // A convergence typed is the scan's, and the picture is asked for again.
+        p.set_convergence(21.5);
+        let a = p.asking(&src).unwrap();
+        let conv = |a: &Asking| a.shapes().iter().find_map(|s| if let Shape::FourD { convergence, .. } = &s.2 { *convergence } else { None });
+        assert_eq!(conv(&a), Some(21.5));
+        assert_ne!(a.file.version, src.version);
+        assert!(p.dirty);
+    }
+
+    #[test]
+    fn a_scan_still_being_read_shows_what_has_been_added_up_so_far_as_the_rough_picture() {
+        use fsb_engine::graph::{Part, Reading, Values};
+        use std::sync::Arc;
+        let src = source(0);
+        let info = Arc::new(ImageInfo { w: 4, h: 3, ..Default::default() });
+        let totals = Image { data: (0..12).map(|v| v as f32).collect::<Vec<f32>>().into(), w: 4, h: 3, frames: 1, part: Part::whole(4, 3, 1), info, values: Values::counts() };
+        let node = BoxId(7);
+        let reading = Reading { node, file: FileId { key: 1, path: PathBuf::new(), version: 0 }, output: "4D scan".into(), frac: 0.5, what: "Reading patterns".into(), totals: Some(totals) };
+        let shown = |picture| Shown { picture, ask: 0, key: 1, full: false, data: Err(Absent::Working), stats: None, cached: false, work_ms: 0.0 };
+        let results = |reading: Vec<Reading>| Results { content: 5, shown: vec![shown(0), shown(1)], boxes: Vec::new(), reading, ms: 0.0, at: Instant::now() };
+        let sent = Sent { content: 5, plain: 5, src, rows: Vec::new(), probe: None };
+        let got = arrived(&sent, results(vec![reading])).unwrap();
+        assert!(!got.full && got.data.is_none() && got.reading.len() == 1);
+        assert_eq!((got.plane.w, got.plane.h, got.plane.data.to_vec()[11]), (4, 3, 11.0));
+        // Nothing read so far: nothing to show.
+        assert!(arrived(&sent, results(Vec::new())).is_none());
+    }
+
+    #[test]
     fn a_file_s_recipe_asked_as_it_is_gives_what_its_channel_s_list_gives() {
         let mut p = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
         let src = source(2);
