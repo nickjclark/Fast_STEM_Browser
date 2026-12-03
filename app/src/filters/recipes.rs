@@ -380,7 +380,12 @@ impl LayerPanel {
         let Some((r, end)) = self.end(k) else { return Vec::new() };
         let g = r.graph();
         let route = g.route(end);
-        let mut out: Vec<(String, OutRef)> = route.start.iter().map(|s| ("Original".to_string(), s.clone())).collect();
+        // The line's start is the file's own image, or the box it starts at.
+        let start_name = |s: &OutRef| match g.node(s.node).map(|n| &n.what) {
+            Some(What::Box(def)) => def.name().to_string(),
+            _ => "Original".to_string(),
+        };
+        let mut out: Vec<(String, OutRef)> = route.start.iter().map(|s| (start_name(s), s.clone())).collect();
         for row in route.rows.iter().take_while(|row| row.node != BoxId(id)) {
             let Some(n) = g.node(row.node) else { continue };
             let What::Box(def) = &n.what else { continue };
@@ -728,8 +733,13 @@ impl LayerPanel {
         }
     }
 
-    /// The Graph face is the one drawn for the image on screen.
+    /// The canvas is on screen, in the Filters section or in its own window.
     pub(crate) fn graph_on_screen(&self) -> bool {
+        self.window_open && self.source.is_some() || self.graph_in_panel()
+    }
+
+    /// The Graph face is the one drawn in the Filters section for the image on screen.
+    pub(crate) fn graph_in_panel(&self) -> bool {
         self.source.as_ref().is_some_and(|s| self.graph_shown(s.id.0))
     }
 
@@ -738,10 +748,11 @@ impl LayerPanel {
         self.graph_face = !self.graph_face;
     }
 
-    /// The Graph face is the one drawn for a file: the switch says Graph, or its filters are a
-    /// graph.
+    /// The Graph face is the one drawn in the Filters section for a file: the switch says Graph,
+    /// or its filters are a graph. With the canvas in a window of its own the section holds the
+    /// list.
     pub(crate) fn graph_shown(&self, file: u64) -> bool {
-        self.graph_face || self.is_graph(file)
+        !self.window_open && (self.graph_face || self.is_graph(file))
     }
 
     /// The keys of the files whose filters are a graph this session, for the mark on their tiles.

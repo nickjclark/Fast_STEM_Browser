@@ -23,6 +23,7 @@ impl Dev {
 
 impl App {
     pub(crate) fn dev_input(&mut self, _: &mut egui::RawInput) {}
+    pub(crate) fn dev_start_layout(&mut self) {}
     pub(crate) fn dev_frame_start(&mut self, _: &egui::Context) {}
     pub(crate) fn dev_frame_end(&mut self, _: &egui::Context) {}
 }
@@ -47,7 +48,7 @@ pub(crate) mod args {
     const DEV_ONLY: &[&str] = &[
         "--bench", "--bench-4d", "--bench-layers", "--bench-graph", "--bench-pca", "--bench-video", "--scroll-speed", "--screenshot", "--layers",
         "--before", "--view", "--measure-demo", "--select", "--select-name", "--save-to", "--save-original", "--save-all",
-        "--offscreen", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
+        "--offscreen", "--graph-window", "--cache", "--clear-cache", "--uncached", "--open", "--recursive", "--list", "--light", "--cmap",
         "--columns", "--size", "--unpaced", "--graph", "--graph-demo", "--column",
     ];
 

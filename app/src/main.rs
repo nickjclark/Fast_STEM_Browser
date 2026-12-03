@@ -15,6 +15,7 @@ mod about;
 mod args;
 mod axis;
 mod browse;
+mod canvas_window;
 mod colours;
 mod column;
 mod commands;
@@ -155,6 +156,8 @@ struct App {
     arrows: ArrowsOn,
     /// Where each place the arrows can belong to is on screen this frame.
     arrow_areas: Vec<([f32; 4], ArrowsOn)>,
+    /// An arrow key was held on a setting in the canvas window in its last frame.
+    window_keys_held: bool,
     save: out::save_ui::SavePanel,
 }
 
@@ -234,6 +237,7 @@ impl App {
             layers: layer_panel,
             arrows: ArrowsOn::Images,
             arrow_areas: Vec::new(),
+            window_keys_held: false,
             save: Default::default(),
             args,
         };
@@ -241,6 +245,7 @@ impl App {
         if app.args.graph {
             app.apply_layout(layout::Layout::Graph);
         }
+        app.dev_start_layout();
         if let Some(p) = app.args.open.clone().or_else(|| app.args.paths.first().cloned()) {
             let ev = app.browser.load(p, None);
             app.browser_events(ev);
@@ -297,8 +302,16 @@ impl App {
                 Event::FileClicked => self.layers.deselect(),
                 Event::Selected { forward, same_file } => self.show_selected(forward, same_file),
                 Event::ReadAgain => self.request_loads(true),
-                Event::TileDragged { at } => self.layers.tile_over(&self.ctx, at),
-                Event::TileDropped { path, at, .. } => self.layers.tile_dropped(&self.ctx, path, at),
+                Event::TileDragged { at } => {
+                    if let Some(at) = self.canvas_point(at) {
+                        self.layers.tile_over(&self.ctx, at);
+                    }
+                }
+                Event::TileDropped { path, at, .. } => {
+                    if let Some(at) = self.canvas_point(at) {
+                        self.layers.tile_dropped(&self.ctx, path, at);
+                    }
+                }
                 Event::AddToGraph { path } => self.layers.add_file(&self.ctx, path, None),
                 Event::Cleared => {
                     self.shown = None;
@@ -481,7 +494,8 @@ impl App {
         }
     }
 
-    fn keys(&mut self, ctx: &egui::Context) {
+    /// The keys pressed in the window whose frame is running (`in_window`: the canvas window's).
+    fn keys(&mut self, ctx: &egui::Context, in_window: bool) {
         let ev = self.browser.nav_keys(ctx);
         self.browser_events(ev);
         self.shortcut_keys(ctx);
@@ -528,7 +542,11 @@ impl App {
         // Left or Right held on a setting: previews while it repeats, the full result once let go.
         let nudges = |a| matches!(route(a, false, on, video.is_some()), Action::NudgeLess(_) | Action::NudgeMore(_));
         let held = ctx.input(|i| (i.key_down(Key::ArrowLeft) && nudges(Arrow::Left)) || (i.key_down(Key::ArrowRight) && nudges(Arrow::Right)));
-        self.layers.nudge_held(held);
+        // Held in the canvas window: the main window's frame, which has no key, doesn't let go.
+        self.layers.nudge_held(held || (!in_window && self.window_keys_held));
+        if in_window {
+            self.window_keys_held = held;
+        }
         let (home, end, pd, pu) = ctx.input(|i| (i.key_pressed(Key::Home), i.key_pressed(Key::End), i.key_pressed(Key::PageDown), i.key_pressed(Key::PageUp)));
         let pressed = ctx.input(|i| {
             [(Key::ArrowLeft, Arrow::Left), (Key::ArrowRight, Arrow::Right), (Key::ArrowUp, Arrow::Up), (Key::ArrowDown, Arrow::Down)].into_iter().find(|(k, _)| i.key_pressed(*k)).map(|(_, a)| a)
@@ -686,6 +704,9 @@ impl App {
             ui.menu_button("View", |ui| {
                 self.item(ui, C::LayoutBrowse);
                 self.item(ui, C::LayoutGraph);
+                if cfg!(target_os = "windows") {
+                    self.item(ui, C::LayoutGraphWindow);
+                }
             });
             if !self.filters_hidden() {
                 let filters = ui.menu_button("Filters", |ui| {
@@ -792,8 +813,11 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.dev_input(raw);
-        self.pic.picker.take_keys(raw);
+        // The scripted runs and the colour picker's keys belong to the main window only.
+        if raw.viewport_id == egui::ViewportId::ROOT {
+            self.dev_input(raw);
+            self.pic.picker.take_keys(raw);
+        }
     }
 
     fn on_exit(&mut self) {
@@ -829,7 +853,7 @@ impl eframe::App for App {
         };
         self.poll_background();
         tick(0);
-        self.keys(&ctx);
+        self.keys(&ctx, false);
         let ev = self.browser.nav_step(&ctx);
         self.browser_events(ev);
         self.fourd_step(&ctx);
@@ -848,6 +872,7 @@ impl eframe::App for App {
         self.figure_window(&ctx);
         self.video_out_window(&ctx);
         self.settings_window(&ctx);
+        self.canvas_window(&ctx);
         self.layer_tools_step(&ctx);
         self.prefs_step();
         tick(3);

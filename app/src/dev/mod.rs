@@ -99,6 +99,17 @@ impl App {
         self.bench_step(ctx);
     }
 
+    /// At the start: the canvas window (`--graph-window`), drawn inside the main window when a
+    /// picture of the screen is to be saved.
+    pub(crate) fn dev_start_layout(&mut self) {
+        if self.args.dev.shot.is_some() {
+            self.ctx.set_embed_viewports(true);
+        }
+        if self.args.dev.graph_window {
+            self.apply_layout(crate::layout::Layout::GraphWindow);
+        }
+    }
+
     /// At the end of each frame, once everything is drawn: the screenshot and the other checks.
     pub(crate) fn dev_frame_end(&mut self, ctx: &egui::Context) {
         self.shot_step(ctx);

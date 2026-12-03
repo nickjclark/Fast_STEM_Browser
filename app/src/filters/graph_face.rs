@@ -64,6 +64,24 @@ pub(super) fn channel_clicked(g: &Graph, keys: &[String], out: &OutRef) -> Optio
 }
 
 impl super::LayerPanel {
+    /// The image on screen: its file's key and channel, and the file's name.
+    pub(crate) fn image_on_screen(&self) -> Option<((u64, usize), String)> {
+        let s = self.source.as_ref()?;
+        Some(((s.id.0, s.id.1), s.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())))
+    }
+
+    /// The canvas goes to a window of its own, or comes back to the panel. What was being dragged on
+    /// it is dropped, and a setting being dragged ends where it is.
+    pub(crate) fn set_window(&mut self, open: bool) {
+        if self.window_open == open {
+            return;
+        }
+        self.window_open = open;
+        self.window_embedded = false;
+        self.canvas.drop_drag();
+        self.released = true;
+    }
+
     /// A wire is in hand on the canvas: Esc drops it.
     pub(crate) fn wire_in_hand(&self) -> bool {
         self.canvas.wire_in_hand()
@@ -88,7 +106,7 @@ impl super::LayerPanel {
 impl App {
     /// Draws the canvas for the image `k` on screen in `rect`, and makes what was done on it to
     /// the file's graph.
-    pub(super) fn layer_graph(&mut self, ui: &mut egui::Ui, k: (u64, usize), rect: Rect) {
+    pub(crate) fn layer_graph(&mut self, ui: &mut egui::Ui, k: (u64, usize), rect: Rect) {
         let file = k.0;
         let Some(src) = self.layers.source.clone() else { return };
         let Some(a) = self.layers.asking(&src) else { return };
@@ -109,7 +127,7 @@ impl App {
         let also: Vec<BoxId> = self.layers.group().iter().map(|x| BoxId(*x)).filter(|b| !selected.contains(b)).collect();
         let second = self.layers.second.clone();
         let name = src.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        self.layers.canvas_seen = ui.ctx().cumulative_frame_nr();
+        self.layers.canvas_seen = super::frame_nr(ui.ctx());
         // The small pictures the canvas wants: asked for again when they change.
         let wanted = self.layers.small_wanted(&a);
         if wanted != self.layers.small_seen {
@@ -125,7 +143,7 @@ impl App {
                 return;
             };
             let summary = |id: BoxId| self.box_summary(file, id, &shapes);
-            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map };
+            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map, window: cfg!(target_os = "windows").then_some(self.layers.window_open) };
             canvas.show(ui, &input, rect)
         };
         self.layers.canvas = canvas;
@@ -183,7 +201,7 @@ impl App {
     }
 
     /// A box's settings in a few words, for the tooltip of its title.
-    fn box_summary(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> String {
+    pub(super) fn box_summary(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> String {
         let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return String::new() };
         let Some((node, What::Box(def))) = g.node(id).map(|n| (n, &n.what)) else { return String::new() };
         def.summary(&node.v, &feeds_of(g, shapes, id, def))
@@ -308,6 +326,13 @@ impl App {
                 let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id.0).collect();
                 self.layers.set_selection(left);
                 self.layers.dirty = true;
+            }
+            CanvasEvent::Window => {
+                if self.layers.window_open {
+                    self.dock_canvas();
+                } else {
+                    self.apply_layout(crate::layout::Layout::GraphWindow);
+                }
             }
             CanvasEvent::Tidy => {
                 self.tidy(file, shapes);

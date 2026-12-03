@@ -26,7 +26,7 @@ impl App {
             ui.painter().line_segment([area.left_top() - Vec2::new(4.0, 0.0), area.left_bottom() - Vec2::new(4.0, 0.0)], Stroke::new(2.0, p.accent));
         }
         // On the canvas, empty space is the canvas's: a click there leaves the selection alone.
-        let on_canvas = self.layers.graph_on_screen();
+        let on_canvas = self.layers.graph_in_panel();
         if empty.clicked() && !on_canvas {
             let inside = empty.interact_pointer_pos().is_some_and(|q| self.layers.open_areas.iter().any(|r| r.contains(q)));
             if !inside {

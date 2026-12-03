@@ -20,6 +20,9 @@ pub(crate) struct DevArgs {
     pub(crate) bench_layers: Option<PathBuf>,
     /// Test run: wiring on the Graph face, played in with pointer and key events.
     pub(crate) bench_graph: Option<PathBuf>,
+    /// Test switch: the canvas in a window of its own from the start. With `--screenshot` the window
+    /// is drawn inside the main window, which is the only way to save a picture of it.
+    pub(crate) graph_window: bool,
     /// Test switch: a fixed graph (`mix`, `bands` or `branches`) put on the first image shown.
     pub(crate) graph_demo: Option<String>,
     pub(crate) bench_video: Option<PathBuf>,
@@ -89,6 +92,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--colour-demo" => d.colour_demo = true,
         "--bench-layers" => d.bench_layers = path(),
         "--bench-graph" => d.bench_graph = path(),
+        "--graph-window" => d.graph_window = true,
         "--graph-demo" => d.graph_demo = Some(next.to_string()),
         "--bench-video" => d.bench_video = path(),
         "--bench-pca" => d.bench_pca = path(),
@@ -101,7 +105,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
     }
     let takes_value = !matches!(
         opt,
-        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--colour-demo" | "--save-original" | "--save-all" | "--unpaced"
+        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--colour-demo" | "--save-original" | "--save-all" | "--unpaced" | "--graph-window"
     );
     Ok(Some(usize::from(takes_value)))
 }

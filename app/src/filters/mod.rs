@@ -90,6 +90,12 @@ pub(crate) const CANVAS_MIN: f32 = 240.0;
 /// A box's size (`Node::size`) when it is opened out to hold its settings.
 pub(crate) const OPEN: u8 = 2;
 
+/// The number of the main window's frame: what the canvas and the browser date what they saw by,
+/// the same in either window.
+pub(crate) fn frame_nr(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
+}
+
 /// The Original row at the bottom of the list: the file's own image. Layer ids start at 1.
 pub const ORIGINAL: u64 = 0;
 
@@ -190,6 +196,10 @@ pub struct LayerPanel {
     /// The switch at the top of the Filters section says Graph, not List. One choice for the
     /// program: a file whose filters are a graph shows as Graph whatever it says.
     pub(crate) graph_face: bool,
+    /// The canvas is in a window of its own: the Filters section holds the list.
+    pub(crate) window_open: bool,
+    /// The canvas window is drawn inside the main window (a saved picture of it).
+    pub(crate) window_embedded: bool,
     /// The graph's boxes and wires on the canvas: its pan and zoom for each file, the order the
     /// boxes are drawn in, and a box being dragged.
     canvas: canvas::Canvas,
@@ -295,6 +305,8 @@ impl LayerPanel {
             opens: None,
             follow: follow::Follow::new(),
             graph_face: args.graph,
+            window_open: false,
+            window_embedded: false,
             canvas: Default::default(),
             tidied: false,
             canvas_seen: 0,
@@ -508,7 +520,8 @@ impl LayerPanel {
             self.several.clear();
             // A layer just selected opens its row, and on the view that suits it.
             if changed {
-                // On the canvas a click picks a box without opening it out.
+                // On the canvas, in the panel or its own window, a click picks a box without
+                // opening it out.
                 if !self.graph_on_screen() {
                     self.open_here(*one);
                 }
