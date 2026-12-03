@@ -103,6 +103,10 @@ impl App {
     }
 
     pub(crate) fn layers_step(&mut self, ctx: &egui::Context) {
+        #[cfg(feature = "dev")]
+        if self.args.dev.actual_pixels && self.pic.im.fit && self.pic.im.center != egui::Vec2::ZERO {
+            self.pic.im.actual_pixels(ctx.pixels_per_point());
+        }
         self.layers.second_step(ctx);
         let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel);
         let Some(s) = shown else {

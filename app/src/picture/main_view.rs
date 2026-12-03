@@ -456,7 +456,7 @@ impl App {
         pane::paint_part(ui, rect, slot, s, u, overlay, primary, hide_base);
         if in_colour {
             let painter = ui.painter_at(rect);
-            for (part, id) in self.layers.colour.textures(ui.ctx(), self.pic.gpu.max_side as usize) {
+            for (part, id) in self.layers.colour.textures(ui.ctx(), self.pic.gpu.max_side as usize, zoom * ppp) {
                 painter.image(id, crate::picture::colour::screen_rect(part, origin, zoom), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
         }

@@ -120,7 +120,8 @@ that use these options need `Start-Process -Wait`.
 | `--recursive` | Include subfolders (same as the "Subfolders" tick box) |
 | `--list` | List view instead of the thumbnail grid |
 | `--graph` | Start in the Graph layout (browser folded, right column half the window, Filters on Graph) |
-| `--graph-demo NAME` | Put a fixed graph on the first image shown: `mix` (its first two channels into a Mix), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, all into a Mix that adds them as they are) or `branches` (a Gaussian, a Median and a Wiener filter, each off the channel) |
+| `--graph-demo NAME` | Put a fixed graph on the first image shown: `mix` (its first two channels into a Mix), `overlay` (its first channel twice into an Overlay, white and red), `bands` (the FFT filter's Low, Band and High, a Gaussian on High, all into a Mix that adds them as they are) or `branches` (a Gaussian, a Median and a Wiener filter, each off the channel) |
+| `--actual-pixels` | Start with one image pixel to one screen pixel instead of fitted |
 | `--column N` | The right column's width when the window opens, in points |
 | `--light` | Light theme |
 | `--cmap ember` | The image's colour map, by name. Add `_r` to reverse it (`ember_r`). The default is torch |

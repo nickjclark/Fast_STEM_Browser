@@ -289,7 +289,7 @@ impl App {
     }
 
     /// Write a colour picture's bytes on a background thread.
-    fn start_colour(&mut self, pic: Arc<fsb_engine::graph::Rgba>, kind: Kind, path: PathBuf, if_exists: IfExists) {
+    pub(super) fn start_colour(&mut self, pic: Arc<fsb_engine::graph::Rgba>, kind: Kind, path: PathBuf, if_exists: IfExists) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let status: Status = Arc::new(Mutex::new((0.0, "Writing".to_string())));
         let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |_| {

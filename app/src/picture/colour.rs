@@ -12,8 +12,9 @@ use fsb_engine::graph::Rgba;
 pub struct ColourShown {
     full: Option<Arc<Rgba>>,
     quick: Option<Arc<Rgba>>,
-    /// The texture of each, with the picture it was made from.
-    tex: [Option<(Arc<Rgba>, egui::TextureHandle)>; 2],
+    /// The texture of each, with the picture it was made from, how much it is shrunk and whether
+    /// it is smoothed.
+    tex: [Option<(Arc<Rgba>, (usize, bool), egui::TextureHandle)>; 2],
 }
 
 impl ColourShown {
@@ -55,25 +56,29 @@ impl ColourShown {
     }
 
     /// The pictures to draw, finished first: each with the part of the whole picture it covers, in
-    /// full-size pixels, and its texture. A picture wider than the card's texture is drawn from a
-    /// shrunk copy.
-    pub fn textures(&mut self, ctx: &egui::Context, max_side: usize) -> Vec<([usize; 4], egui::TextureId)> {
+    /// full-size pixels, and its texture. `scale` is screen pixels to an image pixel. From one to
+    /// one up each pixel is drawn as it is; smaller than that the picture is drawn from a copy
+    /// shrunk by whole numbers and smoothed, and one wider than the card's texture is shrunk to fit.
+    pub fn textures(&mut self, ctx: &egui::Context, max_side: usize, scale: f32) -> Vec<([usize; 4], egui::TextureId)> {
         let mut out = Vec::new();
         for (slot, c) in [self.full.clone(), self.quick.clone()].into_iter().enumerate() {
             let Some(c) = c else {
                 self.tex[slot] = None;
                 continue;
             };
-            if self.tex[slot].as_ref().is_none_or(|t| !Arc::ptr_eq(&t.0, &c)) {
-                let side = c.w.max(c.h);
-                let k = side.div_ceil(max_side.max(1));
+            let zoomed_out = scale < 0.99;
+            let shrink = if zoomed_out { (1.0 / scale.max(1e-6)).floor() as usize } else { 1 };
+            let k = shrink.max(c.w.max(c.h).div_ceil(max_side.max(1))).max(1);
+            let smooth = zoomed_out || c.part.step > 1;
+            if self.tex[slot].as_ref().is_none_or(|t| !Arc::ptr_eq(&t.0, &c) || t.1 != (k, smooth)) {
                 let shrunk = (k >= 2).then(|| c.reduced(k));
                 let src = shrunk.as_ref().unwrap_or(&c);
                 let image = egui::ColorImage::from_rgba_unmultiplied([src.w, src.h], &src.px);
-                let options = egui::TextureOptions { magnification: if c.part.step > 1 { egui::TextureFilter::Linear } else { egui::TextureFilter::Nearest }, minification: egui::TextureFilter::Linear, ..egui::TextureOptions::LINEAR };
-                self.tex[slot] = Some((c.clone(), ctx.load_texture(format!("colour picture {slot}"), image, options)));
+                let filter = if smooth { egui::TextureFilter::Linear } else { egui::TextureFilter::Nearest };
+                let options = egui::TextureOptions { magnification: filter, minification: filter, ..egui::TextureOptions::LINEAR };
+                self.tex[slot] = Some((c.clone(), (k, smooth), ctx.load_texture(format!("colour picture {slot}"), image, options)));
             }
-            if let Some((c, t)) = &self.tex[slot] {
+            if let Some((c, _, t)) = &self.tex[slot] {
                 out.push((c.part.rect, t.id()));
             }
         }
@@ -84,4 +89,51 @@ impl ColourShown {
 /// Where a part of the picture, in full-size pixels, is on screen.
 pub fn screen_rect(part: [usize; 4], origin: egui::Pos2, zoom: f32) -> Rect {
     Rect::from_min_max(origin + egui::vec2(part[0] as f32, part[1] as f32) * zoom, origin + egui::vec2(part[2] as f32, part[3] as f32) * zoom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fsb_engine::graph::Part;
+    use fsb_engine::layers::ImageInfo;
+
+    fn picture(w: usize, h: usize, part: Part, f: impl Fn(usize, usize) -> [u8; 3]) -> Arc<Rgba> {
+        let px = (0..w * h).flat_map(|at| {
+            let [r, g, b] = f(at % w, at / w);
+            [r, g, b, 255]
+        });
+        Arc::new(Rgba::new(w, h, px.collect(), part, Arc::new(ImageInfo { w: 8, h: 8, ..Default::default() })))
+    }
+
+    #[test]
+    fn a_finished_picture_replaces_the_quick_one_and_a_grey_result_clears_both() {
+        let mut s = ColourShown::default();
+        assert!(!s.is_shown());
+        let quick = picture(2, 2, Part { rect: [0, 0, 8, 8], step: 4 }, |_, _| [1, 2, 3]);
+        let full = picture(8, 8, Part::whole(8, 8, 1), |x, y| [x as u8, y as u8, 9]);
+        s.take(Some(quick), false);
+        assert!(s.is_shown() && s.finished().is_none());
+        // The quick picture's pixel stands for a block of four each way.
+        assert_eq!(s.rgb_at(7, 7), Some([1, 2, 3]));
+        s.take(Some(full), true);
+        assert!(s.finished().is_some());
+        assert_eq!(s.rgb_at(5, 6), Some([5, 6, 9]));
+        assert_eq!(s.rgb_at(8, 0), None);
+        s.take(None, true);
+        assert!(!s.is_shown() && s.rgb_at(0, 0).is_none());
+    }
+
+    #[test]
+    fn a_quick_picture_of_a_part_gives_its_bytes_there_and_the_finished_ones_elsewhere() {
+        let mut s = ColourShown::default();
+        s.take(Some(picture(8, 8, Part::whole(8, 8, 1), |_, _| [10, 10, 10])), true);
+        s.take(Some(picture(2, 2, Part { rect: [4, 4, 6, 6], step: 1 }, |_, _| [200, 0, 0])), false);
+        assert_eq!((s.rgb_at(4, 5), s.rgb_at(3, 5), s.rgb_at(6, 5)), (Some([200, 0, 0]), Some([10, 10, 10]), Some([10, 10, 10])));
+    }
+
+    #[test]
+    fn a_part_is_where_its_full_size_pixels_are_on_screen() {
+        let r = screen_rect([4, 2, 8, 6], egui::pos2(100.0, 50.0), 2.0);
+        assert_eq!((r.min, r.max), (egui::pos2(108.0, 54.0), egui::pos2(116.0, 62.0)));
+    }
 }

@@ -73,7 +73,7 @@ fn reduced_level(req: &Req, p: &Picture, plan: &Plan, walk: &mut Walk) -> (Optio
     let one_size = || {
         let mut first: Option<(usize, usize, Option<f64>)> = None;
         plan.all.iter().all(|o| match req.shape(o) {
-            Some(Shape::Image { info, .. }) => *first.get_or_insert((info.w, info.h, info.scale)) == (info.w, info.h, info.scale),
+            Some(Shape::Image { info, .. } | Shape::Colour { info }) => *first.get_or_insert((info.w, info.h, info.scale)) == (info.w, info.h, info.scale),
             _ => false,
         })
     };

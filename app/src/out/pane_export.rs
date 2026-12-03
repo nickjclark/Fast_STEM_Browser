@@ -1052,6 +1052,18 @@ impl App {
             self.save.say(STILL_WORKING.to_string());
             return;
         }
+        // A colour picture is copied as it is, not drawn again from its brightness.
+        if matches!(wanted, Wanted::CopyImage) && self.layers.colour_picture() {
+            let text = match self.layers.colour.finished() {
+                Some(c) => match crate::out::save_ui::set_clipboard(c.w, c.h, c.px.clone()) {
+                    Ok(()) => "Image copied to the clipboard".to_string(),
+                    Err(e) => e,
+                },
+                None => "Not finished".to_string(),
+            };
+            self.save.say(text);
+            return;
+        }
         let source = self.shown.as_ref().map(|s| s.path.clone()).unwrap_or_default();
         let result = match wanted {
             Wanted::CopyFft(w) | Wanted::ExportFft(w) => self.panel_of(Part::Fft(w)).map(|mut p| {
