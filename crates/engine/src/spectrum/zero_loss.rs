@@ -2,10 +2,15 @@
 //!
 //! For each spectrum, as counts (`raw * scale + offset` when the file gives them, else the raw
 //! values less the median of the lowest tenth of them): the highest channel within -50 to 50 eV;
-//! the peak's place to a fraction of a channel as the centre of mass of what stands above half
-//! the maximum around it (each count less that half, so that the cut at half the maximum does
-//! not pull the place towards the side with the nearer sample); its width as the distance between the two half-maximum crossings, each
-//! found by a straight line between two channels.
+//! the peak's place; its width as the distance between the two half-maximum crossings, each found
+//! by a straight line between two channels.
+//!
+//! The place is the highest channel's energy ([`Place::Channel`]). Two ways to a fraction of a
+//! channel were tried against HyperSpy's `align_zero_loss_peak` on a real low-loss file, whose
+//! peak is 2.5 channels wide (0.61 eV a channel): the centre of mass of what stands above half
+//! the maximum ([`Place::Mass`]) and a parabola through the top three channels
+//! ([`Place::Parabola`]). Neither came within 0.1 channel of it at the 99th percentile (0.22 and
+//! 0.24 channels), so they are set aside: they are kept here, and `PLACE` chooses.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16,6 +21,20 @@ use super::{Control, EelsSignal, Result, SpectrumError as E};
 
 /// How far from 0 eV the peak is looked for, in eV.
 pub const SEARCH: f64 = 50.0;
+
+/// Where in a spectrum the peak is said to sit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The highest channel.
+    Channel,
+    /// A parabola through the highest channel and its two neighbours.
+    Parabola,
+    /// The centre of mass of what stands above half the maximum around the highest channel.
+    Mass,
+}
+
+/// What the maps' Shift is.
+pub const PLACE: Place = Place::Channel;
 
 /// The zero-loss peak at every pixel, scan row after scan row.
 pub struct ZeroLoss {
@@ -34,12 +53,26 @@ pub struct Peak {
     /// The highest channel.
     pub top: usize,
     /// The centre of mass of what stands above half the maximum around it.
-    pub centre: f64,
+    pub mass: f64,
+    /// The top of a parabola through it and its two neighbours.
+    pub parabola: f64,
     /// The width at half the maximum; NaN when a crossing is outside the range searched.
     pub width: f64,
 }
 
-/// The peak of one spectrum of counts within the channels `from..to`. None when the spectrum has
+impl Peak {
+    /// The peak's place in channels as `place` says.
+    pub fn at(&self, place: Place) -> f64 {
+        match place {
+            Place::Channel => self.top as f64,
+            Place::Parabola => self.parabola,
+            Place::Mass => self.mass,
+        }
+    }
+}
+
+/// The peak of one spectrum of counts within the channels `from..to` (places in whole-spectrum
+/// channels). None when the spectrum has
 /// no positive maximum there.
 pub fn peak_of(counts: &[f32], from: usize, to: usize) -> Option<Peak> {
     let range = counts.get(from..to)?;
@@ -73,7 +106,14 @@ pub fn peak_of(counts: &[f32], from: usize, to: usize) -> Option<Peak> {
     } else {
         f64::NAN
     };
-    Some(Peak { top: from + top, centre: from as f64 + moment / mass, width })
+    let parabola = if top > 0 && top + 1 < range.len() {
+        let (a, b, d) = (c(top - 1), c(top), c(top + 1));
+        let under = a - 2.0 * b + d;
+        if under < 0.0 { top as f64 + (0.5 * (a - d) / under).clamp(-0.5, 0.5) } else { top as f64 }
+    } else {
+        top as f64
+    };
+    Some(Peak { top: from + top, mass: from as f64 + moment / mass, parabola: from as f64 + parabola, width })
 }
 
 /// The channels within `SEARCH` of 0 eV.
@@ -125,7 +165,7 @@ pub fn zero_loss_full(signal: &EelsSignal, ctl: &Control) -> Result<ZeroLoss> {
                 to_counts(signal, &mut counts, &mut scratch);
                 match peak_of(&counts, range.start, range.end) {
                     Some(p) => {
-                        shift.push((offset + p.centre * dispersion) as f32);
+                        shift.push((offset + p.at(PLACE) * dispersion) as f32);
                         width.push((p.width * dispersion.abs()) as f32);
                         top.push(p.top as u32);
                     }

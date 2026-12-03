@@ -129,10 +129,24 @@ mod tests {
         let (shift, width) = images(ZeroLossPeak.run(&job, &mut |_: Made, _: Quality| {}));
         assert_eq!((shift.w, shift.h, shift.values.unit.as_str(), width.values.unit.as_str()), (8, 6, "eV", "eV"));
         for i in 0..48 {
+            // Shift is the highest channel's energy: on the axis, within half a channel of the peak.
             let want = -50.0 + at[i] * 0.5;
-            assert!((shift.data[i] as f64 - want).abs() <= 0.02 * 0.5, "shift {i}: {} for {want}", shift.data[i]);
+            let on_axis = (shift.data[i] as f64 + 50.0) / 0.5;
+            assert!((on_axis - on_axis.round()).abs() < 1e-4 && (shift.data[i] as f64 - want).abs() <= 0.25 + 1e-4, "shift {i}: {} for {want}", shift.data[i]);
             let w = fwhm[i] * 0.5;
             assert!((width.data[i] as f64 - w).abs() <= 0.02 * w, "width {i}: {} for {w}", width.data[i]);
+        }
+    }
+
+    #[test]
+    fn the_places_set_aside_find_a_fraction_of_a_channel() {
+        let (s, at, _) = cube();
+        for i in 0..48 {
+            let spectrum: Vec<f32> = s.spectrum(i % 8, i / 8).unwrap().iter().map(|&v| v as f32).collect();
+            let p = crate::spectrum::peak_of(&spectrum, 0, 200).unwrap();
+            assert!((p.at(crate::spectrum::Place::Parabola) - at[i]).abs() <= 0.02, "parabola {i}: {} for {}", p.parabola, at[i]);
+            assert!((p.at(crate::spectrum::Place::Mass) - at[i]).abs() <= 0.03, "mass {i}: {} for {}", p.mass, at[i]);
+            assert_eq!(p.at(crate::spectrum::Place::Channel), at[i].round());
         }
     }
 

@@ -26,7 +26,7 @@ fn main() {
     }
     let dir = Path::new(&args[0]);
     std::fs::create_dir_all(dir).unwrap();
-    let f = open(Path::new(&args[1])).unwrap();
+    let mut f = open(Path::new(&args[1])).unwrap();
     let low = f.signals.iter().find(|s| s.kind == LossKind::LowLoss).expect("a low-loss spectrum image");
     let t = Instant::now();
     let z = zero_loss_full(low, &Control::none()).unwrap();
@@ -36,15 +36,16 @@ fn main() {
     std::fs::write(dir.join("width.f32"), f32s(&z.width)).unwrap();
     std::fs::write(dir.join("top.u32"), z.top.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
     println!("{}: {}x{}x{}, zero-loss peak in {ms:.0} ms", low.title, low.nx, low.ny, low.ne);
+    let (lnx, lny) = (low.nx, low.ny);
     let mut manifest = json!({
         "low": {"title": low.title, "nx": low.nx, "ny": low.ny, "ne": low.ne, "offset": low.energy.offset, "dispersion": low.energy.dispersion,
                 "intensity_scale": low.acquisition.intensity_scale, "intensity_offset": low.acquisition.intensity_offset, "px": low.px.name()},
         "ms": ms,
     });
     if let Some(i) = f.signals.iter().position(|s| s.kind == LossKind::CoreLoss) {
-        let core = f.signals.into_iter().nth(i).unwrap();
-        if (core.nx, core.ny) == (low.nx, low.ny) {
-            let pixels: Vec<(usize, usize)> = (0..10).map(|k| ((low.nx - 1) * (k * 7 % 10) / 9, (low.ny - 1) * k / 9)).collect();
+        let core = f.signals.swap_remove(i);
+        if (core.nx, core.ny) == (lnx, lny) {
+            let pixels: Vec<(usize, usize)> = (0..10).map(|k| ((lnx - 1) * (k * 7 % 10) / 9, (lny - 1) * k / 9)).collect();
             let core = Arc::new(core);
             let by: Vec<f32> = z.shift.iter().map(|&e| if e.is_finite() { (e as f64 / core.energy.dispersion) as f32 } else { 0.0 }).collect();
             let shifted = core.shifted(by);
