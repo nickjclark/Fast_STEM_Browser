@@ -291,7 +291,7 @@ mod tests {
             .collect()
     }
 
-    /// What the session makes of a field: turned, its size, and its integral.
+    /// What the maths makes of a field: turned, its size, and its integral.
     fn by_hand(c: &com::Com, deg: f64, flip: bool) -> Vec<Vec<f32>> {
         let (x, y) = com::turned(&c.x, &c.y, deg, flip);
         let size = x.iter().zip(&y).map(|(a, b)| a.hypot(*b)).collect();

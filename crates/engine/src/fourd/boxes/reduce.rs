@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn the_maps_and_patterns_are_what_the_session_makes() {
+    fn the_maps_and_patterns_are_what_the_maths_makes() {
         let path = tiny_file("pca");
         let scan = read_scan(&path);
         let held = scan.held.clone();
