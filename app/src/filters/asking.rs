@@ -72,7 +72,7 @@ impl Asking {
     /// What a request for the list's end alone is identified by: the image and its switched-on
     /// rows, whatever is compared.
     pub(super) fn plain(&self) -> u64 {
-        *self.plain.get_or_init(|| graph::content_of(self.request(None, false, None, Vec::new())))
+        *self.plain.get_or_init(|| graph::content_of(self.request(None, false, None)))
     }
 
     /// What identifies the list's end on every frame of the file: the key of the background
@@ -99,12 +99,12 @@ impl Asking {
 
     /// A request for what the picture shows and, with `probe`, the image at the list's two points
     /// and their difference.
-    fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<&Probe>, small: Vec<(OutRef, usize, u32)>) -> Request {
+    fn request(&self, on_screen: Option<OnScreen>, settled: bool, probe: Option<&Probe>) -> Request {
         let mut asks = vec![Asked::Output(self.lead().clone())];
         if let Some(p) = probe {
             asks.extend([Asked::Output(p.before.clone()), Asked::Output(p.after.clone()), Asked::Difference(p.before.clone(), p.after.clone())]);
         }
-        Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures: vec![Picture { asks, frame: self.src.id.2, on_screen }], small, settled }
+        Request { graph: self.graph.clone(), files: self.files.clone(), following: Some(self.file.clone()), pictures: vec![Picture { asks, frame: self.src.id.2, on_screen }], settled }
     }
 
     /// What every output of the graph will be ([`Graph::shapes`]).
@@ -207,8 +207,6 @@ pub(crate) struct Arrived {
     pub passed_through: bool,
     /// Rows that could not run (they pass their input through), with the reason.
     pub errors: Vec<(u64, String)>,
-    /// The small pictures the canvas asked for, each with the name of the full result it is of.
-    pub small: Vec<(OutRef, u64, Image)>,
     /// What rows say about this result.
     pub notes: Vec<(u64, String)>,
     /// With a comparison: Before, After and their difference.
@@ -226,7 +224,6 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
             *place = Some(s);
         }
     }
-    let small = r.small;
     let [lead, before, after, residual] = shown;
     let lead = lead?;
     let (key, full, cached, work_ms) = (lead.key, lead.full, lead.cached, lead.work_ms);
@@ -255,7 +252,6 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
         work_ms,
         passed_through,
         errors,
-        small: Vec::new(),
         notes,
         compare,
     };
@@ -267,7 +263,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
             let (sorted, hist, hist_range) = display_stats(&plane.data, 1 << 18);
             let stats = graph::Stats { sorted, hist, hist_range, small: fsb_engine::loader::shrink4(&plane.data, plane.w, plane.h, 1) };
             let errors = on.first().map(|l| (l.id, m)).into_iter().collect();
-            return Some(Arrived { small, ..of(plane, src.info.clone(), [0, 0, src.info.w, src.info.h], 1, stats, errors, None) });
+            return Some(Arrived { ..of(plane, src.info.clone(), [0, 0, src.info.w, src.info.h], 1, stats, errors, None) });
         }
         _ => return None,
     };
@@ -280,7 +276,7 @@ pub(super) fn arrived(sent: &Sent, r: Results) -> Option<Arrived> {
     };
     let compare = sent.probe.clone().and_then(|probe| Some((probe, [Some(side(before)?), Some(side(after)?), side(residual)])));
     let errors = on.iter().filter(|l| !l.filter.slow()).filter_map(|l| state(l)?.error.clone().map(|m| (l.id, m))).chain(other_errors).collect();
-    Some(Arrived { small, ..of(i.frame(0), (*i.info).clone(), i.part.rect, i.part.step, lead.stats?, errors, compare) })
+    Some(Arrived { ..of(i.frame(0), (*i.info).clone(), i.part.rect, i.part.step, lead.stats?, errors, compare) })
 }
 
 /// Rotationally averaged power spectrum of a row's input.
@@ -402,14 +398,40 @@ impl LayerPanel {
     /// nothing is asked, if the channel has no list.
     pub(super) fn ask(&mut self, src: &Arc<Source>, settled: bool, probe: Option<Probe>) -> Option<u64> {
         let a = self.asking(src)?;
-        let small = if self.small_on { self.small_wanted(&a) } else { Vec::new() };
-        let content = self.engine.submit(a.request(self.view, settled, probe.as_ref(), small));
-        // The small pictures and the comparison are not part of what identifies the rows.
+        let content = self.engine.submit(a.request(self.view, settled, probe.as_ref()));
+        self.ask_small(&a);
+        // The comparison is not part of what identifies the rows.
         let plain = a.plain();
         self.sent.retain(|s| s.content != content);
         self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), rows: self.rows((src.id.0, src.id.1)), probe }));
         self.sent.truncate(SENT_KEPT);
         Some(plain)
+    }
+
+    /// Asks the engine, apart from the picture, for the small pictures the canvas wants; for none
+    /// when it was not drawn last frame or a file is being passed.
+    pub(super) fn ask_small(&mut self, a: &Asking) {
+        let small = if self.small_on { self.small_wanted(a) } else { Vec::new() };
+        if small.is_empty() {
+            self.stop_small();
+            return;
+        }
+        self.small_for = Some((a.src.id.0, a.src.version));
+        self.engine.submit_small(fsb_engine::graph::SmallRequest { graph: a.graph.clone(), files: a.files.clone(), following: Some(a.file.clone()), small });
+    }
+
+    /// Stops the small pictures, if any are being asked for.
+    pub(super) fn stop_small(&mut self) {
+        if self.small_for.take().is_some() {
+            self.engine.stop_small();
+        }
+    }
+
+    /// The small pictures made so far for the file they were asked for, if there are more than at
+    /// the last call.
+    pub(super) fn answer_small(&self) -> Option<(u64, Vec<(OutRef, u64, Image)>)> {
+        let made = self.engine.poll_small()?;
+        Some((self.small_for?.0, made))
     }
 
     /// The small pictures the canvas shows for the image on screen: one for each box that is drawn
@@ -642,7 +664,7 @@ mod tests {
         assert_eq!(r.plane.data.to_vec(), by_list(&src, &layers));
         assert!(r.errors.is_empty() && r.compare.is_none());
         assert_eq!(p.result_key(&src), Some(r.key));
-        assert_eq!(content, graph::content_of(p.asking(&src).unwrap().request(None, false, None, Vec::new())));
+        assert_eq!(content, graph::content_of(p.asking(&src).unwrap().request(None, false, None)));
         // With a comparison: after one switched-on row and after all three, and their difference.
         let a = p.asking(&src).unwrap();
         let probe = Probe { before: a.point(1).clone(), after: a.point(3).clone(), from_file: false };
@@ -897,7 +919,7 @@ mod tests {
             graph::BoxState { node: maths.node, error: Some("sizes differ".into()), note: Some("a note".into()), passed: false },
             graph::BoxState { node: BoxId(gaussian), error: None, note: Some("blurred".into()), passed: false },
         ];
-        let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes, reading: Vec::new(), ms: 0.0, at: Instant::now() };
+        let results = Results { content: 0, shown: vec![shown], boxes, reading: Vec::new(), ms: 0.0, at: Instant::now() };
         let got = arrived(&Sent { content: 0, plain: a.plain(), src: src.clone(), rows, probe: None }, results).unwrap();
         assert_eq!(got.errors, vec![(maths.node.0, "sizes differ".to_string())]);
         assert_eq!(got.notes, vec![(gaussian, "blurred".to_string()), (maths.node.0, "a note".to_string())]);
@@ -921,22 +943,21 @@ mod tests {
         // What is asked for does not change with a box moved.
         p.move_box(1, gaussian, [500.0, 900.0]);
         assert_eq!(p.small_wanted(&p.asking(&src).unwrap()), wanted);
-        // Asked for with the picture: what identifies the rows is the same.
+        // Asked for apart from the picture: what identifies the rows is the same.
         let plain = p.ask(&src, true, None).unwrap();
         assert_eq!(plain, p.asking(&src).unwrap().plain());
         let t = Instant::now();
-        let r = loop {
-            if let Some(r) = p.answer().filter(|r| !r.small.is_empty()) {
+        let (file, small) = loop {
+            if let Some(r) = p.answer_small().filter(|r| r.1.len() == 3) {
                 break r;
             }
             assert!(t.elapsed() < Duration::from_secs(30), "no small pictures");
             std::thread::sleep(Duration::from_millis(1));
         };
-        assert_eq!(r.content, plain);
+        assert_eq!(file, src.id.0);
         let outs = vec![bf.clone(), maths.clone(), gauss.clone()];
         let names = p.names_now(&src, &outs);
-        assert_eq!(r.small.len(), 3);
-        for ((o, name, i), (want, now)) in r.small.iter().zip(outs.iter().zip(&names)) {
+        for ((o, name, i), (want, now)) in small.iter().zip(outs.iter().zip(&names)) {
             assert_eq!((o, name), (want, now));
             assert!(i.w.max(i.h) <= 256);
         }

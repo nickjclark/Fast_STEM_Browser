@@ -285,6 +285,7 @@ impl App {
         self.layers.small_on = !passing && self.layers.canvas_seen > 0 && self.layers.canvas_seen + 1 >= super::frame_nr(ctx);
         if !self.layers.small_on {
             self.layers.small_seen.clear();
+            self.layers.stop_small();
         }
         let p = &mut self.layers;
         let src = p.source.clone().unwrap();
@@ -397,11 +398,8 @@ impl App {
                 }
             }
         }
-        while let Some(mut r) = p.answer() {
+        while let Some(r) = p.answer() {
             if r.source == id && r.version == s.version && active > 0 {
-                if !r.small.is_empty() {
-                    p.canvas.keep_small(id.0, std::mem::take(&mut r.small));
-                }
                 // The window has just computed this frame: the background run needn't.
                 if let (true, Some(key), false) = (r.full, p.video_key, has_slow) {
                     if r.errors.is_empty() && Some(r.content) == content {
@@ -412,6 +410,12 @@ impl App {
                     }
                 }
                 p.take(r, &s, &mut self.pic.cmp);
+            }
+        }
+        // The small pictures come on their own, as they are made.
+        if let Some((file, made)) = p.answer_small() {
+            if file == id.0 && active > 0 {
+                p.canvas.keep_small(file, made);
             }
         }
         if p.video_key.is_some() {

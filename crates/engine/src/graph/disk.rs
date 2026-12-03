@@ -542,7 +542,7 @@ mod tests {
             g.connect(OutRef::new(id, k), DataKind::Image, InRef { node: idm, input: Mix::IN }).unwrap();
         }
         let g = Arc::new(g);
-        let ask = |files: OnDisk| Request { graph: g.clone(), files: Arc::new(files), following: None, pictures: vec![Picture { asks: vec![Asked::Output(OutRef::new(idm, Mix::RESULT))], frame: 0, on_screen: None }], small: Vec::new(), settled: true };
+        let ask = |files: OnDisk| Request { graph: g.clone(), files: Arc::new(files), following: None, pictures: vec![Picture { asks: vec![Asked::Output(OutRef::new(idm, Mix::RESULT))], frame: 0, on_screen: None }], settled: true };
         let wait = |e: &Engine| {
             let t = std::time::Instant::now();
             loop {

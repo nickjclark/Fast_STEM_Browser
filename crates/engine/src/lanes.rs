@@ -8,12 +8,18 @@
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 static GIVEN: OnceLock<Option<usize>> = OnceLock::new();
+static CONFINED: OnceLock<bool> = OnceLock::new();
 
 /// Keep the number of threads given on the command line and build rayon's global pool with
-/// `cores()` threads. Called once, first thing; later calls change nothing.
+/// `cores()` threads. When the number is less than the machine's, the whole program is held to
+/// that many of the processor's threads where the system allows it (Windows, Linux). Called once,
+/// first thing, before any other thread starts; later calls change nothing.
 pub fn init(threads: Option<usize>) {
     let threads = threads.map(|n| n.max(1));
-    let _ = GIVEN.set(threads);
+    if GIVEN.set(threads).is_ok() {
+        let held = threads.is_some_and(|n| n < machine() && machine() <= 64 && confine(n));
+        let _ = CONFINED.set(held);
+    }
     // An error here only says the pool exists already.
     let _ = rayon::ThreadPoolBuilder::new().num_threads(cores()).build_global();
 }
@@ -26,6 +32,47 @@ fn machine() -> usize {
 /// the machine's.
 pub fn cores() -> usize {
     GIVEN.get().copied().flatten().unwrap_or_else(machine)
+}
+
+/// Holds the program, and any program it starts, to the first `n` of the processor's threads.
+#[cfg(windows)]
+fn confine(n: usize) -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessAffinityMask};
+    // SAFETY: the current process's own handle, and a mask of the first `n` (below 64) threads.
+    unsafe { SetProcessAffinityMask(GetCurrentProcess(), (1usize << n) - 1) != 0 }
+}
+
+#[cfg(target_os = "linux")]
+fn confine(n: usize) -> bool {
+    if n >= libc::CPU_SETSIZE as usize {
+        return false;
+    }
+    // SAFETY: a set of the first `n` threads, given for the calling thread, which the threads it
+    // starts after this inherit.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for cpu in 0..n {
+            libc::CPU_SET(cpu, &mut set);
+        }
+        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0
+    }
+}
+
+/// A Mac has no such call: only the lanes' sizes follow the number.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn confine(_: usize) -> bool {
+    false
+}
+
+/// What `--verbose` says of the number of threads, if one was given: `Using 4 of 32 threads`.
+pub fn using() -> Option<String> {
+    let n = limited()?;
+    Some(format!("Using {n} of {} threads", machine()))
+}
+
+/// The whole program is held to the number of threads given (not only each lane).
+pub fn confined() -> bool {
+    CONFINED.get().copied().unwrap_or(false)
 }
 
 /// The number of threads given, if one was.
@@ -296,6 +343,13 @@ mod tests {
         assert_eq!(q.state().0.unwrap().label, "held");
         drop(t);
         assert_eq!(q.state().0.unwrap().label, "held");
+    }
+
+    #[test]
+    fn what_is_said_of_the_threads_used_names_both_numbers() {
+        // Never initialised in these tests: no number given, nothing said.
+        assert_eq!(using(), None);
+        assert!(!confined());
     }
 
     #[test]

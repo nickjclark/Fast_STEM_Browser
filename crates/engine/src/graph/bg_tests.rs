@@ -165,7 +165,7 @@ impl Rig {
     }
     fn request(&self, asks: &[&OutRef]) -> Request {
         let asks = asks.iter().map(|o| Asked::Output((*o).clone())).collect();
-        Request { graph: Arc::new(self.graph.clone()), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen: None }], small: Vec::new(), settled: true }
+        Request { graph: Arc::new(self.graph.clone()), files: self.files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen: None }], settled: true }
     }
 }
 

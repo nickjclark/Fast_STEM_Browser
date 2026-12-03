@@ -58,7 +58,7 @@ impl Rig {
     }
     fn ask(&self, files: &Arc<dyn Files>) -> Request {
         let asks = vec![Asked::Output(OutRef::new(self.node, "4D scan"))];
-        Request { graph: self.graph.clone(), files: files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen: None }], small: Vec::new(), settled: true }
+        Request { graph: self.graph.clone(), files: files.clone(), following: None, pictures: vec![Picture { asks, frame: 0, on_screen: None }], settled: true }
     }
 }
 

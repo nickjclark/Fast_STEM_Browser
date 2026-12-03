@@ -69,7 +69,7 @@ Usage: fast_stem_browser [folder or file] [options]
 Opens the folder, or the file's folder with the file selected.
 
 Options:
-  --threads N    Use at most N threads for background work
+  --threads N    Use only N of the processor's threads
   --integrated   Draw with the processor's built-in graphics
   --software     Draw without graphics hardware (software renderer)
   --verbose      Print details such as the graphics adapter in use

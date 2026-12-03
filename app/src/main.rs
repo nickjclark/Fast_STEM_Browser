@@ -956,6 +956,11 @@ fn main() -> eframe::Result {
     let t_main = Instant::now();
     let args = parse_args();
     fsb_engine::lanes::init(args.threads);
+    if args.verbose {
+        if let Some(said) = fsb_engine::lanes::using() {
+            eprintln!("{said}");
+        }
+    }
     about::crash_message(!args.scripted());
     fsb_save::set_software(about::version_line());
     // Thumbnails go to disk only with --cache or when turned on in Settings.
