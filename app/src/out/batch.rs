@@ -452,7 +452,7 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
-        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
+        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, &keys_for(&from.channels, 1)[0], &layers);
         let keys = keys_for(&from.channels, from.channel + 1);
         let first = files[0].clone();
         let plan = Plan::of(files, graph, out_ref, &first, &keys, from, None, SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_g".into(), look, threads: 2 }, None);
@@ -503,7 +503,7 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let layers = vec![Layer::new(Arc::new(Noise2Void::with(model)), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
-        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
+        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, &keys_for(&from.channels, 1)[0], &layers);
         let keys = keys_for(&from.channels, from.channel + 1);
         let first = files[0].clone();
         let plan = Plan::of(files, graph, out_ref, &first, &keys, from, Some("HAADF".into()), SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_n2v".into(), look, threads: 2 }, None);
@@ -560,7 +560,7 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let keys = keys_for(&from.channels, 1);
         // Each file's image less the first file's, whatever file the browser is on.
-        let (mut g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[]);
+        let (mut g, _) = Graph::of_list(FileSpec::Follow, &keys_for(&from.channels, 1)[0], &[]);
         let follow = g.nodes()[0].id;
         let other = Node::new(What::File(FileSpec::Fixed(FileId { key: 7, path: files[0].clone(), version: 0 })), Vec::new());
         let other_id = other.id;
@@ -573,8 +573,8 @@ mod tests {
             g.add(n);
         }
         let image = DataKind::Image;
-        g.connect(OutRef::new(follow, "HAADF"), image, InRef { node: maths_id, input: Maths::A }).unwrap();
-        g.connect(OutRef::new(other_id, "HAADF"), image, InRef { node: maths_id, input: Maths::B }).unwrap();
+        g.connect(OutRef::new(follow, &keys[0]), image, InRef { node: maths_id, input: Maths::A }).unwrap();
+        g.connect(OutRef::new(other_id, &keys[0]), image, InRef { node: maths_id, input: Maths::B }).unwrap();
         g.connect(OutRef::new(maths_id, Maths::RESULT), image, InRef { node: save_id, input: Save::IN }).unwrap();
         let first = files[0].clone();
         let plan = Plan::of(files, g, OutRef::new(maths_id, Maths::RESULT), &first, &keys, from, None, SaveTo { kind: Kind::Hspy, folder: out.clone(), suffix: "_unused".into(), look: look(), threads: 2 }, None);
@@ -633,7 +633,7 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let keys = keys_for(&from.channels, 1);
         let layers = vec![Layer::new(Arc::new(NeedsPixelSize), &from)];
-        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, "HAADF", &layers);
+        let (graph, out_ref) = Graph::of_list(FileSpec::Follow, &keys_for(&from.channels, 1)[0], &layers);
         let first = files[0].clone();
         let plan = Plan::of(files, graph, out_ref, &first, &keys, from, None, SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_x".into(), look: look(), threads: 2 }, None);
         let p = run_to_end(plan);
@@ -651,13 +651,13 @@ mod tests {
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
         let keys = keys_for(&from.channels, 1);
         // A Mix of the channel with itself, twice over: the picture shows it.
-        let (mut g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[]);
+        let (mut g, _) = Graph::of_list(FileSpec::Follow, &keys_for(&from.channels, 1)[0], &[]);
         let follow = g.nodes()[0].id;
         let mix = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(0)]);
         let mix_id = mix.id;
         g.add(mix);
         for _ in 0..2 {
-            g.connect(OutRef::new(follow, "HAADF"), DataKind::Image, InRef { node: mix_id, input: Mix::IN }).unwrap();
+            g.connect(OutRef::new(follow, &keys[0]), DataKind::Image, InRef { node: mix_id, input: Mix::IN }).unwrap();
         }
         let first = files[0].clone();
         let plan = Plan::of(files, g, OutRef::new(mix_id, Mix::RESULT), &first, &keys, from, None, SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_mixed".into(), look: look(), threads: 2 }, None);
