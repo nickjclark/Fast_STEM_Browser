@@ -269,8 +269,8 @@ mod tests {
     use crate::layers::{NoChannels, SlowReport, Stop};
 
     /// A scan of the simulated weak phase object: the tiny file's facts, the simulation's patterns.
-    fn simulated() -> (Scan, std::path::PathBuf) {
-        let path = tiny_file("ssb");
+    fn simulated(name: &str) -> (Scan, std::path::PathBuf) {
+        let path = tiny_file(name);
         let one = read_scan(&path);
         let (held, _, _) = ssb::tests::simulated();
         let mic = crate::fourd::Microscope { volts: Some(1.5042e0), semi_angle: Some(0.25), step_m: Some(1e-9), defocus_m: None };
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn the_phase_is_what_the_session_makes_and_a_new_defocus_runs_only_the_second_step() {
-        let (scan, path) = simulated();
+        let (scan, path) = simulated("ssb1");
         let held = scan.held.clone();
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();
         let prep = ssb::prepare(&held, [c[0], c[1]], r, None, &Stop::never()).unwrap();
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn an_auto_turn_is_the_one_the_centre_of_mass_finds_and_is_reported() {
-        let (scan, path) = simulated();
+        let (scan, path) = simulated("ssb2");
         let held = scan.held.clone();
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();
         let cm = com::com(&held, &Detector::ring(held.det, c[0], c[1], 0.0, r));
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn guess_reports_the_optics_the_probe_guess_finds_when_its_count_changes() {
-        let (scan, path) = simulated();
+        let (scan, path) = simulated("ssb3");
         let held = scan.held.clone();
         let (c, r) = bright_disc(&held.mean, held.det).unwrap();
         let prep = ssb::prepare(&held, [c[0], c[1]], r, None, &Stop::never()).unwrap();
@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_binned_scan_gives_the_binned_phase_first_and_the_full_size_one_after() {
-        let (scan, path) = simulated();
+        let (scan, path) = simulated("ssb4");
         let raw = scan.held.clone();
         let binned = Arc::new(raw.binned(2));
         let two = Scan { held: binned.clone(), full: Some(raw.clone()), ..scan.clone() };

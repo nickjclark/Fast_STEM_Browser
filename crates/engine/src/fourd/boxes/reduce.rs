@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 use super::detector::{VirtualDetector, data_of, step_of};
 use super::reporting;
 use crate::fourd::reduce::{self, Method, Prepared, Reduced};
-use crate::fourd::{Held, bright_disc};
+use crate::fourd::bright_disc;
 use crate::graph::{BoxDef, Data, DataKind, Feed, Frames, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
 use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, SlowReport, Unit, Value};
 use crate::ResultId;
@@ -360,7 +360,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::fourd::Detector;
+    use crate::fourd::{Detector, Held};
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Absent, Asked, Boxes, Engine, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, Picture, Request, Slot, What, Wired};
     use crate::layers::{NoChannels, Stop};
@@ -636,8 +636,7 @@ mod tests {
         };
         // Not run: no maps.
         e.submit(ask(&[("maps", 0)]));
-        let r = wait(&|r| r.shown.len() == 1 && !matches!(r.shown[0].data, Err(Absent::Working)));
-        assert!(matches!(r.shown[0].data, Err(Absent::NotRun)), "maps before a run");
+        wait(&|r| r.shown.len() == 1 && matches!(r.shown[0].data, Err(Absent::NotRun)));
         e.run(pca);
         let r = wait(&|r| r.shown.len() == 1 && r.shown[0].data.is_ok() && r.shown[0].full);
         let Ok(Data::Image(maps)) = &r.shown[0].data else { panic!("no maps") };

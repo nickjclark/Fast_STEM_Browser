@@ -140,6 +140,8 @@ top are the window itself and what several panels share; `dev/` is the dev build
 | The 4D filters as a box: hot pixels, centring, binning and the cross, the binned copy shown first and the full-size one after, the copy kept so a new mask does not make it again | `engine/src/fourd/boxes/prepare.rs` |
 | The centre of mass and DPC as boxes (X, Y, Size and the integral, the three sums kept so a new turn only turns and integrates), and the box that integrates two images | `engine/src/fourd/boxes/com.rs` |
 | The mean pattern of a scan or of an area of it, as a box | `engine/src/fourd/boxes/mean_pattern.rs` |
+| PCA and NMF of a scan as boxes (maps, patterns and the scan rebuilt from the first components; the whole pattern, inside the bright disc or outside it; the matrix and components kept so another count or rebuild makes no new matrix, and the graphics card holding no more than the whole scan's matrix) | `engine/src/fourd/boxes/reduce.rs` |
+| SSB as a box (the phase, the first step kept so a new defocus runs only the second, a probe guess when its count changes) | `engine/src/fourd/boxes/ssb.rs` |
 | 4D-STEM: centre of mass and DPC; the 4D filters; PCA and NMF; SSB; a pattern's radial and angle profiles | `engine/src/fourd/com.rs`; `prep.rs`; `reduce.rs`; `ssb.rs`; `profile.rs` |
 | 4D-STEM at full size beside a binned copy: frames packed in memory (bit planes, zstd), read a frame at a time by every 4D tool; the binning that leaves them room | `engine/src/fourd/packed.rs`; `full.rs` (`Held::full`, `bin_with_full`) and `Cube::hold_keeping` in `fourd.rs`; PCA and NMF over them in `reduce.rs` (`mod frames`) |
 | Large matrix products on the graphics card (4D PCA and NMF) | `gpu/` |
