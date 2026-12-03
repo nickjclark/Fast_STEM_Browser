@@ -45,8 +45,10 @@ pub(super) struct Asking {
     /// The file's other channels the window held ([`LayerPanel::siblings`]).
     siblings: Vec<Arc<Source>>,
     pub(super) graph: Arc<Graph>,
-    files: Arc<dyn Files>,
+    pub(super) files: Arc<dyn Files>,
     file: FileId,
+    /// What was known of the graph's second files when this was made ([`super::second::Seconds`]).
+    seconds: u64,
     /// The image after each switched-on row of the list on screen, where it starts first.
     pub(super) points: Vec<OutRef>,
     /// The file's own image of the channel on screen: the file box's output of that channel.
@@ -305,9 +307,12 @@ const PROFILES_KEPT: usize = 8;
 /// The file on screen, as the engine reads it: each channel known by the key the file's recipe
 /// knows it by, the frame the window holds handed over as it is, and anything else of the file
 /// read from it.
-fn on_screen(file: &FileId, keys: &[String], src: &Source, siblings: &[Arc<Source>]) -> Arc<dyn Files> {
+fn on_screen(file: &FileId, keys: &[String], src: &Source, siblings: &[Arc<Source>], seconds: &[(FileId, Vec<(OutputDef, Shape)>)]) -> Arc<dyn Files> {
     let mut disk = OnDisk::new();
     tell_channels(&mut disk, file, keys, src, siblings);
+    for (f, outs) in seconds {
+        disk.tell(f, outs.clone());
+    }
     for s in std::iter::once(src).chain(siblings.iter().map(|s| &**s)) {
         if let Some(key) = keys.get(s.id.1) {
             disk.hold(file, key, s.id.2, &s.plane);
@@ -349,7 +354,7 @@ impl LayerPanel {
         let last = self.asking.borrow().clone();
         // The Original row selected on a list that starts at a box asks for that start.
         let start_selected = |apart: bool| self.original && apart;
-        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart)) {
+        if let Some(a) = last.as_ref().filter(|a| a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.seconds == self.seconds.version && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -359,9 +364,9 @@ impl LayerPanel {
         // The graph is copied when the recipe has changed, not when only the image has.
         let graph = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.graph.clone());
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version };
-        let files = on_screen(&file, keys, src, &self.siblings);
+        let files = on_screen(&file, keys, src, &self.siblings, &self.seconds.told(&graph));
         let lead_start = start_selected(start_apart);
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, points, own, start_apart, lead_start, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), graph, files, file, seconds: self.seconds.version, points, own, start_apart, lead_start, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new() });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -382,6 +387,9 @@ impl LayerPanel {
         let keys = self.channel_keys(src.id.0);
         let mut disk = OnDisk::new().reading_ahead();
         tell_channels(&mut disk, &a.file, keys, src, &self.siblings);
+        for (f, outs) in self.seconds.told(&a.graph) {
+            disk.tell(&f, outs);
+        }
         disk.hold_series(&a.file, keys.get(src.id.1)?, src.plane.w, src.plane.h, series);
         let out = a.points.last()?.clone();
         let frames = a.shapes().iter().find(|s| s.0 == out).and_then(|s| if let Shape::Image { frames, .. } = &s.2 { Some(*frames) } else { None }).unwrap_or(frames);

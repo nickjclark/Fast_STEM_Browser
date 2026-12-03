@@ -27,6 +27,7 @@ mod crop_ui;
 mod fft_spots;
 mod gpa_ui;
 mod add_menu;
+mod second;
 mod graph_face;
 mod pair;
 mod recipes;
@@ -232,6 +233,8 @@ pub struct LayerPanel {
     left_out_taken: HashMap<u64, Vec<usize>>,
     view: Option<OnScreen>,
     errors: HashMap<u64, String>,
+    /// The files of the graph's second file boxes, and the files being read for one.
+    seconds: second::Seconds,
     notes: HashMap<u64, String>,
     waiting_full: bool,
     drag_row: Option<u64>,
@@ -336,6 +339,7 @@ impl LayerPanel {
             released: false,
             view: None,
             errors: HashMap::new(),
+            seconds: Default::default(),
             notes: HashMap::new(),
             waiting_full: false,
             drag_row: None,

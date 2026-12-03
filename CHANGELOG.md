@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Graph: a second file. **Add to graph** in the right-click menu of a file's tile or row, dragging the tile onto the canvas, or **Add file** in the canvas's Add menu puts a second file box in the graph, with a lock and a channel output for each channel. It stays on its file while the first file box follows the browser, so each file you browse to can be mixed or compared with it. A file with no image is refused with **Not an image file**; a second file that has gone says **File not found** on its box and **Not wired: File not found** on the boxes that read it.
 - Graph: Shift+click adds boxes to the selection, and Shift with a rectangle dragged on empty canvas selects the boxes it touches. The picture stays on the box clicked last. Drag one and all move together; Delete removes them all; Ctrl+C, Ctrl+V and Ctrl+D copy, paste (also in another file's graph) and duplicate them with the wires between them. Each is one step of Undo, and Esc goes back to the one clicked last.
 - A box or row opened out whose filter has a tool or a plot has a button, **Edit circles**, **Edit rectangle**, **Edit spots** or **Plot**, that brings its settings bar and tool beside the picture of the box selected; the next click on a box or row ends it.
 

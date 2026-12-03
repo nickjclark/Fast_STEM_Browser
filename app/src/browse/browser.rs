@@ -19,6 +19,49 @@ struct Clicks {
     dir: Option<PathBuf>,
     /// A folder to go into.
     open: Option<PathBuf>,
+    /// A file's tile is being dragged: where the pointer is.
+    drag: Option<Pos2>,
+    /// A file's tile was let go: its path and where.
+    drop: Option<(PathBuf, Pos2)>,
+    /// A file to add to the graph, from the menu of its tile.
+    add: Option<PathBuf>,
+}
+
+/// How far the pointer moves with a tile held before it is a drag and not a click.
+const DRAG_START: f32 = 8.0;
+
+/// A file's tile or row: what dragging it and its right-click menu say. The tile follows the
+/// pointer while it is dragged.
+fn tile_gestures(ui: &egui::Ui, resp: &egui::Response, e: &Entry, clicks: &mut Clicks, p: &crate::style::Pal) {
+    crate::dev::note_rect(format_args!("tile:{}", e.key), resp.rect);
+    let id = egui::Id::NULL.with("tile_drag_on");
+    let pointer = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
+    if resp.dragged_by(egui::PointerButton::Primary) {
+        if let (Some(from), Some(at)) = pointer {
+            if from.distance(at) > DRAG_START || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+                ui.data_mut(|d| d.insert_temp(id, true));
+                clicks.drag = Some(at);
+                let chip = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("tile_drag_chip")));
+                let g = chip.layout_no_wrap(e.name.clone(), egui::FontId::proportional(12.0), Color32::WHITE);
+                let r = Rect::from_min_size(at + egui::vec2(10.0, 10.0), g.size() + egui::vec2(12.0, 8.0));
+                chip.rect_filled(r, 4.0, p.accent);
+                chip.galley(r.min + egui::vec2(6.0, 4.0), g, Color32::WHITE);
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        if ui.data_mut(|d| d.remove_temp::<bool>(id)).unwrap_or(false) {
+            if let Some(at) = pointer.1 {
+                clicks.drop = Some((e.path.clone(), at));
+            }
+        }
+    }
+    resp.context_menu(|ui| {
+        if ui.button("Add to graph").clicked() {
+            clicks.add = Some(e.path.clone());
+            ui.close();
+        }
+    });
 }
 
 /// A ticked file's mark: a filled circle with a check.
@@ -264,6 +307,15 @@ impl Browser {
             ev.push(Event::FileClicked);
             ev.add(self.select(c));
         }
+        if let Some(at) = clicks.drag {
+            ev.push(Event::TileDragged { at });
+        }
+        if let Some((path, at)) = clicks.drop {
+            ev.push(Event::TileDropped { path, at });
+        }
+        if let Some(path) = clicks.add {
+            ev.push(Event::AddToGraph { path });
+        }
         if clicks.dir.is_some() {
             self.sel_dir = clicks.dir;
         }
@@ -315,7 +367,7 @@ impl Browser {
                     for c in 0..cols {
                         let pos = (r - extra) * cols + c;
                         let Some(e) = self.entry_at(pos).cloned() else { break };
-                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile, rh - gap), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile, rh - gap), Sense::click_and_drag());
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
@@ -382,6 +434,7 @@ impl Browser {
                         } else if resp.clicked() {
                             clicks.file = Some(pos);
                         }
+                        tile_gestures(ui, &resp, &e, &mut clicks, &p);
                         resp.on_hover_text(format!("{}\n{}{}", e.name, human_size(e.size), if e.sub.is_empty() { String::new() } else { format!("\n{}", e.sub) }));
                     }
                 });
@@ -402,7 +455,7 @@ impl Browser {
         let out = sa.show_rows(ui, rh, extra + self.order.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in range.clone() {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rh), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rh), if row < extra { Sense::click() } else { Sense::click_and_drag() });
                 if let Some(d) = dirs.get(row) {
                     nav::folder_row(ui, rect, &resp, &nav::dir_name(d), self.sel_dir.as_ref() == Some(d), &p);
                     if resp.double_clicked() {
@@ -464,6 +517,7 @@ impl Browser {
                 } else if resp.clicked() {
                     clicks.file = Some(pos);
                 }
+                tile_gestures(ui, &resp, &e, &mut clicks, &p);
             }
             let files = range.start.saturating_sub(extra)..range.end.saturating_sub(extra).min(self.order.len());
             (files, range)

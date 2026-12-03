@@ -1352,6 +1352,16 @@ changed.
   - **The file's box** names each channel as the channel list does. Drag from any channel's dot
     to wire it: its filters are a branch of their own. Click a channel's name to pick that
     channel, as in the channel list, which still shows each channel's own branch.
+  - **A second file.** Right-click a file's tile or row in the browser and choose **Add to
+    graph**, drag the tile onto the canvas (a mark shows where its box goes), or choose **Add
+    file** in the Add menu to pick a file from anywhere. It arrives as a second file box with a
+    small lock, named by its file, with an output for each channel. It stays on that file whatever
+    the browser does, while the first file box follows the browser, so each file you browse to is
+    mixed or compared with the same second file. Its channels wire like any others; a Mix says
+    **sizes differ** where the images are not of one size. A tile let go anywhere but the canvas
+    adds nothing. A 4D scan or a spectrum image is refused with **Not an image file**. If the file
+    is moved or deleted its box says **File not found** and every box that reads it says **Not
+    wired: File not found**; the **×** on its title takes the box out.
   - Drag the empty canvas to pan, turn the wheel to zoom, and double-click the empty canvas or
     press **Fit** to see everything. **Tidy** lays the boxes out in columns, each right of what
     feeds it. **Add** lists every box under its group, with a search line: type `med` and press

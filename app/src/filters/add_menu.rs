@@ -23,7 +23,7 @@ fn label(d: &Arc<dyn BoxDef>) -> String {
 
 /// The search line and the boxes under their groups, or those the search finds with the best
 /// first (Enter chooses it). Gives the box chosen.
-fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &[Entry]) -> Option<Arc<dyn BoxDef>> {
+fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &[Entry], file: &mut bool) -> Option<Arc<dyn BoxDef>> {
     ui.set_min_width(190.0);
     let line = ui.add(egui::TextEdit::singleline(search).hint_text("Search").desired_width(180.0));
     crate::dev::note_rect("add_search", line.rect);
@@ -32,6 +32,14 @@ fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &
     }
     let q = search.trim().to_lowercase();
     let mut chosen = None;
+    if q.is_empty() || "add file".contains(&q) {
+        let item = ui.button("Add file");
+        crate::dev::note_rect("add_menu_file", item.rect);
+        if item.clicked() {
+            *file = true;
+            ui.close();
+        }
+    }
     if q.is_empty() {
         let mut groups: Vec<&str> = Vec::new();
         for (d, _) in entries {
@@ -87,9 +95,12 @@ impl App {
     pub(super) fn strip_menu(&mut self, add: &egui::Response, shapes: &Shapes) {
         let entries = self.menu_entries(shapes, None);
         let mut menu = self.layers.canvas.take_strip();
-        let mut chosen = None;
-        egui::Popup::menu(add).show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries));
+        let (mut chosen, mut file) = (None, false);
+        egui::Popup::menu(add).show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries, &mut file));
         self.layers.canvas.put_strip(menu);
+        if file {
+            self.layers.add_file_from_dialog(&self.ctx, None);
+        }
         if let Some(d) = chosen {
             self.add_from_menu(d);
         }
@@ -100,12 +111,16 @@ impl App {
     pub(super) fn canvas_menu(&mut self, ui: &egui::Ui, k: (u64, usize), shapes: &Shapes) {
         let Some(mut menu) = self.layers.canvas.take_menu() else { return };
         let entries = self.menu_entries(shapes, menu.from.as_ref().map(|f| &f.0));
-        let (mut open, mut chosen) = (true, None);
+        let (mut open, mut chosen, mut file) = (true, None, false);
         egui::Popup::new(ui.scope_id().with("canvas add menu"), ui.ctx().clone(), egui::PopupAnchor::Position(menu.screen), ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .open_bool(&mut open)
-            .show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries));
+            .show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries, &mut file));
+        if file {
+            self.layers.add_file_from_dialog(&self.ctx, Some(menu.at));
+            return;
+        }
         match chosen {
             Some(d) => self.add_at(k, shapes, d, &menu),
             None if open => self.layers.canvas.put_menu(menu),

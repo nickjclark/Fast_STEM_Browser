@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxDef, BoxId, Feed, Graph, InRef, OutRef, OutputDef, REMOVED, Runs, Shape, What};
+use fsb_engine::graph::{BoxDef, BoxId, Feed, FileSpec, Graph, InRef, OutRef, OutputDef, REMOVED, Runs, Shape, What};
 use fsb_engine::layers::Params;
 use eframe::egui::{self, Rect};
 
@@ -59,7 +59,7 @@ pub(super) fn settings_on_first_wire(def: &dyn BoxDef, v: &Params, was: &[Vec<Fe
 /// The channel's number if `out` is an output of the file's own box: where its key is among the
 /// file's `keys`.
 pub(super) fn channel_clicked(g: &Graph, keys: &[String], out: &OutRef) -> Option<usize> {
-    g.node(out.node).filter(|n| matches!(n.what, What::File(_)))?;
+    g.node(out.node).filter(|n| matches!(n.what, What::File(FileSpec::Follow)))?;
     keys.iter().position(|k| *k == out.output)
 }
 

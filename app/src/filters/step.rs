@@ -68,6 +68,7 @@ impl App {
 
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
     pub(crate) fn layers_step(&mut self, ctx: &egui::Context) {
+        self.layers.second_step(ctx);
         // A 4D file's image with its filters off is shown as it is.
         let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key) && s.channel == self.channel && !self.filters_hidden());
         let Some(s) = shown else {

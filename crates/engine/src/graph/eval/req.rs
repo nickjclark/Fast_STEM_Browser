@@ -180,6 +180,15 @@ impl Req {
         Some((file, shape, (frames > 1).then(|| frame.min(frames - 1))))
     }
 
+    /// Why a file's output isn't there: a file that gives nothing at all (not found, or not
+    /// readable) is itself the cause; a file that lacks only this channel is a missing output.
+    pub(super) fn file_miss(&self, o: &OutRef) -> Miss {
+        match self.filed.get(&o.node) {
+            Some((_, outs)) if outs.is_empty() => Miss::Absent(Absent::NoInput { because: o.node }),
+            _ => Miss::Gone,
+        }
+    }
+
     /// The file outputs among `outs`, as the file's number, the output and the frame.
     pub(super) fn homes(&self, outs: &[OutRef], frame: usize) -> Vec<(u64, String, usize)> {
         outs.iter().filter_map(|o| self.file_output(o, frame).map(|(f, _, k)| (f.key, o.output.clone(), k.unwrap_or(0)))).collect()

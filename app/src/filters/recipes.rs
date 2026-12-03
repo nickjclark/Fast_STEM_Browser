@@ -147,6 +147,9 @@ impl LayerPanel {
         let id = FileId { key: file, path: PathBuf::new(), version: 0 };
         let mut disk = OnDisk::new();
         disk.tell_like(&id, keys, &ImageInfo::default(), 1);
+        for (f, outs) in self.seconds.told(r.graph()) {
+            disk.tell(&f, outs);
+        }
         r.refit(&disk, Some(&id));
     }
 
@@ -159,9 +162,15 @@ impl LayerPanel {
         let left = FileId { key: from, path: PathBuf::new(), version: 0 };
         let mut then = OnDisk::new();
         then.tell_like(&left, self.channel_keys(from), from_info, 1);
+        for (f, outs) in self.seconds.told(r.graph()) {
+            then.tell(&f, outs);
+        }
         let old = r.graph().shapes(&then, Some(&left));
         let mut now = OnDisk::new();
         now.tell_like(to, self.channel_keys(to.key), info, frames);
+        for (f, outs) in self.seconds.told(r.graph()) {
+            now.tell(&f, outs);
+        }
         let carried = r.carried(&now, Some(to), &old, parked);
         let print = carried.recipe.fingerprint();
         if self.recipes.get(&to.key).is_some_and(|own| own.fingerprint() == print) {
@@ -294,7 +303,7 @@ impl LayerPanel {
 
     /// For a change: the channel's output, with the file's recipe, the channel's key and its
     /// list made if they weren't there. A channel whose name isn't known is keyed by its place.
-    fn open_list(&mut self, k: (u64, usize)) -> Option<OutRef> {
+    pub(super) fn open_list(&mut self, k: (u64, usize)) -> Option<OutRef> {
         let keys = self.keys.entry(k.0).or_default();
         if keys.len() <= k.1 {
             let mut names = keys.clone();
@@ -617,7 +626,7 @@ impl LayerPanel {
     pub(crate) fn remove_box(&mut self, file: u64, id: u64) {
         let Some(r) = self.recipes.get_mut(&file) else { return };
         let g = r.graph();
-        if !g.node(BoxId(id)).is_some_and(|n| matches!(n.what, What::Box(_))) {
+        if !g.node(BoxId(id)).is_some_and(|n| matches!(n.what, What::Box(_) | What::File(FileSpec::Fixed(_)))) {
             return;
         }
         let reading: Vec<_> = g.wires().iter().filter(|w| w.from.node == BoxId(id) && g.second_in(w.to.node) == Some(w.to)).map(|w| w.to).collect();
