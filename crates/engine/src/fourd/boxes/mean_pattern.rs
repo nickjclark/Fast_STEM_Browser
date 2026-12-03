@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::detector::data_of;
-use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Scan, Shape, Values};
+use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Shape, Values};
 use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
 use crate::ResultId;
 
@@ -124,6 +124,7 @@ impl BoxDef for MeanPattern {
 
 #[cfg(test)]
 mod tests {
+    use crate::graph::Scan;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU32;
 
