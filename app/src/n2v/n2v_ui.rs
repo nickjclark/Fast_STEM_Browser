@@ -813,10 +813,8 @@ impl App {
         if let Some((name, meta)) = &self.n2v.loaded {
             let steps = meta["steps_done"].as_u64().unwrap_or(0);
             ui.label(RichText::new(format!("Model: {name} · {steps} steps")).size(11.0).color(p.text2));
-            if let (Some(a), Some(b)) = (meta["nm"].as_f64(), nm) {
-                if (a / b - 1.0).abs() > 0.1 {
-                    ui.label(RichText::new(format!("Trained at {a:.4} nm per pixel; this image is {b:.4}")).size(11.0).color(p.warn));
-                }
+            if let Some(note) = meta["nm"].as_f64().zip(nm).and_then(|(a, b)| fsb_engine::n2v::filter::scale_note(a, b)) {
+                ui.label(RichText::new(note).size(11.0).color(p.warn));
             }
         }
         ui.horizontal(|ui| {

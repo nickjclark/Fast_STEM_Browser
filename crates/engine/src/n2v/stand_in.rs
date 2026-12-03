@@ -1,6 +1,6 @@
 //! A stand-in trainer that speaks the trainer's messages (`crates/n2v_train/README.md`,
 //! "Messages") on a thread, so tests of the viewer's Noise2Void parts need neither libtorch nor a
-//! graphics card. It "denoises" by halving the image, and keeps a log of the commands it was sent.
+//! graphics card. It "denoises" by halving the image (or multiplying it by the loaded model's `stand_in_gain`), and keeps a log of the commands it was sent.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex, mpsc};
@@ -38,8 +38,12 @@ fn read(r: &mut impl BufRead) -> Option<(Json, Vec<u8>)> {
     Some((m, b))
 }
 
+fn scaled(b: &[u8], gain: f32) -> Vec<f32> {
+    b.chunks_exact(4).map(|c| gain * f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
 fn halve(b: &[u8]) -> Vec<f32> {
-    b.chunks_exact(4).map(|c| 0.5 * f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    scaled(b, 0.5)
 }
 
 /// A model file as the trainer writes one, with only its header: `__metadata__`, key `n2v`.
@@ -65,6 +69,8 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
     std::thread::spawn(move || {
         send(&mut out, json!({"msg": "ready", "device": "Stand-in", "precision": "f32", "free_gb": 1.0, "protocol": 2}), &[]);
         let mut model: Option<Vec<u8>> = None;
+        // What the loaded model multiplies by: its header's `stand_in_gain`, 0.5 without one.
+        let mut gain = 0.5f32;
         let mut pending: Option<(Json, Vec<u8>)> = None;
         loop {
             let Some((m, b)) = pending.take().or_else(|| rx.recv().ok()) else { return };
@@ -111,13 +117,14 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
                     send(&mut out, json!({"msg": "done", "steps": done, "stopped": stopped}), &[]);
                     let meta = json!({"settings": m["settings"], "steps_done": done, "source": m["source"], "nm": m["frames"][0]["nm"]});
                     model = Some(model_file(&meta));
+                    gain = 0.5;
                 }
                 "denoise" => {
                     let (w, h) = (m["w"].as_u64().unwrap_or(0), m["h"].as_u64().unwrap_or(0));
                     if model.is_none() {
                         send(&mut out, json!({"msg": "error", "text": "no model", "id": m["id"]}), &[]);
                     } else {
-                        let img = halve(&b);
+                        let img = scaled(&b, gain);
                         // A slow image: one the viewer gives up on before its reply comes.
                         if img.first().is_some_and(|v| *v < 0.0) {
                             std::thread::sleep(Duration::from_millis(300));
@@ -138,6 +145,7 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
                         send(&mut out, json!({"msg": "error", "text": "empty model"}), &[]);
                     } else {
                         let meta = super::model_meta(&b).unwrap_or_else(|| json!({"settings": {"deco": false}, "steps_done": 7}));
+                        gain = meta["stand_in_gain"].as_f64().map_or(0.5, |g| g as f32);
                         model = Some(b);
                         send(&mut out, json!({"msg": "model", "meta": meta}), &[]);
                     }

@@ -451,3 +451,35 @@ fn finish_within<T>(t: &mut fsb_engine::task::Task<T>, secs: u64) -> T {
         _ => panic!("the queue didn't end"),
     }
 }
+
+/// Trains the Quick, structN2V 5 and DecoNoising presets for 500 steps on the Velox image
+/// `velox/STEM HAADF 3.30 Mx 1430.emd` and saves each model into `n2v/` of the test data folder,
+/// as `1430 quick.safetensors`, `1430 struct5.safetensors` and `1430 deco.safetensors`. Three models
+/// for one image, to compare. `STEM_TEST_DATA` names the test data folder; `STEM_N2V_TRAINER` the
+/// trainer. A minute or two with a graphics card.
+#[test]
+#[ignore = "needs the n2v_train program, libtorch and the test data; run with STEM_N2V_TRAINER and STEM_TEST_DATA set and --ignored"]
+fn make_three_models() {
+    let data = std::path::PathBuf::from(std::env::var_os("STEM_TEST_DATA").expect("set STEM_TEST_DATA to the test data folder"));
+    let file = data.join("velox").join("STEM HAADF 3.30 Mx 1430.emd");
+    let out = data.join("n2v");
+    std::fs::create_dir_all(&out).unwrap();
+    let t = fsb_engine::n2v::find_trainer().expect("set STEM_N2V_TRAINER");
+    let frames = fsb_engine::n2v::queue::read_frames(&file, 0, 1).unwrap();
+    let presets = fsb_engine::n2v::builtin_presets();
+    for (preset, name) in [("Quick", "1430 quick"), ("structN2V 5", "1430 struct5"), ("DecoNoising", "1430 deco")] {
+        let p = presets.iter().find(|p| p.name == preset).unwrap();
+        let set = Settings { steps: 500, ..p.settings.clone() };
+        assert!(set.problem(frames.nm, frames.w, frames.h).is_none(), "{preset}");
+        let s = Session::start(&t, || {}).unwrap();
+        wait_until(&s, |st| st.device.is_some() || st.ended);
+        let (steps, _) = s.train_to_end(&set, &frames.frames(), 0, From::Scratch, "STEM HAADF 3.30 Mx 1430.emd", &|| false).unwrap();
+        assert_eq!(steps, 500, "{preset}");
+        let bytes = s.save(None).unwrap().unwrap();
+        let path = out.join(format!("{name}.safetensors"));
+        std::fs::write(&path, &bytes).unwrap();
+        let meta = fsb_engine::n2v::model_meta(&bytes).unwrap();
+        eprintln!("{preset}: {} ({} bytes), {} steps, deco {}", path.display(), bytes.len(), meta["steps_done"], meta["settings"]["deco"]);
+        s.kill();
+    }
+}

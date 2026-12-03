@@ -2023,3 +2023,32 @@ fn an_energy_window_carried_to_a_spectrum_image_is_kept_in_ev_where_it_lies_insi
     let c = carried_to(&pca, &ScanFiles(vec![(1, [16, 16], 400.0, 200), (2, [16, 16], 0.0, 100)]));
     assert!(settings(&c.recipe, box_of(&c, "spectrum_pca"))[4].num().is_nan());
 }
+
+#[test]
+fn a_box_given_another_definition_keeps_its_place_wires_and_settings_that_fit() {
+    use crate::n2v::filter::{Model, Noise2Void};
+    let plain = Noise2Void::default();
+    let deco = Noise2Void::with(Model::new("m".into(), Vec::new(), serde_json::json!({ "settings": { "deco": true } })));
+    let (g, end) = Graph::of_list(FileSpec::Follow, "HAADF", &[Layer::new(Arc::new(plain), &info())]);
+    let mut r = Recipe::new(g);
+    let id = r.graph().node(end.node).unwrap().id;
+    let before = r.graph().nodes().len();
+    r.edit(|g| {
+        g.set_pos(id, [12.0, 34.0]);
+        g.set_label(id, "mine".into());
+        let mut v = g.node(id).unwrap().v.clone();
+        v[0] = Value::Choice(1);
+        g.set(id, v);
+    });
+    let wires = r.graph().wires().len();
+    let stamp = r.stamp();
+    r.set_def(id, Arc::new(FilterBox(Arc::new(deco))));
+    assert_ne!(r.stamp(), stamp);
+    let n = r.graph().node(id).unwrap();
+    assert_eq!((r.graph().nodes().len(), r.graph().wires().len()), (before, wires));
+    assert_eq!((n.pos, n.label.as_str(), n.on), ([12.0, 34.0], "mine", true));
+    // Average flips kept, Output added at Denoised.
+    assert_eq!(n.v, vec![Value::Choice(1), Value::Choice(0)]);
+    r.set_def(id, Arc::new(FilterBox(Arc::new(Noise2Void::default()))));
+    assert_eq!(r.graph().node(id).unwrap().v, vec![Value::Choice(1)]);
+}
