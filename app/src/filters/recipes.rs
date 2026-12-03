@@ -1566,4 +1566,102 @@ mod tests {
         assert_eq!(j.p.recipe(1).unwrap().graph().ending_of(id), "_x");
         assert_eq!(j.p.for_saving(k, &[]).1, median);
     }
+
+    /// A Mix in file 1 reading the file's two channels.
+    fn add_mix(j: &mut Joined) -> u64 {
+        use fsb_engine::graph::Mix;
+        let node = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(1)]);
+        let id = node.id;
+        let r = j.p.recipes.get_mut(&1).unwrap();
+        let file = file_box(r).unwrap();
+        r.edit(|g| {
+            g.add(node);
+            for name in ["HAADF", "BF"] {
+                g.connect(OutRef::new(file, name), DataKind::Image, InRef { node: id, input: Mix::IN }).unwrap();
+            }
+        });
+        id.0
+    }
+
+    /// One frame of a box's settings drawn in a window, with these events.
+    fn draw_settings(p: &mut LayerPanel, ctx: &eframe::egui::Context, id: u64, events: Vec<eframe::egui::Event>) {
+        use eframe::egui;
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0))), time: Some(ctx.input(|i| i.time) + 0.1), events, ..Default::default() };
+        let out = ctx.run_ui(raw, |ui| {
+            let b = p.plain_box(1, id).unwrap();
+            let mut vals = b.vals;
+            p.box_controls(ui, &crate::style::DARK, 1, id, &b.def, &b.feeds, &mut vals);
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    /// A click on `at`, over three frames drawn after the first (which shows where things are).
+    fn click_settings(p: &mut LayerPanel, ctx: &eframe::egui::Context, id: u64, at: eframe::egui::Pos2) {
+        use eframe::egui::{Event, PointerButton};
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        draw_settings(p, ctx, id, vec![Event::PointerMoved(at)]);
+        draw_settings(p, ctx, id, vec![button(true)]);
+        draw_settings(p, ctx, id, vec![button(false)]);
+        draw_settings(p, ctx, id, vec![]);
+    }
+
+    #[test]
+    fn a_mix_opened_out_shows_a_line_for_each_wire_and_its_changes_reach_the_graph() {
+        use fsb_engine::graph::Mix;
+        let mut j = Joined::new();
+        let id = add_mix(&mut j);
+        crate::dev::places::start();
+        let ctx = eframe::egui::Context::default();
+        let before = j.p.selection();
+        draw_settings(&mut j.p, &ctx, id, vec![]);
+        let lines = j.p.wire_lines(1, id);
+        assert_eq!(lines.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["HAADF", "BF"]);
+        let to = InRef { node: BoxId(id), input: Mix::IN };
+        let wire = |j: &Joined, place: usize| j.p.recipe(1).unwrap().graph().wires_into(to)[place].v.clone();
+        // The second wire's Invert tick.
+        let tick = crate::dev::places::at(&format!("wire_setting:{id}:1:1"));
+        click_settings(&mut j.p, &ctx, id, tick.center());
+        assert_eq!(wire(&j, 1)[Mix::INVERT], Value::Choice(1));
+        assert_eq!(wire(&j, 0)[Mix::INVERT], Value::Choice(0));
+        // Normalise, the box's own tick, is on and goes off.
+        let normalise = crate::dev::places::at(&format!("box_setting:{id}:0"));
+        let node = |j: &Joined| j.p.recipe(1).unwrap().graph().node(BoxId(id)).unwrap().v.clone();
+        assert_eq!(node(&j), [Value::Choice(1)]);
+        click_settings(&mut j.p, &ctx, id, eframe::egui::pos2(normalise.left() + 6.0, normalise.center().y));
+        assert_eq!(node(&j), [Value::Choice(0)]);
+        // A weight dragged to the left end of its slider is exactly 0.
+        let slider = crate::dev::places::at(&format!("wire_setting:{id}:0:0"));
+        click_settings(&mut j.p, &ctx, id, eframe::egui::pos2(slider.left() + 0.5, slider.center().y));
+        assert_eq!(wire(&j, 0)[Mix::WEIGHT], Value::Num(0.0));
+        assert_eq!(wire(&j, 1)[Mix::WEIGHT], Value::Num(1.0));
+        // None of it touched what is selected.
+        assert_eq!(j.p.selection(), before);
+    }
+
+    #[test]
+    fn a_weight_steps_from_0_to_one_thousandth_and_back() {
+        use crate::routing::nudged;
+        let (min, max) = (0.0, 100.0);
+        assert_eq!(nudged(0.0, min, max, true, false, true), 0.001);
+        assert_eq!(nudged(0.001, min, max, true, false, false), 0.0);
+        assert_eq!(nudged(0.0, min, max, true, false, false), 0.0);
+        let up = nudged(1.0, min, max, true, false, true);
+        assert!(up > 1.0 && up < 1.2);
+        assert_eq!(nudged(100.0, min, max, true, false, true), 100.0);
+    }
+
+    #[test]
+    fn a_save_box_opened_out_draws_its_format_and_changes_nothing_until_asked() {
+        let mut j = Joined::new();
+        let node = Node::new(What::Box(Arc::new(fsb_engine::graph::Save)), vec![Value::Choice(0)]);
+        let id = node.id;
+        j.p.recipes.get_mut(&1).unwrap().edit(|g| g.add(node));
+        crate::dev::places::start();
+        let ctx = eframe::egui::Context::default();
+        let stamp = j.p.recipe(1).unwrap().stamp();
+        draw_settings(&mut j.p, &ctx, id.0, vec![]);
+        draw_settings(&mut j.p, &ctx, id.0, vec![]);
+        assert!(crate::dev::places::get(&format!("box_setting:{}:0", id.0)).is_some());
+        assert_eq!(j.p.recipe(1).unwrap().stamp(), stamp);
+    }
 }

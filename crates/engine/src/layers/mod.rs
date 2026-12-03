@@ -741,6 +741,11 @@ pub trait Filter: Send + Sync {
     fn available(&self, _info: &ImageInfo) -> bool {
         true
     }
+    /// Whether the Filters menu and the Add menu list it. A filter that is not offered still runs
+    /// where an older list holds it.
+    fn offered(&self) -> bool {
+        true
+    }
     /// A slow layer: it runs in the background only when asked to, through [`Filter::iterate`].
     fn slow(&self) -> bool {
         false
@@ -824,10 +829,10 @@ impl Registry {
     pub fn id_now(name: &str) -> &str {
         OLD_NAMES.iter().find(|o| o.0 == name).map_or(name, |o| o.1)
     }
-    /// The filters under their menu headings, in the order the headings first appear.
+    /// The filters the menus offer ([`Filter::offered`]) under their headings, in the order the headings first appear.
     pub fn grouped(&self) -> Vec<(&'static str, Vec<Arc<dyn Filter>>)> {
         let mut out: Vec<(&'static str, Vec<Arc<dyn Filter>>)> = Vec::new();
-        for f in &self.filters {
+        for f in self.filters.iter().filter(|f| f.offered()) {
             match out.iter_mut().find(|g| g.0 == f.group()) {
                 Some(g) => g.1.push(f.clone()),
                 None => out.push((f.group(), vec![f.clone()])),

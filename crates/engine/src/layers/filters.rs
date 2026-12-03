@@ -1438,6 +1438,9 @@ impl Filter for ChannelMix {
     fn available(&self, info: &ImageInfo) -> bool {
         info.channels.len() > 1
     }
+    fn offered(&self) -> bool {
+        false
+    }
     fn params(&self, info: &ImageInfo) -> Vec<ParamDef> {
         let mut w = vec![0.0; info.channels.len().max(1)];
         w[info.channel.min(info.channels.len().saturating_sub(1))] = 1.0;

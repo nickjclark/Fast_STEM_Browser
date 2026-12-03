@@ -47,13 +47,92 @@ fn slider_row(ui: &mut egui::Ui, p: &Pal, label: &str, v: &mut f64, (min, max, l
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
     ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+    let r = num_slider(ui, v, min, max, log, int);
+    drawn(ui, &r);
+    r
+}
+
+/// How far above 0 a log slider that starts at 0 first goes, as a fraction of its largest value
+/// (a Mix's weight: 0, then 0.001 up to 100).
+pub(crate) const LOG_FROM_ZERO: f64 = 1e-5;
+
+/// A number's slider with no value beside it. On a log scale that starts at 0 the left end is
+/// exactly 0 and the next step is the largest value times [`LOG_FROM_ZERO`].
+pub(super) fn num_slider(ui: &mut egui::Ui, v: &mut f64, min: f64, max: f64, log: bool, int: bool) -> egui::Response {
     let mut s = egui::Slider::new(v, min..=max).show_value(false).logarithmic(log);
+    if log && min <= 0.0 {
+        s = s.smallest_positive(max * LOG_FROM_ZERO);
+    }
     if int {
         s = s.integer();
     }
-    let r = ui.add(s);
-    drawn(ui, &r);
-    r
+    ui.add(s)
+}
+
+/// A weight as its line shows it.
+fn weight_text(w: f64) -> String {
+    if w == 0.0 {
+        "0".into()
+    } else if w < 0.1 {
+        format!("{w:.3}")
+    } else if w < 10.0 {
+        format!("{w:.2}")
+    } else {
+        format!("{w:.1}")
+    }
+}
+
+/// What a wire into a box has set: its name on the left, its tick settings (Invert) and its number
+/// (Weight) on the right, and the number's slider under them. `defs`, `v`: the wire's settings
+/// (`InputDef::per_wire`); a setting that is neither a number nor an Off/On choice is not drawn
+/// here. `drawn` is told where each setting's control is.
+pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[ParamDef], v: &mut Params, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
+    let mut t = Touched::default();
+    let number = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. }));
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            for (i, d) in defs.iter().enumerate() {
+                if !matches!(&d.kind, Kind::Choice(o) if o.len() == 2) {
+                    continue;
+                }
+                let mut on = v[i].choice() == 1;
+                let r = ui.checkbox(&mut on, RichText::new(d.label).size(11.5));
+                drawn(i, r.rect);
+                if r.changed() {
+                    v[i] = Value::Choice(on as usize);
+                    t |= Touched::SET;
+                }
+            }
+            if let Some(n) = number {
+                ui.label(RichText::new(weight_text(v[n].num())).size(12.0));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(name).size(12.0).color(p.text2)).truncate().selectable(false));
+            });
+        });
+    });
+    if let Some(n) = number {
+        let Kind::Num { min, max, log, int, .. } = defs[n].kind else { return t };
+        let mut x = v[n].num();
+        ui.spacing_mut().slider_width = ui.available_width() - 2.0;
+        // The arrow keys step it from 0 to the first value and up (egui's own move it by a pixel).
+        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        let focused = ui.memory(|m| m.focused());
+        let was = x;
+        let r = num_slider(ui, &mut x, min, max, log, int);
+        drawn(n, r.rect);
+        t.dragging |= r.dragged();
+        t.released |= r.drag_stopped();
+        if (left || right) && focused == Some(r.id) {
+            x = crate::routing::nudged(was, min, max, log, int, right);
+            t |= Touched::SET;
+            v[n] = Value::Num(x);
+        } else if r.changed() {
+            v[n] = Value::Num(x);
+            t.changed = true;
+        }
+    }
+    t
 }
 
 /// A number: its label and value, and a slider.
@@ -130,10 +209,19 @@ pub(super) fn choice_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut
     t
 }
 
-/// Options that can be on together, as buttons in a row.
+/// Options that can be on together, as buttons in a row; one option alone, as a tick.
 pub(super) fn flags_control(ui: &mut egui::Ui, p: &Pal, d: &ParamDef, val: &mut Value) -> Touched {
     let Kind::Flags(opts) = &d.kind else { return Touched::default() };
     let mut t = Touched::default();
+    // One option alone is a tick named by it.
+    if let [only] = opts {
+        let mut on = val.choice() & 1 == 1;
+        if ui.checkbox(&mut on, RichText::new(*only).size(12.0)).changed() {
+            *val = Value::Choice(on as usize);
+            t |= Touched::SET;
+        }
+        return t;
+    }
     ui.label(RichText::new(d.label).size(12.0).color(p.text2));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
