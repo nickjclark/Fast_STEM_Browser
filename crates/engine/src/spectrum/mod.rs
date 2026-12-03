@@ -12,6 +12,7 @@
 //! the current rayon pool.
 
 mod access;
+pub mod boxes;
 mod decompose;
 mod dm;
 mod eds;
