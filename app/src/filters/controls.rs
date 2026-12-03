@@ -82,11 +82,107 @@ fn weight_text(w: f64) -> String {
     }
 }
 
+/// What a small picture holds, for a histogram of it: 64 bins over its own range, and the values
+/// Auto stands for (the 0.5 and 99.5 per cent points, as a Mix works them out).
+#[derive(Debug, PartialEq)]
+pub(crate) struct SmallStats {
+    pub hist: Vec<u32>,
+    pub range: (f32, f32),
+    pub auto: (f32, f32),
+}
+
+impl SmallStats {
+    pub(crate) fn of(data: &[f32]) -> Option<SmallStats> {
+        let (sorted, ..) = fsb_engine::contrast::display_stats(data, 1 << 16);
+        let (&lo, &hi) = (sorted.first()?, sorted.last()?);
+        let hi = if hi > lo { hi } else { fsb_engine::contrast::flat_top(lo) };
+        let mut hist = vec![0u32; 64];
+        for v in &sorted {
+            hist[(((v - lo) / (hi - lo) * 64.0) as usize).min(63)] += 1;
+        }
+        Some(SmallStats { hist, range: (lo, hi), auto: (fsb_engine::contrast::percentile(&sorted, 0.5), fsb_engine::contrast::percentile(&sorted, 99.5)) })
+    }
+}
+
+const RANGE_BARS_H: f32 = 40.0;
+const RANGE_HANDLE_H: f32 = 8.0;
+
+/// A small histogram with two handles, the Low and the High of the range a wire is brought to
+/// (NaN is Auto, which stands at `stats.auto`). Drag a handle to set that end only; double-click
+/// near one to give that end back to Auto. Greyed and still when `on` is false. Gives where it
+/// is drawn.
+pub(super) fn range_histogram(ui: &mut egui::Ui, p: &Pal, stats: &SmallStats, low: &mut f64, high: &mut f64, on: bool) -> (Touched, Rect) {
+    let mut t = Touched::default();
+    let w = ui.available_width().max(60.0) - 2.0;
+    let (all, resp) = ui.allocate_exact_size(egui::vec2(w, RANGE_BARS_H + RANGE_HANDLE_H + 2.0), if on { Sense::click_and_drag() } else { Sense::hover() });
+    let bars = Rect::from_min_size(all.min, egui::vec2(w, RANGE_BARS_H));
+    let (lo, hi) = stats.range;
+    let span = (hi - lo).max(f32::MIN_POSITIVE);
+    let eff = |v: f64, auto: f32| if v.is_nan() { auto } else { v as f32 };
+    let marks = [eff(*low, stats.auto.0), eff(*high, stats.auto.1)];
+    let x_of = |v: f32| bars.left() + ((v - lo) / span).clamp(0.0, 1.0) * bars.width();
+    let value_at = |x: f32| lo + ((x - bars.left()) / bars.width().max(1.0)).clamp(0.0, 1.0) * span;
+    let nearest = |x: f32| usize::from((x - x_of(marks[1])).abs() < (x - x_of(marks[0])).abs() || ((x_of(marks[1]) - x_of(marks[0])).abs() < 1.0 && x > x_of(marks[1])));
+    let grey = |c: egui::Color32| if on { c } else { c.gamma_multiply(0.4) };
+    let painter = ui.painter_at(all);
+    painter.rect_filled(bars, 3.0, grey(p.bgv));
+    let mx = stats.hist.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let bw = bars.width() / stats.hist.len().max(1) as f32;
+    for (k, &c) in stats.hist.iter().enumerate() {
+        if c > 0 {
+            let h = (c as f32).ln_1p() / mx.ln_1p() * (bars.height() - 3.0);
+            let x = bars.left() + k as f32 * bw;
+            painter.rect_filled(Rect::from_min_max(Pos2::new(x, bars.bottom() - h), Pos2::new(x + bw + 0.3, bars.bottom())), 0.0, grey(p.text3));
+        }
+    }
+    let held = ui.make_persistent_id(("range handle held", all.min.x as i32, all.min.y as i32));
+    if on && resp.drag_started() {
+        if let Some(q) = ui.input(|i| i.pointer.press_origin()) {
+            ui.data_mut(|d| d.insert_temp(held, nearest(q.x)));
+        }
+    }
+    let lit = if on { if resp.dragged() { ui.data(|d| d.get_temp::<usize>(held)) } else { resp.hover_pos().map(|q| nearest(q.x)) } } else { None };
+    for (i, &v) in marks.iter().enumerate() {
+        let x = x_of(v);
+        let set = !(if i == 0 { *low } else { *high }).is_nan();
+        let strong = lit == Some(i);
+        let colour = grey(if set || strong { p.accent } else { p.text2 });
+        painter.line_segment([Pos2::new(x, bars.top()), Pos2::new(x, bars.bottom())], Stroke::new(if strong { 2.0 } else { 1.2 }, colour));
+        let top = bars.bottom() + 1.0;
+        let s = if strong { 6.0 } else { 5.0 };
+        painter.add(egui::Shape::convex_polygon(vec![Pos2::new(x, top), Pos2::new(x - s, top + RANGE_HANDLE_H), Pos2::new(x + s, top + RANGE_HANDLE_H)], if set { colour } else { grey(p.bg2) }, Stroke::new(1.0, colour)));
+    }
+    if on {
+        if resp.double_clicked() {
+            if let Some(q) = resp.interact_pointer_pos() {
+                *if nearest(q.x) == 0 { &mut *low } else { &mut *high } = f64::NAN;
+                t |= Touched::SET;
+            }
+        } else if resp.dragged() {
+            if let (Some(which), Some(q)) = (ui.data(|d| d.get_temp::<usize>(held)), resp.interact_pointer_pos()) {
+                let v = value_at(q.x);
+                // The two never cross.
+                let new = if which == 0 { v.min(marks[1]) } else { v.max(marks[0]) } as f64;
+                let slot = if which == 0 { &mut *low } else { &mut *high };
+                if slot.to_bits() != new.to_bits() {
+                    *slot = new;
+                    t.changed = true;
+                }
+                t.dragging = true;
+            }
+        }
+        t.released |= resp.drag_stopped();
+    }
+    (t, all)
+}
+
 /// What a wire into a box has set: its name on the left, its tick settings (Invert) and its number
 /// (Weight) on the right, and the number's slider under them. `defs`, `v`: the wire's settings
 /// (`InputDef::per_wire`); a setting that is neither a number nor an Off/On choice is not drawn
 /// here. `drawn` is told where each setting's control is.
-pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[ParamDef], v: &mut Params, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
+/// With `ranges` (what its picture holds, and whether the box uses the ranges) the line also has a
+/// histogram with handles for its first two Auto settings (Low and High).
+pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[ParamDef], v: &mut Params, ranges: Option<(&SmallStats, bool)>, drawn: &mut dyn FnMut(usize, Rect)) -> Touched {
     let mut t = Touched::default();
     let number = defs.iter().position(|d| matches!(d.kind, Kind::Num { .. }));
     ui.horizontal(|ui| {
@@ -130,6 +226,19 @@ pub(super) fn wire_control(ui: &mut egui::Ui, p: &Pal, name: &str, defs: &[Param
         } else if r.changed() {
             v[n] = Value::Num(x);
             t.changed = true;
+        }
+    }
+    if let Some((stats, on)) = ranges {
+        let mut autos = defs.iter().enumerate().filter(|(_, d)| matches!(d.kind, Kind::Auto { .. })).map(|(i, _)| i);
+        if let (Some(lo), Some(hi)) = (autos.next(), autos.next()) {
+            let (mut a, mut b) = (v[lo].num(), v[hi].num());
+            let (r, at) = range_histogram(ui, p, stats, &mut a, &mut b, on);
+            drawn(lo, at);
+            if r.changed {
+                v[lo] = Value::Num(a);
+                v[hi] = Value::Num(b);
+            }
+            t |= r;
         }
     }
     t

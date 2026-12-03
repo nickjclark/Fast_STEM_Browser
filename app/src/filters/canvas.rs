@@ -5,6 +5,7 @@
 //! view of each file and the box being dragged.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, emath::TSTransform, pos2, vec2};
 use fsb_engine::graph::{BoxId, DataKind, FileSpec, Graph, Image, InRef, InputDef, Node, OutRef, OutputDef, Refused, Shape, What};
@@ -190,6 +191,7 @@ pub(crate) struct BoxLook {
 struct Held {
     name: u64,
     image: Image,
+    stats: Option<Arc<super::controls::SmallStats>>,
     tex: Option<(Colormap, egui::TextureHandle)>,
 }
 
@@ -593,9 +595,15 @@ impl Canvas {
         }
         for (out, name, image) in got {
             if self.small.get(&out).is_none_or(|h| h.name != name) {
-                self.small.insert(out, Held { name, image, tex: None });
+                let stats = super::controls::SmallStats::of(&image.frame(0).data).map(Arc::new);
+                self.small.insert(out, Held { name, image, stats, tex: None });
             }
         }
+    }
+
+    /// What the small picture of this output holds, for a histogram of it.
+    pub(crate) fn small_stats(&self, out: &OutRef) -> Option<Arc<super::controls::SmallStats>> {
+        self.small.get(out)?.stats.clone()
     }
 
     /// The name of the result the small picture of this output was made from.

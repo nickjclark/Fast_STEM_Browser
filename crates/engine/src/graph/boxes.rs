@@ -75,6 +75,9 @@ impl BoxDef for Mix {
     fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
         vec![OutputDef { key: Self::RESULT.to_string(), name: "Mixed".to_string(), kind: DataKind::Image }]
     }
+    fn wire_ranges_used(&self, v: &Params) -> bool {
+        Self::normalised(v)
+    }
     fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
         vec![ParamDef { label: "Normalise", kind: Kind::Flags(&["Normalise"]), default: Value::Choice(1), show_if: None }]
     }
