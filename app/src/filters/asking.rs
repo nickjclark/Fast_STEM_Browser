@@ -785,7 +785,7 @@ mod tests {
             graph::BoxState { node: maths.node, error: Some("sizes differ".into()), note: Some("a note".into()), passed: false },
             graph::BoxState { node: BoxId(gaussian), error: None, note: Some("blurred".into()), passed: false },
         ];
-        let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes, ms: 0.0, at: Instant::now() };
+        let results = Results { content: 0, shown: vec![shown], small: Vec::new(), boxes, reading: Vec::new(), ms: 0.0, at: Instant::now() };
         let got = arrived(&Sent { content: 0, plain: a.plain(), src: src.clone(), rows, probe: None }, results).unwrap();
         assert_eq!(got.errors, vec![(maths.node.0, "sizes differ".to_string())]);
         assert_eq!(got.notes, vec![(gaussian, "blurred".to_string()), (maths.node.0, "a note".to_string())]);

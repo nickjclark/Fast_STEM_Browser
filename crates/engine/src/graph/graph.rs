@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::data::{DataKind, Feed, Shape};
+use super::data::{DataKind, Feed, Scan, Shape};
+use super::read::Read;
 use super::def::{BoxDef, FilterBox, Frames, InputDef, OutputDef};
 use crate::layers::{Layer, ParamDef, Params, Plane, hash_params};
+use crate::spectrum::EelsSignal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoxId(pub u64);
@@ -111,6 +113,15 @@ pub trait Files: Send + Sync {
     /// in its budget. None for files read a frame at a time.
     fn read_ahead_bytes(&self) -> usize {
         0
+    }
+    /// A 4D file's scan, read into memory. Takes as long as the file does, so the engine calls it
+    /// in the background.
+    fn scan(&self, _file: &FileId, _output: &str, _read: &Read) -> Result<Scan, String> {
+        Err("Not a 4D scan".into())
+    }
+    /// A file's spectrum image, read (EDS decoded).
+    fn spectrum_image(&self, _file: &FileId, _output: &str, _read: &Read) -> Result<Arc<EelsSignal>, String> {
+        Err("Not a spectrum image".into())
     }
 }
 

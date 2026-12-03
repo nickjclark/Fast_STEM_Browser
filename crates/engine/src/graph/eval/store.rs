@@ -62,7 +62,7 @@ impl Cache {
 /// data.
 fn weight(d: &Data) -> Option<(usize, u64)> {
     match d {
-        Data::FourD(s) => Some((Arc::as_ptr(&s.held) as *const u8 as usize, s.held.held_bytes())),
+        Data::FourD(s) => Some((Arc::as_ptr(&s.held) as *const u8 as usize, s.held.held_bytes() + s.full.as_ref().map_or(0, |f| f.held_bytes()))),
         Data::SpectrumImage(s) => Some((Arc::as_ptr(s) as *const u8 as usize, s.memory_bytes() as u64)),
         _ => None,
     }
@@ -215,6 +215,39 @@ pub(super) struct BgStart {
 /// How a walk starts a run in the background.
 pub(super) type Starter = Box<dyn Fn(BgStart) + Send + Sync>;
 
+/// A read of a file's scan or spectrum image in the background, by the name of the file output.
+pub(super) struct ReadJob {
+    /// The file output's box: it keeps what is read for as long as it is in the graph.
+    pub(super) owner: BoxId,
+    pub(super) file: FileId,
+    pub(super) output: String,
+    pub(super) read: Arc<Read>,
+    pub(super) running: bool,
+    /// Ended because the user stopped it: not started again until it is run.
+    pub(super) stopped: bool,
+    pub(super) error: Option<String>,
+    pub(super) started: Instant,
+    /// A scan's totals so far, as an image of the scan.
+    pub(super) totals: Option<Image>,
+}
+
+/// What the engine needs to start a read, made where a walk meets the file output.
+pub(super) struct ReadStart {
+    pub(super) req: Arc<Req>,
+    pub(super) name: u64,
+    pub(super) owner: BoxId,
+    pub(super) file: FileId,
+    pub(super) output: String,
+    pub(super) kind: DataKind,
+    pub(super) read: Arc<Read>,
+    /// The scan's rows and columns and its step, for the picture of the totals.
+    pub(super) scan: [usize; 2],
+    pub(super) step: Option<(f64, String)>,
+}
+
+/// How a walk starts a read.
+pub(super) type ReadStarter = Box<dyn Fn(ReadStart) + Send + Sync>;
+
 /// Enter a new run of a box in the table, in place of any before it, and say what to start.
 /// `last` is what stands in for the name until it has a result.
 pub(super) fn begin_bg(bg: &mut HashMap<BoxId, BgJob>, req: &Arc<Req>, id: BoxId, label: String, frame: usize, key: u64, last: Option<Standing>) -> BgStart {
@@ -267,6 +300,10 @@ pub(super) struct Store {
     pub(super) bg: Mutex<HashMap<BoxId, BgJob>>,
     /// Starts a run in the background: set by the engine; a store without one has none.
     pub(super) starter: OnceLock<Starter>,
+    /// Reads of files' scans and spectrum images in the background, by the file output's name.
+    pub(super) reads: Mutex<HashMap<u64, ReadJob>>,
+    /// Starts a read: set by the engine; a store without one reads where the walk meets the file.
+    pub(super) read_starter: OnceLock<ReadStarter>,
     /// Progress of the box running at full size, 0 to 1000.
     pub(super) progress: AtomicU32,
     /// Which of the boxes a pass runs is running (from 0), and how many it runs: the bar is for
@@ -300,6 +337,8 @@ impl Store {
             jobs: Mutex::new(HashMap::new()),
             bg: Mutex::new(HashMap::new()),
             starter: OnceLock::new(),
+            reads: Mutex::new(HashMap::new()),
+            read_starter: OnceLock::new(),
             progress: AtomicU32::new(0),
             stack_at: AtomicU32::new(0),
             stack_of: AtomicU32::new(1),
@@ -317,6 +356,7 @@ impl Store {
 
     /// Let go of what is kept for boxes and file outputs that are not in the request's graph.
     pub(super) fn sweep(&self, req: &Req) {
+        self.sweep_reads(req);
         self.big.lock().unwrap().sweep(req);
         let mut slots = self.slots.lock().unwrap();
         let gone: Vec<BoxId> = slots.keys().filter(|id| req.graph.node(**id).is_none()).copied().collect();
@@ -325,6 +365,25 @@ impl Store {
         if !dropped.is_empty() {
             drop_later(dropped);
         }
+    }
+
+    /// Stop and forget the reads for file outputs that are not in the request's graph.
+    pub(super) fn sweep_reads(&self, req: &Req) {
+        let mut reads = self.reads.lock().unwrap();
+        let gone: Vec<u64> = reads.iter().filter(|(_, j)| req.graph.node(j.owner).is_none()).map(|(k, _)| *k).collect();
+        let dropped: Vec<ReadJob> = gone.iter().filter_map(|k| reads.remove(k)).collect();
+        drop(reads);
+        for j in &dropped {
+            j.read.flag().store(true, Ordering::Relaxed);
+        }
+        if !dropped.is_empty() {
+            drop_later(dropped);
+        }
+    }
+
+    /// Let a file's reads that ended without a result be started again.
+    pub(super) fn restart_reads(&self, owner: BoxId) {
+        self.reads.lock().unwrap().retain(|_, j| j.owner != owner || j.running);
     }
 
     /// Stop and forget the runs in the background of boxes that are not in the request's graph.
@@ -362,6 +421,11 @@ impl Store {
         for j in gone.values() {
             j.stop.store(true, Ordering::Relaxed);
         }
+        let reads = std::mem::take(&mut *self.reads.lock().unwrap());
+        for j in reads.values() {
+            j.read.flag().store(true, Ordering::Relaxed);
+        }
+        drop_later(reads);
         let old = std::mem::take(&mut *self.big.lock().unwrap());
         let slots = std::mem::take(&mut *self.slots.lock().unwrap());
         drop_later((old, slots, gone));
@@ -391,6 +455,9 @@ pub(super) struct Shared {
     pub(super) generation: Arc<AtomicU64>,
     pub(super) kept: Arc<Store>,
     pub(super) out: Mutex<Option<Results>>,
+    /// What was last published, so that a read's progress can go out again beside it. Locked
+    /// only while `out` is.
+    pub(super) last: Mutex<Option<(Arc<Req>, Sent, u64)>>,
     /// A box is running at full size: the bar shows.
     pub(super) busy_full: AtomicBool,
     /// The engine's own threads, if it was given a number; else the picture lane works.
@@ -535,7 +602,7 @@ mod big_tests {
 
     fn scan(cube: &Arc<crate::fourd::Cube>, size: usize) -> Data {
         let held = Held::rank([4, 4], [8, 8], 1, vec![0.0; size], vec![vec![0.0; size]], vec![vec![0.0; 16]]);
-        Data::FourD(Scan { held: Arc::new(held), left_out: None, cube: cube.clone(), microscope: Arc::new(Microscope::default()) })
+        Data::FourD(Scan { held: Arc::new(held), full: None, left_out: None, left_out_full: None, cross: None, cube: cube.clone(), microscope: Arc::new(Microscope::default()) })
     }
 
     fn image(side: usize) -> Data {

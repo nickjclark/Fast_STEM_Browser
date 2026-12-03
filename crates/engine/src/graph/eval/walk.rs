@@ -254,6 +254,13 @@ impl<'a> Walk<'a> {
     pub(super) fn find(&mut self, o: &OutRef, at: u64) -> Result<Got, Cancelled> {
         let req = self.req;
         let Some((node, def)) = req.boxed(o.node) else {
+            // A scan or spectrum image is read in the background, and kept as long as the file
+            // output is in the graph.
+            if let Some((_, shape, _)) = req.file_output(o, self.frame) {
+                if matches!(shape.kind(), DataKind::FourD | DataKind::SpectrumImage) {
+                    return Ok(self.file_big(o, at));
+                }
+            }
             // A file's output, read at full size and brought to the level.
             let full = self.names.name(o, Level::Full);
             if let Some(d) = self.kept(at, full, o.node) {
@@ -314,6 +321,48 @@ impl<'a> Walk<'a> {
             Runs::Background if kind == Frames::Each => self.background(node, def, o, at),
             Runs::Background => Ok(Err(Miss::Absent(Absent::Failed("Boxes that work on a whole series can't be run in the background yet".into())))),
         }
+    }
+
+    /// A file's scan or spectrum image: kept from before, or read in the background (on the
+    /// caller's thread where the walk is for [`work_out`], or the store has no engine).
+    fn file_big(&mut self, o: &OutRef, at: u64) -> Got {
+        let req = self.req;
+        let Some((file, shape, _)) = req.file_output(o, self.frame) else { return Err(Miss::Gone) };
+        let name = file_name(file, &o.output, None);
+        let found = |sh: &Store| sh.cache.lock().unwrap().get(name);
+        if let Some(d) = self.kept(at, name, o.node) {
+            return Ok(d);
+        }
+        let (kind, scan, step) = match shape {
+            Shape::FourD { scan, scan_step, .. } => (DataKind::FourD, *scan, scan_step.clone()),
+            s => (s.kind(), [0, 0], None),
+        };
+        let patterns = scan[0] * scan[1];
+        let failed = |m: String| Miss::Absent(Absent::Failed(m));
+        if self.inline || self.sh.read_starter.get().is_none() {
+            let read = Read::new(Arc::new(AtomicBool::new(false)), if kind == DataKind::FourD { patterns } else { 0 });
+            let d = read_data(&*req.files, file, &o.output, kind, &read).map_err(failed)?;
+            self.sh.cache.lock().unwrap().put(name, d.clone(), o.node);
+            return Ok(d);
+        }
+        let mut reads = self.sh.reads.lock().unwrap();
+        // It may have finished since it was looked for.
+        if let Some(d) = found(self.sh) {
+            return Ok(d);
+        }
+        match reads.get(&name) {
+            Some(j) if j.running => return Err(Miss::Absent(Absent::Working)),
+            Some(j) if j.error.is_some() => return Err(failed(j.error.clone().unwrap_or_default())),
+            Some(j) if j.stopped => return Err(failed("Stopped".into())),
+            _ => {}
+        }
+        let read = Arc::new(Read::new(Arc::new(AtomicBool::new(false)), if kind == DataKind::FourD { patterns } else { 0 }));
+        reads.insert(name, ReadJob { owner: o.node, file: file.clone(), output: o.output.clone(), read: read.clone(), running: true, stopped: false, error: None, started: Instant::now(), totals: None });
+        drop(reads);
+        if let Some(starter) = self.sh.read_starter.get() {
+            starter(ReadStart { req: req.clone(), name, owner: o.node, file: file.clone(), output: o.output.clone(), kind, read, scan, step });
+        }
+        Err(Miss::Absent(Absent::Working))
     }
 
     /// What a box that has not been run gives: what its main input brings, or nothing.

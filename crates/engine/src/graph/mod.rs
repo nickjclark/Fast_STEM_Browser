@@ -17,20 +17,24 @@ mod disk;
 mod eval;
 #[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod files_tests;
 #[allow(clippy::module_inception)]
 mod graph;
 mod json;
 mod list;
+mod read;
 mod saving;
 #[cfg(test)]
 mod tests;
 
-pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Request, Results, RunStatus, Shown, Stats};
+pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Reading, Request, Results, RunStatus, Shown, Stats};
 pub use boxes::{FramesBox, Maths, Mix, Save};
 pub use carry::{Carried, carried_params};
 pub use data::{Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, SaveAs, Series, Slot, Wired};
 pub use disk::{OnDisk, keys_for};
+pub use read::Read;
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};
 pub use json::{Hooks, OldList, recipe_value, value_from, value_json, value_of_kind, value_of_recipe};
 pub use graph::{Added, BoxId, End, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, Recipe, Refused, Route, Row, What, Wire, channel_keys};

@@ -100,6 +100,20 @@ pub struct BoxState {
     pub passed: bool,
 }
 
+/// A file's scan or spectrum image being read for the request.
+#[derive(Clone)]
+pub struct Reading {
+    /// The file's box, the file and the output being read.
+    pub node: BoxId,
+    pub file: FileId,
+    pub output: String,
+    /// How far it has got, 0 to 1, and what to say it is doing.
+    pub frac: f32,
+    pub what: String,
+    /// For a scan, each pattern's total so far as an image of the scan, made every 250 ms.
+    pub totals: Option<Image>,
+}
+
 /// Results for a request. They come in parts: the pictures' quick results, their full ones, then
 /// the small pictures. Each carries the latest for every ask so far, so the newest is all the
 /// window needs.
@@ -111,6 +125,8 @@ pub struct Results {
     /// that a caller keeps a picture until the name changes.
     pub small: Vec<(OutRef, u64, Image)>,
     pub boxes: Vec<BoxState>,
+    /// The files' scans and spectrum images that the request needs and that are being read.
+    pub reading: Vec<Reading>,
     /// From the request to this result, and when.
     pub ms: f64,
     pub at: Instant,
