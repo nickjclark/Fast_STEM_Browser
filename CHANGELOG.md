@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- A **View** menu between Image and Filters: **Browse** (the file browser open, the right column at its usual width, the Filters as a list) and **Graph** (the file browser folded, the right column half the window, the Filters on Graph). Each only sets the starting arrangement; every panel still folds and resizes as before. The List or Graph choice is remembered with Remember my folders and settings.
 - Measurements belong to the line they were made on (a channel, or a Mix) and the picture size they were made at: they show on any box of that line with a picture of that size. A Crop, bin or rotate switched on hides them instead of deleting them, and switching it off shows them again. Undo covers measurements on every line.
 - Undo and Redo cover where boxes sit on the Graph canvas: moving boxes and Tidy are steps (moves one after another are one), and opening a box is not. A file with a graph has one history for the graph, the file's measurements and its pixel size; Undo past the step that made the graph gives the lines back and Redo goes forward again. The status line names what was undone, such as "Undo: Gaussian blur, Sigma" or "Redo: added Median".
 - Only one heavy job works at a time. A Run pressed while another is working says **Waiting**

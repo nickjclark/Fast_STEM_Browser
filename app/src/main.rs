@@ -117,6 +117,8 @@ struct App {
 
     // panels
     show_side: bool,
+    /// A layout command's wish for the panels' widths, met by the next frame's layout.
+    layout_sizes: Option<layout::Layout>,
     /// Image details and speed figures, under the layers.
     /// The right column's sections.
     col: column::Column,
@@ -209,6 +211,7 @@ impl App {
             region: tools::region::Region::default(),
             pic: picture::panel::Picture::new(uploaded, gpu, picture::display::Display::new(args.cmap.unwrap_or(Colormap::TORCH))),
             show_side: true,
+            layout_sizes: None,
             col: Default::default(),
             info: Default::default(),
             show_keys: false,
@@ -235,6 +238,9 @@ impl App {
             args,
         };
         app.apply_saved();
+        if app.args.graph {
+            app.apply_layout(layout::Layout::Graph);
+        }
         if let Some(p) = app.args.open.clone().or_else(|| app.args.paths.first().cloned()) {
             let ev = app.browser.load(p, None);
             app.browser_events(ev);
@@ -668,6 +674,10 @@ impl App {
                 self.item(ui, C::Tick);
                 self.item(ui, C::TickAllShown);
                 self.item(ui, C::UntickAll);
+            });
+            ui.menu_button("View", |ui| {
+                self.item(ui, C::LayoutBrowse);
+                self.item(ui, C::LayoutGraph);
             });
             if !self.filters_hidden() {
                 let filters = ui.menu_button("Filters", |ui| {

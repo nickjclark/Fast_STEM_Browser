@@ -173,7 +173,7 @@ pub struct LayerPanel {
     original: bool,
     /// The switch at the top of the Filters section says Graph, not List. One choice for the
     /// program: a file whose filters are a graph shows as Graph whatever it says.
-    graph_face: bool,
+    pub(crate) graph_face: bool,
     /// The graph's boxes and wires on the canvas: its pan and zoom for each file, the order the
     /// boxes are drawn in, and a box being dragged.
     canvas: canvas::Canvas,

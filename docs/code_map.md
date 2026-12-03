@@ -9,7 +9,7 @@ top are the window itself and what several panels share; `dev/` is the dev build
 
 | To change... | Look in |
 |---|---|
-| **Where a panel goes, its size, or whether it can be resized or folded** | `layout.rs`: one line or block per panel |
+| **Where a panel goes, its size, or whether it can be resized or folded** | `layout.rs`: one line or block per panel. The View menu's layouts (Browse, Graph) are `Layout` there |
 | The order of work in each frame | `main.rs`, the `ui` function |
 | What is taken from the background each frame: folder listings, thumbnails and their textures, the image to show, the timing of a switch | `main.rs`, `poll_background`: one line per step |
 | The menu bar's contents | `main.rs`, `menu_bar`: one line per item |
