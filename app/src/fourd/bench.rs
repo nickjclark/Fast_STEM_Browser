@@ -249,7 +249,7 @@ impl App {
                     // that run on Run are run.
                     1 => {
                         b.frames += 1;
-                        if b.frames >= 10 && self.layers.engine.work().is_empty() {
+                        if b.frames >= 10 && self.layers.engine.work().is_empty() && self.layers.settled(&self.pic.cmp) {
                             let Some(id) = b.tool else { return self.dev.fourd = Some(b) };
                             let Some(file) = self.layers.file_on_screen().map(|f| f.0) else { return self.dev.fourd = Some(b) };
                             match box_id {
