@@ -622,6 +622,18 @@ impl Graph {
             n.v = v;
         }
     }
+    /// Replaces the definition of a box, keeping its id, wires, place, size, label and on/off. Its
+    /// settings are fitted to the new definition: one with the same label stays, one the new
+    /// definition lacks is dropped, and one it adds is at its default.
+    pub fn set_def(&mut self, node: BoxId, def: Arc<dyn BoxDef>) {
+        let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) else { return };
+        let old: Vec<(&'static str, crate::layers::Value)> = match &n.what {
+            What::Box(d) => d.params(&[]).iter().map(|p| p.label).zip(n.v.iter().cloned()).collect(),
+            _ => return,
+        };
+        n.v = def.params(&[]).iter().map(|p| old.iter().find(|(l, _)| *l == p.label).map_or_else(|| p.default.clone(), |(_, v)| v.clone())).collect();
+        n.what = What::Box(def);
+    }
     pub fn set_wire(&mut self, to: InRef, place: usize, v: Params) {
         if let Some(&i) = self.places(to).get(place) {
             self.wires[i].v = v;
@@ -990,6 +1002,10 @@ impl Recipe {
     pub fn edit<R>(&mut self, change: impl FnOnce(&mut Graph) -> R) -> R {
         self.touch();
         change(&mut self.graph)
+    }
+    /// Gives a box another definition, as one change ([`Graph::set_def`]).
+    pub fn set_def(&mut self, node: BoxId, def: Arc<dyn BoxDef>) {
+        self.edit(|g| g.set_def(node, def));
     }
     /// A change to where boxes are or how much of them is drawn. It leaves the stamp alone: a
     /// place on the canvas changes no list and no result. A box moved makes the recipe
