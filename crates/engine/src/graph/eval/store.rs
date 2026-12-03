@@ -478,6 +478,8 @@ pub(super) struct Shared {
     /// The small pictures made so far for the request, each with the name of the full result it
     /// is of.
     pub(super) small_out: Mutex<Option<Vec<(OutRef, u64, Image)>>>,
+    /// The same for the outputs that are colour pictures.
+    pub(super) small_colour_out: Mutex<Option<Vec<(OutRef, u64, Arc<Rgba>)>>>,
     /// The engine's own threads, if it was given a number; else the picture lane works.
     pub(super) pool: Option<rayon::ThreadPool>,
     /// Gives runs their turns, one at a time.

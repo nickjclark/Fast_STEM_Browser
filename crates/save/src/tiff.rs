@@ -254,6 +254,87 @@ pub fn export_tiff(path: &Path, s: &Signal, opt: &TiffOptions, job: &Job) -> Res
     Ok(done)
 }
 
+/// Write a colour picture (`rgba`, four bytes a pixel, the fourth ignored) as an 8-bit RGB TIFF,
+/// with its pixel size when `unit` is a length.
+pub fn write_rgb(path: &Path, w: usize, h: usize, rgba: &[u8], scale: f64, unit: &str, if_exists: IfExists) -> Result<PathBuf, SaveError> {
+    if w == 0 || h == 0 || rgba.len() != w * h * 4 {
+        return Err(SaveError::Invalid("The picture has no pixels".into()));
+    }
+    let bytes = (w * h * 3) as u64;
+    if bytes + 4096 > u32::MAX as u64 {
+        return Err(SaveError::Invalid("The picture is too large for a TIFF file".into()));
+    }
+    let (unit_name, factor) = imagej_unit(unit);
+    let calibrated = scale > 0.0 && scale.is_finite() && !unit_name.is_empty();
+    let res = if calibrated { rational(1.0 / (scale * factor)) } else { (1, 1) };
+    let mut description = String::from("ImageJ=1.54f
+");
+    if calibrated {
+        description += &format!("unit={unit_name}
+");
+    }
+    description += "loop=false
+";
+    let software = crate::software();
+    let pad = |n: u64| n & 1;
+    // The pixels, then what the tags point at, then the directory.
+    let bits_off = 8 + bytes + pad(bytes);
+    let res_off = bits_off + 6;
+    let desc_off = res_off + 16;
+    let desc_len = description.len() as u64 + 1;
+    let soft_off = desc_off + desc_len + pad(desc_len);
+    let soft_len = software.len() as u64 + 1;
+    let ifd_off = soft_off + soft_len + pad(soft_len);
+    let tags = [
+        Entry { tag: 256, ty: LONG, count: 1, value: w as u32 },
+        Entry { tag: 257, ty: LONG, count: 1, value: h as u32 },
+        Entry { tag: 258, ty: SHORT, count: 3, value: bits_off as u32 },
+        Entry { tag: 259, ty: SHORT, count: 1, value: 1 },
+        Entry { tag: 262, ty: SHORT, count: 1, value: 2 },
+        Entry { tag: 270, ty: ASCII, count: desc_len as u32, value: desc_off as u32 },
+        Entry { tag: 273, ty: LONG, count: 1, value: 8 },
+        Entry { tag: 277, ty: SHORT, count: 1, value: 3 },
+        Entry { tag: 278, ty: LONG, count: 1, value: h as u32 },
+        Entry { tag: 279, ty: LONG, count: 1, value: bytes as u32 },
+        Entry { tag: 282, ty: RATIONAL, count: 1, value: res_off as u32 },
+        Entry { tag: 283, ty: RATIONAL, count: 1, value: res_off as u32 + 8 },
+        Entry { tag: 305, ty: ASCII, count: soft_len as u32, value: soft_off as u32 },
+    ];
+    let done = write_atomic(path, if_exists, |f| {
+        f.write_all(b"II* ")?;
+        f.write_all(&(ifd_off as u32).to_le_bytes())?;
+        let mut row = Vec::with_capacity(w * 3);
+        for line in rgba.chunks_exact(w * 4) {
+            row.clear();
+            row.extend(line.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+            f.write_all(&row)?;
+        }
+        f.write_all(&[0u8; 1][..pad(bytes) as usize])?;
+        for b in [8u16, 8, 8] {
+            f.write_all(&b.to_le_bytes())?;
+        }
+        for v in [res.0, res.1, res.0, res.1] {
+            f.write_all(&v.to_le_bytes())?;
+        }
+        f.write_all(description.as_bytes())?;
+        f.write_all(&[0])?;
+        f.write_all(&[0u8; 1][..pad(desc_len) as usize])?;
+        f.write_all(software.as_bytes())?;
+        f.write_all(&[0])?;
+        f.write_all(&[0u8; 1][..pad(soft_len) as usize])?;
+        f.write_all(&(tags.len() as u16).to_le_bytes())?;
+        for t in &tags {
+            f.write_all(&t.tag.to_le_bytes())?;
+            f.write_all(&t.ty.to_le_bytes())?;
+            f.write_all(&t.count.to_le_bytes())?;
+            f.write_all(&t.value.to_le_bytes())?;
+        }
+        f.write_all(&0u32.to_le_bytes())?;
+        Ok(())
+    })?;
+    Ok(done)
+}
+
 /// The ImageJ description. `mapping` is (value of pixel 0, value step per grey level).
 fn describe(s: &Signal, frames: usize, depth: TiffDepth, mapping: Option<(f64, f64)>) -> String {
     let n = s.axes.len();
@@ -365,4 +446,45 @@ fn to_u16_exact(ty: PixelType, raw: &[u8], out: &mut Vec<u16>) -> Result<(), Sav
         out.push(x as u16);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tag(file: &[u8], ifd: usize, want: u16) -> Option<(u16, u32, u32)> {
+        let n = u16::from_le_bytes([file[ifd], file[ifd + 1]]) as usize;
+        (0..n).map(|i| ifd + 2 + i * 12).find(|&at| u16::from_le_bytes([file[at], file[at + 1]]) == want).map(|at| {
+            (u16::from_le_bytes([file[at + 2], file[at + 3]]), u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()), u32::from_le_bytes(file[at + 8..at + 12].try_into().unwrap()))
+        })
+    }
+
+    #[test]
+    fn a_colour_tiff_holds_the_three_bytes_of_each_pixel() {
+        let dir = std::env::temp_dir().join(format!("fsb_rgb_tiff_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.tif");
+        // 3 x 2 pixels, an odd number of bytes in a row.
+        let rgba: Vec<u8> = (0..6u8).flat_map(|i| [i * 40, 255 - i * 30, i * 7 + 1, 255]).collect();
+        write_rgb(&path, 3, 2, &rgba, 0.5, "nm", IfExists::Replace).unwrap();
+        let file = std::fs::read(&path).unwrap();
+        assert_eq!(&file[..4], b"II\x2A\x00");
+        let ifd = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
+        let value = |t: u16| tag(&file, ifd, t).unwrap().2;
+        assert_eq!((value(256), value(257), value(262), value(277)), (3, 2, 2, 3));
+        assert_eq!(tag(&file, ifd, 258).map(|t| t.1), Some(3));
+        let at = value(273) as usize;
+        let want: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        assert_eq!(&file[at..at + 18], &want[..]);
+        assert_eq!(value(279), 18);
+        // The pixel size: 2 pixels to the nanometre, with its unit in the description.
+        let res = value(282) as usize;
+        let (n, d) = (u32::from_le_bytes(file[res..res + 4].try_into().unwrap()), u32::from_le_bytes(file[res + 4..res + 8].try_into().unwrap()));
+        assert_eq!(n as f64 / d as f64, 2.0);
+        let text = String::from_utf8_lossy(&file);
+        assert!(text.contains("unit=nm"));
+        // Not over a file that is there.
+        assert!(write_rgb(&path, 3, 2, &rgba, 0.5, "nm", IfExists::Refuse).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

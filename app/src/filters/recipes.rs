@@ -1653,7 +1653,7 @@ mod tests {
         use crate::filters::asking::Source;
         use fsb_engine::layers::Plane;
         // (name, boxes, wires)
-        for (name, boxes, wires) in [("mix", 2, 2), ("bands", 4, 5), ("branches", 4, 3)] {
+        for (name, boxes, wires) in [("mix", 2, 2), ("overlay", 2, 2), ("bands", 4, 5), ("branches", 4, 3)] {
             let mut p = panel();
             let names = ["HAADF".to_string(), "BF".to_string()];
             p.know_channels(1, &names);

@@ -422,7 +422,9 @@ impl App {
     /// a frame the graphics card doesn't hold drawn over it, or a note where there is nothing yet.
     #[allow(clippy::too_many_arguments)]
     fn paint_version(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, raw: &Arc<Loaded>, pick: &Picked, origin: Pos2, zoom: f32, ppp: f32) -> Painted {
-        let (s, hide_base) = (&pick.image, pick.hide_base);
+        // A colour result is drawn from its own bytes: the grey picture under it is not.
+        let in_colour = self.pic.cmp.side(which).is_none() && self.layers.colour_picture();
+        let (s, hide_base) = (&pick.image, pick.hide_base || in_colour);
         // A frame past what the card holds is drawn on its own.
         let mut past = false;
         let d = self.layers.stats_for(which, s, &self.pic.cmp);
@@ -439,7 +441,7 @@ impl App {
             None => self.layers.overlay(&u, zoom * ppp),
         };
         // Nothing larger than the card allows is ever asked of it.
-        let overlay = overlay.filter(|o| self.pic.gpu.fits(o.w, o.h));
+        let overlay = overlay.filter(|o| self.pic.gpu.fits(o.w, o.h) && !in_colour);
         let overlay = match overlay {
             None if !hide_base && Arc::ptr_eq(s, raw) => {
                 let o = self.frame_past_gpu(raw, pick.frame, &u);
@@ -448,10 +450,16 @@ impl App {
             }
             o => o,
         };
-        let nothing = hide_base && overlay.is_none();
+        let nothing = hide_base && overlay.is_none() && !in_colour;
         let primary = !self.pic.primary_drawn;
         self.pic.primary_drawn = true;
         pane::paint_part(ui, rect, slot, s, u, overlay, primary, hide_base);
+        if in_colour {
+            let painter = ui.painter_at(rect);
+            for (part, id) in self.layers.colour.textures(ui.ctx(), self.pic.gpu.max_side as usize, zoom * ppp) {
+                painter.image(id, crate::picture::colour::screen_rect(part, origin, zoom), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+        }
         if nothing {
             let note = self.layers.compare_note(which, &self.pic.cmp);
             let text = match note.as_deref() {
@@ -473,6 +481,11 @@ impl App {
             let q = (ptr - origin) / zoom;
             if q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h {
                 let (x, y) = (q.x as usize, q.y as usize);
+                if self.pic.cmp.side(which).is_none() && self.layers.colour_picture() {
+                    self.pic.hover_rgb = self.layers.colour.rgb_at(x, y);
+                    self.pic.hover = self.pic.hover_rgb.map(|_| (x, y, 0.0));
+                    return;
+                }
                 let v = match self.pic.cmp.side(which) {
                     Some(_) if pick.is_source => raw.data.get((drawn * raw.meta.h + y) * raw.meta.w + x).copied(),
                     Some(_) => self.pic.cmp.value_at(which, x, y),
@@ -579,7 +592,10 @@ impl App {
                     if let Some(sc) = at.scale {
                         t += &format!("   {} , {}", fmt_len(x as f64 * sc, &at.unit), fmt_len(y as f64 * sc, &at.unit));
                     }
-                    t += &format!("   value {}", crate::tools::measure_ui::number(v as f64));
+                    t += &match self.pic.hover_rgb {
+                        Some([r, g, b]) => format!("   value {r} {g} {b}"),
+                        None => format!("   value {}", crate::tools::measure_ui::number(v as f64)),
+                    };
                     ui.label(small(t, p.text));
                 }
                 if let Some(h) = self.fft.hover {

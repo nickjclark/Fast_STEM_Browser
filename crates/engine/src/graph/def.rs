@@ -240,6 +240,11 @@ pub trait BoxDef: Send + Sync {
     fn wire_ranges_used(&self, _v: &Params) -> bool {
         true
     }
+    /// What a new wire into `input` starts with, when that depends on how many wires the input
+    /// already has (an Overlay's colours); None for the settings' own defaults.
+    fn wire_start(&self, _input: &str, _have: usize) -> Option<Params> {
+        None
+    }
     fn runs(&self, _v: &Params) -> Runs {
         Runs::WithRequest
     }
@@ -325,6 +330,7 @@ impl Boxes {
         defs.push(Arc::new(super::boxes::Maths));
         defs.push(Arc::new(super::boxes::Compare));
         defs.push(Arc::new(super::boxes::Mix));
+        defs.push(Arc::new(super::boxes::Overlay));
         defs.push(Arc::new(crate::spectrum::boxes::EnergyWindow));
         defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
         defs.push(Arc::new(crate::spectrum::boxes::ZeroLossPeak));

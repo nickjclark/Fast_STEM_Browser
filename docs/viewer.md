@@ -1667,9 +1667,9 @@ before, without the button.
   says **File not found** and every box that reads it says **Not wired: File not found**; the
   **×** on its title takes the box out.
 
-### Mix, Maths, Compare, Frames and Save
+### Mix, Overlay, Maths, Compare, Frames and Save
 
-These have no main input, and each is wired from the end of a line by its first input (Mix, Maths)
+These have no main input, and each is wired from the end of a line by its first input (Mix, Overlay, Maths)
 or from wires you draw.
 
 - **Mix** (group Combine) adds the images wired into it. Opened out it has a line for each image wired in,
@@ -1680,6 +1680,18 @@ or from wires you draw.
   end, double-click it for Auto again; greyed while Normalise is off). **Normalise** (on by default)
   is a tick for the whole box: with it on each image is brought to its range and Invert turns it round; with it off the images are added as they are, and Invert means minus. The box grows
   by a line for each wire, and the boxes under it move down.
+- **Overlay** (group Combine) lays the images wired into it over each other in colour: a grey
+  HAADF with two to four element maps on top, say. Opened out it has the same line for each image as
+  Mix (a **Weight** slider, the histogram with its Low and High handles) and a **Colour** for it:
+  Red, Green, Blue, Cyan, Magenta, Yellow or White. The first image wired in starts White, the next
+  Red, Green, Blue, and so on. **Normalise** (on by default) brings each image to its range, as in Mix;
+  with it off each is divided by the largest value of any of them. Each image is tinted with its colour
+  and multiplied by its weight, and the tints are added and held at full brightness. Its picture is in
+  colour: Display's black, white, gamma, colour map and Log are greyed while it shows, the status line
+  gives the three values (red, green, blue) under the pointer, and its FFT is of its brightness.
+  Images of different sizes say **sizes differ**. File › Export PNG and Export TIFF write its
+  colours as they are on screen (a TIFF with three 8-bit channels); File › Save, a HyperSpy file,
+  is not offered for it.
 - **Maths** (group Combine) has an **Operation**: Add, Subtract, Multiply or Divide.
 - **Compare** (group Combine) takes **A** and **B**. Click it and the picture shows A and B as it
   shows two boxes Ctrl+clicked, opening on Split image. Its **Difference** output, A minus B, is an

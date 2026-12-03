@@ -1,8 +1,10 @@
 //! Boxes that are not filters: they join or compare what is wired into them.
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
-use super::data::{Data, DataKind, Feed, Image, Shape, Values};
+use super::data::{Data, DataKind, Feed, Image, Rgba, Shape, Values};
 use super::def::{BoxDef, Frames, In, InputDef, Job, Made, OutputDef, SaveAs};
 use crate::contrast::{display_stats, flat_top, percentile};
 use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
@@ -191,6 +193,140 @@ impl BoxDef for Mix {
     /// Zero while the images are used as they are or every range is set by hand. Otherwise the
     /// range comes from the whole of an image, so a reduced copy of all of it is made, not the
     /// part on screen.
+    fn reach(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
+        let auto = Self::normalised(v) && inputs.first().is_some_and(|w| Self::has_auto(w));
+        (!auto).then_some(0)
+    }
+}
+
+/// Any number of images laid over each other in colour: each is brought to one range, tinted with
+/// its colour, multiplied by its weight, and the tints are added and cut at full brightness.
+///
+/// With Normalise on, each image's values are first set against a Low and a High (Auto: the 0.5
+/// and 99.5 per cent points of the image) so that Low is 0 and High is 1. With it off they are
+/// divided by the largest value of any of the images.
+pub struct Overlay;
+
+impl Overlay {
+    pub const IN: &'static str = "in";
+    pub const PICTURE: &'static str = "picture";
+    /// The places of a wire's settings (`InputDef::per_wire`).
+    pub const WEIGHT: usize = 0;
+    pub const COLOUR: usize = 1;
+    pub const LOW: usize = 2;
+    pub const HIGH: usize = 3;
+    /// What the Colour setting offers, in order, and the red, green and blue of each.
+    pub const COLOURS: &'static [&'static str] = &["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"];
+    pub const TINTS: [[f32; 3]; 7] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]];
+    /// Which points of an image Auto stands for, in per cent.
+    const AUTO_LOW: f64 = 0.5;
+    const AUTO_HIGH: f64 = 99.5;
+
+    fn normalised(v: &Params) -> bool {
+        v.first().is_some_and(|v| v.choice() & 1 == 1)
+    }
+    fn has_auto(wires: &[Feed]) -> bool {
+        wires.iter().any(|f| f.v.get(Self::LOW).is_none_or(|v| v.num().is_nan()) || f.v.get(Self::HIGH).is_none_or(|v| v.num().is_nan()))
+    }
+}
+
+impl BoxDef for Overlay {
+    fn id(&self) -> &'static str {
+        "overlay"
+    }
+    fn name(&self) -> &'static str {
+        "Overlay"
+    }
+    fn group(&self) -> &'static str {
+        "Combine"
+    }
+    fn inputs(&self) -> Vec<InputDef> {
+        let any = Kind::Auto { min: -1e12, max: 1e12, log: false, int: false, unit: Unit::None };
+        let per_wire = vec![
+            ParamDef { label: "Weight", kind: Kind::Num { min: 0.0, max: 100.0, log: true, int: false, unit: Unit::None }, default: Value::Num(1.0), show_if: None },
+            ParamDef { label: "Colour", kind: Kind::Choice(Self::COLOURS), default: Value::Choice(6), show_if: None },
+            ParamDef { label: "Low", kind: any.clone(), default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "High", kind: any, default: Value::Num(f64::NAN), show_if: None },
+        ];
+        vec![InputDef { key: Self::IN, name: "Images", kind: DataKind::Image, optional: false, many: true, per_wire }]
+    }
+    fn outputs(&self, _: &Params, _: &[Vec<Feed>]) -> Vec<OutputDef> {
+        vec![OutputDef { key: Self::PICTURE.to_string(), name: "Overlay".to_string(), kind: DataKind::Colour }]
+    }
+    fn wire_ranges_used(&self, v: &Params) -> bool {
+        Self::normalised(v)
+    }
+    /// The first picture is white, then red, green, blue, cyan, magenta and yellow, and round again.
+    fn wire_start(&self, input: &str, have: usize) -> Option<Params> {
+        (input == Self::IN).then(|| vec![Value::Num(1.0), Value::Choice(if have == 0 { 6 } else { (have - 1) % 7 }), Value::Num(f64::NAN), Value::Num(f64::NAN)])
+    }
+    fn params(&self, _: &[Vec<Feed>]) -> Vec<ParamDef> {
+        vec![ParamDef { label: "Normalise", kind: Kind::Flags(&["Normalise"]), default: Value::Choice(1), show_if: None }]
+    }
+    fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
+        vec![match inputs.first().and_then(|w| w.first()).map(|f| &f.shape) {
+            Some(Shape::Image { info, .. }) => Shape::Colour { info: info.clone() },
+            _ => Shape::Unknown(DataKind::Colour),
+        }]
+    }
+    fn run(&self, job: &Job, _: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
+        let images: Vec<(&Image, &Params)> = job.inputs.first().into_iter().flatten().filter_map(|w| if let In::One(Data::Image(i)) = &w.data { Some((i, w.v)) } else { None }).collect();
+        let Some(&(first, _)) = images.first() else { return Err(FilterError::Msg("no image".into())) };
+        if images.iter().any(|(i, _)| (i.info.w, i.info.h, i.w, i.h, i.part) != (first.info.w, first.info.h, first.w, first.h, first.part)) {
+            return Err(FilterError::Msg("sizes differ".into()));
+        }
+        let normalise = Self::normalised(job.v);
+        let largest = if normalise { 1.0 } else { images.iter().flat_map(|(i, _)| i.data.iter().copied().filter(|x| x.is_finite())).fold(f32::MIN, f32::max).max(f32::MIN_POSITIVE) };
+        let n = first.w * first.h;
+        let mut sum = vec![[0f32; 3]; n];
+        for (image, v) in images {
+            job.stop.check()?;
+            let setting = |at: usize, default: f64| v.get(at).map_or(default, |v| v.num());
+            let weight = setting(Self::WEIGHT, 1.0) as f32;
+            if weight == 0.0 {
+                continue;
+            }
+            let tint = Self::TINTS[v.get(Self::COLOUR).map_or(6, |v| v.choice()).min(Self::TINTS.len() - 1)].map(|c| c * weight);
+            let (low, scale) = if normalise {
+                let (mut low, mut high) = (setting(Self::LOW, f64::NAN) as f32, setting(Self::HIGH, f64::NAN) as f32);
+                if low.is_nan() || high.is_nan() {
+                    let (sorted, ..) = display_stats(&image.data, 1 << 18);
+                    if low.is_nan() {
+                        low = percentile(&sorted, Self::AUTO_LOW);
+                    }
+                    if high.is_nan() {
+                        high = percentile(&sorted, Self::AUTO_HIGH);
+                    }
+                }
+                let high = if high > low { high } else { flat_top(low) };
+                (low, 1.0 / (high - low))
+            } else {
+                (0.0, 1.0 / largest)
+            };
+            sum.par_iter_mut().zip(image.data.par_iter()).for_each(|(s, x)| {
+                let t = (x - low) * scale;
+                let t = if t.is_nan() { 0.0 } else { t };
+                for c in 0..3 {
+                    s[c] += t * tint[c];
+                }
+            });
+        }
+        let mut px = vec![255u8; n * 4];
+        px.par_chunks_mut(4).zip(sum.par_iter()).for_each(|(o, s)| {
+            for c in 0..3 {
+                o[c] = (s[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        });
+        let made = Arc::new(Rgba::new(first.w, first.h, px, first.part, first.info.clone()));
+        Ok(job.wanted.iter().map(|wanted| wanted.then(|| Data::Colour(made.clone()))).collect())
+    }
+    fn summary(&self, _: &Params, inputs: &[Vec<Feed>]) -> String {
+        match inputs.first().map_or(0, |w| w.len()) {
+            1 => "1 image".to_string(),
+            n => format!("{n} images"),
+        }
+    }
+    /// As Mix: zero while the images are used as they are or every range is set by hand.
     fn reach(&self, v: &Params, inputs: &[Vec<Feed>]) -> Option<usize> {
         let auto = Self::normalised(v) && inputs.first().is_some_and(|w| Self::has_auto(w));
         (!auto).then_some(0)
@@ -630,6 +766,116 @@ mod tests {
         let half = vec![feed(wire(1.0, 0, 0.0, 1.0)), feed(wire(1.0, 0, 0.0, AUTO))];
         assert_eq!((Mix.reach(&on, &[auto.clone()]), Mix.reach(&on, &[half]), Mix.reach(&on, &[by_hand.clone()])), (None, None, Some(0)));
         assert_eq!((Mix.reach(&off, &[auto]), Mix.reach(&off, &[by_hand])), (Some(0), Some(0)));
+    }
+
+    // ---------------------------------------------------------------- Overlay
+
+    /// A wire of an Overlay: weight, colour (an index of `Overlay::COLOURS`), Low and High.
+    fn tinted(weight: f64, colour: usize, low: f64, high: f64) -> Params {
+        vec![Value::Num(weight), Value::Choice(colour), Value::Num(low), Value::Num(high)]
+    }
+
+    /// What an Overlay makes of the images, each with its wire's settings.
+    fn overlaid(normalise: bool, wires: &[(&Image, Params)]) -> Result<Arc<Rgba>, FilterError> {
+        let inputs = [wires.iter().map(|(i, v)| Wired { data: In::One(Data::Image((*i).clone())), v }).collect::<Vec<_>>()];
+        let v = vec![Value::Choice(normalise as usize)];
+        let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));
+        let made = Overlay.run(&Job { inputs: &inputs, v: &v, wanted: &[true], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &NoChannels, kept: &crate::graph::Slot::default(), room: &|_| true }, &mut |_, _| {})?;
+        match made.into_iter().next().flatten() {
+            Some(Data::Colour(c)) => Ok(c),
+            _ => panic!("no colour picture"),
+        }
+    }
+
+    #[test]
+    fn one_white_input_gives_grey_equal_to_its_normalised_values() {
+        let a = on_wire(4, 1, vec![0.0, 25.0, 50.0, 100.0], Values::counts());
+        let c = overlaid(true, &[(&a, tinted(1.0, 6, 0.0, 100.0))]).unwrap();
+        let got: Vec<[u8; 3]> = (0..4).map(|x| c.rgb_at(x, 0).unwrap()).collect();
+        assert_eq!(got, vec![[0, 0, 0], [64, 64, 64], [128, 128, 128], [255, 255, 255]]);
+        assert_eq!((c.w, c.h, c.px.len(), c.part, c.px[3]), (4, 1, 16, a.part, 255));
+        // Its brightness is that grey.
+        assert_eq!(c.bright.to_vec(), vec![0.0, 64.0, 128.0, 255.0].iter().map(|v: &f32| v * 0.2126 + v * 0.7152 + v * 0.0722).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn red_and_green_make_yellow_where_both_are_full_and_the_sum_is_cut_at_full_brightness() {
+        let red = on_wire(3, 1, vec![100.0, 0.0, 100.0], Values::counts());
+        let green = on_wire(3, 1, vec![100.0, 100.0, 0.0], Values::counts());
+        let c = overlaid(true, &[(&red, tinted(1.0, 0, 0.0, 100.0)), (&green, tinted(1.0, 1, 0.0, 100.0))]).unwrap();
+        assert_eq!((c.rgb_at(0, 0), c.rgb_at(1, 0), c.rgb_at(2, 0)), (Some([255, 255, 0]), Some([0, 255, 0]), Some([255, 0, 0])));
+        // Two white inputs of 0.75 add to more than full: held at 255. Weight scales each.
+        let a = on_wire(1, 1, vec![75.0], Values::counts());
+        let c = overlaid(true, &[(&a, tinted(1.0, 6, 0.0, 100.0)), (&a, tinted(1.0, 6, 0.0, 100.0))]).unwrap();
+        assert_eq!(c.rgb_at(0, 0), Some([255, 255, 255]));
+        let c = overlaid(true, &[(&a, tinted(0.5, 6, 0.0, 100.0)), (&a, tinted(0.0, 0, 0.0, 100.0))]).unwrap();
+        assert_eq!(c.rgb_at(0, 0), Some([96, 96, 96]));
+        // Below Low is black, above High full.
+        let wide = on_wire(2, 1, vec![-50.0, 500.0], Values::counts());
+        let c = overlaid(true, &[(&wide, tinted(1.0, 2, 0.0, 100.0))]).unwrap();
+        assert_eq!((c.rgb_at(0, 0), c.rgb_at(1, 0)), (Some([0, 0, 0]), Some([0, 0, 255])));
+    }
+
+    #[test]
+    fn without_normalise_every_input_is_divided_by_the_largest_value_of_all() {
+        let small = on_wire(2, 1, vec![0.0, 50.0], Values::counts());
+        let big = on_wire(2, 1, vec![0.0, 200.0], Values::counts());
+        let c = overlaid(false, &[(&small, tinted(1.0, 0, f64::NAN, f64::NAN)), (&big, tinted(1.0, 2, f64::NAN, f64::NAN))]).unwrap();
+        assert_eq!(c.rgb_at(1, 0), Some([64, 0, 255]));
+    }
+
+    #[test]
+    fn an_overlay_refuses_two_sizes_has_no_image_for_none_and_ignores_a_bad_pixel() {
+        let a = on_wire(2, 1, vec![f32::NAN, 100.0], Values::counts());
+        let wide = on_wire(3, 1, vec![1.0; 3], Values::counts());
+        let one = || tinted(1.0, 6, 0.0, 100.0);
+        assert!(matches!(overlaid(true, &[(&a, one()), (&wide, one())]), Err(FilterError::Msg(m)) if m == "sizes differ"));
+        assert!(matches!(overlaid(true, &[]), Err(FilterError::Msg(m)) if m == "no image"));
+        let c = overlaid(true, &[(&a, one())]).unwrap();
+        assert_eq!((c.rgb_at(0, 0), c.rgb_at(1, 0)), (Some([0, 0, 0]), Some([255, 255, 255])));
+    }
+
+    #[test]
+    fn an_overlay_has_one_input_for_many_images_and_starts_each_wire_in_the_next_colour() {
+        let inputs = Overlay.inputs();
+        let i = &inputs[0];
+        assert_eq!((i.key, i.name, i.kind, i.optional, i.many), ("in", "Images", DataKind::Image, false, true));
+        assert_eq!(i.per_wire.iter().map(|d| d.label).collect::<Vec<_>>(), ["Weight", "Colour", "Low", "High"]);
+        assert!(matches!(i.per_wire[1].kind, Kind::Choice(names) if names == ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"]));
+        assert_eq!(Overlay.params(&[])[0].label, "Normalise");
+        assert_eq!((Overlay.id(), Overlay.name(), Overlay.group(), Overlay.main_input()), ("overlay", "Overlay", "Combine", None));
+        let outs = Overlay.outputs(&vec![Value::Choice(1)], &[]);
+        assert_eq!(outs.iter().map(|o| (o.key.as_str(), o.name.as_str(), o.kind)).collect::<Vec<_>>(), vec![("picture", "Overlay", DataKind::Colour)]);
+        let colours: Vec<usize> = (0..9).map(|n| Overlay.wire_start("in", n).unwrap()[1].choice()).collect();
+        assert_eq!(colours, vec![6, 0, 1, 2, 3, 4, 5, 6, 0]);
+        assert!(Overlay.wire_start("other", 0).is_none());
+        let feed = Feed { shape: Shape::Image { info: ImageInfo { w: 8, h: 6, ..Default::default() }, frames: 1, values: Values::counts() }, v: tinted(1.0, 6, f64::NAN, f64::NAN) };
+        assert!(matches!(&Overlay.shapes(&vec![Value::Choice(1)], &[vec![feed]])[0], Shape::Colour { info } if (info.w, info.h) == (8, 6)));
+        assert!(matches!(Overlay.shapes(&vec![Value::Choice(1)], &[Vec::new()])[0], Shape::Unknown(DataKind::Colour)));
+        assert_eq!(Overlay.summary(&vec![Value::Choice(1)], &[vec![Feed { shape: Shape::Unknown(DataKind::Image), v: Vec::new() }; 3]]), "3 images");
+    }
+
+    #[test]
+    fn an_overlay_needs_the_whole_image_only_while_a_range_comes_from_it() {
+        let feed = |v: Params| Feed { shape: Shape::Unknown(DataKind::Image), v };
+        let on = vec![Value::Choice(1)];
+        let auto = vec![feed(tinted(1.0, 6, f64::NAN, f64::NAN))];
+        let by_hand = vec![feed(tinted(1.0, 6, 0.0, 1.0))];
+        assert_eq!((Overlay.reach(&on, &[auto.clone()]), Overlay.reach(&on, &[by_hand.clone()]), Overlay.reach(&vec![Value::Choice(0)], &[auto])), (None, Some(0), Some(0)));
+    }
+
+    #[test]
+    fn a_colour_picture_shrunk_or_cut_keeps_its_place_and_means() {
+        let px: Vec<u8> = (0..16u8).flat_map(|i| [i * 10, 255 - i, 7, 255]).collect();
+        let c = Rgba::new(4, 4, px, super::super::data::Part::whole(4, 4, 1), Arc::new(ImageInfo { w: 4, h: 4, ..Default::default() }));
+        let r = c.reduced(2);
+        assert_eq!((r.w, r.h, r.part.step, r.part.rect), (2, 2, 2, [0, 0, 4, 4]));
+        // The first block: pixels 0, 1, 4, 5 of the red channel (0, 10, 40, 50).
+        assert_eq!(r.rgb_at(0, 0).map(|p| p[0]), Some(25));
+        let cut = c.cropped(1, 2, 2, 1);
+        assert_eq!((cut.w, cut.h, cut.part.rect, cut.part.step), (2, 1, [1, 2, 3, 3], 1));
+        assert_eq!(cut.rgb_at(0, 0), c.rgb_at(1, 2));
+        assert_eq!(cut.rgb_at(2, 0), None);
     }
 
     // ---------------------------------------------------------------- Frames

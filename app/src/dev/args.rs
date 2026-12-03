@@ -25,6 +25,8 @@ pub(crate) struct DevArgs {
     pub(crate) graph_window: bool,
     /// Test switch: a fixed graph (`mix`, `bands` or `branches`) put on the first image shown.
     pub(crate) graph_demo: Option<String>,
+    /// Test switch: the picture at one image pixel to a screen pixel from the start.
+    pub(crate) actual_pixels: bool,
     pub(crate) bench_video: Option<PathBuf>,
     pub(crate) bench_pca: Option<PathBuf>,
     /// Test run: a 4D file's tools, binned and then at full size, timed into this file.
@@ -99,6 +101,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
         "--check-4d" => d.check_4d = path(),
         "--check-spectrum" => d.check_spectrum = path(),
         "--graph-window" => d.graph_window = true,
+        "--actual-pixels" => d.actual_pixels = true,
         "--graph-demo" => d.graph_demo = Some(next.to_string()),
         "--bench-video" => d.bench_video = path(),
         "--bench-pca" => d.bench_pca = path(),
@@ -111,7 +114,7 @@ pub(crate) fn option(a: &mut Args, opt: &str, next: &str) -> Result<Option<usize
     }
     let takes_value = !matches!(
         opt,
-        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--colour-demo" | "--save-original" | "--save-all" | "--unpaced" | "--graph-window"
+        "--recursive" | "--list" | "--graph" | "--light" | "--clear-cache" | "--uncached" | "--before" | "--offscreen" | "--measure-demo" | "--colour-demo" | "--save-original" | "--save-all" | "--unpaced" | "--graph-window" | "--actual-pixels"
     );
     Ok(Some(usize::from(takes_value)))
 }

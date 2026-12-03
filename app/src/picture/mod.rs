@@ -3,6 +3,7 @@
 //! views, and colour, gamma and limits.
 
 pub(crate) mod cmap_picker;
+pub(crate) mod colour;
 pub(crate) mod compare;
 pub(crate) mod display;
 pub(crate) mod fft_pane;

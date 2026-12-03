@@ -980,6 +980,68 @@ fn a_mix_on_its_own_range_is_worked_out_from_all_of_an_image_and_on_a_range_by_h
     }
 }
 
+/// The colour picture of a shown output.
+fn colour_of(s: &Shown) -> Arc<Rgba> {
+    match &s.data {
+        Ok(Data::Colour(c)) => c.clone(),
+        Ok(_) => panic!("not a colour picture"),
+        Err(a) => panic!("absent: {a:?}"),
+    }
+}
+
+#[test]
+fn an_overlay_gives_a_colour_picture_whose_quick_pass_matches_the_full_one_and_a_small_one_of_it() {
+    const W: usize = 2048;
+    let mut graph = Graph::default();
+    let (fa, fb) = (Node::new(What::File(FileSpec::Fixed(FileId { key: 1, path: PathBuf::new(), version: 0 })), Vec::new()), Node::new(What::File(FileSpec::Fixed(FileId { key: 2, path: PathBuf::new(), version: 0 })), Vec::new()));
+    let (a, c) = (OutRef::new(fa.id, "A"), OutRef::new(fb.id, "B"));
+    graph.add(fa);
+    graph.add(fb);
+    let mut b = Built { graph, files: Arc::new(Ramps(vec![(1, "A", W, 0.0), (2, "B", W, 0.0)])) };
+    let node = Node::new(What::Box(Arc::new(Overlay)), vec![Value::Choice(1)]);
+    let id = node.id;
+    b.graph.add(node);
+    let to = InRef { node: id, input: "in" };
+    for f in [&a, &c] {
+        b.graph.connect(f.clone(), DataKind::Image, to).unwrap();
+    }
+    // The first wire starts white, the second red; ranges by hand, so that the part on screen is enough.
+    assert_eq!(b.graph.wires_into(to).iter().map(|w| w.v[1].choice()).collect::<Vec<_>>(), vec![6, 0]);
+    b.graph.set_wire(to, 0, vec![Value::Num(1.0), Value::Choice(6), Value::Num(0.0), Value::Num(976.0)]);
+    b.graph.set_wire(to, 1, vec![Value::Num(1.0), Value::Choice(1), Value::Num(0.0), Value::Num(488.0)]);
+    let picture = OutRef::new(id, "picture");
+    let e = engine();
+    let mut r = b.request(vec![Asked::Output(picture.clone())], Some(OnScreen { x0: 500.0, y0: 500.0, x1: 600.0, y1: 600.0 }));
+    r.settled = false;
+    e.submit(r);
+    let quick = wait(&e, |r| r.shown.len() == 1);
+    let q = colour_of(&quick.shown[0]);
+    assert!(!quick.shown[0].full && q.part.step == 1 && q.w < W && q.part.rect[0] <= 500 && q.part.rect[2] >= 600, "{:?}", q.part);
+    let full = wait(&e, all_full(1));
+    let f = colour_of(&full.shown[0]);
+    assert_eq!((f.w, f.h, f.px.len(), f.part.step), (W, W, W * W * 4, 1));
+    let [x0, y0, x1, y1] = q.part.rect;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            assert_eq!(q.rgb_at(x - x0, y - y0), f.rgb_at(x, y));
+        }
+    }
+    // Brightness is what its statistics are made of.
+    assert!(full.shown[0].stats.is_some());
+    // The small picture of it is in colour, of the same name.
+    e.submit_small(b.small_request(vec![(picture.clone(), 96)]));
+    let t = Instant::now();
+    let small = loop {
+        if let Some(s) = e.poll_small_colour() {
+            break s;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "no small colour picture");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!((small[0].0.clone(), small[0].1), (picture, full.shown[0].key));
+    assert!(small[0].2.w <= 96 && small[0].2.w >= 48);
+}
+
 #[test]
 fn a_mix_s_wires_keep_their_own_settings_when_one_is_taken_off_or_two_are_swapped() {
     let (mut b, files) = Built::new(vec![(1, "A", 8, 1.0), (1, "B", 8, 2.0), (1, "C", 8, 3.0)]);

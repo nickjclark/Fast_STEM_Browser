@@ -198,6 +198,7 @@ impl LayerPanel {
         self.full_stats = None;
         self.pending = None;
         self.preview = None;
+        self.colour.clear();
         self.waiting_full = false;
     }
 
@@ -209,6 +210,7 @@ impl LayerPanel {
         self.errors = p.errors.iter().cloned().collect();
         self.notes.extend(p.notes.iter().cloned());
         self.version += 1;
+        self.colour.take(p.colour.clone(), p.full);
         crate::dev::trace::got(&p, self.version);
         let stats = Stats { sorted: Arc::new(p.stats.sorted), hist: Arc::new(p.stats.hist), hist_range: p.stats.hist_range };
         if !p.full {

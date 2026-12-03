@@ -30,12 +30,15 @@ impl App {
     /// Once a frame, while the test waits: save once the image is ready, or after 40 s anyway.
     pub(crate) fn save_test_step(&mut self, ctx: &egui::Context) {
         if self.dev.save.is_some() && self.save.task.is_none() {
-            let ready = self.shown_for_save().is_some() && self.layers.settled(&self.pic.cmp);
+            let colour_ready = !self.layers.colour_picture() || self.layers.colour.finished().is_some();
+            let ready = self.shown_for_save().is_some() && self.layers.settled(&self.pic.cmp) && colour_ready;
             let late = self.dev.save.as_ref().is_some_and(|t| t.t.elapsed() > Duration::from_secs(40));
             if ready || late {
                 let t = self.dev.save.take().unwrap();
                 self.save.quit_after = true;
-                if let Some(c) = self.capture() {
+                if let Some(pic) = self.layers.colour.finished().filter(|_| self.layers.colour_picture()).cloned() {
+                    self.start_colour(pic, t.kind, t.path, IfExists::Refuse);
+                } else if let Some(c) = self.capture() {
                     self.begin_at(&c, t.kind, t.what, t.all_channels, TiffType::Own, true, false, t.path, IfExists::Refuse);
                 }
                 if self.save.task.is_none() {
