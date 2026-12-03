@@ -13,7 +13,7 @@ use fsb_save::tiff::{self, TiffDepth, TiffOptions, U16Scaling};
 use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta, PixelType, Recipe, RecipeLayer, SaveError, Signal, Source, save_hdf5};
 use serde_json::{Value, json};
 
-use crate::graph::{BoxId, FileId, Files, Graph, Hooks, OnDisk, OutRef, OutputDef, SaveAs, Shape};
+use crate::graph::{BoxId, DataKind, FileId, Files, Graph, Hooks, OnDisk, OutRef, OutputDef, SaveAs, Shape};
 use crate::layers::video::{self, LayerFailure};
 pub use crate::layers::outputs_of;
 use crate::layers::{ImageInfo, Layer, Value as LayerValue};
@@ -228,6 +228,9 @@ pub struct Capture {
     pub files: Arc<dyn Files>,
     pub following: Option<FileId>,
     pub finished: Vec<Option<Arc<Vec<f32>>>>,
+    /// Outputs the engine holds at full size for the frame on screen, each with its pixels: what
+    /// is saved when it is the output chosen.
+    pub held: Vec<(OutRef, Arc<Vec<f32>>)>,
     /// Frames in the file, which can be more than the viewer holds (`nframes`).
     pub total_frames: usize,
     /// The layers' result was on screen.
@@ -352,7 +355,21 @@ impl Capture {
             out: if processed { self.out.clone() } else { self.graph.route(&self.out).start.unwrap_or_else(|| self.out.clone()) },
             files: self.files.clone(),
             following: self.following.clone(),
-            finished: if processed && self.at_line_end() { self.finished.clone() } else { Vec::new() },
+            finished: if !processed {
+                Vec::new()
+            } else if self.at_line_end() {
+                self.finished.clone()
+            } else {
+                // What the engine holds of this output, for the frame on screen.
+                match self.held.iter().find(|h| h.0 == self.out) {
+                    Some(h) => {
+                        let mut done = vec![None; self.nframes.max(self.frame + 1)];
+                        done[self.frame] = Some(h.1.clone());
+                        done
+                    }
+                    None => Vec::new(),
+                }
+            },
             look: Look { look, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
             threads: self.threads,
             made: self.made.clone(),
@@ -812,8 +829,24 @@ fn failure_text(e: &LayerFailure, frame: usize, total: usize) -> String {
 /// that the viewer holds (`data`) handed over. Anything else is read from disk, a batch of frames
 /// at a time.
 pub fn held_files(file: &FileId, keys: &[String], info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>) -> Arc<dyn Files> {
+    held_files_with(file, keys, info, frames, data, &[])
+}
+
+/// What a file has besides its image channels: a 4D file's scan and a file's spectrum images, as
+/// the file says. Opens the file's header; a file of a kind that has none gives nothing.
+pub fn scans_of(file: &FileId) -> Vec<(OutputDef, Shape)> {
+    if !crate::formats::of(&file.path).is_some_and(|f| f.fourd() != crate::formats::FourD::No || f.spectra()) {
+        return Vec::new();
+    }
+    OnDisk::new().outputs(file).into_iter().filter(|o| o.0.kind != DataKind::Image).collect()
+}
+
+/// As [`held_files`], with the file's scan and spectrum images (`more`, as [`scans_of`] gives
+/// them) told, so that a graph that starts from them can be saved.
+pub fn held_files_with(file: &FileId, keys: &[String], info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>, more: &[(OutputDef, Shape)]) -> Arc<dyn Files> {
     let mut disk = OnDisk::new().reading_ahead();
     disk.tell_like(file, keys, info, frames);
+    disk.tell_also(file, more);
     if let Some(key) = keys.get(info.channel) {
         disk.hold_series(file, key, info.w, info.h, data);
     }
@@ -850,16 +883,19 @@ fn result_info(graph: &Graph, files: &dyn Files, following: Option<&FileId>, out
     })
 }
 
-/// The files of `files` with a pixel 1 long: what a graph makes of them says how many times
-/// larger its pixels are.
+/// The files of `files` with a pixel 1 long, and a scan's or a spectrum image's step 1 long: what a
+/// graph makes of them says how many times larger its pixels are.
 struct UnitPixels<'a>(&'a dyn Files);
 
 impl Files for UnitPixels<'_> {
     fn outputs(&self, file: &FileId) -> Vec<(OutputDef, Shape)> {
         let mut outs = self.0.outputs(file);
         for o in &mut outs {
-            if let Shape::Image { info, .. } = &mut o.1 {
-                info.scale = Some(1.0);
+            match &mut o.1 {
+                Shape::Image { info, .. } => info.scale = Some(1.0),
+                Shape::FourD { scan_step, .. } => *scan_step = Some((1.0, scan_step.take().map(|s| s.1).unwrap_or_default())),
+                Shape::SpectrumImage { step, .. } => *step = Some((1.0, step.take().map(|s| s.1).unwrap_or_default())),
+                _ => {}
             }
         }
         outs
@@ -1095,7 +1131,11 @@ fn grown(mut info: SourceInfo, k: f64) -> SourceInfo {
 pub fn run(r: &Request, cancel: Arc<AtomicBool>, status: Status) -> Result<Outcome, String> {
     let src = match &r.made {
         Some(t) => made_info(r, t),
-        None => source_info(&r.file, r.channel)?,
+        // A 4D file has no metadata to copy: it is saved with the facts the window has.
+        None => match source_info(&r.file, r.channel) {
+            Err(_) if crate::formats::of(&r.file).is_some_and(|f| f.fourd() != crate::formats::FourD::No) => made_info(r, r.info.channels.get(r.channel).map_or("Sum", |c| c.as_str())),
+            found => found?,
+        },
     };
     let src = hand_calibrated(src, r.pixel_size);
     let (w, h) = (r.info.w, r.info.h);
@@ -1296,6 +1336,7 @@ mod tests {
             files: Arc::new(OnDisk::new()),
             following: None,
             finished: vec![None; 4],
+            held: Vec::new(),
             total_frames: 4,
             shows_processed: true,
             look: fsb_colormaps::Look::plain(Colormap::INFERNO, 1.0, 2.0),
@@ -1412,6 +1453,7 @@ mod tests {
             files: Arc::new(OnDisk::new()),
             following: None,
             finished: vec![None; 3],
+            held: Vec::new(),
             total_frames: 3,
             shows_processed: true,
             look: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 1.0),

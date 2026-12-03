@@ -125,6 +125,9 @@ pub struct SavePanel {
     asking_close: bool,
     /// Told to stop the save and close: closes as soon as the save has ended.
     close_after: bool,
+    /// Save was chosen while the picture beside a scan was not yet the finished result: the
+    /// dialog opens when it is.
+    waiting: Option<Kind>,
 }
 
 /// What to do when the window is closed.
@@ -254,12 +257,22 @@ impl App {
         if self.save.busy() {
             return;
         }
+        if self.scan_result_pending() {
+            self.save.waiting = Some(kind);
+            self.save.message = Some(("Still reading".to_string(), false, Instant::now()));
+            return;
+        }
         let Some(capture) = self.capture() else {
             self.say_if_still_reading();
             return;
         };
         let what = if capture.filters_on() > 0 { What::Processed } else { What::Original };
         self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
+    }
+
+    /// The picture is of a 4D scan or a spectrum image and is not yet the finished result.
+    fn scan_result_pending(&self) -> bool {
+        (self.fourd_on() || self.spectrum_on()) && self.layers.scan_now().is_some_and(|n| !n.full)
     }
 
     pub(crate) fn shown_for_save(&self) -> Option<Arc<fsb_engine::loader::Loaded>> {
@@ -300,7 +313,9 @@ impl App {
         let out = for_saving.choices.get(for_saving.shown).map_or_else(|| line_end.clone(), |c| c.1.clone());
         let total_frames = s.meta.frames.max(s.nframes);
         let file = fsb_engine::graph::FileId { key: s.key, path: s.path.clone(), version: s.version };
-        let files = export::held_files(&file, &keys, &info, total_frames, s.data.clone());
+        let files = export::held_files_with(&file, &keys, &info, total_frames, s.data.clone(), &self.layers.scan_outputs());
+        let outs: Vec<fsb_engine::graph::OutRef> = for_saving.choices.iter().map(|c| c.1.clone()).collect();
+        let held = self.layers.held_outputs(&graph, &outs);
         Some(Capture {
             file: s.path.clone(),
             file_key: s.key,
@@ -316,6 +331,7 @@ impl App {
             files,
             following: Some(file),
             finished: self.layers.finished_frames(s.nframes),
+            held,
             total_frames,
             shows_processed: self.layers.showing_processed(),
             look,
@@ -511,6 +527,16 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 self.save.message = Some((text, failed, Instant::now()));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        }
+        if let Some(kind) = self.save.waiting {
+            if !(self.fourd_on() || self.spectrum_on()) {
+                self.save.waiting = None;
+            } else if !self.scan_result_pending() {
+                self.save.waiting = None;
+                self.open_save(kind);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }

@@ -80,6 +80,7 @@ impl Plan {
         let left = FileId { key: 0, path: from_file.to_path_buf(), version: 0 };
         let mut then = OnDisk::new();
         then.tell_like(&left, keys, &from, 1);
+        then.tell_also(&left, &export::scans_of(&left));
         let shapes = Arc::new(graph.shapes(&then, Some(&left)));
         let mut recipe = Recipe::new(graph);
         recipe.show(Some(out));
@@ -101,7 +102,7 @@ fn read_for(file: &Path, channel: usize) -> Result<Read, String> {
     let info = ImageInfo::of(&loaded);
     let keys = keys_for(&info.channels, channel + 1);
     let id = FileId { key: 0, path: file.to_path_buf(), version: 0 };
-    let files = export::held_files(&id, &keys, &info, loaded.meta.frames.max(loaded.nframes), loaded.data.clone());
+    let files = export::held_files_with(&id, &keys, &info, loaded.meta.frames.max(loaded.nframes), loaded.data.clone(), &export::scans_of(&id));
     Ok(Read { loaded, info, id, files })
 }
 
@@ -194,6 +195,11 @@ fn save_carried(file: &Path, channel: usize, plan: &Plan, cancel: Arc<AtomicBool
                 };
                 return Err(format!("{name} can't run on it"));
             }
+        }
+        // A scan is not a picture: a file whose picture is its scan is passed over.
+        let shapes = g.shapes(r.files.as_ref(), Some(&r.id));
+        if saves.iter().any(|(out, _, _)| shapes.iter().any(|s| s.0 == *out && s.1.kind == fsb_engine::graph::DataKind::FourD)) {
+            return Err("4D file".into());
         }
         let graph = Arc::new(g.clone());
         for (out, kind, path) in saves {
@@ -668,6 +674,90 @@ mod tests {
             // Two copies with weight 1, summed: twice the image.
             assert!(got.iter().zip(img).all(|(g, a)| *g == 2.0 * a), "file {k}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Merlin file of an 8 x 8 scan of 16 x 16 patterns, each a bright disc at the middle.
+    fn made_up_scan(path: &Path, k: u32) {
+        let mut bytes = Vec::new();
+        for f in 0..64u32 {
+            let mut h = format!("MQ1,{:06},00064,01,0016,0016,U16,   1x1", f + 1).into_bytes();
+            h.resize(64, b' ');
+            bytes.extend(h);
+            for p in 0..256u32 {
+                let (x, y) = ((p % 16) as f64 + 0.5, (p / 16) as f64 + 0.5);
+                let v: u16 = if (x - 8.0).hypot(y - 8.0) < 4.0 { 1000 + ((f + k) % 7) as u16 * 10 } else { 5 + ((p + f * k) % 3) as u16 };
+                bytes.extend(v.to_be_bytes());
+            }
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn two_scans_each_give_a_detector_image_through_a_save_box() {
+        use fsb_engine::fourd::boxes::VirtualDetector;
+        use fsb_engine::graph::{DataKind, InRef, Node, Save};
+        use fsb_engine::layers::Value;
+        let (dir, out) = scratch("scans");
+        let files: Vec<PathBuf> = (0..2).map(|k| dir.join(format!("scan{k}.mib"))).collect();
+        for (k, f) in files.iter().enumerate() {
+            made_up_scan(f, k as u32 + 1);
+        }
+        let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
+        let keys = keys_for(&from.channels, 1);
+        let (mut g, _) = Graph::of_list(FileSpec::Follow, &keys[0], &[]);
+        let follow = g.nodes()[0].id;
+        let detector = Node::new(What::Box(Arc::new(VirtualDetector)), vec![Value::Choice(0), Value::Weights(Vec::new())]);
+        let det_id = detector.id;
+        let save = Node::new(What::Box(Arc::new(Save)), vec![Value::Choice(1)]);
+        let save_id = save.id;
+        g.add(detector);
+        g.add(save);
+        g.connect(OutRef::new(follow, "4D scan"), DataKind::FourD, InRef { node: det_id, input: VirtualDetector::SCAN.into() }).unwrap();
+        g.connect(OutRef::new(det_id, VirtualDetector::IMAGE), DataKind::Image, InRef { node: save_id, input: Save::IN }).unwrap();
+        let first = files[0].clone();
+        let plan = Plan::of(files, g, OutRef::new(det_id, VirtualDetector::IMAGE), &first, &keys, from, None, SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_unused".into(), look: look(), threads: 2 }, None);
+        let p = run_to_end(plan);
+        assert_eq!((p.done, p.total), (2, 2));
+        assert!(p.failed.is_empty(), "{:?}", p.failed);
+        let mut names: Vec<String> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        for n in &names {
+            let saved = fsb_engine::reader::open(&out.join(n), 0).unwrap();
+            assert_eq!((saved.w, saved.h), (8, 8));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scan_or_a_spectrum_image_cannot_be_wired_into_a_save_box() {
+        use fsb_engine::graph::{DataKind, InRef, Node, Save};
+        use fsb_engine::layers::Value;
+        let mut g = Graph::default();
+        let file = Node::new(What::File(FileSpec::Follow), Vec::new());
+        let file_id = file.id;
+        let save = Node::new(What::Box(Arc::new(Save)), vec![Value::Choice(1)]);
+        let save_id = save.id;
+        g.add(file);
+        g.add(save);
+        for kind in [DataKind::FourD, DataKind::SpectrumImage] {
+            assert!(g.connect(OutRef::new(file_id, "scan"), kind, InRef { node: save_id, input: Save::IN }).is_err());
+        }
+    }
+
+    #[test]
+    fn a_scan_that_is_what_the_picture_shows_is_passed_over_as_a_4d_file() {
+        let (dir, out) = scratch("scanshown");
+        let file = dir.join("scan.mib");
+        made_up_scan(&file, 1);
+        let from = ImageInfo::of(&fsb_engine::loader::read_file(&file, 0).unwrap());
+        let keys = keys_for(&from.channels, 1);
+        let (g, _) = Graph::of_list(FileSpec::Follow, &keys[0], &[]);
+        let scan = OutRef::new(g.nodes()[0].id, "4D scan");
+        let plan = Plan::of(vec![file.clone()], g, scan, &file, &keys, from, None, SaveTo { kind: Kind::Tiff, folder: out.clone(), suffix: "_x".into(), look: look(), threads: 2 }, None);
+        let p = run_to_end(plan);
+        assert_eq!(p.failed, vec![("scan.mib".to_string(), "4D file".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

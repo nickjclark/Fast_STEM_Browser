@@ -846,6 +846,11 @@ alone, to the clipboard.
   others: with one box selected, its Removed (saved when Residual is on screen); with several, the
   result of each; with two compared (Ctrl+click), each of the two and their Difference (saved when
   Difference is on screen). Copying always uses the final image.
+- **From a 4D scan or a spectrum image.** A detector's image, a Centre of mass map, a PCA map or an
+  energy window's image is saved as shown, at the scan's step as its pixel size. If the picture is
+  still the rough one, Save waits for the finished result and then opens. A scan or a spectrum
+  image itself cannot be wired into a Save box. A 4D file saves with the facts the window has and
+  no metadata copied from the file.
 - **Save boxes.** A Save box (Add menu, group Output) wired to any output has a Format (HyperSpy,
   TIFF, PNG) and a name ending, `_` and the name of the output by default. Open the box (the arrow
   on its title) to change both. File › Save writes each wired Save box's file beside the file chosen, as `name_ending`; a
@@ -876,7 +881,9 @@ alone, to the clipboard.
   ticked file with the box's ending; with no Save box, what the picture shows is saved as
   `name_filtered.hspy` (or `.tif`, `.png`; the ending can be changed). Original saves the files as
   they are. An existing file is never replaced: a new one is saved beside it. A file the graph
-  can't run on, or can't be read, is passed over and listed at the end with the reason. Cancel stops after the
+  can't run on, or can't be read, is passed over and listed at the end with the reason (a file
+  whose picture is its 4D scan is listed as "4D file"). A graph that starts from a scan or a
+  spectrum image, a detector or an energy window and a Save box, writes each file's image the same way. Cancel stops after the
   file being saved.
 - **4D-STEM images** (a detector image, CoM, DPC, iDPC, SSB, a component) are saved as they are on
   screen, under their name (for example `iDPC`), with the scan's pixel size. The 4D file isn't
