@@ -62,7 +62,7 @@ impl Cache {
 /// data.
 fn weight(d: &Data) -> Option<(usize, u64)> {
     match d {
-        Data::FourD(s) => Some((Arc::as_ptr(&s.held) as *const u8 as usize, s.held.held_bytes())),
+        Data::FourD(s) => Some((Arc::as_ptr(&s.held) as *const u8 as usize, s.held.held_bytes() + s.full.as_ref().map_or(0, |f| f.held_bytes()))),
         Data::SpectrumImage(s) => Some((Arc::as_ptr(s) as *const u8 as usize, s.memory_bytes() as u64)),
         _ => None,
     }

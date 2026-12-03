@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- 4D files: the bar while a scan too large for memory is read says "Reading patterns, binned 2 × 2" (or 4 × 4, 8 × 8).
 - Graph: a new box, **Frames** (under **Series** in the Add menu), gives the frames from First to Last of a series, counted from 1; the same number gives that one frame as an image that stays put while you step through the series. The background run of a video now works for any line of a graph, not only one that starts at the file's own channel: it covers as many frames as the box on screen has, and the frames it reads ahead from the file's other channels are counted in its memory.
 
 - Graph: clicking a channel's name on the file's box picks that channel, as the channel list does, and a channel wired on the canvas has its own branch. A file whose channels differ in size (a spectrum file's images, some TIFFs) is worked on with each channel's own size and pixel size, and a Mix of channels reads nothing from disk twice that is already open.
