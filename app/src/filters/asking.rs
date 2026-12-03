@@ -44,7 +44,7 @@ pub(super) struct Asking {
     keys: usize,
     /// The file's other channels the window held ([`LayerPanel::siblings`]).
     siblings: Vec<Arc<Source>>,
-    graph: Arc<Graph>,
+    pub(super) graph: Arc<Graph>,
     files: Arc<dyn Files>,
     file: FileId,
     /// The image after each switched-on row of the list on screen, where it starts first.

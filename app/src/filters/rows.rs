@@ -236,9 +236,17 @@ impl App {
             self.layers.set_selection(left);
             self.layers.dirty = true;
         } else if let Some((id, ctrl, shift)) = chosen {
-            let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
-            self.layers.select_clicked(s);
-            self.layers.anchor = anchor;
+            if ctrl && !shift && self.layers.has_selection() {
+                // The second of two compared, as on the canvas.
+                if let Some(out) = self.layers.row_output(id) {
+                    self.layers.pick_second(out);
+                }
+            } else {
+                let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
+                self.layers.second = None;
+                self.layers.select_clicked(s);
+                self.layers.anchor = anchor;
+            }
         }
     }
 
@@ -269,8 +277,15 @@ impl App {
             clip.text(Pos2::new(x + name_w + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, c, egui::FontId::proportional(11.0), p.text3);
         }
         if row.clicked() {
-            let now = if selected { Vec::new() } else { vec![ORIGINAL] };
-            self.layers.set_selection(now);
+            if ui.input(|i| i.modifiers.command) && self.layers.has_selection() && !selected {
+                if let Some(out) = self.layers.row_output(ORIGINAL) {
+                    self.layers.pick_second(out);
+                }
+            } else {
+                let now = if selected { Vec::new() } else { vec![ORIGINAL] };
+                self.layers.second = None;
+                self.layers.set_selection(now);
+            }
         }
     }
 

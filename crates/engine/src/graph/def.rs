@@ -182,6 +182,11 @@ pub trait BoxDef: Send + Sync {
     fn available(&self, _inputs: &[Vec<Feed>]) -> bool {
         true
     }
+    /// For a box that compares two images, the places of the two inputs it compares. The window
+    /// shows what is wired into them as it shows two selected boxes.
+    fn compares(&self) -> Option<(usize, usize)> {
+        None
+    }
     /// The input it passes through when it is switched off or fails. None for a box that joins
     /// things (Mix, Maths, Compare, Overlay) or makes another kind of thing (a virtual detector).
     fn main_input(&self) -> Option<usize> {
@@ -290,6 +295,7 @@ impl Boxes {
         defs.push(Arc::new(super::boxes::Maths));
         defs.push(Arc::new(super::boxes::Mix));
         defs.push(Arc::new(super::boxes::Save));
+        defs.push(Arc::new(super::boxes::Compare));
         Boxes { defs }
     }
     pub fn get(&self, id: &str) -> Option<Arc<dyn BoxDef>> {

@@ -242,6 +242,10 @@ impl App {
         if let Some(m) = self.layers.opens.take() {
             self.pic.cmp.mode = m;
         }
+        // Blink swaps between the two on a click on the picture.
+        if std::mem::take(&mut self.pic.clicked) && self.pic.cmp.mode == ViewMode::Blink && self.pic.cmp.probe.is_some() {
+            self.pic.cmp.blink_after = !self.pic.cmp.blink_after;
+        }
         // A view of a layer's own that the selected layer doesn't offer goes back to After.
         if let ViewMode::Layer(k) = self.pic.cmp.mode {
             if !self.layers.layer_views().iter().any(|v| v.kind == k) {

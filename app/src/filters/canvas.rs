@@ -161,6 +161,8 @@ pub(crate) struct CanvasInput<'a> {
     pub shapes: &'a [(OutRef, OutputDef, Shape)],
     /// The boxes that are selected.
     pub selected: &'a [BoxId],
+    /// The second box picked with Ctrl for a comparison with the selected one, if there is one.
+    pub second: Option<&'a OutRef>,
     /// The output the picture shows.
     pub shown: Option<&'a OutRef>,
     /// Why a box could not run, by its number.
@@ -219,6 +221,12 @@ pub(crate) enum CanvasEvent {
     Box(BoxId),
     /// An output's name was clicked.
     Output(OutRef),
+    /// A box was clicked with Ctrl: the second of two compared.
+    SecondBox(BoxId),
+    /// An output's name was clicked with Ctrl: the second of two compared.
+    SecondOutput(OutRef),
+    /// Add Compare, from the menu of a box while two are compared.
+    AddCompare,
     /// A box was dragged to this place.
     Moved(BoxId, [f32; 2]),
     /// The arrow on a box's title, or Smaller and Larger: it is now drawn this much (`Node::size`).
@@ -748,7 +756,7 @@ impl Canvas {
                 }
             }
             if resp.clicked() {
-                events.push(CanvasEvent::Box(*id));
+                events.push(if cui.input(|i| i.modifiers.command) { CanvasEvent::SecondBox(*id) } else { CanvasEvent::Box(*id) });
                 raise = Some(*id);
             }
             bodies.insert(*id, resp);
@@ -840,7 +848,7 @@ impl Canvas {
             view.order.retain(|x| *x != id);
             view.order.push(id);
         }
-        if events.iter().any(|e| matches!(e, CanvasEvent::Box(_) | CanvasEvent::Output(_))) {
+        if events.iter().any(|e| matches!(e, CanvasEvent::Box(_) | CanvasEvent::Output(_) | CanvasEvent::SecondBox(_) | CanvasEvent::SecondOutput(_))) {
             self.wire = None;
         }
         if gestures.start.is_some() {
@@ -935,6 +943,8 @@ impl Canvas {
         painter.rect_filled(title, bar, p.bg3);
         let edge = if selected {
             Stroke::new(2.5, p.accent)
+        } else if input.second.is_some_and(|o| o.node == id) {
+            Stroke::new(2.0, p.accent.gamma_multiply(0.6))
         } else if body.is_some_and(|r| r.hovered()) {
             Stroke::new(1.0, p.text3)
         } else {
@@ -1015,6 +1025,10 @@ impl Canvas {
                     events.push(CanvasEvent::Size(id, n.size + 1));
                     ui.close();
                 }
+                if input.second.is_some() && ui.button("Add Compare").clicked() {
+                    events.push(CanvasEvent::AddCompare);
+                    ui.close();
+                }
             });
         }
         if let Some(resp) = body.filter(|_| !is_file) {
@@ -1074,7 +1088,7 @@ impl Canvas {
                 });
             }
             if resp.clicked() {
-                events.push(CanvasEvent::Box(id));
+                events.push(if cui.input(|i| i.modifiers.command) { CanvasEvent::SecondBox(id) } else { CanvasEvent::Box(id) });
             }
             if resp.secondary_clicked() && slot.wired {
                 events.push(CanvasEvent::Disconnect(to, slot.place));
@@ -1092,7 +1106,7 @@ impl Canvas {
             crate::dev::note_rect(format_args!("out:{}:{}", id.0, out.output), screen(hit));
             let resp = cui.interact(hit, base.with(("out", id.0, row)), Sense::click_and_drag());
             if resp.clicked() {
-                events.push(CanvasEvent::Output(out.clone()));
+                events.push(if cui.input(|i| i.modifiers.command) { CanvasEvent::SecondOutput(out.clone()) } else { CanvasEvent::Output(out.clone()) });
             }
             if resp.drag_started_by(egui::PointerButton::Primary) {
                 gest.start = Some(Hand::FromOut { from: out.clone(), kind: shape.kind() });
@@ -1303,7 +1317,7 @@ mod tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<CanvasEvent> {
             let (canvas, sample, ctx) = (&mut self.canvas, &self.sample, &self.ctx);
             let summary = |_: BoxId| String::new();
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], second: None, shown: None, errors: &self.errors, summary: &summary, looks: &self.looks, map: Colormap::GREY };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 done = canvas.show(ui, &input, SCREEN).events;
@@ -1318,7 +1332,7 @@ mod tests {
         }
 
         fn input(&self) -> CanvasInput<'_> {
-            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY }
+            CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &self.sample.graph, shapes: &self.sample.shapes, selected: &[], second: None, shown: None, errors: &self.errors, summary: &|_| String::new(), looks: &self.looks, map: Colormap::GREY }
         }
 
         fn rect_of(&self, id: BoxId) -> Rect {
@@ -1445,7 +1459,7 @@ mod tests {
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let summary = |_: BoxId| String::new();
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
             let (mut at, mut menu) = (Pos2::ZERO, false);
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| {
                 let add = canvas.show(ui, &input, SCREEN).add.unwrap();
@@ -1470,7 +1484,7 @@ mod tests {
         let kept = w.canvas.views[&1].to_global;
         let summary = |_: BoxId| String::new();
         let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+        let input = CanvasInput { pal: &crate::style::DARK, file: 2, file_name: "b.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &[], second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
         let mut add = false;
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| add = canvas.show(ui, &input, SCREEN).add.is_some());
         out.textures_delta.clear();
@@ -1662,7 +1676,7 @@ mod tests {
         let summary = |_: BoxId| String::new();
         let frame = |w: &mut Window, events: Vec<egui::Event>| {
             let (canvas, sample, ctx) = (&mut w.canvas, &w.sample, &w.ctx);
-            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
+            let input = CanvasInput { pal: &crate::style::DARK, file: 1, file_name: "a.tif", graph: &sample.graph, shapes: &sample.shapes, selected: &selected, second: None, shown: None, errors: &w.errors, summary: &summary, looks: &w.looks, map: Colormap::GREY };
             let mut done = Vec::new();
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, |ui| done = canvas.show(ui, &input, SCREEN).events);
             out.textures_delta.clear();

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, Boxes, DEFAULT_BUDGET, Engine, OnScreen, Recipe, RunStatus};
+use fsb_engine::graph::{BoxId, Boxes, DEFAULT_BUDGET, Engine, OnScreen, OutRef, Recipe, RunStatus};
 use fsb_engine::layers::fft_view::Pixels;
 use fsb_engine::layers::video::{self, Video};
 use fsb_engine::layers::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
@@ -28,6 +28,7 @@ mod fft_spots;
 mod gpa_ui;
 mod add_menu;
 mod graph_face;
+mod pair;
 mod recipes;
 mod results;
 mod rows;
@@ -173,6 +174,8 @@ pub struct LayerPanel {
     several: Vec<u64>,
     /// Where a Shift-click extends from.
     anchor: Option<u64>,
+    /// The output Ctrl+click picked as the second of a comparison with the one selected.
+    second: Option<OutRef>,
     /// The Original row is selected: the file's own image is on screen.
     original: bool,
     /// The switch at the top of the Filters section says Graph, not List. One choice for the
@@ -302,6 +305,7 @@ impl LayerPanel {
             selected: None,
             several: Vec::new(),
             anchor: None,
+            second: None,
             original: false,
             shifted: false,
             open_areas: Vec::new(),
@@ -434,6 +438,7 @@ impl LayerPanel {
         let changed = ids != self.selection();
         if changed {
             self.before = false;
+            self.second = None;
         }
         self.original = ids == [ORIGINAL];
         if self.original {
@@ -476,6 +481,10 @@ impl LayerPanel {
         if !self.has_list(file) {
             return None;
         }
+        // Two outputs picked, or the two a Compare box reads: those, whatever the view.
+        if let Some(probe) = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s)).and_then(|a| self.pair_probe(&a)) {
+            return Some(probe);
+        }
         // As layers, a "With" says the level its wire comes from.
         let layers = self.as_layers(file);
         let sel = self.selection();
@@ -501,18 +510,21 @@ impl LayerPanel {
 
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
-        let Some(id) = self.selected else { return false };
+        let Some(id) = self.selected.filter(|_| self.second.is_none()) else { return false };
         self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
     }
 
     /// The views of the one selected layer's own.
     pub fn layer_views(&self) -> &'static [LayerView] {
-        let Some(id) = self.selected else { return &[] };
+        let Some(id) = self.selected.filter(|_| self.second.is_none()) else { return &[] };
         self.active_rows().iter().find(|l| l.id == id).map_or(&[], |l| l.filter.views())
     }
 
     /// Every view on the bar for the current selection, in order.
     pub fn view_modes(&self) -> Vec<ViewMode> {
+        if let Some(modes) = self.pair_modes() {
+            return modes;
+        }
         let kinds: Vec<ViewKind> = self.layer_views().iter().map(|v| v.kind).collect();
         ViewMode::with_layer_views(&kinds)
     }

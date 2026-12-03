@@ -23,12 +23,16 @@ pub enum ViewMode {
     Residual,
     SplitImage,
     SplitFft,
+    /// One picture, the first left of a line that is dragged and the second right of it.
+    Divider,
+    /// One picture that swaps between the first and the second.
+    Blink,
     /// A view of the selected layer's own (see `Filter::views`).
     Layer(ViewKind),
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 5] = [ViewMode::After, ViewMode::Before, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft];
+    pub const ALL: [ViewMode; 7] = [ViewMode::After, ViewMode::Before, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,6 +41,8 @@ impl ViewMode {
             ViewMode::Residual => "Residual",
             ViewMode::SplitImage => "Split image",
             ViewMode::SplitFft => "Split FFT",
+            ViewMode::Divider => "Divider",
+            ViewMode::Blink => "Blink",
             ViewMode::Layer(_) => "",
         }
     }
@@ -48,7 +54,7 @@ impl ViewMode {
         modes.get(j).copied().unwrap_or(self)
     }
 
-    /// The views on the bar for a layer that offers views of its own: the usual five, then its own.
+    /// The views on the bar for a layer that offers views of its own: the usual ones, then its own.
     pub fn with_layer_views(kinds: &[ViewKind]) -> Vec<ViewMode> {
         ViewMode::ALL.iter().copied().chain(kinds.iter().map(|k| ViewMode::Layer(*k))).collect()
     }
@@ -81,13 +87,13 @@ pub enum Part {
 /// What the main area and the small pane show.
 #[cfg(test)]
 pub fn layout(comparing: bool, mode: ViewMode, swapped: bool) -> (Vec<Part>, Part) {
-    layout_beside(comparing, mode, swapped, false)
+    layout_beside(comparing, mode, swapped, false, false)
 }
 
 /// As [`layout`]. `beside`: the selected layer is worked on the FFT of its input (Bragg), so
 /// that FFT sits on the left of the main area, with the image the view bar chooses on the right:
-/// for Split image, both halves. Split FFT stays as it is.
-pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: bool) -> (Vec<Part>, Part) {
+/// for Split image, both halves. Split FFT stays as it is. `blink_after`: Blink is showing After.
+pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: bool, blink_after: bool) -> (Vec<Part>, Part) {
     let plain = |w: Which| if swapped { (vec![Part::Fft(w)], Part::Image(w)) } else { (vec![Part::Image(w)], Part::Fft(w)) };
     if beside && comparing {
         match mode {
@@ -106,8 +112,9 @@ pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: boo
         ViewMode::After => plain(Which::After),
         ViewMode::Before => plain(Which::Before),
         ViewMode::Residual => plain(Which::Residual),
-        ViewMode::SplitImage => (vec![Part::Image(Which::Before), Part::Image(Which::After)], Part::Fft(Which::After)),
+        ViewMode::SplitImage | ViewMode::Divider => (vec![Part::Image(Which::Before), Part::Image(Which::After)], Part::Fft(Which::After)),
         ViewMode::SplitFft => (vec![Part::Fft(Which::Before), Part::Fft(Which::After)], Part::Image(Which::After)),
+        ViewMode::Blink => plain(if blink_after { Which::After } else { Which::Before }),
         // The peaks go on the layer's input, and the maps on what the patches are cut from: both
         // are Before, with the level chosen in `probe_for_level`.
         // Always the image in the main area, even with the FFT swapped into it.
@@ -478,6 +485,8 @@ pub struct Came {
 #[derive(Default)]
 pub struct Compare {
     pub mode: ViewMode,
+    /// Blink shows the second, not the first.
+    pub blink_after: bool,
     pub probe: Option<Probe>,
     /// Before, After and Residual.
     pub sides: [Side; 3],
@@ -936,6 +945,24 @@ mod tests {
     }
 
     #[test]
+    fn the_divider_has_both_pictures_and_blink_has_one_at_a_time() {
+        use Part::{Fft, Image};
+        // The divider draws both, as a split does; the line is the window's.
+        assert_eq!(layout(true, ViewMode::Divider, false), layout(true, ViewMode::SplitImage, false));
+        // Blink: the first, or the second, in the main area, and the small pane follows it.
+        assert_eq!(layout_beside(true, ViewMode::Blink, false, false, false), (vec![Image(Which::Before)], Fft(Which::Before)));
+        assert_eq!(layout_beside(true, ViewMode::Blink, false, false, true), (vec![Image(Which::After)], Fft(Which::After)));
+        assert_eq!(layout_beside(true, ViewMode::Blink, true, false, true), (vec![Fft(Which::After)], Image(Which::After)));
+        // Not comparing, both are the picture itself.
+        assert_eq!(layout(false, ViewMode::Blink, false), (vec![Image(Which::Final)], Fft(Which::Final)));
+        assert_eq!(layout(false, ViewMode::Divider, false), (vec![Image(Which::Final)], Fft(Which::Final)));
+        // They are on the bar after the splits, in order, and have names.
+        let all = ViewMode::ALL;
+        assert_eq!((all[5], all[6]), (ViewMode::Divider, ViewMode::Blink));
+        assert_eq!((ViewMode::Divider.name(), ViewMode::Blink.name()), ("Divider", "Blink"));
+    }
+
+    #[test]
     fn one_layer_compares_its_input_and_output() {
         let on = [true, true, true];
         assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some((1, 2)));
@@ -975,16 +1002,16 @@ mod tests {
         assert_eq!(layout(true, ViewMode::Layer(ViewKind::Marks), true).0, vec![Part::Image(Which::Before)]);
         // Bragg: the FFT of its input on the left, swapped or not, beside Split image too.
         for swapped in [false, true] {
-            assert_eq!(layout_beside(true, ViewMode::After, swapped, true).0, vec![Part::Fft(Which::Before), Part::Image(Which::After)]);
-            assert_eq!(layout_beside(true, ViewMode::Residual, swapped, true).0, vec![Part::Fft(Which::Before), Part::Image(Which::Residual)]);
+            assert_eq!(layout_beside(true, ViewMode::After, swapped, true, false).0, vec![Part::Fft(Which::Before), Part::Image(Which::After)]);
+            assert_eq!(layout_beside(true, ViewMode::Residual, swapped, true, false).0, vec![Part::Fft(Which::Before), Part::Image(Which::Residual)]);
         }
-        assert_eq!(layout_beside(true, ViewMode::SplitImage, false, true).0, vec![Part::Fft(Which::Before), Part::Image(Which::Before), Part::Image(Which::After)]);
-        assert_eq!(layout_beside(true, ViewMode::SplitFft, false, true), layout(true, ViewMode::SplitFft, false));
+        assert_eq!(layout_beside(true, ViewMode::SplitImage, false, true, false).0, vec![Part::Fft(Which::Before), Part::Image(Which::Before), Part::Image(Which::After)]);
+        assert_eq!(layout_beside(true, ViewMode::SplitFft, false, true, false), layout(true, ViewMode::SplitFft, false));
         // A level at or above the layer means its input.
         assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(5)), Some((1, 2)));
-        // Its own views step after the usual five.
+        // Its own views step after the usual ones.
         let modes = ViewMode::with_layer_views(&[ViewKind::Marks, ViewKind::Tiles]);
-        assert_eq!(ViewMode::SplitFft.step_among(true, &modes), ViewMode::Layer(ViewKind::Marks));
+        assert_eq!(ViewMode::Blink.step_among(true, &modes), ViewMode::Layer(ViewKind::Marks));
         assert_eq!(ViewMode::Layer(ViewKind::Tiles).step_among(true, &modes), ViewMode::Layer(ViewKind::Tiles));
     }
 

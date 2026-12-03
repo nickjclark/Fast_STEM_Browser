@@ -159,7 +159,7 @@ fn shape_of(d: &Data) -> Shape {
 
 /// The first minus the second, for two images of one size and pixel size: across a crop, bin or
 /// rotation the same pixel is not the same place.
-fn difference(a: &Data, b: &Data) -> Result<Data, String> {
+pub(crate) fn difference(a: &Data, b: &Data) -> Result<Data, String> {
     let (Data::Image(a), Data::Image(b)) = (a, b) else { return Err("not two images".into()) };
     if (a.info.w, a.info.h, a.info.scale) != (b.info.w, b.info.h, b.info.scale) || (a.w, a.h) != (b.w, b.h) {
         return Err("sizes differ".into());
