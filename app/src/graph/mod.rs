@@ -557,8 +557,12 @@ impl LayerPanel {
         if self.original {
             self.selected = None;
             self.several.clear();
-            self.before = true;
-            self.opens = Some(ViewMode::After);
+            // A line that starts at a 4D scan or a spectrum image: selecting it keeps the scan's
+            // own view (the pattern and the image its detector makes). Its start is no picture
+            // of its own to switch to.
+            let scan = self.source.as_ref().is_some_and(|s| self.start_output_name((s.id.0, s.id.1)).is_some());
+            self.before = !scan;
+            self.opens = (!scan).then_some(ViewMode::After);
             return;
         }
         if let [one] = ids.as_slice() {
