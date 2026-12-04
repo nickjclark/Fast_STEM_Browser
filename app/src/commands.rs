@@ -277,9 +277,9 @@ impl App {
                 self.browser.only_ticked = false;
                 self.browser.reorder_keeping_selection();
             }
-            Command::KeyboardShortcuts => self.show_keys = true,
+            Command::KeyboardShortcuts => self.help.show_keys = true,
             Command::CopyDiagnostics => ctx.copy_text(self.diagnostics()),
-            Command::About => self.show_about = true,
+            Command::About => self.help.show_about = true,
             Command::Back => self.go_back(),
             Command::Forward => self.go_forward(),
             Command::Up => self.go_up(),
@@ -331,7 +331,7 @@ impl App {
 
     /// Help › Keyboard shortcuts.
     pub(crate) fn keys_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_keys;
+        let mut open = self.help.show_keys;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("keys").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 let rows = OTHER_KEYS.iter().copied().chain(SHORTCUTS.iter().map(|s| (s.text, s.command.description())));
@@ -342,7 +342,7 @@ impl App {
                 }
             });
         });
-        self.show_keys = open;
+        self.help.show_keys = open;
     }
 }
 

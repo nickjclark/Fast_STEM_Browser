@@ -37,7 +37,7 @@ impl App {
         ctx.request_repaint();
         let now = Instant::now();
         let el = now.duration_since(sc.t).as_secs_f64();
-        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
+        let frame_ms = self.timing.frame_ms.back().copied().unwrap_or(0.0);
         let Some(src) = self.layers.source.clone() else { return false };
         let k = (src.id.0, src.id.1);
         match sc.step {
@@ -1193,7 +1193,7 @@ impl App {
 
     pub(crate) fn video_script(&mut self, b: &mut VideoBench) -> bool {
         let el = b.t.elapsed().as_secs_f64();
-        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
+        let frame_ms = self.timing.frame_ms.back().copied().unwrap_or(0.0);
         let Some(s) = self.shown.clone().filter(|s| s.complete && s.nframes > 1) else {
             if el > 20.0 {
                 b.res.insert("error".into(), "no video on screen".into());
