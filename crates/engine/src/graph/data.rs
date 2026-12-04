@@ -120,12 +120,30 @@ pub struct Rgba {
     pub info: Arc<ImageInfo>,
     /// How bright each pixel is (0 to 255), for its statistics, its FFT and the value beside it.
     pub bright: PlaneData,
+    /// A key to its colours, drawn over it on screen: a square, four bytes a pixel.
+    pub key: Option<Arc<Vec<u8>>>,
+    /// What a saved file's name gains.
+    pub ending: &'static str,
+}
+
+/// What a filter gives for an output that is a colour picture: its bytes, and its key if it has one.
+pub struct Coloured {
+    pub px: Vec<u8>,
+    pub key: Option<Vec<u8>>,
+    pub ending: &'static str,
 }
 
 impl Rgba {
     pub fn new(w: usize, h: usize, px: Vec<u8>, part: Part, info: Arc<ImageInfo>) -> Rgba {
         let bright: Vec<f32> = px.chunks_exact(4).map(|c| 0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32).collect();
-        Rgba { w, h, px, part, info, bright: bright.into() }
+        Rgba { w, h, px, part, info, bright: bright.into(), key: None, ending: "_overlay" }
+    }
+
+    /// The same with a key and a file name ending.
+    pub fn with(mut self, key: Option<Arc<Vec<u8>>>, ending: &'static str) -> Rgba {
+        self.key = key;
+        self.ending = ending;
+        self
     }
 
     /// Its brightness as an image: what the statistics and the FFT are made of.
@@ -165,7 +183,7 @@ impl Rgba {
                 }
             }
         }
-        Rgba::new(nw, nh, px, Part { rect: self.part.rect, step: self.part.step * k }, self.info.clone())
+        Rgba::new(nw, nh, px, Part { rect: self.part.rect, step: self.part.step * k }, self.info.clone()).with(self.key.clone(), self.ending)
     }
 
     /// A rectangle of it, `w` x `h` from (`x0`, `y0`), at full size.
@@ -175,7 +193,7 @@ impl Rgba {
             px.extend_from_slice(&self.px[(y * self.w + x0) * 4..(y * self.w + x0 + w) * 4]);
         }
         let (px0, py0) = (self.part.rect[0] + x0, self.part.rect[1] + y0);
-        Rgba::new(w, h, px, Part { rect: [px0, py0, px0 + w, py0 + h], step: 1 }, self.info.clone())
+        Rgba::new(w, h, px, Part { rect: [px0, py0, px0 + w, py0 + h], step: 1 }, self.info.clone()).with(self.key.clone(), self.ending)
     }
 }
 

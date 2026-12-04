@@ -35,6 +35,9 @@ pub const REFERENCE: usize = 4;
 
 const OUTPUTS: &[&str] = &["Along spot 1", "Along spot 2", "εxx", "εyy", "εxy", "Rotation", "Hydrostatic", "Max shear"];
 /// What a saved file's name gains for each output.
+const MAX_SHEAR: usize = 7;
+/// The key to the shear colours on the main picture is this many pixels square.
+const KEY_SIDE: usize = 96;
 const ENDINGS: [&str; 8] = ["_spot1", "_spot2", "_exx", "_eyy", "_exy", "_rotation", "_hydrostatic", "_max_shear"];
 
 /// What a map is in.
@@ -114,6 +117,11 @@ struct Gradients<'a> {
 }
 
 impl Gradients<'_> {
+    /// Every map at every pixel.
+    fn all(&self) -> Vec<[f32; 8]> {
+        (0..self.d1.len()).into_par_iter().map(|i| self.at(i)).collect()
+    }
+
     /// Every map at pixel `i`, as [`maps`] gives them.
     fn at(&self, i: usize) -> [f32; 8] {
         let (a, b) = (self.d1[i], self.d2[i]);
@@ -145,8 +153,7 @@ impl Gradients<'_> {
 #[allow(clippy::too_many_arguments)]
 pub fn maps(src: &[f32], w: usize, h: usize, g: [[f64; 2]; 2], mask: f64, axes: f64, reference: Option<[f64; 4]>, stop: &Stop) -> Result<Vec<[f32; 8]>, FilterError> {
     let ph = phases(src, w, h, g, mask, stop)?;
-    let gr = gradients(&ph, w, h, g, axes, reference, stop)?;
-    Ok((0..w * h).into_par_iter().map(|i| gr.at(i)).collect())
+    Ok(gradients(&ph, w, h, g, axes, reference, stop)?.all())
 }
 
 /// One of the maps, `output` as in [`maps`]: an eighth of the memory of all of them.
@@ -297,6 +304,26 @@ pub fn shear_key(side: usize) -> Vec<u8> {
     out
 }
 
+/// The shear's colours for every pixel of `m` (as [`maps`] gives them), RGBA: the size against
+/// `lim`, the direction on the image's axes (`axes` radians from them).
+fn shear_rgba(m: &[[f32; 8]], axes: f64, lim: f32) -> Vec<u8> {
+    let back = |q: &[f32; 8]| {
+        // exx, eyy and exy on the image's axes again.
+        let (sa, ca) = (-axes).sin_cos();
+        let (xx, yy, xy) = (q[2] as f64, q[3] as f64, q[4] as f64);
+        let ex = xx * ca * ca + 2.0 * xy * sa * ca + yy * sa * sa;
+        let ey = xx * sa * sa - 2.0 * xy * sa * ca + yy * ca * ca;
+        let exy = (yy - xx) * sa * ca + xy * (ca * ca - sa * sa);
+        shear_direction(ex, ey, exy)
+    };
+    m.par_iter()
+        .flat_map_iter(|q| {
+            let [r, gg, b] = shear_colour(q[7] as f64 / lim as f64, back(q));
+            [r, gg, b, 255]
+        })
+        .collect()
+}
+
 /// The 99th percentile of the size of these values: the limit a map is shown to.
 fn limit_of(v: impl Iterator<Item = f32>) -> f32 {
     let mut a: Vec<f32> = v.filter(|x| x.is_finite()).map(f32::abs).collect();
@@ -353,22 +380,7 @@ impl Filter for Gpa {
         }
         // The shear, in its colours, on the image's axes.
         let lim = limit_of(m.iter().map(|q| q[7]));
-        let back = |q: &[f32; 8]| {
-            // exx, eyy and exy on the image's axes again.
-            let (sa, ca) = (-axes).sin_cos();
-            let (xx, yy, xy) = (q[2] as f64, q[3] as f64, q[4] as f64);
-            let ex = xx * ca * ca + 2.0 * xy * sa * ca + yy * sa * sa;
-            let ey = xx * sa * sa - 2.0 * xy * sa * ca + yy * ca * ca;
-            let exy = (yy - xx) * sa * ca + xy * (ca * ca - sa * sa);
-            shear_direction(ex, ey, exy)
-        };
-        let rgba = m
-            .iter()
-            .flat_map(|q| {
-                let [r, gg, b] = shear_colour(q[7] as f64 / lim as f64, back(q));
-                [r, gg, b, 255]
-            })
-            .collect();
+        let rgba = shear_rgba(&m, axes, lim);
         let data: Vec<f32> = m.iter().map(|q| q[7] * 100.0).collect();
         tiles.push(Tile { label: format!("Shear  {:.2} %", lim * 100.0), w: sw, h: sh, data, range: Some([0.0, lim * 100.0]), keep: None, left_out: false, rgba: Some(rgba) });
         let side = 96;
@@ -378,6 +390,28 @@ impl Filter for Gpa {
     }
     fn output_is_other_quantity(&self, _: &Params) -> bool {
         true
+    }
+    /// Max shear is a picture in the shear colours, with their key.
+    fn colour_output(&self, v: &Params) -> bool {
+        v.get(OUTPUT).is_some_and(|o| o.choice() == MAX_SHEAR)
+    }
+    fn colour_picture(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<crate::graph::Coloured, FilterError> {
+        let Some(g) = spots(v) else { return Err(FilterError::Msg("Pick two spots on the FFT".into())) };
+        if !p.data.iter().all(|x| x.is_finite()) {
+            return Err(FilterError::Msg("Image has NaN or infinite values".into()));
+        }
+        let g = [[g[0][0] * cx.step, g[0][1] * cx.step], [g[1][0] * cx.step, g[1][1] * cx.step]];
+        if g.iter().any(|q| q[0].hypot(q[1]) >= 0.5) {
+            return Err(FilterError::Msg("A spot is past this preview's resolution".into()));
+        }
+        let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
+        let mask = v[MASK].num();
+        let m = match self.kept.get_for(p, phases_key(g, mask), 16 * p.data.len() as u64, || phases(&p.data, p.w, p.h, g, mask, cx.stop))? {
+            Some(ph) => gradients(&ph, p.w, p.h, g, axes, reference(v), cx.stop)?.all(),
+            None => maps(&p.data, p.w, p.h, g, mask, axes, reference(v), cx.stop)?,
+        };
+        let lim = limit_of(m.iter().map(|q| q[7]));
+        Ok(crate::graph::Coloured { px: shear_rgba(&m, axes, lim), key: Some(shear_key(KEY_SIDE)), ending: ENDINGS[MAX_SHEAR] })
     }
     fn main_settings(&self) -> &'static [usize] {
         &[OUTPUT]
@@ -463,12 +497,7 @@ impl Filter for Gpa {
         let axes = v.get(AXES).map_or(0.0, |a| a.num()).to_radians();
         let o = v[OUTPUT].choice().min(OUTPUTS.len() - 1);
         let mask = v[MASK].num();
-        let key = {
-            use std::hash::{Hash, Hasher};
-            let mut k = std::collections::hash_map::DefaultHasher::new();
-            g.iter().flatten().chain([&mask]).for_each(|x| x.to_bits().hash(&mut k));
-            k.finish()
-        };
+        let key = phases_key(g, mask);
         let mut m = match self.kept.get_for(p, key, 16 * p.data.len() as u64, || phases(&p.data, p.w, p.h, g, mask, cx.stop))? {
             Some(ph) => map_from(&ph, p.w, p.h, g, axes, reference(v), o, cx.stop)?,
             None => map(&p.data, p.w, p.h, g, mask, axes, reference(v), o, cx.stop)?,
@@ -476,6 +505,14 @@ impl Filter for Gpa {
         m.par_iter_mut().for_each(|q| *q = shown_value(o, *q));
         Ok(m)
     }
+}
+
+/// What the kept phases are for: the spots and the mask.
+fn phases_key(g: [[f64; 2]; 2], mask: f64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut k = std::collections::hash_map::DefaultHasher::new();
+    g.iter().flatten().chain([&mask]).for_each(|x| x.to_bits().hash(&mut k));
+    k.finish()
 }
 
 /// The reference area, if one is set.
@@ -540,6 +577,49 @@ mod tests {
             v[OUTPUT] = Value::Choice(o);
             assert_eq!(shading(&v), want, "{}", OUTPUTS[o]);
         }
+    }
+
+    #[test]
+    fn the_max_shear_picture_is_the_shear_colours_of_the_maps_view() {
+        use crate::graph::{BoxDef, DataKind, FilterBox, Shape};
+        use crate::layers::{Cx, NoChannels};
+        // A made-up field of strains, the shear of each as the maps give it.
+        let field = |exx: f32, eyy: f32, exy: f32| {
+            let mut q = [0f32; 8];
+            (q[2], q[3], q[4], q[7]) = (exx, eyy, exy, (0.25 * (exx - eyy).powi(2) + exy * exy).sqrt());
+            q
+        };
+        let m = vec![field(0.01, -0.01, 0.0), field(0.0, 0.0, 0.02), field(0.03, 0.0, 0.01), field(0.0, 0.0, 0.0)];
+        let lim = 0.02;
+        let px = shear_rgba(&m, 0.0, lim);
+        for (i, q) in m.iter().enumerate() {
+            let [r, g, b] = shear_colour(q[7] as f64 / lim as f64, shear_direction(q[2] as f64, q[3] as f64, q[4] as f64));
+            assert_eq!(px[i * 4..i * 4 + 4], [r, g, b, 255], "pixel {i}");
+        }
+        assert_ne!(px[0..3], px[4..7]);
+        // The output of the filter is that picture of its own maps, with the maps view's key.
+        let (n, g) = (64, [[0.11, 0.02], [-0.03, 0.12]]);
+        let p = Plane::new(n, n, lattice(n, g, 0.01, 0.0));
+        let info = ImageInfo { w: n, h: n, ..Default::default() };
+        let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let cx = Cx { info: &info, step: 1.0, stop: &stop, channels: &NoChannels, progress: &progress, note: &note, slow: None, second: None };
+        let f = Gpa::default();
+        let mut v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
+        v[SPOTS] = Value::Weights(vec![g[0][0], g[0][1], g[1][0], g[1][1]]);
+        for o in 0..8 {
+            v[OUTPUT] = Value::Choice(o);
+            assert_eq!(f.colour_output(&v), o == MAX_SHEAR, "output {o}");
+        }
+        let all = maps(&p.data, n, n, g, v[MASK].num(), 0.0, None, &stop).unwrap();
+        let got = f.colour_picture(&p, &v, &cx).unwrap();
+        assert_eq!(got.px, shear_rgba(&all, 0.0, limit_of(all.iter().map(|q| q[7]))));
+        assert_eq!((got.key, got.ending), (Some(shear_key(KEY_SIDE)), "_max_shear"));
+        // As a box: only Max shear is a colour picture.
+        let b = FilterBox(std::sync::Arc::new(Gpa::default()));
+        let kinds: Vec<DataKind> = b.outputs(&v, &[]).iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, [vec![DataKind::Image; 7], vec![DataKind::Colour]].concat());
+        let feed = crate::graph::Feed { shape: Shape::Image { info: info.clone(), frames: 1, values: crate::graph::Values::counts() }, v: Vec::new() };
+        assert!(matches!(b.shapes(&v, &[vec![feed]])[7], Shape::Colour { .. }));
     }
 
     #[test]

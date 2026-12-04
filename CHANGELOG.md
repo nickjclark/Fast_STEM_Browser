@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Strain's **Max shear** output is shown in the same colours as the Maps view (lightness the size of the shear, hue its direction) with their key in the corner of the picture, and Save and Copy image give that colour picture. File > Save's Each output cannot write that one file.
 - A new box, **Background** (Add › Spectrum), takes a power-law background off a spectrum image: the power law is fitted at every pixel to the window **From** to **To** and taken off from there upwards, with the channels below the window zero. Choose an **Element** and an **Edge** (onsets from exspy's table) and an Auto window ends 5 eV before the edge's onset. With the box selected, the spectrum shows the window and the edge's onset.
 - Copy all panels draws an Overlay's picture in its colours, and the label over a picture that starts at an Overlay or a Mix names that box, not **Original**.
 - A PNG saved from a box's **Removed** output is in the two-sided colour map set for the residual, with its limits set round zero, as on screen.

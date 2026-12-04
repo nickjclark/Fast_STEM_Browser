@@ -15,6 +15,8 @@ pub struct ColourShown {
     /// The texture of each, with the picture it was made from, how much it is shrunk and whether
     /// it is smoothed.
     tex: [Option<(Arc<Rgba>, (usize, bool), egui::TextureHandle)>; 2],
+    /// The texture of the key to its colours, with the bytes it was made from.
+    key: Option<(Arc<Vec<u8>>, egui::TextureHandle)>,
 }
 
 impl ColourShown {
@@ -34,6 +36,7 @@ impl ColourShown {
         self.full = None;
         self.quick = None;
         self.tex = Default::default();
+        self.key = None;
     }
 
     /// A colour picture is what the picture shows.
@@ -53,6 +56,21 @@ impl ColourShown {
             (x >= r[0] && x < r[2] && y >= r[1] && y < r[3]).then(|| c.rgb_at((x - r[0]) / c.part.step.max(1), (y - r[1]) / c.part.step.max(1))).flatten()
         };
         self.quick.as_ref().and_then(at).or_else(|| self.full.as_ref().and_then(at))
+    }
+
+    /// The key to the colours on screen, as a texture.
+    pub fn key_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+        let bytes = self.full.as_ref().or(self.quick.as_ref()).and_then(|c| c.key.clone());
+        let Some(bytes) = bytes else {
+            self.key = None;
+            return None;
+        };
+        let side = ((bytes.len() / 4) as f64).sqrt() as usize;
+        if self.key.as_ref().is_none_or(|k| !Arc::ptr_eq(&k.0, &bytes)) {
+            let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &bytes);
+            self.key = Some((bytes, ctx.load_texture("colour key", image, egui::TextureOptions::LINEAR)));
+        }
+        self.key.as_ref().map(|k| k.1.id())
     }
 
     /// The pictures to draw, finished first: each with the part of the whole picture it covers, in
