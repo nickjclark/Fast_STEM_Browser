@@ -8,7 +8,7 @@ use fsb_engine::filters::fft_view::{FftImage, Fringes, Pixels, angle_between, an
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use fsb_engine::Colormap;
 
-use crate::App;
+use crate::tools::around::{Around, Event};
 use crate::colours::{self, Pick, contrast_colours, rgb};
 use crate::picture::fft_pane::{FftView, unit_of};
 use crate::picture::pane::PanZoom;
@@ -205,148 +205,142 @@ fn ruler(out: &mut Marks, f: [f64; 2], colour: Color32, c: [f64; 2], fr: Option<
     out.keep(Mark::Label { at: b, text, size: 12.0, colour: colours::on_dark(colour), place: Place::Ahead { from: a, by: 6.0, back: [4.0, 2.0] }, frame });
 }
 
-impl App {
+impl Spots {
     /// Answers to clicks on the FFT.
-    pub(crate) fn marks_step(&mut self) {
-        for (id, found) in self.fft.take_spots() {
-            let Some((want, image)) = self.marks.waiting else { continue };
+    /// `answers` are what the FFT found, and `tolerance` is how near a mark a spot is the same.
+    pub(crate) fn step(&mut self, answers: Vec<(u64, Option<[f64; 2]>)>, tolerance: f64) {
+        for (id, found) in answers {
+            let Some((want, image)) = self.waiting else { continue };
             if id != want {
                 continue;
             }
-            self.marks.waiting = None;
+            self.waiting = None;
             let Some(f) = found else { continue };
-            let tolerance = self.fft.current().map_or(1e-4, |m| 1.5 * m.df);
             // Already marked, as can happen with a click beside its circle: leave it.
-            if !self.marks.of(image).iter().any(|m| same_spot(m.f, f, tolerance)) {
-                self.marks.add(image, f);
+            if !self.of(image).iter().any(|m| same_spot(m.f, f, tolerance)) {
+                self.add(image, f);
             }
         }
     }
 
-    /// The image the marks currently belong to.
-    pub(crate) fn marks_image(&self) -> Option<(u64, usize)> {
-        let e = self.sel_entry()?;
-        Some((e.key, self.channel))
-    }
-
     /// A click on the FFT: remove the mark there, or look for a spot to mark.
-    pub(crate) fn fft_click(&mut self, m: &Arc<FftImage>, v: &FftView, rect: Rect, q: Pos2) {
-        let Some(image) = self.marks_image() else { return };
+    pub(crate) fn fft_click(&mut self, a: &Around, m: &Arc<FftImage>, v: &FftView, rect: Rect, q: Pos2) -> Option<Event> {
+        let image = a.image?;
         let unit = unit_of(m);
         let hit = |f: [f64; 2]| [1.0, -1.0].iter().any(|sign| v.to_screen(rect, [sign * f[0] * unit, sign * f[1] * unit]).distance(q) <= MARK_REACH);
         if self.remove_mark_where(image, hit) {
-            return;
+            return None;
         }
         let g = v.to_g(rect, q);
         let click = [g[0] / unit, g[1] / unit];
         // From screen points to FFT pixels.
         let reach = (SNAP_REACH * v.per_point(rect) / (m.df * unit)).max(2.0);
-        self.ask_spot(image, m, click, reach);
+        Some(self.ask_spot(image, m, click, reach))
     }
 
     /// Remove the first mark that `hit` says is under the click. Returns whether there was one.
     pub(crate) fn remove_mark_where(&mut self, image: (u64, usize), hit: impl Fn([f64; 2]) -> bool) -> bool {
-        let Some(i) = self.marks.of(image).iter().position(|k| hit(k.f)) else { return false };
-        if let Some(list) = self.marks.sets.get_mut(&image) {
+        let Some(i) = self.of(image).iter().position(|k| hit(k.f)) else { return false };
+        if let Some(list) = self.sets.get_mut(&image) {
             list.remove(i);
         }
-        self.marks.drag = None;
+        self.drag = None;
         true
     }
 
     /// Look for a spot within `reach` FFT pixels of a click, in cycles per image pixel.
-    pub(crate) fn ask_spot(&mut self, image: (u64, usize), m: &Arc<FftImage>, click: [f64; 2], reach: f64) {
-        self.marks.next_click += 1;
-        self.marks.waiting = Some((self.marks.next_click, image));
-        self.fft.find_spot(self.marks.next_click, m.clone(), click, reach);
+    pub(crate) fn ask_spot(&mut self, image: (u64, usize), m: &Arc<FftImage>, click: [f64; 2], reach: f64) -> Event {
+        self.next_click += 1;
+        self.waiting = Some((self.next_click, image));
+        Event::FindSpot { id: self.next_click, fft: m.clone(), click, reach }
     }
 
     /// The marked spots over the FFT, in cycles per image pixel, with the list of what they are.
-    pub(crate) fn spot_marks(&self, nm_per_px: Option<f64>) -> Marks {
-        spots_on_fft(&self.marks_image().map_or_else(Vec::new, |i| self.marks.spots(i, self.fft_map())), nm_per_px)
+    pub(crate) fn spot_marks(&self, a: &Around, nm_per_px: Option<f64>) -> Marks {
+        spots_on_fft(&a.image.map_or_else(Vec::new, |i| self.spots(i, a.fft_map)), nm_per_px)
     }
 
     /// The marked spots over the log-polar FFT, in cycles per image pixel. `list` adds the list
     /// of what they are, which a picture has and the screen has not.
-    pub(crate) fn spot_marks_polar(&self, nm_per_px: Option<f64>, list: bool) -> Marks {
-        spots_on_polar(&self.marks_image().map_or_else(Vec::new, |i| self.marks.spots(i, self.fft_map())), nm_per_px, list)
+    pub(crate) fn spot_marks_polar(&self, a: &Around, nm_per_px: Option<f64>, list: bool) -> Marks {
+        spots_on_polar(&a.image.map_or_else(Vec::new, |i| self.spots(i, a.fft_map)), nm_per_px, list)
     }
 
     /// A right-click on the FFT: if it is on a mark, open the mark's menu and keep the pane's own
-    /// shut. Call before the pane's menu.
-    pub(crate) fn marks_right_fft(&mut self, resp: &egui::Response, v: &FftView, rect: Rect, unit: f64) {
-        let Some(q) = self.marks_right_at(resp) else { return };
-        let i = self.marks_image().and_then(|image| self.marks.of(image).iter().position(|k| [1.0, -1.0].iter().any(|sign| v.to_screen(rect, [sign * k.f[0] * unit, sign * k.f[1] * unit]).distance(q) <= MARK_REACH)));
-        self.marks_open_menu(i, q);
+    /// shut. Call before the pane's menu. `took_right`: a right-click was already used.
+    pub(crate) fn right_fft(&mut self, a: &Around, took_right: bool, resp: &egui::Response, v: &FftView, rect: Rect, unit: f64) -> Option<Event> {
+        let q = Self::right_at(took_right, resp)?;
+        let i = a.image.and_then(|image| self.of(image).iter().position(|k| [1.0, -1.0].iter().any(|sign| v.to_screen(rect, [sign * k.f[0] * unit, sign * k.f[1] * unit]).distance(q) <= MARK_REACH)));
+        self.open_menu(i, q)
     }
 
     /// The same on the log-polar FFT.
-    pub(crate) fn marks_right_polar(&mut self, resp: &egui::Response, v: &crate::picture::polar_view::PolarView, pic: Rect, unit: f64) {
-        let Some(q) = self.marks_right_at(resp) else { return };
-        let i = self.marks_image().and_then(|image| self.marks.of(image).iter().position(|k| Pos2::new(v.x_of(pic, angle_deg(k.f)), v.y_of(pic, (k.f[0].hypot(k.f[1]) * unit).ln())).distance(q) <= MARK_REACH));
-        self.marks_open_menu(i, q);
+    pub(crate) fn right_polar(&mut self, a: &Around, took_right: bool, resp: &egui::Response, v: &crate::picture::polar_view::PolarView, pic: Rect, unit: f64) -> Option<Event> {
+        let q = Self::right_at(took_right, resp)?;
+        let i = a.image.and_then(|image| self.of(image).iter().position(|k| Pos2::new(v.x_of(pic, angle_deg(k.f)), v.y_of(pic, (k.f[0].hypot(k.f[1]) * unit).ln())).distance(q) <= MARK_REACH));
+        self.open_menu(i, q)
     }
 
     /// The same on the image, over a mark's ruler.
-    pub(crate) fn marks_right_image(&mut self, resp: &egui::Response, view: &PanZoom, rect: Rect) {
-        let Some(q) = self.marks_right_at(resp) else { return };
-        let i = self.marks_image().filter(|_| self.marks.rulers).and_then(|image| self.ruler_at(image, view, rect, q));
-        self.marks_open_menu(i, q);
+    pub(crate) fn right_image(&mut self, a: &Around, took_right: bool, resp: &egui::Response, view: &PanZoom, rect: Rect) -> Option<Event> {
+        let q = Self::right_at(took_right, resp)?;
+        let i = a.image.filter(|_| self.rulers).and_then(|image| self.ruler_at(image, view, rect, q));
+        self.open_menu(i, q)
     }
 
     /// Where a right-click not yet used is.
-    fn marks_right_at(&self, resp: &egui::Response) -> Option<Pos2> {
-        if self.measure.took_right || !resp.secondary_clicked() {
+    fn right_at(took_right: bool, resp: &egui::Response) -> Option<Pos2> {
+        if took_right || !resp.secondary_clicked() {
             return None;
         }
         resp.interact_pointer_pos()
     }
 
-    fn marks_open_menu(&mut self, mark: Option<usize>, at: Pos2) {
-        if let Some(i) = mark {
-            self.marks.menu = Some((i, at));
-            self.measure.took_right = true;
-        }
+    /// Opens the menu of mark `mark`, if there is one, and says the click is used.
+    fn open_menu(&mut self, mark: Option<usize>, at: Pos2) -> Option<Event> {
+        let i = mark?;
+        self.menu = Some((i, at));
+        Some(Event::TookRight)
     }
 
     /// The menu of a right-clicked mark: Colour and Delete.
-    pub(crate) fn marks_menu(&mut self, ctx: &egui::Context) {
-        let Some((i, at)) = self.marks.menu else { return };
-        let Some(image) = self.marks_image() else {
-            self.marks.menu = None;
+    pub(crate) fn show_menu(&mut self, a: &Around, ctx: &egui::Context) {
+        let Some((i, at)) = self.menu else { return };
+        let Some(image) = a.image else {
+            self.menu = None;
             return;
         };
-        let Some(current) = self.marks.of(image).get(i).map(|k| k.colour) else {
-            self.marks.menu = None;
+        let Some(current) = self.of(image).get(i).map(|k| k.colour) else {
+            self.menu = None;
             return;
         };
-        let auto = contrast_colours(self.fft_map(), i + 1).pop().unwrap_or(Color32::WHITE);
+        let auto = contrast_colours(a.fft_map, i + 1).pop().unwrap_or(Color32::WHITE);
         let area = egui::Area::new(egui::Id::unique("mark menu")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| egui::Frame::menu(ui.style()).show(ui, |ui| colours::colour_menu(ui, current, auto)).inner);
         let (pick, _) = area.inner;
         let outside = ctx.input(|q| q.pointer.any_pressed() && q.pointer.interact_pos().is_some_and(|x| !area.response.rect.contains(x)));
         match pick {
             Some(Pick::Colour(c)) => {
-                if let Some(k) = self.marks.sets.get_mut(&image).and_then(|l| l.get_mut(i)) {
+                if let Some(k) = self.sets.get_mut(&image).and_then(|l| l.get_mut(i)) {
                     k.colour = c;
                 }
             }
             Some(Pick::Delete) => {
-                if let Some(list) = self.marks.sets.get_mut(&image) {
+                if let Some(list) = self.sets.get_mut(&image) {
                     list.remove(i);
                 }
-                self.marks.drag = None;
+                self.drag = None;
             }
             None => {}
         }
         if pick.is_some() || outside || ctx.input(|q| q.key_pressed(egui::Key::Escape)) {
-            self.marks.menu = None;
+            self.menu = None;
         }
     }
 
     /// The part of the ruler that picks it up: returns the index of the ruler under the pointer.
     fn ruler_at(&self, image: (u64, usize), view: &PanZoom, rect: Rect, q: Pos2) -> Option<usize> {
         let p = view.to_image(rect, q);
-        self.marks.of(image).iter().enumerate().rev().find_map(|(i, k)| {
+        self.of(image).iter().enumerate().rev().find_map(|(i, k)| {
             let c = k.at?;
             let size = k.f[0].hypot(k.f[1]);
             let (d, u) = (1.0 / size, [k.f[0] / size, k.f[1] / size]);
@@ -359,20 +353,20 @@ impl App {
     }
 
     /// Pick up and move a ruler. Call before the image pans. Returns whether a ruler has the drag.
-    pub(crate) fn drag_rulers(&mut self, resp: &egui::Response, view: &PanZoom, rect: Rect, w: f32, h: f32) -> bool {
-        let Some(image) = self.marks_image() else { return false };
-        if !self.marks.rulers {
-            self.marks.drag = None;
+    pub(crate) fn drag_rulers(&mut self, a: &Around, resp: &egui::Response, view: &PanZoom, rect: Rect, w: f32, h: f32) -> bool {
+        let Some(image) = a.image else { return false };
+        if !self.rulers {
+            self.drag = None;
             return false;
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             // Where the button went down: by now the pointer has already moved a little.
-            self.marks.drag = resp.ctx.input(|i| i.pointer.press_origin()).and_then(|q| self.ruler_at(image, view, rect, q));
+            self.drag = resp.ctx.input(|i| i.pointer.press_origin()).and_then(|q| self.ruler_at(image, view, rect, q));
         }
-        let Some(i) = self.marks.drag else { return false };
+        let Some(i) = self.drag else { return false };
         if resp.dragged_by(egui::PointerButton::Primary) {
             let delta = resp.drag_delta() / view.zoom;
-            if let Some(k) = self.marks.sets.get_mut(&image).and_then(|l| l.get_mut(i)) {
+            if let Some(k) = self.sets.get_mut(&image).and_then(|l| l.get_mut(i)) {
                 if let Some(c) = &mut k.at {
                     c[0] = (c[0] + delta.x as f64).clamp(0.0, w as f64);
                     c[1] = (c[1] + delta.y as f64).clamp(0.0, h as f64);
@@ -380,7 +374,7 @@ impl App {
             }
         }
         if resp.drag_stopped() {
-            self.marks.drag = None;
+            self.drag = None;
         }
         true
     }
@@ -389,22 +383,22 @@ impl App {
     /// a split and what identifies its pixels: the fringes found under a ruler are remembered
     /// under them, and found again only when something has changed. A picture gives `None`: it
     /// finds them afresh and remembers nothing.
-    pub(crate) fn ruler_marks(&mut self, rect: Rect, view: &PanZoom, pixels: &Pixels, nm_per_px: Option<f64>, seen: Option<(usize, u64)>) -> Marks {
+    pub(crate) fn ruler_marks(&mut self, a: &Around, rect: Rect, view: &PanZoom, pixels: &Pixels, nm_per_px: Option<f64>, seen: Option<(usize, u64)>) -> Marks {
         let mut out = Marks::default();
-        if !self.marks.rulers {
+        if !self.rulers {
             return out;
         }
-        let Some(image) = self.marks_image() else { return out };
+        let Some(image) = a.image else { return out };
         let (iw, ih) = (pixels.w * pixels.step, pixels.h * pixels.step);
         let mid = view.to_image(rect, rect.center());
         let pane = RulerPane {
             corners: [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].map(|q| view.to_image(rect, q)),
             reach: (rect.width() + rect.height()) as f64 / view.zoom as f64,
             zoom: view.zoom,
-            across: self.marks.across,
+            across: self.across,
         };
-        let colours = self.marks.colours(image, self.fft_map());
-        let Some(list) = self.marks.sets.get_mut(&image) else { return out };
+        let colours = self.colours(image, a.fft_map);
+        let Some(list) = self.sets.get_mut(&image) else { return out };
         let Some(frame) = pixels.frame() else { return out };
         let step = pixels.step.max(1) as f64;
         for (n, k) in list.iter_mut().enumerate() {
