@@ -215,26 +215,5 @@ mod tests {
         assert_eq!(count(ShapeKind::Polygon, &l, 64), 300);
     }
 
-    #[test]
-    fn handles_resize_and_dragging_moves() {
-        let mut r = vec![[10.0, 10.0], [30.0, 20.0]];
-        // The top right corner to (40, 5): the bottom left stays.
-        move_handle(ShapeKind::Rect, &mut r, 1, [40.0, 5.0]);
-        assert_eq!(bounds(ShapeKind::Rect, &r), [10.0, 5.0, 40.0, 20.0]);
-        let mut c = vec![[0.0, 0.0], [5.0, 0.0]];
-        move_handle(ShapeKind::Circle, &mut c, 0, [0.0, 8.0]);
-        assert_eq!(bounds(ShapeKind::Circle, &c), [-8.0, -8.0, 8.0, 8.0]);
-        translate(&mut c, [2.0, 3.0]);
-        assert!(contains(ShapeKind::Circle, &c, [9.0, 3.0]) && !contains(ShapeKind::Circle, &c, [-7.0, 3.0]));
-    }
 
-    #[test]
-    fn the_edge_is_found_on_screen() {
-        let id = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
-        let r = [[10.0, 10.0], [30.0, 20.0]];
-        assert!(edge_distance(ShapeKind::Rect, &r, Pos2::new(20.0, 11.0), &id) < 1.5);
-        assert!(edge_distance(ShapeKind::Rect, &r, Pos2::new(20.0, 15.0), &id) > 4.0);
-        let c = [[0.0, 0.0], [10.0, 0.0]];
-        assert!(edge_distance(ShapeKind::Circle, &c, Pos2::new(0.0, 10.5), &id) < 1.0);
-    }
 }

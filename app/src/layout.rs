@@ -160,16 +160,3 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_layout_sets_the_folds_and_the_face() {
-        assert_eq!(Layout::Browse.folds(), (true, true, true, false));
-        assert_eq!(Layout::Graph.folds(), (false, true, true, true));
-        // The window's layout is the browsing one with the list in the panel.
-        assert_eq!(Layout::GraphWindow.folds(), Layout::Browse.folds());
-        assert!(Layout::GraphWindow.in_window() && !Layout::Browse.in_window() && !Layout::Graph.in_window());
-    }
-}

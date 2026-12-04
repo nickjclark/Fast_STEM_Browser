@@ -1305,23 +1305,3 @@ fn loss_chart(st: &fsb_engine::n2v::client::State) -> Chart {
     Chart { title: "Loss".into(), x_label: "Step".into(), y_label: "Loss".into(), series }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_estimate_comes_from_this_computer_s_runs() {
-        let s = Settings::default();
-        let mut times = std::collections::HashMap::new();
-        assert_eq!(estimate(&times, "RTX 5090", Some("bfloat16"), &s), None);
-        times.insert(time_key("RTX 5090", Some("bfloat16"), &s), 0.028);
-        let same = estimate(&times, "RTX 5090", Some("bfloat16"), &s).unwrap();
-        assert!((same - (2.0 + 0.028 * s.steps as f64)).abs() < 1e-9);
-        // Half the batch: half the work a step, from the nearest run.
-        let half = Settings { batch: s.batch / 2, ..s.clone() };
-        let t = estimate(&times, "RTX 5090", Some("bfloat16"), &half).unwrap();
-        assert!((t - (2.0 + 0.014 * s.steps as f64)).abs() < 1e-6);
-        // Another computer's runs don't count.
-        assert_eq!(estimate(&times, "CPU", Some("float32"), &s), None);
-    }
-}

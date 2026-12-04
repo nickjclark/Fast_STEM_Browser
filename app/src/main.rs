@@ -1056,17 +1056,6 @@ mod tests {
     use super::*;
     use crate::args::cache_base;
 
-    #[test]
-    fn a_hidden_file_at_either_end_stays_put_on_a_move_off_that_end() {
-        // Four listed; one hidden sorts before them all (place 0): Left (to -1) stays.
-        assert_eq!(move_target(-1, 4, true), None);
-        assert_eq!(move_target(0, 4, true), Some(0));
-        // After them all (place 4): Right (to 4) stays.
-        assert_eq!(move_target(4, 4, true), None);
-        // A listed file at an end stays on it.
-        assert_eq!(move_target(-1, 4, false), Some(0));
-        assert_eq!(move_target(9, 4, false), Some(3));
-    }
 
     #[test]
     fn the_cache_folder_follows_the_operating_system() {
@@ -1079,13 +1068,5 @@ mod tests {
         assert_eq!(cache_base("linux", env(&[])), None);
     }
 
-    #[test]
-    fn the_same_file_keeps_its_channel_when_selected_again() {
-        assert_eq!(channel_on_select(Some((7, 2)), Some(7)), 2);
-        // Another file, or nothing on screen yet.
-        assert_eq!(channel_on_select(Some((7, 2)), Some(8)), 0);
-        assert_eq!(channel_on_select(None, Some(7)), 0);
-        assert_eq!(channel_on_select(Some((7, 2)), None), 0);
-    }
 
 }

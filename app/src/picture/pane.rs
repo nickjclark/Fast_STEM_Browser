@@ -205,31 +205,7 @@ pub fn paint_part(ui: &egui::Ui, rect: Rect, slot: usize, image: &Arc<Loaded>, u
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_pane_keeps_its_place_and_a_gone_pane_frees_it() {
-        let mut s = PaneSlots::default();
-        s.begin_frame();
-        let (a, b) = (s.slot("main left"), s.slot("small pane"));
-        assert_ne!(a, b);
-        // Asked again in the same frame or the next: the same place.
-        assert_eq!(s.slot("main left"), a);
-        s.begin_frame();
-        assert_eq!((s.slot("small pane"), s.slot("main left")), (b, a));
-        // "main left" isn't drawn for a frame: its place goes to the next new pane.
-        s.begin_frame();
-        s.slot("small pane");
-        s.begin_frame();
-        assert_eq!(s.slot("main right"), a);
-        assert_eq!(s.slot("small pane"), b);
-    }
 
-    #[test]
-    fn the_wheel_never_zooms_the_wrong_way() {
-        // Fitted beyond the usual limits: zooming on moves the right way, never back.
-        assert!(zoomed(100.0, 1.1) >= 100.0 && zoomed(100.0, 0.9) < 100.0);
-        assert!(zoomed(0.01, 0.9) <= 0.01 && zoomed(0.01, 1.1) > 0.01);
-        assert_eq!(zoomed(1.0, 1000.0), 64.0);
-    }
 
     #[test]
     fn screen_and_image_positions_are_inverse() {

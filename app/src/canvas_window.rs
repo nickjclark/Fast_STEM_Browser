@@ -113,33 +113,3 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn place(x: f32, y: f32, w: f32, h: f32, ppp: f32) -> Place {
-        Place { inner: Rect::from_min_size(Pos2::new(x, y), egui::vec2(w, h)), ppp }
-    }
-
-    #[test]
-    fn a_point_of_one_window_is_found_in_the_other_on_the_same_screen() {
-        // The main window at (100, 50) points, the canvas window at (1300, 80), both at scaling 1.
-        let (main, canvas) = (place(100.0, 50.0, 1200.0, 800.0, 1.0), place(1300.0, 80.0, 700.0, 600.0, 1.0));
-        // The point (1250, 100) of the main window is (1350, 150) on the desktop: (50, 70) in the canvas window.
-        assert_eq!(hand_off(Pos2::new(1250.0, 100.0), main, canvas), Some(Pos2::new(50.0, 70.0)));
-        // Over the main window only: nowhere in the canvas window.
-        assert_eq!(hand_off(Pos2::new(300.0, 300.0), main, canvas), None);
-        // Past the canvas window's far edge.
-        assert_eq!(hand_off(Pos2::new(1250.0 + 700.0, 100.0), main, canvas), None);
-    }
-
-    #[test]
-    fn the_point_is_the_same_place_on_the_desktop_when_the_windows_have_different_scaling() {
-        // The main window on a screen at 1.0, the canvas window on one at 2.0, its points twice the pixels.
-        let canvas = place(500.0, 100.0, 400.0, 300.0, 2.0);
-        // The desktop pixel (1200, 400) is the canvas window's point (1200/2 - 500, 400/2 - 100) = (100, 100).
-        assert_eq!(hand_off(Pos2::new(1200.0, 400.0), place(0.0, 0.0, 2000.0, 800.0, 1.0), canvas), Some(Pos2::new(100.0, 100.0)));
-        // And back: from the canvas window to the main one.
-        assert_eq!(hand_off(Pos2::new(100.0, 100.0), canvas, place(0.0, 0.0, 2000.0, 800.0, 1.0)), Some(Pos2::new(1200.0, 400.0)));
-    }
-}

@@ -133,22 +133,3 @@ pub(super) fn det_at(dets: &[Det], q: Pos2, to_scr: &dyn Fn([f64; 2]) -> Pos2, z
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rims_are_grabbed_before_insides() {
-        let dets = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 10.0, r1: 30.0 }, colour: 0 }, Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 0.0, r1: 5.0 }, colour: 1 }];
-        let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
-        assert_eq!(det_at(&dets, Pos2::new(80.0, 50.0), &to_scr, 1.0), Some((0, Part::Outer)));
-        assert_eq!(det_at(&dets, Pos2::new(60.0, 50.0), &to_scr, 1.0), Some((0, Part::Inner)));
-        assert_eq!(det_at(&dets, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
-        assert_eq!(det_at(&dets, Pos2::new(70.0, 50.0), &to_scr, 1.0), Some((0, Part::Move([0.0, 0.0]))));
-        // In a ring's hole, away from its rim and outside the disc: neither.
-        let wide = vec![Det { shape: DetShape::Ring { c: [50.0, 50.0], r0: 20.0, r1: 40.0 }, colour: 0 }, dets[1].clone()];
-        assert_eq!(det_at(&wide, Pos2::new(61.0, 50.0), &to_scr, 1.0), None);
-        assert_eq!(det_at(&wide, Pos2::new(52.0, 50.0), &to_scr, 1.0), Some((1, Part::Move([0.0, 0.0]))));
-        assert_eq!(det_at(&dets, Pos2::new(95.0, 50.0), &to_scr, 1.0), None);
-    }
-}

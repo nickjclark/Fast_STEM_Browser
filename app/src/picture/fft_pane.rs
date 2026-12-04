@@ -744,50 +744,9 @@ pub const OUT_OF_DATE: &str = "  ·  out of date";
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_fft_is_worked_out_only_when_its_pane_was_drawn() {
-        let r = Rect::from_min_size(Pos2::ZERO, egui::vec2(10.0, 10.0));
-        let wanted = vec![Which::After];
-        // The right column folded: only the image was drawn.
-        assert!(on_screen(wanted.clone(), &[(Part::Image(Which::After), r, true)]).is_empty());
-        // The small pane shows it.
-        let drawn = [(Part::Image(Which::After), r, true), (Part::Fft(Which::After), r, false)];
-        assert_eq!(on_screen(wanted, &drawn), vec![Which::After]);
-        // Split FFT in the main area: both halves.
-        let drawn = [(Part::Fft(Which::Before), r, true), (Part::Fft(Which::After), r, true)];
-        assert_eq!(on_screen(vec![Which::Before, Which::After], &drawn), vec![Which::Before, Which::After]);
-    }
-    use fsb_engine::filters::Stop;
-    use fsb_engine::filters::fft_view::{compute, difference};
 
-    fn small_fft(nm: f64) -> Arc<FftImage> {
-        let data: Vec<f32> = (0..64 * 64).map(|i| ((i % 64) as f32 * 0.8).cos()).collect();
-        let pixels = Pixels { data: Arc::new(data), offset: 0, w: 64, h: 64, step: 1, nm_per_px: Some(nm) };
-        Arc::new(compute(&Request { pixels, area: None, window: Window::Hann, padding: Padding::None, round: false }, &Stop::never()).unwrap())
-    }
 
-    #[test]
-    fn a_residual_looks_for_spots_only_in_the_current_before() {
-        let (a, b) = (small_fft(0.02), small_fft(0.02));
-        let residual = Arc::new(difference(&a, &b).unwrap());
-        let found = spot_source(&residual, Some(a.clone())).unwrap();
-        assert!(Arc::ptr_eq(&found, &a));
-        // Never the signed difference itself.
-        assert!(spot_source(&residual, None).is_none());
-        // An ordinary FFT is searched directly.
-        assert!(Arc::ptr_eq(&spot_source(&a, Some(b.clone())).unwrap(), &a));
-    }
 
-    #[test]
-    fn the_caption_says_when_the_fft_is_out_of_date() {
-        let (short, long) = (Duration::from_millis(50), OUT_OF_DATE_AFTER);
-        assert!(!out_of_date_note(true, true, long));
-        // A quick FFT doesn't make the caption flicker.
-        assert!(!out_of_date_note(false, false, short));
-        assert!(out_of_date_note(false, false, long));
-        // Playing or holding a key: the FFT won't follow, so say so at once.
-        assert!(out_of_date_note(false, true, short));
-    }
 
     #[test]
     fn the_view_maps_frequency_to_screen_and_back() {

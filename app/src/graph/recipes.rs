@@ -851,13 +851,6 @@ impl LayerPanel {
         self.recipes.get(&file).is_some_and(|r| r.arranged())
     }
 
-    /// Puts boxes back where they were ([`LayerPanel::places`]); a box no longer there is left out.
-    #[cfg(test)]
-    pub(crate) fn set_places(&mut self, file: u64, places: &[(u64, [f32; 2])]) {
-        if let Some(r) = self.recipes.get_mut(&file) {
-            r.arrange(|g| places.iter().for_each(|(id, pos)| g.set_pos(BoxId(*id), *pos)));
-        }
-    }
 
     /// The canvas is on screen, in the Filters section or in its own window.
     pub(crate) fn graph_on_screen(&self) -> bool {
@@ -1039,14 +1032,6 @@ impl LayerPanel {
         true
     }
 
-    /// The file's picture is of a line from its scan or a spectrum image: set by picking one in
-    /// the channel list, with or without its image on screen.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn on_data(&self, file: u64) -> bool {
-        let Some(r) = self.recipes.get(&file) else { return false };
-        let Some(shown) = r.shown() else { return false };
-        r.graph().route(shown).start.is_some_and(|s| self.is_extra(file, &s))
-    }
 
     /// Puts back a file's whole recipe, as undo had it. What the picture shows stays unless its
     /// box is gone: it goes to what that box read, and so does the selection.

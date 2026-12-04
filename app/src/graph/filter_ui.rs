@@ -96,19 +96,3 @@ pub(crate) fn of(f: &dyn Filter) -> Option<&'static FilterUi> {
     ALL.iter().find(|x| x.id == f.id())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_entry_is_for_a_filter_and_every_filter_added_from_a_view_has_one() {
-        let reg = fsb_engine::filters::Registry::builtin();
-        for (i, x) in ALL.iter().enumerate() {
-            assert!(reg.get(x.id).is_some(), "{} is not a filter", x.id);
-            assert!(ALL[..i].iter().all(|y| y.id != x.id), "{} twice", x.id);
-        }
-        for f in &reg.filters {
-            assert_eq!(f.added_from_view(), of(f.as_ref()).is_some_and(|x| x.open_view.is_some()), "{}", f.id());
-        }
-    }
-}

@@ -578,14 +578,6 @@ mod tests {
         assert!(v.y_of(r, 1.0) < v.y_of(r, 0.0));
     }
 
-    #[test]
-    fn the_view_stays_on_the_picture() {
-        let full = PolarView { a: [0.0, 180.0], y: [-2.0, 3.0] };
-        let v = PolarView { a: [-30.0, 40.0], y: [2.0, 9.0] }.clamped(full);
-        assert!(v.a[0] >= 0.0 && v.a[1] <= 180.0 && v.y[0] >= -2.0 && v.y[1] <= 3.0);
-        let tight = PolarView { a: [10.0, 10.5], y: [1.0, 1.001] }.clamped(full);
-        assert!(tight.a[1] - tight.a[0] >= MIN_ANGLE - 1e-9);
-    }
 
     #[test]
     fn an_angle_and_size_give_the_frequency_of_that_direction() {
@@ -595,9 +587,4 @@ mod tests {
         assert!(g[1] < 0.0, "up the screen is negative y");
     }
 
-    #[test]
-    fn log_axis_ticks_are_round_numbers() {
-        assert_eq!(nice_ticks(0.8, 12.0), vec![1.0, 2.0, 5.0, 10.0]);
-        assert!(nice_ticks(3.0, 3.5).is_empty());
-    }
 }

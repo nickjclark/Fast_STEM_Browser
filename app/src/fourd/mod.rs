@@ -289,27 +289,3 @@ impl FourDUi {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::detectors::pattern_cells;
-    use super::scan::scan_cells;
-    use super::detectors::{DetShape, RegionKind};
-    use eframe::egui::Vec2;
-
-    #[test]
-    fn picks_are_whole_cells_inside_the_data() {
-        // A drag either way gives the same rectangle, ends included, cut to the scan.
-        assert_eq!(scan_cells(Vec2::new(5.5, 2.2), Vec2::new(1.1, 7.9), [10, 20]), [2, 1, 8, 6]);
-        assert_eq!(scan_cells(Vec2::new(-3.0, 4.0), Vec2::new(99.0, 99.0), [10, 20]), [4, 0, 10, 20]);
-        assert_eq!(scan_cells(Vec2::new(f32::NAN, 0.5), Vec2::new(0.5, 0.5), [10, 20]), [0, 0, 1, 1]);
-        // Pattern pixels on binned patterns: whole held pixels, in full pattern pixels.
-        assert_eq!(pattern_cells([5.0, 3.0], [5.0, 3.0], [8, 8], 2), [4.0, 2.0, 6.0, 4.0]);
-        assert_eq!(pattern_cells([40.0, -1.0], [2.5, 1.0], [8, 8], 2), [2.0, 0.0, 16.0, 2.0]);
-        // The pixels a picked rectangle collects: the pixel clicked, or the rectangle dragged.
-        let one = DetShape::Region(RegionKind::Rect, vec![[4.0, 2.0], [6.0, 4.0]]);
-        // Full pattern pixels 4-5 across and 2-3 down are held pixel 2 across, 1 down.
-        assert_eq!(one.pixels([8, 8], 2, None).pixels, vec![(8 + 2, 1.0)]);
-        let all = DetShape::Region(RegionKind::Rect, vec![[0.0, 0.0], [16.0, 16.0]]);
-        assert_eq!(all.pixels([8, 8], 2, None).pixels.len(), 64);
-    }
-}

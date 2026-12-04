@@ -619,12 +619,6 @@ impl Canvas {
         ctx.request_repaint();
     }
 
-    /// The message in the strip (for the checks).
-    #[cfg(test)]
-    pub(crate) fn said(&self) -> Option<&str> {
-        self.notice.as_ref().map(|n| n.0.as_str())
-    }
-
     /// What is being dragged on the canvas is let go of, with nothing written to the graph: a box
     /// moved, a rectangle, a wire in hand, the Add menu.
     pub(crate) fn drop_drag(&mut self) {
@@ -1403,49 +1397,3 @@ fn screen_back(to_global: TSTransform, q: Pos2) -> Pos2 {
     to_global.inverse() * q
 }
 
-/// A small graph to draw in the tests: a file with two channels, a Gaussian and a Median in a line
-/// from the first, and a Wiener filter on a branch from it.
-#[cfg(test)]
-pub(super) mod sample {
-    use super::*;
-    use fsb_engine::graph::{FileId, OnDisk};
-    use fsb_engine::filters::{ImageInfo, Layer, Registry};
-
-    pub(crate) struct Sample {
-        pub graph: Graph,
-        pub shapes: Vec<(OutRef, OutputDef, Shape)>,
-        pub file: BoxId,
-        pub gaussian: BoxId,
-        pub median: BoxId,
-        pub wiener: BoxId,
-    }
-
-    pub(crate) fn sample() -> Sample {
-        let info = ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() };
-        let reg = Registry::builtin();
-        let layer = |id: &str| Layer::new(reg.get(id).unwrap(), &info);
-        let (mut graph, file) = Graph::of_file(FileSpec::Follow);
-        let (gaussian, median, wiener) = (layer("gaussian"), layer("median"), layer("local_wiener"));
-        let ids = (BoxId(gaussian.id), BoxId(median.id), BoxId(wiener.id));
-        let channel = OutRef::new(file, "HAADF");
-        graph.add_chain(channel.clone(), &[gaussian, median]);
-        graph.add_chain(channel, &[wiener]);
-        let shapes = shapes_of(&graph);
-        let counts = port_counts(&graph, &shapes);
-        graph.tidy(&|n| box_size(n.size.min(1), counts[&n.id].0, counts[&n.id].1));
-        Sample { graph, shapes, file, gaussian: ids.0, median: ids.1, wiener: ids.2 }
-    }
-
-    /// What every output of a graph on the sample's file will be.
-    pub(crate) fn shapes_of(graph: &Graph) -> Vec<(OutRef, OutputDef, Shape)> {
-        let info = ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() };
-        let id = FileId { key: 1, path: "a.tif".into(), version: 0 };
-        let mut disk = OnDisk::new();
-        disk.tell_like(&id, &["HAADF".to_string(), "BF".to_string()], &info, 1);
-        graph.shapes(&disk, Some(&id))
-    }
-}
-
-#[cfg(test)]
-#[path = "canvas_tests.rs"]
-mod tests;

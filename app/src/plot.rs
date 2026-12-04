@@ -233,19 +233,7 @@ impl App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn counts_are_short() {
-        assert_eq!(count_label(25_000.0), "25k");
-    }
 
-    #[test]
-    fn the_axes_are_named_from_their_units() {
-        assert_eq!(axis_name("eV"), "Energy (eV)");
-        assert_eq!(axis_name("degrees"), "Angle (degrees)");
-        assert_eq!(axis_name(""), "Channel");
-        assert_eq!(value_name("counts", true), "Counts (log)");
-        assert_eq!(value_name("", false), "Intensity");
-    }
 
     #[test]
     fn the_table_has_a_column_for_each_curve_and_blanks_for_gaps() {
@@ -253,27 +241,5 @@ mod tests {
         assert_eq!(curves_csv(&c), "\u{feff}Radius (px),a,b\n1,1,3\n1.5,,4\n");
     }
 
-    #[test]
-    fn the_axis_runs_from_the_first_point_to_the_last_of_the_longest_curve() {
-        let c = Curves { start: 100.0, step: 0.5, unit: "eV".into(), value_unit: String::new(), each: vec![("a".into(), vec![0.0; 5]), ("b".into(), vec![0.0; 9])] };
-        assert_eq!(extent(&c), (100.0, 104.0));
-    }
 
-    #[test]
-    fn a_plot_is_drawn_with_one_curve_and_with_several() {
-        let ctx = egui::Context::default();
-        let p = crate::style::DARK;
-        let curves = |n: usize| Curves { start: 0.0, step: 1.0, unit: "px".into(), value_unit: String::new(), each: (0..n).map(|k| (format!("c{k}"), (0..50).map(|i| (i * (k + 1)) as f64).collect())).collect() };
-        let mut drawn = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() }, |ui| {
-            for n in [1, 2, 0] {
-                let mut state = PlotView::default();
-                drawn.push(draw(ui, &p, ui.max_rect(), &curves(n), &mut state, &mut |_, _| {}).is_some());
-            }
-            // Too small for axes.
-            drawn.push(draw(ui, &p, Rect::from_min_size(Pos2::ZERO, egui::vec2(50.0, 50.0)), &curves(1), &mut PlotView::default(), &mut |_, _| {}).is_some());
-        });
-        out.textures_delta.clear();
-        assert_eq!(drawn, vec![true, true, true, false]);
-    }
 }

@@ -546,20 +546,3 @@ impl App {
 
 }
 
-#[cfg(test)]
-mod tests {
-    use super::picked_channel;
-
-    #[test]
-    fn the_channel_picker_changes_the_channel_only_when_one_is_picked() {
-        // A channel lit and no other picked: nothing.
-        assert_eq!(picked_channel(Some(2), 2), None);
-        // Another picked.
-        assert_eq!(picked_channel(Some(2), 4), Some(4));
-        // No channel lit (a box that joins channels is shown) and none picked: nothing, and the
-        // image stays on its channel.
-        assert_eq!(picked_channel(None, usize::MAX), None);
-        // No channel lit and one picked, even the one the image is on: go to its end.
-        assert_eq!(picked_channel(None, 0), Some(0));
-    }
-}

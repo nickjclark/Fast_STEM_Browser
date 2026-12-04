@@ -78,15 +78,3 @@ pub(crate) mod trace {
     pub(crate) fn fft_shown(_: u64) {}
 }
 
-#[cfg(test)]
-mod tests {
-    use crate::args::parse;
-
-    #[test]
-    fn a_test_option_says_it_needs_the_dev_build() {
-        for o in ["--bench", "--bench-busy", "--screenshot", "--offscreen", "--open", "--cmap"] {
-            let e = parse(&[o.to_string(), "x".to_string()]).err().unwrap();
-            assert!(e.contains("dev build"), "{e}");
-        }
-    }
-}

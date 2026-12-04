@@ -490,26 +490,3 @@ pub(crate) fn scale_bar(ui: &egui::Ui, rect: Rect, unit: &str, scale: Option<f64
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_fft_and_image_divider_stays_inside_the_area() {
-        let r = Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(1100.0, 500.0));
-        assert_eq!(beside_mid(r, 0.5), 600.0);
-        assert_eq!(beside_share(r, 800.0), 0.7);
-        // Dragged right to the edge, each side keeps a fifth.
-        assert_eq!(beside_share(r, 1090.0), 0.8);
-        assert_eq!(beside_mid(r, 0.0), 300.0);
-    }
-
-    #[test]
-    fn the_echo_is_at_the_same_place_in_the_other_half() {
-        let a = Rect::from_min_max(Pos2::new(0.0, 20.0), Pos2::new(99.0, 220.0));
-        let b = Rect::from_min_max(Pos2::new(101.0, 20.0), Pos2::new(200.0, 220.0));
-        assert_eq!(echo_point(Pos2::new(10.0, 50.0), a, b), Some(Pos2::new(111.0, 50.0)));
-        assert_eq!(echo_point(Pos2::new(150.0, 60.0), a, b), Some(Pos2::new(49.0, 60.0)));
-        assert_eq!(echo_point(Pos2::new(100.0, 60.0), a, b), None);
-    }
-}

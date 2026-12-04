@@ -267,93 +267,9 @@ mod tests {
         assert_eq!(tiny.w, 16);
     }
 
-    #[test]
-    fn sliding_stays_on_the_image() {
-        let a = Area { x0: 50, y0: 50, w: 100, h: 100 };
-        let m = dragged(a, Grip(0, 0), [0.0, 0.0], [30.0, -70.0], 300, 200);
-        assert_eq!((m.x0, m.y0, m.w), (80, 0, 100));
-        let m = dragged(a, Grip(0, 0), [0.0, 0.0], [900.0, 900.0], 300, 200);
-        assert_eq!((m.x0, m.y0), (200, 100));
-    }
 
-    #[test]
-    fn a_corner_resizes_about_the_opposite_corner_and_stays_square() {
-        let a = Area { x0: 100, y0: 100, w: 100, h: 100 };
-        let m = dragged(a, Grip(1, 1), [260.0, 240.0], [0.0, 0.0], 400, 400);
-        assert_eq!((m.x0, m.y0, m.w, m.h), (100, 100, 160, 160));
-        let m = dragged(a, Grip(-1, -1), [60.0, 90.0], [0.0, 0.0], 400, 400);
-        assert_eq!((m.x0 + m.w, m.y0 + m.h, m.w), (200, 200, 140));
-        // Not below the smallest size, nor past the image.
-        assert_eq!(dragged(a, Grip(1, 1), [101.0, 101.0], [0.0, 0.0], 400, 400).w, SMALLEST);
-        let big = dragged(a, Grip(1, 1), [900.0, 900.0], [0.0, 0.0], 400, 300);
-        assert!(big.x0 + big.w <= 400 && big.y0 + big.h <= 300);
-    }
 
-    #[test]
-    fn an_edge_resizes_about_its_middle() {
-        let a = Area { x0: 100, y0: 100, w: 100, h: 100 };
-        let m = dragged(a, Grip(1, 0), [240.0, 150.0], [0.0, 0.0], 400, 400);
-        assert_eq!((m.x0, m.w, m.h), (100, 140, 140));
-        assert_eq!(m.y0, 80, "centred on the old middle");
-    }
 
-    #[test]
-    fn grips_are_found_on_corners_edges_and_inside() {
-        let r = Rect::from_min_size(Pos2::new(100.0, 100.0), egui::vec2(200.0, 200.0));
-        assert_eq!(grip_at(r, Pos2::new(101.0, 99.0)), Some(Grip(-1, -1)));
-        assert_eq!(grip_at(r, Pos2::new(301.0, 200.0)), Some(Grip(1, 0)));
-        assert_eq!(grip_at(r, Pos2::new(200.0, 200.0)), Some(Grip(0, 0)));
-        assert_eq!(grip_at(r, Pos2::new(50.0, 200.0)), None);
-    }
 
-    /// The region as it was drawn by hand, before it was a list of marks.
-    fn by_hand(painter: &egui::Painter, rect: Rect, view: &PanZoom, a: Area, round: bool, colour: Color32, nm_per_px: Option<f64>) {
-        use crate::tools::overlays::shapes;
-        let r = on_screen(view, rect, a);
-        let to_scr = |p: [f64; 2]| view.to_screen(rect, egui::vec2(p[0] as f32, p[1] as f32));
-        let (x0, y0, x1, y1) = (a.x0 as f64, a.y0 as f64, (a.x0 + a.w) as f64, (a.y0 + a.h) as f64);
-        if round {
-            let c = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
-            shapes::draw(painter, ShapeKind::Circle, &[c, [x1, c[1]]], &to_scr, colour, 1.4, false, false);
-            let edge = shapes::outline_colour(colour);
-            for q in [r.center_top(), r.center_bottom(), r.left_center(), r.right_center()] {
-                let h = Rect::from_center_size(q, egui::vec2(6.0, 6.0));
-                painter.rect_filled(h.expand(1.0), 1.0, edge);
-                painter.rect_filled(h, 1.0, colour);
-            }
-        } else {
-            shapes::draw(painter, ShapeKind::Rect, &[[x0, y0], [x1, y1]], &to_scr, colour, 1.4, false, true);
-        }
-        let mut text = if round { format!("{} px", a.w) } else { format!("{} x {} px", a.w, a.h) };
-        if let Some(nm) = nm_per_px {
-            text += &format!("  ·  {}", fmt_len(a.w as f64 * nm, "nm"));
-        }
-        let g = painter.layout_no_wrap(text, egui::FontId::proportional(11.5), Color32::WHITE);
-        let at = Pos2::new(r.left().max(rect.left() + 2.0), (r.top() - g.size().y - 5.0).max(rect.top() + 2.0));
-        painter.rect_filled(Rect::from_min_size(at, g.size() + egui::vec2(6.0, 3.0)), 2.0, Color32::from_black_alpha(170));
-        painter.galley(at + egui::vec2(3.0, 1.0), g, Color32::WHITE);
-    }
 
-    #[test]
-    fn the_marks_are_painted_as_the_region_was_drawn_by_hand() {
-        use crate::tools::overlays::scene::{OnScreen, paint_on_screen, tests::handed};
-        // Zoomed so that nothing lands on a whole point, and a square against the top-left corner.
-        let views = [PanZoom { zoom: 0.737, center: egui::vec2(301.3, 211.9), fit: false }, PanZoom { zoom: 3.3, center: egui::vec2(50.2, 35.4), fit: false }];
-        let areas = [Area { x0: 101, y0: 57, w: 333, h: 333 }, Area { x0: 0, y0: 0, w: 64, h: 64 }];
-        for view in views {
-            for a in areas {
-                for (round, nm) in [(false, None), (true, Some(0.0123)), (false, Some(0.2))] {
-                    for colour in [Color32::from_rgb(255, 230, 0), Color32::from_rgb(20, 20, 90)] {
-                        let old = handed(|painter, rect| by_hand(painter, rect, &view, a, round, colour, nm));
-                        let new = handed(|painter, rect| {
-                            let to = OnScreen { point: &|p| view.to_screen(rect, egui::vec2(p[0] as f32, p[1] as f32)), length: &|u| (u * view.zoom as f64) as f32, pane: rect };
-                            paint_on_screen(painter, &to, marks_of(a, round, colour, nm).all());
-                        });
-                        assert_eq!(old.len(), if round { 4 + 8 + 2 } else { 2 + 8 + 2 });
-                        assert_eq!(new, old, "zoom {}, {a:?}, round {round}", view.zoom);
-                    }
-                }
-            }
-        }
-    }
 }

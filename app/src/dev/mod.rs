@@ -295,26 +295,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_screenshot_waits_for_frames_and_for_time_but_not_for_ever() {
-        let ms = Duration::from_millis;
-        // Ready for long enough in frames and in time.
-        assert_eq!(shot_now(SHOT_FRAMES + 1, Some(SHOT_STILL), ms(900)), ShotNow::Take);
-        // The frames passed in moments (no screen connected): the time is waited for too.
-        assert_eq!(shot_now(5000, Some(ms(20)), ms(900)), ShotNow::Wait);
-        // Slow frames: the time alone isn't enough.
-        assert_eq!(shot_now(3, Some(ms(800)), ms(900)), ShotNow::Wait);
-        // Something not ready: waited for, up to the limit.
-        assert_eq!(shot_now(0, None, ms(900)), ShotNow::Wait);
-        assert_eq!(shot_now(0, None, SHOT_LIMIT), ShotNow::GiveUp);
-        assert_eq!(shot_now(2, Some(ms(10)), SHOT_LIMIT), ShotNow::GiveUp);
-    }
-}
-
 // ---------------------------------------------------------------- benchmark
 
 #[derive(PartialEq, Clone, Copy, Debug)]

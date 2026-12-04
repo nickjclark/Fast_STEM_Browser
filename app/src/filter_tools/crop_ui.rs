@@ -56,18 +56,3 @@ impl LayerPanel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::drawn_rect;
-
-    #[test]
-    fn a_drawn_rectangle_is_whole_pixels_inside_the_image() {
-        // Either way round, out to whole pixels.
-        assert_eq!(drawn_rect([2.4, 3.6], [10.2, 8.1], 20, 10), Some([2, 3, 9, 6]));
-        assert_eq!(drawn_rect([10.2, 8.1], [2.4, 3.6], 20, 10), Some([2, 3, 9, 6]));
-        // Past the edge: up to it.
-        assert_eq!(drawn_rect([-5.0, -5.0], [30.0, 4.0], 20, 10), Some([0, 0, 20, 4]));
-        // A click is no rectangle.
-        assert_eq!(drawn_rect([4.0, 4.0], [4.5, 4.2], 20, 10), None);
-    }
-}

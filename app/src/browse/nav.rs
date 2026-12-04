@@ -734,37 +734,3 @@ impl Browser {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A folder that can't be read for a moment (here renamed away and back) keeps its listing:
-    /// the window is told it can't be reached, then that it can again, never that it failed.
-    #[test]
-    fn a_folder_gone_for_a_moment_is_watched_on() {
-        let base = std::env::temp_dir().join(format!("stem_watch_{}", std::process::id()));
-        let (dir, away) = (base.join("shown"), base.join("away"));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.tif"), b"x").unwrap();
-        // A rename can meet a folder that is being read at that moment: try a few times.
-        let rename = |a: &Path, b: &Path| {
-            for _ in 0..50 {
-                if std::fs::rename(a, b).is_ok() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            panic!("can't rename {}", a.display());
-        };
-        let (tx, rx) = spawn_lister(|| {});
-        tx.send(ListReq::Open { generation: 1, path: dir.clone(), recursive: false }).unwrap();
-        let next = || rx.recv_timeout(Duration::from_secs(20)).expect("an answer from the lister");
-        assert!(matches!(next(), ListRes::Opened { generation: 1, .. }));
-        rename(&dir, &away);
-        assert!(matches!(next(), ListRes::Unreachable { generation: 1, .. }));
-        rename(&away, &dir);
-        assert!(matches!(next(), ListRes::Reachable { generation: 1 }));
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}

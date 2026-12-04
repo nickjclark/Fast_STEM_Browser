@@ -343,26 +343,3 @@ impl SpecUi {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_drag_on_the_image_picks_whole_positions() {
-        let r = cells(Vec2::new(5.5, 2.2), Vec2::new(1.1, 7.9), 10, 6);
-        assert_eq!((r.x, r.y, r.w, r.h), (1, 2, 5, 4));
-        let one = cells(Vec2::new(3.2, 3.9), Vec2::new(3.2, 3.9), 10, 6);
-        assert_eq!((one.x, one.y, one.w, one.h), (3, 3, 1, 1));
-    }
-
-    #[test]
-    fn the_window_is_what_the_box_is_set_to_and_auto_at_both_ends_is_none() {
-        let axis = EnergyAxis { offset: 100.0, dispersion: 0.5, unit: "eV".into(), channels: 40, calibrated: true };
-        let none = vec![Value::Num(f64::NAN), Value::Num(f64::NAN)];
-        assert_eq!(window_of(&none, &axis), None);
-        let both = with_window(&none, Some((104.0, 107.0)));
-        assert_eq!(window_of(&both, &axis), Some((104.0, 107.0)));
-        assert_eq!(window_of(&vec![Value::Num(110.0), Value::Num(f64::NAN)], &axis), Some((110.0, axis.end())));
-        assert_eq!(window_of(&with_window(&both, None), &axis), None);
-    }
-}

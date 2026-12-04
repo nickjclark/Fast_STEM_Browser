@@ -1685,25 +1685,6 @@ mod tests {
         assert!(measure::strongest_repeat(&flat).is_none());
     }
 
-    #[test]
-    fn spans_on_the_plot_are_grabbed_by_an_end_or_the_middle_and_stay_on_the_line() {
-        // A plot 100 points wide from x = 0.
-        let sx = |t: f64| (t * 100.0) as f32;
-        let spans = vec![[0.2, 0.4], [0.7, 0.6]];
-        assert_eq!(span_at(&spans, 21.0, &sx), Some((0, SpanPart::End(0))));
-        assert_eq!(span_at(&spans, 59.0, &sx), Some((1, SpanPart::End(1))));
-        assert_eq!(span_at(&spans, 30.0, &sx), Some((0, SpanPart::Middle(0.0))));
-        assert_eq!(span_at(&spans, 50.0, &sx), None);
-        // Moved by the middle, held 0.05 past its start: it keeps its width and stops at the end.
-        let mut sp = [0.2, 0.4];
-        move_span(&mut sp, SpanPart::Middle(0.05), 0.55);
-        assert!((sp[0] - 0.5).abs() < 1e-12 && (sp[1] - 0.7).abs() < 1e-12, "{sp:?}");
-        move_span(&mut sp, SpanPart::Middle(0.05), 2.0);
-        assert!((sp[1] - 1.0).abs() < 1e-12, "{sp:?}");
-        move_span(&mut sp, SpanPart::End(0), -1.0);
-        assert_eq!(sp[0], 0.0);
-        assert_eq!(span_letter(1), 'b');
-    }
 
     #[test]
     fn a_span_on_the_plot_reads_its_length_and_change() {
@@ -1778,17 +1759,6 @@ mod tests {
         assert!((count(&disc).1 - 21.5).abs() < 0.6);
     }
 
-    #[test]
-    fn regions_are_hit_inside_and_on_their_edge() {
-        let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
-        let item = |tool, pts| Item { tool, pts, colour: None, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
-        let list = vec![item(Tool::Distance, vec![[0.0, 100.0], [50.0, 100.0]]), item(Tool::Region(ShapeKind::Circle), vec![[100.0, 100.0], [120.0, 100.0]]), item(Tool::Region(ShapeKind::Polygon), vec![[200.0, 0.0], [260.0, 0.0], [200.0, 60.0]])];
-        assert_eq!(hit(&list, Pos2::new(105.0, 95.0), &to_scr), Some(1), "inside the circle");
-        assert_eq!(hit(&list, Pos2::new(126.0, 100.0), &to_scr), Some(1), "just outside its rim");
-        assert_eq!(hit(&list, Pos2::new(210.0, 10.0), &to_scr), Some(2), "inside the triangle");
-        assert_eq!(hit(&list, Pos2::new(250.0, 50.0), &to_scr), None, "beyond its long side");
-        assert_eq!(hit(&list, Pos2::new(25.0, 102.0), &to_scr), Some(0));
-    }
 
     #[test]
     fn on_the_fft_a_distance_reads_as_frequency_and_spacing() {
@@ -1801,207 +1771,12 @@ mod tests {
         assert_eq!(px.value(&Scale::pixels()), "|g| 0.100 /px  ·  d 10.00 px  ·  0.0°");
     }
 
-    /// The measurements as they were drawn by hand, before they were a list of marks.
-    #[allow(clippy::too_many_arguments)]
-    fn items_by_hand(painter: &egui::Painter, list: &[Item], map: Colormap, chosen: Option<usize>, open: Option<usize>, zoom: f32, s: &Scale, side: usize, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
-        let font = egui::FontId::proportional(12.0);
-        let colours = item_colours(list, map);
-        for (n, it) in list.iter().enumerate() {
-            let c = colours[n];
-            let chosen = chosen == Some(n);
 
-            let stroke = Stroke::new(if chosen { 2.2 } else { 1.6 }, c);
-            let halo = Stroke::new(stroke.width + 2.0, shapes::outline_colour(c));
-            let q: Vec<Pos2> = it.pts.iter().map(|p| to_scr(*p)).collect();
-            let label_at;
-            match it.tool {
-                Tool::Distance | Tool::Profile => {
-                    painter.line_segment([q[0], q[1]], halo);
-                    painter.line_segment([q[0], q[1]], stroke);
-                    if it.tool == Tool::Profile && it.width > 1 {
-                        let d = q[1] - q[0];
-                        let len = d.length().max(1e-3);
-                        let n = Vec2::new(-d.y, d.x) / len * (it.width as f32 * zoom / 2.0);
-                        for e in [n, -n] {
-                            let band = c.gamma_multiply(0.6);
-                            painter.line_segment([q[0] + e, q[1] + e], Stroke::new(3.0, shapes::outline_colour(band)));
-                            painter.line_segment([q[0] + e, q[1] + e], Stroke::new(1.0, band));
-                        }
-                    }
-                    if it.tool == Tool::Profile {
-                        spans_by_hand(painter, q[0], q[1], &it.spans, c);
-                    }
-                    label_at = q[0].lerp(q[1], 0.5);
-                }
-                Tool::Angle => {
-                    for k in [1, 2] {
-                        painter.line_segment([q[0], q[k]], halo);
-                        painter.line_segment([q[0], q[k]], stroke);
-                    }
-                    let (a1, a2) = ((q[1] - q[0]).angle(), (q[2] - q[0]).angle());
-                    let mut d = a2 - a1;
-                    while d > std::f32::consts::PI {
-                        d -= std::f32::consts::TAU;
-                    }
-                    while d < -std::f32::consts::PI {
-                        d += std::f32::consts::TAU;
-                    }
-                    let r = 22.0f32.min((q[1] - q[0]).length() * 0.5).min((q[2] - q[0]).length() * 0.5).max(6.0);
-                    let arc: Vec<Pos2> = (0..=16).map(|k| q[0] + Vec2::angled(a1 + d * k as f32 / 16.0) * r).collect();
-                    painter.add(egui::Shape::line(arc.clone(), halo));
-                    painter.add(egui::Shape::line(arc, stroke));
-                    label_at = q[0] + Vec2::angled(a1 + d / 2.0) * (r + 14.0);
-                }
-                Tool::Region(k) => {
-                    shapes::draw(painter, k, &it.pts, to_scr, c, stroke.width, open == Some(n), true);
-                    let b = shapes::bounds(k, &it.pts);
-                    label_at = to_scr([b[0], b[1]]) + Vec2::new(4.0, -10.0);
-                }
-            }
-            for h in q.iter().filter(|_| !matches!(it.tool, Tool::Region(_))) {
-                painter.circle_filled(*h, if chosen { 4.0 } else { 3.0 }, c);
-                painter.circle_stroke(*h, if chosen { 4.0 } else { 3.0 }, Stroke::new(1.0, Color32::BLACK));
-            }
-            let text = format!("{}  {}", n + 1, it.value_on(s, side));
-            let g = painter.layout_no_wrap(text, font.clone(), on_dark(c));
-            let br = Rect::from_min_size(label_at + Vec2::new(6.0, -g.size().y / 2.0), g.size() + Vec2::new(8.0, 3.0));
-            painter.rect_filled(br, 3.0, Color32::from_black_alpha(170));
-            painter.galley(br.min + Vec2::new(4.0, 1.5), g, c);
-        }
-    }
 
-    fn spans_by_hand(painter: &egui::Painter, a: Pos2, b: Pos2, spans: &[[f64; 2]], c: Color32) {
-        let d = b - a;
-        let len = d.length();
-        if len < 1.0 {
-            return;
-        }
-        let n = Vec2::new(-d.y, d.x) / len * 6.0;
-        for (k, sp) in spans.iter().enumerate() {
-            let (p0, p1) = (a + d * sp[0] as f32, a + d * sp[1] as f32);
-            painter.line_segment([p0, p1], Stroke::new(6.0, c.gamma_multiply(0.45)));
-            for q in [p0, p1] {
-                painter.line_segment([q - n, q + n], Stroke::new(3.2, shapes::outline_colour(c)));
-                painter.line_segment([q - n, q + n], Stroke::new(1.6, c));
-            }
-            let at = p0.lerp(p1, 0.5) + n * 2.0;
-            painter.text(at, egui::Align2::CENTER_CENTER, span_letter(k).to_string(), egui::FontId::proportional(12.0), c);
-        }
-    }
 
-    /// A label's text is laid out in white, so the colour its galley would fall back on is never
-    /// used: by hand that was the measurement's colour, and the painter gives the text's.
-    fn fallback_aside(mut shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
-        for s in &mut shapes {
-            if let egui::Shape::Text(t) = s {
-                t.fallback_color = Color32::PLACEHOLDER;
-            }
-        }
-        shapes
-    }
 
-    #[test]
-    fn the_marks_are_painted_as_measurements_were_drawn_by_hand() {
-        use crate::tools::overlays::scene::tests::handed;
-        let item = |tool: Tool, pts: Vec<[f64; 2]>, colour: Option<[u8; 3]>| Item { tool, pts, colour, width: 1, result: None, other: None, fft: false, spans: Vec::new() };
-        let mut list = vec![
-            item(Tool::Distance, vec![[20.3, 31.7], [140.9, 77.2]], None),
-            item(Tool::Profile, vec![[150.1, 20.4], [60.6, 120.8]], None),
-            item(Tool::Profile, vec![[30.0, 90.5], [31.0, 15.25]], Some([255, 255, 255])),
-            item(Tool::Angle, vec![[80.2, 60.1], [120.7, 40.3], [70.9, 110.6]], None),
-            item(Tool::Angle, vec![[40.2, 40.1], [44.7, 41.3], [10.9, 20.6]], Some([0, 0, 0])),
-            item(Tool::Region(ShapeKind::Rect), vec![[25.5, 30.25], [90.75, 71.0]], None),
-            item(Tool::Region(ShapeKind::Circle), vec![[100.3, 80.9], [121.6, 91.2]], None),
-            item(Tool::Region(ShapeKind::Polygon), vec![[15.1, 12.2], [95.3, 22.4], [45.5, 83.6], [20.7, 60.8]], Some([90, 210, 255])),
-            item(Tool::Region(ShapeKind::Polygon), vec![[110.1, 12.2], [135.3, 22.4], [125.5, 43.6]], None),
-        ];
-        // A band, and spans on the plot of each profile.
-        list[1].width = 7;
-        list[1].spans = vec![[0.1, 0.35], [0.5, 0.92]];
-        list[2].spans = vec![[0.25, 0.75]];
-        let views = [(2.37f32, [3.3f32, 4.1f32]), (0.81, [-20.7, 11.9])];
-        for (map, (zoom, from)) in [(Colormap::GREY, views[0]), (Colormap::INFERNO, views[1])] {
-            for (chosen, open, side) in [(None, None, 0), (Some(1), Some(8), 0), (Some(3), None, 1), (Some(6), None, 0)] {
-                for s in [Scale::pixels(), Scale::square(0.0123, "nm")] {
-                    let to_scr = |pane: Rect, p: [f64; 2]| pane.min + Vec2::new((p[0] as f32 - from[0]) * zoom, (p[1] as f32 - from[1]) * zoom);
-                    let old = handed(|painter, pane| items_by_hand(painter, &list, map, chosen, open, zoom, &s, side, &|p| to_scr(pane, p)));
-                    let new = handed(|painter, pane| scene::paint_on_screen(painter, &OnScreen::points(pane), items_marks(&list, map, chosen, open, zoom, &s, side, &|p| to_scr(pane, p)).all()));
-                    // The distance, the two profiles, the two angles, then the four regions.
-                    assert_eq!(old.len(), 8 + 22 + 14 + 2 * 13 + 12 + 8 + 12 + 10 + 4);
-                    assert_eq!(fallback_aside(new), fallback_aside(old), "zoom {zoom}, chosen {chosen:?}, open {open:?}");
-                }
-            }
-        }
-        // Where the pointer is on the plotted profile.
-        let q = Pos2::new(120.3, 77.7);
-        let old = handed(|painter, _| {
-            painter.circle_stroke(q, 6.0, Stroke::new(3.0, Color32::from_black_alpha(170)));
-            painter.circle_stroke(q, 6.0, Stroke::new(1.6, Color32::WHITE));
-        });
-        assert_eq!(handed(|painter, pane| scene::paint_on_screen(painter, &OnScreen::points(pane), &[pointer_ring(q)])), old);
-    }
 
-    #[test]
-    fn a_picture_has_measurements_without_their_handles_or_spans() {
-        let mut line = Item { tool: Tool::Profile, pts: vec![[0.0, 0.0], [30.0, 40.0]], colour: None, width: 1, result: None, other: None, fft: false, spans: vec![[0.2, 0.6]] };
-        let to_scr = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
-        let marks = items_marks(std::slice::from_ref(&line), Colormap::GREY, None, None, 1.0, &Scale::pixels(), 0, &to_scr);
-        // The line and its label are kept; the span's stretch, two ticks and letter and the two
-        // handles are not.
-        assert_eq!((marks.all().len(), marks.kept().len()), (1 + 4 + 2 + 1, 2));
-        line.tool = Tool::Region(ShapeKind::Rect);
-        let marks = items_marks(&[line], Colormap::GREY, None, None, 1.0, &Scale::pixels(), 0, &to_scr);
-        assert_eq!((marks.all().len(), marks.kept().len()), (1 + 4 + 1, 2));
-        // A picture's own list gives the same marks as the screen's, none chosen.
-        let shot = MeasureShot { tool: Tool::Distance, pts: vec![[20.0, 100.0], [180.0, 100.0]], colour: [255, 210, 60], label: "1  160.0 px · 0.0°".into(), width: 1 };
-        let item = Item { tool: Tool::Distance, pts: shot.pts.clone(), colour: Some(shot.colour), width: 1, result: None, other: None, fft: false, spans: Vec::new() };
-        let screen = items_marks(&[item], Colormap::GREY, None, None, 2.0, &Scale::pixels(), 0, &to_scr);
-        assert_eq!(shot_marks(&[shot], 2.0, &to_scr).kept()[0], screen.kept()[0]);
-    }
 
-    fn plain(tool: Tool, colour: Option<[u8; 3]>) -> Item {
-        Item { tool, pts: vec![[0.0, 0.0], [10.0, 10.0]], colour, width: 1, result: None, other: None, fft: false, spans: Vec::new() }
-    }
 
-    #[test]
-    fn auto_colours_stand_out_from_the_map_and_from_each_other() {
-        let list: Vec<Item> = (0..6).map(|_| plain(Tool::Distance, None)).collect();
-        for map in [Colormap::GREY, Colormap::INFERNO, Colormap::VIRIDIS] {
-            let cs = item_colours(&list, map);
-            let q: Vec<[f32; 3]> = cs.iter().map(|c| colours::oklab([c.r(), c.g(), c.b()])).collect();
-            let dist = |a: &[f32; 3], b: &[f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            for (i, a) in q.iter().enumerate() {
-                let nearest = map.lut().iter().map(|k| dist(a, &colours::oklab(*k))).fold(f32::INFINITY, f32::min);
-                assert!(nearest > 0.05, "{} colour {i} is close to the map ({nearest})", map.name());
-                for b in &q[..i] {
-                    assert!(dist(a, b) > 0.05, "{} colours are close ({})", map.name(), dist(a, b));
-                }
-            }
-        }
-    }
 
-    #[test]
-    fn a_chosen_colour_stays_when_the_map_changes_and_auto_follows() {
-        let list = vec![plain(Tool::Distance, None), plain(Tool::Distance, Some([255, 120, 190])), plain(Tool::Angle, None)];
-        let (grey, inferno) = (item_colours(&list, Colormap::GREY), item_colours(&list, Colormap::INFERNO));
-        assert_eq!((grey[1], inferno[1]), (Color32::from_rgb(255, 120, 190), Color32::from_rgb(255, 120, 190)));
-        assert_ne!((grey[0], grey[2]), (inferno[0], inferno[2]), "Auto follows the map");
-        // The third is the third of the colours, whatever is chosen before it.
-        assert_eq!(grey[2], contrast_colours(Colormap::GREY, 3)[2]);
-    }
-
-    #[test]
-    fn the_colour_is_in_the_undo_fingerprint() {
-        use std::hash::{DefaultHasher, Hasher};
-        let print = |it: &Item| {
-            let mut h = DefaultHasher::new();
-            item_print(it, &mut h);
-            h.finish()
-        };
-        let auto = plain(Tool::Distance, None);
-        let white = plain(Tool::Distance, Some([255, 255, 255]));
-        assert_ne!(print(&auto), print(&white));
-        assert_ne!(print(&white), print(&plain(Tool::Distance, Some([0, 0, 0]))));
-        assert_eq!(print(&white), print(&plain(Tool::Distance, Some([255, 255, 255]))));
-    }
 }

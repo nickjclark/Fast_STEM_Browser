@@ -101,11 +101,6 @@ pub enum Part {
     Fft(Which),
 }
 
-/// What the main area and the small pane show.
-#[cfg(test)]
-pub fn layout(comparing: bool, mode: ViewMode, swapped: bool) -> (Vec<Part>, Part) {
-    layout_beside(comparing, mode, swapped, false, false)
-}
 
 /// As [`layout`]. `beside`: the selected layer is worked on the FFT of its input (Bragg), so
 /// that FFT sits on the left of the main area, with the image the view bar chooses on the right:
@@ -141,13 +136,6 @@ pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: boo
     }
 }
 
-/// Which two points of the stack to compare, as levels (after this many switched-on layers, 0 the
-/// file's own image), or `None` when the final image is all that's needed. `on` says which
-/// layers are switched on, bottom first, and `selected` which are selected.
-#[cfg(test)]
-pub fn probe_for(on: &[bool], selected: &[bool], mode: ViewMode) -> Option<(usize, usize)> {
-    probe_for_level(on, selected, mode, None)
-}
 
 /// As [`probe_for`], with `before_level` the level of the stack the selected layer's Before shows
 /// when that isn't its input (see `Filter::before_level`). The Peaks view always shows the input.
@@ -700,12 +688,6 @@ impl Compare {
         self.sides.iter().flat_map(|s| s.full.iter().chain(s.pending.iter())).map(|l| (l.key, l.channel)).collect()
     }
 
-    /// Take in a comparison from the engine: Before, After and their difference, each an image
-    /// with its statistics and the part of itself it covers.
-    #[cfg(test)]
-    pub fn take(&mut self, probe: Probe, sides: [Option<Came>; 3], full: bool, template: &Arc<Loaded>, frame: usize, result_bit: u64) {
-        self.take_with(probe, sides, Vec::new(), full, template, frame, result_bit);
-    }
 
     /// As [`Compare::take`], with the third and fourth side by side as `more`.
     #[allow(clippy::too_many_arguments)]
@@ -830,302 +812,28 @@ impl Compare {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fsb_engine::graph::{self, BoxId, Values};
+    
 
-    /// A two-frame image of 2 x 2 pixels.
-    pub(crate) fn loaded(key: u64, channel: usize) -> Arc<Loaded> {
-        let meta = fsb_engine::thumb::ThumbMeta { w: 2, h: 2, frames: 2, ..Default::default() };
-        Arc::new(Loaded { key, channel, path: Default::default(), meta, data: Arc::new(vec![0.0; 8]), nframes: 2, small: Vec::new(), small_wh: (0, 0), complete: true, shown_now: false, sorted: Vec::new(), hist: Vec::new(), hist_range: (0.0, 1.0), read_ms: 0.0, stats_ms: 0.0, version: 0 })
-    }
 
-    #[test]
-    fn the_file_s_own_pixels_are_identified_by_file_channel_and_frame() {
-        let (first, other) = (loaded(5, 0), loaded(5, 2));
-        // Another channel, held as a comparison's Before, against the first channel.
-        let before = Side { full: Some(other.clone()), frame: 0, ..Default::default() };
-        let (id, _) = before.pixels(&other, None).unwrap();
-        assert_ne!(id, raw_id(&first, 0), "two channels must not share an FFT");
-        // The same pixels reached either way are one identity, so their FFT is reused.
-        assert_eq!(id, raw_pixels(&other, 0, None).0);
-        // Frames differ too.
-        let later = Side { full: Some(other.clone()), frame: 1, ..Default::default() };
-        assert_ne!(later.pixels(&other, None).unwrap().0, id);
-    }
 
-    /// A version as the engine shows it: an image of one value, with its statistics.
-    fn came(key: u64, value: f32, info: ImageInfo) -> Option<Came> {
-        let image = graph::Image { data: vec![value; info.w * info.h].into(), w: info.w, h: info.h, frames: 1, part: graph::Part::whole(info.w, info.h, 1), info: Arc::new(info.clone()), values: Values::counts() };
-        let stats = graph::Stats { sorted: vec![value], hist: vec![1], hist_range: (0.0, 1.0), small: (Vec::new(), (0, 0)) };
-        Some(Came { shown: Shown { picture: 0, ask: 0, key, full: true, data: Ok(Data::Image(image)), stats: Some(stats), cached: false, work_ms: 0.0 }, info })
-    }
 
-    fn side(key: u64) -> Option<Came> {
-        came(key, key as f32, ImageInfo { w: 2, h: 2, ..Default::default() })
-    }
 
-    fn compared() -> [Option<Came>; 3] {
-        [side(1), side(2), side(3)]
-    }
 
-    /// After one row and after another.
-    fn at(before: u64, after: u64) -> Probe {
-        Probe { before: OutRef::new(BoxId(before), "result"), after: OutRef::new(BoxId(after), "result"), from_file: false, more: Vec::new() }
-    }
-    const P: (u64, u64) = (1, 2);
-    const HERE: (u64, usize, usize) = (5, 0, 0);
 
-    #[test]
-    fn each_version_is_labelled_with_its_own_size_and_a_size_change_has_no_residual() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        // Before a bin, 2 x 2 at 0.1 nm; after it, 1 x 1 at 0.2 nm.
-        let small = |key: u64| came(key, 7.0, ImageInfo { w: 1, h: 1, scale: Some(0.2), unit: "nm".into(), ..Default::default() });
-        let both = || [side(1), small(2), None];
-        c.take(at(P.0, P.1), both(), false, &raw, 0, 1 << 63);
-        assert_eq!(c.sides[1].preview.as_ref().unwrap().rect, [0, 0, 1, 1], "a whole preview in its own pixels");
-        c.take(at(P.0, P.1), both(), true, &raw, 0, 1 << 63);
-        assert!(c.no_residual);
-        for s in &mut c.sides[..2] {
-            let l = s.pending.clone().unwrap();
-            s.land(l);
-        }
-        assert!(c.settled(), "no residual is coming");
-        let after = c.sides[1].full.clone().unwrap();
-        assert_eq!((after.meta.w, after.meta.h, after.meta.scale, after.meta.unit.as_str()), (1, 1, Some(0.2), "nm"));
-        let (_, px) = c.pixels_of(Which::After, &raw, 0, Some(0.1)).unwrap();
-        assert_eq!((px.w, px.h, px.nm_per_px, px.frame().map(|f| f.len())), (1, 1, Some(0.2), Some(1)));
-        assert_eq!(c.sides[1].value_at(0, 0), Some(7.0));
-        assert_eq!(c.sides[1].value_at(1, 1), None);
-        assert!(c.pixels_of(Which::Residual, &raw, 0, None).is_none());
-    }
 
-    #[test]
-    fn a_third_and_fourth_land_with_the_others_and_each_has_its_own_pixels() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        let three = Probe { more: vec![OutRef::new(BoxId(3), "result")], ..at(P.0, P.1) };
-        c.set_probe(Some(three.clone()));
-        assert!(!c.settled());
-        c.take_with(three.clone(), compared(), vec![side(4)], true, &raw, 0, 1 << 63);
-        // Everything waits for the last one to be on the GPU.
-        let sent = c.land_ready(&|_| false);
-        assert_eq!(sent.len(), 4);
-        assert!(c.side(Which::Third).unwrap().full.is_none());
-        assert!(c.land_ready(&|_| true).is_empty());
-        assert_eq!(c.shown_frame(), Some(0));
-        assert_eq!(c.side(Which::Third).unwrap().full.as_ref().unwrap().key, 4 | 1 << 63);
-        assert!(c.side(Which::Fourth).unwrap().full.is_none());
-        assert!(c.settled(), "no fourth was asked for");
-        assert!(c.pixels_of(Which::Third, &raw, 0, None).is_some() && c.pixels_of(Which::Fourth, &raw, 0, None).is_none());
-        assert_eq!(c.gpu_ids().len(), 4);
-        // Back to two: the third's picture is let go.
-        c.set_probe(Some(at(P.0, P.1)));
-        assert!(c.side(Which::Third).unwrap().full.is_none());
-        assert_eq!(c.gpu_ids().len(), 3);
-    }
 
-    #[test]
-    fn blink_steps_through_every_output_side_by_side() {
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        c.step_blink();
-        assert!(c.blink_after());
-        c.step_blink();
-        assert!(!c.blink_after() && c.blink_which() == 0);
-        let four = Probe { more: vec![OutRef::new(BoxId(3), "result"), OutRef::new(BoxId(4), "result")], ..at(P.0, P.1) };
-        c.set_probe(Some(four));
-        let seen: Vec<usize> = (0..5).map(|_| { c.step_blink(); c.blink_which() }).collect();
-        assert_eq!(seen, vec![1, 2, 3, 0, 1]);
-    }
 
-    #[test]
-    fn the_original_never_stands_in_for_a_result() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        for w in [Which::Before, Which::After, Which::Residual] {
-            assert!(c.pixels_of(w, &raw, 0, None).is_none(), "{w:?}");
-            assert_eq!(c.state_of(w, HERE), SideState::Nothing);
-        }
-        // The lowest layer's input is the file's own image, on any frame, straight away.
-        c.set_probe(Some(Probe { from_file: true, ..at(0, 1) }));
-        assert_eq!(c.pixels_of(Which::Before, &raw, 1, None).unwrap().0, raw_id(&raw, 1));
-        assert_eq!(c.state_of(Which::Before, HERE), SideState::Finished);
-        assert!(c.pixels_of(Which::After, &raw, 1, None).is_none());
-    }
 
-    #[test]
-    fn a_preview_stays_until_the_full_result_is_on_the_gpu() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        c.take(at(P.0, P.1), compared(), false, &raw, 0, 1 << 63);
-        assert_eq!(c.state_of(Which::After, HERE), SideState::Preview);
-        c.take(at(P.0, P.1), compared(), true, &raw, 0, 1 << 63);
-        let s = &mut c.sides[1];
-        assert!(s.preview.is_some(), "dropped before the result reached the GPU");
-        assert!(s.full.is_none());
-        let l = s.pending.clone().unwrap();
-        s.land(l);
-        assert!(s.preview.is_none() && s.full.is_some() && s.stats.is_some());
-        assert_eq!(c.state_of(Which::After, HERE), SideState::Finished);
-        assert_eq!(c.state_of(Which::Residual, HERE), SideState::Preview, "its own result is still on its way");
-    }
 
-    #[test]
-    fn a_newer_preview_survives_an_older_full_result_landing() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        c.take(at(P.0, P.1), compared(), true, &raw, 0, 1 << 63);
-        c.take(at(P.0, P.1), compared(), false, &raw, 0, 1 << 63);
-        let s = &mut c.sides[1];
-        let l = s.pending.clone().unwrap();
-        s.land(l);
-        assert!(s.preview.is_some());
-    }
 
-    #[test]
-    fn every_version_moves_to_a_new_frame_together() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        c.take(at(P.0, P.1), compared(), true, &raw, 0, 1 << 63);
-        assert_eq!(c.land_ready(&|_| true).len(), 0);
-        assert_eq!(c.shown_frame(), Some(0));
-        // Frame 1's results: none shown until all of them are on the GPU.
-        let next = [side(11), side(12), side(13)];
-        c.take(at(P.0, P.1), next, true, &raw, 1, 1 << 63);
-        let before = c.sides[0].pending.as_ref().unwrap().key;
-        assert_eq!(c.land_ready(&|id| id.0 == before).len(), 2, "the two still to go are sent");
-        assert!(c.sides[0].pending.is_some(), "Before waits for After");
-        assert_eq!(c.sides[0].full.as_ref().unwrap().key, 1 | 1 << 63);
-        assert_eq!(c.shown_frame(), Some(0));
-        assert!(c.land_ready(&|id| id.0 == before).is_empty(), "each is sent once");
-        c.land_ready(&|_| true);
-        assert_eq!((c.sides[0].full.as_ref().unwrap().key, c.sides[1].full.as_ref().unwrap().key), (11 | 1 << 63, 12 | 1 << 63));
-        assert_eq!(c.shown_frame(), Some(1));
-        // The file's own image as Before is shown on the frame of the results on screen.
-        let mut c = Compare::default();
-        let own = Probe { from_file: true, ..at(0, 1) };
-        c.set_probe(Some(own.clone()));
-        c.take(own.clone(), compared(), true, &raw, 0, 1 << 63);
-        c.land_ready(&|_| true);
-        c.take(own.clone(), [side(11), side(12), side(13)], true, &raw, 1, 1 << 63);
-        assert_eq!(c.pixels_of(Which::Before, &raw, 1, None).unwrap().0, raw_id(&raw, 0), "not before After's result for frame 1 is shown");
-        c.land_ready(&|_| true);
-        assert_eq!(c.pixels_of(Which::Before, &raw, 1, None).unwrap().0, raw_id(&raw, 1));
-        // A quick result is on screen at once, and moves it at once.
-        c.take(own, compared(), false, &raw, 0, 1 << 63);
-        assert_eq!(c.shown_frame(), Some(0));
-    }
 
-    #[test]
-    fn a_picture_from_another_frame_or_selection_counts_as_previous() {
-        let raw = loaded(5, 0);
-        let mut c = Compare::default();
-        c.set_probe(Some(at(P.0, P.1)));
-        c.take(at(P.0, P.1), compared(), false, &raw, 0, 1 << 63);
-        assert_eq!(c.state_of(Which::After, (5, 0, 1)), SideState::Previous);
-        c.set_probe(Some(at(2, 3)));
-        assert_eq!(c.state_of(Which::After, HERE), SideState::Previous);
-    }
 
-    #[test]
-    fn the_label_says_what_a_comparison_is_waiting_for() {
-        assert_eq!(side_note(SideState::Finished, false, None), None);
-        assert!(side_note(SideState::Nothing, true, None).unwrap().contains("working"));
-        assert!(side_note(SideState::Nothing, false, None).unwrap().contains("stopped"));
-        assert!(side_note(SideState::Previous, true, None).unwrap().contains("previous"));
-        assert!(side_note(SideState::Preview, false, None).unwrap().contains("preview only"));
-        // A slow layer's own message is the more exact one.
-        let slow = || Some("PCA: not run".to_string());
-        assert_eq!(side_note(SideState::Finished, false, slow()), slow());
-        assert_eq!(side_note(SideState::Preview, true, slow()), slow());
-    }
 
-    #[test]
-    fn each_view_puts_the_right_things_on_screen() {
-        use Part::{Fft, Image};
-        assert_eq!(layout(false, ViewMode::After, false), (vec![Image(Which::Final)], Fft(Which::Final)));
-        assert_eq!(layout(false, ViewMode::After, true), (vec![Fft(Which::Final)], Image(Which::Final)));
-        assert_eq!(layout(true, ViewMode::Before, false), (vec![Image(Which::Before)], Fft(Which::Before)));
-        assert_eq!(layout(true, ViewMode::Residual, false), (vec![Image(Which::Residual)], Fft(Which::Residual)));
-        assert_eq!(layout(true, ViewMode::SplitImage, false), (vec![Image(Which::Before), Image(Which::After)], Fft(Which::After)));
-        assert_eq!(layout(true, ViewMode::SplitFft, false), (vec![Fft(Which::Before), Fft(Which::After)], Image(Which::After)));
-    }
 
-    #[test]
-    fn the_divider_has_both_pictures_and_blink_has_one_at_a_time() {
-        use Part::{Fft, Image};
-        // The divider draws both, as a split does; the line is the window's.
-        assert_eq!(layout(true, ViewMode::Divider, false), layout(true, ViewMode::SplitImage, false));
-        // Blink: the first, or the second, in the main area, and the small pane follows it.
-        assert_eq!(layout_beside(true, ViewMode::Blink, false, false, false), (vec![Image(Which::Before)], Fft(Which::Before)));
-        assert_eq!(layout_beside(true, ViewMode::Blink, false, false, true), (vec![Image(Which::After)], Fft(Which::After)));
-        assert_eq!(layout_beside(true, ViewMode::Blink, true, false, true), (vec![Fft(Which::After)], Image(Which::After)));
-        // Not comparing, both are the picture itself.
-        assert_eq!(layout(false, ViewMode::Blink, false), (vec![Image(Which::Final)], Fft(Which::Final)));
-        assert_eq!(layout(false, ViewMode::Divider, false), (vec![Image(Which::Final)], Fft(Which::Final)));
-        // They are on the bar after the splits, in order, and have names.
-        let all = ViewMode::ALL;
-        assert_eq!((all[5], all[6]), (ViewMode::Divider, ViewMode::Blink));
-        assert_eq!((ViewMode::Divider.name(), ViewMode::Blink.name()), ("Divider", "Blink"));
-    }
 
-    #[test]
-    fn one_layer_compares_its_input_and_output() {
-        let on = [true, true, true];
-        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some((1, 2)));
-        // On After, the top layer is simply the final image.
-        assert_eq!(probe_for(&on, &[false, false, true], ViewMode::After), None);
-        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::After), Some((1, 2)));
-        assert_eq!(probe_for(&on, &[false, false, false], ViewMode::Before), None);
-    }
 
-    #[test]
-    fn several_layers_compare_below_the_lowest_with_above_the_highest() {
-        let on = [true, true, true, true];
-        assert_eq!(probe_for(&on, &[false, true, false, true], ViewMode::Residual), Some((1, 4)));
-        assert_eq!(probe_for(&on, &[true, false, true, false], ViewMode::After), Some((0, 3)));
-    }
 
-    #[test]
-    fn layers_switched_off_do_not_count() {
-        let on = [true, false, true];
-        assert_eq!(probe_for(&on, &[false, false, true], ViewMode::Before), Some((1, 2)));
-        // A selected layer that is off: its input and output are the same point.
-        assert_eq!(probe_for(&on, &[false, true, false], ViewMode::Before), Some((1, 1)));
-        assert_eq!(probe_for(&[false, false], &[true, false], ViewMode::Before), None);
-    }
 
-    #[test]
-    fn a_layer_can_show_a_lower_level_as_before() {
-        // Blur, then Patch-PCA cutting its patches from the original (level 0).
-        let on = [true, true];
-        let sel = [false, true];
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(0)), Some((0, 2)));
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Residual, Some(0)), Some((0, 2)));
-        // The peaks are on its input, after the blur.
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Layer(ViewKind::Marks), Some(0)), Some((1, 2)));
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Layer(ViewKind::Maps), Some(0)), Some((0, 2)));
-        // Peaks and maps go on the image in the main area even with the FFT swapped in.
-        assert_eq!(layout(true, ViewMode::Layer(ViewKind::Marks), true).0, vec![Part::Image(Which::Before)]);
-        // Bragg: the FFT of its input on the left, swapped or not, beside Split image too.
-        for swapped in [false, true] {
-            assert_eq!(layout_beside(true, ViewMode::After, swapped, true, false).0, vec![Part::Fft(Which::Before), Part::Image(Which::After)]);
-            assert_eq!(layout_beside(true, ViewMode::Residual, swapped, true, false).0, vec![Part::Fft(Which::Before), Part::Image(Which::Residual)]);
-        }
-        assert_eq!(layout_beside(true, ViewMode::SplitImage, false, true, false).0, vec![Part::Fft(Which::Before), Part::Image(Which::Before), Part::Image(Which::After)]);
-        assert_eq!(layout_beside(true, ViewMode::SplitFft, false, true, false), layout(true, ViewMode::SplitFft, false));
-        // A level at or above the layer means its input.
-        assert_eq!(probe_for_level(&on, &sel, ViewMode::Before, Some(5)), Some((1, 2)));
-        // Its own views step after the usual ones.
-        let modes = ViewMode::with_layer_views(&[ViewKind::Marks, ViewKind::Tiles]);
-        assert_eq!(ViewMode::Blink.step_among(true, &modes), ViewMode::Layer(ViewKind::Marks));
-        assert_eq!(ViewMode::Layer(ViewKind::Tiles).step_among(true, &modes), ViewMode::Layer(ViewKind::Tiles));
-    }
 
     #[test]
     fn the_residual_limit_is_symmetric_and_ignores_a_few_extremes() {

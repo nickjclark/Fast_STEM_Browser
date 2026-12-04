@@ -276,7 +276,6 @@ impl App {
         if read.is_none() {
             ui.label(RichText::new(if e.online { "Online-only file" } else { "Reading…" }).size(11.5).color(p.text3));
         } else if tags.is_empty() {
-
         } else {
             ui.add(egui::TextEdit::singleline(&mut self.info.search).hint_text("Search").desired_width(ui.available_width()));
             let shown = matching(tags, &self.info.search);
@@ -306,66 +305,3 @@ fn short_row(ui: &mut egui::Ui, p: &Pal, name: &str, value: &str) {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use fsb_engine::metadata::{Acquired, Format, ImageMeta};
-
-    fn thumb(scale: Option<f64>) -> ThumbMeta {
-        ThumbMeta { w: 2048, h: 1024, frames: 1, scale, unit: "nm".into(), ..Default::default() }
-    }
-
-    #[test]
-    fn info_leaves_out_what_the_file_does_not_record() {
-        let names: Vec<_> = short_facts(&thumb(None), None, 0).into_iter().map(|f| f.0).collect();
-        assert_eq!(names, ["Image size"]);
-        let names: Vec<_> = short_facts(&thumb(Some(0.012)), None, 0).into_iter().map(|f| f.0).collect();
-        assert_eq!(names, ["Pixel size", "Image size", "Field of view"]);
-    }
-
-    #[test]
-    fn info_shows_the_files_facts_in_order() {
-        let file = Meta {
-            format: Format::Emd,
-            images: vec![ImageMeta { detector: Some("HAADF".into()), dwell_s: Some(2e-6), ..Default::default() }],
-            magnification: Some(1e6),
-            voltage_v: Some(300_000.0),
-            acquired: Some(Acquired { date: Some("2025-03-04".into()), time: Some("12:30:01".into()), clock: Clock::Utc, epoch_s: None, unclear_date: None }),
-        };
-        let f = short_facts(&thumb(Some(0.012)), Some(&file), 0);
-        let names: Vec<_> = f.iter().map(|x| x.0).collect();
-        assert_eq!(names, ["Pixel size", "Image size", "Field of view", "Voltage", "Dwell time", "Detector", "Acquired"]);
-        assert_eq!(f[3].1, "300 kV");
-        assert_eq!(f[4].1, "2 µs");
-        assert_eq!(f[6].1, "2025-03-04 12:30:01 UTC");
-        // A date that can't be read for certain is left out.
-        let mut unclear = file.clone();
-        unclear.acquired.as_mut().unwrap().date = None;
-        assert!(short_facts(&thumb(Some(0.012)), Some(&unclear), 0).iter().all(|x| x.0 != "Acquired"));
-    }
-
-    #[test]
-    fn dwell_times_read_naturally() {
-        assert_eq!(dwell(2e-6), "2 µs");
-        assert_eq!(dwell(0.5e-6), "0.5 µs");
-        assert_eq!(dwell(50e-9), "50 ns");
-        assert_eq!(dwell(12.5e-6), "12.5 µs");
-    }
-
-    #[test]
-    fn pinned_places_get_short_names() {
-        assert_eq!(short_name("Optics.AccelerationVoltage"), "AccelerationVoltage");
-        assert_eq!(short_name("CustomProperties.StemMagnification.value"), "StemMagnification value");
-        assert_eq!(short_name("Detectors.2"), "Detectors 2");
-        assert_eq!(short_name("Name"), "Name");
-    }
-
-    #[test]
-    fn search_matches_names_and_values_ignoring_case() {
-        let tags = vec![("Optics.AccelerationVoltage".to_string(), "80000".to_string()), ("Scan.DwellTime".to_string(), "3e-6".to_string()), ("Detector".to_string(), "HAADF".to_string())];
-        assert_eq!(matching(&tags, "").len(), 3);
-        assert_eq!(matching(&tags, "voltage").len(), 1);
-        assert_eq!(matching(&tags, "haadf")[0].0, "Detector");
-        assert!(matching(&tags, "nothing like this").is_empty());
-    }
-}

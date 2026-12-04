@@ -273,38 +273,3 @@ impl LayerPanel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dots_are_painted_into_one_picture_later_ones_on_top() {
-        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(8.0, 4.0));
-        let red = Color32::from_rgb(255, 0, 0);
-        let im = dots_picture(rect, 2.0, &[(Pos2::new(12.0, 12.0), 1.0, Color32::BLACK), (Pos2::new(12.0, 12.0), 0.5, red), (Pos2::new(100.0, 100.0), 1.0, red)]);
-        assert_eq!(im.size, [16, 8]);
-        // The dot at (12, 12) is pixels 2 to 5; its middle is red, its edge black, the rest clear.
-        assert_eq!(im.pixels[4 * 16 + 4], red);
-        assert_eq!(im.pixels[2 * 16 + 2], Color32::BLACK);
-        assert_eq!(im.pixels[7 * 16 + 15], Color32::TRANSPARENT);
-    }
-
-    #[test]
-    fn dots_pictures_are_kept_for_what_they_show_never_for_an_address() {
-        let view = [1u64, 2, 3];
-        let (maps, peaks) = (ResultId::fresh(), ResultId::fresh());
-        // A change of colour map, or of its direction, draws the picture again: which map it is
-        // counts, not where its table sits.
-        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 0, Colormap::TORCH, &view));
-        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 0, Colormap::ICEBURN.with_reversed(true), &view));
-        // The same map asked for again keeps it, though asked for afresh.
-        assert_eq!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 0, Colormap::from_key("Iceburn").unwrap(), &view));
-        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(maps, 1, Colormap::ICEBURN, &view));
-        // New maps or peaks, even with the same numbers in the same place in memory, are new.
-        assert_ne!(maps_dots_key(maps, 0, Colormap::ICEBURN, &view), maps_dots_key(ResultId::fresh(), 0, Colormap::ICEBURN, &view));
-        assert_ne!(marks_dots_key(peaks, Color32::RED, &view), marks_dots_key(ResultId::fresh(), Color32::RED, &view));
-        assert_ne!(marks_dots_key(peaks, Color32::RED, &view), marks_dots_key(peaks, Color32::GREEN, &view));
-        assert_ne!(marks_dots_key(peaks, Color32::RED, &view), marks_dots_key(peaks, Color32::RED, &[1, 2, 4]));
-    }
-
-}

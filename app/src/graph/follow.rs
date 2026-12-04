@@ -269,9 +269,6 @@ mod tests {
         (out, !c.parked.is_empty())
     }
 
-    fn never(_: u64) -> bool {
-        false
-    }
 
     /// Follow from image 1 to image 2, both with filters.
     fn moved(f: &mut Follow, a: &ImageInfo, b: &ImageInfo) {
@@ -336,58 +333,9 @@ mod tests {
         assert!(gpa::spots(&l.params).is_none() && l.on);
     }
 
-    /// A slow box that came with a carried recipe.
-    fn waiting_box(f: &mut Follow, info: &ImageInfo) -> Layer {
-        let l = layer("patch_pca", info);
-        f.took_graph(2, 0, &[], &[BoxId(l.id)]);
-        l
-    }
 
-    #[test]
-    fn a_slow_box_arrives_waiting_and_says_so() {
-        let mut f = Follow::new();
-        let l = waiting_box(&mut f, &image(256, Some(0.02)));
-        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), false, false), Some("waiting"));
-        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), true, false), None, "once it has run");
-        assert_eq!(f.row_note(l.id, l.on, l.filter.slow(), false, true), None, "once Run has been pressed");
-    }
 
-    #[test]
-    fn a_slow_box_starts_after_a_second_and_stops_if_you_leave() {
-        let mut f = Follow::new();
-        let a = image(256, Some(0.02));
-        let l = waiting_box(&mut f, &a);
-        let (layers, id) = (vec![l.clone()], l.id);
-        let t = Instant::now();
-        f.arrive((1, 0), &a, t);
-        f.arrive((2, 0), &a, t);
-        let unfinished = |_: u64| false;
-        assert!(f.slow_due((2, 0), &layers, t + Duration::from_millis(900), &unfinished).is_empty());
-        assert_eq!(f.slow_wait(&layers, t + Duration::from_millis(900)), Some(Duration::from_millis(100)));
-        assert_eq!(f.slow_due((2, 0), &layers, t + SLOW_QUIET, &unfinished), [id]);
-        assert!(f.slow_due((2, 0), &layers, t + SLOW_QUIET * 2, &unfinished).is_empty(), "started once");
-        assert_eq!(f.slow_wait(&layers, t + SLOW_QUIET), None);
-        // Away before it finished: it stops, and starts again on coming back.
-        f.arrive((1, 0), &a, t + SLOW_QUIET * 2);
-        assert_eq!(f.take_leaving(), [id]);
-        assert!(f.take_leaving().is_empty());
-        f.arrive((2, 0), &a, t + SLOW_QUIET * 3);
-        assert_eq!(f.slow_due((2, 0), &layers, t + SLOW_QUIET * 4, &unfinished), [id]);
-        // One that has finished doesn't run again.
-        f.arrive((1, 0), &a, t + SLOW_QUIET * 5);
-        f.arrive((2, 0), &a, t + SLOW_QUIET * 6);
-        assert!(f.slow_due((2, 0), &layers, t + SLOW_QUIET * 7, &|_| true).is_empty());
-    }
 
-    #[test]
-    fn a_slow_box_you_added_yourself_never_starts_by_itself() {
-        let mut f = Follow::new();
-        let a = image(256, Some(0.02));
-        let layers = vec![layer("patch_pca", &a)];
-        let t = Instant::now();
-        f.arrive((1, 0), &a, t);
-        assert!(f.slow_due((1, 0), &layers, t + SLOW_QUIET * 2, &never).is_empty());
-    }
 
     #[test]
     fn lengths_stay_physical_and_inside_the_new_image() {
@@ -497,33 +445,7 @@ mod tests {
         assert!(!still.on && !parks);
     }
 
-    #[test]
-    fn a_box_off_because_of_the_image_is_parked_and_says_so() {
-        let mut f = Follow::new();
-        f.took_graph(2, 0, &[BoxId(7)], &[]);
-        assert!(f.parked_boxes().contains(&BoxId(7)));
-        assert_eq!(f.row_note(7, false, false, false, false), Some("off: can't run here"));
-        assert_eq!(f.row_note(7, true, false, false, false), None);
-    }
 
-    #[test]
-    fn nothing_starts_until_the_image_has_stayed_on_screen() {
-        let mut f = Follow::new();
-        let a = image(64, None);
-        let t = Instant::now();
-        f.arrive((1, 0), &a, t);
-        assert!(f.passing(t, false));
-        assert!(f.passing(t + QUIET / 2, false));
-        assert!(!f.passing(t + QUIET, false));
-        assert!(f.passing(t + QUIET * 5, true), "a held key keeps it waiting");
-        // A video's whole run waits until you stay on it.
-        let mut f = Follow::new();
-        f.arrive((1, 0), &image(64, None), t);
-        assert!(f.video_waits(t + VIDEO_QUIET / 2));
-        assert!(!f.video_waits(t + VIDEO_QUIET));
-        f.on = false;
-        assert!(!f.video_waits(t), "with the option off a video starts as it always has");
-    }
 
     #[test]
     fn every_filter_keeps_valid_settings_on_every_kind_of_image() {

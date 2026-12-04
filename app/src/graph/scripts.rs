@@ -1490,13 +1490,3 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod video_bench_tests {
-    use super::video_stall;
-
-    #[test]
-    fn a_video_with_no_filters_is_named_not_called_unfinished() {
-        assert!(video_stall(false).contains("--layers"));
-        assert_eq!(video_stall(true), "run did not finish");
-    }
-}

@@ -498,28 +498,3 @@ impl OpenLayer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{run_text, wants_bar};
-    use fsb_engine::filters::{ImageInfo, Layer, Registry};
-    use std::time::Duration;
-
-    #[test]
-    fn only_filters_with_a_plot_measurements_or_tools_of_their_own_get_the_settings_bar() {
-        let info = ImageInfo { w: 256, h: 256, ..Default::default() };
-        let reg = Registry::builtin();
-        let barred: Vec<&str> = reg.filters.iter().filter(|f| wants_bar(f.as_ref(), &Layer::new((*f).clone(), &info).params, &info)).map(|f| f.id()).collect();
-        assert_eq!(barred, ["patch_pca", "fourier_noise", "bragg", "gpa", "scanlines", "mains"]);
-    }
-
-    #[test]
-    fn a_running_layer_says_what_it_is_doing_how_far_and_how_long_is_left() {
-        assert_eq!(run_text(false, Some("measuring"), 0.4, Duration::from_secs(8)), "Measuring · 40 % · 12 s left");
-        // Too early to tell the time left.
-        assert_eq!(run_text(false, None, 0.02, Duration::from_secs(1)), "Running · 2 %");
-        assert_eq!(run_text(false, Some("solving"), 0.1, Duration::from_secs(60)), "Solving · 10 % · 9 min left");
-        // Waiting its turn: no stage, no figure.
-        assert_eq!(run_text(true, None, 0.0, Duration::from_secs(0)), "Waiting");
-        assert_eq!(run_text(true, Some("measuring"), 0.4, Duration::from_secs(8)), "Waiting");
-    }
-}

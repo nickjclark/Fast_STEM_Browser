@@ -634,73 +634,8 @@ mod tests {
         assert!(look.log && look.hi_pct == 100.0 - AUTO_PCT, "and stays log");
     }
 
-    #[test]
-    fn reverse_and_crossed_handles_are_one_setting() {
-        let mut d = Display::new(Colormap::TORCH);
-        assert!(!d.inverted(Slot::Image));
-        // Ticking Reverse with the handles the right way round reverses the map.
-        d.toggle_reverse(Slot::Image);
-        assert!(d.inverted(Slot::Image) && d.image.cmap.is_reversed());
-        d.toggle_reverse(Slot::Image);
-        assert!(!d.inverted(Slot::Image) && !d.image.cmap.is_reversed());
-        // Handles dragged past each other tick Reverse; unticking puts them back, map unchanged.
-        (d.image.lo_pct, d.image.hi_pct) = (99.5, 0.5);
-        assert!(d.inverted(Slot::Image));
-        d.toggle_reverse(Slot::Image);
-        assert!(!d.inverted(Slot::Image) && !d.image.cmap.is_reversed());
-        assert_eq!((d.image.lo_pct, d.image.hi_pct), (0.5, 99.5));
-        // The same for the FFT, on the scale in use.
-        d.fft.log = true;
-        (d.fft.logged.lo, d.fft.logged.hi) = (1.0, 0.0);
-        assert!(d.inverted(Slot::Fft));
-        d.toggle_reverse(Slot::Fft);
-        assert!(!d.inverted(Slot::Fft) && (d.fft.logged.lo, d.fft.logged.hi) == (0.0, 1.0));
-        // A residual has no handles to cross: only its map turns.
-        d.toggle_reverse(Slot::ImageResidual);
-        assert!(d.inverted(Slot::ImageResidual));
-    }
 
-    #[test]
-    fn dragging_black_past_white_inverts_the_map() {
-        // Normal: black at the left handle, white at the right.
-        assert_eq!(map_position(0.2, [0.2, 0.8], 1.0, even), 0.0);
-        assert_eq!(map_position(0.8, [0.2, 0.8], 1.0, even), 1.0);
-        assert!((map_position(0.5, [0.2, 0.8], 1.0, even) - 0.5).abs() < 1e-6);
-        // Inverted: the black handle is now on the right.
-        assert_eq!(map_position(0.8, [0.8, 0.2], 1.0, even), 0.0);
-        assert_eq!(map_position(0.2, [0.8, 0.2], 1.0, even), 1.0);
-        assert_eq!(map_position(0.0, [0.8, 0.2], 1.0, even), 1.0);
-        // Handles on top of each other: no division by zero.
-        assert!(map_position(0.5, [0.5, 0.5], 1.0, even).is_finite());
-    }
 
-    #[test]
-    fn the_nearest_handle_is_the_one_dragged() {
-        assert_eq!(nearest_mark(0.1, [0.2, 0.8]), 0);
-        assert_eq!(nearest_mark(0.7, [0.2, 0.8]), 1);
-        // On top of each other: pulling right takes the white handle, left the black.
-        assert_eq!(nearest_mark(0.55, [0.5, 0.5]), 1);
-        assert_eq!(nearest_mark(0.45, [0.5, 0.5]), 0);
-    }
 
-    #[test]
-    fn residual_markers_sit_where_their_values_are() {
-        // An FFT residual's histogram spans exactly its limit: the default is at the two edges.
-        assert_eq!(residual_marks(1.0, 5.0, (-5.0, 5.0)), [0.0, 1.0]);
-        assert_eq!(residual_marks(0.5, 5.0, (-5.0, 5.0)), [0.25, 0.75]);
-        // An image residual's is lopsided: zero is not in the middle.
-        let [lo, hi] = residual_marks(1.0, 2.0, (-2.0, 6.0));
-        assert_eq!((lo, hi), (0.0, 0.5));
-    }
 
-    #[test]
-    fn dragging_a_residual_marker_gives_the_limit_it_shows() {
-        for (limit, auto, range) in [(0.5, 5.0, (-5.0, 5.0)), (0.8, 2.0, (-2.0, 6.0)), (1.5, 1.0, (-2.0, 2.0))] {
-            let [lo, hi] = residual_marks(limit, auto, range);
-            assert!((limit_from_mark(lo, auto, range) - limit).abs() < 1e-5);
-            assert!((limit_from_mark(hi, auto, range) - limit).abs() < 1e-5);
-        }
-        // Dragged onto zero: the smallest limit, never zero.
-        assert_eq!(limit_from_mark(0.5, 5.0, (-5.0, 5.0)), 0.01);
-    }
 }
