@@ -17,9 +17,11 @@
 //! - A x: each thread takes one scan position and one group of columns and adds them up; a
 //!   second shader sums the groups. Reads down each column are next to each other across
 //!   threads; x comes through workgroup memory a tile at a time.
-//! - A^T y: each thread takes one column and one stretch of its rows, y coming through
-//!   workgroup memory a tile of rows at a time, so the 64 columns of a workgroup share each
-//!   read of y; a second shader sums the stretches.
+//! - A^T y: a workgroup takes 64 columns and one stretch of their rows. It reads a tile of
+//!   each column's words into workgroup memory, a run of each column read together, with y's
+//!   rows for them, so the 64 columns share each read of y; then each thread goes down its own
+//!   column there. A second shader sums the stretches. The same shader gives (A o A)^T y, every
+//!   value squared.
 //!
 //! Each shader is compiled for 8, 16, 24 and 32 columns of x or y (the next up is used, padded
 //! with zeros), so its running sums stay in registers.
@@ -117,11 +119,10 @@ struct Kernels {
 /// the running sums' declarations, the sums, and writing them out (made by `shader`).
 const SHADER: &str = r#"
 const Q: u32 = __Q__u;
-// Rows each thread takes in A x, columns in A^T y.
+// Rows each thread takes in A x (one word of 8-bit values).
 const R: u32 = __R__u;
-const RT: u32 = __RT__u;
-// x's columns (A x) or y's rows (A^T y) in workgroup memory at once: 16 KB.
-const TILE: u32 = 1024u / Q;
+// x's columns in workgroup memory at once (A x): 16 KB.
+const TILE: u32 = 256u / Q;
 
 struct Params {
     n: u32,         // rows (scan positions)
@@ -140,7 +141,7 @@ struct Params {
 @group(0) @binding(3) var<storage, read_write> o: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> total: array<vec4<f32>>;
 
-var<workgroup> tile: array<vec4<f32>, 1024>;
+var<workgroup> tile: array<vec4<f32>, 256>;
 
 // Word rw of column col: each column whole, one after another; or in blocks of rows, a block of
 // every column of the piece (BW words each) before the next block.
@@ -148,22 +149,6 @@ const BW: u32 = __BW__u;
 fn word(col: u32, rw: u32) -> u32 {
     if (P.bw == P.wpc) { return col * P.wpc + rw; }
     return (rw / BW) * (P.ncols * BW) + col * BW + rw % BW;
-}
-
-fn at(col: u32, r: u32) -> f32 {
-    switch P.elem {
-        case 0u: {
-            let w = a[word(col, r / 4u)];
-            return f32((w >> (8u * (r % 4u))) & 0xffu);
-        }
-        case 1u: {
-            let w = a[word(col, r / 2u)];
-            return f32((w >> (16u * (r % 2u))) & 0xffffu);
-        }
-        default: {
-            return bitcast<f32>(a[word(col, r)]);
-        }
-    }
 }
 
 // A x for one piece: thread (row, group) sums the group's columns. v is x's rows for this
@@ -182,7 +167,31 @@ fn mul(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_i
         workgroupBarrier();
         if (live) {
             for (var jj = 0u; jj < cols; jj++) {
-                __XS_MUL__
+                let col = t0 + jj;
+                var x0 = 0.0;
+                var x1 = 0.0;
+                var x2 = 0.0;
+                var x3 = 0.0;
+                if (P.elem == 0u) {
+                    let w = a[word(col, r / 4u)];
+                    if (w == 0u) { continue; }
+                    x0 = f32(w & 0xffu);
+                    x1 = f32((w >> 8u) & 0xffu);
+                    x2 = f32((w >> 16u) & 0xffu);
+                    x3 = f32(w >> 24u);
+                } else if (P.elem == 1u) {
+                    let w = a[word(col, r / 2u)];
+                    let w2 = a[word(col, r / 2u + 1u)];
+                    x0 = f32(w & 0xffffu);
+                    x1 = f32(w >> 16u);
+                    x2 = f32(w2 & 0xffffu);
+                    x3 = f32(w2 >> 16u);
+                } else {
+                    x0 = bitcast<f32>(a[word(col, r)]);
+                    x1 = bitcast<f32>(a[word(col, r + 1u)]);
+                    x2 = bitcast<f32>(a[word(col, r + 2u)]);
+                    x3 = bitcast<f32>(a[word(col, r + 3u)]);
+                }
                 if (__ANY__) {
                     let b = jj * Q;
                     __ADD__
@@ -205,25 +214,66 @@ fn sum(@builtin(global_invocation_id) id: vec3<u32>) {
     total[k] += s;
 }
 
-// A^T y for one piece: thread (column j, stretch s) goes down the stretch's rows of column j.
-// v is y, row-major (row i, c) at i * Q + c. o is stretches x columns x Q.
+// A^T y for one piece: thread t of workgroup (g, s) takes column g * 64 + t over stretch s of
+// the column's words (P.group words each). The workgroup reads its 64 columns' words a tile of TW
+// words at a time into workgroup memory, each run of a column's words read together, and y's
+// rows for them; then each thread goes down its own column there. Elem codes from 8 up are the
+// same values squared: (A o A)^T y. v is y, row-major (row i, c) at i * Q + c. o is stretches x
+// columns x Q.
+const TW: u32 = 16u;
+var<workgroup> atile: array<u32, 1088>;
+var<workgroup> ytile: array<vec4<f32>, 512>;
+
 @compute @workgroup_size(64)
 fn mul_t(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
-    let j = (wg.x * 64u + t) * RT;
+    let j = wg.x * 64u + t;
     let s = wg.y;
-    let live = j < P.ncols;
+    let e = P.elem & 7u;
+    let sq = P.elem >= 8u;
+    let ppw = select(select(1u, 2u, e == 1u), 4u, e == 0u);
+    let words = (P.n + ppw - 1u) / ppw;
     __DECL_T__
-    let r0 = s * P.group;
-    let r1 = min(r0 + P.group, P.n);
-    for (var t0 = r0; t0 < r1; t0 += TILE) {
-        let rows = min(TILE, r1 - t0);
-        for (var k = t; k < rows * Q; k += 64u) { tile[k] = v[t0 * Q + k]; }
+    let w0 = s * P.group;
+    let w1 = min(w0 + P.group, words);
+    for (var t0 = w0; t0 < w1; t0 += TW) {
+        for (var k = t; k < 64u * TW; k += 64u) {
+            let c = k / TW;
+            let w = k % TW;
+            let col = wg.x * 64u + c;
+            var wd = 0u;
+            if (col < P.ncols && t0 + w < w1) { wd = a[word(col, t0 + w)]; }
+            atile[c * (TW + 1u) + w] = wd;
+        }
+        for (var k = t; k < TW * ppw * Q; k += 64u) {
+            let r = t0 * ppw + k / Q;
+            var yv = vec4<f32>();
+            if (r < P.n) { yv = v[r * Q + k % Q]; }
+            ytile[k] = yv;
+        }
         workgroupBarrier();
-        if (live) {
-            for (var rr = 0u; rr < rows; rr++) {
-                __XS_MUL_T__
-                if (__ANY_T__) {
-                    let b = rr * Q;
+        if (j < P.ncols) {
+            let nw = min(TW, w1 - t0);
+            for (var w = 0u; w < nw; w++) {
+                let wd = atile[t * (TW + 1u) + w];
+                if (wd == 0u) { continue; }
+                if (e == 0u) {
+                    for (var q = 0u; q < 4u; q++) {
+                        var x0 = f32((wd >> (8u * q)) & 0xffu);
+                        if (sq) { x0 = x0 * x0; }
+                        let b = (w * 4u + q) * Q;
+                        __ADD_T__
+                    }
+                } else if (e == 1u) {
+                    for (var q = 0u; q < 2u; q++) {
+                        var x0 = f32((wd >> (16u * q)) & 0xffffu);
+                        if (sq) { x0 = x0 * x0; }
+                        let b = (w * 2u + q) * Q;
+                        __ADD_T__
+                    }
+                } else {
+                    var x0 = bitcast<f32>(wd);
+                    if (sq) { x0 = x0 * x0; }
+                    let b = w * Q;
                     __ADD_T__
                 }
             }
@@ -258,16 +308,12 @@ fn shader(width: usize) -> String {
     SHADER
         .replace("__BW__", &BLOCK_WORDS.to_string())
         .replace("__Q__", &q.to_string())
-        .replace("__RT__", &RUN_T.to_string())
         .replace("__R__", &RUN.to_string())
         .replace("__DECL_T__", &decl(RUN_T))
         .replace("__DECL__", &decl(RUN))
-        .replace("__ADD_T__", &add(RUN_T))
+        .replace("__ADD_T__", &lines((0..q).map(|i| format!("let y{i} = ytile[b + {i}u];")).chain((0..q).map(|i| format!("acc0_{i} += x0 * y{i};"))).collect()))
         .replace("__ADD__", &add(RUN))
-        .replace("__ANY_T__", &any(RUN_T))
         .replace("__ANY__", &any(RUN))
-        .replace("__XS_MUL_T__", &per(RUN_T, &|k| format!("let x{k} = at(j + {k}u, t0 + rr);")))
-        .replace("__XS_MUL__", &per(RUN, &|k| format!("let x{k} = at(t0 + jj, r + {k}u);")))
         .replace("__OUT_MUL_T__", &per(RUN_T, &|k| format!("if (j + {k}u < P.ncols) {{ let b = (s * P.ncols + j + {k}u) * Q; {} }}", out(k))))
         .replace("__OUT_MUL__", &per(RUN, &|k| format!("if (r + {k}u < P.n) {{ let b = (g * P.n + r + {k}u) * Q; {} }}", out(k))))
 }
@@ -562,7 +608,7 @@ impl Matrix {
         // The working buffers first.
         let groups = per_piece.div_ceil(GROUP_COLS as usize);
         let want = |label: &str, size: u64| gpu.try_storage(label, size).ok_or_else(|| "the graphics card hasn't room for the products".to_string());
-        let stretches = stretches(per_piece, n).0;
+        let stretches = stretches(per_piece, n.div_ceil(elem.per_word())).0;
         let partial = want("groups", (groups * n).max(stretches * per_piece) as u64 * (MOST_L * 4) as u64)?;
         let total = want("total", (n * MOST_L * 4) as u64)?;
         let out = want("out", (p * MOST_L * 4) as u64)?;
@@ -663,7 +709,7 @@ impl Matrix {
         let per_piece = ((piece / col_bytes.max(1)) as usize).max(1).min(p.max(1));
         let groups = per_piece.div_ceil(GROUP_COLS as usize);
         let want = |label: &str, size: u64| gpu.try_storage(label, size).ok_or_else(|| "the graphics card hasn't room for the products".to_string());
-        let stretches = stretches(per_piece, n).0;
+        let stretches = stretches(per_piece, n.div_ceil(elem.per_word())).0;
         let partial = want("groups", (groups * n).max(stretches * per_piece) as u64 * (MOST_L * 4) as u64)?;
         let total = want("total", (n * MOST_L * 4) as u64)?;
         let out = want("out", (p * MOST_L * 4) as u64)?;
@@ -845,8 +891,9 @@ impl Matrix {
         (sum(&|pc| pc.on_card.is_some()), sum(&|pc| pc.here.is_some()), sum(&|pc| pc.on_card.is_none() && pc.here.is_none()))
     }
 
-    fn params(&self, pc: &Piece, group: u32, groups: u32) -> wgpu::Buffer {
-        let prm = Params { n: self.n as u32, wpc: self.wpc as u32, ncols: pc.ncols as u32, bw: self.bw as u32, elem: self.elem.code(), group, groups, col0: pc.col0 as u32 };
+    /// The shaders' parameters for a piece; `squares` for (A o A)^T y.
+    fn params(&self, pc: &Piece, group: u32, groups: u32, squares: bool) -> wgpu::Buffer {
+        let prm = Params { n: self.n as u32, wpc: self.wpc as u32, ncols: pc.ncols as u32, bw: self.bw as u32, elem: self.elem.code() + if squares { 8 } else { 0 }, group, groups, col0: pc.col0 as u32 };
         self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("params"), contents: bytemuck::bytes_of(&prm), usage: wgpu::BufferUsages::UNIFORM })
     }
 
@@ -881,12 +928,7 @@ impl Matrix {
         let n = self.n;
         let (ll, k) = width(g, l);
         // x row-major, so a column's values sit together, padded to the shader's width.
-        let mut xr = vec![0f32; self.p * ll];
-        for c in 0..l {
-            for j in 0..self.p {
-                xr[j * ll + c] = x[c * self.p + j];
-            }
-        }
+        let xr = by_rows(x, self.p, l, ll);
         let (partial, total) = (&self.partial, &self.total);
         g.queue.write_buffer(&self.x, 0, bytemuck::cast_slice(&xr));
         let mut enc = g.device.create_command_encoder(&Default::default());
@@ -894,7 +936,7 @@ impl Matrix {
         g.queue.submit([enc.finish()]);
         for pc in &self.pieces {
             let groups = pc.ncols.div_ceil(GROUP_COLS as usize) as u32;
-            let pb = self.params(pc, GROUP_COLS, groups);
+            let pb = self.params(pc, GROUP_COLS, groups, false);
             let mut enc = g.device.create_command_encoder(&Default::default());
             let a = self.piece_buffer(pc, &mut enc, fill)?;
             let bind = self.bind(&pb, a, &self.x, partial, total);
@@ -910,29 +952,33 @@ impl Matrix {
             g.queue.submit([enc.finish()]);
         }
         let yr = g.read(total, n * ll)?;
-        Ok((0..n * l).map(|t| yr[(t % n) * ll + t / n]).collect())
+        Ok(by_columns(&yr, n, l, ll))
     }
 
     /// A^T y, `y` positions x l column-major; the result pixels x l column-major. `fill` as for
     /// [`Matrix::mul`].
     pub fn mul_t(&self, y: &[f32], l: usize, fill: Option<Fill>) -> Result<Vec<f32>, String> {
+        self.mul_t_of(y, l, fill, false)
+    }
+
+    /// (A o A)^T y: as [`Matrix::mul_t`], every value of the matrix squared.
+    pub fn mul_t_squares(&self, y: &[f32], l: usize, fill: Option<Fill>) -> Result<Vec<f32>, String> {
+        self.mul_t_of(y, l, fill, true)
+    }
+
+    fn mul_t_of(&self, y: &[f32], l: usize, fill: Option<Fill>, squares: bool) -> Result<Vec<f32>, String> {
         if l == 0 || l > MOST_L || y.len() != self.n * l {
             return Err(format!("{l} columns of {} values for a product", y.len()));
         }
         let g = &self.gpu;
         let n = self.n;
         let (ll, k) = width(g, l);
-        let mut yr = vec![0f32; n * ll];
-        for c in 0..l {
-            for i in 0..n {
-                yr[i * ll + c] = y[c * n + i];
-            }
-        }
+        let yr = by_rows(y, n, l, ll);
         g.queue.write_buffer(&self.y, 0, bytemuck::cast_slice(&yr));
         let (partial, out) = (&self.partial, &self.out);
         for pc in &self.pieces {
-            let (count, rows) = stretches(pc.ncols, n);
-            let pb = self.params(pc, rows as u32, count as u32);
+            let (count, words) = stretches(pc.ncols, n.div_ceil(self.elem.per_word()));
+            let pb = self.params(pc, words as u32, count as u32, squares);
             let mut enc = g.device.create_command_encoder(&Default::default());
             let a = self.piece_buffer(pc, &mut enc, fill)?;
             let bind = self.bind(&pb, a, &self.y, partial, out);
@@ -940,7 +986,7 @@ impl Matrix {
                 let mut cp = enc.begin_compute_pass(&Default::default());
                 cp.set_bind_group(0, &bind, &[]);
                 cp.set_pipeline(&k.mul_t);
-                cp.dispatch_workgroups((pc.ncols as u32).div_ceil(64 * RUN_T as u32), count as u32, 1);
+                cp.dispatch_workgroups((pc.ncols as u32).div_ceil(64), count as u32, 1);
                 cp.set_pipeline(&k.sum_t);
                 let words = ((pc.ncols * ll) as u32).div_ceil(64);
                 cp.dispatch_workgroups(words.min(65535), words.div_ceil(65535), 1);
@@ -948,7 +994,7 @@ impl Matrix {
             g.queue.submit([enc.finish()]);
         }
         let zr = g.read(out, self.p * ll)?;
-        Ok((0..self.p * l).map(|t| zr[(t % self.p) * ll + t / self.p]).collect())
+        Ok(by_columns(&zr, self.p, l, ll))
     }
 
     fn bind(&self, prm: &wgpu::Buffer, a: &wgpu::Buffer, v: &wgpu::Buffer, o: &wgpu::Buffer, total: &wgpu::Buffer) -> wgpu::BindGroup {
@@ -1053,18 +1099,47 @@ fn transpose(buf: &[u8], nr: usize, c: usize, c0: usize, ncols: usize, es: usize
     }
 }
 
+/// `v` (`rows` x `l`, column-major) by rows, each row padded to `ll` values, on every core.
+fn by_rows(v: &[f32], rows: usize, l: usize, ll: usize) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut out = vec![0f32; rows * ll];
+    out.par_chunks_mut(4096 * ll).enumerate().for_each(|(b, part)| {
+        let i0 = b * 4096;
+        for (r, row) in part.chunks_mut(ll).enumerate() {
+            for (c, o) in row[..l].iter_mut().enumerate() {
+                *o = v[c * rows + i0 + r];
+            }
+        }
+    });
+    out
+}
+
+/// [`by_rows`] undone: `rows` x `l` column-major, from rows of `ll` values.
+fn by_columns(v: &[f32], rows: usize, l: usize, ll: usize) -> Vec<f32> {
+    use rayon::prelude::*;
+    let mut out = vec![0f32; rows * l];
+    out.par_chunks_mut(rows.max(1)).enumerate().for_each(|(c, col)| {
+        for (i, o) in col.iter_mut().enumerate() {
+            *o = v[i * ll + c];
+        }
+    });
+    out
+}
+
 /// The shaders' width for `l` columns (the next of `WIDTHS` up), and those shaders.
 fn width(g: &Gpu, l: usize) -> (usize, &Kernels) {
     let i = WIDTHS.iter().position(|w| *w >= l).unwrap_or(WIDTHS.len() - 1);
     (WIDTHS[i], &g.kernels[i])
 }
 
-/// How A^T y splits `n` rows for `ncols` columns: the number of stretches, enough for `BUSY`
-/// workgroups but none under 512 rows, and the rows in each.
-fn stretches(ncols: usize, n: usize) -> (usize, usize) {
-    let wgs = ncols.div_ceil(64 * RUN_T).max(1);
-    let count = BUSY.div_ceil(wgs).clamp(1, n.div_ceil(512).max(1));
-    (count, n.div_ceil(count))
+/// How A^T y splits a column's `words` (those holding rows) for `ncols` columns: the number of
+/// stretches, enough for `BUSY` workgroups but none under 128 words, and the words in each (whole
+/// tiles of the shader's 16).
+fn stretches(ncols: usize, words: usize) -> (usize, usize) {
+    let wgs = ncols.div_ceil(64).max(1);
+    let count = BUSY.div_ceil(wgs).clamp(1, words.div_ceil(128).max(1));
+    let each = words.div_ceil(count).next_multiple_of(16).max(16);
+    (words.div_ceil(each).max(1), each)
 }
 
 #[cfg(test)]
@@ -1187,7 +1262,13 @@ mod tests {
             let a = |i: usize, j: usize| val(i, j) as f32 * scale;
             let ax = m.mul(&x, l, Some(&fill)).unwrap();
             let aty = m.mul_t(&y, l, Some(&fill)).unwrap();
+            let sq = m.mul_t_squares(&y, l, Some(&fill)).unwrap();
             for c in 0..l {
+                for j in (0..p).step_by(29) {
+                    let want: f64 = (0..n).map(|i| (a(i, j) as f64).powi(2) * y[c * n + i] as f64).sum();
+                    let size: f64 = (0..n).map(|i| (a(i, j) as f64).powi(2) * (y[c * n + i] as f64).abs()).sum();
+                    assert!((sq[c * p + j] as f64 - want).abs() < 1e-5 * size.max(1.0), "{elem:?} (A o A)^T y ({j}, {c}): {} vs {want}", sq[c * p + j]);
+                }
                 for i in (0..n).step_by(97) {
                     let want: f32 = (0..p).map(|j| a(i, j) * x[c * p + j]).sum();
                     assert!((ax[c * n + i] - want).abs() < 1e-3 * want.abs().max(scale * 10.0), "{elem:?} A x ({i}, {c}): {} vs {want}", ax[c * n + i]);
@@ -1196,6 +1277,44 @@ mod tests {
                     let want: f32 = (0..n).map(|i| a(i, j) * y[c * n + i]).sum();
                     assert!((aty[c * p + j] - want).abs() < 1e-3 * want.abs().max(scale * 10.0), "{elem:?} A^T y ({j}, {c}): {} vs {want}", aty[c * p + j]);
                 }
+            }
+        }
+    }
+
+    /// Speed of the products on 1 GB of sparse 8-bit counts: cargo test --release -p fsb_gpu
+    /// speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn speed() {
+        let Ok(gpu) = Gpu::new() else { return };
+        let (n, p) = (64770usize, 16384usize);
+        let fill = |j: usize, bytes: &mut [u8]| {
+            let mut s = (j as u64).wrapping_mul(6364136223846793005).wrapping_add(1);
+            for b in bytes[..n].iter_mut() {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let r = (s >> 40) % 100;
+                *b = if r < 70 { 0 } else { (r % 3 + 1) as u8 };
+            }
+        };
+        let m = Matrix::new(&gpu, n, p, Elem::U8, u64::MAX, u64::MAX, &fill, &|_| {}).unwrap();
+        for l in [1usize, 8, 24, 32] {
+            let x = vec![0.5f32; p * l];
+            let y = vec![0.5f32; n * l];
+            let ax = || {
+                m.mul(&x, l, None).unwrap();
+            };
+            let aty = || {
+                m.mul_t(&y, l, None).unwrap();
+            };
+            let both: [(&str, &dyn Fn()); 2] = [("A x", &ax), ("A^T y", &aty)];
+            for (name, f) in both {
+                f();
+                let t = std::time::Instant::now();
+                for _ in 0..5 {
+                    f();
+                }
+                let s = t.elapsed().as_secs_f64() / 5.0;
+                eprintln!("{name} l {l}: {:.2} ms for 1 GB, {:.0} GB/s", s * 1e3, (n * p) as f64 / s / 1e9);
             }
         }
     }

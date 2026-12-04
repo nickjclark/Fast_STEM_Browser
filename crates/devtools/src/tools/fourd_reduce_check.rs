@@ -3,7 +3,10 @@
 //!
 //! HOLD_BIN (default 1) holds the data binned, for computers without room for it whole (17 GB for
 //! a 515 x 515 scan of 64770 patterns); BINS (default 4,2,1) are the binnings decomposed, those
-//! finer than HOLD_BIN left out. STEM_NO_GPU set keeps everything on the processor.
+//! finer than HOLD_BIN left out. STEM_NO_GPU set keeps everything on the processor. POISSON_PCA
+//! set scales PCA's data as NMF's (see `reduce::run_with`). DUMP=<folder> writes each result
+//! there for comparing with other programs: maps and patterns as 32-bit floats (little-endian,
+//! one component after another), and their sizes, shares and misfit as text.
 
 use std::time::Instant;
 
@@ -43,7 +46,22 @@ pub fn main() {
     let prep = reduce::prepare(&held, bin, mask.as_deref(), &Stop::never()).unwrap();
     println!("binned {bin}: matrix made in {:.2} s ({:.2} s made, {:.2} s onto the card)", prep.secs, prep.secs - prep.card_secs, prep.card_secs);
     for method in [reduce::Method::Pca, reduce::Method::Nmf] {
-        let r = reduce::run(&prep, method, k, &Stop::never()).unwrap();
+        let poisson = method == reduce::Method::Nmf || std::env::var_os("POISSON_PCA").is_some();
+        let r = reduce::run_with(&prep, method, k, poisson, &Stop::never()).unwrap();
+        if let Ok(dir) = std::env::var("DUMP") {
+            let dir = std::path::Path::new(&dir);
+            let name = format!("{method:?}_{k}_bin{}", r.bin).to_lowercase();
+            let bytes = |v: &[Vec<f32>]| v.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+            std::fs::write(dir.join(format!("{name}_maps.f32")), bytes(&r.maps)).unwrap();
+            std::fs::write(dir.join(format!("{name}_patterns.f32")), bytes(&r.patterns)).unwrap();
+            std::fs::write(dir.join(format!("{name}.txt")), format!("scan {:?}
+det {:?}
+bin {}
+shares {:?}
+misfit {:?}
+passes {}
+", r.scan, r.det, r.bin, r.weight, r.misfit, r.passes)).unwrap();
+        }
         let w: Vec<String> = r.weight.iter().map(|v| format!("{:.4}", v)).collect();
         println!("{method:?} {k} components on {:?} patterns (binned {}): {:.2} s; weights {}; misfit {:?}, {} passes, on {}", r.det, r.bin, r.secs, w.join(" "), r.misfit, r.passes, r.on);
     }

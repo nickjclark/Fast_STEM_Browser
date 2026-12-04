@@ -14,17 +14,19 @@
 //! and made on the processor only if the card hasn't taken them all. Masked pixels are left out. All the work is a handful of large matrix products, spread over every core.
 //!
 //! - PCA: a randomised SVD of the data less its mean pattern (Halko, Martinsson and Tropp 2011),
-//!   with power iterations, on the column side.
-//! - NMF: hierarchical alternating least squares (HALS, Cichocki and Phan 2009), randomised
-//!   (Erichson, Mendible, Wihlborn and Kutz 2018). The data is compressed onto the PCA's basis
-//!   plus a constant (the data is its mean plus the centred part, so that spans it): one more
-//!   pass over the matrix. Every HALS pass then works on the small compressed copy. Passing over the full matrix every time made it memory-bound:
-//!   90 s for 8 components of a 17 GB scan, against seconds this way. It starts from the PCA's
-//!   components made positive (NNDSVDa), so it begins near a good answer.
+//!   with power iterations, on the column side. Of Poisson-scaled data if asked ([`run_with`]).
+//! - NMF: of the data Poisson-scaled ([`Scale`]: Keenan and Kotula 2004, as HyperSpy's
+//!   `normalize_poissonian_noise`), the scaling undone on the maps and patterns. Hierarchical
+//!   alternating least squares (HALS, Cichocki and Phan 2009), randomised (Erichson, Mendible,
+//!   Wihlborn and Kutz 2018): the scaled data is compressed onto a basis for its range found
+//!   from a random start with one power pass (four passes over the matrix, and one more for its
+//!   size), and every HALS pass then works on the small compressed copy. Passing over the full
+//!   matrix every time made it memory-bound: 90 s for 8 components of a 17 GB scan, against
+//!   seconds this way. It starts from the compressed data's SVD made positive (NNDSVDa), so it
+//!   begins near a good answer.
 
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatRef, Side};
-use fsb_pca::par::par_for;
 use rayon::prelude::*;
 
 use std::sync::Arc;
@@ -73,6 +75,20 @@ pub fn card() -> Option<Arc<fsb_gpu::Gpu>> {
     CARD.get_or_init(|| if std::env::var_os("STEM_NO_GPU").is_some() { None } else { fsb_gpu::Gpu::new().ok() }).clone()
 }
 
+/// Timing switch: `STEM_REDUCE_TIMES` set prints how long each step took.
+fn times() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("STEM_REDUCE_TIMES").is_some())
+}
+
+/// With [`times`] on, prints `what` and the time since `t`, and starts `t` again.
+fn lap(what: &str, t: &mut std::time::Instant) {
+    if times() {
+        eprintln!("  {what}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
+    *t = std::time::Instant::now();
+}
+
 /// Pattern pixels the matrix is binned down to, at most.
 pub const MOST_PIXELS: usize = 128 * 128;
 
@@ -97,7 +113,7 @@ pub struct Reduced {
     /// PCA: the share of the variance each component explains. NMF: each component's share of
     /// the fitted counts.
     pub weight: Vec<f64>,
-    /// NMF: how far the fit is from the data, as a share of the data's size (Frobenius).
+    /// NMF: how far the fit is from the data (Poisson-scaled), as a share of its size (Frobenius).
     pub misfit: Option<f64>,
     /// NMF: the passes it made before the misfit settled.
     pub passes: usize,
@@ -279,8 +295,10 @@ fn mul_block_gemm<T: Cell>(d: &[T], starts: &[usize], xr: &[f32], l: usize, i0: 
 }
 
 /// `Table::mul_t`'s block as matrix products: for each stretch of `ROWS` positions, the block's
-/// columns as floats, transposed, times that stretch of y; the stretches added in 64-bit floats.
-fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l: usize, j0: usize, j1: usize) -> Vec<f64> {
+/// columns as floats (squared, with `squares`), transposed, times that stretch of y; the
+/// stretches added in 64-bit floats.
+#[allow(clippy::too_many_arguments)]
+fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l: usize, j0: usize, j1: usize, squares: bool) -> Vec<f64> {
     let jb = j1 - j0;
     let mut acc = vec![0f64; jb * l];
     let mut af = vec![0f32; jb * ROWS.min(n)];
@@ -293,6 +311,9 @@ fn mul_t_block_gemm<T: Cell>(d: &[T], starts: &[usize], yc: &[f32], n: usize, l:
             for (f, v) in af[(j - j0) * len..(j - j0 + 1) * len].iter_mut().zip(&d[starts[j] + i0..starts[j] + i1]) {
                 *f = v.f();
             }
+        }
+        if squares {
+            af.iter_mut().for_each(|v| *v *= *v);
         }
         // `t` by rows, as `acc` is: column j's l values together.
         #[cfg(target_os = "macos")]
@@ -339,14 +360,21 @@ impl Table {
     /// A times `x` (pixels x l): positions x l. Blocks of positions each go to one core, which
     /// adds every column's stretch into its own small block of the result.
     fn mul(&self, x: &Mat<f32>) -> Mat<f32> {
+        let mut t0 = std::time::Instant::now();
+        let r = self.mul_(x);
+        lap(&format!("A x, {} columns", x.ncols()), &mut t0);
+        r
+    }
+
+    fn mul_(&self, x: &Mat<f32>) -> Mat<f32> {
         if self.frames().is_some() {
             return self.mul_frames(x, None).0;
         }
         if let Some(m) = &self.card {
             let (p, l) = (x.nrows(), x.ncols());
-            let xs: Vec<f32> = (0..p * l).map(|t| x[(t % p, t / p)]).collect();
+            let xs = cols_of(x);
             if let Some(y) = on_card(l, self.n, |c0, c1| m.mul(&xs[c0 * p..c1 * p], c1 - c0, Some(&|j, out| self.fill(j, out)))) {
-                return Mat::from_fn(self.n, l, |i, c| y[c * self.n + i]);
+                return from_cols(&y, self.n, l);
             }
             self.off_card.store(true, Ordering::Relaxed);
         }
@@ -381,19 +409,39 @@ impl Table {
     /// A^T times `y` (positions x l): pixels x l. Blocks of columns each go to one core, which
     /// goes down them a stretch of positions at a time so that stretch of `y` stays in its cache.
     fn mul_t(&self, y: &Mat<f32>) -> Mat<f32> {
+        let mut t0 = std::time::Instant::now();
+        let r = self.mul_t_(y);
+        lap(&format!("A^T y, {} columns", y.ncols()), &mut t0);
+        r
+    }
+
+    fn mul_t_(&self, y: &Mat<f32>) -> Mat<f32> {
+        self.mul_t_of(y, false)
+    }
+
+    /// (A o A)^T y: as [`Table::mul_t`], every value squared.
+    fn mul_t_squares(&self, y: &Mat<f32>) -> Mat<f32> {
+        let mut t0 = std::time::Instant::now();
+        let r = self.mul_t_of(y, true);
+        lap(&format!("(A o A)^T y, {} columns", y.ncols()), &mut t0);
+        r
+    }
+
+    fn mul_t_of(&self, y: &Mat<f32>, squares: bool) -> Mat<f32> {
         if self.frames().is_some() {
-            return self.mul_t_frames(y, false).0;
+            return self.mul_t_frames(y, squares);
         }
         if let Some(m) = &self.card {
             let (n, l) = (y.nrows(), y.ncols());
-            let ys: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
+            let ys = cols_of(y);
             let p = self.p();
-            if let Some(z) = on_card(l, p, |c0, c1| m.mul_t(&ys[c0 * n..c1 * n], c1 - c0, Some(&|j, out| self.fill(j, out)))) {
-                return Mat::from_fn(p, l, |j, c| z[c * p + j]);
+            let fill = |j: usize, out: &mut [u8]| self.fill(j, out);
+            if let Some(z) = on_card(l, p, |c0, c1| if squares { m.mul_t_squares(&ys[c0 * n..c1 * n], c1 - c0, Some(&fill)) } else { m.mul_t(&ys[c0 * n..c1 * n], c1 - c0, Some(&fill)) }) {
+                return from_cols(&z, p, l);
             }
             self.off_card.store(true, Ordering::Relaxed);
         }
-        on_data!(self, d => self.mul_t_as(d, y))
+        on_data!(self, d => self.mul_t_as(d, y, squares))
     }
 
     /// A x over full-size frames, and with `mean` the sum of squares of A less `mean` (see
@@ -429,33 +477,23 @@ impl Table {
         frames::mul(f, &self.cols, n, x, mean, st)
     }
 
-    /// A^T y over full-size frames, and with `sums` each position's total and the sum of every
-    /// value squared (see [`frames::mul_t`]): as [`Table::mul_frames`].
-    fn mul_t_frames(&self, y: &Mat<f32>, sums: bool) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+    /// A^T y over full-size frames (or (A o A)^T y with `squares`): as [`Table::mul_frames`].
+    fn mul_t_frames(&self, y: &Mat<f32>, squares: bool) -> Mat<f32> {
         let (f, st) = self.frames().expect("full-size frames");
         let (n, p, l) = (self.n, self.p(), y.ncols());
-        if let (Some(m), Some(card_sums)) = (&self.card, &self.card_sums) {
+        if let Some(m) = &self.card {
             let c = self.card_cols;
             let ys: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
             let (on, rest) = rayon::join(
-                || on_card(l, c, |c0, c1| m.mul_t(&ys[c0 * n..c1 * n], c1 - c0, None)),
-                || (c < p).then(|| frames::mul_t(f, &self.cols[c..], n, y, sums, st)),
+                || on_card(l, c, |c0, c1| if squares { m.mul_t_squares(&ys[c0 * n..c1 * n], c1 - c0, None) } else { m.mul_t(&ys[c0 * n..c1 * n], c1 - c0, None) }),
+                || (c < p).then(|| frames::mul_t(f, &self.cols[c..], n, y, squares, st)),
             );
             if let Some(z) = on {
-                let out = Mat::from_fn(p, l, |j, cc| if j < c { z[cc * c + j] } else { rest.as_ref().map_or(0.0, |r| r.0[(j - c, cc)]) });
-                let got = sums.then(|| {
-                    let (mut rows, mut sq) = (card_sums.0.clone(), card_sums.1);
-                    if let Some((_, Some((r2, s2)))) = &rest {
-                        rows.iter_mut().zip(r2).for_each(|(a, b)| *a += b);
-                        sq += s2;
-                    }
-                    (rows, sq)
-                });
-                return (out, got);
+                return Mat::from_fn(p, l, |j, cc| if j < c { z[cc * c + j] } else { rest.as_ref().map_or(0.0, |r| r[(j - c, cc)]) });
             }
             self.off_card.store(true, Ordering::Relaxed);
         }
-        frames::mul_t(f, &self.cols, n, y, sums, st)
+        frames::mul_t(f, &self.cols, n, y, squares, st)
     }
 
     /// The table for one run of PCA or NMF, stopped by that run's `stop`: a table of full-size
@@ -647,7 +685,7 @@ impl Table {
         })
     }
 
-    fn mul_t_as<T: Cell>(&self, d: &[T], y: &Mat<f32>) -> Mat<f32> {
+    fn mul_t_as<T: Cell>(&self, d: &[T], y: &Mat<f32>, squares: bool) -> Mat<f32> {
         let (n, p, l) = (self.n, self.p(), y.ncols());
         let yc: Vec<f32> = (0..n * l).map(|t| y[(t % n, t / n)]).collect();
         let cols = GEMM_COLS_T;
@@ -655,7 +693,7 @@ impl Table {
             .into_par_iter()
             .map(|b| {
                 let (j0, j1) = (b * cols, ((b + 1) * cols).min(p));
-                mul_t_block_gemm(d, &self.starts, &yc, n, l, j0, j1)
+                mul_t_block_gemm(d, &self.starts, &yc, n, l, j0, j1, squares)
             })
             .collect();
         let mut out = Mat::<f32>::zeros(p, l);
@@ -700,11 +738,6 @@ impl Table {
             }).collect()
         }
         on_data!(self, d => go(d, &self.starts, self.n, mean))
-    }
-
-    /// Every value squared, summed.
-    fn norm2(&self) -> f64 {
-        self.col_sums(Some(&vec![0.0; self.p()])).iter().sum()
     }
 
     /// The value at position `i` of column `j`.
@@ -947,14 +980,12 @@ mod frames {
     }
 
     /// `mul_t` over 8-bit frames as they are, as [`mul_bytes`].
-    fn mul_t_bytes(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, sums: bool, stop: &Stop) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+    fn mul_t_bytes(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, squares: bool, stop: &Stop) -> Mat<f32> {
         let (p, l) = (cols.len(), y.ncols());
         let len = f.det()[0] * f.det()[1];
         // Over every pixel when dense, the kept ones picked out at the end.
         let all = dense(cols, len);
         let width = if all { len } else { p };
-        let mut rows_out = vec![0f32; if sums { n } else { 0 }];
-        let ro = super::super::SharedOut(rows_out.as_mut_ptr());
         let flush = |b: &mut Bytes, acc: &mut Vec<f32>| {
             let k = b.at.len();
             if k == 0 {
@@ -964,37 +995,37 @@ mod frames {
             for j0 in (0..width).step_by(PS) {
                 let j1 = (j0 + PS).min(width);
                 let a = if all { b.slice_all(len, j0, j1) } else { b.slice(len, cols, j0, j1) };
+                let sq: Vec<f32>;
+                let a = if squares {
+                    sq = a.iter().map(|v| v * v).collect();
+                    &sq[..]
+                } else {
+                    a
+                };
                 // The sum's slice (w x l, stride width) += A_slice^T (w x rows) y_block (rows x l).
                 gemm_add(j1 - j0, l, k, a, j1 - j0, &yb, k, &mut acc[j0..], width);
             }
             b.at.clear();
         };
         let parts = f
-            .pass_with(n, stop, &|| (Bytes::new(len), vec![0f32; width * l], 0f64), &|(b, acc, sq), i, r| {
+            .pass_with(n, stop, &|| (Bytes::new(len), vec![0f32; width * l]), &|(b, acc), i, r| {
                 let Some(fr) = f.bytes(i, r) else { return };
                 let k = b.at.len();
                 b.b[k * len..(k + 1) * len].copy_from_slice(fr);
-                if sums {
-                    let (t, s2) = total_and_squares(cols, fr);
-                    // SAFETY: each position's total is written by its frame alone.
-                    unsafe { *ro.at(i) = t as f32 };
-                    *sq += s2 as f64;
-                }
                 b.at.push(i);
                 if b.at.len() == RB {
                     flush(b, acc);
                 }
-            }, &|(b, acc, _)| flush(b, acc))
+            }, &|(b, acc)| flush(b, acc))
             .unwrap_or_default();
-        let sq: f64 = parts.iter().map(|(_, _, s)| s).sum();
-        let accs: Vec<&Vec<f32>> = parts.iter().map(|(_, a, _)| a).collect();
+        let accs: Vec<&Vec<f32>> = parts.iter().map(|(_, a)| a).collect();
         let mut z = vec![0f32; width * l];
         z.par_chunks_mut(4096).enumerate().for_each(|(c, out)| {
             for (k, o) in out.iter_mut().enumerate() {
                 *o = accs.iter().map(|a| a[c * 4096 + k] as f64).sum::<f64>() as f32;
             }
         });
-        (Mat::from_fn(p, l, |j, c| z[c * width + if all { cols[j] as usize } else { j }]), sums.then_some((rows_out, sq)))
+        Mat::from_fn(p, l, |j, c| z[c * width + if all { cols[j] as usize } else { j }])
     }
 
     /// A times `x` (pixels x l): positions x l; and, when `mean` is given, the sum of squares
@@ -1039,17 +1070,14 @@ mod frames {
         (Mat::from_fn(n, l, |i, c| y[i * l + c]), parts.iter().map(|(_, s)| s).sum())
     }
 
-    /// A^T times `y` (positions x l): pixels x l. Each core adds its stretch's products into a
-    /// sum of its own, pixels x l; the cores' sums are added at the end. With `sums`, from the
-    /// same pass: each position's total and the sum of every value squared (NMF's start and
-    /// misfit, which took two passes of their own).
-    pub(super) fn mul_t(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, sums: bool, stop: &Stop) -> (Mat<f32>, Option<(Vec<f32>, f64)>) {
+    /// A^T times `y` (positions x l): pixels x l, or with `squares` (A o A)^T y. Each core adds
+    /// its stretch's products into a sum of its own, pixels x l; the cores' sums are added at the
+    /// end.
+    pub(super) fn mul_t(f: &full::Full, cols: &[u32], n: usize, y: &Mat<f32>, squares: bool, stop: &Stop) -> Mat<f32> {
         if f.byte_frames() {
-            return mul_t_bytes(f, cols, n, y, sums, stop);
+            return mul_t_bytes(f, cols, n, y, squares, stop);
         }
         let (p, l) = (cols.len(), y.ncols());
-        let mut rows = vec![0f32; if sums { n } else { 0 }];
-        let ro = super::super::SharedOut(rows.as_mut_ptr());
         // The sum (p x l, by columns) += A_block^T (p x rows: A_block by rows) y_block (rows x l).
         let flush = |b: &mut Block, acc: &mut Vec<f32>| {
             let k = b.at.len();
@@ -1057,25 +1085,21 @@ mod frames {
                 return;
             }
             let yb: Vec<f32> = (0..k * l).map(|t| y[(b.at[t % k], t / k)]).collect();
+            if squares {
+                b.a[..k * p].iter_mut().for_each(|v| *v *= *v);
+            }
             gemm_add(p, l, k, &b.a, p, &yb, k, acc, p);
             b.at.clear();
         };
         let parts = f
-            .pass_rows(n, cols, stop, &|| (Block::new(p), vec![0f32; p * l], 0f64), &|(b, _, _)| b.next(p), &|(b, acc, sq), i| {
+            .pass_rows(n, cols, stop, &|| (Block::new(p), vec![0f32; p * l]), &|(b, _)| b.next(p), &|(b, acc), i| {
                 b.at.push(i);
-                if sums {
-                    let row = b.last(p);
-                    // SAFETY: each position's total is written by its frame alone.
-                    unsafe { *ro.at(i) = super::super::total(row) as f32 };
-                    *sq += row.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>();
-                }
                 if b.at.len() == R {
                     flush(b, acc);
                 }
-            }, &|(b, acc, _)| flush(b, acc))
+            }, &|(b, acc)| flush(b, acc))
             .unwrap_or_default();
-        let sq: f64 = parts.iter().map(|(_, _, s)| s).sum();
-        let accs: Vec<&Vec<f32>> = parts.iter().map(|(_, a, _)| a).collect();
+        let accs: Vec<&Vec<f32>> = parts.iter().map(|(_, a)| a).collect();
         // The cores' sums added on every core.
         let mut z = vec![0f32; p * l];
         z.par_chunks_mut(4096).enumerate().for_each(|(c, out)| {
@@ -1083,7 +1107,7 @@ mod frames {
                 *o = accs.iter().map(|a| a[c * 4096 + k] as f64).sum::<f64>() as f32;
             }
         });
-        (Mat::from_fn(p, l, |j, c| z[c * p + j]), sums.then_some((rows, sq)))
+        Mat::from_fn(p, l, |j, c| z[c * p + j])
     }
 
     /// Each column's sum, or its sum of squares about `mean`.
@@ -1189,13 +1213,33 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
 }
 
 /// Gaussian numbers from a fixed seed (Box-Muller on a 64-bit LCG), for the random start.
+/// Made 4096 at a time on every core, each run from its own seed (a single run took 0.1 s for
+/// a start 23 wide at full size).
 fn gaussian(seed: u64, len: usize) -> Vec<f32> {
-    let mut s = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    let mut next = move || {
-        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((s >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    };
-    (0..len).map(|_| ((-2.0 * next().ln()).sqrt() * (std::f64::consts::TAU * next()).cos()) as f32).collect()
+    let mut out = vec![0f32; len];
+    out.par_chunks_mut(4096).enumerate().for_each(|(b, part)| {
+        let mut s = (seed ^ (b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut next = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        part.iter_mut().for_each(|v| *v = ((-2.0 * next().ln()).sqrt() * (std::f64::consts::TAU * next()).cos()) as f32);
+    });
+    out
+}
+
+/// A matrix's values, column after column.
+fn cols_of(m: &Mat<f32>) -> Vec<f32> {
+    let mut out = Vec::with_capacity(m.nrows() * m.ncols());
+    for c in 0..m.ncols() {
+        out.extend(m.col(c).iter().copied());
+    }
+    out
+}
+
+/// A matrix from its values column after column.
+fn from_cols(v: &[f32], rows: usize, cols: usize) -> Mat<f32> {
+    MatRef::from_column_major_slice(&v[..rows * cols], rows, cols).to_owned()
 }
 
 fn thin_q(z: &Mat<f32>) -> Mat<f32> {
@@ -1269,18 +1313,53 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
         super::report(0.9, "PCA");
         Ok((q, z))
     };
+    // The total variance: |A|^2 less n |mean|^2, each pixel's |a - m|^2 summed over the positions
+    // being |a|^2 - n m^2. A table all on the card squares its values there after the passes (one
+    // more pass, a tenth of the time the processor took alongside them); kept sums of binned
+    // counts are whole numbers, kept exactly.
+    let on_card = t.card.is_some() && t.card_cols == p && !matches!(&t.data, TableData::Binned(b) if b.ready.load(Ordering::Relaxed));
     let (done, total) = match t.frames() {
         Some(_) => {
             let d = passes();
             (d, *spread.lock().unwrap())
         }
-        None => rayon::join(passes, || t.col_sums(Some(&mean)).iter().sum::<f64>()),
+        None if on_card => {
+            let d = passes();
+            let all = t.mul_t_squares(&Mat::<f32>::from_fn(n, 1, |_, _| 1.0));
+            let s = (0..p).map(|j| all[(j, 0)] as f64 - n as f64 * mean[j] as f64 * mean[j] as f64).sum::<f64>();
+            (d, s.max(0.0))
+        }
+        None => rayon::join(passes, || {
+            let mut t0 = std::time::Instant::now();
+            let s = t.col_sums(Some(&mean)).iter().sum::<f64>();
+            lap("total variance on the processor", &mut t0);
+            s
+        }),
     };
     let (q, z) = done?;
+    let Svd { sv, right: comps, left } = svd_of(&q, &z, k)?;
+    let scores = Mat::<f32>::from_fn(n, sv.len(), |i, c| left[(i, c)] * sv[c] as f32);
+    // The share of the total variance.
+    let share = sv.iter().map(|s| s * s / total.max(1e-300)).collect();
+    Ok(Pca { comps, scores, share, mean })
+}
+
+/// An SVD, largest first: the singular values, the right vectors (pixels x k) and the left
+/// vectors (positions x k).
+struct Svd {
+    sv: Vec<f64>,
+    right: Mat<f32>,
+    left: Mat<f32>,
+}
+
+/// The SVD of Q B (Q positions x l with orthonormal columns, B^T = `bt` pixels x l), `k` of it
+/// at most. From B's small Gram matrix.
+fn svd_of(q: &Mat<f32>, bt: &Mat<f32>, k: usize) -> Result<Svd, String> {
+    let (n, p, l) = (q.nrows(), bt.nrows(), bt.ncols());
     // The small products below in 64-bit floats through faer on every core: as plain loops on
     // one core they were about a billion multiply-adds at full size with 32 components.
     let par = faer::Par::rayon(0);
-    let z64 = Mat::<f64>::from_fn(p, l, |i, j| z[(i, j)] as f64);
+    let z64 = Mat::<f64>::from_fn(p, l, |i, j| bt[(i, j)] as f64);
     let mut gram = Mat::<f64>::zeros(l, l);
     matmul(gram.as_mut(), Accum::Replace, z64.transpose(), z64.as_ref(), 1.0, par);
     let evd = gram.self_adjoint_eigen(Side::Lower).map_err(|e| format!("eigen-solve failed: {e:?}"))?;
@@ -1288,177 +1367,320 @@ fn pca(t: &Table, k: usize, stop: &Stop) -> Result<Pca, String> {
     let w = evd.U();
     let k = k.min(l);
     let sv: Vec<f64> = (0..k).map(|c| vals[l - 1 - c].max(0.0).sqrt()).collect();
-    // Components: Z w / s (p x k); scores: Q w s... as A_c times the components.
+    // Right vectors: B^T w / s (p x k); left: Q w.
     let wk = Mat::<f64>::from_fn(l, k, |r, c| w[(r, l - 1 - c)]);
     let mut zw = Mat::<f64>::zeros(p, k);
     matmul(zw.as_mut(), Accum::Replace, z64.as_ref(), wk.as_ref(), 1.0, par);
     drop(z64);
-    let comps = Mat::<f32>::from_fn(p, k, |j, c| (zw[(j, c)] / sv[c].max(1e-30)) as f32);
+    let right = Mat::<f32>::from_fn(p, k, |j, c| (zw[(j, c)] / sv[c].max(1e-30)) as f32);
     let q64 = Mat::<f64>::from_fn(n, l, |i, j| q[(i, j)] as f64);
     let mut qw = Mat::<f64>::zeros(n, k);
     matmul(qw.as_mut(), Accum::Replace, q64.as_ref(), wk.as_ref(), 1.0, par);
-    let scores = Mat::<f32>::from_fn(n, k, |i, c| (qw[(i, c)] * sv[c]) as f32);
-    // The share of the total variance.
-    let share = sv.iter().map(|s| s * s / total.max(1e-300)).collect();
-    Ok(Pca { comps, scores, share, mean, q })
+    let left = Mat::<f32>::from_fn(n, k, |i, c| qw[(i, c)] as f32);
+    Ok(Svd { sv, right, left })
 }
 
 /// What PCA gives: components (pixels x k), scores (positions x k), each one's share of the
-/// variance, the mean pattern, and the basis it found (positions x l) for the centred data.
+/// variance, and the mean pattern.
 struct Pca {
     comps: Mat<f32>,
     scores: Mat<f32>,
     share: Vec<f64>,
     mean: Vec<f32>,
+}
+
+/// Poisson scaling (Keenan and Kotula 2004), as HyperSpy's `normalize_poissonian_noise`: the
+/// table divided by the square root of each position's total and of each pixel's total, so that
+/// counts with Poisson noise have noise of about the same size everywhere. Kept as factors,
+/// never as a scaled copy of the table: `row` and `col` are 1 / sqrt(total) (0 for a total of 0
+/// or less, whose values are all 0 in counts), `row_back` and `col_back` sqrt(total), which undo
+/// it.
+struct Scale {
+    row: Vec<f32>,
+    col: Vec<f32>,
+    row_back: Vec<f32>,
+    col_back: Vec<f32>,
+}
+
+impl Scale {
+    fn new(rows: &[f64], cols: &[f64]) -> Scale {
+        let inv = |v: &[f64]| v.iter().map(|t| if *t > 0.0 { (1.0 / t.sqrt()) as f32 } else { 0.0 }).collect();
+        let back = |v: &[f64]| v.iter().map(|t| t.max(0.0).sqrt() as f32).collect();
+        Scale { row: inv(rows), col: inv(cols), row_back: back(rows), col_back: back(cols) }
+    }
+}
+
+/// Each row of `m` times its factor in `f`.
+fn scale_rows(m: &mut Mat<f32>, f: &[f32]) {
+    for c in 0..m.ncols() {
+        for (v, s) in m.col_mut(c).iter_mut().zip(f) {
+            *v *= s;
+        }
+    }
+}
+
+/// A' x, A' being the table scaled by `s` (or the table itself).
+fn smul(t: &Table, s: Option<&Scale>, x: &Mat<f32>) -> Mat<f32> {
+    let Some(s) = s else { return t.mul(x) };
+    let mut xs = x.clone();
+    scale_rows(&mut xs, &s.col);
+    let mut y = t.mul(&xs);
+    scale_rows(&mut y, &s.row);
+    y
+}
+
+/// A'^T y, as [`smul`].
+fn smul_t(t: &Table, s: Option<&Scale>, y: &Mat<f32>) -> Mat<f32> {
+    let Some(s) = s else { return t.mul_t(y) };
+    let mut ys = y.clone();
+    scale_rows(&mut ys, &s.row);
+    let mut z = t.mul_t(&ys);
+    scale_rows(&mut z, &s.col);
+    z
+}
+
+/// Each pixel's total over the scan: from the held data's mean pattern, the sums kept as binned
+/// counts went to the card, the card, or the processor, whichever comes first.
+fn col_totals(t: &Table) -> Vec<f64> {
+    match &t.data {
+        TableData::Held(h) | TableData::Full(h, _) if h.mean.len() == h.det[0] * h.det[1] => return t.cols.iter().map(|c| h.mean[*c as usize] as f64 * t.n as f64).collect(),
+        TableData::Binned(b) if b.ready.load(Ordering::Relaxed) => return t.col_sums(None),
+        _ => {}
+    }
+    if t.card.is_some() && t.card_cols == t.p() {
+        let z = t.mul_t(&Mat::<f32>::from_fn(t.n, 1, |_, _| 1.0));
+        return (0..t.p()).map(|j| z[(j, 0)] as f64).collect();
+    }
+    t.col_sums(None)
+}
+
+/// The table (Poisson-scaled, with `scale`) as A' ~ Q B: Q (positions x l) an orthonormal basis
+/// for its range, found from a random start with `power` power passes (Halko, Martinsson and
+/// Tropp 2011), and B^T = A'^T Q (pixels x l). Not centred. With it, |A'|^2.
+struct Range {
     q: Mat<f32>,
+    bt: Mat<f32>,
+    norm2: f64,
+    scale: Option<Scale>,
 }
 
-/// The table compressed for NMF: an orthonormal basis Q (positions x l + 1) of the PCA's basis
-/// and a constant, and B = Q^T A, so A ~ Q B. Over full-size frames, the same pass also gives
-/// each position's total and the sum of every value squared, for `nndsvda` and `nmf`.
-fn compress(t: &Table, pca_q: &Mat<f32>) -> (Mat<f32>, Mat<f32>, Option<(Vec<f32>, f64)>) {
-    let (n, l) = (t.n, pca_q.ncols());
-    let z = Mat::<f32>::from_fn(n, l + 1, |i, j| if j < l { pca_q[(i, j)] } else { 1.0 });
-    let q = thin_q(&z);
-    let (zt, sums) = match t.frames() {
-        Some(_) => t.mul_t_frames(&q, true),
-        None => (t.mul_t(&q), None),
-    };
-    (q, zt.transpose().to_owned(), sums)
+/// [`Range`] of the table, `l` wide, Poisson-scaled if `poisson`: 2 + 2 `power` passes over the
+/// data, and one more for |A'|^2 (every value squared). Each position's total comes from the
+/// first pass, a column of ones beside the random start. `what` and `at` are for the progress
+/// shown.
+fn range(t: &Table, l: usize, poisson: bool, power: usize, stop: &Stop, what: &str, at: (f32, f32)) -> Result<Range, String> {
+    let (n, p) = (t.n, t.p());
+    let steps = (3 + 2 * power) as f32;
+    let report = |s: usize| super::report(at.0 + (at.1 - at.0) * s as f32 / steps, what);
+    let stopped = || stop.check().map_err(|_| "stopped".to_string());
+    let cols = poisson.then(|| col_totals(t));
+    let inv = |v: f64| if v > 0.0 { (1.0 / v.sqrt()) as f32 } else { 0.0 };
+    let g = gaussian(7, p * l);
+    let extra = poisson as usize;
+    let x = Mat::<f32>::from_fn(p, l + extra, |j, c| if c < l { g[c * p + j] * cols.as_ref().map_or(1.0, |cc| inv(cc[j])) } else { 1.0 });
+    let y = t.mul(&x);
+    stopped()?;
+    let scale = cols.map(|c| Scale::new(&(0..n).map(|i| y[(i, l)] as f64).collect::<Vec<_>>(), &c));
+    let s = scale.as_ref();
+    let mut y0 = y.subcols(0, l).to_owned();
+    if let Some(s) = s {
+        scale_rows(&mut y0, &s.row);
+    }
+    let mut q = thin_q(&y0);
+    report(1);
+    for pass in 0..power {
+        stopped()?;
+        let z = thin_q(&smul_t(t, s, &q));
+        report(2 + 2 * pass);
+        q = thin_q(&smul(t, s, &z));
+        report(3 + 2 * pass);
+    }
+    stopped()?;
+    let bt = smul_t(t, s, &q);
+    report(2 + 2 * power);
+    // |A'|^2: each pixel's squares, each weighted by its position's 1 / total, and by its own.
+    let w = Mat::<f32>::from_fn(n, 1, |i, _| s.map_or(1.0, |s| s.row[i] * s.row[i]));
+    let sq = t.mul_t_squares(&w);
+    let norm2 = (0..p).map(|j| sq[(j, 0)] as f64 * s.map_or(1.0, |s| s.col[j] as f64 * s.col[j] as f64)).sum::<f64>();
+    // A pass over full-size frames ended part-way gives nothing to use.
+    stopped()?;
+    report(3 + 2 * power);
+    Ok(Range { q, bt, norm2, scale })
 }
 
-/// NMF of the table, A ~ W H with W (positions x k) and H (k x pixels) not negative, by
-/// randomised HALS on the compressed table `q`, `b`, from `w0` and `h0`, for at most `iters`
-/// passes or until the misfit changes by less than 1e-4 of itself. Returns W, H, the misfit as a
-/// share of the table's size, and the passes made.
+/// HALS's step for each row x of a block of W (or H), `m` x `k` by rows: the rows of
+/// `a` - X G, `a` being A' H^T (or W^T A') and G H H^T (or W^T W), k x k by rows, so that each
+/// row's coordinates can be updated one at a time from it (see [`update`]).
+fn gradient(a: &[f32], x: &[f32], g: &[f32], m: usize, k: usize) -> Vec<f32> {
+    let mut out = a.to_vec();
+    matmul(faer::MatMut::from_row_major_slice_mut(&mut out, m, k), Accum::Add, MatRef::from_row_major_slice(x, m, k), MatRef::from_row_major_slice(g, k, k), -1.0, faer::Par::Seq);
+    out
+}
+
+/// HALS's update of one row x of W (or H), one coordinate after another: each the
+/// least-squares best with the others held, `floor` at least, `r` (from [`gradient`]) kept
+/// equal to a - x G as it goes, so each costs k multiply-adds that run side by side (a dot
+/// product of x with a row of G for each, added up one after another, was slower). Going over
+/// the coordinates twice a pass took fewer passes but longer in all.
 ///
-/// A row of W (one scan position) and a column of H (one pixel) each update on their own, so
-/// each half of a pass is one sweep over every core.
+/// Returns the size of the projected gradient before each step, summed: how far from a best
+/// answer the row was (0 at one).
+fn update(x: &mut [f32], r: &mut [f32], g: &[f32], k: usize, floor: f32) -> f64 {
+    let mut off = 0f64;
+    for c in 0..k {
+        // r is minus the gradient; at the floor only a gradient that goes up from it counts.
+        if x[c] > floor || r[c] > 0.0 {
+            off += r[c].abs() as f64;
+        }
+        let d = g[c * k + c];
+        if d <= 0.0 {
+            continue;
+        }
+        let new = (x[c] + r[c] / d).max(floor);
+        let step = new - x[c];
+        if step != 0.0 {
+            x[c] = new;
+            for (rr, gg) in r.iter_mut().zip(&g[c * k..(c + 1) * k]) {
+                *rr -= step * gg;
+            }
+        }
+    }
+    off
+}
+
+/// The NMF start from the SVD (NNDSVDa: Boutsidis and Gallopoulos 2008, as scikit-learn makes
+/// it): each singular pair split into its positive and negative parts, the larger kept; zeros
+/// (and components past the SVD's) filled with `avg`, the data's mean. W positions x k and H
+/// pixels x k, each by rows.
+fn nndsvda(sv: &[f64], left: &Mat<f32>, right: &Mat<f32>, k: usize, avg: f32) -> (Vec<f32>, Vec<f32>) {
+    let (n, p) = (left.nrows(), right.nrows());
+    let mut w = vec![0f32; n * k];
+    let mut h = vec![0f32; p * k];
+    let norm = |it: &mut dyn Iterator<Item = f32>| it.map(|x| x * x).sum::<f32>().sqrt();
+    for c in 0..k.min(sv.len()) {
+        let (u, v) = (left.col(c), right.col(c));
+        let (up, un) = (norm(&mut u.iter().map(|x| x.max(0.0))), norm(&mut u.iter().map(|x| (-x).max(0.0))));
+        let (vp, vn) = (norm(&mut v.iter().map(|x| x.max(0.0))), norm(&mut v.iter().map(|x| (-x).max(0.0))));
+        let sign = if up * vp >= un * vn { 1.0 } else { -1.0 };
+        let (nu, nv) = if sign > 0.0 { (up, vp) } else { (un, vn) };
+        let lbd = (sv[c] as f32 * nu * nv).sqrt();
+        for i in 0..n {
+            w[i * k + c] = lbd * (sign * u[i]).max(0.0) / nu.max(1e-30);
+        }
+        for j in 0..p {
+            h[j * k + c] = lbd * (sign * v[j]).max(0.0) / nv.max(1e-30);
+        }
+    }
+    w.iter_mut().chain(h.iter_mut()).filter(|v| **v == 0.0).for_each(|v| *v = avg);
+    (w, h)
+}
+
+/// NMF of A' ~ Q B (`q` positions x l, `bt` = B^T pixels x l), A' ~ W H with W (positions x k)
+/// and H (k x pixels) not negative, by randomised HALS (hierarchical alternating least squares:
+/// Cichocki and Phan 2009; on compressed data, Erichson, Mendible, Wihlborn and Kutz 2018), from
+/// `w` and `h` (each by rows: a position's k values together, a pixel's together), for at most
+/// `iters` passes or until it is near enough a best answer (see [`NMF_TOL`]). `norm2` is |A'|^2.
+/// Returns the misfit to A' as a share of its size, and the passes made.
+///
+/// Each half of a pass is one sweep over every core, a block of pixels (or positions) each:
+/// its rows of W^T A' (or A' H^T) as one product, its HALS updates, and its share of H H^T and
+/// B H^T (or W^T W and Q^T W) for the other half.
 #[allow(clippy::too_many_arguments)]
-fn nmf(t: &Table, q: &Mat<f32>, b: &Mat<f32>, w0: &Mat<f32>, h0: &Mat<f32>, iters: usize, norm2: Option<f64>, stop: &Stop) -> Result<(Vec<f32>, Vec<f32>, f64, usize), String> {
-    let (n, p) = (t.n, t.cols.len());
-    let k = w0.ncols();
-    let l = q.ncols();
-    // Each product on as many cores as its size is worth (most on one): see `par_for`.
-    let (par_n, par_p) = (par_for(n * l * k), par_for(p * l * k));
-    // Rows of W and columns of H per task in the updates: a few large tasks, not thousands.
-    let (min_n, min_p) = ((n / rayon::current_num_threads().max(1)).max(4096), (p / rayon::current_num_threads().max(1)).max(4096));
+fn hals(q: &Mat<f32>, bt: &Mat<f32>, w: &mut [f32], h: &mut [f32], k: usize, iters: usize, norm2: f64, stop: &Stop) -> Result<(f64, usize), String> {
+    let (n, p, l) = (q.nrows(), bt.nrows(), q.ncols());
+    let threads = rayon::current_num_threads().max(1);
+    let block = |len: usize| len.div_ceil(4 * threads).clamp(256, 4096);
+    let (bn, bp) = (block(n), block(p));
     const EPS: f32 = 1e-12;
-    // W row-major (a scan position's k values together), H column-major (a pixel's together).
-    let mut w: Vec<f32> = (0..n * k).map(|x| w0[(x / k, x % k)]).collect();
-    let mut h: Vec<f32> = (0..k * p).map(|x| h0[(x % k, x / k)]).collect();
-    let norm2 = norm2.unwrap_or_else(|| t.norm2());
-    let mut last = f64::INFINITY;
+    let seq = faer::Par::Seq;
+    // A k x k matrix by rows, from blocks' shares added in 64-bit floats.
+    let add = |parts: &[Vec<f32>], len: usize| -> Vec<f32> { (0..len).map(|t| parts.iter().map(|v| v[t] as f64).sum::<f64>() as f32).collect() };
+    // The W half: with `update`, W's HALS updates against A' H^T = Q (B H^T) (`bht` l x k by
+    // rows) and H H^T; then its share of Q^T W (l x k) and W^T W, and of tr(W^T A' H^T).
+    let w_half = |w: &mut [f32], bht: Option<(&[f32], &[f32])>| -> (Vec<f32>, Vec<f32>, f64, f64) {
+        let parts: Vec<(Vec<f32>, Vec<f32>, f64, f64)> = w
+            .par_chunks_mut(bn * k)
+            .enumerate()
+            .map(|(b, wb)| {
+                let m = wb.len() / k;
+                let qb = q.as_ref().subrows(b * bn, m);
+                let (mut cross, mut off) = (0f64, 0f64);
+                if let Some((bht, hht)) = bht {
+                    let mut aht = vec![0f32; m * k];
+                    matmul(faer::MatMut::from_row_major_slice_mut(&mut aht, m, k), Accum::Replace, qb, MatRef::from_row_major_slice(bht, l, k), 1.0, seq);
+                    let mut g = gradient(&aht, wb, hht, m, k);
+                    for (wi, gi) in wb.chunks_mut(k).zip(g.chunks_exact_mut(k)) {
+                        off += update(wi, gi, hht, k, EPS);
+                    }
+                    cross += wb.iter().zip(&aht).map(|(a, b)| *a as f64 * *b as f64).sum::<f64>();
+                }
+                let wv = MatRef::from_row_major_slice(wb, m, k);
+                let mut wq = vec![0f32; l * k];
+                matmul(faer::MatMut::from_row_major_slice_mut(&mut wq, l, k), Accum::Replace, qb.transpose(), wv, 1.0, seq);
+                let mut wtw = vec![0f32; k * k];
+                matmul(faer::MatMut::from_row_major_slice_mut(&mut wtw, k, k), Accum::Replace, wv.transpose(), wv, 1.0, seq);
+                (wq, wtw, cross, off)
+            })
+            .collect();
+        let (wq, wtw): (Vec<Vec<f32>>, Vec<Vec<f32>>) = parts.iter().map(|(a, b, _, _)| (a.clone(), b.clone())).unzip();
+        (add(&wq, l * k), add(&wtw, k * k), parts.iter().map(|x| x.2).sum(), parts.iter().map(|x| x.3).sum())
+    };
+    let (mut wq, mut wtw, _, _) = w_half(w, None);
+    // |B|^2 = |Q B|^2: A' less what Q B leaves out.
+    let inside: f64 = (0..l).map(|c| bt.col(c).iter().map(|v| *v as f64 * *v as f64).sum::<f64>()).sum();
+    let mut offs: Option<f64> = None;
+    let mut errs: Vec<f64> = Vec::new();
     let (mut misfit, mut passes) = (1.0, 0);
-    let mut wq = Mat::<f32>::zeros(l, k);
-    let mut wta = Mat::<f32>::zeros(k, p);
-    let mut wtw = Mat::<f32>::zeros(k, k);
-    let mut bht = Mat::<f32>::zeros(l, k);
-    let mut hht = Mat::<f32>::zeros(k, k);
-    let mut aht = vec![0f32; n * k];
     for it in 0..iters {
         stop.check().map_err(|_| "stopped".to_string())?;
         super::report(0.8 + 0.2 * it as f32 / iters as f32, &format!("NMF pass {}", it + 1));
         passes = it + 1;
-        let wv = MatRef::from_row_major_slice(&w, n, k);
-        // H: W^T A ~ (Q^T W)^T B, and W^T W.
-        matmul(wq.as_mut(), Accum::Replace, q.transpose(), wv, 1.0, par_n);
-        matmul(wta.as_mut(), Accum::Replace, wq.transpose(), b.as_ref(), 1.0, par_p);
-        matmul(wtw.as_mut(), Accum::Replace, wv.transpose(), wv, 1.0, par_n);
-        let (wta_r, wtw_r) = (&wta, &wtw);
-        h.par_chunks_mut(k).with_min_len(min_p).enumerate().for_each(|(c, hc)| {
-            for j in 0..k {
-                let d = wtw_r[(j, j)].max(EPS);
-                let s: f32 = (0..k).map(|r| wtw_r[(j, r)] * hc[r]).sum();
-                hc[j] = (hc[j] + (wta_r[(j, c)] - s) / d).max(0.0);
-            }
-        });
-        let hv = MatRef::from_column_major_slice(&h, k, p);
-        // W: A H^T ~ Q (B H^T), and H H^T.
-        matmul(bht.as_mut(), Accum::Replace, b.as_ref(), hv.transpose(), 1.0, par_p);
-        matmul(faer::MatMut::from_row_major_slice_mut(&mut aht, n, k), Accum::Replace, q.as_ref(), bht.as_ref(), 1.0, par_n);
-        matmul(hht.as_mut(), Accum::Replace, hv, hv.transpose(), 1.0, par_p);
-        let hht_r = &hht;
-        w.par_chunks_mut(k).zip(aht.par_chunks(k)).with_min_len(min_n).for_each(|(wi, ai)| {
-            for j in 0..k {
-                let d = hht_r[(j, j)].max(EPS);
-                let s: f32 = (0..k).map(|r| wi[r] * hht_r[(r, j)]).sum();
-                wi[j] = (wi[j] + (ai[j] - s) / d).max(EPS);
-            }
-        });
-        // How well it fits: |A|^2 - 2 tr(W^T A H^T) + tr(W^T W H H^T).
-        if it % 5 == 4 || it + 1 == iters {
-            let wv = MatRef::from_row_major_slice(&w, n, k);
-            matmul(wtw.as_mut(), Accum::Replace, wv.transpose(), wv, 1.0, par_n);
-            let cross: f64 = w.par_iter().zip(aht.par_iter()).with_min_len(min_n * k).map(|(a, b)| *a as f64 * *b as f64).sum();
-            let quad: f64 = (0..k).flat_map(|i| (0..k).map(move |j| (i, j))).map(|(i, j)| wtw[(i, j)] as f64 * hht[(i, j)] as f64).sum();
-            let err = (norm2 - 2.0 * cross + quad).max(0.0);
-            misfit = (err / norm2.max(1e-300)).sqrt();
-            if last.is_finite() && (last - err).abs() <= 1e-4 * last {
-                break;
-            }
-            last = err;
+        // H: W^T A' ~ (Q^T W)^T B, and W^T W; then H H^T and B H^T.
+        let (wq_r, wtw_r) = (&wq, &wtw);
+        let parts: Vec<(Vec<f32>, Vec<f32>, f64)> = h
+            .par_chunks_mut(bp * k)
+            .enumerate()
+            .map(|(b, hb)| {
+                let m = hb.len() / k;
+                let btb = bt.as_ref().subrows(b * bp, m);
+                let mut wta = vec![0f32; m * k];
+                matmul(faer::MatMut::from_row_major_slice_mut(&mut wta, m, k), Accum::Replace, btb, MatRef::from_row_major_slice(wq_r, l, k), 1.0, seq);
+                let mut g = gradient(&wta, hb, wtw_r, m, k);
+                let mut off = 0f64;
+                for (hc, gc) in hb.chunks_mut(k).zip(g.chunks_exact_mut(k)) {
+                    off += update(hc, gc, wtw_r, k, 0.0);
+                }
+                let hv = MatRef::from_row_major_slice(hb, m, k);
+                let mut hht = vec![0f32; k * k];
+                matmul(faer::MatMut::from_row_major_slice_mut(&mut hht, k, k), Accum::Replace, hv.transpose(), hv, 1.0, seq);
+                let mut bht = vec![0f32; l * k];
+                matmul(faer::MatMut::from_row_major_slice_mut(&mut bht, l, k), Accum::Replace, btb.transpose(), hv, 1.0, seq);
+                (hht, bht, off)
+            })
+            .collect();
+        let off_h: f64 = parts.iter().map(|x| x.2).sum();
+        let (hhts, bhts): (Vec<Vec<f32>>, Vec<Vec<f32>>) = parts.into_iter().map(|(a, b, _)| (a, b)).unzip();
+        let (hht, bht) = (add(&hhts, k * k), add(&bhts, l * k));
+        // W: A' H^T ~ Q (B H^T), and H H^T.
+        let (wq2, wtw2, cross, off_w) = w_half(w, Some((&bht, &hht)));
+        (wq, wtw) = (wq2, wtw2);
+        // How well it fits: |A'|^2 - 2 tr(W^T A' H^T) + tr(W^T W H H^T).
+        let quad: f64 = wtw.iter().zip(&hht).map(|(a, b)| *a as f64 * *b as f64).sum();
+        let err = (inside - 2.0 * cross + quad).max(0.0);
+        misfit = ((norm2 - inside + err).max(0.0) / norm2.max(1e-300)).sqrt();
+        // How far from a best answer, as a share of how far the start was.
+        let off = off_h + off_w;
+        let first = *offs.get_or_insert(off);
+        errs.push(norm2 - inside + err);
+        if times() {
+            eprintln!("    pass {}: misfit {misfit:.6}, to Q B {:.6}, gradient {:.2e}", it + 1, (err / inside.max(1e-300)).sqrt(), off / first.max(1e-300));
         }
-    }
-    Ok((w, h, misfit, passes))
-}
-
-/// The NMF start from PCA components (NNDSVDa, Boutsidis and Gallopoulos 2008): each component
-/// split into its positive and negative parts, the larger kept; zeros filled with the mean.
-fn nndsvda(t: &Table, comps: &Mat<f32>, scores: &Mat<f32>, mean: &[f32], k: usize, totals: Option<&[f32]>) -> (Mat<f32>, Mat<f32>) {
-    let (n, p) = (t.n, t.cols.len());
-    // The table's average from the mean pattern (another pass over the table would cost seconds).
-    let avg = (mean.iter().map(|v| *v as f64).sum::<f64>() / p.max(1) as f64) as f32;
-    let mut w = Mat::<f32>::zeros(n, k);
-    let mut h = Mat::<f32>::zeros(k, p);
-    // The first: the mean pattern, everywhere at its own strength.
-    let msum: f32 = mean.iter().map(|v| v.max(0.0)).sum::<f32>().max(1e-12);
-    for j in 0..p {
-        h[(0, j)] = mean[j].max(0.0) / msum.sqrt();
-    }
-    // Each scan position's total: the table times a column of ones (reading across its columns
-    // would jump through memory).
-    let rows = match totals {
-        Some(r) => Mat::<f32>::from_fn(n, 1, |i, _| r[i]),
-        None => t.mul(&Mat::<f32>::from_fn(p, 1, |_, _| 1.0)),
-    };
-    for i in 0..n {
-        w[(i, 0)] = (rows[(i, 0)] / msum.sqrt()).max(0.0);
-    }
-    for c in 1..k {
-        let pc = c - 1;
-        if pc >= comps.ncols() {
+        let level = it >= 10 && (errs[it - 10] - errs[it]).abs() <= NMF_LEVEL * errs[it];
+        if off <= NMF_TOL * first || off <= NMF_NEAR * first && level {
             break;
         }
-        let (u, v) = (scores.col(pc), comps.col(pc));
-        let norm = |it: &mut dyn Iterator<Item = f32>| it.map(|x| x * x).sum::<f32>().sqrt();
-        let (up, un) = (norm(&mut u.iter().map(|x| x.max(0.0))), norm(&mut u.iter().map(|x| (-x).max(0.0))));
-        let (vp, vn) = (norm(&mut v.iter().map(|x| x.max(0.0))), norm(&mut v.iter().map(|x| (-x).max(0.0))));
-        let sign = if up * vp >= un * vn { 1.0 } else { -1.0 };
-        let s = (up * vp).max(un * vn).sqrt().max(1e-12);
-        let (nu, nv) = (if sign > 0.0 { up } else { un }.max(1e-12), if sign > 0.0 { vp } else { vn }.max(1e-12));
-        for i in 0..n {
-            w[(i, c)] = (sign * u[i]).max(0.0) / nu * s;
-        }
-        for j in 0..p {
-            h[(c, j)] = (sign * v[j]).max(0.0) / nv * s;
-        }
     }
-    for i in 0..n {
-        for c in 0..k {
-            if w[(i, c)] == 0.0 {
-                w[(i, c)] = avg / 100.0;
-            }
-        }
-    }
-    for c in 0..k {
-        for j in 0..p {
-            if h[(c, j)] == 0.0 {
-                h[(c, j)] = avg / 100.0;
-            }
-        }
-    }
-    (w, h)
+    Ok((misfit, passes))
 }
 
 /// The held data as the matrix PCA and NMF work on, made once for any number of runs.
@@ -1513,16 +1735,22 @@ pub fn reduce(held: &Arc<Held>, method: Method, k: usize, mask: Option<&[bool]>,
     Ok(r)
 }
 
-/// `k` components of prepared data by `method`.
+/// `k` components of prepared data by `method`: NMF of the Poisson-scaled data, PCA of the data
+/// as it is (see [`run_with`]).
 pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Reduced, String> {
+    run_with(prep, method, k, method == Method::Nmf, stop)
+}
+
+/// `k` components of prepared data by `method`, of the Poisson-scaled data if `poisson` (see
+/// [`Scale`]): the maps and patterns are in counts again, scaled back. PCA of scaled data is not
+/// centred (as HyperSpy's): its mean pattern is 0, and its first component is the data's
+/// average.
+pub fn run_with(prep: &Prepared, method: Method, k: usize, poisson: bool, stop: &Stop) -> Result<Reduced, String> {
     let t0 = std::time::Instant::now();
     let k = k.max(1);
     let own = prep.t.for_run(stop);
     let t = own.as_ref().unwrap_or(&prep.t);
     let (n, p) = (t.n, t.cols.len());
-    // NMF's components beyond the first start from the PCA's, so it needs as many.
-    let pc = pca(t, k, stop)?;
-    let (comps, scores, share, mean) = (&pc.comps, &pc.scores, pc.share.clone(), &pc.mean);
     let unpack = |v: &mut dyn Iterator<Item = f32>| -> Vec<f32> {
         let mut out = vec![0f32; t.det[0] * t.det[1]];
         for (c, x) in t.cols.iter().zip(v) {
@@ -1530,20 +1758,47 @@ pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Red
         }
         out
     };
+    let mut tl = std::time::Instant::now();
     let mut nmf_passes = 0;
-    let pca_mean = (method == Method::Pca).then(|| unpack(&mut mean.iter().copied()));
-    let (patterns, maps, weight, misfit) = match method {
-        Method::Pca => {
-            let patterns = (0..comps.ncols()).map(|c| unpack(&mut comps.col(c).iter().copied())).collect();
-            let maps = (0..scores.ncols()).map(|c| scores.col(c).iter().copied().collect()).collect();
-            (patterns, maps, share, None)
+    let (patterns, maps, weight, misfit, mean) = match (method, poisson) {
+        (Method::Pca, false) => {
+            let pc = pca(t, k, stop)?;
+            lap("PCA", &mut tl);
+            let patterns = (0..pc.comps.ncols()).map(|c| unpack(&mut pc.comps.col(c).iter().copied())).collect();
+            let maps = (0..pc.scores.ncols()).map(|c| pc.scores.col(c).iter().copied().collect()).collect();
+            (patterns, maps, pc.share, None, Some(unpack(&mut pc.mean.iter().copied())))
         }
-        Method::Nmf => {
-            super::report(0.75, "NMF");
-            let (q, b, sums) = compress(t, &pc.q);
-            let (w0, h0) = nndsvda(t, comps, scores, mean, k, sums.as_ref().map(|s| s.0.as_slice()));
-            let (w, h, misfit, passes) = nmf(t, &q, &b, &w0, &h0, 300, sums.as_ref().map(|s| s.1), stop)?;
+        (Method::Pca, true) => {
+            let l = (k + 10).min(p).min(n).max(1);
+            let r = range(t, l, true, 2, stop, "PCA", (0.05, 0.9))?;
+            let Svd { sv, right, left } = svd_of(&r.q, &r.bt, k)?;
+            let s = r.scale.as_ref().expect("scaled");
+            let patterns = (0..sv.len()).map(|c| unpack(&mut right.col(c).iter().zip(&s.col_back).map(|(v, b)| v * b))).collect();
+            let maps = (0..sv.len()).map(|c| left.col(c).iter().zip(&s.row_back).map(|(v, b)| v * sv[c] as f32 * b).collect()).collect();
+            let share = sv.iter().map(|v| v * v / r.norm2.max(1e-300)).collect();
+            (patterns, maps, share, None, Some(vec![0.0; t.det[0] * t.det[1]]))
+        }
+        (Method::Nmf, _) => {
+            // l a whole number of the card's widths (8) with the column of ones beside it.
+            let l = ((k + 11).next_multiple_of(8) - 1).min(p).min(n).max(1);
+            let r = range(t, l, poisson, 1, stop, "NMF", (0.05, 0.75))?;
+            lap("range", &mut tl);
+            let Svd { sv, right, left } = svd_of(&r.q, &r.bt, k)?;
+            // The data's mean: 1^T Q B 1 / (n p).
+            let qs: Vec<f64> = (0..l).map(|c| r.q.col(c).iter().map(|v| *v as f64).sum()).collect();
+            let bs: Vec<f64> = (0..l).map(|c| r.bt.col(c).iter().map(|v| *v as f64).sum()).collect();
+            let avg = (qs.iter().zip(&bs).map(|(a, b)| a * b).sum::<f64>() / (n * p) as f64).max(0.0) as f32;
+            let (mut w, mut h) = nndsvda(&sv, &left, &right, k, avg);
+            lap("start", &mut tl);
+            let (misfit, passes) = hals(&r.q, &r.bt, &mut w, &mut h, k, 300, r.norm2, stop)?;
+            lap(&format!("HALS, {passes} passes"), &mut tl);
             nmf_passes = passes;
+            // Scaled back to counts: each position's values times sqrt of its total, each pixel's
+            // times sqrt of its.
+            if let Some(s) = &r.scale {
+                w.par_chunks_mut(k).zip(&s.row_back).for_each(|(wi, b)| wi.iter_mut().for_each(|v| *v *= b));
+                h.par_chunks_mut(k).zip(&s.col_back).for_each(|(hj, b)| hj.iter_mut().for_each(|v| *v *= b));
+            }
             // Each component's patterns summing to 1, its map carrying the counts.
             let mut patterns = Vec::with_capacity(k);
             let mut maps = Vec::with_capacity(k);
@@ -1557,15 +1812,26 @@ pub fn run(prep: &Prepared, method: Method, k: usize, stop: &Stop) -> Result<Red
             }
             let total: f64 = weight.iter().sum::<f64>().max(1e-300);
             let weight = weight.iter().map(|v| v / total).collect();
-            (patterns, maps, weight, Some(misfit))
+            (patterns, maps, weight, Some(misfit), None)
         }
     };
-    Ok(Reduced { id: crate::ResultId::fresh(), method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean: pca_mean, on: match t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)) {
+    Ok(Reduced { id: crate::ResultId::fresh(), method, scan: prep.scan, det: t.det, bin: t.bin, patterns, maps, weight, misfit, passes: nmf_passes, mean, on: match t.card_name.clone().filter(|_| !t.off_card.load(Ordering::Relaxed)) {
         Some(name) if t.card_cols < p => format!("{name} and the processor"),
         Some(name) => name,
         None => "processor".into(),
     }, secs: t0.elapsed().as_secs_f64() })
 }
+
+/// NMF stops when the projected gradient (how far W and H are from a best answer, the size of
+/// each value's step) has fallen to this share of the start's, as scikit-learn's does...
+const NMF_TOL: f64 = 1e-4;
+/// ... or to this share, with the misfit changed by less than `NMF_LEVEL` of itself in the last
+/// 10 passes. At full size most of the data is noise that no components fit: there the gradient
+/// went on falling slowly (to 5e-3 in 300 passes) for no change in the misfit to speak of.
+/// Against HyperSpy's NMF (scikit-learn's, Poisson-scaled) on a 64 x 64 scan binned to 128 x 128
+/// patterns, 4 to 12 components, the misfit came within 0.1 % of HyperSpy's.
+const NMF_NEAR: f64 = 1e-2;
+const NMF_LEVEL: f64 = 1e-5;
 
 #[cfg(test)]
 mod tests {
@@ -1573,6 +1839,12 @@ mod tests {
 
     /// Held data made of two patterns mixed in two maps, with a little noise: a disc and a ring.
     fn two_parts() -> Held {
+        two_parts_with(0.05, 0.3)
+    }
+
+    /// [`two_parts`] with noise of `noise` (as a share of the brightest value, 10), the disc's
+    /// map rising from `floor` to 1 across the scan.
+    fn two_parts_with(noise: f32, floor: f32) -> Held {
         let (scan, det) = ([24, 30], [16, 16]);
         let n = scan[0] * scan[1];
         let disc: Vec<f32> = (0..256).map(|i| if ((i % 16) as f32 - 7.5).hypot((i / 16) as f32 - 7.5) < 3.0 { 10.0 } else { 0.0 }).collect();
@@ -1586,7 +1858,7 @@ mod tests {
             let (y, x) = (i / scan[1], i % scan[1]);
             let (a, b) = (x as f32 / 29.0, y as f32 / 23.0);
             for p in 0..256 {
-                data[p * n + i] = (a * disc[p] + (1.0 - a) * 0.3 * disc[p] + b * ring[p] + 0.05 * g[p * n + i]).max(0.0);
+                data[p * n + i] = (a * disc[p] + (1.0 - a) * floor * disc[p] + b * ring[p] + noise * g[p * n + i]).max(0.0);
             }
         }
         Held::from_f32(scan, det, data)
@@ -1641,7 +1913,21 @@ mod tests {
         assert!(pca.weight[0] + pca.weight[1] > 0.98, "{:?}", pca.weight);
         assert!(pca.weight[2] < 0.01);
         let nmf = reduce(&h, Method::Nmf, 2, None, &Stop::never()).unwrap();
-        assert!(nmf.misfit.unwrap() < 0.05, "{:?}", nmf.misfit);
+        // Poisson-scaled, the noise alone in the pixels off the disc and ring counts for much.
+        assert!(nmf.misfit.unwrap() < 0.2, "{:?}", nmf.misfit);
+        assert!(nmf.maps.iter().chain(&nmf.patterns).flatten().all(|v| *v >= 0.0));
+        // In counts it fits within the noise.
+        let (n, p) = (24 * 30, 256);
+        let (mut err, mut size) = (0f64, 0f64);
+        for i in 0..n {
+            let a = h.pattern(i / 30, i % 30);
+            for j in 0..p {
+                let fit: f32 = (0..2).map(|c| nmf.maps[c][i] * nmf.patterns[c][j]).sum();
+                err += ((a[j] - fit) as f64).powi(2);
+                size += (a[j] as f64).powi(2);
+            }
+        }
+        assert!((err / size).sqrt() < 0.05, "{}", (err / size).sqrt());
         // One component is the ring: its pattern is on the ring and its map rises down the scan.
         let ring_px = 16 * 8 + 14; // row 8, column 14: on the ring
         let disc_px = 16 * 8 + 8;
@@ -1771,5 +2057,113 @@ mod tests {
         for (u, v) in c.share.iter().zip(&b.share) {
             assert!((u - v).abs() < 1e-4, "{:?} {:?}", c.share, b.share);
         }
+    }
+
+    /// The table of held data, on the card if `card` (and there is one).
+    fn prepared(h: &Arc<Held>, card: bool) -> Prepared {
+        let mut t = table(h, 1, None, &Stop::never()).unwrap();
+        if card {
+            t.send_to_card(&Stop::never()).unwrap();
+        }
+        Prepared { t, scan: h.scan, secs: 0.0, card_secs: 0.0, from: (std::sync::Weak::new(), 1, None) }
+    }
+
+    #[test]
+    fn poisson_scaling_matches_the_scaled_table_made_in_full() {
+        // 50 positions x 30 pixels of counts of rank 11 at most (each a function of 7 i + 13 j
+        // modulo 11), with a position and a pixel all 0.
+        let (n, p) = (50, 30);
+        let v: Vec<f32> = (0..n * p).map(|t| {
+            let (j, i) = (t / n, t % n);
+            if i == 7 || j == 4 { 0.0 } else { ((i * 7 + j * 13) % 11) as f32 }
+        }).collect();
+        let rows: Vec<f64> = (0..n).map(|i| (0..p).map(|j| v[j * n + i] as f64).sum()).collect();
+        let cols: Vec<f64> = (0..p).map(|j| (0..n).map(|i| v[j * n + i] as f64).sum()).collect();
+        let scaled = |i: usize, j: usize| if rows[i] > 0.0 && cols[j] > 0.0 { v[j * n + i] as f64 / (rows[i] * cols[j]).sqrt() } else { 0.0 };
+        let norm2: f64 = (0..n).flat_map(|i| (0..p).map(move |j| (i, j))).map(|(i, j)| scaled(i, j).powi(2)).sum();
+        let h = Arc::new(Held::from_f32([5, 10], [5, 6], v.clone()));
+        for card in [false, true] {
+            let prep = prepared(&h, card);
+            let r = range(&prep.t, 12, true, 1, &Stop::never(), "test", (0.0, 1.0)).unwrap();
+            let s = r.scale.as_ref().unwrap();
+            for i in 0..n {
+                let want = if rows[i] > 0.0 { 1.0 / rows[i].sqrt() } else { 0.0 };
+                assert!((s.row[i] as f64 - want).abs() < 1e-5 * want.max(1e-3), "position {i}: {} against {want}", s.row[i]);
+                assert!((s.row_back[i] as f64 - rows[i].sqrt()).abs() < 1e-4 * rows[i].sqrt().max(1.0));
+            }
+            for j in 0..p {
+                let want = if cols[j] > 0.0 { 1.0 / cols[j].sqrt() } else { 0.0 };
+                assert!((s.col[j] as f64 - want).abs() < 1e-5 * want.max(1e-3), "pixel {j}: {} against {want}", s.col[j]);
+            }
+            assert!((r.norm2 - norm2).abs() < 1e-4 * norm2, "|A'|^2 {} against {norm2}", r.norm2);
+            // The scaled products, and Q B is the scaled table (its rank is under 12).
+            let x = Mat::<f32>::from_fn(p, 3, |j, c| ((j * 5 + c * 3) % 7) as f32 - 3.0);
+            let y = smul(&prep.t, Some(s), &x);
+            for i in 0..n {
+                for c in 0..3 {
+                    let want: f64 = (0..p).map(|j| scaled(i, j) * x[(j, c)] as f64).sum();
+                    assert!((y[(i, c)] as f64 - want).abs() < 1e-4, "A' x ({i}, {c}): {} against {want}", y[(i, c)]);
+                }
+            }
+            let mut err = 0f64;
+            for i in 0..n {
+                for j in 0..p {
+                    let qb: f64 = (0..12).map(|c| r.q[(i, c)] as f64 * r.bt[(j, c)] as f64).sum();
+                    err += (qb - scaled(i, j)).powi(2);
+                }
+            }
+            assert!(err.sqrt() < 1e-4 * norm2.sqrt(), "Q B against A': {} of {}", err.sqrt(), norm2.sqrt());
+        }
+    }
+
+    #[test]
+    fn nmf_finds_the_parts_of_data_made_of_them() {
+        // Without noise the data is two patterns times two maps: NMF finds those maps, and fits
+        // the data all but exactly, on the card and on the processor alike. (Each map 0 at one
+        // edge of the scan, so that these are the only parts that fit: with the disc's map at
+        // least 0.3, the disc's component could take a share of the ring's map and the ring's
+        // pattern a share of the disc.)
+        let h = Arc::new(two_parts_with(0.0, 0.0));
+        let (n, scan_w) = (24 * 30, 30);
+        let disc_map: Vec<f32> = (0..n).map(|i| (i % scan_w) as f32 / 29.0).collect();
+        let ring_map: Vec<f32> = (0..n).map(|i| (i / scan_w) as f32 / 23.0).collect();
+        let corr = |a: &[f32], b: &[f32]| {
+            let (ma, mb) = (a.iter().sum::<f32>() / a.len() as f32, b.iter().sum::<f32>() / b.len() as f32);
+            let ab: f32 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+            ab / (a.iter().map(|x| (x - ma).powi(2)).sum::<f32>() * b.iter().map(|y| (y - mb).powi(2)).sum::<f32>()).sqrt()
+        };
+        let mut got = Vec::new();
+        for card in [false, true] {
+            let r = run(&prepared(&h, card), Method::Nmf, 2, &Stop::never()).unwrap();
+            assert!(r.misfit.unwrap() < 0.01, "{card}: misfit {:?}", r.misfit);
+            assert!(r.maps.iter().chain(&r.patterns).flatten().all(|v| *v >= 0.0));
+            let best = |want: &[f32]| r.maps.iter().map(|m| corr(m, want)).fold(f32::MIN, f32::max);
+            assert!(best(&disc_map) > 0.999 && best(&ring_map) > 0.999, "{card}: {} {}", best(&disc_map), best(&ring_map));
+            // Each pattern sums to 1; the maps carry the counts.
+            assert!(r.patterns.iter().all(|p| (p.iter().sum::<f32>() - 1.0).abs() < 1e-4));
+            got.push(r);
+        }
+        assert!((got[0].misfit.unwrap() - got[1].misfit.unwrap()).abs() < 1e-3);
+        // Noisy, the card and the processor still agree.
+        let h = Arc::new(two_parts());
+        let (a, b) = (run(&prepared(&h, false), Method::Nmf, 3, &Stop::never()).unwrap(), run(&prepared(&h, true), Method::Nmf, 3, &Stop::never()).unwrap());
+        assert!((a.misfit.unwrap() - b.misfit.unwrap()).abs() < 1e-3 * a.misfit.unwrap(), "{:?} {:?}", a.misfit, b.misfit);
+        for pa in &a.patterns {
+            assert!(b.patterns.iter().map(|pb| corr(pa, pb)).fold(f32::MIN, f32::max) > 0.99);
+        }
+    }
+
+    #[test]
+    fn pca_of_poisson_scaled_data_rebuilds_the_data() {
+        // Not centred: the components with the rest of the data's variance in them rebuild it.
+        let h = Arc::new(two_parts());
+        let r = run_with(&prepared(&h, true), Method::Pca, 4, true, &Stop::never()).unwrap();
+        assert!(r.mean.as_ref().unwrap().iter().all(|v| *v == 0.0));
+        // Two parts: two components hold nearly all of the scaled data.
+        assert!(r.weight[0] + r.weight[1] > 0.95 && r.weight.iter().sum::<f64>() <= 1.0 + 1e-6, "{:?}", r.weight);
+        let rb = r.rebuilt(4);
+        let (a, b) = (h.pattern(5, 7), rb.pattern(5, 7));
+        let err: f32 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.iter().sum::<f32>();
+        assert!(err < 0.05, "{err}");
     }
 }
