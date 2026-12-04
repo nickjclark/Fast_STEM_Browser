@@ -89,9 +89,8 @@ struct App {
     /// The file browser: the folder open, its files, their small pictures and the selection.
     browser: browse::Browser,
     prefs: prefs::Prefs,
-    batch: out::batch::Batch,
-    figure: out::figure::Figure,
-    video_out: out::video_out::VideoOut,
+    /// Saving and exporting: Save, Batch, figures, videos and tables.
+    out: out::Out,
 
     // selection and view
     channel: usize,
@@ -112,8 +111,6 @@ struct App {
     undone: Option<(String, Instant)>,
     /// Save filters… and Load filters….
     filters_io: filters_file::FiltersIo,
-    /// A table being saved as CSV.
-    csv_jobs: Vec<out::csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd::FourDUi,
     spec: spectrum::SpecUi,
@@ -165,7 +162,6 @@ struct App {
     arrow_areas: Vec<([f32; 4], ArrowsOn)>,
     /// An arrow key was held on a setting in the canvas window in its last frame.
     window_keys_held: bool,
-    save: out::save_ui::SavePanel,
 }
 
 /// The channel to show on selecting a file: the one on screen if this is the same file, as after
@@ -200,9 +196,7 @@ impl App {
             loader,
             browser,
             prefs,
-            batch: Default::default(),
-            figure: Default::default(),
-            video_out: Default::default(),
+            out: Default::default(),
             channel: 0,
             shown: None,
             pending: None,
@@ -215,7 +209,6 @@ impl App {
             history: Default::default(),
             undone: None,
             filters_io: Default::default(),
-            csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
             plot: Default::default(),
@@ -247,7 +240,6 @@ impl App {
             arrows: ArrowsOn::Images,
             arrow_areas: Vec::new(),
             window_keys_held: false,
-            save: Default::default(),
             args,
         };
         app.apply_saved();
@@ -835,7 +827,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        self.save.stop_for_exit();
+        self.out.save.stop_for_exit();
         self.prefs_exit();
     }
 

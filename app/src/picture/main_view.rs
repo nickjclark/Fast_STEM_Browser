@@ -598,11 +598,11 @@ impl App {
                     ui.close();
                 }
                 if ui.button("Copy image").clicked() {
-                    self.save.ask(crate::out::pane_export::Wanted::CopyImage);
+                    self.out.save.ask(crate::out::pane_export::Wanted::CopyImage);
                     ui.close();
                 }
                 if ui.button("Copy all panels").clicked() {
-                    self.save.ask(crate::out::pane_export::Wanted::CopyAll);
+                    self.out.save.ask(crate::out::pane_export::Wanted::CopyAll);
                     ui.close();
                 }
             });

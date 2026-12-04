@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use fsb_engine::task::{Poll, Task};
 
-use crate::App;
+use crate::out::glue::ExportSource;
 
 /// A table as CSV: a header row, then the rows; fields with a comma or quote are quoted. It
 /// starts with the UTF-8 mark, without which Excel shows "°" as "Â°".
@@ -27,16 +27,22 @@ pub(crate) fn csv(header: &[&str], rows: &[Vec<String>]) -> String {
 /// `None` when no file was chosen.
 pub(crate) type CsvJob = Task<Option<Result<PathBuf, String>>>;
 
-impl App {
+/// The tables being saved.
+#[derive(Default)]
+pub(crate) struct Csv {
+    jobs: Vec<CsvJob>,
+}
+
+impl Csv {
     /// Ask where to save `text`, offering `<image name>_<what>.csv` beside the image, and save it
     /// there in the background.
-    pub(crate) fn save_csv(&mut self, what: &str, text: String) {
-        let stem = self.shown.as_ref().and_then(|s| s.path.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "table".into());
+    pub(crate) fn save(&mut self, what: &str, text: String, src: &ExportSource) {
+        let stem = src.shown.and_then(|s| s.path.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "table".into());
         let mut d = rfd::AsyncFileDialog::new().set_file_name(format!("{stem}_{what}.csv")).add_filter("CSV", &["csv"]);
-        if let Some(dir) = self.shown.as_ref().and_then(|s| s.path.parent().map(|p| p.to_path_buf())) {
+        if let Some(dir) = src.shown.and_then(|s| s.path.parent().map(|p| p.to_path_buf())) {
             d = d.set_directory(dir);
         }
-        let task = crate::jobs::ask_then(&self.ctx, d.save_file(), move |path, _| {
+        let task = crate::jobs::ask_then(src.ctx, d.save_file(), move |path, _| {
             let path = path?;
             // The dialog asked about replacing.
             let r = fsb_save::safe::write_atomic(&path, fsb_save::IfExists::Replace, |w| {
@@ -46,14 +52,12 @@ impl App {
             .map_err(|e| e.to_string());
             Some(r)
         });
-        self.csv_jobs.push(task);
+        self.jobs.push(task);
     }
 
-    /// Once a frame: say how each CSV save went, a failure as an error.
-    pub(crate) fn csv_step(&mut self) {
-        for (text, failed) in finished(&mut self.csv_jobs) {
-            self.save.message = Some((text, failed, std::time::Instant::now()));
-        }
+    /// What the saves that have ended say, and whether each failed.
+    pub(crate) fn finished(&mut self) -> Vec<(String, bool)> {
+        finished(&mut self.jobs)
     }
 }
 
