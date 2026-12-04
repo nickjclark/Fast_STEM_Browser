@@ -19,9 +19,10 @@ pub struct VirtualDetector;
 impl VirtualDetector {
     pub const SCAN: &'static str = "scan";
     pub const IMAGE: &'static str = "image";
-    /// The places of its settings.
-    pub const DETECTOR: usize = 0;
-    pub const SHAPE: usize = 1;
+    /// The places of its settings. Outside the engine they are read and written through `choice`,
+    /// `points`, `set_choice` and `set_shape`.
+    pub(crate) const DETECTOR: usize = 0;
+    pub(crate) const SHAPE: usize = 1;
     /// What the Detector setting offers, in order.
     pub const DETECTORS: &'static [&'static str] = &["Sum", "BF", "ABF", "ADF", "HAADF", "Disc", "Ring", "Rectangle", "Polygon"];
     const DISC: usize = 5;
@@ -85,6 +86,24 @@ impl VirtualDetector {
             Some(Value::Weights(w)) => w,
             _ => &[],
         }
+    }
+
+    /// Sets the Detector choice: Sum or a ready-made one, with no drawn shape.
+    pub fn set_choice(v: &mut Params, choice: usize) {
+        v[Self::DETECTOR] = Value::Choice(choice);
+        v[Self::SHAPE] = Value::Weights(Vec::new());
+    }
+
+    /// Sets the settings to hold a drawn detector. Whether they changed.
+    pub fn set_shape(v: &mut Params, shape: &DetShape) -> bool {
+        let (choice, pts) = Self::settings_of(shape);
+        let (kind, points) = (Value::Choice(choice), Value::Weights(pts));
+        if v[Self::DETECTOR] == kind && v[Self::SHAPE] == points {
+            return false;
+        }
+        v[Self::DETECTOR] = kind;
+        v[Self::SHAPE] = points;
+        true
     }
 
     /// The detector on the patterns of `held` (its mean pattern places a preset), or None for
@@ -445,7 +464,15 @@ mod tests {
             let (choice, pts) = VirtualDetector::settings_of(&shape);
             assert_eq!(VirtualDetector::drawn(choice, &pts), Some(shape.clone()));
             assert_eq!(VirtualDetector::DETECTORS[choice], shape.name());
+            let mut v = settings(0, &[]);
+            assert!(VirtualDetector::set_shape(&mut v, &shape));
+            assert_eq!((VirtualDetector::choice(&v), VirtualDetector::points(&v)), (choice, pts.as_slice()));
+            assert!(!VirtualDetector::set_shape(&mut v, &shape), "the same shape again is no change");
         }
+        // A ready-made one leaves no drawn shape.
+        let mut v = settings(5, &[8.0, 8.0, 3.0]);
+        VirtualDetector::set_choice(&mut v, 3);
+        assert_eq!((VirtualDetector::choice(&v), VirtualDetector::points(&v)), (3, &[][..]));
         // Carried: a preset stays; a drawn detector that lies on the patterns stays, else Sum.
         let mut to = settings(2, &[]);
         assert!(!b.carry(&settings(2, &[]), &mut to, &feed(None)));

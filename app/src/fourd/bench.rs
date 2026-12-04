@@ -66,14 +66,9 @@ impl App {
         let Some((id, mut params)) = self.layers.detector_in_hand(file, &view) else { return };
         match shape {
             Some(s) => {
-                let (choice, pts) = VirtualDetector::settings_of(&s);
-                params[VirtualDetector::DETECTOR] = Value::Choice(choice);
-                params[VirtualDetector::SHAPE] = Value::Weights(pts);
+                VirtualDetector::set_shape(&mut params, &s);
             }
-            None => {
-                params[VirtualDetector::DETECTOR] = Value::Choice(preset);
-                params[VirtualDetector::SHAPE] = Value::Weights(Vec::new());
-            }
+            None => VirtualDetector::set_choice(&mut params, preset),
         }
         self.layers.set_box(file, id.0, params);
         self.layers.link.pane_changed(false, false);

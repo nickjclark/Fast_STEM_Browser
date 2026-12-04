@@ -4,7 +4,6 @@
 use eframe::egui::{self, RichText};
 use fsb_engine::fourd::boxes::VirtualDetector;
 use fsb_engine::graph::BoxId;
-use fsb_engine::filters::Value;
 
 use super::around::{Around, Event};
 use super::{FourDUi, NewDet};
@@ -72,8 +71,7 @@ impl FourDUi {
             }
         }
         if let Some(i) = set {
-            params[VirtualDetector::DETECTOR] = Value::Choice(i);
-            params[VirtualDetector::SHAPE] = Value::Weights(Vec::new());
+            VirtualDetector::set_choice(&mut params, i);
             self.tool = None;
             self.poly = None;
             self.tell(Event::SetBox(file, id.0, params));

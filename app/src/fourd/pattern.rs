@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use fsb_engine::fourd::boxes::VirtualDetector;
 use fsb_engine::fourd::profile::{self, PatternPolar};
 use fsb_engine::graph::{BoxId, Scan};
-use fsb_engine::filters::{Params, Value};
+use fsb_engine::filters::Params;
 use fsb_engine::task::{Poll, Task};
 
 use super::detectors::{COLOURS, Det, DetShape, GRAB, NewDet, Part, RegionKind, det_at, drawn, pattern_cells};
@@ -346,11 +346,7 @@ impl FourDUi {
         // The change is made to the box's settings: the picture follows through the engine, and a
         // drag is one step of Undo.
         if let (Some(shape), Some((id, mut params))) = (change, hand) {
-            let (choice, pts) = VirtualDetector::settings_of(&shape);
-            let (kind, points) = (Value::Choice(choice), Value::Weights(pts));
-            if params[VirtualDetector::DETECTOR] != kind || params[VirtualDetector::SHAPE] != points {
-                params[VirtualDetector::DETECTOR] = kind;
-                params[VirtualDetector::SHAPE] = points;
+            if VirtualDetector::set_shape(&mut params, &shape) {
                 self.tell(Event::SetBox(file, id.0, params));
                 self.tell(Event::PaneChanged { dragging, released });
                 released = false;
