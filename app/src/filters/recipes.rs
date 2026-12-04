@@ -188,6 +188,36 @@ impl LayerPanel {
         Some((print, carried.parked, slow))
     }
 
+    /// Changing channel inside a file whose filters are lines: the line of the channel left is
+    /// copied onto the channel reached ([`Recipe::copy_route`]), unless that has a line of its own.
+    /// A line copied before and left as it was, with nothing run, is replaced. Gives how
+    /// the new line looks and its slow boxes, none if nothing was copied.
+    pub(crate) fn copy_line(&mut self, from: (u64, usize), to: (u64, usize)) -> Option<(u64, Vec<BoxId>)> {
+        let (from_out, to_out) = (self.channel_out(from)?, self.channel_out(to)?);
+        let r = self.recipes.get_mut(&to.0).filter(|r| !r.is_graph())?;
+        let source = r.end_of(&from_out)?.clone();
+        if from == to || r.graph().route(&source).rows.is_empty() {
+            return None;
+        }
+        if let Some(own) = r.end_of(&to_out).cloned() {
+            let mine: Vec<BoxId> = r.graph().route(&own).rows.iter().map(|row| row.node).collect();
+            if !mine.is_empty() {
+                let print = r.graph().fingerprint_of(&own);
+                if self.follow.keeps_line(to, print, mine.iter().any(|b| self.engine.run_status(*b).is_some())) {
+                    return None;
+                }
+                for b in mine {
+                    r.remove(b);
+                }
+            }
+        }
+        let end = r.copy_route(&source, to_out);
+        let print = r.graph().fingerprint_of(&end);
+        let slow = r.graph().route(&end).rows.iter().filter_map(|row| r.graph().node(row.node)).filter(|n| n.on && matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.slow()))).map(|n| n.id).collect();
+        self.dirty = true;
+        Some((print, slow))
+    }
+
     /// The files a graph is worked out on as the window knows them: this file with its channels
     /// (`info`, `frames`) and what else it holds, and each second file the graph reads.
     fn disk_for(&self, file: &FileId, info: &ImageInfo, frames: usize, graph: &Graph) -> OnDisk {
@@ -2233,5 +2263,82 @@ mod tests {
         assert_eq!(crate::filters::saved::filters_from(&j.to_string(), &info, "HAADF", (None, None)).err().unwrap().to_string(), "Saved by a newer version");
         assert_eq!(crate::filters::saved::filters_from("[1, 2", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
         assert_eq!(crate::filters::saved::filters_from("{\"a\": 1}", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
+    }
+
+    fn filters_of(p: &LayerPanel, k: (u64, usize)) -> Vec<&'static str> {
+        p.as_layers(k).iter().map(|l| l.filter.id()).collect()
+    }
+
+    #[test]
+    fn filters_carried_to_another_file_go_to_every_channel_whose_name_matches() {
+        let mut p = panel();
+        let on = |names: &[&str]| ImageInfo { w: 64, h: 48, scale: Some(0.1), unit: "nm".into(), channels: names.iter().map(|c| c.to_string()).collect(), ..Default::default() };
+        let one = on(&["HAADF", "BF"]);
+        p.know_channels(1, &one.channels);
+        p.begin_list((1, 0));
+        p.add_row((1, 0), layer(&p, "gaussian"));
+        p.begin_list((1, 1));
+        p.add_row((1, 1), layer(&p, "median"));
+        assert!(!p.is_graph(1));
+        let to = |key: u64| FileId { key, path: PathBuf::from(format!("{key}.emd")), version: 0 };
+        // Its channels in another order, and one more: each gets the line of the channel of its name.
+        let two = on(&["BF", "HAADF", "DF"]);
+        p.know_channels(2, &two.channels);
+        assert!(p.carry_graph(1, &one, &to(2), &two, 1, &HashSet::new()).is_some());
+        assert_eq!(filters_of(&p, (2, 0)), ["median"]);
+        assert_eq!(filters_of(&p, (2, 1)), ["gaussian"]);
+        assert!(filters_of(&p, (2, 2)).is_empty());
+        // A file with fewer channels gets the line of the one it has.
+        let three = on(&["HAADF"]);
+        p.know_channels(3, &three.channels);
+        assert!(p.carry_graph(1, &one, &to(3), &three, 1, &HashSet::new()).is_some());
+        assert_eq!(filters_of(&p, (3, 0)), ["gaussian"]);
+        // The file left is as it was.
+        assert_eq!(filters_of(&p, (1, 0)), ["gaussian"]);
+        assert_eq!(filters_of(&p, (1, 1)), ["median"]);
+    }
+
+    #[test]
+    fn changing_channel_inside_a_file_copies_the_line_until_the_copy_is_changed_or_run() {
+        let mut p = panel();
+        let info = ImageInfo { w: 64, h: 48, channels: vec!["A".into(), "B".into()], ..Default::default() };
+        p.know_channels(1, &info.channels);
+        p.begin_list((1, 0));
+        let first = p.add_row((1, 0), layer(&p, "gaussian"));
+        let slow = p.add_row((1, 0), layer(&p, "patch_pca"));
+        let copy = |p: &mut LayerPanel| {
+            let (line, slow) = p.copy_line((1, 0), (1, 1))?;
+            p.follow.took_line((1, 1), line, 0, 0, &slow);
+            Some(slow)
+        };
+        let waiting = copy(&mut p).unwrap();
+        assert_eq!(filters_of(&p, (1, 1)), ["gaussian", "patch_pca"]);
+        let ids = |p: &LayerPanel, k| p.as_layers(k).iter().map(|l| l.id).collect::<Vec<u64>>();
+        assert!(ids(&p, (1, 1)).iter().all(|id| ![first, slow].contains(id)), "boxes of its own");
+        assert_eq!(waiting.len(), 1, "the slow box waits");
+        assert_eq!(filters_of(&p, (1, 0)), ["gaussian", "patch_pca"], "the channel left is as it was");
+        // A copy left as it was takes the next setting.
+        let mut v = p.recipe(1).unwrap().graph().node(BoxId(first)).unwrap().v.clone();
+        v[0] = Value::Num(4.0);
+        p.set_box(1, first, v);
+        assert!(copy(&mut p).is_some());
+        let sigma = |p: &LayerPanel| p.as_layers((1, 1))[0].params[0].clone();
+        assert_eq!(sigma(&p), Value::Num(4.0));
+        // Changed by hand, it is the channel's own.
+        let mine = ids(&p, (1, 1))[0];
+        let mut v = p.recipe(1).unwrap().graph().node(BoxId(mine)).unwrap().v.clone();
+        v[0] = Value::Num(9.0);
+        p.set_box(1, mine, v);
+        assert!(copy(&mut p).is_none());
+        assert_eq!(sigma(&p), Value::Num(9.0));
+        // A channel with a line of its own, never copied onto, keeps it.
+        let mut q = panel();
+        q.know_channels(2, &info.channels);
+        q.begin_list((2, 0));
+        q.add_row((2, 0), layer(&q, "gaussian"));
+        q.begin_list((2, 1));
+        let own = q.add_row((2, 1), layer(&q, "median"));
+        assert!(q.copy_line((2, 0), (2, 1)).is_none());
+        assert_eq!(ids(&q, (2, 1)), [own]);
     }
 }

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use fsb_engine::graph::{BoxId, FileId, OnScreen};
 use fsb_engine::layers::video;
-use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Stack, Value};
+use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Value};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Pos2, Rect};
 
@@ -68,8 +68,8 @@ impl App {
     }
 
     /// Once a frame: follow the image shown, send changes to the engine, take in results.
-    /// The file reached looking at images is given the graph of the last image file left with one,
-    /// fitted to it, unless it has filters of its own (`has_own`).
+    /// The file reached looking at images is given the filters of the last image file left with
+    /// any, fitted to it, unless it has filters of its own (`has_own`).
     fn arrive_with(&mut self, s: &Arc<Loaded>, to: (u64, usize), has_own: bool) {
         self.carry_from(s, to, has_own, &None);
     }
@@ -79,7 +79,7 @@ impl App {
         if has_own {
             return;
         }
-        let Some((left, from_info)) = p.follow.source(seen, to).filter(|l| p.is_graph(l.0.0)) else { return };
+        let Some((left, from_info)) = p.follow.source(seen, to).filter(|l| p.has_filters(l.0.0)) else { return };
         let file = FileId { key: s.key, path: s.path.clone(), version: s.version };
         let parked = p.follow.parked_boxes();
         if let Some((print, off, slow)) = p.carry_graph(left.0, &from_info, &file, &ImageInfo::of(s), s.nframes, &parked) {
@@ -137,39 +137,32 @@ impl App {
                 p.know_channels(to.0, &s.meta.channels);
                 p.arrived_at(to);
                 p.queue.set_front(Some(to.0));
-                // Whether a file has a graph is told on leaving, as one can become a graph after
-                // it arrived. Keep filters copies lines onto lines, and a graph onto a file with
-                // no filters of its own.
+                // Whether a file has filters is told on leaving, as one can get them after it
+                // arrived. Keep filters gives a file the filters of the last one, unless it has
+                // filters of its own, and a channel of the same file a copy of the line.
                 let left = p.follow.last_image();
                 // What it was looked at as: its images, or the scan or spectrum image its picture is from.
                 let left_seen = left.and_then(|l| p.lit_output(l));
                 if let Some(left) = left {
-                    let graph = p.is_graph(left.0);
-                    p.follow.mark_graph(left, graph);
+                    let has = p.has_filters(left.0);
+                    p.follow.mark_filters(left, has);
                     p.follow.left_as(left, left_seen.clone());
                 }
-                let to_graph = p.is_graph(to.0);
-                p.follow.mark_graph(to, to_graph);
-                // Keep filters works on lists: it is given the one it copies from and this
-                // image's own, and a copy it makes is put in this image's recipe.
-                let mut lists: HashMap<(u64, usize), Stack> = HashMap::new();
-                for im in left.into_iter().chain([to]) {
-                    if p.has_list(im) && !p.is_graph(im.0) {
-                        lists.insert(im, Stack { layers: p.as_layers(im) });
+                let to_has = p.has_filters(to.0);
+                p.follow.mark_filters(to, to_has);
+                let has_own = p.follow.keeps_own(to, p.recipe(to.0));
+                p.follow.arrive(to, &ImageInfo::of(&s), Instant::now());
+                if let Some(from) = left.filter(|l| l.0 == to.0 && l.1 != to.1 && p.follow.on) {
+                    let before = p.recipe(to.0).map(|r| r.fingerprint());
+                    if let Some((line, slow)) = p.copy_line(from, to) {
+                        let after = p.recipe(to.0).map(|r| r.fingerprint());
+                        p.follow.took_line(to, line, before.unwrap_or(0), after.unwrap_or(0), &slow);
+                        if let Some(r) = p.recipe(to.0) {
+                            self.history.window_changed(to.0, r);
+                        }
                     }
                 }
-                let own = |lists: &HashMap<(u64, usize), Stack>| lists.get(&to).map(|st| st.layers.iter().map(|l| l.id).collect::<Vec<u64>>());
-                let had = own(&lists);
-                let engine = &p.engine;
-                let has_own = p.follow.keeps_own(to, p.recipe(to.0), &lists, &|l| engine.run_status(BoxId(l)).is_some());
-                p.follow.arrive(&mut lists, to, &ImageInfo::of(&s), Instant::now(), &|l| engine.run_status(BoxId(l)).is_some());
-                if own(&lists) != had {
-                    p.replace_list(to, lists.remove(&to).map_or_else(Vec::new, |st| st.layers));
-                    // Its filters came from another file: the canvas shows them where they were.
-                    if let Some(from) = left.map(|im| im.0) {
-                        p.canvas.carry_view(from, to.0);
-                    }
-                }
+                let p = &mut self.layers;
                 for l in p.follow.take_leaving() {
                     p.engine.stop_run(BoxId(l));
                 }
@@ -184,13 +177,8 @@ impl App {
                         self.opens_on(&s);
                     }
                 }
-                let to_graph = self.layers.is_graph(to.0);
-                self.layers.follow.mark_graph(to, to_graph);
-                if !to_graph {
-                    if let Some(r) = self.layers.recipe(id.0) {
-                        self.history.window_changed(id.0, r);
-                    }
-                }
+                let to_has = self.layers.has_filters(to.0);
+                self.layers.follow.mark_filters(to, to_has);
             }
             let layers = self.layers.as_layers((id.0, id.1));
             let active = self.layers.active_count((id.0, id.1), &layers);
@@ -263,8 +251,8 @@ impl App {
             let src = self.layers.source.clone().unwrap();
             let fresh = self.layers.rows((id.0, id.1)).is_empty() && !self.layers.is_graph(id.0);
             if fresh && src.path == w.file && self.layers.put_back(id.0, &w.raw, &src.info.channels) {
-                let graph = self.layers.is_graph(id.0);
-                self.layers.follow.mark_graph((id.0, id.1), graph);
+                let has = self.layers.has_filters(id.0);
+                self.layers.follow.mark_filters((id.0, id.1), has);
             }
         }
         // The view asked for on the command line, once there is a layer to show it for.
@@ -682,8 +670,8 @@ mod tests {
         p.set_box(one.0, w.0, v);
         // The first file is left looking at that spectrum image, and the second has not said what it holds yet.
         let info = ImageInfo::default();
-        p.follow.mark_graph(one, true);
-        p.follow.arrive(&mut HashMap::new(), one, &info, Instant::now(), &|_| false);
+        p.follow.mark_filters(one, true);
+        p.follow.arrive(one, &info, Instant::now());
         p.follow.left_as(one, Some("EELS core-loss".into()));
         p.follow.open_on(Opening { to: two, key: "EELS core-loss".into(), carry: true });
         assert!(p.opening_known(two.0).is_none(), "it waits for the file to say what it holds");
