@@ -124,6 +124,9 @@ pub struct Rgba {
     pub key: Option<Arc<Vec<u8>>>,
     /// What a saved file's name gains.
     pub ending: &'static str,
+    /// The image the colours stand for, which a file of numbers (Each output, a Save box, Batch)
+    /// is written from.
+    pub plain: Option<Arc<Image>>,
 }
 
 /// What a filter gives for an output that is a colour picture: its bytes, and its key if it has one.
@@ -131,18 +134,26 @@ pub struct Coloured {
     pub px: Vec<u8>,
     pub key: Option<Vec<u8>>,
     pub ending: &'static str,
+    /// The numbers the colours stand for, one for each pixel.
+    pub plain: Option<Vec<f32>>,
 }
 
 impl Rgba {
     pub fn new(w: usize, h: usize, px: Vec<u8>, part: Part, info: Arc<ImageInfo>) -> Rgba {
         let bright: Vec<f32> = px.chunks_exact(4).map(|c| 0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32).collect();
-        Rgba { w, h, px, part, info, bright: bright.into(), key: None, ending: "_overlay" }
+        Rgba { w, h, px, part, info, bright: bright.into(), key: None, ending: "_overlay", plain: None }
     }
 
     /// The same with a key and a file name ending.
     pub fn with(mut self, key: Option<Arc<Vec<u8>>>, ending: &'static str) -> Rgba {
         self.key = key;
         self.ending = ending;
+        self
+    }
+
+    /// The same with the image its colours stand for.
+    pub fn with_plain(mut self, plain: Option<Arc<Image>>) -> Rgba {
+        self.plain = plain;
         self
     }
 

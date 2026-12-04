@@ -411,7 +411,8 @@ impl Filter for Gpa {
             None => maps(&p.data, p.w, p.h, g, mask, axes, reference(v), cx.stop)?,
         };
         let lim = limit_of(m.iter().map(|q| q[7]));
-        Ok(crate::graph::Coloured { px: shear_rgba(&m, axes, lim), key: Some(shear_key(KEY_SIDE)), ending: ENDINGS[MAX_SHEAR] })
+        let plain = m.iter().map(|q| shown_value(MAX_SHEAR, q[7])).collect();
+        Ok(crate::graph::Coloured { px: shear_rgba(&m, axes, lim), key: Some(shear_key(KEY_SIDE)), ending: ENDINGS[MAX_SHEAR], plain: Some(plain) })
     }
     fn main_settings(&self) -> &'static [usize] {
         &[OUTPUT]
@@ -614,6 +615,7 @@ mod tests {
         let got = f.colour_picture(&p, &v, &cx).unwrap();
         assert_eq!(got.px, shear_rgba(&all, 0.0, limit_of(all.iter().map(|q| q[7]))));
         assert_eq!((got.key, got.ending), (Some(shear_key(KEY_SIDE)), "_max_shear"));
+        assert_eq!(got.plain.unwrap(), f.apply(&p, &v, &cx).unwrap());
         // As a box: only Max shear is a colour picture.
         let b = FilterBox(std::sync::Arc::new(Gpa::default()));
         let kinds: Vec<DataKind> = b.outputs(&v, &[]).iter().map(|o| o.kind).collect();

@@ -522,7 +522,8 @@ impl BoxDef for FilterBox {
             if self.0.colour_output(with) {
                 let c = self.0.colour_picture(&input, with, &cx)?;
                 let key = c.key.map(Arc::new);
-                made[i] = Some(Data::Colour(Arc::new(Rgba::new(input.w, input.h, c.px, image.part, image.info.clone()).with(key, c.ending))));
+                let plain = c.plain.map(|d| Arc::new(Image { w: input.w, h: input.h, data: d.into(), frames: 1, part: image.part, info: image.info.clone(), values: self.values(with, &image.values) }));
+                made[i] = Some(Data::Colour(Arc::new(Rgba::new(input.w, input.h, c.px, image.part, image.info.clone()).with(key, c.ending).with_plain(plain))));
                 continue;
             }
             if !self.0.slow() {
