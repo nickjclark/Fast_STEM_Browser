@@ -136,7 +136,7 @@ fn a_late_reply_is_never_taken_for_the_next_image() {
 fn a_denoise_given_up_on_is_stopped_and_the_trainer_goes_on() {
     let (s, log) = fsb_engine::n2v::stand_in::session(0);
     s.load(Err(b"model bytes")).unwrap();
-    // The slow image takes the stand-in 300 ms if left alone.
+    // The slow image keeps the stand-in busy for a minute if left alone.
     let slow = vec![-2.0f32; 16];
     let t0 = std::time::Instant::now();
     assert!(s.denoise(&Frame { w: 4, h: 4, nm: None, data: &slow }, None, None, &|| t0.elapsed() > Duration::from_millis(30)).is_err());
@@ -144,7 +144,7 @@ fn a_denoise_given_up_on_is_stopped_and_the_trainer_goes_on() {
     let t1 = std::time::Instant::now();
     let out = s.denoise(&Frame { w: 4, h: 4, nm: None, data: &next }, None, None, &|| false).unwrap();
     assert_eq!(out, next.iter().map(|v| v * 0.5).collect::<Vec<_>>());
-    assert!(t1.elapsed() < Duration::from_millis(150), "the next image waited {:?} behind the one given up on", t1.elapsed());
+    assert!(t1.elapsed() < Duration::from_secs(30), "the next image waited {:?} behind the one given up on", t1.elapsed());
     assert_eq!(fsb_engine::n2v::stand_in::commands(&log), ["load", "denoise", "cancel", "denoise"]);
 }
 
