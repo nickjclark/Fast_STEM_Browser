@@ -4,6 +4,10 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- Copy all panels draws an Overlay's picture in its colours, and the label over a picture that starts at an Overlay or a Mix names that box, not **Original**.
+- A PNG saved from a box's **Removed** output is in the two-sided colour map set for the residual, with its limits set round zero, as on screen.
+- Export figure with a scale-bar length you type labels it like the automatic bar (**5 nm**, not **5.000 nm**).
+- Left and Right on a setting that is on Auto start from the value the slider shows.
 - After a 4D PCA, NMF or SSB run, the Filters section no longer stays on **Full resolution** as if still waiting.
 - A new box, **Element map** (group Spectrum), makes the map of one element from an EDS spectrum image: pick the **Element** and the **Line** (Auto is the element's strongest line inside the spectrum's energy range) and the image is the counts in a window round the line, which can go straight into **Overlay**. **Width** Auto is the window HyperSpy uses, twice the width of the peak at half its height (130 eV at Mn Ka, wider at higher energy); a number is the window's width in keV. The box is named by its line, such as **Fe Ka**.
 - A filters file finds the second files and Noise2Void models its filters use on another machine: first beside the filters file (the file's place from the filters file's folder is written in it), then at the full path, then a file of the same name beside the image on screen. **Filters › Save filters…** also writes beside the filters file any model that has no file yet, as `<filters name> model 1.safetensors` (boxes holding the same model share one file; the status line adds **and 1 model**); a model that has a file is only named. On a second file's box that says **File not found**, or a Noise2Void box that says **Model file not found**, right-click **Find file…** and choose another; one Undo brings the old one back.

@@ -128,7 +128,7 @@ impl App {
             let s = self.pic.slots.slot("main left");
             self.draw_part(ui, rect, parts[0], true, s, 0);
             if self.layers.original_selected() && !self.layers.comparing_pair() {
-                self.part_label(ui, rect, Which::Final, "Original");
+                self.part_label(ui, rect, Which::Final, &self.original_label());
             } else if let (Some(text), Part::Image(_)) = (self.layer_view_label(), parts[0]) {
                 self.part_label(ui, rect, Which::Before, &text);
                 self.map_controls(ui, rect);
