@@ -86,6 +86,14 @@ pub(crate) struct FourDUi {
     pub pick: Option<[usize; 4]>,
     /// A drag on the scan image: where it started, in scan positions.
     scan_drag: Option<egui::Vec2>,
+    /// A drag that moves the rectangle picked on the scan image: the rectangle as it was taken
+    /// and where it was taken, in scan positions.
+    scan_move: Option<([usize; 4], egui::Vec2)>,
+    /// A step the arrow keys asked of the rectangle picked on the scan image, in scan positions
+    /// (across, down), done at the next frame.
+    pub scan_nudge: Option<[i64; 2]>,
+    /// A step the arrow keys asked of the detector in hand, in full pattern pixels (across, down).
+    pub det_nudge: Option<[f64; 2]>,
     /// The detector drawing tool armed in the settings bar.
     pub tool: Option<NewDet>,
     /// A polygon being clicked out, in full pattern pixels.

@@ -14,8 +14,33 @@ impl FourDUi {
         let Some(scan) = FourDUi::scan_dims(env) else { return false };
         let f = self;
         let at = |q: Pos2| view.to_image(rect, q);
+        if let Some([dx, dy]) = f.scan_nudge.take() {
+            if let Some(r) = f.pick {
+                f.pick = Some(moved_cells(r, dx, dy, scan));
+            }
+        }
+        let inside = |v: egui::Vec2| f.pick.is_some_and(|r| v.y >= r[0] as f32 && v.x >= r[1] as f32 && v.y < r[2] as f32 && v.x < r[3] as f32);
+        // A press inside the rectangle picked moves it; elsewhere it draws a new one.
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            f.scan_drag = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);
+            let start = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);
+            match (start, f.pick) {
+                (Some(v), Some(r)) if inside(v) => f.scan_move = Some((r, v)),
+                _ => f.scan_drag = start,
+            }
+        }
+        if let Some((r, a)) = f.scan_move {
+            if let Some(q) = resp.interact_pointer_pos() {
+                let d = at(q) - a;
+                f.pick = Some(moved_cells(r, d.x.round() as i64, d.y.round() as i64, scan));
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                f.scan_move = None;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            return true;
+        }
+        if resp.hover_pos().map(at).is_some_and(inside) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         if let Some(a) = f.scan_drag {
             if let Some(q) = resp.interact_pointer_pos() {
@@ -50,6 +75,15 @@ pub(super) fn scan_cells(a: Vec2, b: Vec2, scan: [usize; 2]) -> [usize; 4] {
     let (x0, x1) = (cell(a.x.min(b.x), scan[1]), cell(a.x.max(b.x), scan[1]));
     let (y0, y1) = (cell(a.y.min(b.y), scan[0]), cell(a.y.max(b.y), scan[0]));
     [y0, x0, y1 + 1, x1 + 1]
+}
+
+/// Rectangle `r` of scan positions moved `dx` across and `dy` down, kept whole inside a scan of
+/// `scan` positions.
+pub(super) fn moved_cells(r: [usize; 4], dx: i64, dy: i64, scan: [usize; 2]) -> [usize; 4] {
+    let (h, w) = (r[2] - r[0], r[3] - r[1]);
+    let y = (r[0] as i64 + dy).clamp(0, scan[0].saturating_sub(h) as i64) as usize;
+    let x = (r[1] as i64 + dx).clamp(0, scan[1].saturating_sub(w) as i64) as usize;
+    [y, x, y + h, x + w]
 }
 
 /// A picked rectangle's outline, white on a dark edge, at least a few points across so that one

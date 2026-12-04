@@ -550,6 +550,8 @@ impl App {
         });
         let action = pressed.map_or(Action::None, |a| route(a, false, on, video.is_some()));
         match action {
+            Action::Move(dx, dy) if on == ArrowsOn::Scan => self.fourd.scan_nudge = Some([dx, dy]),
+            Action::Move(dx, dy) => self.fourd.det_nudge = Some([dx as f64, dy as f64]),
             Action::PrevView | Action::NextView => self.show_view(self.pic.cmp.mode.step_among(action == Action::NextView, &self.layers.view_modes())),
             Action::NudgeLess(pi) | Action::NudgeMore(pi) => {
                 // A slider's own layer, which may be open without being selected.
@@ -784,6 +786,9 @@ impl App {
         // With no canvas on screen the arrows can't be on it.
         match on {
             ArrowsOn::Canvas if !self.layers.graph_on_screen() => ArrowsOn::Images,
+            // Off a 4D scan, or with nothing picked on its image, the arrows go back to the images.
+            ArrowsOn::Scan | ArrowsOn::Pattern if self.layers.scan_view().is_none() => ArrowsOn::Images,
+            ArrowsOn::Scan if self.fourd.pick.is_none() => ArrowsOn::Images,
             on => on,
         }
     }

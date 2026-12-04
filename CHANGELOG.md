@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- 4D: drag inside the rectangle picked on the scan image to move it; the arrow keys move that rectangle, or the detector on the pattern, after a click on either. A 4D filter added always goes in front of the virtual detector, and SSB, PCA and the rest off the last 4D step, so no second detector is made.
 - With a 4D scan or spectrum image open and nothing or its Original row selected, the top bar's menus are the **4D** or **Spectrum** ones (SSB, PCA, NMF, Centre of mass, DPC and the rest); select a box that makes an image and the filter menus come back. After, Before and the other comparison views show only while a box that filters an image is selected, not for a virtual detector.
 - On a 4D scan's or spectrum image's PCA or NMF box, ticking **Rebuild from** or changing how many components it uses gives the new Rebuilt output at once, from the components already found, with no Run; a change to Components, Region or anything else that changes the work still waits for Run.
 - Strain's **Max shear** output is shown in the same colours as the Maps view (lightness the size of the shear, hue its direction) with their key in the corner of the picture, and Save and Copy image give that colour picture. File > Save's Each output, a Save box and Batch write Max shear as its size in %, a number for each pixel, as before.

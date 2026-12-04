@@ -569,7 +569,18 @@ impl LayerPanel {
     /// step right of the end it reads. Gives its number and what was done.
     pub(crate) fn add_box_on_line(&mut self, k: (u64, usize), def: Arc<dyn BoxDef>, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<(BoxId, Added)> {
         self.open_list(k)?;
-        let end = self.add_end(k)?;
+        let mut end = self.add_end(k)?;
+        // Picked from the 4D scan or spectrum image itself (the Original row, or nothing
+        // selected), the box still goes on the line on screen: a 4D filter in front of the virtual
+        // detector, SSB or PCA off the last 4D step. Not as a line of its own off the raw scan,
+        // which would leave a 4D scan with no image and want a second detector.
+        let image = |o: &OutRef| shapes.iter().find(|s| s.0 == *o).is_none_or(|s| s.1.kind == DataKind::Image);
+        if !image(&end) {
+            let prefer = self.line_boxes(k.0);
+            if let Some(r) = self.recipes.get(&k.0) {
+                end = r.graph().end_from(&end, &prefer);
+            }
+        }
         let r = self.recipes.get_mut(&k.0)?;
         let mut feeds = vec![Vec::new(); def.inputs().len()];
         if let Some(input) = takes_in(&def) {

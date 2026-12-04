@@ -233,6 +233,11 @@ impl FourDUi {
         let mut change: Option<DetShape> = None;
         let mut released = false;
         let f = &mut *self;
+        // A step of the arrow keys moves the detector in hand.
+        if let (Some(d), Some(shape)) = (f.det_nudge.take(), &hand_shape) {
+            change = Some(dragged(shape, Part::Move([0.0, 0.0]), d).0);
+            released = true;
+        }
         let on_pattern = |at: [f64; 2]| at[0] >= 0.0 && at[1] >= 0.0 && at[0] < full[1] as f64 && at[1] < full[0] as f64;
         let press = ui.input(|i| i.pointer.press_origin());
         if resp.drag_started_by(egui::PointerButton::Primary) && f.poly.is_none() {

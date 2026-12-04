@@ -31,6 +31,8 @@ pub enum Action {
     /// One small step down or up of the selected layer's setting: its main one, or the one given.
     NudgeLess(Option<usize>),
     NudgeMore(Option<usize>),
+    /// One step across and down of the box in hand on a 4D scan's image or pattern.
+    Move(i64, i64),
 }
 
 /// What the arrow keys act on: whatever was clicked last.
@@ -50,6 +52,10 @@ pub enum ArrowsOn {
     /// The graph on the canvas: as the layers, but they stay here with nothing selected, so that
     /// the arrow keys do not change the image after a click on the canvas.
     Canvas,
+    /// A 4D scan's image, with a rectangle of positions picked on it: the arrows move it.
+    Scan,
+    /// A 4D scan's pattern: the arrows move the detector in hand.
+    Pattern,
 }
 
 impl ArrowsOn {
@@ -59,7 +65,7 @@ impl ArrowsOn {
     pub fn now(self, selected: Option<u64>, any_selected: bool, open: impl Fn(u64) -> bool) -> ArrowsOn {
         match self {
             ArrowsOn::Slider(id, _) if open(id) => self,
-            ArrowsOn::Canvas => self,
+            ArrowsOn::Canvas | ArrowsOn::Scan | ArrowsOn::Pattern => self,
             _ if !any_selected => ArrowsOn::Images,
             ArrowsOn::Slider(id, _) if Some(id) != selected => ArrowsOn::Layers,
             a => a,
@@ -87,6 +93,12 @@ pub fn route(arrow: Arrow, typing: bool, on: ArrowsOn, video: bool) -> Action {
         (ArrowsOn::Images, Arrow::Down) if video => Action::NextFrame,
         (ArrowsOn::Images, Arrow::Up) => Action::RowUp,
         (ArrowsOn::Images, Arrow::Down) => Action::RowDown,
+        (ArrowsOn::Scan | ArrowsOn::Pattern, a) => match a {
+            Arrow::Left => Action::Move(-1, 0),
+            Arrow::Right => Action::Move(1, 0),
+            Arrow::Up => Action::Move(0, -1),
+            Arrow::Down => Action::Move(0, 1),
+        },
         (_, Arrow::Up) => Action::LayerAbove,
         (_, Arrow::Down) => Action::LayerBelow,
         (ArrowsOn::Layers | ArrowsOn::Canvas, Arrow::Left) => Action::NudgeLess(None),

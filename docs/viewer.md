@@ -466,6 +466,10 @@ image, then **4D scan**; picking the summed image shows it as any image.
     still being read, a click shows that one pattern straight from the file. What is picked is
     outlined in white and is how you look: it is not a step of Undo and is let go when you leave
     the file. **Sum**, at the pattern's top right, goes back to the sum of all of them.
+    Drag inside the rectangle to move it; drag outside it to draw a new one.
+  - **Arrow keys** move what is in hand one step at a time: after a click on the scan image, the
+    rectangle picked there (one scan position a step); after a click on the pattern, the detector
+    (one pattern pixel a step).
   - **Click the pattern** to make that pixel the detector, **drag** a rectangle of pattern pixels
     to make their sum the detector: a rectangle detector, shown on the scan image as you drag.
     This works while the detector is **Sum** or a rectangle; with a ring placed, a press away from

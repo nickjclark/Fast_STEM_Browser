@@ -65,7 +65,7 @@ impl FourDUi {
         if self.full_job.is_some() {
             return None;
         }
-        let dragging = self.scan_drag.is_some();
+        let dragging = self.scan_drag.is_some() || self.scan_move.is_some();
         let since = match &self.full_want {
             Some((k, t)) if *k == key && !dragging => *t,
             _ => {

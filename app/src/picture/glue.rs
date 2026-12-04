@@ -746,6 +746,8 @@ impl App {
                     }
                 }
                 self.fourd_pattern(ui, a);
+                self.arrow_area(a, crate::routing::ArrowsOn::Pattern);
+                self.arrow_area(b, crate::routing::ArrowsOn::Scan);
             }
             SideView::Spectrum => {
                 self.spectrum_plot(ui, a);
