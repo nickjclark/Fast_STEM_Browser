@@ -139,6 +139,40 @@ impl LayerPanel {
         }
     }
 
+    /// The groups of boxes that read what is not an image (4D, Spectrum) that the line on screen
+    /// can take, each with its boxes that can be chosen now: the menus beside the filters' own.
+    pub(crate) fn data_menus(&self) -> Vec<(&'static str, Vec<Arc<dyn BoxDef>>)> {
+        let Some(src) = self.source.clone() else { return Vec::new() };
+        let Some(a) = self.asking(&src) else { return Vec::new() };
+        let mut groups: Vec<(&'static str, Vec<Arc<dyn BoxDef>>)> = Vec::new();
+        for (d, ok) in self.menu_entries(&a.shapes(), None, true) {
+            if !ok || d.as_filter().is_some() || takes_in(&d).is_none_or(|i| i.kind == DataKind::Image) {
+                continue;
+            }
+            match groups.iter_mut().find(|g| g.0 == d.group()) {
+                Some(g) => g.1.push(d),
+                None => groups.push((d.group(), vec![d])),
+            }
+        }
+        groups
+    }
+
+    /// The box chosen from one of [`Self::data_menus`], added as the strip's Add menu adds it.
+    pub(crate) fn add_from_data_menu(&mut self, d: Arc<dyn BoxDef>) {
+        self.add_from_menu(d);
+    }
+
+    /// The one selected box filters an image (so its input and its result can be compared): not
+    /// the file's own row, and not a box that reads a 4D scan or a spectrum image.
+    pub(crate) fn selected_filters_image(&self) -> bool {
+        let (Some(id), Some(src)) = (self.selected, self.source.as_ref()) else { return !self.original };
+        let Some(node) = self.recipes.get(&src.id.0).and_then(|r| r.graph().node(fsb_engine::graph::BoxId(id))) else { return true };
+        match &node.what {
+            What::Box(def) => takes_in(def).is_none_or(|i| i.kind == DataKind::Image),
+            _ => false,
+        }
+    }
+
     /// A box from a menu that is not the canvas's own: a filter added from a view of its own
     /// opens that view, as in the Filters menu; any other goes at the end of the line.
     fn add_from_menu(&mut self, d: Arc<dyn BoxDef>) {

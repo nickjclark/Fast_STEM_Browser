@@ -403,7 +403,7 @@ impl App {
     /// After, Before, Residual and the splits, centred in `space`. Shown only while a layer is
     /// selected.
     fn view_bar(&mut self, ui: &mut egui::Ui, space: Rect) {
-        if !self.layers.has_selection() || (self.layers.original_selected() && !self.layers.comparing_pair()) || space.width() <= 0.0 {
+        if !self.layers.has_selection() || (!self.layers.selected_filters_image() && !self.layers.comparing_pair()) || space.width() <= 0.0 {
             return;
         }
         // Centred using the width it took last frame.
@@ -489,6 +489,27 @@ impl App {
     /// One menu per filter group, in a right-to-left row. A group with nothing to offer this image
     /// isn't shown.
     fn filter_menus(&mut self, ui: &mut egui::Ui) {
+        // The boxes that read a 4D scan or a spectrum image, when the line on screen has one: drawn
+        // first, so they sit at the right-hand end.
+        let mut chosen = None;
+        for (group, defs) in self.layers.data_menus().into_iter().rev() {
+            let menu = ui.menu_button(group, |ui| {
+                ui.set_min_width(190.0);
+                ui.label(RichText::new(group).size(11.0).color(self.pal.text3));
+                for d in &defs {
+                    let item = ui.button(d.name());
+                    self.layers.note_rect(format_args!("add_{}", d.id()), item.rect);
+                    if item.clicked() {
+                        chosen = Some(d.clone());
+                        ui.close();
+                    }
+                }
+            });
+            self.layers.note_rect(format_args!("menu_{group}"), menu.response.rect);
+        }
+        if let Some(d) = chosen {
+            self.layers.add_from_data_menu(d);
+        }
         let info = self.layers.source_info();
         for (group, filters) in self.layers.reg.grouped().into_iter().rev() {
             let usable = info.as_ref().is_none_or(|i| filters.iter().any(|f| f.available(i)));
