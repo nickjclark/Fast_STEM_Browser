@@ -44,8 +44,6 @@ pub(crate) enum Event {
     SetComp(BoxId, usize),
     /// Show the output of the box (or of the file, for `None`) as the picture.
     LookAt(u64, Option<OutRef>),
-    /// Open this file on the output with this key, given the channels of the file.
-    PickOutput((u64, usize), Vec<String>),
     /// The convergence semi-angle was typed in, in mrad.
     SetConvergence(f64),
     /// A table to save as CSV.

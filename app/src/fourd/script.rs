@@ -1,7 +1,8 @@
 //! `--check-4d`: the 4D view played with pointer and key events, with a check after each step
 //! against what the engine itself makes. Built only with the `dev` feature; nothing here runs
 //! unless the option is given. It opens a 4D file, picks a place and a rectangle on the scan image,
-//! adds a Gaussian, presses BF, drags its ring, undoes the drag, and draws a rectangle on the pattern.
+//! adds a virtual detector, presses BF, drags its ring, undoes the drag, draws a rectangle on the
+//! pattern and adds a Gaussian.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use eframe::egui::{self, Modifiers, Pos2, Vec2};
 use fsb_engine::fourd::boxes::{FourDReduce, Ssb, VirtualDetector};
 use fsb_engine::fourd::reduce::{self, Method};
 use fsb_engine::fourd::shapes::DetShape;
-use fsb_engine::graph::{BoxId, OutRef, Scan, What};
+use fsb_engine::graph::{BoxId, DataKind, OutRef, Scan, What};
 use fsb_engine::filters::{Value};
 use fsb_engine::filters::Stop;
 use serde_json::json;
@@ -75,15 +76,19 @@ fn picture(a: &App) -> Option<Vec<f32>> {
     a.layers.result_pixels().map(|l| l.data.to_vec())
 }
 
-/// What the engine makes for these settings, from the patterns as the scan holds them.
+/// What the engine makes for these settings, from the patterns as the scan holds them. With no
+/// detector the picture is of the scan by itself: the sum of each pattern.
 fn expected(a: &App) -> Option<Vec<f32>> {
     let scan = scan_of(a)?;
-    let (_, params) = detector(a)?;
     let (held, mask) = match &scan.full {
         Some(f) => (f.clone(), scan.left_out_full.clone()),
         None => (scan.held.clone(), scan.left_out.clone()),
     };
-    match VirtualDetector::placed(&params, &scan.held).ok()? {
+    let placed = match detector(a) {
+        Some((_, params)) => VirtualDetector::placed(&params, &scan.held).ok()?,
+        None => None,
+    };
+    match placed {
         None if mask.is_none() => Some(held.totals()),
         shape => {
             let det = match shape {
@@ -140,8 +145,9 @@ fn key(k: egui::Key, ctrl: bool) -> Vec<Vec<egui::Event>> {
 fn steps() -> Vec<Act> {
     vec![
         Settled,
-        Check("a 4D file opens on its scan, with a virtual detector on Sum", |a, _| a.fourd_on() && choice(a) == Some(0) && scan_of(a).is_some()),
+        Check("a 4D file opens as its scan, with nothing added to it", |a, _| a.fourd_on() && scan_of(a).is_some() && box_of(a, "virtual_detector").is_none() && tool(a).is_none()),
         Check("the picture is the sum of each pattern, as the engine makes it", is_engines),
+        Check("and the menus are the 4D ones", |a, _| a.layers.data_in_hand() == Some(DataKind::FourD)),
         Check("the mean pattern is on the left", |a, _| a.fourd.pick.is_none() && a.fourd.has_pattern()),
         // A click on the scan image picks that place: its pattern.
         Do(|a, _, ev| {
@@ -182,10 +188,27 @@ fn steps() -> Vec<Act> {
             }
             _ => false,
         }),
+        // A virtual detector from the menu: a row of the list, selected.
+        Do(|a, _, _| {
+            a.add_box_named("virtual_detector");
+        }),
+        Wait(10),
+        Settled,
+        Check("a virtual detector added from the menu is a row of the list, selected, on Sum", |a, _| {
+            let (Some(file), Some(id)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "virtual_detector")) else { return false };
+            !a.layers.is_graph(file) && a.layers.row_order().first() == Some(&id.0) && a.layers.selection() == [id.0] && choice(a) == Some(0) && tool(a) == Some(id)
+        }),
+        Check("and the picture is the engine's for it", is_engines),
+        Check("with the detector selected the menus are the image filters'", |a, _| a.layers.data_in_hand().is_none()),
+        // The scan's own row: the scan by itself again.
+        Do(|a, _, _| a.layers.set_selection(vec![crate::graph::ORIGINAL])),
+        Wait(10),
+        Settled,
+        Check("with the scan's row selected the scan is shown by itself, and the menus are the 4D ones", |a, st| a.fourd_on() && tool(a).is_none() && a.layers.data_in_hand() == Some(DataKind::FourD) && is_engines(a, st)),
         // The detector selected, and BF pressed: the ring is on the disc.
         Do(|a, _, _| {
-            if let Some((id, _)) = detector(a) {
-                a.layers.select_quietly(id.0);
+            if let Some(id) = box_of(a, "virtual_detector") {
+                a.layers.set_selection(vec![id.0]);
             }
         }),
         Wait(8),

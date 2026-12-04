@@ -73,11 +73,11 @@ fn picture(a: &App) -> Option<Vec<f32>> {
     a.layers.result_pixels().map(|l| l.data.to_vec())
 }
 
-/// What the engine makes for the window as set: the sum over its channels, from the spectra.
+/// What the engine makes for the window as set: the sum over its channels, from the spectra. With
+/// no window the picture is of the spectrum image by itself: each spectrum's total.
 fn expected(a: &App) -> Option<Vec<f32>> {
     let sig = signal(a)?;
-    let (_, _, v) = a.spectrum_hand()?;
-    let channels = window_of(&v, &sig.energy).map_or(0..sig.ne, |(x, y)| sig.energy.channels_between(x, y));
+    let channels = window(a).map_or(0..sig.ne, |(x, y)| sig.energy.channels_between(x, y));
     let sum = sig.window_image(sp::Rect::full(sig.nx, sig.ny), channels, 1 << 30, &Control::none()).ok()?;
     Some(sum.iter().map(|v| *v as f32).collect())
 }
@@ -97,7 +97,7 @@ fn all_windows(a: &App) -> Vec<(BoxId, fsb_engine::filters::Params)> {
     let Some((file, _)) = a.layers.file_on_screen() else { return Vec::new() };
     let Some(r) = a.layers.recipe(file) else { return Vec::new() };
     let boxes = &r.graph().nodes();
-    boxes.iter().filter(|n| matches!(&n.what, fsb_engine::graph::What::Box(d) if d.first_row_of() == Some(fsb_engine::graph::DataKind::SpectrumImage))).map(|n| (n.id, n.v.clone())).collect()
+    boxes.iter().filter(|n| matches!(&n.what, fsb_engine::graph::What::Box(d) if d.image_of() == Some(fsb_engine::graph::DataKind::SpectrumImage))).map(|n| (n.id, n.v.clone())).collect()
 }
 
 // ---------------------------------------------------------------- places on screen
@@ -149,14 +149,26 @@ fn window_steps() -> Vec<Act> {
     vec![
         Settled,
         Check("a file with two spectrum images opens on its image", |a, _| !a.spectrum_on()),
-        // The core-loss one: an energy window, the spectrum on the left, the image on the right.
+        // The core-loss one: the spectrum on the left, the image on the right.
         Do(|a, _, _| pick(a, "EELS core-loss")),
         Wait(10),
         Settled,
-        Check("picking EELS core-loss opens the spectrum view with an energy window on it", |a, _| a.spectrum_on() && a.spectrum_hand().is_some() && signal(a).is_some()),
+        Check("picking EELS core-loss opens the spectrum view, with nothing added to it", |a, _| a.spectrum_on() && a.spectrum_hand().is_none() && all_windows(a).is_empty() && signal(a).is_some()),
         Check("the picture is the sum of every spectrum", |a, st| {
             st.insert("core offset", vec![signal(a).map_or(f32::NAN, |s| s.energy.offset as f32)]);
-            window(a).is_none() && is_engines(a, st)
+            is_engines(a, st)
+        }),
+        Check("and the menus are the spectrum ones", |a, _| a.layers.data_in_hand() == Some(fsb_engine::graph::DataKind::SpectrumImage)),
+        // An energy window from the menu: a row of the list, on every energy.
+        Do(|a, _, _| {
+            a.add_box_named("energy_window");
+        }),
+        Wait(10),
+        Settled,
+        Check("an energy window added from the menu is a row of the list, on every energy", |a, st| {
+            let Some(file) = a.layers.file_on_screen().map(|f| f.0) else { return false };
+            let row = a.spectrum_hand().is_some_and(|h| a.layers.row_order().first() == Some(&h.1.0));
+            row && !a.layers.is_graph(file) && window(a).is_none() && is_engines(a, st)
         }),
         // A drag on the spectrum makes the window; the image follows.
         Do(|_, _, ev| ev.extend(drag_events(on_axis(0.30), on_axis(0.50), 12))),
@@ -200,10 +212,15 @@ fn window_steps() -> Vec<Act> {
         Do(|a, _, _| pick(a, "EELS low-loss")),
         Wait(10),
         Settled,
-        Check("picking EELS low-loss shows its own spectrum image", |a, st| {
+        Check("picking EELS low-loss shows its own spectrum image, by itself", |a, st| {
             let was = st.get("core offset").and_then(|v| v.first().copied()).unwrap_or(f32::NAN);
-            signal(a).is_some_and(|s| (s.energy.offset as f32 - was).abs() > 1e-3) && a.spectrum_on()
+            signal(a).is_some_and(|s| (s.energy.offset as f32 - was).abs() > 1e-3) && a.spectrum_on() && a.spectrum_hand().is_none() && is_engines(a, st)
         }),
+        Do(|a, _, _| {
+            a.add_box_named("energy_window");
+        }),
+        Wait(10),
+        Settled,
         Check("with its own window, on every energy, and its own picture", |a, st| {
             let core = st.get("core box").and_then(|v| v.first().copied()).unwrap_or(-1.0);
             a.spectrum_hand().is_some_and(|h| h.1.0 as f32 != core) && window(a).is_none() && is_engines(a, st)

@@ -1,9 +1,10 @@
-//! The 4D view in the window. A 4D file opens on its scan: the picture beside it is a virtual
-//! detector's image, made by the engine from the file's graph, and the pane on the left is the
-//! diffraction pattern, the mean of them all until something is picked on the scan image: a click
-//! shows that position's pattern, a drag the sum of a rectangle of them. The detector of the box
-//! that makes the picture is drawn on the pattern, and dragging it, or drawing a rectangle, sets
-//! that box's settings, so the picture follows through the engine like any other setting.
+//! The 4D view in the window. A 4D file opens on its scan: the picture beside it is the sum of
+//! each pattern until a box of the file's graph makes an image of the scan (a virtual detector),
+//! and the pane on the left is the diffraction pattern, the mean of them all until something is
+//! picked on the scan image: a click shows that position's pattern, a drag the sum of a rectangle
+//! of them. The detector of the box that makes the picture is drawn on the pattern, and dragging
+//! it, or drawing a rectangle, sets that box's settings, so the picture follows through the engine
+//! like any other setting.
 //!
 //! The scan itself (the held patterns) arrives with the engine's results for the picture
 //! (`graph::asking::ScanNow`); until it is read the picture is the sum of the patterns read so
@@ -15,13 +16,11 @@
 //! settings bar), `comps.rs` (the strip of a PCA or NMF box's components and the pattern of the one picked), `full.rs` (a rectangle's sum made again at full size), `bench.rs`
 //! (`--bench-4d`, dev build).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
 use fsb_engine::fourd::{self, Held};
-use fsb_engine::loader::Loaded;
 use fsb_engine::task::{Poll, Task};
 use fsb_engine::ResultId;
 
@@ -74,8 +73,6 @@ pub(super) struct Disc {
 pub(crate) struct FourDUi {
     /// The file this is for.
     key: Option<u64>,
-    /// The 4D files already opened onto their scan, once each.
-    opened: HashSet<u64>,
     pub pz: PanZoom,
     tex: Option<egui::TextureHandle>,
     /// What the pattern texture shows: the scan positions picked (or all), what it was made from,
@@ -183,10 +180,8 @@ impl FourDUi {
 
     /// Everything of the last file is let go: the picks, the sums and what the pattern showed.
     fn forget(&mut self) {
-        let opened = std::mem::take(&mut self.opened);
         let (profiles, on_pattern, pz) = (self.profiles, self.on_pattern, self.pz);
         *self = FourDUi::default();
-        self.opened = opened;
         self.profiles = profiles;
         self.on_pattern = on_pattern;
         self.pz = pz;
@@ -194,27 +189,17 @@ impl FourDUi {
     }
 }
 
-/// Whether a loaded image is a 4D-STEM file's: its only channel is the summed counts, or (a NumPy
-/// file's 3-D array) the channel shown is its reading as 4D-STEM.
-pub(crate) fn is_4d(l: &Loaded) -> bool {
-    use fsb_engine::formats::{self, FourD};
-    use fsb_engine::reader::npy::FOURD_CHANNEL;
-    formats::of(&l.path).is_some_and(|f| f.fourd() != FourD::No) && (l.meta.channels == ["Sum"] || l.meta.channels.get(l.channel).is_some_and(|c| c == FOURD_CHANNEL))
-}
-
-/// The key of a 4D file's scan among its outputs.
-pub(crate) const SCAN: &str = "4D scan";
-
 impl FourDUi {
     /// Nothing is being read or made for the 4D view and the picture is the finished one (for
     /// `--screenshot`); `on` is whether the 4D view is on.
     #[cfg(feature = "dev")]
     pub(super) fn settled(&self, env: &Around, on: bool) -> bool {
         let Some(s) = env.shown.filter(|s| env.selected == Some(s.key)) else { return true };
-        if !is_4d(s) {
+        // An image of the file, not the rough picture of its 4D scan, waits for nothing here.
+        if fsb_engine::reader::scan_channel(&s.path, &s.meta.channels) != Some(s.channel) {
             return true;
         }
-        if !self.opened.contains(&s.key) || self.pick_job.is_some() || self.early_job.is_some() || self.full_job.is_some() {
+        if self.pick_job.is_some() || self.early_job.is_some() || self.full_job.is_some() {
             return false;
         }
         match env.layers.scan_now() {
@@ -223,23 +208,17 @@ impl FourDUi {
         }
     }
 
-    /// Once a frame: a 4D file just shown is opened on its scan; what the last file picked is let
-    /// go when another comes; and what is found once for each scan is found.
-    pub(super) fn step(&mut self, env: &Around, ctx: &egui::Context) {
+    /// Once a frame: what the last file picked is let go when another comes, and what is found
+    /// once for each scan is found.
+    pub(super) fn step(&mut self, env: &Around) {
         let shown = env.shown.cloned().filter(|s| env.selected == Some(s.key));
         let key = shown.as_ref().map(|s| s.key);
         if self.key != key {
             self.forget();
             self.key = key;
         }
-        let Some(s) = shown else { return };
-        // A 4D file opens on its scan, with a virtual detector on Sum, once: another output picked
-        // afterwards stays picked.
-        let on_screen = env.layers.file_on_screen().is_some_and(|(k, _)| k == s.key);
-        if is_4d(&s) && on_screen && !self.opened.contains(&s.key) && env.layers.extra_outputs(s.key).iter().any(|e| e.0 == SCAN) {
-            self.opened.insert(s.key);
-            self.tell(Event::PickOutput((s.key, s.channel), s.meta.channels.clone()));
-            ctx.request_repaint();
+        if shown.is_none() {
+            return;
         }
         let held = env.layers.scan_now().and_then(|n| n.scan()).map(|s| s.held.clone());
         if let Some(held) = held {

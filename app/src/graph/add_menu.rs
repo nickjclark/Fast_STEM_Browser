@@ -139,14 +139,34 @@ impl LayerPanel {
         }
     }
 
-    /// The groups of boxes that read what is not an image (4D, Spectrum) that the line on screen
-    /// can take, each with its boxes that can be chosen now: the menus beside the filters' own.
+    /// What is in hand: the kind of thing the one selected row gives, what the list starts at when
+    /// its bottom row is selected, and with nothing selected what the picture shows. The one place
+    /// that says whether a 4D scan, a spectrum image or an image is being worked on; the top bar's
+    /// menus follow it.
+    pub(crate) fn kind_in_hand(&self) -> Option<DataKind> {
+        let src = self.source.as_ref()?;
+        let a = self.asking(src)?;
+        let sel = self.selection();
+        let out = match sel.as_slice() {
+            [one] if self.group.is_empty() => a.first_of(&sel).cloned().or_else(|| self.output_of(src.id.0, fsb_engine::graph::BoxId(*one))),
+            _ => None,
+        };
+        a.kind_of(&out.unwrap_or_else(|| a.lead().clone()))
+    }
+
+    /// The 4D scan or spectrum image in hand, if what is in hand is one ([`Self::kind_in_hand`]).
+    pub(crate) fn data_in_hand(&self) -> Option<DataKind> {
+        self.kind_in_hand().filter(|k| matches!(k, DataKind::FourD | DataKind::SpectrumImage))
+    }
+
+    /// The menus of what works on the 4D scan or spectrum image in hand (SSB, PCA and the rest),
+    /// each group with its boxes: the top bar offers them in place of the image filters.
     pub(crate) fn data_menus(&self) -> Vec<(&'static str, Vec<Arc<dyn BoxDef>>)> {
-        let Some(src) = self.source.clone() else { return Vec::new() };
-        let Some(a) = self.asking(&src) else { return Vec::new() };
+        let Some(kind) = self.data_in_hand() else { return Vec::new() };
+        let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return Vec::new() };
         let mut groups: Vec<(&'static str, Vec<Arc<dyn BoxDef>>)> = Vec::new();
         for (d, ok) in self.menu_entries(&a.shapes(), None, true) {
-            if !ok || d.as_filter().is_some() || takes_in(&d).is_none_or(|i| i.kind == DataKind::Image) {
+            if !ok || takes_in(&d).is_none_or(|i| i.kind != kind) {
                 continue;
             }
             match groups.iter_mut().find(|g| g.0 == d.group()) {
@@ -157,26 +177,13 @@ impl LayerPanel {
         groups
     }
 
-    /// The 4D scan or spectrum image itself is what is selected: the file holds one, and nothing
-    /// is selected, or the Original row, or the virtual detector or energy window that makes its
-    /// image. Then the top bar offers what works on it (SSB, PCA and the rest), not the image
-    /// filters.
-    pub(crate) fn scan_selected(&self) -> bool {
-        let first_row = || {
-            let (Some(id), Some(src)) = (self.solo(), self.source.as_ref()) else { return false };
-            let node = self.recipes.get(&src.id.0).and_then(|r| r.graph().node(fsb_engine::graph::BoxId(id)).map(|n| n.what.clone()));
-            matches!(node, Some(What::Box(def)) if def.first_row_of().is_some())
-        };
-        (!self.has_selection() || self.original_selected() || first_row()) && !self.data_menus().is_empty()
-    }
-
     /// The box chosen from one of [`Self::data_menus`], added as the strip's Add menu adds it.
     pub(crate) fn add_from_data_menu(&mut self, d: Arc<dyn BoxDef>) {
         self.add_from_menu(d);
     }
 
-    /// The one selected box filters an image (so its input and its result can be compared): not
-    /// the file's own row, and not a box that reads a 4D scan or a spectrum image.
+    /// The one selected box makes its picture from a picture (so its input and its result can be
+    /// compared): not the list's bottom row, and not a box that reads a 4D scan or a spectrum image.
     pub(crate) fn selected_filters_image(&self) -> bool {
         let (Some(id), Some(src)) = (self.selected, self.source.as_ref()) else { return !self.original };
         let Some(node) = self.recipes.get(&src.id.0).and_then(|r| r.graph().node(fsb_engine::graph::BoxId(id))) else { return true };

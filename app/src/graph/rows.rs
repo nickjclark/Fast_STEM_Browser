@@ -68,17 +68,23 @@ fn run_text(queued: bool, stage: Option<&str>, fraction: f32, took: std::time::D
 impl LayerPanel {
     pub(super) fn layer_rows(&mut self, env: &Around, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
         let p = env.pal;
-        let ids: Vec<u64> = self.rows(k).iter().rev().map(|l| l.id).collect();
+        let line = self.line(k);
+        let ids: Vec<u64> = line.iter().rev().map(|l| l.id).collect();
         ui.spacing_mut().item_spacing.y = 2.0;
         if ids.is_empty() {
             self.original_row(env, ui, k, info);
             return;
         }
         let selection = self.selection();
+        // What a box that is no filter is set to, in a few words, is told from what it reads.
+        let shapes = if line.iter().any(|b| b.def.as_filter().is_none()) { self.source.clone().and_then(|s| self.asking(&s)).map(|a| a.shapes()) } else { None };
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
         let (mut toggled, mut deleted, mut chosen, mut folded) = (None, None, None, None);
-        for (d, id) in ids.iter().enumerate() {
-            let Some(l) = self.row(k, *id) else { continue };
+        for (d, b) in line.iter().rev().enumerate() {
+            let id = &b.id;
+            // A filter's row has more than any other box's: its Run, and what it says of itself.
+            let l = self.row(k, *id);
+            let (on, slow) = (b.on, l.as_ref().is_some_and(|l| l.filter.slow()));
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
             rows.push(rect);
             self.note_rect(format_args!("row{d}"), rect);
@@ -98,10 +104,10 @@ impl LayerPanel {
             }
             // Visibility.
             let eye = Rect::from_center_size(Pos2::new(rect.left() + 27.0, rect.center().y), egui::vec2(22.0, 22.0));
-            let eye_r = ui.interact(eye, ui.scope_id().with(("eye", *id)), Sense::click()).on_hover_text(if l.on { "Hide" } else { "Show" });
-            draw_eye(ui.painter(), eye.center(), l.on, if eye_r.hovered() { p.text } else if l.on { p.text2 } else { p.text3 });
+            let eye_r = ui.interact(eye, ui.scope_id().with(("eye", *id)), Sense::click()).on_hover_text(if on { "Hide" } else { "Show" });
+            draw_eye(ui.painter(), eye.center(), on, if eye_r.hovered() { p.text } else if on { p.text2 } else { p.text3 });
             if eye_r.clicked() {
-                toggled = Some((*id, !l.on));
+                toggled = Some((*id, !on));
             }
             self.note_rect(format_args!("eye{d}"), eye);
             // Open or close its settings, without selecting it.
@@ -126,7 +132,7 @@ impl LayerPanel {
             self.note_rect(format_args!("del{d}"), del);
             // A slow layer's Run or Stop, and its progress.
             let mut right = del.left() - 3.0;
-            if l.filter.slow() {
+            if slow {
                 let status = self.engine.run_status(BoxId(*id));
                 let running = status.is_some_and(|x| x.running && x.current);
                 let b = Rect::from_min_max(Pos2::new(right - 40.0, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
@@ -175,18 +181,19 @@ impl LayerPanel {
             // Name and short summary.
             let x = rect.left() + NAME_X;
             let clip = ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right.max(x + 10.0), rect.bottom())));
-            let name = clip.layout_no_wrap(l.filter.name().to_string(), egui::FontId::proportional(12.5), if l.on { p.text } else { p.text3 });
+            let name = clip.layout_no_wrap(b.def.name().to_string(), egui::FontId::proportional(12.5), if on { p.text } else { p.text3 });
             let name_w = name.size().x;
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
-            let has_run = l.filter.slow() && self.engine.run_status(BoxId(*id)).is_some();
-            let arrival = self.follow.row_note(l.id, l.on, l.filter.slow(), has_run, self.slow_want.contains(&BoxId(*id)));
-            let running = l.filter.slow().then(|| self.engine.run_stage(BoxId(*id))).flatten();
-            let queued = l.filter.slow() && self.engine.run_status(BoxId(*id)).is_some_and(|x| x.queued);
-            let (sub, col) = match (self.errors.get(id), arrival, running) {
-                (Some(e), _, _) => (e.clone(), p.warn),
-                (None, Some(t), _) => (t.to_string(), p.warn),
-                (None, None, Some((stage, f, took))) => (run_text(queued, stage.as_deref(), f, took), p.text2),
-                (None, None, None) => {
+            let has_run = slow && self.engine.run_status(BoxId(*id)).is_some();
+            let arrival = self.follow.row_note(b.id, on, slow, has_run, self.slow_want.contains(&BoxId(*id)));
+            let running = slow.then(|| self.engine.run_stage(BoxId(*id))).flatten();
+            let queued = slow && self.engine.run_status(BoxId(*id)).is_some_and(|x| x.queued);
+            let (sub, col) = match (self.errors.get(id), arrival, running, &l) {
+                (Some(e), _, _, _) => (e.clone(), p.warn),
+                (None, Some(t), _, _) => (t.to_string(), p.warn),
+                (None, None, Some((stage, f, took)), _) => (run_text(queued, stage.as_deref(), f, took), p.text2),
+                (None, None, None, None) => (shapes.as_ref().map_or_else(String::new, |s| self.box_summary(k.0, BoxId(*id), s.as_slice())), p.text3),
+                (None, None, None, Some(l)) => {
                     let mut text = l.filter.summary(&l.params, &self.layer_input(k, *id, info));
                     // Blend's With, Mask's Apply to, Patch-PCA's Patches from: the filter read.
                     if let Some(w) = &l.with {

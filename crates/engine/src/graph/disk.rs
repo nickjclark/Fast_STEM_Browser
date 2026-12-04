@@ -32,7 +32,7 @@ pub fn keys_for(names: &[String], count: usize) -> Vec<String> {
 }
 
 /// The key and name of a 4D file's scan.
-const SCAN_KEY: &str = "4D scan";
+pub const SCAN_KEY: &str = "4D scan";
 
 /// Whether a spectrum-image format is Gatan's.
 fn is_dm(f: &dyn formats::Format) -> bool {
@@ -200,14 +200,26 @@ impl OnDisk {
     }
 
     /// More outputs of a file already told about, after those it has (a 4D file's scan and a
-    /// file's spectrum images, which the window's channels do not include). One whose key it has
-    /// already is not added.
+    /// file's spectrum images, which the window's channels do not include). One whose key an
+    /// image of the file has is that channel: the window's channel is only a rough picture of the
+    /// scan ([`reader::scan_channel`]), and the scan takes its place.
     pub fn tell_also(&mut self, file: &FileId, more: &[(OutputDef, Shape)]) {
         let Some(t) = self.told.iter_mut().find(|t| t.0 == *file) else { return self.tell(file, more.to_vec()) };
         for m in more {
-            if !t.1.iter().any(|o| o.0.key == m.0.key) {
-                t.1.push(m.clone());
+            match t.1.iter_mut().find(|o| o.0.key == m.0.key) {
+                Some(o) if o.0.kind == DataKind::Image && m.0.kind != DataKind::Image => *o = m.clone(),
+                Some(_) => {}
+                None => t.1.push(m.clone()),
             }
+        }
+    }
+
+    /// An output of a file already told about is this and not an image: the file's 4D scan,
+    /// before what the file holds has been read ([`OnDisk::tell_also`] does it once it has). It
+    /// keeps its place among the file's outputs.
+    pub fn tell_as(&mut self, file: &FileId, key: &str, out: (OutputDef, Shape)) {
+        if let Some(o) = self.told.iter_mut().find(|t| t.0 == *file).and_then(|t| t.1.iter_mut().find(|o| o.0.key == key)) {
+            *o = out;
         }
     }
 
@@ -272,15 +284,10 @@ impl OnDisk {
             Err(_) if spectra => Vec::new(),
             Err(e) => return Err(e),
         };
-        if fourd != FourD::No {
-            // A file that is only a scan has the one channel "Sum"; another that holds a reading as
-            // 4D-STEM among its channels has the scan in that one's place.
-            if out.len() == 1 && out[0].0.name == "Sum" {
-                return self.find_4d(file);
-            }
-            if let Some(at) = out.iter().position(|o| o.0.name == reader::npy::FOURD_CHANNEL) {
-                out[at] = self.find_4d(file)?.remove(0);
-            }
+        // The channel that is the rough picture of the file's scan is the scan itself.
+        let names: Vec<String> = out.iter().map(|o| o.0.name.clone()).collect();
+        if let Some(at) = reader::scan_channel(&file.path, &names) {
+            out[at] = self.find_4d(file)?.remove(0);
         }
         if spectra {
             let taken: Vec<String> = out.iter().map(|o| o.0.key.clone()).collect();
@@ -579,5 +586,20 @@ mod tests {
         let r = wait(&e);
         assert_eq!(r.shown[0].data.as_ref().err(), Some(&super::super::Absent::NoInput { because: idb }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scan_told_after_the_channels_takes_the_place_of_its_rough_picture() {
+        let file = FileId { key: 3, path: "not there.mib".into(), version: 0 };
+        let info = ImageInfo { w: 4, h: 2, ..Default::default() };
+        let scan = (OutputDef { key: SCAN_KEY.into(), name: SCAN_KEY.into(), kind: DataKind::FourD }, Shape::Unknown(DataKind::FourD));
+        let mut disk = OnDisk::new();
+        disk.tell_like(&file, &[SCAN_KEY.to_string(), "HAADF".to_string()], &info, 1);
+        disk.tell_also(&file, std::slice::from_ref(&scan));
+        let kinds: Vec<(String, DataKind)> = disk.outputs(&file).into_iter().map(|o| (o.0.key, o.0.kind)).collect();
+        assert_eq!(kinds, [(SCAN_KEY.to_string(), DataKind::FourD), ("HAADF".to_string(), DataKind::Image)]);
+        // Told again, nothing is added.
+        disk.tell_also(&file, &[scan]);
+        assert_eq!(disk.outputs(&file).len(), 2);
     }
 }

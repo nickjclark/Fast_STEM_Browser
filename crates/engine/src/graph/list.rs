@@ -40,9 +40,9 @@ impl Graph {
     /// The list ending at `end` as layers: the route back from it, each row a layer with its
     /// box's number. A "With", "Apply to" or "Patches from" setting says what the box's wire
     /// says: the level the wire comes from, counted as the list counts levels (0 the original, k
-    /// after the k-th row that is on; a row switched off gives the level it passes on). With no
-    /// wire the filter reads its own input, and the setting says so. [`Graph::add_chain`] makes
-    /// the boxes and wires back from such a list.
+    /// after the k-th filter that is on; a row switched off, or a box that is no filter, gives
+    /// the level it passes on). With no wire the filter reads its own input, and the setting says
+    /// so. [`Graph::add_chain`] makes the boxes and wires back from such a list.
     pub fn list(&self, end: &OutRef) -> Vec<Layer> {
         let route = self.route(end);
         // What the list starts from and each row's output so far, with the level it is.
@@ -51,7 +51,10 @@ impl Graph {
         let mut out = Vec::with_capacity(route.rows.len());
         for row in &route.rows {
             let Some(node) = self.node(row.node) else { continue };
-            let Some(f) = filter_of(node) else { continue };
+            let Some(f) = filter_of(node) else {
+                levels.push((OutRef { node: row.node, output: row.leaves_by.clone() }, on));
+                continue;
+            };
             let mut params = node.v.clone();
             if let Some(at) = level_setting(f).filter(|at| *at < params.len()) {
                 let level = match self.second_in(row.node).and_then(|i| self.wires_into(i).first().map(|w| w.from.clone())) {
@@ -93,16 +96,22 @@ impl Graph {
     }
 
     /// Wires a row's second input to the level `level` names, as [`Graph::add_chain`] does for a
-    /// list of layers: 0 the list's start, k the output of the k-th row below it that is on. A
-    /// level that isn't below the row is its own input: no wire.
+    /// list of layers: 0 what the first filter below it that is on reads, k what the one after
+    /// the k-th reads ([`Graph::list`] counts them so). A level that isn't below the row is its
+    /// own input: no wire.
     pub fn wire_level(&mut self, end: &OutRef, id: BoxId, level: usize) {
         let Some(to) = self.second_in(id) else { return };
         let route = self.route(end);
-        let below = route.rows.iter().take_while(|row| row.node != id).filter(|row| self.node(row.node).is_some_and(|n| n.on));
-        let levels: Vec<OutRef> = route.start.iter().cloned().chain(below.map(|row| OutRef { node: row.node, output: row.leaves_by.clone() })).collect();
+        let mut levels: Vec<(OutRef, usize)> = route.start.iter().map(|o| (o.clone(), 0)).collect();
+        let mut on = 0;
+        for row in route.rows.iter().take_while(|row| row.node != id) {
+            let Some(node) = self.node(row.node).filter(|n| n.on) else { continue };
+            on += filter_of(node).is_some() as usize;
+            levels.push((OutRef { node: row.node, output: row.leaves_by.clone() }, on));
+        }
         self.disconnect(to, 0);
-        if level + 1 < levels.len() {
-            let made = self.connect(levels[level].clone(), DataKind::Image, to);
+        if let Some((from, _)) = levels.into_iter().rev().find(|l| l.1 == level).filter(|_| level < on) {
+            let made = self.connect(from, DataKind::Image, to);
             debug_assert!(made.is_ok(), "a wire from a lower row was refused");
         }
     }
@@ -145,5 +154,41 @@ impl Graph {
                 _ => p,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filters::Registry;
+    use crate::fourd::boxes::VirtualDetector;
+    use crate::graph::{FileSpec, SCAN_KEY};
+
+    /// A 4D scan, a virtual detector, then a Gaussian and a Blend on the detector's image.
+    #[test]
+    fn levels_count_the_filters_of_a_line_and_not_the_box_that_makes_their_image() {
+        let info = ImageInfo { w: 8, h: 8, ..Default::default() };
+        let layer = |id: &str| Layer::new(Registry::builtin().get(id).unwrap(), &info);
+        let (mut g, file) = Graph::of_file(FileSpec::Follow);
+        let detector = Node::new(What::Box(Arc::new(VirtualDetector)), vec![Value::Choice(0), Value::Weights(Vec::new())]);
+        let image = OutRef::new(detector.id, VirtualDetector::IMAGE);
+        let into = InRef { node: detector.id, input: VirtualDetector::SCAN };
+        g.add(detector);
+        g.connect(OutRef::new(file, SCAN_KEY), DataKind::FourD, into).unwrap();
+        let layers = [layer("gaussian"), layer("blend")];
+        let end = g.add_chain(image.clone(), &layers);
+        let blend = BoxId(layers[1].id);
+        let with = g.second_in(blend).unwrap();
+        let level_at = level_setting(&layers[1].filter).unwrap();
+        // Level 0 is what the first filter reads: the detector's image, not the scan.
+        g.wire_level(&end, blend, 0);
+        assert_eq!(g.wires_into(with).first().map(|w| w.from.clone()), Some(image));
+        let list = g.list(&end);
+        assert_eq!(list.len(), 2, "the detector is no layer");
+        assert_eq!(list[1].params[level_at].choice(), 0);
+        // Level 1 is the Blend's own input: no wire.
+        g.wire_level(&end, blend, 1);
+        assert!(g.wires_into(with).is_empty());
+        assert_eq!(g.list(&end)[1].params[level_at].choice(), 1);
     }
 }

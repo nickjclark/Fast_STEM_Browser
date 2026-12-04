@@ -197,9 +197,10 @@ pub trait BoxDef: Send + Sync {
     fn follows(&self) -> Option<usize> {
         self.main_input()
     }
-    /// The kind of output of a file that this box is the first row of: a file's output of that
-    /// kind with nothing read from it is given one of these, so that it has an image to show.
-    fn first_row_of(&self) -> Option<DataKind> {
+    /// The kind of data this box makes a plain image of, by a window the view's own pane draws: a
+    /// virtual detector on the pattern, an energy window on the spectrum. The view of a scan or a
+    /// spectrum image shown by itself takes its picture from the first such box, as it is by default.
+    fn image_of(&self) -> Option<DataKind> {
         None
     }
     /// The box has a settings bar under the picture, drawn by the window, in place of its settings

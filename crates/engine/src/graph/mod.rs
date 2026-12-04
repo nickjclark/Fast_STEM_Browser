@@ -27,7 +27,7 @@ pub use carry::{Carried, carried_params};
 pub use data::{Coloured, Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
 pub use crate::filters::graph_box::FilterBox;
 pub use def::{BoxDef, Boxes, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, SaveAs, Series, Slot, SpectrumMarks, Wired};
-pub use disk::{OnDisk, keys_for};
+pub use disk::{OnDisk, SCAN_KEY, keys_for};
 pub use read::Read;
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};
 pub use filters_file::{FORMAT, FileKind, Load, MadeOn, MadeOnOutput};

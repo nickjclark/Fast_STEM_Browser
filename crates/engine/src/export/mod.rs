@@ -647,12 +647,13 @@ pub fn scans_of(file: &FileId) -> Vec<(OutputDef, Shape)> {
 }
 
 /// As [`held_files`], with the file's scan and spectrum images (`more`, as [`scans_of`] gives
-/// them) told, so that a graph that starts from them can be saved.
+/// them) told, so that a graph that starts from them can be saved. A channel whose key is one of
+/// theirs is the rough picture of the file's scan: it is told as the scan, and `data` is not its.
 pub fn held_files_with(file: &FileId, keys: &[String], info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>, more: &[(OutputDef, Shape)]) -> Arc<dyn Files> {
     let mut disk = OnDisk::new().reading_ahead();
     disk.tell_like(file, keys, info, frames);
     disk.tell_also(file, more);
-    if let Some(key) = keys.get(info.channel) {
+    if let Some(key) = keys.get(info.channel).filter(|key| !more.iter().any(|m| m.0.key == **key)) {
         disk.hold_series(file, key, info.w, info.h, data);
     }
     Arc::new(disk)

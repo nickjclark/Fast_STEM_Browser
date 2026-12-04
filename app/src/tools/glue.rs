@@ -321,14 +321,15 @@ impl App {
     }
 }
 
-/// A shorter name for a filter group, for the bar.
-/// The channel the picker was given: `ch` is the one it shows (none, `usize::MAX`, while what is
-/// shown comes from a box that joins channels) or the one clicked in its menu. None when nothing
-/// was picked.
-fn picked_channel(lit: Option<usize>, ch: usize) -> Option<usize> {
-    (ch != usize::MAX && Some(ch) != lit).then_some(ch)
+/// What picking an entry of the channel list shows: a channel the window reads, or another thing
+/// the file holds, by its key.
+#[derive(Clone)]
+enum Pick {
+    Channel(usize),
+    Output(String),
 }
 
+/// A shorter name for a filter group, for the bar.
 fn short_group(group: &str) -> &str {
     match group {
         "Background and scan" => "Background",
@@ -387,7 +388,7 @@ impl App {
         let right = ui
             .scope_builder(row(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if room >= ROOM_FOR_GROUPS || self.layers.scan_selected() {
+                if room >= ROOM_FOR_GROUPS || self.layers.data_in_hand().is_some() {
                     self.filter_menus(ui);
                 } else {
                     let menu = ui.menu_button("Filters", |ui| self.filter_list(ui));
@@ -447,52 +448,57 @@ impl App {
         }
     }
 
-    /// Which output of the file is shown, when it has several: its image channels, then its 4D
-    /// scan and its spectrum images.
+    /// Which of the things the file holds is shown, when it holds several: its images, then its
+    /// 4D scan and its spectrum images. The channel that is only the rough picture of the scan is
+    /// listed as the scan.
     fn channel_choice(&mut self, ui: &mut egui::Ui) {
         let sel = self.sel_entry().map(|e| e.key);
         let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel) else { return };
-        let extras = self.layers.extra_outputs(s.key);
-        let total = s.meta.channels.len() + extras.len();
-        // A file that is only a 4D scan has the one "Sum" image beside it, the same as the
-        // virtual detector on Sum: nothing to choose.
-        let only_scan = s.meta.channels.len() == 1 && extras.len() == 1 && extras[0].0 == crate::fourd::SCAN;
-        if total <= 1 || only_scan {
-            return;
-        }
-        // No channel is lit while what is shown comes from a box that joins channels.
         let k = (s.key, self.channel);
+        let scan = self.layers.scan_channel(s.key);
+        // No channel is lit while what is shown comes from a box that joins channels.
         let lit = self.layers.lit_channel(k);
         let lit_extra = self.layers.lit_output(k);
-        let mut ch = lit.unwrap_or(usize::MAX);
-        let text = match (s.meta.channels.get(ch), extras.iter().position(|e| Some(&e.0) == lit_extra.as_ref())) {
-            (Some(cur), _) => format!("{cur}  ({}/{total})", ch + 1),
-            (None, Some(at)) => format!("{}  ({}/{total})", extras[at].1, s.meta.channels.len() + at + 1),
-            _ => "Channels".to_string(),
+        // Each with its name, whether it is the one shown, and what picking it does.
+        let mut items: Vec<(String, bool, Pick)> = Vec::new();
+        for (c, name) in s.meta.channels.iter().enumerate().filter(|(c, _)| Some(*c) != scan) {
+            items.push((name.clone(), lit == Some(c), Pick::Channel(c)));
+        }
+        let scan_key = self.layers.scan_key(s.key);
+        if let (Some(c), Some(key)) = (scan, &scan_key) {
+            let name = self.layers.extra_outputs(s.key).into_iter().find(|e| e.0 == *key).map_or_else(|| key.clone(), |e| e.1);
+            items.push((name, self.channel == c && lit_extra.as_ref() == Some(key), Pick::Channel(c)));
+        }
+        for (key, name) in self.layers.extra_outputs(s.key).into_iter().filter(|e| Some(&e.0) != scan_key.as_ref()) {
+            items.push((name, lit_extra.as_ref() == Some(&key), Pick::Output(key)));
+        }
+        if items.len() <= 1 {
+            return;
+        }
+        let text = match items.iter().position(|i| i.1) {
+            Some(at) => format!("{}  ({}/{})", items[at].0, at + 1, items.len()),
+            None => "Channels".to_string(),
         };
         let mut picked = None;
         ui.separator();
         egui::ComboBox::from_id_salt("channel").selected_text(text).show_ui(ui, |ui| {
-            for (k, n) in s.meta.channels.iter().enumerate() {
-                ui.selectable_value(&mut ch, k, n);
-            }
-            for (key, name) in &extras {
-                if ui.selectable_label(lit_extra.as_ref() == Some(key), name).clicked() {
-                    picked = Some(key.clone());
+            for (name, on, pick) in &items {
+                if ui.selectable_label(*on, name).clicked() && !*on {
+                    picked = Some(pick.clone());
                 }
             }
         });
-        if let Some(key) = picked {
-            self.layers.pick_output(k, &key, &s.meta.channels);
-        } else if let Some(ch) = picked_channel(lit, ch) {
-            self.set_channel(ch);
+        match picked {
+            Some(Pick::Channel(c)) => self.set_channel(c),
+            Some(Pick::Output(key)) => drop(self.layers.pick_output(k, &key, &s.meta.channels)),
+            None => {}
         }
     }
 
     /// One menu per filter group, in a right-to-left row. A group with nothing to offer this image
-    /// isn't shown. With the 4D scan or spectrum image itself selected, its own menus instead.
+    /// isn't shown. With a 4D scan or a spectrum image in hand, its own menus instead.
     fn filter_menus(&mut self, ui: &mut egui::Ui) {
-        if self.layers.scan_selected() {
+        if self.layers.data_in_hand().is_some() {
             self.scan_menus(ui);
             return;
         }

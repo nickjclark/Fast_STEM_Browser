@@ -137,12 +137,14 @@ impl LayerPanel {
             }
         }
         let id = layer.id;
-        let rows = self.rows(k);
-        let same = rows.iter().position(|l| l.filter.id() == layer.filter.id());
+        // Its place among every box on the list: the first filter's when it is a new one.
+        let line = self.line(k);
+        let same = line.iter().position(|b| b.def.as_filter().is_some_and(|f| f.id() == layer.filter.id()));
+        let at = same.or_else(|| line.iter().position(|b| b.def.as_filter().is_some())).unwrap_or(line.len());
         if let Some(i) = same {
-            self.remove_row(k, rows[i].id);
+            self.remove_row(k, line[i].id);
         }
-        self.insert_row(k, layer, same.unwrap_or(0));
+        self.insert_row(k, layer, at);
         self.set_selection(vec![id]);
         self.before = false;
         self.dirty = true;
@@ -155,11 +157,9 @@ impl LayerPanel {
     pub(crate) fn add_layer_above(&mut self, below: u64) {
         let Some(src) = self.source.clone() else { return };
         let k = (src.id.0, src.id.1);
-        let rows = self.rows(k);
-        let Some(i) = rows.iter().position(|l| l.id == below) else { return };
-        let f = rows[i].filter.clone();
-        let level = rows[..=i].iter().filter(|l| l.on).count();
-        let input = self.asking(&src).and_then(|a| a.info_of(a.point(level))).unwrap_or_else(|| src.info.clone());
+        let Some((i, f)) = self.place_of(k, below).zip(self.row(k, below).map(|l| l.filter)) else { return };
+        // It reads what the layer below it makes.
+        let input = self.asking(&src).and_then(|a| a.info_of(a.first_of(&[below])?)).unwrap_or_else(|| src.info.clone());
         let id = self.insert_row(k, Layer::new(f.clone(), &input), i + 1);
         self.set_selection(vec![id]);
         self.before = false;

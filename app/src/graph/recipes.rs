@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileKind, FileSpec, Graph, InRef, MadeOn, Node, OnDisk, OutRef, OutputDef, REMOVED, Recipe, Shape, What, channel_keys};
+use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileKind, FileSpec, Graph, InRef, MadeOn, Node, OnDisk, OutRef, OutputDef, REMOVED, Recipe, SCAN_KEY, Shape, What, channel_keys};
 use fsb_engine::filters::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::{LayerPanel, ORIGINAL};
@@ -38,6 +38,15 @@ pub(crate) struct Row {
     pub on: bool,
     /// Where the wire into its second input comes from. None: the filter reads its own input.
     pub with: Option<OutRef>,
+}
+
+/// A row of the list on screen: a box on the line, a filter's or any other (a virtual detector).
+#[derive(Clone)]
+pub(crate) struct LineRow {
+    /// The box's number.
+    pub id: u64,
+    pub def: Arc<dyn BoxDef>,
+    pub on: bool,
 }
 
 /// How far right of the end it reads a box added from a menu is put.
@@ -138,7 +147,37 @@ impl LayerPanel {
             let all: Vec<String> = keys.iter().chain(&names[keys.len()..]).cloned().collect();
             *keys = channel_keys(&all);
         }
+        // The channel that is the rough picture of the file's scan is the scan: it has its key.
+        if let Some(key) = self.scan_channels.get(&file).and_then(|c| keys.get_mut(*c)) {
+            *key = SCAN_KEY.to_string();
+        }
         self.fit(file);
+    }
+
+    /// Which of a file's channels is the rough picture of its 4D scan, if it has one, when the
+    /// file comes on screen: told before its channels are ([`LayerPanel::know_channels`]).
+    pub(crate) fn know_scan_channel(&mut self, file: u64, path: &std::path::Path, names: &[String]) {
+        match fsb_engine::reader::scan_channel(path, names) {
+            Some(c) => drop(self.scan_channels.insert(file, c)),
+            None => drop(self.scan_channels.remove(&file)),
+        }
+    }
+
+    /// The channel of a file that is the rough picture of its 4D scan, if it has one.
+    pub(crate) fn scan_channel(&self, file: u64) -> Option<usize> {
+        self.scan_channels.get(&file).copied()
+    }
+
+    /// The key of that scan among what the file holds.
+    pub(crate) fn scan_key(&self, file: u64) -> Option<String> {
+        self.channel_keys(file).get(self.scan_channel(file)?).cloned()
+    }
+
+    /// After a file's channels were told to `disk` as images: the one that is the rough picture
+    /// of its scan is told as the scan, from `extras` once the file has said what it holds.
+    pub(super) fn tell_scan(&self, disk: &mut OnDisk, file: &FileId, extras: &[(OutputDef, Shape)]) {
+        let Some(key) = self.scan_channel(file.key).and_then(|c| self.channel_keys(file.key).get(c)) else { return };
+        disk.tell_as(file, key, super::asking::scan_told(key, extras));
     }
 
     /// A file's recipe is fitted to the channels it is known by, so that a later file's
@@ -154,6 +193,9 @@ impl LayerPanel {
         let mut disk = OnDisk::new();
         disk.tell_like(&id, keys, &ImageInfo::default(), 1);
         disk.tell_also(&id, self.seconds.extras(file));
+        if let Some(key) = self.scan_channels.get(&file).and_then(|c| keys.get(*c)) {
+            disk.tell_as(&id, key, super::asking::scan_told(key, self.seconds.extras(file)));
+        }
         for (f, outs) in self.seconds.told(r.graph()) {
             disk.tell(&f, outs);
         }
@@ -224,6 +266,7 @@ impl LayerPanel {
         let mut disk = OnDisk::new();
         disk.tell_like(file, self.channel_keys(file.key), info, frames);
         disk.tell_also(file, self.seconds.extras(file.key));
+        self.tell_scan(&mut disk, file, self.seconds.extras(file.key));
         for (f, outs) in self.seconds.told(graph) {
             disk.tell(&f, outs);
         }
@@ -292,6 +335,12 @@ impl LayerPanel {
     pub(crate) fn for_saving(&self, k: (u64, usize), names: &[String]) -> (Arc<Graph>, OutRef, Vec<String>) {
         let known = self.channel_keys(k.0);
         let keys = if known.len() > k.1 { known.to_vec() } else { fsb_engine::graph::keys_for(names, k.1 + 1) };
+        // A scan or a spectrum image shown by itself is saved as the view's own picture of it.
+        if let Some(a) = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k).and_then(|s| self.asking(s)) {
+            if let Some(out) = &a.view_out {
+                return (a.graph.clone(), out.clone(), keys);
+            }
+        }
         if let Some((r, channel)) = self.recipes.get(&k.0).zip(self.channel_out(k)) {
             let out = self.end(k).map_or(channel, |(_, end)| end.clone());
             return (Arc::new(r.graph().clone()), out, keys);
@@ -455,13 +504,50 @@ impl LayerPanel {
         self.end(k).is_some()
     }
 
-    /// The rows of the list on screen, bottom first, read from its file's graph. Empty if it has
-    /// no list.
+    /// The filters of the list on screen, bottom first, read from its file's graph. Empty if it
+    /// has no list.
     pub(crate) fn rows(&self, k: (u64, usize)) -> Vec<Row> {
         self.end(k).map_or_else(Vec::new, |(r, end)| rows_to(r.graph(), end))
     }
 
-    /// One row of a channel's list, by its box's number.
+    /// Every row of the list on screen, bottom first: each box on its line, a filter's or not.
+    pub(crate) fn line(&self, k: (u64, usize)) -> Vec<LineRow> {
+        let Some((r, end)) = self.end(k) else { return Vec::new() };
+        let g = r.graph();
+        let row = |row: fsb_engine::graph::Row| match g.node(row.node) {
+            Some(Node { id, what: What::Box(def), on, .. }) => Some(LineRow { id: id.0, def: def.clone(), on: *on }),
+            _ => None,
+        };
+        g.route(end).rows.into_iter().filter_map(row).collect()
+    }
+
+    /// Where a box is on the list on screen, from the bottom, among every box on it.
+    pub(crate) fn place_of(&self, k: (u64, usize), id: u64) -> Option<usize> {
+        let (r, end) = self.end(k)?;
+        row_of(r, end, id)
+    }
+
+    /// Which of the list's points ([`LayerPanel::points`]) a level of its layers is
+    /// ([`LayerPanel::as_layers`]): what the filter after that many switched-on filters reads, or
+    /// past them all the list's result. Boxes that are no filters are no layers.
+    pub(crate) fn point_of_level(&self, k: (u64, usize), level: usize) -> usize {
+        let Some((r, end)) = self.end(k) else { return level };
+        let g = r.graph();
+        let (mut point, mut filters) = (0, 0);
+        for row in g.route(end).rows {
+            let Some(node) = g.node(row.node).filter(|n| n.on) else { continue };
+            if matches!(&node.what, What::Box(def) if def.as_filter().is_some()) {
+                if filters == level {
+                    return point;
+                }
+                filters += 1;
+            }
+            point += 1;
+        }
+        point
+    }
+
+    /// One filter's row of a channel's list, by its box's number.
     pub(crate) fn row(&self, k: (u64, usize), id: u64) -> Option<Row> {
         self.rows(k).into_iter().find(|l| l.id == id)
     }
@@ -569,18 +655,7 @@ impl LayerPanel {
     /// step right of the end it reads. Gives its number and what was done.
     pub(crate) fn add_box_on_line(&mut self, k: (u64, usize), def: Arc<dyn BoxDef>, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<(BoxId, Added)> {
         self.open_list(k)?;
-        let mut end = self.add_end(k)?;
-        // Picked from the 4D scan or spectrum image itself (the Original row, or nothing
-        // selected), the box still goes on the line on screen: a 4D filter in front of the virtual
-        // detector, SSB or PCA off the last 4D step. Not as a line of its own off the raw scan,
-        // which would leave a 4D scan with no image and want a second detector.
-        let image = |o: &OutRef| shapes.iter().find(|s| s.0 == *o).is_none_or(|s| s.1.kind == DataKind::Image);
-        if !image(&end) {
-            let prefer = self.line_boxes(k.0);
-            if let Some(r) = self.recipes.get(&k.0) {
-                end = r.graph().end_from(&end, &prefer);
-            }
-        }
+        let end = self.add_end(k)?;
         let r = self.recipes.get_mut(&k.0)?;
         let mut feeds = vec![Vec::new(); def.inputs().len()];
         if let Some(input) = takes_in(&def) {
@@ -636,7 +711,7 @@ impl LayerPanel {
 
     /// Whether the box is a row of the list on screen.
     pub(crate) fn on_list(&self, k: (u64, usize), id: BoxId) -> bool {
-        self.rows(k).iter().any(|l| l.id == id.0)
+        self.place_of(k, id.0).is_some()
     }
 
     /// Removes a row. A "With", "Apply to" or "Patches from" that read it goes with it: that
@@ -965,7 +1040,8 @@ impl LayerPanel {
     /// An output of the file's box that is its 4D scan or one of its spectrum images, not one of
     /// the channels the window lists.
     pub(super) fn is_extra(&self, file: u64, o: &OutRef) -> bool {
-        self.recipes.get(&file).and_then(file_box) == Some(o.node) && self.seconds.extras(file).iter().any(|e| e.0.key == o.output)
+        let scan = || self.scan_channel(file).and_then(|c| self.channel_keys(file).get(c)) == Some(&o.output);
+        self.recipes.get(&file).and_then(file_box) == Some(o.node) && (self.seconds.extras(file).iter().any(|e| e.0.key == o.output) || scan())
     }
 
     /// What the file gives besides its images, each with its name: the 4D scan and the spectrum
@@ -985,7 +1061,8 @@ impl LayerPanel {
     /// is called.
     pub(crate) fn start_output_name(&self, k: (u64, usize)) -> Option<String> {
         let key = self.lit_output(k)?;
-        self.extra_outputs(k.0).into_iter().find(|e| e.0 == key).map(|e| e.1)
+        // Until the file has said what it holds, its scan goes by its key.
+        Some(self.extra_outputs(k.0).into_iter().find(|e| e.0 == key).map_or(key, |e| e.1))
     }
 
     /// The view the picture area is in, from what the picture shows.
@@ -993,52 +1070,31 @@ impl LayerPanel {
         self.source.as_ref().and_then(|s| self.asking(s)).map_or(Viewer::Image, |a| a.viewer())
     }
 
-    /// The files given a first row since this was last called.
-    pub(crate) fn take_first_rows(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.first_rows)
-    }
-
     /// A scan or spectrum image of the file was picked in the channel list: the picture goes to
-    /// its line. A scan or spectrum image that nothing reads is given its first row, a virtual
-    /// detector or an energy window, which is selected and shown. That is the program's own
-    /// change, not a step of Undo (`take_first_rows`). Gives whether the picture went.
+    /// its line, which is the scan or spectrum image by itself until something reads it. Nothing
+    /// is added to the file's graph and nothing is selected. Gives whether the picture went.
     pub(crate) fn pick_output(&mut self, k: (u64, usize), key: &str, names: &[String]) -> bool {
-        let Some((def, shape)) = self.seconds.extras(k.0).iter().find(|e| e.0.key == key).map(|e| (e.0.clone(), e.1.clone())) else { return false };
+        if !self.seconds.extras(k.0).iter().any(|e| e.0.key == key) {
+            return false;
+        }
         self.know_channels(k.0, names);
         if self.open_list(k).is_none() {
             return false;
         }
-        let Some(file) = self.recipes.get(&k.0).and_then(|r| file_box(r).and_then(|b| r.graph().node(b))).map(|n| (n.id, n.pos)) else { return false };
-        let out = OutRef::new(file.0, key);
-        let Some(r) = self.recipes.get(&k.0) else { return false };
-        let read = r.graph().wires().iter().find(|w| w.from == out).and_then(|w| r.graph().node(w.to.node)).and_then(|n| Some(OutRef { node: n.id, output: node_leaves(n)? }));
-        let reader = match read {
-            Some(reader) => reader,
-            None => {
-                let Some(row) = self.boxes.defs.iter().find(|d| d.first_row_of() == Some(def.kind)).cloned() else { return false };
-                let mut feeds = vec![Vec::new(); row.inputs().len()];
-                if let Some(at) = takes_in(&row).and_then(|i| row.inputs().iter().position(|x| x.key == i.key)) {
-                    feeds[at] = vec![Feed { shape, v: Vec::new() }];
-                }
-                let mut node = Node::new(What::Box(row.clone()), row.params(&feeds).into_iter().map(|d| d.default).collect());
-                node.pos = [file.1[0] + NEW_STEP, file.1[1]];
-                let reader = OutRef { node: node.id, output: node_leaves(&node).unwrap_or_default() };
-                if !self.add_box_at(k, node, Some((out, def.kind))) {
-                    return false;
-                }
-                self.first_rows.push(k.0);
-                reader
-            }
-        };
+        let Some(file) = self.recipes.get(&k.0).and_then(file_box) else { return false };
+        let out = OutRef::new(file, key);
         // The picture goes to the end of the line from it.
         let prefer = self.line_boxes(k.0);
+        let own = self.channel_out(k);
         let Some(r) = self.recipes.get_mut(&k.0) else { return false };
-        let end = r.graph().end_from(&reader, &prefer);
-        if r.shown() != Some(&end) {
-            r.show(Some(end));
+        let end = r.graph().end_from(&out, &prefer);
+        // The channel on screen's own line needs nothing shown in its place.
+        let shown = (Some(&end) != own.as_ref().and_then(|c| r.end_of(c))).then_some(end);
+        if r.shown() != shown.as_ref() {
+            r.show(shown);
         }
         self.looked.insert(k.0, k.1);
-        self.set_selection(vec![reader.node.0]);
+        self.deselect();
         self.dirty = true;
         true
     }

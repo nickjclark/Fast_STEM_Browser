@@ -176,7 +176,7 @@ impl BoxDef for ElementMap {
     fn follows(&self) -> Option<usize> {
         Some(0)
     }
-    fn first_row_of(&self) -> Option<DataKind> {
+    fn image_of(&self) -> Option<DataKind> {
         Some(DataKind::SpectrumImage)
     }
     /// The settings stay as they are on the next spectrum image: a line it does not reach says so.

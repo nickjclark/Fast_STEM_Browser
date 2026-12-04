@@ -20,9 +20,6 @@ impl App {
                 Event::PaneChanged { dragging, released } => self.layers.pane_changed(dragging, released),
                 Event::SetComp(tool, k) => self.layers.set_comp(tool, k),
                 Event::LookAt(file, out) => self.layers.look_at(file, out),
-                Event::PickOutput(k, names) => {
-                    self.layers.pick_output(k, super::SCAN, &names);
-                }
                 Event::SetConvergence(mrad) => self.layers.set_convergence(mrad),
                 Event::SaveCsv(what, text) => self.save_csv(what, text),
             }
@@ -42,11 +39,11 @@ impl App {
         self.fourd.component_shown()
     }
 
-    /// Once a frame: a 4D file just shown is opened on its scan; what the last file picked is let
-    /// go when another comes; and what is found once for each scan is found.
-    pub(crate) fn fourd_step(&mut self, ctx: &egui::Context) {
+    /// Once a frame: what the last file picked is let go when another comes, and what is found
+    /// once for each scan is found.
+    pub(crate) fn fourd_step(&mut self) {
         let env = around!(self);
-        self.fourd.step(&env, ctx);
+        self.fourd.step(&env);
         self.fourd_events();
     }
 

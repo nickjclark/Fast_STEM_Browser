@@ -315,6 +315,23 @@ thread_local! {
     pub(crate) static HDF5_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The name of the one channel of a file that is only a 4D-STEM scan: its rough picture
+/// ([`image_of_4d`]).
+pub const SCAN_PICTURE: &str = "Sum";
+
+/// Which of a file's channels is no image of its own but the rough picture of the file's 4D scan:
+/// the one channel of a file that is only a scan, or a NumPy array's reading as 4D-STEM. None for
+/// a file with no scan. The one place that says so, for the engine and the window alike.
+pub fn scan_channel(path: &Path, channels: &[String]) -> Option<usize> {
+    if crate::formats::of(path).is_none_or(|f| f.fourd() == crate::formats::FourD::No) {
+        return None;
+    }
+    if channels.len() == 1 && channels[0] == SCAN_PICTURE {
+        return Some(0);
+    }
+    channels.iter().position(|c| c == npy::FOURD_CHANNEL)
+}
+
 /// Patterns read for a 4D-STEM file's first image, at most.
 const FOURD_PREVIEW: usize = 4096;
 
@@ -335,7 +352,7 @@ pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image
         px: Px::F32,
         scale,
         unit,
-        channels: vec!["Sum".into()],
+        channels: vec![SCAN_PICTURE.into()],
         channel: 0,
         timing: ScanTiming::default(),
         missing_tiles: 0,
@@ -846,6 +863,15 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_rough_picture_of_a_4d_scan_is_the_scan_s_channel() {
+        let names = |n: &[&str]| n.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(scan_channel(Path::new("a.mib"), &names(&[SCAN_PICTURE])), Some(0));
+        assert_eq!(scan_channel(Path::new("a.mib"), &names(&["HAADF", SCAN_PICTURE])), None);
+        // An image file with a channel of that name is an image file.
+        assert_eq!(scan_channel(Path::new("a.tif"), &names(&[SCAN_PICTURE])), None);
+    }
 
     #[test]
     fn channels_never_share_a_name() {

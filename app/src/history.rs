@@ -281,10 +281,6 @@ impl App {
 
     /// Once a frame: a finished change to the image on screen becomes a step back.
     pub(crate) fn history_step(&mut self, ctx: &egui::Context) {
-        // The first row a scan or spectrum image was given is the program's own change.
-        for file in self.layers.take_first_rows() {
-            self.history.window_graph(file);
-        }
         let Some(image) = self.history_image() else { return };
         if waits(self.layers.is_dragging(), ctx.input(|i| i.pointer.any_down()), self.measure_placing()) {
             return;

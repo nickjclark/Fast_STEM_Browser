@@ -824,7 +824,7 @@ impl LayerPanel {
     /// A second Bragg layer just above this one, with every switch flipped: the other half of a
     /// split.
     fn bragg_duplicate(&mut self, o: &OpenLayer) {
-        let Some(i) = self.rows(o.k).iter().position(|l| l.id == o.id) else { return };
+        let Some(i) = self.place_of(o.k, o.id) else { return };
         let mut copy = fsb_engine::filters::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
         copy.params[OBJECTS] = bragg::flipped(&o.vals[OBJECTS]);

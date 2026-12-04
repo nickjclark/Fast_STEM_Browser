@@ -175,9 +175,12 @@ pub struct LayerPanel {
     /// The channel each file's recipe was last looked at on (`look_at`): what it shows is of that
     /// channel's list.
     looked: HashMap<u64, usize>,
-    /// The files that were given a first row for a scan or a spectrum image since it was last
-    /// asked (`take_first_rows`).
-    first_rows: Vec<u64>,
+    /// For a file whose scan the window holds a rough picture of, which of its channels that is
+    /// (`fsb_engine::reader::scan_channel`): that channel's key is the scan's, and it is no image.
+    scan_channels: HashMap<u64, usize>,
+    /// The numbers of the boxes that make the view's own picture of a 4D scan (true) or a spectrum
+    /// image shown by itself, for each file (`Asking::view_out`): never in a file's graph.
+    view_boxes: RefCell<HashMap<(u64, bool), BoxId>>,
     /// What the engine last sent for the scan or spectrum image the picture area draws its own
     /// pane of, for the file on screen.
     scan_now: Option<ScanNow>,
@@ -359,7 +362,8 @@ impl LayerPanel {
             recipes: HashMap::new(),
             keys: HashMap::new(),
             looked: HashMap::new(),
-            first_rows: Vec::new(),
+            scan_channels: HashMap::new(),
+            view_boxes: RefCell::new(HashMap::new()),
             scan_now: None,
             plot_now: None,
             comp_now: None,
@@ -537,7 +541,7 @@ impl LayerPanel {
         let was = self.original;
         self.select_ids(ids);
         // The start of a list that starts at a box is a result of its own to ask for.
-        if was != self.original && self.source.as_ref().and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart) {
+        if was != self.original && self.source.as_ref().and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart || a.start_data) {
             self.dirty = true;
         }
     }
@@ -557,12 +561,11 @@ impl LayerPanel {
         if self.original {
             self.selected = None;
             self.several.clear();
-            // A line that starts at a 4D scan or a spectrum image: selecting it keeps the scan's
-            // own view (the pattern and the image its detector makes). Its start is no picture
-            // of its own to switch to.
-            let scan = self.source.as_ref().is_some_and(|s| self.start_output_name((s.id.0, s.id.1)).is_some());
-            self.before = !scan;
-            self.opens = (!scan).then_some(ViewMode::After);
+            // A line that starts at a 4D scan or a spectrum image shows that by itself, in its
+            // own view: there is no Before picture to switch to.
+            let data = self.source.as_ref().is_some_and(|s| self.start_output_name((s.id.0, s.id.1)).is_some());
+            self.before = !data;
+            self.opens = Some(ViewMode::After);
             return;
         }
         if let [one] = ids.as_slice() {
@@ -610,25 +613,30 @@ impl LayerPanel {
             let has_pane = self.fft_beside() || self.box_at(file.0, edit).is_some_and(|o| filter_ui::of(o.filter.as_ref()).is_some_and(|x| x.edit.is_some()));
             if let Some(a) = a.filter(|_| has_pane) {
                 let before = a.input_of(edit)?;
-                let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.lead().clone());
+                let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.picture().clone());
                 return Some(Probe { from_file: a.is_own(&before), before, after, more: Vec::new() });
             }
         }
-        // As layers, a "With" says the level its wire comes from.
-        let layers = self.as_layers(file);
+        // Every box on the list, a filter's or not, has the picture after it.
+        let line = self.line(file);
         let sel = self.selection();
-        let on: Vec<bool> = layers.iter().map(|l| l.on).collect();
-        let selected: Vec<bool> = layers.iter().map(|l| sel.contains(&l.id)).collect();
+        let on: Vec<bool> = line.iter().map(|l| l.on).collect();
+        let selected: Vec<bool> = line.iter().map(|l| sel.contains(&l.id)).collect();
         // One selected layer may show a lower level as its Before (Patch-PCA: where its patches
-        // come from).
+        // come from). As layers, a "With" says the level its wire comes from.
         let level = match sel.as_slice() {
-            [one] => layers.iter().find(|l| l.id == *one).and_then(|l| l.filter.before_level(&l.params)),
+            [one] => self.as_layers(file).iter().find(|l| l.id == *one).and_then(|l| l.filter.before_level(&l.params)).map(|level| self.point_of_level(file, level)),
             _ => None,
         };
         // A layer worked on its input's FFT always needs its Before, even on After at the top.
         let mode = if self.fft_beside() && mode == ViewMode::After { ViewMode::Before } else { mode };
         let (before, after) = probe_for_level(&on, &selected, mode, level)?;
         let a = self.asking(self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file)?)?;
+        // Pictures are compared: a 4D scan or a spectrum image is no Before or After.
+        let data = |o: &OutRef| a.kind_of(o).is_some_and(|kind| !matches!(kind, fsb_engine::graph::DataKind::Image | fsb_engine::graph::DataKind::Colour));
+        if data(a.point(before)) || data(a.point(after)) {
+            return None;
+        }
         Some(Probe { before: a.point(before).clone(), after: a.point(after).clone(), from_file: a.is_own(a.point(before)), more: Vec::new() })
     }
 
@@ -687,7 +695,7 @@ impl LayerPanel {
         if self.source.is_none() {
             return Vec::new();
         }
-        let mut rows: Vec<u64> = self.active_rows().iter().rev().map(|l| l.id).collect();
+        let mut rows: Vec<u64> = self.source.as_ref().map_or_else(Vec::new, |s| self.line((s.id.0, s.id.1))).iter().rev().map(|l| l.id).collect();
         rows.push(ORIGINAL);
         rows
     }
@@ -702,7 +710,7 @@ impl LayerPanel {
 
     fn showing_result(&self) -> bool {
         let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return false };
-        a.lead_start || (!self.before && !a.is_own(a.end()))
+        a.lead_start || a.view_out.is_some() || (!self.before && !a.is_own(a.end()))
     }
 
     /// How the image `w` shows is best coloured: as its filter says (`Filter::shading`). The end
@@ -738,26 +746,27 @@ impl LayerPanel {
         self.asking(src)
     }
 
-    /// How many switched-on rows the list of an image has: when it has none but starts at a
-    /// box's output, that is something to work out, and counts as one.
+    /// How many switched-on filters the list of an image has: when it has none but its picture is
+    /// not the file's own image (it starts at a box's output, a box that is no filter makes it, or
+    /// it is of a scan or a spectrum image), that is something to work out, and counts as one.
     pub(crate) fn active_count(&self, k: (u64, usize), layers: &[Layer]) -> usize {
         let on = layers.iter().filter(|l| l.on).count();
-        let apart = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k).and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart);
-        if on == 0 && apart { 1 } else { on }
+        let work = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k).and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart || a.view_out.is_some() || !a.is_own(a.end()));
+        if on == 0 && work { 1 } else { on }
     }
 
     /// What the picture is to show of the image the panel works on: the outputs of its graph,
     /// with the list's result if that is on screen. None if its channel has no list.
     pub fn shows(&self) -> Option<Shows> {
         let a = self.asking(self.source.as_ref()?)?;
-        let end = self.showing_result().then(|| a.lead().clone());
+        let end = self.showing_result().then(|| a.picture().clone());
         Some(a.shows(end))
     }
 
     /// The size and pixel size of the list's result of `raw` when it is on screen, else of `raw`.
     fn final_info(&self, raw: &Loaded) -> ImageInfo {
         let a = self.asking_for(raw).filter(|_| self.showing_result());
-        a.and_then(|a| a.info_of(a.lead())).unwrap_or_else(|| ImageInfo::of(raw))
+        a.and_then(|a| a.info_of(a.picture())).unwrap_or_else(|| ImageInfo::of(raw))
     }
 
     /// The image a layer of image `k` works on, at full size: `src`, or the result of a crop, bin

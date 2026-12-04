@@ -156,6 +156,7 @@ impl LayerPanel {
             let same_image = self.source.as_ref().is_some_and(|x| (x.id.0, x.id.1) == (id.0, id.1));
             if !same_image {
                 let to = (id.0, id.1);
+                self.know_scan_channel(to.0, &s.path, &s.meta.channels);
                 self.know_channels(to.0, &s.meta.channels);
                 self.arrived_at(to);
                 self.queue.set_front(Some(to.0));
@@ -197,6 +198,11 @@ impl LayerPanel {
                         self.follow.open_on(Opening { to, key, carry: !has_own });
                         self.opens_on(&s, w.history);
                     }
+                }
+                // A channel that is the file's 4D scan is shown as the scan from the start: it
+                // has a list, with nothing on it.
+                if self.scan_channel(to.0) == Some(to.1) {
+                    self.begin_list(to);
                 }
                 let to_has = self.has_filters(to.0);
                 self.follow.mark_filters(to, to_has);
@@ -427,7 +433,8 @@ impl LayerPanel {
             let layers = self.as_layers((id.0, id.1));
             // A lattice is carried between rows through the crops, bins and rotations between.
             let a = self.asking(&src);
-            let map = |from: usize, to: usize, q: [f64; 2]| a.as_ref().and_then(|a| a.map(a.point(from), a.point(to), q)).unwrap_or(q);
+            let at = |level: usize| self.point_of_level((id.0, id.1), level);
+            let map = |from: usize, to: usize, q: [f64; 2]| a.as_ref().and_then(|a| a.map(a.point(at(from)), a.point(at(to)), q)).unwrap_or(q);
             for (i, setting, want) in fsb_engine::filters::links_due(&layers, &map) {
                 let l = &layers[i];
                 self.set_param((id.0, id.1), l.id, setting, want);
@@ -507,7 +514,7 @@ impl LayerPanel {
         w.cmp.step(&w.gpu);
         // Measurements are in the result's pixels and are kept with the size they were made at: a
         // crop, bin or rotate added, changed or switched off hides them, and the spot marks go.
-        let fin = self.asking(&src).and_then(|a| a.info_of(a.end())).unwrap_or_else(|| src.info.clone());
+        let fin = self.asking(&src).and_then(|a| a.info_of(a.end()).or_else(|| a.info_of(a.picture()))).unwrap_or_else(|| src.info.clone());
         let now = (fin.w, fin.h, fin.scale);
         if self.result_frames.insert((id.0, id.1), now).is_some_and(|was| was != now) {
             w.marks.clear((id.0, id.1));

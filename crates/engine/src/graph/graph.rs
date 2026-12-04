@@ -353,6 +353,20 @@ impl Graph {
         }
         self.outputs_of(o.node).into_iter().find(|d| d.key == o.output).map(|d| d.kind)
     }
+    /// The kind of thing an output is, with nothing worked out: a file's from what the file
+    /// gives, a box's from the box.
+    pub fn kind_at(&self, o: &OutRef, files: &dyn Files, following: Option<&FileId>) -> Option<DataKind> {
+        match &self.node(o.node)?.what {
+            What::File(spec) => {
+                let file = match spec {
+                    FileSpec::Follow => following?,
+                    FileSpec::Fixed(f) => f,
+                };
+                files.outputs(file).into_iter().find(|d| d.0.key == o.output).map(|d| d.0.kind)
+            }
+            What::Box(_) => self.kind_of(o),
+        }
+    }
     /// Whether what `from` makes goes, along the wires, into `to`.
     fn reaches(&self, from: BoxId, to: BoxId) -> bool {
         let mut seen = HashSet::new();

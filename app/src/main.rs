@@ -868,7 +868,7 @@ impl eframe::App for App {
         self.keys(&ctx, false);
         let ev = self.browser.nav_step(&ctx);
         self.browser_events(ev);
-        self.fourd_step(&ctx);
+        self.fourd_step();
         self.spectrum_step(&ctx);
         self.layers_step(&ctx);
         self.fft_step(&ctx);

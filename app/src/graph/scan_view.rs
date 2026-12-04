@@ -92,7 +92,7 @@ impl LayerPanel {
             .iter()
             .filter_map(|n| {
                 let What::Box(def) = &n.what else { return None };
-                if def.first_row_of() != Some(DataKind::SpectrumImage) {
+                if def.image_of() != Some(DataKind::SpectrumImage) {
                     return None;
                 }
                 let into = g.main_in(n.id)?;
@@ -146,7 +146,7 @@ impl LayerPanel {
             .iter()
             .filter_map(|n| {
                 let What::Box(def) = &n.what else { return None };
-                if def.first_row_of() != Some(DataKind::FourD) {
+                if def.image_of() != Some(DataKind::FourD) {
                     return None;
                 }
                 let into = g.main_in(n.id)?;
@@ -189,7 +189,7 @@ impl LayerPanel {
     /// The box the bar is for is a virtual detector, whose bar is the choice of detector.
     pub(crate) fn bar_is_detector(&self, file: u64, id: BoxId) -> bool {
         let Some(r) = self.recipes.get(&file) else { return false };
-        matches!(r.graph().node(id).map(|n| &n.what), Some(What::Box(def)) if def.first_row_of() == Some(DataKind::FourD))
+        matches!(r.graph().node(id).map(|n| &n.what), Some(What::Box(def)) if def.image_of() == Some(DataKind::FourD))
     }
 
     /// The finished picture on screen, once the engine has made it.

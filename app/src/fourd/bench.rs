@@ -58,6 +58,10 @@ impl App {
     /// Sets the detector of the box that makes the picture, as a change in the settings does.
     pub(crate) fn bench_detector(&mut self, shape: Option<DetShape>, preset: usize) {
         let Some((file, _)) = self.layers.file_on_screen() else { return };
+        // A scan has a detector once one is added.
+        if self.bench_box("virtual_detector").is_none() {
+            self.add_box_named("virtual_detector");
+        }
         let Some(view) = self.layers.scan_view() else { return };
         let Some((id, mut params)) = self.layers.detector_in_hand(file, &view) else { return };
         match shape {

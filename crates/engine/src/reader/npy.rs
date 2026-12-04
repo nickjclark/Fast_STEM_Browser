@@ -307,7 +307,7 @@ pub fn readings(shape: &[usize]) -> Vec<Kind> {
 /// no other reading has the 4D file's one channel, "Sum".
 fn channel_names(kinds: &[Kind]) -> Vec<String> {
     if kinds == [Kind::FourD] {
-        return vec!["Sum".into()];
+        return vec![super::SCAN_PICTURE.into()];
     }
     kinds.iter().map(|k| k.name().to_string()).collect()
 }
