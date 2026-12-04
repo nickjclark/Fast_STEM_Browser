@@ -109,6 +109,18 @@ impl LayerPanel {
         wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned())
     }
 
+    /// What the box in hand has the spectrum pane mark, if it has marks.
+    pub(crate) fn marks_in_hand(&self, file: u64) -> fsb_engine::graph::SpectrumMarks {
+        let node = self.in_hand().zip(self.recipes.get(&file)).and_then(|(id, r)| r.graph().node(BoxId(id)));
+        match node {
+            Some(n) => match &n.what {
+                What::Box(def) => def.spectrum_marks(&n.v),
+                _ => Default::default(),
+            },
+            None => Default::default(),
+        }
+    }
+
     /// What the box said of its last result ("≈ 104–107 eV" for a rough one).
     pub(crate) fn note_of(&self, id: BoxId) -> Option<&String> {
         self.notes.get(&id.0)

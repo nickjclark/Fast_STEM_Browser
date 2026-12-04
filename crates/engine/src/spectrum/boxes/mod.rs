@@ -1,7 +1,8 @@
 //! The spectrum image's boxes for the node graph: an energy window, a summed spectrum, the zero-loss
-//! peak, a shift of the energy axis, and PCA and NMF.
+//! peak, a shift of the energy axis, the background under an edge, and PCA and NMF.
 
 mod element_map;
+mod background;
 mod energy_window;
 mod reduce;
 mod shift;
@@ -9,6 +10,7 @@ mod sum_spectrum;
 mod zero_loss;
 
 pub use element_map::ElementMap;
+pub use background::Background;
 pub use energy_window::EnergyWindow;
 pub use reduce::SpectrumReduce;
 pub use shift::ShiftEnergy;

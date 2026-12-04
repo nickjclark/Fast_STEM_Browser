@@ -587,30 +587,17 @@
       "size": 1
     },
     {
-      "id": "spectrum_pca",
+      "id": "background",
       "on": false,
       "settings": {
-        "components": 16.5,
-        "in_the_rectangle": {
-          "choice": 1
-        },
-        "rectangle": {
-          "weights": [
-            3.0,
-            4.0,
-            5.0,
-            6.0
-          ]
-        },
-        "in_the_energy_window": {
-          "choice": 1
-        },
         "from": 0.0,
         "to": 0.0,
-        "rebuild_from": {
+        "element": {
           "choice": 1
         },
-        "first_components": 16.5
+        "edge": {
+          "choice": 5
+        }
       },
       "pos": [
         1320.0,
@@ -619,7 +606,7 @@
       "size": 2
     },
     {
-      "id": "spectrum_nmf",
+      "id": "spectrum_pca",
       "on": true,
       "settings": {
         "components": 16.5,
@@ -651,6 +638,39 @@
       "size": 1
     },
     {
+      "id": "spectrum_nmf",
+      "on": true,
+      "settings": {
+        "components": 16.5,
+        "in_the_rectangle": {
+          "choice": 1
+        },
+        "rectangle": {
+          "weights": [
+            3.0,
+            4.0,
+            5.0,
+            6.0
+          ]
+        },
+        "in_the_energy_window": {
+          "choice": 1
+        },
+        "from": 0.0,
+        "to": 0.0,
+        "rebuild_from": {
+          "choice": 1
+        },
+        "first_components": 16.5
+      },
+      "pos": [
+        1400.0,
+        60.0
+      ],
+      "size": 2,
+      "label": "box 35"
+    },
+    {
       "id": "virtual_detector",
       "on": true,
       "settings": {
@@ -667,11 +687,10 @@
         }
       },
       "pos": [
-        1400.0,
-        60.0
+        1440.0,
+        61.0
       ],
-      "size": 2,
-      "label": "box 35"
+      "size": 1
     },
     {
       "id": "prepare",
@@ -692,39 +711,13 @@
         "width": 4.5
       },
       "pos": [
-        1440.0,
-        61.0
-      ],
-      "size": 1
-    },
-    {
-      "id": "centre_of_mass",
-      "on": true,
-      "settings": {
-        "area": {
-          "choice": 1
-        },
-        "shape": {
-          "weights": [
-            3.0,
-            4.0,
-            5.0,
-            6.0
-          ]
-        },
-        "turn": 180.0,
-        "mirror": {
-          "choice": 1
-        }
-      },
-      "pos": [
         1480.0,
         62.0
       ],
       "size": 2
     },
     {
-      "id": "dpc",
+      "id": "centre_of_mass",
       "on": false,
       "settings": {
         "area": {
@@ -750,14 +743,40 @@
       "size": 1
     },
     {
-      "id": "integrate",
+      "id": "dpc",
       "on": true,
-      "settings": {},
+      "settings": {
+        "area": {
+          "choice": 1
+        },
+        "shape": {
+          "weights": [
+            3.0,
+            4.0,
+            5.0,
+            6.0
+          ]
+        },
+        "turn": 180.0,
+        "mirror": {
+          "choice": 1
+        }
+      },
       "pos": [
         1560.0,
         64.0
       ],
       "size": 2
+    },
+    {
+      "id": "integrate",
+      "on": true,
+      "settings": {},
+      "pos": [
+        1600.0,
+        65.0
+      ],
+      "size": 1
     },
     {
       "id": "mean_pattern",
@@ -773,34 +792,15 @@
         }
       },
       "pos": [
-        1600.0,
-        65.0
-      ],
-      "size": 1
-    },
-    {
-      "id": "pattern_profile",
-      "on": true,
-      "settings": {},
-      "pos": [
         1640.0,
         66.0
       ],
       "size": 2
     },
     {
-      "id": "fourd_pca",
+      "id": "pattern_profile",
       "on": true,
-      "settings": {
-        "components": 16.5,
-        "region": {
-          "choice": 1
-        },
-        "rebuild_from": {
-          "choice": 1
-        },
-        "first_components": 16.5
-      },
+      "settings": {},
       "pos": [
         1680.0,
         67.0
@@ -809,7 +809,7 @@
       "label": "box 42"
     },
     {
-      "id": "fourd_nmf",
+      "id": "fourd_pca",
       "on": false,
       "settings": {
         "components": 16.5,
@@ -826,6 +826,25 @@
         68.0
       ],
       "size": 2
+    },
+    {
+      "id": "fourd_nmf",
+      "on": true,
+      "settings": {
+        "components": 16.5,
+        "region": {
+          "choice": 1
+        },
+        "rebuild_from": {
+          "choice": 1
+        },
+        "first_components": 16.5
+      },
+      "pos": [
+        1760.0,
+        69.0
+      ],
+      "size": 1
     },
     {
       "id": "ssb",
@@ -854,10 +873,10 @@
         }
       },
       "pos": [
-        1760.0,
-        69.0
+        1800.0,
+        70.0
       ],
-      "size": 1
+      "size": 2
     },
     {
       "id": "save",
@@ -868,10 +887,10 @@
         }
       },
       "pos": [
-        1800.0,
-        70.0
+        1840.0,
+        71.0
       ],
-      "size": 2
+      "size": 1
     }
   ],
   "wires": [
@@ -1379,11 +1398,11 @@
     {
       "from": {
         "box": 1,
-        "output": "4D scan"
+        "output": "EELS low-loss"
       },
       "to": {
         "box": 37,
-        "input": "scan"
+        "input": "spectrum_image"
       },
       "settings": {}
     },
@@ -1422,11 +1441,22 @@
     },
     {
       "from": {
+        "box": 1,
+        "output": "4D scan"
+      },
+      "to": {
+        "box": 41,
+        "input": "scan"
+      },
+      "settings": {}
+    },
+    {
+      "from": {
         "box": 0,
         "output": "HAADF"
       },
       "to": {
-        "box": 41,
+        "box": 42,
         "input": "x"
       },
       "settings": {}
@@ -1437,7 +1467,7 @@
         "output": "HAADF"
       },
       "to": {
-        "box": 41,
+        "box": 42,
         "input": "y"
       },
       "settings": {}
@@ -1448,7 +1478,7 @@
         "output": "4D scan"
       },
       "to": {
-        "box": 42,
+        "box": 43,
         "input": "scan"
       },
       "settings": {}
@@ -1459,19 +1489,8 @@
         "output": "HAADF"
       },
       "to": {
-        "box": 43,
-        "input": "image"
-      },
-      "settings": {}
-    },
-    {
-      "from": {
-        "box": 1,
-        "output": "4D scan"
-      },
-      "to": {
         "box": 44,
-        "input": "scan"
+        "input": "image"
       },
       "settings": {}
     },
@@ -1499,11 +1518,22 @@
     },
     {
       "from": {
+        "box": 1,
+        "output": "4D scan"
+      },
+      "to": {
+        "box": 47,
+        "input": "scan"
+      },
+      "settings": {}
+    },
+    {
+      "from": {
         "box": 0,
         "output": "HAADF"
       },
       "to": {
-        "box": 47,
+        "box": 48,
         "input": "in"
       },
       "settings": {}

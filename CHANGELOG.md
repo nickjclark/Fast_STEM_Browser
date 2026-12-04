@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- A new box, **Background** (Add › Spectrum), takes a power-law background off a spectrum image: the power law is fitted at every pixel to the window **From** to **To** and taken off from there upwards, with the channels below the window zero. Choose an **Element** and an **Edge** (onsets from exspy's table) and an Auto window ends 5 eV before the edge's onset. With the box selected, the spectrum shows the window and the edge's onset.
 - After a 4D PCA, NMF or SSB run, the Filters section no longer stays on **Full resolution** as if still waiting.
 - A new box, **Element map** (group Spectrum), makes the map of one element from an EDS spectrum image: pick the **Element** and the **Line** (Auto is the element's strongest line inside the spectrum's energy range) and the image is the counts in a window round the line, which can go straight into **Overlay**. **Width** Auto is the window HyperSpy uses, twice the width of the peak at half its height (130 eV at Mn Ka, wider at higher energy); a number is the window's width in keV. The box is named by its line, such as **Fe Ka**.
 - Undo and Redo work the same on every file: Ctrl+Z undoes the last change made to the file, on any of its channels (filters, boxes moved, Tidy, measurements), and a change on a channel that is not on screen says which in the status line. Each file keeps its own 200 steps; the first change to a file with no filters goes back to the file as it was opened.

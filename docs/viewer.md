@@ -416,6 +416,7 @@ Pick a spectrum image (**EELS low-loss**, **EELS core-loss**, **EDS**) in the ch
 - **Energy window** has **From** and **To**, in the energy axis' unit; both on Auto is every
   energy. **Edit energy window** on the box brings its spectrum beside the picture of another box
   selected.
+- **Background** (Add › Spectrum) takes a power-law background off every spectrum: it is fitted to the window **From** to **To** (in eV) and extended to higher energies, and the channels below the window are zero. Pick an **Element** and an **Edge** and an Auto window ends 5 eV before the edge's onset (a tenth of the onset long, 20 to 60 eV); with the box selected the spectrum marks the window and the edge.
 - **The spectrum** is the whole image's sum until something is picked on the image.
   - **Point at the image** to see that position's spectrum; **click** to keep it; **drag** a
     rectangle to see its summed spectrum. What is picked is how you look: it is not a step of
