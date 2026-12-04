@@ -130,10 +130,6 @@ impl App {
         export_source!(self).batch_threads()
     }
 
-    pub(crate) fn shown_channel_name(&self) -> Option<String> {
-        export_source!(self).shown_channel_name()
-    }
-
     pub(crate) fn shown_for_save(&self) -> Option<Arc<Loaded>> {
         export_source!(self).shown_for_save()
     }
