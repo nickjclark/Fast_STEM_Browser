@@ -341,8 +341,9 @@ const FOURD_PREVIEW: usize = 4096;
 pub(crate) fn image_of_4d(path: &Path, cube: crate::fourd::Cube) -> Result<Image, String> {
     let sums = cube.coarse_sums(FOURD_PREVIEW, &crate::task::Stop::never())?;
     let mem: Vec<u8> = sums.iter().flat_map(|v| v.to_le_bytes()).collect();
-    let (scale, unit) = match &cube.scan_step {
-        Some(s) => (Some(s.size), s.unit.clone()),
+    let mic = crate::fourd::settled(crate::fourd::microscope_safe(path), &cube, None);
+    let (scale, unit) = match crate::fourd::scan_step(&cube, &mic) {
+        Some((s, u)) => (Some(s), u),
         None => (None, String::new()),
     };
     Ok(Image {

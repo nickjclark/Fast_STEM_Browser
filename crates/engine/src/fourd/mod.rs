@@ -1413,6 +1413,29 @@ pub fn microscope(path: &Path) -> Microscope {
     Microscope::default()
 }
 
+/// The microscope's record as [`microscope`] reads it, with a damaged file no record.
+pub fn microscope_safe(path: &Path) -> Microscope {
+    std::panic::catch_unwind(|| microscope(path)).unwrap_or_default()
+}
+
+/// The scan's step between positions: the microscope's (`step_m`), else the file's own in
+/// whatever unit it gives.
+pub fn scan_step(cube: &Cube, mic: &Microscope) -> Option<(f64, String)> {
+    mic.step_m.map(|m| (m * 1e9, "nm".to_string())).or_else(|| cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())))
+}
+
+/// The microscope's record with the scan step settled: set by hand (`hand`, nm) first, then the
+/// file's own step when it is a length, then the record beside the file.
+pub fn settled(mut mic: Microscope, cube: &Cube, hand: Option<f64>) -> Microscope {
+    if let Some(m) = cube.scan_step.as_ref().and_then(|s| crate::nm_per_unit(&s.unit).map(|k| s.size * k * 1e-9)).filter(|m| m.is_finite() && *m > 0.0) {
+        mic.step_m = Some(m);
+    }
+    if let Some(nm) = hand {
+        mic.step_m = Some(nm * 1e-9);
+    }
+    mic
+}
+
 /// Open a 4D-STEM file: by its format (`crate::formats`), and any other file as HDF5.
 pub fn open(path: &Path) -> Result<Cube, String> {
     crate::formats::of(path).and_then(|f| f.open_4d(path)).unwrap_or_else(|| open_hdf5(path))

@@ -131,9 +131,9 @@ impl VirtualDetector {
     }
 }
 
-/// The scan's step between positions, from the file or else the microscope's record.
+/// The scan's step between positions, as the scan's output says it (`fourd::scan_step`).
 pub(super) fn step_of(scan: &Scan) -> Option<(f64, String)> {
-    scan.cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())).or_else(|| scan.microscope.step_m.map(|m| (m * 1e9, "nm".to_string())))
+    crate::fourd::scan_step(&scan.cube, &scan.microscope)
 }
 
 /// What the box keeps for itself: for each of the patterns it has worked on (the binned ones and
@@ -434,6 +434,41 @@ mod tests {
         let (c, r) = disc_on(&binned.mean, binned.det, binned.bin);
         let Some(DetShape::Ring { c, r0, r1 }) = Preset::Bf.shape(c, r, [16, 16]) else { panic!("no ring") };
         assert_eq!(bits(&bf), bits(&binned.images(&[Detector::ring(binned.det, c[0] / 2.0, c[1] / 2.0, r0 / 2.0, r1 / 2.0)]).remove(0)));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_scan_step_in_the_record_beside_the_file_is_the_images_scale() {
+        // A Merlin file says nothing of its scan step; Diamond's ePSIC record beside it does.
+        let path = tiny_file("record");
+        let f = rust_hdf5::H5File::create(path.with_file_name("scan.hdf")).unwrap();
+        let g = f.create_group("metadata").unwrap();
+        g.new_dataset::<f64>().shape([1]).create("step_size(m)").unwrap().write_raw(&[4e-11f64]).unwrap();
+        g.new_dataset::<f64>().shape([1]).create("convergence_semi-angle(rad)").unwrap().write_raw(&[0.03174f64]).unwrap();
+        f.close().unwrap();
+        let file = FileId { key: 1, path: path.clone(), version: 0 };
+        let step = |disk: &OnDisk| match &disk.outputs(&file)[0].1 {
+            Shape::FourD { scan_step, convergence, .. } => (scan_step.clone(), *convergence),
+            _ => panic!("not a scan"),
+        };
+        let near = |a: Option<(f64, String)>, nm: f64| a.is_some_and(|(s, u)| (s - nm).abs() < 1e-9 && u == "nm");
+        // The scan as the graph knows it, the image made from it, and the rough first picture.
+        let (s, alpha) = step(&OnDisk::new());
+        assert!(near(s.clone(), 0.04), "{s:?}");
+        assert!(alpha.is_some_and(|a| (a - 31.74).abs() < 1e-9));
+        let b = Boxes::builtin().get("virtual_detector").unwrap();
+        let feed = vec![vec![Feed { shape: Shape::FourD { scan: [8, 8], det: [16, 16], scan_step: s, det_step: None, convergence: alpha, kv: None, quad: false }, v: Vec::new() }]];
+        let Shape::Image { info, .. } = &b.shapes(&settings(0, &[]), &feed)[0] else { panic!("not an image") };
+        assert!(near(info.scale.map(|s| (s, info.unit.clone())), 0.04));
+        assert!(near(step_of(&read_scan(&path)), 0.04));
+        let first = crate::reader::open(&path, 0).unwrap();
+        assert!(near(first.scale.map(|s| (s, first.unit.clone())), 0.04));
+        // A size set by hand is put over it, in the graph and the image made alike.
+        let mut disk = OnDisk::new();
+        disk.set_pixel_size(&path, 0.05, (8, 8));
+        assert!(near(step(&disk).0, 0.05));
+        let by_hand = disk.scan(&file, "4D scan", &Read::new(Arc::new(AtomicBool::new(false)), 64)).unwrap();
+        assert!(near(step_of(&by_hand), 0.05));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
