@@ -10,7 +10,8 @@ use fsb_engine::n2v::addon::{Addon, Kind, Package, Progress};
 use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, RichText};
 
-use crate::App;
+use super::n2v_ui::N2vUi;
+use crate::style::Pal;
 
 /// The add-on's place is remembered here, beside the settings file, only when it was put
 /// somewhere other than beside the viewer.
@@ -83,14 +84,13 @@ fn size(b: u64) -> String {
     if b >= 1 << 30 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{:.0} MB", b as f64 / 1e6) }
 }
 
-impl App {
+impl N2vUi {
     /// The add-on: what is installed and Remove, or the card found, the package to download,
     /// where it goes, and Download; with progress and Cancel while it installs.
-    pub(crate) fn n2v_addon_section(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
+    pub(crate) fn addon_section(&mut self, ui: &mut egui::Ui, p: Pal) {
         let small = |s: String| RichText::new(s).size(11.5).color(p.text3);
         let ctx = ui.ctx().clone();
-        let a = &mut self.n2v.addon;
+        let a = &mut self.addon;
 
         // Things finished in the background.
         if let Some(t) = &mut a.removing {
@@ -195,7 +195,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button("Remove").clicked() {
                             // A trainer still running holds the libraries open.
-                            self.n2v.stop_trainers();
+                            self.stop_trainers();
                             let i2 = i.clone();
                             let rx = Task::spawn(crate::repaint(&ctx), move |_| {
                                 // A trainer just ended can hold its libraries for a moment.
@@ -209,12 +209,12 @@ impl App {
                                 }
                                 r
                             });
-                            let a = &mut self.n2v.addon;
+                            let a = &mut self.addon;
                             a.removing = Some(rx);
                             a.confirm_remove = false;
                         }
                         if ui.button("Keep").clicked() {
-                            self.n2v.addon.confirm_remove = false;
+                            self.addon.confirm_remove = false;
                         }
                     });
                 } else if ui.button("Remove…").clicked() {
@@ -224,18 +224,17 @@ impl App {
             None if ready => {
                 ui.label(small("Using the libtorch folder beside the trainer (a development copy)".into()));
             }
-            None => self.n2v_offer(ui),
+            None => self.offer(ui, p),
         }
-        if let Some((m, bad)) = &self.n2v.addon.note {
+        if let Some((m, bad)) = &self.addon.note {
             ui.label(RichText::new(m).size(11.5).color(if *bad { p.warn } else { p.text2 }));
         }
     }
 
     /// No add-on yet: what was found, what to download, and where to.
-    fn n2v_offer(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
+    fn offer(&mut self, ui: &mut egui::Ui, p: Pal) {
         let small = |s: String| RichText::new(s).size(11.5).color(p.text3);
-        let a = &mut self.n2v.addon;
+        let a = &mut self.addon;
         if let Some(why) = addon::unsupported() {
             ui.label(RichText::new(why).color(p.warn));
             return;

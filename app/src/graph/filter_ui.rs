@@ -50,7 +50,7 @@ impl FilterUi {
 /// Rotate's kept rectangle is drawn over its input.
 const ROTATE_UI: FilterUi = FilterUi { id: "rotate", edit: Some("Edit rectangle"), ..FilterUi::NONE };
 
-const ALL: &[FilterUi] = &[crate::filter_tools::bragg_ui::FILTER_UI, crate::filter_tools::gpa_ui::FILTER_UI, crate::n2v::n2v_ui::FILTER_UI, crate::filter_tools::crop_ui::FILTER_UI, ROTATE_UI];
+const ALL: &[FilterUi] = &[crate::filter_tools::bragg_ui::FILTER_UI, crate::filter_tools::gpa_ui::FILTER_UI, crate::n2v::glue::FILTER_UI, crate::filter_tools::crop_ui::FILTER_UI, ROTATE_UI];
 
 /// Every filter's window extras.
 pub(crate) fn all() -> &'static [FilterUi] {
