@@ -104,7 +104,8 @@ mod tests {
 
     /// What the saves say once one has ended (each runs on its own thread).
     fn until_said(jobs: &mut Vec<CsvJob>) -> Vec<(String, bool)> {
-        for _ in 0..2000 {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(120) {
             let said = finished(jobs);
             if !said.is_empty() {
                 return said;

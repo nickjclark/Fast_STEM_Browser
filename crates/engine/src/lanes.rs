@@ -255,6 +255,12 @@ impl Queue {
         (s.held.as_ref().map(|h| h.1.clone()), order.into_iter().map(|w| w.info.clone()).collect())
     }
 
+    /// The numbers of the tickets that wait, in the order they arrived (a ticket keeps its number, so a test can tell a newer ticket from an older one).
+    pub fn waiting_ids(&self) -> Vec<u64> {
+        let s = self.m.lock().unwrap();
+        s.waiting.iter().map(|w| w.id).collect()
+    }
+
     /// A job holds the turn, or waits for it.
     pub fn busy(&self) -> bool {
         let s = self.m.lock().unwrap();
