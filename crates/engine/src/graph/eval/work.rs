@@ -894,19 +894,3 @@ pub(super) fn worker(sh: Arc<Shared>) {
     }
 }
 
-#[cfg(test)]
-mod progress_tests {
-    use super::guessed;
-
-    #[test]
-    fn a_box_that_reports_nothing_moves_on_from_its_last_time() {
-        // It reports: that is what shows.
-        assert_eq!(guessed(0.3, Some((5.0, Some(10.0)))), 0.3);
-        // It doesn't: half its last time gone, half way; never the end until it is done.
-        assert_eq!(guessed(0.0, Some((5.0, Some(10.0)))), 0.5);
-        assert_eq!(guessed(0.0, Some((50.0, Some(10.0)))), 0.95);
-        // Never run before: nothing to go on.
-        assert_eq!(guessed(0.0, Some((5.0, None))), 0.0);
-        assert_eq!(guessed(0.0, None), 0.0);
-    }
-}

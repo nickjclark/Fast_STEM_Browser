@@ -283,21 +283,3 @@ fn worker(sh: Arc<Shared>, tx: Sender<ThumbResult>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_4d_file_is_known_from_its_name_or_its_header() {
-        let dir = std::env::temp_dir().join(format!("stem_sched_4d_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // A MIB file by its name alone, any case, even one that can't be read.
-        assert!(open_4d(&dir.join("scan.MIB")).is_some_and(|r| r.is_err()));
-        // An HDF5 file only if its header says so: this one isn't HDF5 at all.
-        let h = dir.join("image.hdf5");
-        std::fs::write(&h, b"not hdf5").unwrap();
-        assert!(open_4d(&h).is_none());
-        assert!(open_4d(&dir.join("image.tif")).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

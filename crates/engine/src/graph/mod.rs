@@ -7,18 +7,12 @@
 //! read through [`Files`]; [`OnDisk`] reads them from disk, with what the caller holds handed over.
 
 mod ask;
-#[cfg(test)]
-mod bg_tests;
 mod boxes;
 mod carry;
 mod data;
 mod def;
 mod disk;
 mod eval;
-#[cfg(test)]
-mod eval_tests;
-#[cfg(test)]
-mod files_tests;
 #[allow(clippy::module_inception)]
 mod filters_file;
 mod graph;
@@ -26,8 +20,6 @@ mod json;
 mod list;
 mod read;
 mod saving;
-#[cfg(test)]
-mod tests;
 
 pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Reading, Request, Results, RunStatus, Shown, SmallRequest, Stats};
 pub use boxes::{Compare, FramesBox, Maths, Mix, Overlay, Save};

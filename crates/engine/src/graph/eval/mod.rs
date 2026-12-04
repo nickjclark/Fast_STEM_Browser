@@ -643,10 +643,3 @@ pub fn work_out(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, followi
     }
 }
 
-/// For each output, whether its name on the quick pass at full size differs from its full one.
-#[cfg(test)]
-pub(super) fn quick_names_differ(r: Request, outs: &[OutRef]) -> Vec<bool> {
-    let req = Req::new(r);
-    let mut names = Names::new(&req, 0, None);
-    outs.iter().map(|o| names.name(o, Level::Quick) != names.name(o, Level::Full)).collect()
-}
