@@ -909,42 +909,6 @@ impl Layer {
     }
 }
 
-/// An ordered list of layers. Index 0 is applied first.
-#[derive(Clone, Default)]
-pub struct Stack {
-    pub layers: Vec<Layer>,
-}
-
-impl Stack {
-    pub fn add(&mut self, l: Layer) -> u64 {
-        let id = l.id;
-        self.layers.push(l);
-        id
-    }
-    pub fn index(&self, id: u64) -> Option<usize> {
-        self.layers.iter().position(|l| l.id == id)
-    }
-    pub fn remove(&mut self, id: u64) {
-        self.layers.retain(|l| l.id != id);
-    }
-    pub fn set_on(&mut self, id: u64, on: bool) {
-        if let Some(i) = self.index(id) {
-            self.layers[i].on = on;
-        }
-    }
-    /// Move a layer so that it ends up at index `to`.
-    pub fn move_to(&mut self, id: u64, to: usize) {
-        if let Some(i) = self.index(id) {
-            let l = self.layers.remove(i);
-            let to = to.min(self.layers.len());
-            self.layers.insert(to, l);
-        }
-    }
-    pub fn active(&self) -> usize {
-        self.layers.iter().filter(|l| l.on).count()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
