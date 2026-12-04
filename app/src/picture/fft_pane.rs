@@ -7,13 +7,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fsb_engine::filters::fft_view::{Area, FftImage, FftWorker, Job, Levels, Padding, Pixels, Request, Window, Work, open_span};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, StrokeKind};
 
 use crate::picture::compare::{Part, Which};
 use crate::picture::display::Active;
 use crate::tools::overlays::shapes::ShapeKind;
 use crate::out::pane_export::Wanted;
-use crate::{App, picture::pane};
+use fsb_engine::loader::Loaded;
+
+use crate::graph::LayerPanel;
+use crate::picture::display::Display;
+use crate::picture::panel::Picture;
+use crate::style::Pal;
+use crate::tools::region::Region;
+use crate::picture::pane;
 
 /// After the file or frame changes, wait this long before working out its FFT, so that a key
 /// held down never queues work.
@@ -172,6 +179,11 @@ impl FftPane {
         }
     }
 
+    /// The FFT is in the main area (not log-polar), given what comes first there.
+    pub fn main_on(&self, first: Option<Part>) -> bool {
+        !self.polar.on && matches!(first, Some(Part::Fft(_)))
+    }
+
     /// The FFT to look for spots in. A signed residual has none of its own, so it uses the current
     /// image's Before, and there is nothing to search until that is ready.
     pub fn spots_in(&self, m: &Arc<FftImage>) -> Option<Arc<FftImage>> {
@@ -244,12 +256,12 @@ impl FftPane {
         })
     }
 
-    fn view_for(&mut self, im: &FftImage) -> FftView {
+    pub(crate) fn view_for(&mut self, im: &FftImage) -> FftView {
         let slot = im.nm_per_px.is_none() as usize;
         *self.views[slot].get_or_insert_with(|| open_view(im))
     }
 
-    fn set_view(&mut self, im: &FftImage, v: FftView) {
+    pub(crate) fn set_view(&mut self, im: &FftImage, v: FftView) {
         self.views[im.nm_per_px.is_none() as usize] = Some(v);
     }
 
@@ -292,17 +304,54 @@ fn on_screen(wanted: Vec<Which>, drawn: &[(Part, Rect, bool)]) -> Vec<Which> {
     wanted.into_iter().filter(|w| drawn.iter().any(|d| d.0 == Part::Fft(*w))).collect()
 }
 
-impl App {
+/// What stepping the FFTs reads of the rest of the window.
+pub(crate) struct StepIn<'a> {
+    pub pic: &'a Picture,
+    pub layers: &'a LayerPanel,
+    pub region: &'a Region,
+    pub shown: Option<&'a Arc<Loaded>>,
+    pub channel: usize,
+    /// The selected file.
+    pub selected: Option<u64>,
+    /// What the main area and the small pane show.
+    pub parts: &'a dyn Fn() -> (Vec<Part>, Part),
+    /// Nothing readable is selected: the file is online only or can't be read. Asked only when
+    /// there is no FFT to work out.
+    pub unreadable: &'a dyn Fn() -> bool,
+}
+
+/// What the FFT's right-click menu shows of the tools.
+pub(crate) struct MenuIn<'a> {
+    pub region_on: bool,
+    pub region_round: bool,
+    pub rulers: bool,
+    pub across: bool,
+    /// The image has spot marks to clear.
+    pub any_marks: &'a dyn Fn() -> bool,
+}
+
+/// What the FFT's right-click menu asks of the window.
+pub(crate) enum MenuEvent {
+    /// The FFT is taken from the whole image (`None`), or from a square or a circle (`Some(round)`).
+    Region(Option<bool>),
+    Rulers(bool),
+    Across(bool),
+    ClearMarks,
+    SwapViews,
+    Ask(Wanted),
+}
+
+impl FftPane {
     /// What the FFT should be of right now: the file and frame, and for each version on screen an
     /// identity for its pixels, and the pixels. A residual is made from the other two.
-    fn fft_sources(&self) -> Option<(u64, Vec<Which>, Vec<(Which, u64, Pixels)>)> {
-        let e = self.sel_entry()?;
-        let s = self.shown.as_ref().filter(|s| s.key == e.key && s.channel == self.channel)?;
-        let frame = self.pic.frame.min(s.nframes.saturating_sub(1));
+    fn sources(inn: &StepIn) -> Option<(u64, Vec<Which>, Vec<(Which, u64, Pixels)>)> {
+        let key = inn.selected?;
+        let s = inn.shown.filter(|s| s.key == key && s.channel == inn.channel)?;
+        let frame = inn.pic.frame.min(s.nframes.saturating_sub(1));
         let place = hash_of((s.key, s.channel, frame, s.version));
-        let (parts, small) = self.parts();
+        let (parts, small) = (inn.parts)();
         let wanted: Vec<Which> = parts.iter().chain([&small]).filter_map(|q| if let Part::Fft(w) = q { Some(*w) } else { None }).collect();
-        let mut wanted = on_screen(wanted, &self.pic.drawn);
+        let mut wanted = on_screen(wanted, &inn.pic.drawn);
         wanted.dedup();
         let mut plain: Vec<Which> = Vec::new();
         for w in &wanted {
@@ -311,7 +360,7 @@ impl App {
             } else {
                 plain.push(*w);
                 // After takes its contrast from Before, so that has to be of this image too.
-                if w.follows_before() && self.pic.cmp.shared {
+                if w.follows_before() && inn.pic.cmp.shared {
                     plain.push(Which::Before);
                 }
             }
@@ -324,9 +373,9 @@ impl App {
         let sources = plain
             .into_iter()
             .filter_map(|w| {
-                let (id, p) = match self.pic.cmp.side(w) {
-                    Some(_) => self.pic.cmp.pixels_of(w, s, frame, nm)?,
-                    None => self.layers.final_pixels(s, frame),
+                let (id, p) = match inn.pic.cmp.side(w) {
+                    Some(_) => inn.pic.cmp.pixels_of(w, s, frame, nm)?,
+                    None => inn.layers.final_pixels(s, frame),
                 };
                 Some((w, id, p))
             })
@@ -335,290 +384,190 @@ impl App {
     }
 
     /// Once a frame: take in finished FFTs and ask for what is needed.
-    pub(crate) fn fft_step(&mut self, ctx: &egui::Context) {
-        for (k, m) in self.fft.worker.take() {
-            self.pic.gpu.offer_first(&m.picture);
-            self.fft.cache.retain(|c| c.0 != k);
+    pub(crate) fn step(&mut self, ctx: &egui::Context, inn: &StepIn) {
+        for (k, m) in self.worker.take() {
+            inn.pic.gpu.offer_first(&m.picture);
+            self.cache.retain(|c| c.0 != k);
             // While a video plays, an FFT of a frame already passed is still the latest there is.
-            let (place, playing) = (self.fft.place, self.pic.playing);
-            for j in self.fft.job_places.iter().filter(|j| j.0 == k && (j.1 == place || playing)) {
-                self.fft.tracks[j.2].latest = Some(m.clone());
+            let (place, playing) = (self.place, inn.pic.playing);
+            for j in self.job_places.iter().filter(|j| j.0 == k && (j.1 == place || playing)) {
+                self.tracks[j.2].latest = Some(m.clone());
             }
-            self.fft.job_places.retain(|j| j.0 != k);
-            self.fft.cache.push((k, m));
+            self.job_places.retain(|j| j.0 != k);
+            self.cache.push((k, m));
         }
-        let sources = self.fft_sources();
-        self.fft.asked = sources.as_ref().map(|s| s.1.clone());
+        let sources = Self::sources(inn);
+        self.asked = sources.as_ref().map(|s| s.1.clone());
         let Some((place, wanted, sources)) = sources else {
             // Nothing readable is selected: an old FFT would be misleading.
-            let unreadable = self.sel_entry().is_none_or(|e| e.online || matches!(self.loader.get(e.key, self.channel), Some(Err(_))));
-            for t in &mut self.fft.tracks {
+            let unreadable = (inn.unreadable)();
+            for t in &mut self.tracks {
                 if unreadable {
                     t.shown = None;
                     t.latest = None;
                 }
                 t.target = None;
             }
-            self.fft.place = 0;
-            self.fft.before_key = None;
-            if !self.fft.sent.is_empty() {
-                self.fft.worker.want(Vec::new());
-                self.fft.sent.clear();
+            self.place = 0;
+            self.before_key = None;
+            if !self.sent.is_empty() {
+                self.worker.want(Vec::new());
+                self.sent.clear();
             }
             return;
         };
         let now = Instant::now();
-        if place != self.fft.place {
-            self.fft.place = place;
-            self.fft.changed = now;
-            for t in &mut self.fft.tracks {
+        if place != self.place {
+            self.place = place;
+            self.changed = now;
+            for t in &mut self.tracks {
                 t.latest = None;
             }
             // Playing, each frame's FFT is let finish and shown when it comes: never cancelled.
-            if !self.pic.playing {
-                self.fft.job_places.clear();
-                if !self.fft.sent.is_empty() {
-                    self.fft.worker.want(Vec::new());
-                    self.fft.sent.clear();
+            if !inn.pic.playing {
+                self.job_places.clear();
+                if !self.sent.is_empty() {
+                    self.worker.want(Vec::new());
+                    self.sent.clear();
                 }
             }
         }
         let held = ctx.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown].iter().any(|k| i.key_down(*k)));
         // While a video plays the FFT follows it as fast as it is worked out, frames skipped as
         // needed (Nick, 28 Nov). Its threads are few and at low priority, so playback keeps its speed.
-        let quiet = self.pic.playing || (!held && now.duration_since(self.fft.changed) >= QUIET);
-        self.fft.moving = held;
+        let quiet = inn.pic.playing || (!held && now.duration_since(self.changed) >= QUIET);
+        self.moving = held;
         // So that the note appears even if nothing else redraws the window.
-        if now.duration_since(self.fft.changed) < OUT_OF_DATE_AFTER {
+        if now.duration_since(self.changed) < OUT_OF_DATE_AFTER {
             ctx.request_repaint_after(OUT_OF_DATE_AFTER);
         }
-        let (window, padding) = (self.fft.window, self.fft.padding);
+        let (window, padding) = (self.window, self.padding);
         let mut keys: Vec<(Which, u64)> = Vec::new();
         let mut jobs: Vec<(u64, usize, Work)> = Vec::new();
         for (w, id, pixels) in sources {
-            let area: Option<Area> = self.region.on.then(|| self.region.area(pixels.w * pixels.step, pixels.h * pixels.step, pixels.nm_per_px));
-            let round = area.is_some() && self.region.round;
+            let area: Option<Area> = inn.region.on.then(|| inn.region.area(pixels.w * pixels.step, pixels.h * pixels.step, pixels.nm_per_px));
+            let round = area.is_some() && inn.region.round;
             let key = hash_of((id, window, padding, area, round));
             crate::dev::trace::fft_asked(key, id);
             keys.push((w, key));
-            if self.fft.get(key).is_none() {
+            if self.get(key).is_none() {
                 jobs.push((key, w.index(), Work::Transform(Box::new(Request { pixels, area, window, padding, round }))));
             }
         }
         // Across a crop, bin or rotate there is no residual, nor an FFT of one.
-        if wanted.contains(&Which::Residual) && !self.pic.cmp.no_residual {
+        if wanted.contains(&Which::Residual) && !inn.pic.cmp.no_residual {
             let of = |x: Which| keys.iter().find(|k| k.0 == x).map(|k| k.1);
             if let (Some(b), Some(a)) = (of(Which::Before), of(Which::After)) {
                 let key = hash_of((b, a, "difference"));
-                if let (Some(mb), Some(ma), None) = (self.fft.get(b), self.fft.get(a), self.fft.get(key)) {
+                if let (Some(mb), Some(ma), None) = (self.get(b), self.get(a), self.get(key)) {
                     jobs.push((key, Which::Residual.index(), Work::Difference(mb, ma)));
                 }
                 keys.push((Which::Residual, key));
             }
         }
-        self.fft.before_key = keys.iter().find(|k| k.0 == Which::Before).map(|k| k.1);
-        for t in &mut self.fft.tracks {
+        self.before_key = keys.iter().find(|k| k.0 == Which::Before).map(|k| k.1);
+        for t in &mut self.tracks {
             t.target = None;
         }
         for (w, key) in &keys {
             if wanted.contains(w) {
-                self.fft.tracks[w.index()].target = Some(*key);
+                self.tracks[w.index()].target = Some(*key);
             }
         }
         if quiet {
             let list: Vec<u64> = jobs.iter().map(|j| j.0).collect();
-            if list != self.fft.sent {
+            if list != self.sent {
                 for j in &jobs {
-                    if !self.fft.job_places.iter().any(|q| q.0 == j.0 && q.2 == j.1) {
-                        self.fft.job_places.push((j.0, place, j.1));
+                    if !self.job_places.iter().any(|q| q.0 == j.0 && q.2 == j.1) {
+                        self.job_places.push((j.0, place, j.1));
                     }
                 }
                 let work: Vec<Job> = jobs.into_iter().map(|j| Job { key: j.0, work: j.2 }).collect();
                 // While a region or a setting is dragged, or a video plays, let each FFT finish.
-                if self.region.held() || self.layers.is_dragging() || self.pic.playing {
-                    self.fft.worker.want_live(work);
+                if inn.region.held() || inn.layers.is_dragging() || inn.pic.playing {
+                    self.worker.want_live(work);
                 } else {
-                    self.fft.worker.want(work);
+                    self.worker.want(work);
                 }
-                self.fft.sent = list;
+                self.sent = list;
             }
         } else if !jobs.is_empty() {
             ctx.request_repaint_after(QUIET);
         }
         for t in 0..Which::COUNT {
-            let Some(key) = self.fft.tracks[t].target else { continue };
-            let Some(m) = self.fft.get(key).or_else(|| self.fft.tracks[t].latest.clone()) else { continue };
-            let current = self.fft.tracks[t].shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &m));
+            let Some(key) = self.tracks[t].target else { continue };
+            let Some(m) = self.get(key).or_else(|| self.tracks[t].latest.clone()) else { continue };
+            let current = self.tracks[t].shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &m));
             if current {
-                self.fft.tracks[t].shown_place = place;
-            } else if self.pic.gpu.on_gpu((m.picture.key, 0)) {
+                self.tracks[t].shown_place = place;
+            } else if inn.pic.gpu.on_gpu((m.picture.key, 0)) {
                 crate::dev::trace::fft_shown(key);
-                self.fft.tracks[t].shown = Some(m);
-                self.fft.tracks[t].shown_place = place;
+                self.tracks[t].shown = Some(m);
+                self.tracks[t].shown_place = place;
             } else {
                 ctx.request_repaint();
             }
         }
-        if self.fft.polar.on {
-            self.polar_step(ctx);
+        if self.polar.on {
+            self.polar_step(ctx, inn.pic);
         }
         // Forget old FFTs, but never one on screen or wanted.
         let keep: Vec<u64> = keys.iter().map(|k| k.1).collect();
-        while self.fft.cache.len() > KEEP + keep.len() {
-            let tracks = self.fft.tracks.clone();
+        while self.cache.len() > KEEP + keep.len() {
+            let tracks = self.tracks.clone();
             let held = |m: &Arc<FftImage>| tracks.iter().any(|t| t.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, m)) || t.latest.as_ref().is_some_and(|s| Arc::ptr_eq(s, m)));
-            let Some(i) = self.fft.cache.iter().position(|c| !keep.contains(&c.0) && !held(&c.1)) else { break };
-            self.fft.cache.remove(i);
+            let Some(i) = self.cache.iter().position(|c| !keep.contains(&c.0) && !held(&c.1)) else { break };
+            self.cache.remove(i);
         }
     }
 
     /// The log-polar form of each FFT on screen: ask for it, copy it to the GPU, and show it.
-    fn polar_step(&mut self, ctx: &egui::Context) {
-        let mut images: Vec<Arc<FftImage>> = self.fft.tracks.iter().filter(|t| t.target.is_some()).filter_map(|t| t.shown.clone()).collect();
+    fn polar_step(&mut self, ctx: &egui::Context, pic: &Picture) {
+        let mut images: Vec<Arc<FftImage>> = self.tracks.iter().filter(|t| t.target.is_some()).filter_map(|t| t.shown.clone()).collect();
         // After takes its limits from the log-polar form of the current Before.
-        if self.pic.cmp.shared && [Which::After, Which::Third, Which::Fourth].iter().any(|w| self.fft.tracks[w.index()].target.is_some()) {
-            images.extend(self.fft.current_before());
+        if pic.cmp.shared && [Which::After, Which::Third, Which::Fourth].iter().any(|w| self.tracks[w.index()].target.is_some()) {
+            images.extend(self.current_before());
         }
         let missing: Vec<Arc<FftImage>> = images.iter().filter(|m| m.polar().is_none()).cloned().collect();
         if !missing.is_empty() {
-            self.fft.worker.want_polar(missing);
+            self.worker.want_polar(missing);
         }
         for t in 0..Which::COUNT {
-            if self.fft.tracks[t].target.is_none() {
+            if self.tracks[t].target.is_none() {
                 continue;
             }
-            let Some(m) = self.fft.tracks[t].shown.clone() else { continue };
+            let Some(m) = self.tracks[t].shown.clone() else { continue };
             let Some(q) = m.polar() else { continue };
             let id = (q.picture.key, 0);
-            if self.pic.gpu.on_gpu(id) {
-                self.fft.polar.shown[t] = Some(q);
-                self.fft.polar.from[t] = Some(m);
+            if pic.gpu.on_gpu(id) {
+                self.polar.shown[t] = Some(q);
+                self.polar.from[t] = Some(m);
             } else {
-                if !self.fft.polar_sent.contains(&q.picture.key) {
-                    self.fft.polar_sent.push(q.picture.key);
-                    if self.fft.polar_sent.len() > 32 {
-                        self.fft.polar_sent.remove(0);
+                if !self.polar_sent.contains(&q.picture.key) {
+                    self.polar_sent.push(q.picture.key);
+                    if self.polar_sent.len() > 32 {
+                        self.polar_sent.remove(0);
                     }
-                    self.pic.gpu.offer_first(&q.picture);
+                    pic.gpu.offer_first(&q.picture);
                 }
                 // Hold on to it until it is on the GPU.
-                if self.fft.polar.shown[t].is_none() {
-                    self.fft.polar.shown[t] = Some(q);
-                    self.fft.polar.from[t] = Some(m);
+                if self.polar.shown[t].is_none() {
+                    self.polar.shown[t] = Some(q);
+                    self.polar.from[t] = Some(m);
                 }
                 ctx.request_repaint();
             }
         }
     }
 
-    /// Draw the FFT of this version in `rect`, with its pan, zoom and right-click menu.
-    pub(crate) fn fft_in(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, in_main: bool, side: usize) {
-        let p = self.pal;
-        // In the main area its radial and angle profiles take a strip under it.
-        let (rect, under) = picture_and_strip(rect, in_main);
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
-        if resp.is_pointer_button_down_on() {
-            self.pic.disp.active = Active::Fft;
-        }
-        // A comparison's FFT with nothing to work from yet shows no old picture in its place.
-        let waiting = which != Which::Final && !self.fft.has_target(which);
-        let Some(m) = self.fft.shown_of(which).filter(|_| !waiting) else {
-            let none = which == Which::Residual && self.pic.cmp.no_residual;
-            let text = if none { "No residual: Before and After differ in size" } else if waiting { "Working…" } else { "" };
-            ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), p.text3);
-            self.pane_outline(ui, rect, Active::Fft);
-            self.fft_menu(&resp, None, which);
-            return;
-        };
-        let mut v = self.fft.view_for(&m);
-        if in_main {
-            if let Some(z) = self.fft.zoom_to.take() {
-                v = z.view(&m, v, rect, ui.ctx().pixels_per_point());
-                if z == FftZoom::Open {
-                    self.fft.polar.reset_view();
-                }
-            }
-        }
-        // Measuring on the FFT in the main area takes the pointer first.
-        // Bragg's apertures and Strain's spots go on the FFT of its input; measuring on the FFT in
-        // the main area.
-        let held = (which == Which::Before && self.fft.is_current(which) && self.filter_fft_input(ui, &resp, rect, &m, &v))
-            || (in_main && self.fft.is_current(which) && self.measure_input_fft(ui, &resp, rect, &v, unit_of(&m)));
-        if !held && resp.dragged_by(egui::PointerButton::Primary) {
-            let k = v.per_point(rect);
-            v.centre[0] -= resp.drag_delta().x as f64 * k;
-            v.centre[1] -= resp.drag_delta().y as f64 * k;
-        }
-        // A click reads the frequency with this FFT's pixel size, so it must be of this image.
-        if !held && resp.clicked() && self.fft.is_current(which) {
-            if let (Some(q), Some(find_in)) = (resp.interact_pointer_pos(), self.fft.spots_in(&m)) {
-                self.fft_tools_click(&find_in, &v, rect, q);
-            }
-        }
-        if let Some(q) = resp.hover_pos() {
-            // Wheel or pinch zooms about the pointer, two fingers on a trackpad pan.
-            let (by, moved) = pane::gesture(ui);
-            if by != 1.0 {
-                let under = v.to_g(rect, q);
-                let top = 2.0 * m.nyquist() * unit_of(&m);
-                v.span = (v.span / by as f64).clamp(top / 4000.0, top);
-                let k = v.per_point(rect);
-                v.centre = [under[0] - (q.x - rect.center().x) as f64 * k, under[1] - (q.y - rect.center().y) as f64 * k];
-            }
-            if moved != Vec2::ZERO {
-                let k = v.per_point(rect);
-                v.centre[0] -= moved.x as f64 * k;
-                v.centre[1] -= moved.y as f64 * k;
-            }
-            self.fft.hover = Some(FftHover { g: v.to_g(rect, q), calibrated: m.nm_per_px.is_some() });
-        }
-        self.fft.set_view(&m, v);
-        // Before and After share one set of limits, unless the filter's output is another quantity.
-        let shared = which.follows_before() && self.pic.cmp.shared;
-        let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
-        self.draw_fft(ui, rect, slot, &m, &v, levels);
-        self.fft_tools_draw(ui, rect, &m, &v);
-        if under.is_some() {
-            self.draw_bands_on_fft(ui, rect, &v);
-        }
-        if in_main {
-            self.measure_draw_fft(ui, rect, &v, unit_of(&m));
-        } else {
-            self.small_zoom_buttons(ui, rect, &m, v);
-        }
-        self.fft_caption(ui, rect, &m, which);
-        self.pane_outline(ui, rect, Active::Fft);
-        if let Some(s) = under {
-            self.profiles_under_fft(ui, s, &m, slot, side);
-        }
-        if !self.layers.bragg_took_right() {
-            self.marks_right_fft(&resp, &v, rect, unit_of(&m));
-        }
-        if !self.measure.took_right && !self.layers.bragg_took_right() {
-            self.fft_menu(&resp, Some(&m), which);
-        }
-    }
-
-    fn draw_fft(&self, ui: &egui::Ui, rect: Rect, slot: usize, m: &FftImage, v: &FftView, levels: Levels) {
-        let ppp = ui.ctx().pixels_per_point();
-        let unit = unit_of(m);
-        let k = v.per_point(rect);
-        let zoom = (m.df * m.reduce as f64 * unit / k) as f32;
-        let origin = v.to_screen(rect, { let f = m.freq_at([0.0, 0.0]); [f[0] * unit, f[1] * unit] });
-        let l = self.fft_limits(levels, m.signed);
-        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.pic.disp.shown(l.slot), mode: l.mode };
-        let mut u = pane::uniforms(&self.pic.gpu, &m.picture, 0, origin, [zoom, zoom], ppp, c, if self.args.software { 2 } else { 6 });
-        u.smooth = 1;
-        pane::paint(ui, rect, slot, &m.picture, u, None, false);
-    }
-
-    fn fft_caption(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, which: Which) {
+    /// The caption over the FFT.
+    pub(crate) fn caption(&self, ui: &egui::Ui, rect: Rect, m: &FftImage, which: Which) {
         let mut text = if m.whole {
             if m.bin > 1 { format!("FFT  ·  whole image, binned {0} × {0}", m.bin) } else { "FFT  ·  whole image".to_string() }
         } else {
             format!("FFT  ·  region {} × {} px", m.area.w, m.area.h)
         };
-        if self.fft.says_out_of_date(which) {
+        if self.says_out_of_date(which) {
             text += OUT_OF_DATE;
         }
         let painter = ui.painter_at(rect);
@@ -629,13 +578,14 @@ impl App {
     }
 
     /// Fit, 1:1 and the opening view, small, in the bottom right corner of the small pane, and
-    /// the FFT region's switch beside them.
-    fn small_zoom_buttons(&mut self, ui: &mut egui::Ui, rect: Rect, m: &Arc<FftImage>, v: FftView) {
+    /// the FFT region's switch beside them. True when the switch was pressed.
+    pub(crate) fn small_zoom_buttons(&mut self, ui: &mut egui::Ui, rect: Rect, m: &Arc<FftImage>, v: FftView, p: &Pal, region_on: bool, layers: &LayerPanel) -> bool {
         // From the right: Reset, 1:1, Fit, then Region. Each is as wide as its text, never
         // wrapped; buttons that don't fit in the pane are left out, Region first.
         let names = [(Some(FftZoom::Open), "Reset"), (Some(FftZoom::Actual), "1:1"), (Some(FftZoom::Fit), "Fit"), (None, "Region")];
         let font = egui::FontId::proportional(10.5);
         let mut x = rect.right() - 4.0;
+        let mut toggled = false;
         for (z, name) in names {
             let text_w = ui.painter().layout_no_wrap(name.to_string(), font.clone(), Color32::WHITE).size().x;
             let w = text_w + 10.0;
@@ -645,152 +595,144 @@ impl App {
             x -= w;
             let r = Rect::from_min_size(Pos2::new(x, rect.bottom() - 22.0), egui::vec2(w, 18.0));
             x -= 3.0;
-            let on = z.is_none() && self.region.on;
-            let fill = if on { self.pal.accent.gamma_multiply(0.6) } else { Color32::from_black_alpha(170) };
+            let on = z.is_none() && region_on;
+            let fill = if on { p.accent.gamma_multiply(0.6) } else { Color32::from_black_alpha(170) };
             let b = egui::Button::new(RichText::new(name).size(10.5)).fill(fill).wrap_mode(egui::TextWrapMode::Extend);
             let clicked = ui.put(r, b).clicked();
             match z {
                 None => {
-                    self.layers.note_rect("region_button", r);
-                    if clicked {
-                        self.region.on = !self.region.on;
-                    }
+                    layers.note_rect("region_button", r);
+                    toggled |= clicked;
                 }
                 Some(z) => {
-                    self.layers.note_rect(format_args!("small_fft_{name}"), r);
+                    layers.note_rect(format_args!("small_fft_{name}"), r);
                     if clicked {
-                        self.fft.set_view(m, z.view(m, v, rect, ui.ctx().pixels_per_point()));
+                        self.set_view(m, z.view(m, v, rect, ui.ctx().pixels_per_point()));
                         if z == FftZoom::Open {
-                            self.fft.polar.reset_view();
+                            self.polar.reset_view();
                         }
                     }
                 }
             }
         }
+        toggled
     }
 
-    /// A thin line round the active view. It is drawn inside the pane, so nothing moves.
-    pub(crate) fn pane_outline(&self, ui: &egui::Ui, rect: Rect, kind: Active) {
-        if self.pic.disp.active == kind {
-            ui.painter_at(rect).rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, self.pal.accent), StrokeKind::Inside);
-        }
-    }
-
-    pub(crate) fn fft_menu(&mut self, resp: &egui::Response, m: Option<&Arc<FftImage>>, which: Which) {
+    /// The FFT's right-click menu. What it changes of its own is changed at once; what belongs to
+    /// the other panels comes back as events.
+    pub(crate) fn menu(&mut self, resp: &egui::Response, m: Option<&Arc<FftImage>>, which: Which, p: &Pal, disp: &mut Display, layers: &LayerPanel, inn: &MenuIn) -> Vec<MenuEvent> {
+        let mut events = Vec::new();
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         config.show(|ui| {
             ui.set_min_width(210.0);
             ui.set_max_width(270.0);
-            let p = self.pal;
             ui.label(RichText::new("Window").size(11.0).color(p.text3));
             ui.horizontal(|ui| {
                 for w in Window::ALL {
-                    if ui.selectable_label(self.fft.window == w, w.name()).clicked() {
-                        self.fft.window = w;
+                    if ui.selectable_label(self.window == w, w.name()).clicked() {
+                        self.window = w;
                     }
                 }
             });
             ui.label(RichText::new("Padding").size(11.0).color(p.text3));
             ui.horizontal(|ui| {
                 for a in Padding::ALL {
-                    if ui.selectable_label(self.fft.padding == a, a.name()).clicked() {
-                        self.fft.padding = a;
+                    if ui.selectable_label(self.padding == a, a.name()).clicked() {
+                        self.padding = a;
                     }
                 }
             });
             ui.separator();
             ui.label(RichText::new("Contrast").size(11.0).color(p.text3));
-            self.fft_display(ui, m.map(|x| &**x), true);
-            self.polar_choice(ui);
+            disp.fft_display(ui, p, m.map(|x| &**x), true);
+            self.polar_choice(ui, p, layers);
             ui.label(RichText::new("FFT from").size(11.0).color(p.text3));
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.region.on, "Whole image").clicked() {
-                    self.region.on = false;
+                if ui.selectable_label(!inn.region_on, "Whole image").clicked() {
+                    events.push(MenuEvent::Region(None));
                 }
                 for (round, kind) in [(false, ShapeKind::Rect), (true, ShapeKind::Circle)] {
-                    if ui.selectable_label(self.region.on && self.region.round == round, kind.name()).clicked() {
-                        self.region.on = true;
-                        self.region.round = round;
+                    if ui.selectable_label(inn.region_on && inn.region_round == round, kind.name()).clicked() {
+                        events.push(MenuEvent::Region(Some(round)));
                     }
                 }
             });
             ui.separator();
-            ui.checkbox(&mut self.marks.rulers, "Rulers on image");
-            ui.checkbox(&mut self.marks.across, "Lines across the whole image");
-            let image = self.marks_image();
-            let any = image.is_some_and(|i| !self.marks.of(i).is_empty());
-            if ui.add_enabled(any, egui::Button::new("Clear marks")).clicked() {
-                if let Some(i) = image {
-                    self.marks.clear(i);
-                }
+            let (mut rulers, mut across) = (inn.rulers, inn.across);
+            if ui.checkbox(&mut rulers, "Rulers on image").changed() {
+                events.push(MenuEvent::Rulers(rulers));
+            }
+            if ui.checkbox(&mut across, "Lines across the whole image").changed() {
+                events.push(MenuEvent::Across(across));
+            }
+            if ui.add_enabled((inn.any_marks)(), egui::Button::new("Clear marks")).clicked() {
+                events.push(MenuEvent::ClearMarks);
             }
             ui.separator();
             if ui.button("Reset view").clicked() {
                 if let Some(m) = m {
-                    self.fft.set_view(m, open_view(m));
+                    self.set_view(m, open_view(m));
                 }
-                self.fft.polar.reset_view();
+                self.polar.reset_view();
                 ui.close();
             }
             if ui.button("Swap with the main area").clicked() {
-                self.swap_views();
+                events.push(MenuEvent::SwapViews);
                 ui.close();
             }
             ui.separator();
             if ui.add_enabled(m.is_some(), egui::Button::new("Copy FFT")).clicked() {
-                self.out.save.ask(Wanted::CopyFft(which));
+                events.push(MenuEvent::Ask(Wanted::CopyFft(which)));
                 ui.close();
             }
             if ui.add_enabled(m.is_some(), egui::Button::new("Export FFT PNG…")).clicked() {
-                self.out.save.ask(Wanted::ExportFft(which));
+                events.push(MenuEvent::Ask(Wanted::ExportFft(which)));
                 ui.close();
             }
             if ui.add_enabled(m.is_some(), egui::Button::new("Copy all panels")).clicked() {
-                self.out.save.ask(Wanted::CopyAll);
+                events.push(MenuEvent::Ask(Wanted::CopyAll));
                 ui.close();
             }
         });
+        events
     }
 
-    /// The FFT's display settings, in the Display section and the right-click menu. Short, only the
-    /// histogram with its handles; full, also Normal or Log and gamma.
-    pub(crate) fn fft_display(&mut self, ui: &mut egui::Ui, m: Option<&FftImage>, full: bool) {
-        let p = self.pal;
-        if full {
-            ui.horizontal(|ui| {
-                if ui.selectable_label(!self.pic.disp.fft.log, "Normal").clicked() {
-                    self.pic.disp.fft.log = false;
-                }
-                if ui.selectable_label(self.pic.disp.fft.log, "Log").clicked() {
-                    self.pic.disp.fft.log = true;
-                }
-            });
-        }
-        if let Some(m) = m {
-            use fsb_engine::filters::fft_view::HIST_POWER;
-            let log = self.pic.disp.fft.log;
-            let l = self.pic.disp.fft.limits();
-            let to_mark = |f: f32| if log { f } else { f.clamp(0.0, 1.0).powf(HIST_POWER) };
-            let from_mark = |x: f32| if log { x } else { x.powf(1.0 / HIST_POWER) };
-            let id = if log { "fft log" } else { "fft" };
-            // The normal histogram is spaced by a power of the value; the log one evenly.
-            let value: fn(f32) -> f32 = if log { crate::picture::display::even } else { |x| x.max(0.0).powf(1.0 / HIST_POWER) };
-            let strip = crate::picture::display::Strip { map: self.pic.disp.shown(crate::picture::display::Slot::Fft), gamma: l.gamma, value };
-            let e = crate::picture::display::histogram(ui, &p, id, &m.hist[log as usize], [to_mark(l.lo), to_mark(l.hi)], Some(strip));
-            let t = self.pic.disp.fft.limits_mut();
-            if e.reset {
-                (t.lo, t.hi) = (0.0, 1.0);
-            } else if let Some(q) = e.moved {
-                (t.lo, t.hi) = (from_mark(q[0]), from_mark(q[1]));
+    /// Display: Cartesian or log-polar, in the FFT's right-click menu.
+    pub(crate) fn polar_choice(&mut self, ui: &mut egui::Ui, p: &Pal, layers: &LayerPanel) {
+        ui.label(RichText::new("Display").size(11.0).color(p.text3));
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!self.polar.on, "Cartesian").clicked() {
+                self.polar.on = false;
             }
+            let polar = ui.selectable_label(self.polar.on, "Log-polar");
+            layers.note_rect("polar_on", polar.rect);
+            if polar.clicked() {
+                self.polar.on = true;
+            }
+        });
+    }
+}
+
+impl Picture {
+    /// The FFT in `rect`, as the graphics card draws it.
+    pub(crate) fn draw_fft(&self, ui: &egui::Ui, rect: Rect, slot: usize, m: &FftImage, v: &FftView, levels: Levels, software: bool) {
+        let ppp = ui.ctx().pixels_per_point();
+        let unit = unit_of(m);
+        let k = v.per_point(rect);
+        let zoom = (m.df * m.reduce as f64 * unit / k) as f32;
+        let origin = v.to_screen(rect, { let f = m.freq_at([0.0, 0.0]); [f[0] * unit, f[1] * unit] });
+        let l = self.disp.fft_limits(levels, m.signed);
+        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.disp.shown(l.slot), mode: l.mode };
+        let mut u = pane::uniforms(&self.gpu, &m.picture, 0, origin, [zoom, zoom], ppp, c, if software { 2 } else { 6 });
+        u.smooth = 1;
+        pane::paint(ui, rect, slot, &m.picture, u, None, false);
+    }
+
+    /// A thin line round the active view. It is drawn inside the pane, so nothing moves.
+    pub(crate) fn pane_outline(&self, ui: &egui::Ui, rect: Rect, kind: Active, p: &Pal) {
+        if self.disp.active == kind {
+            ui.painter_at(rect).rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, p.accent), StrokeKind::Inside);
         }
-        if !full {
-            return;
-        }
-        let t = self.pic.disp.fft.limits_mut();
-        let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
-        ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
-        crate::picture::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);
     }
 }
 

@@ -9,8 +9,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText};
 use fsb_engine::task::Bar;
 
-use crate::App;
-use crate::picture::compare::{Part, Which};
+use crate::graph::LayerPanel;
 use crate::picture::viewer::Viewer;
 use crate::style::Pal;
 
@@ -22,118 +21,23 @@ pub(crate) enum SideView {
 }
 
 /// The height of the components' strip under the panes.
-const STRIP_H: f32 = 96.0;
+pub(crate) const STRIP_H: f32 = 96.0;
 
-impl App {
+impl SideView {
     /// The view beside the image now, if any, by what the output on screen is ([`Viewer`]): the
     /// 4D view for the picture of a scan, the spectrum view for the picture of a spectrum image,
     /// none for an image made of images or a plot. For an image, the tool of a box whose Edit was
-    /// pressed (a detector, an energy window) brings its view beside it.
-    pub(crate) fn side_view(&self) -> Option<SideView> {
-        self.shown.as_ref()?;
-        match self.layers.viewer() {
+    /// pressed (a detector, an energy window) brings its view beside it. `shown`: an image is on screen.
+    pub(crate) fn of(layers: &LayerPanel, shown: bool) -> Option<SideView> {
+        if !shown {
+            return None;
+        }
+        match layers.viewer() {
             Viewer::FourD { .. } => Some(SideView::FourD),
-            Viewer::Image => self.layers.scan_view().map(|_| SideView::FourD).or_else(|| self.layers.spectrum_view().map(|_| SideView::Spectrum)),
+            Viewer::Image => layers.scan_view().map(|_| SideView::FourD).or_else(|| layers.spectrum_view().map(|_| SideView::Spectrum)),
             Viewer::Spectrum { .. } => Some(SideView::Spectrum),
             Viewer::Plot => None,
         }
-    }
-
-    /// The 4D view is on: a 4D file is shown.
-    pub(crate) fn fourd_on(&self) -> bool {
-        self.side_view() == Some(SideView::FourD)
-    }
-
-    /// The spectrum view is on: a file with a spectrum image is shown.
-    pub(crate) fn spectrum_on(&self) -> bool {
-        self.side_view() == Some(SideView::Spectrum)
-    }
-
-    /// The main area in a side view: its own pane on the left, the image (`w`) on the right.
-    pub(crate) fn side_by_side(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, w: Which) {
-        let comps = match view {
-            SideView::FourD => self.fourd_comps_shown(),
-            SideView::Spectrum => self.spectrum_comps_shown(),
-        };
-        let strip = if comps { STRIP_H } else { 0.0 };
-        let panes = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - strip));
-        let mid = crate::picture::main_view::beside_mid(panes, self.pic.beside_split);
-        let a = Rect::from_min_max(panes.min, Pos2::new(mid - 1.0, panes.bottom()));
-        let b = Rect::from_min_max(Pos2::new(mid + 1.0, panes.top()), panes.max);
-        match view {
-            SideView::FourD => {
-                // Measuring goes to the pane last pressed.
-                if let Some(q) = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None }) {
-                    if a.contains(q) {
-                        self.fourd.on_pattern = true;
-                    } else if b.contains(q) {
-                        self.fourd.on_pattern = false;
-                    }
-                }
-                self.fourd_pattern(ui, a);
-            }
-            SideView::Spectrum => {
-                self.spectrum_plot(ui, a);
-                // Said again by the image's input while the pointer is on it.
-                self.spec.hover = None;
-            }
-        }
-        self.layers.note_rect("4d_pattern", a);
-        self.layers.note_rect("4d_image", b);
-        let slot = self.pic.slots.slot("main right");
-        self.pic.drawn.push((Part::Image(w), b, true));
-        self.image_in(ui, b, true, w, slot, 0, Some(view));
-        let pz = self.pic.im;
-        let name = match view {
-            SideView::FourD => {
-                self.fourd_scan_draw(ui, b, &pz);
-                self.fourd_image_name()
-            }
-            SideView::Spectrum => {
-                self.spectrum_scan_draw(ui, b, &pz);
-                self.spectrum_image_name()
-            }
-        };
-        if let Some(name) = name {
-            self.part_label(ui, b, Which::Final, &name);
-        }
-        self.side_corner(ui, a, view, true);
-        self.side_corner(ui, b, view, false);
-        self.beside_divider(ui, panes, mid);
-        let p = self.pal;
-        let work = self.layers.engine.work();
-        jobs_box(ui, panes, &p, &work, None, false);
-        if strip > 0.0 {
-            let r = Rect::from_min_max(Pos2::new(rect.left(), panes.bottom()), rect.max);
-            ui.painter().rect_filled(r, 0.0, p.bg2);
-            match view {
-                SideView::FourD => self.fourd_strip(ui, r),
-                SideView::Spectrum => self.spectrum_strip(ui, r),
-            }
-        }
-        self.layers.note_rect("cursor_echo", Rect::NOTHING);
-    }
-
-    /// A pane's buttons at its top right: the view's own on its pane (`left`); on the image, 1:1
-    /// and Fit, then the view's.
-    fn side_corner(&mut self, ui: &mut egui::Ui, rect: Rect, view: SideView, left: bool) {
-        let right = rect.right() - 6.0 * f32::from(!left);
-        let area = Rect::from_min_size(Pos2::new(right - 262.0, rect.top() + 6.0), egui::vec2(256.0, 22.0));
-        let ppp = ui.ctx().pixels_per_point();
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            if !left {
-                if ui.small_button("1:1").clicked() {
-                    self.pic.im.actual_pixels(ppp);
-                }
-                if ui.small_button("Fit").clicked() {
-                    self.pic.im.fit = true;
-                }
-            }
-            match view {
-                SideView::FourD => self.fourd_corner(ui, left),
-                SideView::Spectrum => self.spectrum_corner(ui, left),
-            }
-        });
     }
 }
 

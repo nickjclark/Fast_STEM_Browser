@@ -5,9 +5,15 @@
 use fsb_engine::{Colormap, Family};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
-use crate::App;
+use fsb_engine::filters::fft_view::FftImage;
+use fsb_engine::{Look, Mode};
+
+use crate::graph::Stats;
+use crate::out::pane_export::Limits;
+use crate::picture::fft_pane::FftPane;
+use crate::picture::panel::Picture;
 use crate::picture::cmap_picker;
-use crate::picture::compare::{Part, ViewMode, Which};
+use crate::picture::compare::{self, ViewMode, Which};
 use crate::style::Pal;
 
 /// Which kind of view was last pressed in.
@@ -210,6 +216,92 @@ impl Display {
             preview: None,
         }
     }
+
+    /// The FFT's limits, for the FFT pane, the log-polar view and export.
+    pub(crate) fn fft_limits(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Limits {
+        let look = self.fft;
+        let l = look.limits();
+        if signed {
+            let limit = levels.limit * look.residual.limit;
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::FftResidual, map: None }
+        } else if look.log {
+            let s = levels.log_max - levels.log_min;
+            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: Mode::Log, slot: Slot::Fft, map: None }
+        } else {
+            let s = levels.max - levels.min;
+            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: Mode::Plain, slot: Slot::Fft, map: None }
+        }
+    }
+
+    /// The image's limits from its statistics, for the main area and export. `shading` says how
+    /// the output `which` is best coloured, asked only when the limits depend on it.
+    pub(crate) fn image_limits(&self, d: &Stats, which: Which, shading: impl FnOnce() -> fsb_engine::filters::Shading) -> Limits {
+        let look = self.image;
+        if which == Which::Residual {
+            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: None }
+        } else if let fsb_engine::filters::Shading::Signed(map) = shading() {
+            // A signed result (Strain's strains and rotation): centred on zero in its own map, with
+            // the residual's limit and gamma.
+            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
+            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: Some(map) }
+        } else {
+            let (lo, hi) = (d.percentile(look.lo_pct as f64), d.percentile(look.hi_pct as f64));
+            if look.log {
+                // log10 of the values; anything at or below a ten-thousandth of the brighter end
+                // is black.
+                let (lo, hi) = Look::log_limits(lo, hi);
+                Limits { lo, hi, gamma: look.gamma, mode: Mode::Log, slot: Slot::Image, map: None }
+            } else {
+                Limits { lo, hi, gamma: look.gamma, mode: Mode::Plain, slot: Slot::Image, map: None }
+            }
+        }
+    }
+
+    /// The colouring export draws with.
+    pub(crate) fn colours(&self, l: Limits) -> Look {
+        Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.map(l.slot)), mode: l.mode }
+    }
+
+    /// The FFT's display settings, in the Display section and the right-click menu. Short, only the
+    /// histogram with its handles; full, also Normal or Log and gamma.
+    pub(crate) fn fft_display(&mut self, ui: &mut egui::Ui, p: &Pal, m: Option<&FftImage>, full: bool) {
+        if full {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!self.fft.log, "Normal").clicked() {
+                    self.fft.log = false;
+                }
+                if ui.selectable_label(self.fft.log, "Log").clicked() {
+                    self.fft.log = true;
+                }
+            });
+        }
+        if let Some(m) = m {
+            use fsb_engine::filters::fft_view::HIST_POWER;
+            let log = self.fft.log;
+            let l = self.fft.limits();
+            let to_mark = |f: f32| if log { f } else { f.clamp(0.0, 1.0).powf(HIST_POWER) };
+            let from_mark = |x: f32| if log { x } else { x.powf(1.0 / HIST_POWER) };
+            let id = if log { "fft log" } else { "fft" };
+            // The normal histogram is spaced by a power of the value; the log one evenly.
+            let value: fn(f32) -> f32 = if log { even } else { |x| x.max(0.0).powf(1.0 / HIST_POWER) };
+            let strip = Strip { map: self.shown(Slot::Fft), gamma: l.gamma, value };
+            let e = histogram(ui, p, id, &m.hist[log as usize], [to_mark(l.lo), to_mark(l.hi)], Some(strip));
+            let t = self.fft.limits_mut();
+            if e.reset {
+                (t.lo, t.hi) = (0.0, 1.0);
+            } else if let Some(q) = e.moved {
+                (t.lo, t.hi) = (from_mark(q[0]), from_mark(q[1]));
+            }
+        }
+        if !full {
+            return;
+        }
+        let t = self.fft.limits_mut();
+        let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
+        ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
+        gamma_row(ui, p, &mut t.gamma, 0.1..=3.0);
+    }
 }
 
 /// What a histogram's handles did this frame.
@@ -394,43 +486,51 @@ fn limit_from_mark(at: f32, auto: f32, range: (f32, f32)) -> f32 {
     (v.abs() / auto.max(f32::MIN_POSITIVE)).clamp(0.01, 2.0)
 }
 
-impl App {
+/// What the Display section reads of the rest of the window.
+pub(crate) struct DisplayIn<'a> {
+    pub pal: Pal,
+    /// The FFT pane: the FFT whose settings are shown.
+    pub fft: &'a FftPane,
+    /// The picture on screen is in colour, so its grey settings are greyed.
+    pub colour: bool,
+    /// The statistics of the image on screen, when it is the selected file's.
+    pub stats: Option<Stats>,
+}
+
+impl Picture {
     /// The Display section: the settings of the active view. Short, only the histogram; full, also
-    /// the colour map and the sliders.
-    pub(crate) fn display_section(&mut self, ui: &mut egui::Ui, full: bool) {
-        if self.fourd_on() && self.fourd.on_pattern {
-            return self.pattern_display(ui, full, full);
-        }
-        let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == ViewMode::Residual;
-        match (self.pic.disp.active, residual) {
-            (Active::Image, false) => self.image_display(ui, full),
-            (Active::Image, true) => self.residual_display(ui, false, full),
-            (Active::Fft, true) => self.residual_display(ui, true, full),
+    /// the colour map and the sliders. (A 4D file's pattern has its own.)
+    pub(crate) fn display_section(&mut self, ui: &mut egui::Ui, full: bool, d: &DisplayIn) {
+        let residual = self.cmp.probe.is_some() && self.cmp.mode == ViewMode::Residual;
+        match (self.disp.active, residual) {
+            (Active::Image, false) => self.image_display(ui, full, d),
+            (Active::Image, true) => self.residual_display(ui, false, full, d),
+            (Active::Fft, true) => self.residual_display(ui, true, full, d),
             (Active::Fft, false) => {
                 if full {
-                    cmap_picker::show(ui, &self.pal, &mut self.pic.picker, &mut self.pic.disp, Slot::Fft);
+                    cmap_picker::show(ui, &d.pal, &mut self.picker, &mut self.disp, Slot::Fft);
                 }
-                let shown = self.fft.current();
-                self.fft_display(ui, shown.as_deref(), full);
+                let shown = d.fft.current();
+                self.disp.fft_display(ui, &d.pal, shown.as_deref(), full);
             }
         }
     }
 
     /// A residual: its own diverging colour map, one limit either side of zero, and gamma. Either
     /// handle sets the limit.
-    fn residual_display(&mut self, ui: &mut egui::Ui, fft: bool, full: bool) {
-        let p = self.pal;
+    fn residual_display(&mut self, ui: &mut egui::Ui, fft: bool, full: bool, d: &DisplayIn) {
+        let p = d.pal;
         if full {
-            cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, if fft { Slot::FftResidual } else { Slot::ImageResidual });
+            cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, if fft { Slot::FftResidual } else { Slot::ImageResidual });
         }
         // The histogram, the automatic limit, and the range the histogram really covers: an FFT
         // residual's is plus and minus its limit, an image residual's is its own, often lopsided.
         let hist = if fft {
-            self.fft.shown_of(Which::Residual).map(|m| (m.hist[0].clone(), m.levels.limit, (-m.levels.limit, m.levels.limit)))
+            d.fft.shown_of(Which::Residual).map(|m| (m.hist[0].clone(), m.levels.limit, (-m.levels.limit, m.levels.limit)))
         } else {
-            self.pic.cmp.stats_of(Which::Residual).map(|q| ((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
+            self.cmp.stats_of(Which::Residual).map(|q| ((*q.hist).clone(), crate::picture::compare::residual_limit(&q.sorted), q.hist_range))
         };
-        let look = if fft { &mut self.pic.disp.fft.residual } else { &mut self.pic.disp.image.residual };
+        let look = if fft { &mut self.disp.fft.residual } else { &mut self.disp.image.residual };
         if let Some((h, auto, range)) = hist {
             let marks = residual_marks(look.limit, auto, range);
             let e = histogram(ui, &p, "residual", &h, marks, None);
@@ -448,29 +548,24 @@ impl App {
     }
 
     /// Black, white, gamma, the colour map and Log are greyed while the picture is in colour.
-    fn image_display(&mut self, ui: &mut egui::Ui, full: bool) {
-        let grey_picture = !self.layers.colour_picture();
-        ui.add_enabled_ui(grey_picture, |ui| self.image_display_grey(ui, full));
+    fn image_display(&mut self, ui: &mut egui::Ui, full: bool, d: &DisplayIn) {
+        ui.add_enabled_ui(!d.colour, |ui| self.image_display_grey(ui, full, d));
     }
 
-    fn image_display_grey(&mut self, ui: &mut egui::Ui, full: bool) {
-        let p = self.pal;
+    fn image_display_grey(&mut self, ui: &mut egui::Ui, full: bool, d: &DisplayIn) {
+        let p = d.pal;
         if full {
-            cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, Slot::Image);
+            cmap_picker::show(ui, &p, &mut self.picker, &mut self.disp, Slot::Image);
             ui.add_space(4.0);
         }
         // Only the selected file's image: the last file's stays on screen while the next is read.
-        let sel = self.sel_entry().map(|e| e.key);
-        if let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel && s.channel == self.channel) {
-            let (parts, small) = self.parts();
-            let which = parts.iter().chain([&small]).find_map(|q| if let Part::Image(w) = q { Some(*w) } else { None }).unwrap_or(Which::Final);
-            let d = self.layers.stats_for(which, &s, &self.pic.cmp);
+        if let Some(d) = &d.stats {
             let (h0, h1) = d.hist_range;
             let frac = |v: f32| (v - h0) / (h1 - h0);
-            let look = &mut self.pic.disp.image;
+            let look = &mut self.disp.image;
             let marks = [frac(d.percentile(look.lo_pct as f64)), frac(d.percentile(look.hi_pct as f64))];
-            let e = histogram(ui, &p, "image", &d.hist, marks, Some(Strip { map: self.pic.disp.shown(Slot::Image), gamma: self.pic.disp.image.gamma, value: even }));
-            let look = &mut self.pic.disp.image;
+            let e = histogram(ui, &p, "image", &d.hist, marks, Some(Strip { map: self.disp.shown(Slot::Image), gamma: self.disp.image.gamma, value: even }));
+            let look = &mut self.disp.image;
             if e.reset {
                 (look.lo_pct, look.hi_pct) = (IMAGE_LO_PCT, IMAGE_HI_PCT);
             } else if let Some(m) = e.moved {
@@ -481,7 +576,7 @@ impl App {
             ui.label(RichText::new("No image").size(11.5).color(p.text3));
         }
         if full {
-            let look = &mut self.pic.disp.image;
+            let look = &mut self.disp.image;
             let inverted = if look.hi_pct < look.lo_pct { "  ·  inverted" } else { "" };
             ui.horizontal(|ui| {
                 if ui.small_button("Auto").on_hover_text("0.1 % saturated each end").clicked() {

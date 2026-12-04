@@ -14,11 +14,10 @@ use crate::App;
 use crate::browse::Browser;
 use crate::graph::LayerPanel;
 use crate::out::figure::FigureEvent;
-use crate::out::pane_export::{FftPanel, ImagePanel, Limits, Panel, Picture, PolarPanel, STILL_WORKING, Wanted, order_panels, panel_label};
+use crate::out::pane_export::{FftPanel, ImagePanel, Panel, Picture, PolarPanel, STILL_WORKING, Wanted, order_panels, panel_label};
 use crate::out::save_ui::SaveEvent;
 use crate::out::video_out::VideoEvent;
-use crate::picture::compare::{self, Part, Which};
-use crate::picture::display::Slot;
+use crate::picture::compare::{Part, Which};
 use crate::picture::fft_pane::unit_of;
 use crate::picture::panel::Picture as Pic;
 use crate::picture::polar_view::picture_size;
@@ -237,7 +236,7 @@ impl App {
         let d = self.layers.display_stats(&base);
         // As the main view colours it: on a log scale if that is on, about zero in its own map
         // for a signed result.
-        let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
+        let look = self.pic.disp.colours(self.pic.disp.image_limits(&d, crate::picture::compare::Which::Final, || self.layers.shading_for(crate::picture::compare::Which::Final)));
         let cores = fsb_engine::lanes::cores();
         // What the picture shows, and the other outputs that can be saved from it.
         let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == crate::picture::compare::ViewMode::Residual;
@@ -280,54 +279,9 @@ impl App {
         })
     }
 
-    /// The FFT's limits, for the FFT pane, the log-polar view and export.
-    pub(crate) fn fft_limits(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Limits {
-        let look = self.pic.disp.fft;
-        let l = look.limits();
-        if signed {
-            let limit = levels.limit * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::FftResidual, map: None }
-        } else if look.log {
-            let s = levels.log_max - levels.log_min;
-            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: Mode::Log, slot: Slot::Fft, map: None }
-        } else {
-            let s = levels.max - levels.min;
-            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: Mode::Plain, slot: Slot::Fft, map: None }
-        }
-    }
-
-    /// The image's limits from its statistics, for the main area and export.
-    pub(crate) fn image_limits(&self, d: &crate::graph::Stats, which: Which) -> Limits {
-        let look = self.pic.disp.image;
-        if which == Which::Residual {
-            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: None }
-        } else if let fsb_engine::filters::Shading::Signed(map) = self.layers.shading_for(which) {
-            // A signed result (Strain's strains and rotation): centred on zero in its own map, with
-            // the residual's limit and gamma.
-            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: Some(map) }
-        } else {
-            let (lo, hi) = (d.percentile(look.lo_pct as f64), d.percentile(look.hi_pct as f64));
-            if look.log {
-                // log10 of the values; anything at or below a ten-thousandth of the brighter end
-                // is black.
-                let (lo, hi) = Look::log_limits(lo, hi);
-                Limits { lo, hi, gamma: look.gamma, mode: Mode::Log, slot: Slot::Image, map: None }
-            } else {
-                Limits { lo, hi, gamma: look.gamma, mode: Mode::Plain, slot: Slot::Image, map: None }
-            }
-        }
-    }
-
-    /// The colouring export draws with.
-    pub(crate) fn colours(&self, l: Limits) -> Look {
-        Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.pic.disp.map(l.slot)), mode: l.mode }
-    }
-
     /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
     fn fft_colours(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Look {
-        self.colours(self.fft_limits(levels, signed))
+        self.pic.disp.colours(self.pic.disp.fft_limits(levels, signed))
     }
 
     fn fft_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
@@ -376,7 +330,7 @@ impl App {
         // A colour result is drawn from its own bytes, as on screen.
         let colour = if self.pic.cmp.side(which).is_none() && self.layers.colour_picture() { Some(self.layers.colour.finished().cloned().ok_or(STILL_WORKING)?) } else { None };
         let d = self.layers.stats_for(which, &image, &self.pic.cmp);
-        let colours = self.colours(self.image_limits(&d, which));
+        let colours = self.pic.disp.colours(self.pic.disp.image_limits(&d, which, || self.layers.shading_for(which)));
         // This version's own size and pixel size, which a crop, bin or rotate changes.
         let at = self.pic.frame_info(which, &raw);
         let (iw, ih) = (at.w, at.h);
