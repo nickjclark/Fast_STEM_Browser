@@ -44,6 +44,8 @@ pub(crate) enum Event {
     SetComp(BoxId, usize),
     /// Show the output of the box (or of the file, for `None`) as the picture.
     LookAt(u64, Option<OutRef>),
+    /// The live detector's image added to the list.
+    AddDetector,
     /// The convergence semi-angle was typed in, in mrad.
     SetConvergence(f64),
     /// A table to save as CSV.

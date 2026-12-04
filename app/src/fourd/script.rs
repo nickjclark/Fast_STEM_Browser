@@ -1,7 +1,8 @@
 //! `--check-4d`: the 4D view played with pointer and key events, with a check after each step
 //! against what the engine itself makes. Built only with the `dev` feature; nothing here runs
-//! unless the option is given. It opens a 4D file, picks a place and a rectangle on the scan image,
-//! adds a virtual detector, presses BF, drags its ring, undoes the drag, draws a rectangle on the
+//! unless the option is given. It opens a 4D file, sets the live detector to BF, adds it as an image
+//! and undoes that, adds 4D filters in front of the live detector and undoes that, picks a place and
+//! a rectangle on the scan image, adds a virtual detector, presses BF, drags its ring, undoes the drag, draws a rectangle on the
 //! pattern and adds a Gaussian.
 
 use std::collections::{HashMap, VecDeque};
@@ -149,6 +150,49 @@ fn steps() -> Vec<Act> {
         Check("the picture is the sum of each pattern, as the engine makes it", is_engines),
         Check("and the menus are the 4D ones", |a, _| a.layers.data_in_hand() == Some(DataKind::FourD)),
         Check("the mean pattern is on the left", |a, _| a.fourd.pick.is_none() && a.fourd.has_pattern()),
+        // The live detector: set on the scan by itself, with nothing added to the file's graph.
+        Check("the scan by itself has a live detector, on Sum", |a, _| choice(a) == Some(0) && box_of(a, "virtual_detector").is_none()),
+        Do(|_, _, ev| ev.extend(click_events_stay(pos("4d_det_BF")))),
+        Wait(10),
+        Settled,
+        Check("BF pressed on the scan by itself is live: nothing is added, the picture is the engine's for it", |a, st| {
+            choice(a) == Some(1) && box_of(a, "virtual_detector").is_none() && tool(a).is_none() && a.layers.data_in_hand() == Some(DataKind::FourD) && is_engines(a, st)
+        }),
+        Do(|_, _, ev| ev.extend(click_events_stay(pos("4d_add_image")))),
+        Wait(10),
+        Settled,
+        Check("Add as image makes a row of the list on BF, selected, and its picture", |a, st| {
+            let Some(id) = box_of(a, "virtual_detector") else { return false };
+            a.layers.selection() == [id.0] && tool(a) == Some(id) && choice(a) == Some(1) && is_engines(a, st)
+        }),
+        Events(key(egui::Key::Z, true)),
+        Wait(12),
+        Settled,
+        Check("one Undo takes the row away: the scan by itself again, BF still live", |a, _| box_of(a, "virtual_detector").is_none() && tool(a).is_none() && choice(a) == Some(1)),
+        Do(|_, _, ev| ev.extend(click_events_stay(pos("4d_det_Sum")))),
+        Wait(10),
+        Settled,
+        Check("Sum pressed: the live detector is Sum again", |a, st| choice(a) == Some(0) && is_engines(a, st)),
+        // 4D filters from the scan by itself: on the line, and the live detector reads what they make.
+        Do(|_, _, ev| ev.extend(click_events_stay(pos("4d_det_BF")))),
+        Wait(10),
+        Settled,
+        Do(|a, _, _| {
+            a.add_box_named("prepare");
+        }),
+        Wait(20),
+        Settled,
+        Check("4D filters added on the scan by itself: the 4D view stays, BF still live on what they make", |a, st| {
+            let Some(p) = box_of(a, "prepare") else { return false };
+            a.fourd_on() && tool(a).is_none() && choice(a) == Some(1) && a.layers.scan_view().is_some_and(|v| v.scan.node == p) && a.layers.data_in_hand() == Some(DataKind::FourD) && is_engines(a, st)
+        }),
+        Events(key(egui::Key::Z, true)),
+        Wait(12),
+        Settled,
+        Do(|_, _, ev| ev.extend(click_events_stay(pos("4d_det_Sum")))),
+        Wait(10),
+        Settled,
+        Check("one Undo takes 4D filters away, and Sum is live again", |a, _| box_of(a, "prepare").is_none() && tool(a).is_none() && choice(a) == Some(0)),
         // A click on the scan image picks that place: its pattern.
         Do(|a, _, ev| {
             let p = on_image(a, 5.0, 7.0);

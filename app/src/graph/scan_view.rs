@@ -157,10 +157,30 @@ impl LayerPanel {
 
     /// The detector the pane draws and drags: the one whose Edit was pressed, else the one
     /// selected, else the one that makes the picture; each if it reads the scan.
+    /// With the scan shown by itself, the live detector.
     pub(crate) fn detector_in_hand(&self, file: u64, view: &ScanView) -> Option<(BoxId, Params)> {
         let all = self.detectors_of(file, &view.scan);
         let wanted = [self.edit, self.solo(), view.tool.map(|t| t.0)];
-        wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned())
+        let box_in_hand = wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned());
+        box_in_hand.or_else(|| self.view_detector().filter(|d| d.0 == file && view.tool.is_none()).map(|d| (d.1, d.2)))
+    }
+
+    /// A virtual detector added to the list, set as the live detector is.
+    pub(crate) fn add_live_detector(&mut self) -> bool {
+        let Some(def) = self.boxes.defs.iter().find(|d| d.image_of() == Some(DataKind::FourD)).cloned() else { return false };
+        self.add_box(def)
+    }
+
+    /// The live detector of the scan shown by itself: the file, the box that makes the picture
+    /// (in no file's graph) and its settings. None when the picture is of anything else.
+    pub(crate) fn view_detector(&self) -> Option<(u64, BoxId, Params)> {
+        let src = self.source.as_ref()?;
+        let a = self.asking(src)?;
+        if !matches!(a.viewer(), Viewer::FourD { tool: None, .. }) {
+            return None;
+        }
+        let out = a.view_out.as_ref()?;
+        Some((src.id.0, out.node, a.graph.node(out.node)?.v.clone()))
     }
 
     /// The convergence semi-angle of the file on screen's scan, typed in: the scan is made afresh
@@ -221,7 +241,10 @@ impl LayerPanel {
 
     /// A box's settings as the graph has them now.
     pub(crate) fn box_params(&self, file: u64, id: BoxId) -> Option<Params> {
-        Some(self.recipes.get(&file)?.graph().node(id)?.v.clone())
+        if let Some(n) = self.recipes.get(&file).and_then(|r| r.graph().node(id)) {
+            return Some(n.v.clone());
+        }
+        self.view_detector().filter(|d| d.0 == file && d.1 == id).map(|d| d.2)
     }
 
     /// The file on screen: its key and its path.

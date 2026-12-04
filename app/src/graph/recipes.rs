@@ -664,7 +664,12 @@ impl LayerPanel {
                 feeds[at] = shape.into_iter().map(|shape| Feed { shape, v: Vec::new() }).collect();
             }
         }
-        let mut node = Node::new(What::Box(def.clone()), def.params(&feeds).into_iter().map(|d| d.default).collect());
+        let mut v: Vec<_> = def.params(&feeds).into_iter().map(|d| d.default).collect();
+        // A virtual detector starts as the live detector set on the scan by itself.
+        if let Some(set) = self.view_dets.get(&k.0).filter(|s| def.image_of() == Some(DataKind::FourD) && s.len() == v.len()) {
+            v = set.clone();
+        }
+        let mut node = Node::new(What::Box(def.clone()), v);
         if let Some(from) = r.graph().node(end.node) {
             node.pos = [from.pos[0] + NEW_STEP, from.pos[1]];
         }
@@ -781,6 +786,13 @@ impl LayerPanel {
     /// Changes the settings of a box anywhere in the file's graph, on the list on screen or not.
     /// A changed Output moves the wire the box leaves by.
     pub(crate) fn set_box(&mut self, file: u64, id: u64, params: Params) {
+        // The live detector of the scan by itself is the window's, not the graph's.
+        if self.view_detector().is_some_and(|d| d.0 == file && d.1 == BoxId(id)) {
+            self.view_dets.insert(file, params);
+            self.view_set += 1;
+            self.dirty = true;
+            return;
+        }
         let prefer = self.line_boxes(file);
         let Some(r) = self.recipes.get_mut(&file) else { return };
         let id = BoxId(id);

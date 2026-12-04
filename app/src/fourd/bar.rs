@@ -60,6 +60,17 @@ impl FourDUi {
                 }
             }
         });
+        let live = env.layers.view_detector().is_some_and(|d| d.1 == id);
+        if live {
+            ui.add_space(4.0);
+            let b = ui.button("Add as image").on_hover_text("This detector's image as a row of the Filters list");
+            env.layers.note_rect("4d_add_image", b.rect);
+            if b.clicked() {
+                self.tool = None;
+                self.poly = None;
+                self.tell(Event::AddDetector);
+            }
+        }
         if let Some(i) = set {
             params[VirtualDetector::DETECTOR] = Value::Choice(i);
             params[VirtualDetector::SHAPE] = Value::Weights(Vec::new());

@@ -1,10 +1,11 @@
-//! The 4D view in the window. A 4D file opens on its scan: the picture beside it is the sum of
-//! each pattern until a box of the file's graph makes an image of the scan (a virtual detector),
-//! and the pane on the left is the diffraction pattern, the mean of them all until something is
-//! picked on the scan image: a click shows that position's pattern, a drag the sum of a rectangle
-//! of them. The detector of the box that makes the picture is drawn on the pattern, and dragging
-//! it, or drawing a rectangle, sets that box's settings, so the picture follows through the engine
-//! like any other setting.
+//! The 4D view in the window. A 4D file opens on its scan: the picture beside it is made by the
+//! live detector (Sum at first), and the pane on the left is the diffraction pattern, the mean of
+//! them all until something is picked on the scan image: a click shows that position's pattern, a
+//! drag the sum of a rectangle of them. The live detector is the window's own, in no file's graph
+//! (`LayerPanel::view_detector`); Add as image, or Virtual detector in the 4D menu, puts a virtual
+//! detector set the same on the list, whose image the image filters then work on. The detector in
+//! hand is drawn on the pattern, and dragging it, or drawing a rectangle, sets its settings, so the
+//! picture follows through the engine like any other setting.
 //!
 //! The scan itself (the held patterns) arrives with the engine's results for the picture
 //! (`graph::asking::ScanNow`); until it is read the picture is the sum of the patterns read so

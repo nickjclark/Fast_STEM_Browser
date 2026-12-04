@@ -58,6 +58,8 @@ pub(super) struct Asking {
     pub(super) file: FileId,
     /// What was known of the graph's second files when this was made ([`super::second::Seconds`]).
     seconds: u64,
+    /// The count of the live detector's changes when this was made ([`LayerPanel::view_dets`]).
+    view_set: u64,
     /// The image after each switched-on row of the list on screen, where it starts first.
     pub(super) points: Vec<OutRef>,
     /// The file's own image of the channel on screen: the file box's output of that channel.
@@ -550,7 +552,7 @@ impl LayerPanel {
         // The Original row selected on a list that starts at a box, a scan or a spectrum image
         // asks for that start.
         let start_selected = |apart: bool, data: bool| self.original && (apart || data);
-        if let Some(a) = last.as_ref().filter(|a| a.edit == self.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.comp == self.comp && a.seconds == self.seconds.version && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart, a.start_data)) {
+        if let Some(a) = last.as_ref().filter(|a| a.edit == self.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.comp == self.comp && a.seconds == self.seconds.version && a.view_set == self.view_set && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart, a.start_data)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -579,15 +581,15 @@ impl LayerPanel {
             Some(kind) => self.with_view(k.0, &base, lead, kind, &*files, &file),
             None => (base.clone(), None),
         };
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), base, graph, view_out, files, file, seconds: self.seconds.version, points, own, start_apart, lead_start, start_data, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.edit, comp: self.comp });
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), base, graph, view_out, files, file, seconds: self.seconds.version, view_set: self.view_set, points, own, start_apart, lead_start, start_data, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.edit, comp: self.comp });
         *self.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
 
     /// The graph the engine is sent when the picture is of `lead`, a 4D scan or a spectrum image
     /// by itself: the file's own with a box added that reads `lead` and makes the view's picture
-    /// of it, as that box is by default (a virtual detector on Sum, an energy window on every
-    /// channel). The box has a number of its own for each file and is in no file's graph.
+    /// of it: a virtual detector as set on the scan by itself (Sum until set), an energy window on
+    /// every channel. The box has a number of its own for each file and is in no file's graph.
     fn with_view(&self, file_key: u64, base: &Arc<Graph>, lead: &OutRef, kind: DataKind, files: &dyn Files, file: &FileId) -> (Arc<Graph>, Option<OutRef>) {
         let none = || (base.clone(), None);
         let Some(def) = self.boxes.defs.iter().find(|d| d.image_of() == Some(kind)).cloned() else { return none() };
@@ -597,7 +599,11 @@ impl LayerPanel {
         if let (Some(shape), Some(at)) = (shape, def.inputs().iter().position(|i| i.key == input.key)) {
             feeds[at] = vec![Feed { shape, v: Vec::new() }];
         }
-        let mut node = Node::new(What::Box(def.clone()), def.params(&feeds).into_iter().map(|p| p.default).collect());
+        let mut v: Vec<_> = def.params(&feeds).into_iter().map(|p| p.default).collect();
+        if let Some(set) = self.view_dets.get(&file_key).filter(|s| kind == DataKind::FourD && s.len() == v.len()) {
+            v = set.clone();
+        }
+        let mut node = Node::new(What::Box(def.clone()), v);
         node.id = *self.view_boxes.borrow_mut().entry((file_key, kind == DataKind::FourD)).or_insert_with(BoxId::fresh);
         let out = OutRef { node: node.id, output: def.leaves_by(&node.v) };
         let mut g = (**base).clone();

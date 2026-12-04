@@ -20,6 +20,7 @@ impl App {
                 Event::PaneChanged { dragging, released } => self.layers.pane_changed(dragging, released),
                 Event::SetComp(tool, k) => self.layers.set_comp(tool, k),
                 Event::LookAt(file, out) => self.layers.look_at(file, out),
+                Event::AddDetector => drop(self.layers.add_live_detector()),
                 Event::SetConvergence(mrad) => self.layers.set_convergence(mrad),
                 Event::SaveCsv(what, text) => self.save_csv(what, text),
             }

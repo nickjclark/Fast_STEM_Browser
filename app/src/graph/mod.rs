@@ -181,6 +181,10 @@ pub struct LayerPanel {
     /// The numbers of the boxes that make the view's own picture of a 4D scan (true) or a spectrum
     /// image shown by itself, for each file (`Asking::view_out`): never in a file's graph.
     view_boxes: RefCell<HashMap<(u64, bool), BoxId>>,
+    /// The live detector of each file's 4D view, as set on the scan by itself: the settings of its
+    /// view box (`view_boxes`), kept by the window and in no file's graph. Counted by `view_set`.
+    view_dets: HashMap<u64, fsb_engine::filters::Params>,
+    view_set: u64,
     /// What the engine last sent for the scan or spectrum image the picture area draws its own
     /// pane of, for the file on screen.
     scan_now: Option<ScanNow>,
@@ -364,6 +368,8 @@ impl LayerPanel {
             looked: HashMap::new(),
             scan_channels: HashMap::new(),
             view_boxes: RefCell::new(HashMap::new()),
+            view_dets: HashMap::new(),
+            view_set: 0,
             scan_now: None,
             plot_now: None,
             comp_now: None,

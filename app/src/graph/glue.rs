@@ -87,6 +87,10 @@ impl App {
         if let Some((file, id)) = self.layers.bar_box().filter(|(file, id)| self.layers.bar_is_detector(*file, *id)) {
             return self.detector_bar(ui, file, id);
         }
+        // The scan by itself: its live detector.
+        if let Some((file, id, _)) = self.layers.view_detector().filter(|_| self.layers.bar_box().is_none()) {
+            return self.detector_bar(ui, file, id);
+        }
         let env = around!(self);
         self.layers.settings_bar(&env, ui);
         self.graph_events();

@@ -433,7 +433,7 @@ impl LayerPanel {
 
     /// The selected layer has a plot, measurements or tools of its own, so the settings bar shows.
     pub(crate) fn settings_bar_wanted(&self) -> bool {
-        self.open_layer().is_some_and(|o| o.has_more()) || self.bar_box().is_some()
+        self.open_layer().is_some_and(|o| o.has_more()) || self.bar_box().is_some() || self.view_detector().is_some()
     }
 
     /// The settings bar under the main view: the selected layer's settings other than its main
