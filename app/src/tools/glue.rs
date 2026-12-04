@@ -84,19 +84,6 @@ impl App {
         self.measure.placing()
     }
 
-    /// A press or drag on a 4D file's pattern pane, measuring there: points in pattern pixels.
-    /// True if it was used, so that the pane doesn't take it.
-    pub(crate) fn measure_input_pattern(&mut self, ui: &egui::Ui, resp: &egui::Response, to_pt: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
-        let a = self.tools_around();
-        self.measure.input_pattern(&a, ui, resp, to_pt, to_scr)
-    }
-
-    /// A 4D file's measurements on its patterns, over the pattern pane.
-    pub(crate) fn measure_draw_pattern(&self, ui: &egui::Ui, rect: Rect, zoom: f32, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
-        let a = self.tools_around();
-        self.measure.draw_pattern(&a, ui, rect, zoom, &self.fourd_pattern_scale(), to_scr);
-    }
-
     /// A press or drag on the FFT in the main area. True if it was used, so that it doesn't pan.
     pub(crate) fn measure_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, v: &FftView, unit: f64) -> bool {
         let a = self.tools_around();

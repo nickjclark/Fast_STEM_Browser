@@ -25,9 +25,9 @@ use fsb_engine::loader::Loaded;
 use fsb_engine::task::{Poll, Task};
 use fsb_engine::ResultId;
 
-use crate::App;
 use crate::picture::pane::PanZoom;
 
+mod around;
 mod bar;
 mod comps;
 #[cfg(feature = "dev")]
@@ -36,8 +36,11 @@ pub(crate) mod bench;
 pub(crate) mod script;
 mod detectors;
 mod full;
+mod glue;
 mod pattern;
 mod scan;
+
+use around::{Around, Event, Measuring};
 
 pub(crate) use detectors::NewDet;
 use full::{FullJob, FullKey};
@@ -125,6 +128,8 @@ pub(crate) struct FourDUi {
     comp_tex: Option<(u64, Vec<egui::TextureHandle>)>,
     /// The pattern of the component shown as a picture, for which component and look.
     comp_pat: Option<((u64, usize, u64), egui::TextureHandle)>,
+    /// What the view asked of the window in the call in hand.
+    events: Vec<Event>,
 }
 
 impl FourDUi {
@@ -192,96 +197,95 @@ pub(crate) fn is_4d(l: &Loaded) -> bool {
 /// The key of a 4D file's scan among its outputs.
 const SCAN: &str = "4D scan";
 
-impl App {
+impl FourDUi {
     /// Nothing is being read or made for the 4D view and the picture is the finished one (for
-    /// `--screenshot`).
+    /// `--screenshot`); `on` is whether the 4D view is on.
     #[cfg(feature = "dev")]
-    pub(crate) fn fourd_settled(&self) -> bool {
-        let Some(s) = self.shown.as_ref().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key)) else { return true };
+    pub(super) fn settled(&self, env: &Around, on: bool) -> bool {
+        let Some(s) = env.shown.filter(|s| env.selected == Some(s.key)) else { return true };
         if !is_4d(s) {
             return true;
         }
-        let f = &self.fourd;
-        if !self.fourd.opened.contains(&s.key) || f.pick_job.is_some() || f.early_job.is_some() || f.full_job.is_some() {
+        if !self.opened.contains(&s.key) || self.pick_job.is_some() || self.early_job.is_some() || self.full_job.is_some() {
             return false;
         }
-        match self.layers.scan_now() {
+        match env.layers.scan_now() {
             Some(n) => n.scan().is_some() && n.full,
-            None => !self.fourd_on(),
+            None => !on,
         }
     }
 
     /// Once a frame: a 4D file just shown is opened on its scan; what the last file picked is let
     /// go when another comes; and what is found once for each scan is found.
-    pub(crate) fn fourd_step(&mut self, ctx: &egui::Context) {
-        let shown = self.shown.clone().filter(|s| self.sel_entry().is_some_and(|e| e.key == s.key));
+    pub(super) fn step(&mut self, env: &Around, ctx: &egui::Context) {
+        let shown = env.shown.cloned().filter(|s| env.selected == Some(s.key));
         let key = shown.as_ref().map(|s| s.key);
-        if self.fourd.key != key {
-            self.fourd.forget();
-            self.fourd.key = key;
+        if self.key != key {
+            self.forget();
+            self.key = key;
         }
         let Some(s) = shown else { return };
         // A 4D file opens on its scan, with a virtual detector on Sum, once: another output picked
         // afterwards stays picked.
-        let on_screen = self.layers.file_on_screen().is_some_and(|(k, _)| k == s.key);
-        if is_4d(&s) && on_screen && !self.fourd.opened.contains(&s.key) && self.layers.extra_outputs(s.key).iter().any(|e| e.0 == SCAN) {
-            self.fourd.opened.insert(s.key);
-            self.layers.pick_output((s.key, s.channel), SCAN, &s.meta.channels);
+        let on_screen = env.layers.file_on_screen().is_some_and(|(k, _)| k == s.key);
+        if is_4d(&s) && on_screen && !self.opened.contains(&s.key) && env.layers.extra_outputs(s.key).iter().any(|e| e.0 == SCAN) {
+            self.opened.insert(s.key);
+            self.tell(Event::PickOutput((s.key, s.channel), s.meta.channels.clone()));
             ctx.request_repaint();
         }
-        let held = self.layers.scan_now().and_then(|n| n.scan()).map(|s| s.held.clone());
+        let held = env.layers.scan_now().and_then(|n| n.scan()).map(|s| s.held.clone());
         if let Some(held) = held {
-            if self.fourd.disc.is_none_or(|d| d.held != held.id()) {
+            if self.disc.is_none_or(|d| d.held != held.id()) {
                 let found = fourd::bright_disc(&held.mean, held.det).map(|(c, r)| ([c[0] * held.bin as f64, c[1] * held.bin as f64], r * held.bin as f64));
                 let placed = fsb_engine::fourd::shapes::disc_on(&held.mean, held.det, held.bin);
-                self.fourd.disc = Some(Disc { held: held.id(), placed, found });
+                self.disc = Some(Disc { held: held.id(), placed, found });
             }
             // What was read from the file for a pattern picked meanwhile is let go.
-            self.fourd.early = None;
-            self.fourd.early_cube = None;
+            self.early = None;
+            self.early_cube = None;
         } else {
-            self.fourd.disc = None;
+            self.disc = None;
         }
     }
 
     /// The scan's rows and columns of positions: from the patterns once read, else from what the
     /// file will give.
-    pub(crate) fn fourd_scan_dims(&self) -> Option<[usize; 2]> {
-        if let Some(h) = self.layers.scan_now().and_then(|n| n.scan()) {
+    pub(super) fn scan_dims(env: &Around) -> Option<[usize; 2]> {
+        if let Some(h) = env.layers.scan_now().and_then(|n| n.scan()) {
             return Some(h.held.scan);
         }
-        self.layers.scan_dims()
+        env.layers.scan_dims()
     }
 
     /// What the image beside the pattern is called: the box that makes it, then that it is made
     /// from binned patterns while the finished result is on its way.
-    pub(crate) fn fourd_image_name(&self) -> Option<String> {
-        let view = self.layers.scan_view()?;
-        let (file, _) = self.layers.file_on_screen()?;
-        let name = self.tool_summary(file, view.tool?)?;
-        let bin = self.layers.scan_now().filter(|n| !n.full).and_then(|n| n.scan()).map_or(1, |s| s.held.bin);
+    pub(super) fn image_name(env: &Around) -> Option<String> {
+        let view = env.layers.scan_view()?;
+        let (file, _) = env.layers.file_on_screen()?;
+        let name = env.layers.tool_summary(file, view.tool?)?;
+        let bin = env.layers.scan_now().filter(|n| !n.full).and_then(|n| n.scan()).map_or(1, |s| s.held.bin);
         Some(if bin > 1 { format!("{name}  ·  binned {bin} × {bin}") } else { name })
     }
 
     /// The scale for measuring on the patterns: mrad a pixel when the bright disc and the
     /// convergence angle give it, else pixels.
-    pub(crate) fn fourd_pattern_scale(&self) -> fsb_engine::measure::Scale {
-        match self.fourd_mrad_per_px() {
+    pub(super) fn pattern_scale(&self, env: &Around) -> fsb_engine::measure::Scale {
+        match self.mrad_per_px(env) {
             Some(k) => fsb_engine::measure::Scale::square(k, "mrad"),
             None => fsb_engine::measure::Scale::pixels(),
         }
     }
 
     /// The convergence semi-angle in mrad: from the file or typed in.
-    pub(crate) fn fourd_convergence(&self) -> Option<f64> {
-        self.layers.scan_now().and_then(|n| n.scan()).and_then(|s| s.microscope.semi_angle).map(|a| a * 1e3).filter(|m| *m > 0.0)
+    pub(super) fn convergence(env: &Around) -> Option<f64> {
+        env.layers.scan_now().and_then(|n| n.scan()).and_then(|s| s.microscope.semi_angle).map(|a| a * 1e3).filter(|m| *m > 0.0)
     }
 
     /// mrad a full pattern pixel: the convergence semi-angle over the bright disc's radius,
     /// whatever the camera length. `None` until both are known.
-    pub(crate) fn fourd_mrad_per_px(&self) -> Option<f64> {
-        let r = self.fourd.disc.and_then(|d| d.found).map(|d| d.1).filter(|r| *r > 0.0)?;
-        Some(self.fourd_convergence()? / r)
+    pub(super) fn mrad_per_px(&self, env: &Around) -> Option<f64> {
+        let r = self.disc.and_then(|d| d.found).map(|d| d.1).filter(|r| *r > 0.0)?;
+        Some(Self::convergence(env)? / r)
     }
 }
 

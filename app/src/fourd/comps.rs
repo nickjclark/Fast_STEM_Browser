@@ -7,29 +7,30 @@ use fsb_engine::fourd::boxes::FourDReduce;
 use fsb_engine::filters::Shading;
 
 use super::pattern::{Spread, look_key, pattern_picture};
-use crate::App;
+use super::{Around, Event, FourDUi};
 use crate::picture::display::Slot;
+use crate::picture::panel::Picture;
 use crate::tools::overlays::shapes::outline_colour;
 
-impl App {
+impl FourDUi {
     /// The pattern of a component is on the pattern pane, for the checks.
     #[cfg(feature = "dev")]
-    pub(crate) fn fourd_component_shown(&self) -> Option<usize> {
-        self.fourd.comp_pat.as_ref().map(|(k, _)| k.1)
+    pub(super) fn component_shown(&self) -> Option<usize> {
+        self.comp_pat.as_ref().map(|(k, _)| k.1)
     }
 
     /// The strip of components is drawn: the box that is the 4D view's tool has sent some.
-    pub(crate) fn fourd_comps_shown(&self) -> bool {
-        let tool = self.layers.scan_view().and_then(|v| v.tool);
-        self.layers.comp_now().is_some_and(|c| Some(c.tool) == tool && c.maps.iter().any(Option::is_some))
+    pub(super) fn comps_shown(env: &Around) -> bool {
+        let tool = env.layers.scan_view().and_then(|v| v.tool);
+        env.layers.comp_now().is_some_and(|c| Some(c.tool) == tool && c.maps.iter().any(Option::is_some))
     }
 
     /// The components under the panes: the scree plot, then each component's map with its number
     /// and share. Clicking one shows its map as the picture and its pattern on the left.
-    pub(crate) fn fourd_strip(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let p = self.pal;
-        let Some(c) = self.layers.comp_now().cloned() else { return };
-        let report = self.layers.engine.run_detail(c.tool).map(|d| d.0).unwrap_or_default();
+    pub(super) fn strip(&mut self, env: &Around, ui: &mut egui::Ui, rect: Rect) {
+        let p = env.pal;
+        let Some(c) = env.layers.comp_now().cloned() else { return };
+        let report = env.layers.engine.run_detail(c.tool).map(|d| d.0).unwrap_or_default();
         let mut rest = rect;
         if !report.scree.is_empty() {
             let scree = Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(200.0, rect.height() - 16.0));
@@ -39,7 +40,7 @@ impl App {
             rest.min.x = scree.right();
         }
         // The maps, as pictures once for each set of them.
-        if self.fourd.comp_tex.as_ref().is_none_or(|(seq, _)| *seq != c.seq) {
+        if self.comp_tex.as_ref().is_none_or(|(seq, _)| *seq != c.seq) {
             let ctx = ui.ctx().clone();
             let tex = c
                 .maps
@@ -58,28 +59,28 @@ impl App {
                     ctx.load_texture(format!("4d component {k}"), img, egui::TextureOptions::LINEAR)
                 })
                 .collect();
-            self.fourd.comp_tex = Some((c.seq, tex));
+            self.comp_tex = Some((c.seq, tex));
         }
-        self.layers.note_rect("4d_strip_items", rest);
-        let tex = self.fourd.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
+        env.layers.note_rect("4d_strip_items", rest);
+        let tex = self.comp_tex.as_ref().map_or(&[][..], |(_, t)| t.as_slice());
         if let Some(k) = crate::components::strip(ui, rest, &p, "4d components", tex, &report.scree, Some(c.frame), 0) {
-            self.layers.set_comp(c.tool, k);
+            self.tell(Event::SetComp(c.tool, k));
         }
     }
 
     /// The pattern of the component picked, on the pattern pane in `rect`, with the region the box
     /// works in outlined. False if the box has none to show, and the pane shows the scan's.
-    pub(super) fn fourd_component_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) -> bool {
-        let tool = self.layers.scan_view().and_then(|v| v.tool);
-        let Some(c) = self.layers.comp_now().filter(|c| Some(c.tool) == tool).cloned() else { return false };
+    pub(super) fn component_pattern(&mut self, env: &Around, pic: &mut Picture, ui: &mut egui::Ui, rect: Rect) -> bool {
+        let tool = env.layers.scan_view().and_then(|v| v.tool);
+        let Some(c) = env.layers.comp_now().filter(|c| Some(c.tool) == tool).cloned() else { return false };
         let Some(img) = c.pattern.as_ref() else { return false };
-        let Some(node) = self.layers.file_on_screen().and_then(|(file, _)| self.layers.box_params(file, c.tool)) else { return false };
-        let (look, map) = (self.pic.disp.pattern, self.pic.disp.shown(Slot::Pattern));
+        let Some(node) = env.layers.file_on_screen().and_then(|(file, _)| env.layers.box_params(file, c.tool)) else { return false };
+        let (look, map) = (pic.disp.pattern, pic.disp.shown(Slot::Pattern));
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         let full = [img.info.h, img.info.w];
-        let f = &mut self.fourd;
+        let f = &mut *self;
         f.pz.apply_fit(rect, full[1] as f32, full[0] as f32);
         let lim = look.limits();
         let key = (c.seq, c.frame, look_key(false, lim, map));
@@ -116,7 +117,7 @@ impl App {
         }
         painter.text(rect.left_top() + Vec2::new(8.0, 30.0), egui::Align2::LEFT_TOP, format!("Component {}", c.frame + 1), egui::FontId::proportional(12.0), Color32::WHITE);
         f.pz.input(ui, &resp, rect, false);
-        self.fourd_pattern_menu(&resp);
+        self.pattern_menu(env, pic, &resp);
         true
     }
 }
