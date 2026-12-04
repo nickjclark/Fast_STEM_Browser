@@ -317,6 +317,63 @@ fn each_bragg_output_is_saved_to_a_file_of_its_own() {
 }
 
 #[test]
+fn each_output_of_strain_writes_all_eight_files() {
+    let d = folder("gpa_each");
+    let n = 64;
+    let g = [[0.125, 0.0], [0.0, 0.125]];
+    let img: Vec<f32> = (0..n * n).map(|i| (2.0 + (std::f64::consts::TAU * g[0][0] * (i % n) as f64).cos() + (std::f64::consts::TAU * g[1][1] * (i / n) as f64).cos()) as f32).collect();
+    let file = d.join("in.emd");
+    let f = H5File::create(&file).unwrap();
+    let grp = f.create_group("Data").unwrap().create_group("Image").unwrap().create_group("image0").unwrap();
+    grp.new_dataset::<f32>().shape([n, n, 1]).create("Data").unwrap().write_raw(&img).unwrap();
+    f.close().unwrap();
+    let info = ImageInfo { w: n, h: n, channels: vec!["image".into()], ..Default::default() };
+    let mut layer = Layer::new(Registry::builtin().get("gpa").unwrap(), &info);
+    layer.params[gpa::SPOTS] = Value::Weights(vec![g[0][0], g[0][1], g[1][0], g[1][1]]);
+    let mut c = export::Capture {
+        file: file.clone(),
+        file_key: 1,
+        channel: 0,
+        frame: 0,
+        nframes: 1,
+        info,
+        data: Arc::new(img),
+        graph: Default::default(),
+        out: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        files: Arc::new(fsb_engine::graph::OnDisk::new()),
+        following: None,
+        finished: vec![None],
+        held: Vec::new(),
+        total_frames: 1,
+        shows_processed: true,
+        look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
+        unseen: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 0.0),
+        percentiles: (1.0, 99.0),
+        removed: fsb_engine::Look { map: fsb_engine::Colormap::ICEBURN, lo: 0.0, hi: 0.0, gamma: 1.0, mode: fsb_engine::Mode::Diverging },
+        threads: 2,
+        made: None,
+        pixel_size: None,
+        line_end: fsb_engine::graph::OutRef::new(fsb_engine::graph::BoxId(0), ""),
+        choices: Vec::new(),
+        own_type: "uint16".into(),
+    };
+    c.set_list(&[layer]);
+    let rs = c.each_output(Format::Hspy, d.join("out.hspy"), IfExists::Refuse, false);
+    assert_eq!(rs.len(), 8);
+    for r in &rs {
+        run(r).unwrap();
+    }
+    for e in ["spot1", "spot2", "exx", "eyy", "exy", "rotation", "hydrostatic", "max_shear"] {
+        assert!(d.join(format!("out_{e}.hspy")).exists(), "{e}");
+    }
+    // Max shear is written as its size, a number for each pixel.
+    let f = hdf5_pure::File::open(d.join("out_max_shear.hspy")).unwrap();
+    let shape = f.dataset("Experiments/000_image/data").unwrap().shape().unwrap();
+    assert_eq!(shape.iter().product::<u64>(), (n * n) as u64);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_saved_picture_has_the_colours_on_screen_reversed_or_not() {
     use fsb_engine::{Colormap, GPU_WIDTH};
     let d = folder("colours");

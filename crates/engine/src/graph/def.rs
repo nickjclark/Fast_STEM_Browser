@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 use super::graph::REMOVED;
-use super::data::{Data, DataKind, Feed, Image, Part, Shape, Values};
+use super::data::{Data, DataKind, Feed, Image, Part, Rgba, Shape, Values};
 use crate::layers::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, LayerView, OpensOn, ParamDef, Params, Plane, Quality, Registry, Shading, SlowReport, Stop, Value};
 
 /// One input of a box. Its `key` never changes; its `name` is what the user reads.
@@ -417,16 +417,16 @@ impl FilterBox {
         let mut v = v.clone();
         self.0.as_box_settings(&mut v);
         let v = &v;
-        let image = |key: &str, name: &str| OutputDef { key: key.to_string(), name: name.to_string(), kind: DataKind::Image };
+        let image = |key: &str, name: &str, with: &Params| OutputDef { key: key.to_string(), name: name.to_string(), kind: if self.0.colour_output(with) { DataKind::Colour } else { DataKind::Image } };
         let Some(o) = self.0.outputs(v).filter(|o| o.setting < v.len() && !o.each.is_empty()) else {
-            return vec![(image(Self::RESULT, "Result"), v.clone())];
+            return vec![(image(Self::RESULT, "Result", v), v.clone())];
         };
         let mut out = Vec::new();
         for (choice, added, name, given) in &o.each {
             let key = if given.is_empty() { added.trim_start_matches('_') } else { given.as_str() };
             let mut with = v.clone();
             with[o.setting] = Value::Choice(*choice);
-            out.push((image(if key.is_empty() { Self::RESULT } else { key }, name), with));
+            out.push((image(if key.is_empty() { Self::RESULT } else { key }, name, &with), with));
         }
         out
     }
@@ -499,8 +499,13 @@ impl BoxDef for FilterBox {
     }
     fn shapes(&self, v: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {
         let outs = self.outs(v);
-        let Some((info, frames, values)) = fed(inputs) else { return vec![Shape::Unknown(DataKind::Image); outs.len()] };
-        outs.iter().map(|(_, with)| Shape::Image { info: self.0.output_info(with, info).unwrap_or_else(|| info.clone()), frames, values: self.values(with, values) }).collect()
+        let Some((info, frames, values)) = fed(inputs) else { return outs.iter().map(|(o, _)| Shape::Unknown(o.kind)).collect() };
+        outs.iter()
+            .map(|(_, with)| {
+                let info = self.0.output_info(with, info).unwrap_or_else(|| info.clone());
+                if self.0.colour_output(with) { Shape::Colour { info } } else { Shape::Image { info, frames, values: self.values(with, values) } }
+            })
+            .collect()
     }
 
     fn run(&self, job: &Job, emit: &mut dyn FnMut(Made, Quality)) -> Result<Made, FilterError> {
@@ -512,6 +517,13 @@ impl BoxDef for FilterBox {
         let mut made: Made = vec![None; outs.len()];
         for (i, (_, with)) in outs.iter().enumerate() {
             if !job.wanted.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            if self.0.colour_output(with) {
+                let c = self.0.colour_picture(&input, with, &cx)?;
+                let key = c.key.map(Arc::new);
+                let plain = c.plain.map(|d| Arc::new(Image { w: input.w, h: input.h, data: d.into(), frames: 1, part: image.part, info: image.info.clone(), values: self.values(with, &image.values) }));
+                made[i] = Some(Data::Colour(Arc::new(Rgba::new(input.w, input.h, c.px, image.part, image.info.clone()).with(key, c.ending).with_plain(plain))));
                 continue;
             }
             if !self.0.slow() {

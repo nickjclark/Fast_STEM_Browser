@@ -687,6 +687,14 @@ pub trait Filter: Send + Sync {
     fn output_is_other_quantity(&self, _v: &Params) -> bool {
         false
     }
+    /// With these settings its output is a colour picture ([`Filter::colour_picture`]), not an image.
+    fn colour_output(&self, _v: &Params) -> bool {
+        false
+    }
+    /// Its output as a colour picture, for a filter whose [`Filter::colour_output`] is true.
+    fn colour_picture(&self, _p: &Plane, _v: &Params, _cx: &Cx) -> Result<crate::graph::Coloured, FilterError> {
+        Err(FilterError::Msg("no colour picture".into()))
+    }
     /// What its box calls its Removed output: the engine makes it as its input less its result.
     fn removed_name(&self) -> &'static str {
         "Removed"

@@ -284,7 +284,7 @@ impl App {
         let Some(pic) = self.layers.colour.finished().cloned() else { return say(self, "Not finished") };
         let source = self.shown_for_save().map(|s| s.path.clone()).unwrap_or_default();
         let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
-        let rx = self.ask_path(&source, offered_name(&source, &stem, "_overlay", kind.ext()), kind);
+        let rx = self.ask_path(&source, offered_name(&source, &stem, pic.ending, kind.ext()), kind);
         self.save.picking = Some((rx, Picking::Colour(pic, kind)));
     }
 

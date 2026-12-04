@@ -526,6 +526,11 @@ impl App {
             for (part, id) in self.layers.colour.textures(ui.ctx(), self.pic.gpu.max_side as usize, zoom * ppp) {
                 painter.image(id, crate::picture::colour::screen_rect(part, origin, zoom), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
+            // The key to its colours, in the corner of the picture area.
+            if let Some(id) = self.layers.colour.key_texture(ui.ctx()) {
+                let at = Rect::from_min_size(rect.right_bottom() - egui::vec2(92.0, 92.0), egui::vec2(80.0, 80.0));
+                painter.image(id, at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
         }
         if nothing {
             let note = self.layers.compare_note(which, &self.pic.cmp);

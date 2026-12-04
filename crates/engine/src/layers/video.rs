@@ -507,6 +507,8 @@ fn output_kept(kept: &Kept, graph: &Arc<Graph>, files: &Arc<dyn Files>, followin
     let failure = worked.failed.map(|(id, message)| LayerFailure { layer: name(id), message });
     let image = match worked.data {
         Ok(Data::Image(image)) => Ok(image),
+        // A colour picture with numbers behind it (Strain's Max shear) is written as those.
+        Ok(Data::Colour(c)) if c.plain.is_some() => Ok(c.plain.clone().unwrap().as_ref().clone()),
         Ok(_) => Err(Absent::Failed("not an image".into())),
         Err(absent) => Err(absent),
     };
