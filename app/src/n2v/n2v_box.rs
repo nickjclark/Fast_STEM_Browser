@@ -16,7 +16,7 @@ use fsb_engine::task::{Poll, Task};
 use serde_json::Value as Json;
 
 use crate::App;
-use crate::filters::rows::OpenLayer;
+use crate::graph::rows::OpenLayer;
 
 /// What was pressed, on the box of a file.
 #[derive(Clone, Copy, PartialEq, Debug)]

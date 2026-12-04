@@ -585,8 +585,8 @@ impl LayerPanel {
 #[cfg(test)]
 mod tests {
     use super::{compared_here, compares_now, frame_copy_avoidable, reduced_for_gpu, refit_left_out};
-    use crate::filters::follow::Opening;
-    use crate::filters::LayerPanel;
+    use crate::graph::follow::Opening;
+    use crate::graph::LayerPanel;
     use fsb_engine::graph::{DataKind, FileId, OutputDef, Shape, What};
     use fsb_engine::filters::{ImageInfo, Value};
     use fsb_engine::spectrum::EnergyAxis;

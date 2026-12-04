@@ -12,7 +12,7 @@
 //!   energy axis; double-click shows all of it.
 //!
 //! The spectrum image itself arrives with the engine's results for the picture
-//! (`filters::asking::ScanNow`); the sums are made off the window's thread (`Picks`). The window
+//! (`graph::asking::ScanNow`); the sums are made off the window's thread (`Picks`). The window
 //! keeps only how you look: the zoom of the energy axis, Log, and the positions picked.
 
 use std::sync::Arc;

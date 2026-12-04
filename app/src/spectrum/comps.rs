@@ -11,7 +11,7 @@ use fsb_engine::spectrum::{Curve, EnergyAxis};
 
 use crate::App;
 use super::window_of;
-use crate::filters::asking::CompNow;
+use crate::graph::asking::CompNow;
 
 impl App {
     /// The components the engine sent for the box that is the spectrum view's tool.

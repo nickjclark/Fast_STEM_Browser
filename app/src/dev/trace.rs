@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::filters::asking::Arrived;
+use crate::graph::asking::Arrived;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static LOG: Mutex<Log> = Mutex::new(Log::new());

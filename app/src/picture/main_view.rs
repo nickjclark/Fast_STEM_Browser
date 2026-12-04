@@ -451,7 +451,7 @@ impl App {
     /// What to draw. A version whose result hasn't arrived shows no picture: the file's image
     /// is still handed over, undrawn, so that GPU copies keep moving. `at`: this version's size.
     fn pick_pixels(&self, which: Which, raw: &Arc<Loaded>, frame_now: usize, at: &ImageInfo) -> Picked {
-        let nm = crate::filters::nm_of(raw);
+        let nm = crate::graph::nm_of(raw);
         let is_source = self.pic.cmp.is_source(which);
         // A comparison's versions are all of one frame: the file's own image too.
         let shown = self.pic.cmp.shown_frame().map_or(frame_now, |f| f.min(raw.nframes.saturating_sub(1)));
@@ -535,7 +535,7 @@ impl App {
         if nothing {
             let note = self.layers.compare_note(which, &self.pic.cmp);
             let text = match note.as_deref() {
-                Some(crate::filters::NO_RESIDUAL) => "No residual: Before and After differ in size",
+                Some(crate::graph::NO_RESIDUAL) => "No residual: Before and After differ in size",
                 Some(n) if n.contains("stopped") => "Stopped",
                 _ => "Working…",
             };

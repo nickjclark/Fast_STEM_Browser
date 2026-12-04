@@ -44,7 +44,7 @@ its layer opens on (`opens_on`; After unless it says otherwise), how its result 
 (`links`), what happens to it when carried to another image (`carry`), outputs saved one file
 each (`outputs`), and a setting a new fit renumbers (`renumbers`). Window code of its own beyond
 its settings (Bragg's apertures, Strain's spots and reference area, the view Noise2Void is added
-from) goes in a file of its own in `app/src/filters/`, with one entry in `filters/filter_ui.rs`. Shared
+from) goes in a file of its own in `app/src/graph/`, with one entry in `graph/filter_ui.rs`. Shared
 window code never checks a filter's id.
 
 A filter's id, its settings' names and its inputs' and outputs' keys are permanent: filters files
@@ -105,7 +105,7 @@ test option stops the program with a message saying it needs the dev build. The 
 checks that the dev build and `crates/devtools` still build.
 
 The dev code is in `app/src/dev/`, except the checks that read a part of the window's own state,
-which sit beside that part (`filters/scripts.rs`, `tools/measure_ui/scripts.rs`,
+which sit beside that part (`graph/scripts.rs`, `tools/measure_ui/scripts.rs`,
 `out/save_ui/scripts.rs`, `fourd/bench.rs`, and what `--screenshot` asks before it takes its
 picture: `spectrum_settled`, `fourd_settled`, `video_settled`), each behind one
 `#[cfg(feature = "dev")]` line. The

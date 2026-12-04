@@ -1,5 +1,5 @@
 //! The measurements' part of the dev build's checks: `--measure-demo`, and what the scripted check
-//! of the layers reads and does (`filters/scripts.rs`). Kept here because it reads the
+//! of the layers reads and does (`graph/scripts.rs`). Kept here because it reads the
 //! measurements' own state.
 
 use super::*;

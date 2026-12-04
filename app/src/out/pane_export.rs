@@ -951,7 +951,7 @@ impl App {
     }
 
     /// The image's limits from its statistics, for the main area and export.
-    pub(crate) fn image_limits(&self, d: &crate::filters::Stats, which: Which) -> Limits {
+    pub(crate) fn image_limits(&self, d: &crate::graph::Stats, which: Which) -> Limits {
         let look = self.pic.disp.image;
         if which == Which::Residual {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
@@ -1016,7 +1016,7 @@ impl App {
             return Err(STILL_WORKING.to_string());
         }
         let frame = self.pic.frame.min(raw.nframes.saturating_sub(1));
-        let nm = crate::filters::nm_of(&raw);
+        let nm = crate::graph::nm_of(&raw);
         let (image, pixels) = match self.pic.cmp.side(which) {
             // The file's own image, or a video's frame from the background run: on the frame the
             // comparison shows.

@@ -277,7 +277,7 @@ impl LayerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filters::asking::Source;
+    use crate::graph::asking::Source;
     use fsb_engine::filters::{ImageInfo, Layer, Plane};
     use std::sync::Arc;
 

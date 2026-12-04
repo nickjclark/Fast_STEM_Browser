@@ -234,10 +234,10 @@ impl App {
                 continue;
             }
             // A filter added from a view of its own opens that view (Noise2Void, trained there).
-            let item = ui.button(crate::filters::add_label(f.as_ref()));
+            let item = ui.button(crate::graph::add_label(f.as_ref()));
             self.layers.note_rect(format_args!("add_{}", f.id()), item.rect);
             if item.clicked() {
-                match crate::filters::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
+                match crate::graph::filter_ui::of(f.as_ref()).and_then(|x| x.open_view).filter(|_| f.added_from_view()) {
                     Some(open) => open(self),
                     None => {
                         self.add_layer(f.clone());

@@ -5,7 +5,7 @@
 //! The window reaches the dev code only through these hooks: the `dev` field of `App`, the
 //! `dev_input`, `dev_frame_start` and `dev_frame_end` calls, `window_options`, `note_rect` and
 //! `trace`. The checks that read a part of the window's own state are kept beside that part, each
-//! behind one `cfg` line: `filters/scripts.rs`, `tools/measure_ui/scripts.rs`,
+//! behind one `cfg` line: `graph/scripts.rs`, `tools/measure_ui/scripts.rs`,
 //! `out/save_ui/scripts.rs` and `fourd/bench.rs`, and the readers `spectrum_settled`, `fourd_settled`,
 //! `video_settled` and `Gpu::forget`. Without the
 //! feature, `off.rs` stands in for this module: the same hooks, doing nothing.
@@ -24,8 +24,8 @@ pub(crate) mod trace;
 use crate::fourd::bench::FourDBench;
 use crate::fourd::script::FourDCheck;
 use crate::spectrum::script::SpectrumCheck;
-use crate::filters::graph_script::GraphBench;
-use crate::filters::scripts::{PcaBench, Script, VideoBench};
+use crate::graph::graph_script::GraphBench;
+use crate::graph::scripts::{PcaBench, Script, VideoBench};
 use crate::out::save_ui::scripts::SaveTest;
 
 /// What the test and timing runs keep between frames: each is there only if its option was given.

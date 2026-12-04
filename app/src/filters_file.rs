@@ -15,8 +15,8 @@ use fsb_engine::loader::Loaded;
 use fsb_engine::task::{Poll, Task};
 
 use crate::App;
-use crate::filters::places;
-use crate::filters::saved::{filters_from, filters_json, model_from};
+use crate::graph::places;
+use crate::graph::saved::{filters_from, filters_json, model_from};
 use crate::jobs;
 
 /// What saving gives: the name of the file written and how many model files were written with it, or why it could not be.
