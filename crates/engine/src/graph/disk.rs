@@ -322,25 +322,22 @@ impl OnDisk {
     }
 
     /// What a 4D file's record says of the microscope, with what was set by hand put over it: the
-    /// convergence semi-angle and the scan's pixel size.
+    /// convergence semi-angle and the scan's pixel size. The scan step is the one set by hand, else
+    /// the file's own, else the record's (`fourd::settled`).
     fn microscope_of(&self, path: &Path, cube: &Cube, said: Microscope) -> Microscope {
         let mut mic = said;
         if let Some((_, mrad)) = self.convergence.iter().rev().find(|c| c.0 == path) {
             mic.semi_angle = Some(mrad / 1e3);
         }
-        if let Some(hand) = self.hand.iter().rev().find(|h| h.0 == path && h.2 == (cube.scan[1], cube.scan[0])) {
-            mic.step_m = Some(hand.1 * 1e-9);
-        }
-        mic
+        let hand = self.hand.iter().rev().find(|h| h.0 == path && h.2 == (cube.scan[1], cube.scan[0])).map(|h| h.1);
+        crate::fourd::settled(mic, cube, hand)
     }
 
     /// A 4D file's one output: its scan, from the file's header.
     fn find_4d(&self, file: &FileId) -> Result<Vec<(OutputDef, Shape)>, String> {
         let cube = crate::fourd::open(&file.path)?;
-        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::fourd::microscope(&file.path))).unwrap_or_default();
-        let mic = self.microscope_of(&file.path, &cube, said);
-        let hand = self.hand.iter().rev().any(|h| h.0 == file.path && h.2 == (cube.scan[1], cube.scan[0]));
-        let scan_step = if hand { mic.step_m.map(|m| (m * 1e9, "nm".to_string())) } else { cube.scan_step.as_ref().map(|s| (s.size, s.unit.clone())) };
+        let mic = self.microscope_of(&file.path, &cube, crate::fourd::microscope_safe(&file.path));
+        let scan_step = crate::fourd::scan_step(&cube, &mic);
         let shape = Shape::FourD { scan: cube.scan, det: cube.det, scan_step, det_step: cube.det_step.as_ref().map(|s| (s.size, s.unit.clone())), convergence: mic.semi_angle.map(|a| a * 1e3), kv: mic.volts.map(|v| v / 1e3), quad: cube.quad };
         Ok(vec![(OutputDef { key: SCAN_KEY.into(), name: SCAN_KEY.into(), kind: DataKind::FourD }, shape)])
     }
