@@ -237,7 +237,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use super::super::def::{BoxDef, Boxes, FilterBox, InputDef, Job, Made};
+    use super::super::FilterBox;
+    use super::super::def::{BoxDef, Boxes, InputDef, Job, Made};
     use super::super::graph::{FileId, FileSpec, Graph, InRef, Node};
     use super::super::json::VERSION;
     use super::*;

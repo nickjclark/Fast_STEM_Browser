@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::data::{DataKind, Feed, Shape};
-use super::def::{BoxDef, OutputDef, info_of};
+use super::def::{BoxDef, OutputDef};
+use crate::filters::graph_box::info_of;
 use super::graph::{BoxId, FileId, Files, InRef, OutRef, Recipe, What, Wire};
 use crate::filters::{ImageInfo, Kind, ParamDef, Params, Unit, Value};
 

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::data::{DataKind, Feed, Scan, Shape};
 use super::read::Read;
-use super::def::{BoxDef, FilterBox, Frames, InputDef, OutputDef};
+use super::FilterBox;
+use super::def::{BoxDef, Frames, InputDef, OutputDef};
 use crate::filters::{Layer, ParamDef, Params, Plane, hash_params};
 use crate::spectrum::EelsSignal;
 

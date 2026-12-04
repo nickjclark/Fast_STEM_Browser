@@ -19,6 +19,7 @@ pub(crate) fn whole(d: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>, FilterE
 
 pub mod fft_view;
 pub mod basic;
+pub mod graph_box;
 pub mod geometry;
 pub mod gpa;
 pub mod mains;

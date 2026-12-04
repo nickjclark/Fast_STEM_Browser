@@ -10,7 +10,8 @@ use std::sync::Arc;
 use fsb_save::RecipeValue;
 use serde_json::{Value as Json, json};
 
-use super::def::{Boxes, FilterBox};
+use super::FilterBox;
+use super::def::Boxes;
 use super::filters_file::{FORMAT, Load, MadeOn};
 use super::graph::{BoxId, FileId, FileSpec, Graph, InRef, Node, OutRef, Recipe, Refused, What};
 use crate::filters::{Filter, ImageInfo, Kind, ParamDef, Params, Registry, Value};

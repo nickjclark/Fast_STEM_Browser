@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::data::DataKind;
-use super::def::FilterBox;
+use super::FilterBox;
 use super::graph::{BoxId, Graph, InRef, Node, OutRef, What};
 use crate::filters::{Filter, ImageInfo, Kind, Layer, Params, Value};
 
