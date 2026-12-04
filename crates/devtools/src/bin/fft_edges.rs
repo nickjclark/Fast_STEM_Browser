@@ -6,8 +6,8 @@
 use std::path::Path;
 use std::time::Instant;
 
-use fsb_engine::layers::dsp;
-use fsb_engine::layers::{Stop, spectral};
+use fsb_engine::filters::dsp;
+use fsb_engine::filters::{Stop, spectral};
 
 fn filtered(kind: &str, a: &[f32], w: usize, h: usize) -> Vec<f32> {
     let st = Stop::never();

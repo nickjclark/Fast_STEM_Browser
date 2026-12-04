@@ -672,7 +672,7 @@ impl Filter for PatchPca {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
     use std::sync::atomic::AtomicU32;
 
     /// A square lattice of soft atoms with some noise.
@@ -778,8 +778,8 @@ mod tests {
 
     #[test]
     fn patches_come_from_the_chosen_level_and_peaks_from_the_input() {
-        use crate::layers::video::tests::run_list;
-        use crate::layers::{Layer, NoChannels, Registry};
+        use crate::filters::video::tests::run_list;
+        use crate::filters::{Layer, NoChannels, Registry};
         let p = lattice(160);
         let info = ImageInfo { w: 160, h: 160, ..Default::default() };
         let reg = Registry::builtin();

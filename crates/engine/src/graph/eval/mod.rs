@@ -40,7 +40,7 @@ use super::def::{BoxDef, Frames, In, Job, Made, OutputDef, Pass, Runs, Series, W
 use super::graph::{BoxId, FileId, FileSpec, Files, Graph, InRef, Node, OutRef, REMOVED, What};
 use super::read::Read;
 use crate::contrast::display_stats;
-use crate::layers::{Cancelled, Channels, FilterError, ImageInfo, NoChannels, Params, Plane, Quality, SlowReport, Stop, WeakData, dsp, guarded, hash_params};
+use crate::filters::{Cancelled, Channels, FilterError, ImageInfo, NoChannels, Params, Plane, Quality, SlowReport, Stop, WeakData, dsp, guarded, hash_params};
 
 /// Images up to this many pixels skip the quick result: the full one is about as quick.
 const PREVIEW_ABOVE: usize = 1_300_000;

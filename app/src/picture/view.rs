@@ -499,7 +499,7 @@ pub fn init(rs: &egui_wgpu::RenderState, uploaded: Uploaded) -> Gpu {
 pub struct Overlay {
     pub w: usize,
     pub h: usize,
-    pub data: fsb_engine::layers::PlaneData,
+    pub data: fsb_engine::filters::PlaneData,
     /// Changes whenever the pixels do.
     pub version: u64,
     pub u: Uniforms,

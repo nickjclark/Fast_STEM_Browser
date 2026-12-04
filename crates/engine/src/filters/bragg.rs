@@ -442,7 +442,7 @@ enum Mask {
 #[derive(Default)]
 pub struct Bragg {
     /// The part that doesn't depend on the spots, kept between changes of Aperture or Softness.
-    kept: super::filters::Kept<spectral::FourierPrep>,
+    kept: super::basic::Kept<spectral::FourierPrep>,
 }
 
 impl Filter for Bragg {
@@ -651,7 +651,7 @@ impl Filter for Bragg {
             Mask::TakeOut(a, _) if a.is_empty() => return Ok(p.data.to_vec()),
             _ => {}
         }
-        let kept = if p.w * p.h > super::filters::FOURIER_KEEP_PIXELS { None } else { self.kept.get(p, spectral::FourierPrep::bytes_for(p.w, p.h) as u64, || Ok(spectral::fourier_prepare(&p.data, p.w, p.h, cx.stop)?))? };
+        let kept = if p.w * p.h > super::basic::FOURIER_KEEP_PIXELS { None } else { self.kept.get(p, spectral::FourierPrep::bytes_for(p.w, p.h) as u64, || Ok(spectral::fourier_prepare(&p.data, p.w, p.h, cx.stop)?))? };
         let fresh;
         let prep: &spectral::FourierPrep = match &kept {
             Some(k) => k,
@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn each_lattice_and_the_rest_come_out_of_one_filter() {
-        use crate::layers::{NoChannels, Stop};
+        use crate::filters::{NoChannels, Stop};
         use std::sync::Mutex;
         use std::sync::atomic::AtomicU32;
         let n = 64;
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn a_box_switched_on_or_off_keeps_or_removes_what_it_covers() {
-        use crate::layers::{NoChannels, Stop};
+        use crate::filters::{NoChannels, Stop};
         use std::sync::Mutex;
         use std::sync::atomic::AtomicU32;
         let n = 64;

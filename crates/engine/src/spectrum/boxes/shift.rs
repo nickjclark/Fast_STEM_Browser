@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{fed, signal_in};
 use crate::graph::{BoxDef, Data, DataKind, Feed, In, InputDef, Job, Made, OutputDef, Shape};
-use crate::layers::{FilterError, ParamDef, Params, Quality};
+use crate::filters::{FilterError, ParamDef, Params, Quality};
 
 /// The spectrum image with the spectrum at each pixel moved down the energy axis by the
 /// Shift map's value there, in eV: a pixel whose zero-loss peak sat at +2 eV has its spectrum
@@ -82,7 +82,7 @@ mod tests {
     use super::super::made_up::signal;
     use super::*;
     use crate::graph::{Image, Part, Pass, Slot, Values, Wired};
-    use crate::layers::{ImageInfo, NoChannels, Stop};
+    use crate::filters::{ImageInfo, NoChannels, Stop};
     use crate::spectrum::{EelsSignal, EnergyIndex, Rect};
 
     fn map(w: usize, h: usize, data: Vec<f32>) -> Image {

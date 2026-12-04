@@ -7,8 +7,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense};
 use std::sync::Arc;
 
 use crate::picture::compare::{self, Part, ViewMode, Which};
-use fsb_engine::layers::fft_view::Pixels;
-use fsb_engine::layers::{ImageInfo, ViewKind};
+use fsb_engine::filters::fft_view::Pixels;
+use fsb_engine::filters::{ImageInfo, ViewKind};
 use fsb_engine::listing::Entry;
 use crate::picture::display::Active;
 use crate::tools::overlays::{ImagePane, Shown};
@@ -243,7 +243,7 @@ impl App {
     }
 
     /// The outline of what the selected layer keeps (a crop, rotate), drawn on its input.
-    fn kept_draw(&self, ui: &egui::Ui, rect: Rect, at: &fsb_engine::layers::ImageInfo, origin: Pos2, zoom: f32) {
+    fn kept_draw(&self, ui: &egui::Ui, rect: Rect, at: &fsb_engine::filters::ImageInfo, origin: Pos2, zoom: f32) {
         let Some(corners) = self.layers.kept_outline(at) else { return };
         let pts: Vec<Pos2> = corners.iter().map(|c| origin + egui::vec2(c[0] as f32, c[1] as f32) * zoom).collect();
         let painter = ui.painter_at(rect);
@@ -620,7 +620,7 @@ impl App {
         let id = (raw.key, raw.channel, f);
         if self.pic.past_frame.as_ref().is_none_or(|x| x.0 != id) {
             // Where it lies in the series: not copied on the window's thread.
-            self.pic.past_frame = Some((id, fsb_engine::layers::PlaneData::frame(raw.data.clone(), f * w * h, w * h)));
+            self.pic.past_frame = Some((id, fsb_engine::filters::PlaneData::frame(raw.data.clone(), f * w * h, w * h)));
         }
         let data = self.pic.past_frame.as_ref()?.1.clone();
         let mut o = *u;
@@ -779,7 +779,7 @@ struct Painted {
 }
 
 /// Two versions of the image are in the same pixels: the same size and pixel size.
-pub(crate) fn same_frame(a: &fsb_engine::layers::ImageInfo, b: &fsb_engine::layers::ImageInfo) -> bool {
+pub(crate) fn same_frame(a: &fsb_engine::filters::ImageInfo, b: &fsb_engine::filters::ImageInfo) -> bool {
     (a.w, a.h, a.scale) == (b.w, b.h, b.scale)
 }
 
@@ -826,14 +826,14 @@ pub(crate) fn reciprocal_text(g: [f64; 2], calibrated: bool) -> String {
     if size <= 0.0 {
         return format!("|g| 0 {per}");
     }
-    let angle = fsb_engine::layers::fft_view::angle_deg(g);
+    let angle = fsb_engine::filters::fft_view::angle_deg(g);
     format!("|g| {size:.3} {per}   d {:.4} {len}   {angle:.1}°", 1.0 / size)
 }
 
 /// A scale bar at the bottom left of `rect`.
 /// Whether the image is light under `area` (screen points), as it is coloured on screen: the mean
 /// luminance of a grid of samples, each in the colour `look` gives it.
-fn light_under(pixels: &fsb_engine::layers::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: fsb_engine::Look) -> bool {
+fn light_under(pixels: &fsb_engine::filters::fft_view::Pixels, origin: Pos2, zoom: f32, area: Rect, look: fsb_engine::Look) -> bool {
     let (mut sum, mut count) = (0.0f32, 0usize);
     for j in 0..4 {
         for i in 0..8 {

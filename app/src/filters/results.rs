@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use fsb_engine::graph::{Asked, BoxId, Data, OutRef};
-use fsb_engine::layers::Layer;
-use fsb_engine::layers::video::{FrameStats, FrameWithAlso};
+use fsb_engine::filters::Layer;
+use fsb_engine::filters::video::{FrameStats, FrameWithAlso};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Pos2, Stroke};
 
@@ -333,8 +333,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use fsb_engine::graph::{Files, FileId, FileSpec, Graph, OnDisk};
-    use fsb_engine::layers::video::{Video, process_output};
-    use fsb_engine::layers::{ImageInfo, Plane, Stop, ViewKind};
+    use fsb_engine::filters::video::{Video, process_output};
+    use fsb_engine::filters::{ImageInfo, Plane, Stop, ViewKind};
 
     use crate::filters::asking::Source;
     use crate::picture::compare::SideState;

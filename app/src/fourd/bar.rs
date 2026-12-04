@@ -4,7 +4,7 @@
 use eframe::egui::{self, RichText};
 use fsb_engine::fourd::boxes::VirtualDetector;
 use fsb_engine::graph::BoxId;
-use fsb_engine::layers::Value;
+use fsb_engine::filters::Value;
 
 use super::NewDet;
 use crate::App;

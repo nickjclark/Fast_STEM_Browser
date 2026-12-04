@@ -18,7 +18,7 @@ pub(crate) fn whole(d: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>, FilterE
 }
 
 pub mod fft_view;
-pub mod filters;
+pub mod basic;
 pub mod geometry;
 pub mod gpa;
 pub mod mains;
@@ -836,26 +836,26 @@ impl Registry {
     /// Every built-in filter, in Add-menu order. A new filter is one more line here.
     pub fn builtin() -> Self {
         let mut r = Registry::default();
-        r.add(filters::Gaussian);
-        r.add(filters::Median);
-        r.add(filters::LocalWiener::default());
-        r.add(filters::NonLocalMeans);
+        r.add(basic::Gaussian);
+        r.add(basic::Median);
+        r.add(basic::LocalWiener::default());
+        r.add(basic::NonLocalMeans);
         r.add(pca_layer::PatchPca::default());
         r.add(crate::n2v::filter::Noise2Void::default());
-        r.add(filters::FftFilter::default());
-        r.add(filters::FourierNoise::default());
+        r.add(basic::FftFilter::default());
+        r.add(basic::FourierNoise::default());
         r.add(bragg::Bragg::default());
         r.add(gpa::Gpa::default());
-        r.add(filters::Flatten);
-        r.add(filters::ScanLines::default());
-        r.add(filters::Mains::default());
-        r.add(filters::Despike::default());
-        r.add(filters::Clahe);
-        r.add(filters::Sobel);
-        r.add(filters::Entropy);
-        r.add(filters::ChannelMix);
-        r.add(filters::Mask);
-        r.add(filters::Blend);
+        r.add(basic::Flatten);
+        r.add(basic::ScanLines::default());
+        r.add(basic::Mains::default());
+        r.add(basic::Despike::default());
+        r.add(basic::Clahe);
+        r.add(basic::Sobel);
+        r.add(basic::Entropy);
+        r.add(basic::ChannelMix);
+        r.add(basic::Mask);
+        r.add(basic::Blend);
         r.add(geometry::Crop);
         r.add(geometry::Bin);
         r.add(geometry::Rotate);
@@ -874,7 +874,7 @@ impl Registry {
             return Some((f, Vec::new()));
         }
         let &(_, id, choice) = OLD_NAMES.iter().find(|o| o.0 == name)?;
-        Some((self.get(id)?, choice.map(|c| vec![(filters::FOURIER_METHOD, Value::Choice(c))]).unwrap_or_default()))
+        Some((self.get(id)?, choice.map(|c| vec![(basic::FOURIER_METHOD, Value::Choice(c))]).unwrap_or_default()))
     }
     /// The id a filter has now, for an id or an older name.
     pub fn id_now(name: &str) -> &str {

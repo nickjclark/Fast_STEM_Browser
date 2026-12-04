@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::{controlled, failed, fed, signal_in, EnergyWindow};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, InputDef, Job, Made, OutputDef, Part, Shape, SpectrumMarks, Values};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Value};
 use crate::spectrum::xray_lines::{Element, XrayLine, ELEMENTS, LINE_NAMES};
 use crate::spectrum::{limit, EnergyAxis, Rect};
 
@@ -138,7 +138,7 @@ impl BoxDef for ElementMap {
         vec![
             ParamDef { label: "Element", kind: Kind::Choice(Self::element_names()), default: Value::Choice(0), show_if: None },
             ParamDef { label: "Line", kind: Kind::Choice(Self::line_names()), default: Value::Choice(0), show_if: None },
-            ParamDef { label: "Width", kind: Kind::Auto { min: 0.001, max: 5.0, log: true, int: false, unit: crate::layers::Unit::Text("keV") }, default: Value::Num(f64::NAN), show_if: None },
+            ParamDef { label: "Width", kind: Kind::Auto { min: 0.001, max: 5.0, log: true, int: false, unit: crate::filters::Unit::Text("keV") }, default: Value::Num(f64::NAN), show_if: None },
         ]
     }
     fn shapes(&self, _: &Params, inputs: &[Vec<Feed>]) -> Vec<Shape> {

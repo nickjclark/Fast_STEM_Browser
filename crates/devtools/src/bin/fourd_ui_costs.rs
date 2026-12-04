@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fsb_engine::fourd::{self, Detector, com, prep, reduce};
-use fsb_engine::layers::Stop;
+use fsb_engine::filters::Stop;
 
 fn ms(t: Instant) -> String {
     format!("{:.1} ms", t.elapsed().as_secs_f64() * 1e3)

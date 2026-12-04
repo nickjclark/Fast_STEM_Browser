@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use fsb_engine::graph::{BoxId, Recipe, What};
-use fsb_engine::layers::{ImageInfo, Layer};
+use fsb_engine::filters::{ImageInfo, Layer};
 
 /// How long an image has to stay on screen before its layers start. A held key changes image
 /// faster than this, so it never starts work that would only be thrown away.
@@ -232,8 +232,8 @@ impl Follow {
 mod tests {
     use super::*;
     use fsb_engine::graph::{FileId, FileSpec, Graph, OnDisk, OutRef};
-    use fsb_engine::layers::{Kind, Registry, Value};
-    use fsb_engine::layers::bragg::{self, OBJECTS as BRAGG_SPOTS};
+    use fsb_engine::filters::{Kind, Registry, Value};
+    use fsb_engine::filters::bragg::{self, OBJECTS as BRAGG_SPOTS};
     use fsb_engine::reader::ScanTiming;
 
     fn image(w: usize, nm: Option<f64>) -> ImageInfo {
@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn strain_s_spots_come_along_switched_off_until_fit_and_its_reference_stays_behind() {
-        use fsb_engine::layers::gpa;
+        use fsb_engine::filters::gpa;
         let a = image(256, Some(0.02));
         let mut s = layer("gpa", &a);
         s.params[gpa::SPOTS] = gpa::spots_value([[0.1, 0.0], [0.02, 0.12]]);

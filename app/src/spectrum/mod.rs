@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use fsb_engine::graph::{BoxId, Curves, OutRef};
-use fsb_engine::layers::{Params, Value};
+use fsb_engine::filters::{Params, Value};
 use fsb_engine::spectrum::boxes::EnergyWindow;
 use fsb_engine::spectrum::picks::Picks;
 use fsb_engine::spectrum::{self as sp, EelsSignal, EnergyAxis, LossKind};

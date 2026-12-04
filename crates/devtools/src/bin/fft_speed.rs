@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use fsb_engine::fft::{irfft2, rfft2};
-use fsb_engine::layers::Stop;
+use fsb_engine::filters::Stop;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

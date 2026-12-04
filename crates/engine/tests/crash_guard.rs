@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use list_engine::{Engine, Published, Source};
-use fsb_engine::layers::video::{Video, VideoJob};
-use fsb_engine::layers::*;
+use fsb_engine::filters::video::{Video, VideoJob};
+use fsb_engine::filters::*;
 
 const W: usize = 8;
 const H: usize = 6;

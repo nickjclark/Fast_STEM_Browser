@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use crate::filters::feed::Feed;
 use crate::filters::filter_ui::FilterUi;
 use fsb_engine::graph::{BoxId, FilterBox};
-use fsb_engine::layers::ImageInfo;
-use fsb_engine::layers::tool_data::{Chart, Series};
+use fsb_engine::filters::ImageInfo;
+use fsb_engine::filters::tool_data::{Chart, Series};
 use fsb_engine::loader::Loaded;
 use fsb_engine::n2v::client::{Frame, From, Session, State};
 use fsb_engine::n2v::filter::{Model, Noise2Void};
@@ -1264,8 +1264,8 @@ impl App {
                 let model = Model::new(name, bytes, meta);
                 // As the view showed it: its Average flips and Output.
                 let set = [
-                    (n2v::filter::FLIPS, fsb_engine::layers::Value::Choice(usize::from(u.settings.average_flips))),
-                    (n2v::filter::OUTPUT, fsb_engine::layers::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
+                    (n2v::filter::FLIPS, fsb_engine::filters::Value::Choice(usize::from(u.settings.average_flips))),
+                    (n2v::filter::OUTPUT, fsb_engine::filters::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
                 ];
                 let done = match self.n2v_box_here() {
                     Some((file, id)) => {

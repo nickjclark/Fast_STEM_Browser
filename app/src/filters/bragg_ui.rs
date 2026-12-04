@@ -12,12 +12,12 @@
 //! - right-click on a lattice's aperture leaves that spot (and its mirror) out of the lattice; on
 //!   anything else, it deletes it.
 //!
-//! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::layers::bragg`).
+//! Frequencies are in cycles per pixel, as the filter stores them (`fsb_engine::filters::bragg`).
 
 use fsb_engine::lattice::{LatticeKind, Seed, kind_of_pair, moire, spacing_and_angle};
-use fsb_engine::layers::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
-use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{ImageInfo, Plane, Value};
+use fsb_engine::filters::bragg::{self, MAX_ORDER, MAX_POINTS, OBJECTS, Object, RADIUS, Shape};
+use fsb_engine::filters::fft_view::FftImage;
+use fsb_engine::filters::{ImageInfo, Plane, Value};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
@@ -825,7 +825,7 @@ impl App {
     /// split.
     fn bragg_duplicate(&mut self, o: &OpenLayer) {
         let Some(i) = self.layers.rows(o.k).iter().position(|l| l.id == o.id) else { return };
-        let mut copy = fsb_engine::layers::Layer::new(o.filter.clone(), &o.info);
+        let mut copy = fsb_engine::filters::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
         copy.params[OBJECTS] = bragg::flipped(&o.vals[OBJECTS]);
         let id = self.layers.insert_row(o.k, copy, i + 1);

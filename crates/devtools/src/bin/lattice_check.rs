@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use fsb_engine::lattice::*;
-use fsb_engine::layers::Stop;
-use fsb_engine::layers::fft_view::{Padding, Window};
+use fsb_engine::filters::Stop;
+use fsb_engine::filters::fft_view::{Padding, Window};
 use fsb_engine::measure::Scale;
 use fsb_engine::metadata::{self, MetaError};
 use fsb_engine::reader;

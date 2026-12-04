@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{controlled, failed, fed, signal_in};
 use crate::graph::{BoxDef, Data, DataKind, Feed, InputDef, Job, Made, OutputDef, Runs, Shape, SpectrumMarks};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::spectrum::edges::{EDGE_NAMES, ELEMENT_CHOICES};
 use crate::spectrum::{EnergyAxis, fit_power_law, power_law_channels};
 

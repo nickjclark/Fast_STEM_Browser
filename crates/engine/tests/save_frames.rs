@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use fsb_engine::export::{self, Format, Look, Request, What};
-use fsb_engine::layers::*;
+use fsb_engine::filters::*;
 use rust_hdf5::H5File;
 use fsb_save::IfExists;
 
@@ -506,7 +506,7 @@ fn a_compressed_velox_series_is_read_a_part_at_a_time() {
 
 #[test]
 fn a_processed_save_is_at_the_result_s_size_and_pixel_size() {
-    use fsb_engine::layers::geometry::{Bin, Crop};
+    use fsb_engine::filters::geometry::{Bin, Crop};
     let d = folder("sizes");
     let (file, out) = (d.join("in.emd"), d.join("out.hspy"));
     write_emd(&file, 3, false);

@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use super::def::{Boxes, FilterBox};
 use super::filters_file::{FORMAT, Load, MadeOn};
 use super::graph::{BoxId, FileId, FileSpec, Graph, InRef, Node, OutRef, Recipe, Refused, What};
-use crate::layers::{Filter, ImageInfo, Kind, ParamDef, Params, Registry, Value};
+use crate::filters::{Filter, ImageInfo, Kind, ParamDef, Params, Registry, Value};
 
 /// The version of the form written; a newer one is refused. Raised only when a program of the
 /// version before could not read what is written: a new box or setting does not raise it.
@@ -117,7 +117,7 @@ fn settings_from(j: &Json, defs: &[ParamDef], owner: &str, old: &[(&'static str,
     keys_of(defs)
         .into_iter()
         .zip(defs)
-        .map(|(key, d)| match crate::layers::stored_as(&key, old).find_map(|k| j.get(k)) {
+        .map(|(key, d)| match crate::filters::stored_as(&key, old).find_map(|k| j.get(k)) {
             None => Ok(d.default.clone()),
             Some(x) => value_of_kind(x, &d.default).ok_or_else(|| format!("{owner}: \"{key}\" is not the kind of setting it was")),
         })
@@ -327,7 +327,7 @@ mod tests {
     use super::*;
     use crate::graph::{DataKind, Mix};
     use crate::lattice::LatticeKind;
-    use crate::layers::{Layer, bragg};
+    use crate::filters::{Layer, bragg};
     use crate::n2v::filter::{Model, Noise2Void};
 
     fn info() -> ImageInfo {
@@ -526,7 +526,7 @@ mod tests {
     /// The forms of record that earlier versions wrote, each as the JSON text they wrote (small, made here).
     mod old_records {
         use super::*;
-        use crate::layers::bragg;
+        use crate::filters::bragg;
 
         fn read_list(j: &Json, info: &ImageInfo) -> Result<Recipe, Load> {
             let reg = Registry::builtin();
@@ -598,7 +598,7 @@ mod tests {
             let got = read_list(&text, &info).unwrap();
             assert_eq!(filter_ids(&got), ["fourier_noise", "channel_mix", "bragg"]);
             let params = |id: &str| got.graph().nodes().iter().find(|n| matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.id() == id))).unwrap().v.clone();
-            assert_eq!(params("fourier_noise")[crate::layers::filters::FOURIER_METHOD].choice(), 0);
+            assert_eq!(params("fourier_noise")[crate::filters::basic::FOURIER_METHOD].choice(), 0);
             assert_eq!(params("channel_mix")[0], Value::Weights(vec![0.25, 0.75]));
             assert_eq!((params("bragg")[bragg::RADIUS].num(), params("bragg")[bragg::OUTPUT].choice()), (6.0, 0));
         }

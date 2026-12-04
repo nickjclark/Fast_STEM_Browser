@@ -623,7 +623,7 @@ mod big_tests {
     use super::*;
     use crate::fourd::{Held, Microscope};
     use crate::graph::Scan;
-    use crate::layers::Params;
+    use crate::filters::Params;
 
     /// A Merlin file of 4 x 4 patterns of 8 x 8.
     fn cube() -> Arc<crate::fourd::Cube> {

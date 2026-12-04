@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
+use fsb_engine::filters::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
 use fsb_engine::{Look, Mode, nice_scalebar};
 use eframe::egui::{Color32, Pos2, Rect, vec2};
 use fsb_save::IfExists;
@@ -935,7 +935,7 @@ pub(crate) struct Limits {
 
 impl App {
     /// The FFT's limits, for the FFT pane, the log-polar view and export.
-    pub(crate) fn fft_limits(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Limits {
+    pub(crate) fn fft_limits(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Limits {
         let look = self.pic.disp.fft;
         let l = look.limits();
         if signed {
@@ -956,7 +956,7 @@ impl App {
         if which == Which::Residual {
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
             Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: None }
-        } else if let fsb_engine::layers::Shading::Signed(map) = self.layers.shading_for(which) {
+        } else if let fsb_engine::filters::Shading::Signed(map) = self.layers.shading_for(which) {
             // A signed result (Strain's strains and rotation): centred on zero in its own map, with
             // the residual's limit and gamma.
             let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
@@ -980,7 +980,7 @@ impl App {
     }
 
     /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
-    fn fft_colours(&self, levels: fsb_engine::layers::fft_view::Levels, signed: bool) -> Look {
+    fn fft_colours(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Look {
         self.colours(self.fft_limits(levels, signed))
     }
 
@@ -1162,8 +1162,8 @@ pub fn order_panels(main: &[Part], small: Part) -> Vec<Part> {
 mod tests {
     use super::*;
     use fsb_engine::Colormap;
-    use fsb_engine::layers::Stop;
-    use fsb_engine::layers::fft_view::{Padding, Pixels, Request, Window, compute};
+    use fsb_engine::filters::Stop;
+    use fsb_engine::filters::fft_view::{Padding, Pixels, Request, Window, compute};
     use crate::tools::measure_ui::Tool;
     use crate::tools::overlays::scene::{self, LabelBox, Pic};
     use crate::tools::overlays::shapes::ShapeKind;
@@ -1240,7 +1240,7 @@ mod tests {
     #[test]
     fn the_log_polar_picture_is_placed_by_angle_and_log_g() {
         let m = wave_fft(Some(0.05), [0.1, -0.05]);
-        let worker = fsb_engine::layers::fft_view::FftWorker::new(Some(1), Box::new(|| {}));
+        let worker = fsb_engine::filters::fft_view::FftWorker::new(Some(1), Box::new(|| {}));
         worker.want_polar(vec![m.clone()]);
         let t = std::time::Instant::now();
         while m.polar().is_none() && t.elapsed().as_secs() < 20 {
@@ -1322,7 +1322,7 @@ mod tests {
 
     #[test]
     fn a_colour_picture_is_drawn_in_its_own_colours() {
-        let info = Arc::new(fsb_engine::layers::ImageInfo::default());
+        let info = Arc::new(fsb_engine::filters::ImageInfo::default());
         let px: Vec<u8> = (0..4).flat_map(|i| [i * 60, 255 - i * 60, 7, 255]).collect();
         let c = Arc::new(fsb_engine::graph::Rgba::new(2, 2, px, fsb_engine::graph::Part::whole(2, 2, 1), info));
         let mut p = image_panel_of(2, 2, [0.0, 0.0, 2.0, 2.0]);

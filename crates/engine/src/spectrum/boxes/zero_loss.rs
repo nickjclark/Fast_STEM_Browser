@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{controlled, failed, fed, signal_in, EnergyWindow};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, InputDef, Job, Made, OutputDef, Part, Runs, Shape, Values};
-use crate::layers::{FilterError, ParamDef, Params, Quality, Shading};
+use crate::filters::{FilterError, ParamDef, Params, Quality, Shading};
 use crate::spectrum::zero_loss;
 
 /// The zero-loss peak at every pixel: its place in eV (Shift) and its width at half the maximum
@@ -124,8 +124,8 @@ mod tests {
         let sig = Arc::new(s);
         let none = Vec::new();
         let inputs = [vec![crate::graph::Wired { data: crate::graph::In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
-        let (stop, progress, note) = (crate::layers::Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
-        let job = Job { inputs: &inputs, v: &none, wanted: &[true, true], pass: crate::graph::Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::layers::NoChannels, kept: &Slot::default(), room: &|_| true };
+        let (stop, progress, note) = (crate::filters::Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
+        let job = Job { inputs: &inputs, v: &none, wanted: &[true, true], pass: crate::graph::Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::filters::NoChannels, kept: &Slot::default(), room: &|_| true };
         let (shift, width) = images(ZeroLossPeak.run(&job, &mut |_: Made, _: Quality| {}));
         assert_eq!((shift.w, shift.h, shift.values.unit.as_str(), width.values.unit.as_str()), (8, 6, "eV", "eV"));
         for i in 0..48 {

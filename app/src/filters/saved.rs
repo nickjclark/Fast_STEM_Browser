@@ -31,7 +31,7 @@ pub(crate) struct Waiting {
 /// The Noise2Void filter a model's reference names (`Filter::model_ref`): with the model read from
 /// its file, or saying why there is none. A reference an earlier build wrote (the model's own copy
 /// in a folder beside the settings) is read as it was.
-pub(crate) fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::layers::Filter>> {
+pub(crate) fn model_from(j: &Json) -> Option<std::sync::Arc<dyn fsb_engine::filters::Filter>> {
     use fsb_engine::n2v::filter::{Lost, Model, Noise2Void, set_file};
     if let Some(copy) = j["file"].as_str() {
         let model = Model::new(j["name"].as_str()?.to_string(), std::fs::read(copy).ok()?, j["meta"].clone());
@@ -76,10 +76,10 @@ pub(crate) fn filters_json(r: &Recipe, made_on: Option<&MadeOn>) -> Json {
 /// The filters in a filters file's text, or why it is refused. A list of filters from a saved file
 /// is read as a line on the channel `channel` of an image of `info`. A second file or model is
 /// looked for where `places` says (the filters file's folder, the image on screen's folder).
-pub(crate) fn filters_from(text: &str, info: &fsb_engine::layers::ImageInfo, channel: &str, places: (Option<&Path>, Option<&Path>)) -> Result<Recipe, Load> {
+pub(crate) fn filters_from(text: &str, info: &fsb_engine::filters::ImageInfo, channel: &str, places: (Option<&Path>, Option<&Path>)) -> Result<Recipe, Load> {
     let mut raw: Json = serde_json::from_str(text).map_err(|_| Load::NotFilters)?;
     super::places::found(&mut raw, places.0, places.1);
-    let reg = fsb_engine::layers::Registry::builtin();
+    let reg = fsb_engine::filters::Registry::builtin();
     let hooks = Hooks { model_from: &model_from, list: Some(OldList { reg: &reg, info, channel }) };
     Recipe::from_json(&raw, &Boxes::builtin(), &hooks)
 }
@@ -124,7 +124,7 @@ mod tests {
     use super::super::asking::Source;
     use super::*;
     use fsb_engine::graph::{DataKind, FileId, FileSpec, Graph, InRef, Mix, Node, OutRef};
-    use fsb_engine::layers::{ImageInfo, Layer, Plane, Value};
+    use fsb_engine::filters::{ImageInfo, Layer, Plane, Value};
     use std::sync::Arc;
 
     fn info() -> ImageInfo {

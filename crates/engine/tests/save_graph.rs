@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use fsb_engine::export::{self, Capture, Format, Look, Request, What};
 use fsb_engine::graph::{BoxId, Boxes, DataKind, FileId, FileSpec, Graph, Hooks, InRef, Mix, Node, OutRef, Recipe, Save};
-use fsb_engine::layers::*;
+use fsb_engine::filters::*;
 use fsb_save::IfExists;
 use rust_hdf5::H5File;
 

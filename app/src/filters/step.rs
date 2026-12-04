@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fsb_engine::graph::{BoxId, FileId, OnScreen};
-use fsb_engine::layers::video;
-use fsb_engine::layers::{self, ImageInfo, Layer, Plane, Value};
+use fsb_engine::filters::video;
+use fsb_engine::filters::{ImageInfo, Layer, Plane, Value};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Pos2, Rect};
 
@@ -412,7 +412,7 @@ impl App {
             // A lattice is carried between rows through the crops, bins and rotations between.
             let a = p.asking(&src);
             let map = |from: usize, to: usize, q: [f64; 2]| a.as_ref().and_then(|a| a.map(a.point(from), a.point(to), q)).unwrap_or(q);
-            for (i, setting, want) in layers::links_due(&layers, &map) {
+            for (i, setting, want) in fsb_engine::filters::links_due(&layers, &map) {
                 let l = &layers[i];
                 p.set_param((id.0, id.1), l.id, setting, want);
                 p.dirty = true;
@@ -559,7 +559,7 @@ pub(super) fn reduced_for_gpu(data: &[f32], w: usize, h: usize, max_side: usize)
     if step <= 1 {
         return None;
     }
-    let (d, rw, rh) = fsb_engine::layers::dsp::box_down(data, w, h, step);
+    let (d, rw, rh) = fsb_engine::filters::dsp::box_down(data, w, h, step);
     Some(ReducedFrame { data: Arc::new(d), w: rw, h: rh, step })
 }
 
@@ -588,7 +588,7 @@ mod tests {
     use crate::filters::follow::Opening;
     use crate::filters::LayerPanel;
     use fsb_engine::graph::{DataKind, FileId, OutputDef, Shape, What};
-    use fsb_engine::layers::{ImageInfo, Value};
+    use fsb_engine::filters::{ImageInfo, Value};
     use fsb_engine::spectrum::EnergyAxis;
     use std::collections::HashMap;
     use std::time::Instant;

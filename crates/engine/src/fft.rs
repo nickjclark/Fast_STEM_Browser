@@ -12,7 +12,7 @@ use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
 
-use crate::layers::dsp::{Res, transpose, zeros};
+use crate::filters::dsp::{Res, transpose, zeros};
 use crate::task::{Cancelled, Stop};
 
 pub(crate) type C = Complex<f32>;

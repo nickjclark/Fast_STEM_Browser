@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use fsb_engine::layers::Value;
+use fsb_engine::filters::Value;
 use fsb_engine::spectrum::boxes::ElementMap;
 use fsb_engine::spectrum::xray_lines::ELEMENTS;
 use fsb_engine::spectrum::{Control, Rect, open};

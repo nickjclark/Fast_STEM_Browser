@@ -4,7 +4,7 @@
 //! negative peak is taken, and the result says which it was.
 
 use crate::fft::{Spectrum, irfft2, rfft2};
-use crate::layers::Plane;
+use crate::filters::Plane;
 use crate::task::Stop;
 
 /// What [`shift_between`] found.

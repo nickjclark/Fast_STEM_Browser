@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 
 use super::{controlled, failed, fed, signal_in};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, InputDef, Job, Made, OutputDef, Part, Pass, Shape, Values};
-use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Unit, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::spectrum::limit;
 use crate::spectrum::{EelsSignal, EnergyAxis, EnergyIndex, Rect};
 

@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use fsb_engine::fourd::boxes::VirtualDetector;
 use fsb_engine::fourd::profile::{self, PatternPolar};
 use fsb_engine::graph::{BoxId, Scan};
-use fsb_engine::layers::{Params, Value};
+use fsb_engine::filters::{Params, Value};
 use fsb_engine::task::{Poll, Task};
 
 use super::detectors::{COLOURS, Det, DetShape, GRAB, NewDet, Part, RegionKind, det_at, drawn, pattern_cells};

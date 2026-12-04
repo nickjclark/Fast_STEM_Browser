@@ -29,7 +29,7 @@ pub mod fourd;
 pub mod graph;
 pub mod lanes;
 pub mod lattice;
-pub mod layers;
+pub mod filters;
 pub mod listing;
 pub mod loader;
 pub mod measure;
@@ -131,9 +131,9 @@ mod fmt_len_tests {
         assert_eq!(fmt_len(1.5, "Å"), "0.150 nm");
         assert_eq!(fmt_len(1.5, "\u{212B}"), "0.150 nm");
         // The filters take such an image as calibrated, as measuring does.
-        let info = crate::layers::ImageInfo { scale: Some(2.0), unit: "\u{212B}".into(), ..Default::default() };
+        let info = crate::filters::ImageInfo { scale: Some(2.0), unit: "\u{212B}".into(), ..Default::default() };
         assert!((info.nm_per_px().unwrap() - 0.2).abs() < 1e-12);
-        let info = crate::layers::ImageInfo { scale: Some(2.0), unit: "angstrom".into(), ..Default::default() };
+        let info = crate::filters::ImageInfo { scale: Some(2.0), unit: "angstrom".into(), ..Default::default() };
         assert!((info.nm_per_px().unwrap() - 0.2).abs() < 1e-12);
         assert_eq!(fmt_len(4.0, "µm"), "4.000 µm");
         assert_eq!(fmt_len(3.0, "px"), "3.000 px");

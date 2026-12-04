@@ -4,8 +4,8 @@
 
 
 use fsb_engine::graph::OutRef;
-use fsb_engine::layers::filters::{show_len, show_period};
-use fsb_engine::layers::{ImageInfo, Kind, ParamDef, Params, Plot, Unit, Value};
+use fsb_engine::filters::basic::{show_len, show_period};
+use fsb_engine::filters::{ImageInfo, Kind, ParamDef, Params, Plot, Unit, Value};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke};
 
 use crate::style::Pal;

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::graph::REMOVED;
 use super::data::{Data, DataKind, Feed, Image, Part, Rgba, Shape, Values};
-use crate::layers::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, LayerView, OpensOn, ParamDef, Params, Plane, Quality, Registry, Shading, SlowReport, Stop, Value};
+use crate::filters::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, LayerView, OpensOn, ParamDef, Params, Plane, Quality, Registry, Shading, SlowReport, Stop, Value};
 
 /// One input of a box. Its `key` never changes; its `name` is what the user reads.
 #[derive(Clone, Debug)]
@@ -534,7 +534,7 @@ impl BoxDef for FilterBox {
             let mut last = None;
             let mut wrong = None;
             self.0.iterate_marked(&input, with, &cx, &mut |d, quality| {
-                let d = match crate::layers::whole(d, input.w, input.h) {
+                let d = match crate::filters::whole(d, input.w, input.h) {
                     Ok(d) => d,
                     Err(e) => return wrong = Some(e),
                 };

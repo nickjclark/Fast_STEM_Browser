@@ -19,7 +19,7 @@ use fsb_save::{IfExists, Signal};
 use rayon::prelude::*;
 
 use super::{FrameMaker, Outcome, Request, SourceInfo, Status, err, grown, hand_calibrated, made_info, processed_info, source_info};
-use crate::layers::ImageInfo;
+use crate::filters::ImageInfo;
 use crate::reader;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

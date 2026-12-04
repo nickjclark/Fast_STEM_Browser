@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fsb_engine::columns;
-use fsb_engine::layers::{ImageInfo, Stop};
+use fsb_engine::filters::{ImageInfo, Stop};
 use fsb_engine::metadata::{self, MetaError};
 use fsb_engine::reader;
 

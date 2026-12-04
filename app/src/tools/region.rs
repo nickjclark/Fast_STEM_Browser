@@ -5,7 +5,7 @@
 //! would put streaks across the FFT.
 
 use fsb_engine::fmt_len;
-use fsb_engine::layers::fft_view::Area;
+use fsb_engine::filters::fft_view::Area;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect};
 
 use crate::App;

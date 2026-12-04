@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{controlled, failed, fed, signal_in};
 use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, InputDef, Job, Made, OutputDef, Shape};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Value};
 use crate::spectrum::limit;
 use crate::spectrum::Rect;
 
@@ -77,7 +77,7 @@ mod tests {
     use super::super::made_up::{run, signal};
     use super::*;
     use crate::graph::Slot;
-    use crate::layers::Params;
+    use crate::filters::Params;
     use crate::spectrum::EelsSignal;
 
     fn curves(sig: &Arc<EelsSignal>, v: &Params) -> Arc<Curves> {

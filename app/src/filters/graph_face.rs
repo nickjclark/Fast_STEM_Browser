@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fsb_engine::graph::{BoxDef, BoxId, Feed, FileSpec, Graph, InRef, OutRef, OutputDef, REMOVED, Runs, Shape, What};
-use fsb_engine::layers::Params;
+use fsb_engine::filters::Params;
 use eframe::egui::{self, Rect};
 
 use super::canvas::{BoxLook, CanvasEvent, CanvasInput, box_size, port_counts};
@@ -34,7 +34,7 @@ pub(super) fn feeds_of(g: &Graph, shapes: &[(OutRef, OutputDef, Shape)], id: Box
 
 /// Whether two lists of settings are the same by their bits (Auto is NaN, which equals nothing).
 fn same_bits(a: &Params, b: &Params) -> bool {
-    use fsb_engine::layers::Value;
+    use fsb_engine::filters::Value;
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| match (x, y) {
             (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
@@ -467,7 +467,7 @@ mod tests {
     use super::super::canvas::sample::{sample, shapes_of};
     use super::*;
     use fsb_engine::graph::FilterBox;
-    use fsb_engine::layers::{ImageInfo, Layer, Registry};
+    use fsb_engine::filters::{ImageInfo, Layer, Registry};
 
     #[test]
     fn a_box_placed_loose_gets_the_defaults_for_its_image_when_first_wired_if_its_settings_are_still_the_loose_ones() {
@@ -489,7 +489,7 @@ mod tests {
             assert_eq!(settings_on_first_wire(&def, &nothing, &loose, &wired).map(|p| format!("{p:?}")), Some(format!("{fitted:?}")), "{}", def.id());
             // Changed since: left alone. Already the image's: nothing to do. Wired before: left alone.
             let mut changed = nothing.clone();
-            changed[0] = if let fsb_engine::layers::Value::Choice(c) = changed[0] { fsb_engine::layers::Value::Choice(c + 1) } else { fsb_engine::layers::Value::Num(changed[0].num() + 1.0) };
+            changed[0] = if let fsb_engine::filters::Value::Choice(c) = changed[0] { fsb_engine::filters::Value::Choice(c + 1) } else { fsb_engine::filters::Value::Num(changed[0].num() + 1.0) };
             assert!(settings_on_first_wire(&def, &changed, &loose, &wired).is_none() || format!("{changed:?}") == format!("{fitted:?}"), "{}", def.id());
             assert!(settings_on_first_wire(&def, &fitted, &loose, &wired).is_none(), "{}", def.id());
             assert!(settings_on_first_wire(&def, &nothing, &wired, &wired).is_none(), "{}", def.id());

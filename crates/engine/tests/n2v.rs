@@ -319,7 +319,7 @@ fn the_queue_trains_and_saves_each_file_in_order_in_one_trainer() {
     let work = Work::Files { files: files.clone(), channel: Box::new(|_: &Path| 0) };
     let mut t = fsb_engine::task::Task::spawn(|| {}, move |cx| {
         run_each(work, &small(), &s2, cx, &|out, _| {
-            let m = fsb_engine::layers::Filter::model(&*out.filter).unwrap();
+            let m = fsb_engine::filters::Filter::model(&*out.filter).unwrap();
             sv.lock().unwrap().push((fsb_engine::n2v::queue::name_of(&out.file), m.steps_done(), out.finished.len()));
             Ok(out.file.with_extension("out"))
         })
@@ -520,7 +520,7 @@ fn make_three_models() {
 #[test]
 #[ignore = "needs the n2v_train program, libtorch and the three models; run with STEM_N2V_TRAINER and STEM_N2V_MODELS set and --ignored --nocapture"]
 fn swapping_models_loads_and_a_dragged_setting() {
-    use fsb_engine::layers::{Cx, Filter, ImageInfo, NoChannels, Plane, Stop};
+    use fsb_engine::filters::{Cx, Filter, ImageInfo, NoChannels, Plane, Stop};
     use fsb_engine::n2v::filter::{Model, Noise2Void, set_starter};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

@@ -14,9 +14,9 @@ use fsb_save::{Axis, BlockSource, Compression, Hdf5Options, IfExists, Job, Meta,
 use serde_json::{Value, json};
 
 use crate::graph::{BoxId, DataKind, FileId, Files, Graph, Hooks, OnDisk, OutRef, OutputDef, SaveAs, Shape};
-use crate::layers::video::{self, LayerFailure};
-pub use crate::layers::outputs_of;
-use crate::layers::{ImageInfo, Layer, Value as LayerValue};
+use crate::filters::video::{self, LayerFailure};
+pub use crate::filters::outputs_of;
+use crate::filters::{ImageInfo, Layer, Value as LayerValue};
 use crate::task::Stop;
 pub use crate::reader::Cal;
 use crate::reader::{self, Px};
@@ -521,10 +521,10 @@ pub fn record_of(graph: &Graph, out: &OutRef, info: &ImageInfo) -> Result<Record
 
 /// The filters in a saved file's record ([`recipe_of`]) as layers for an image `info`: each
 /// setting by its name, one the record lacks at its default, and settings stored by an earlier
-/// version made into what they mean now ([`Filter::upgrade`](crate::layers::Filter::upgrade),
-/// and Strain's spots from a lattice in the list, [`spots_from_old_lattice`](crate::layers::gpa::spots_from_old_lattice)).
+/// version made into what they mean now ([`Filter::upgrade`](crate::filters::Filter::upgrade),
+/// and Strain's spots from a lattice in the list, [`spots_from_old_lattice`](crate::filters::gpa::spots_from_old_lattice)).
 /// A filter that is no longer there, or a setting of the wrong kind, is refused.
-pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &ImageInfo) -> Result<Vec<Layer>, String> {
+pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::filters::Registry, info: &ImageInfo) -> Result<Vec<Layer>, String> {
     let mut out = Vec::with_capacity(recipe.layers.len());
     for r in &recipe.layers {
         let (filter, renamed) = reg.by_name(&r.filter).ok_or_else(|| format!("No filter \"{}\"", r.filter))?;
@@ -534,7 +534,7 @@ pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &I
         }
         for (d, p) in filter.params(info).iter().zip(layer.params.iter_mut()) {
             let key = d.key();
-            let Some(v) = crate::layers::stored_as(&key, filter.old_keys()).find_map(|k| r.settings.get(k)) else { continue };
+            let Some(v) = crate::filters::stored_as(&key, filter.old_keys()).find_map(|k| r.settings.get(k)) else { continue };
             *p = crate::graph::value_of_recipe(v, p).ok_or_else(|| format!("{}: \"{}\" is not the kind of setting it was", filter.name(), d.key()))?;
         }
         filter.upgrade(&mut layer.params);
@@ -542,7 +542,7 @@ pub fn layers_of_recipe(recipe: &Recipe, reg: &crate::layers::Registry, info: &I
         out.push(layer);
     }
     // Strain (GPA) took its spots from a lattice in the list then.
-    crate::layers::gpa::spots_from_old_lattice(&mut out, info);
+    crate::filters::gpa::spots_from_old_lattice(&mut out, info);
     Ok(out)
 }
 
@@ -908,7 +908,7 @@ impl Files for UnitPixels<'_> {
         }
         outs
     }
-    fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<crate::layers::Plane, String> {
+    fn image(&self, file: &FileId, output: &str, frame: usize) -> Result<crate::filters::Plane, String> {
         self.0.image(file, output, frame)
     }
 }
@@ -1305,7 +1305,7 @@ fn bytemuck_bytes(d: &[f32]) -> Vec<u8> {
 mod tests {
     use super::*;
     use fsb_save::RecipeValue;
-    use crate::layers::Registry;
+    use crate::filters::Registry;
 
     #[test]
     fn a_hand_set_pixel_size_goes_on_both_axes_in_nm() {
@@ -1422,25 +1422,25 @@ mod tests {
 
     /// A layer that fails on the frame whose pixels hold this value.
     struct FailsOn(f32);
-    impl crate::layers::Filter for FailsOn {
+    impl crate::filters::Filter for FailsOn {
         fn id(&self) -> &'static str {
             "fails_on"
         }
         fn name(&self) -> &'static str {
             "Test filter"
         }
-        fn params(&self, _: &ImageInfo) -> Vec<crate::layers::ParamDef> {
+        fn params(&self, _: &ImageInfo) -> Vec<crate::filters::ParamDef> {
             Vec::new()
         }
-        fn summary(&self, _: &crate::layers::Params, _: &ImageInfo) -> String {
+        fn summary(&self, _: &crate::filters::Params, _: &ImageInfo) -> String {
             String::new()
         }
-        fn reach(&self, _: &crate::layers::Params, _: &ImageInfo) -> Option<usize> {
+        fn reach(&self, _: &crate::filters::Params, _: &ImageInfo) -> Option<usize> {
             None
         }
-        fn apply(&self, p: &crate::layers::Plane, _: &crate::layers::Params, _: &crate::layers::Cx) -> Result<Vec<f32>, crate::layers::FilterError> {
+        fn apply(&self, p: &crate::filters::Plane, _: &crate::filters::Params, _: &crate::filters::Cx) -> Result<Vec<f32>, crate::filters::FilterError> {
             if p.data[0] == self.0 {
-                return Err(crate::layers::FilterError::Msg("no peaks found".into()));
+                return Err(crate::filters::FilterError::Msg("no peaks found".into()));
             }
             Ok(p.data.iter().map(|v| v + 100.0).collect())
         }
@@ -1524,24 +1524,24 @@ mod tests {
     #[test]
     fn moving_a_setting_does_not_change_what_is_stored() {
         struct TwoSettings(bool);
-        impl crate::layers::Filter for TwoSettings {
+        impl crate::filters::Filter for TwoSettings {
             fn id(&self) -> &'static str {
                 "two"
             }
             fn name(&self) -> &'static str {
                 "Two"
             }
-            fn params(&self, _: &ImageInfo) -> Vec<crate::layers::ParamDef> {
-                let def = |label| crate::layers::ParamDef { label, kind: crate::layers::Kind::Typed { min: 0.0, max: 9.0, suffix: "" }, default: LayerValue::Num(0.0), show_if: None };
+            fn params(&self, _: &ImageInfo) -> Vec<crate::filters::ParamDef> {
+                let def = |label| crate::filters::ParamDef { label, kind: crate::filters::Kind::Typed { min: 0.0, max: 9.0, suffix: "" }, default: LayerValue::Num(0.0), show_if: None };
                 if self.0 { vec![def("Low cut"), def("High cut")] } else { vec![def("High cut"), def("Low cut")] }
             }
-            fn summary(&self, _: &crate::layers::Params, _: &ImageInfo) -> String {
+            fn summary(&self, _: &crate::filters::Params, _: &ImageInfo) -> String {
                 String::new()
             }
-            fn reach(&self, _: &crate::layers::Params, _: &ImageInfo) -> Option<usize> {
+            fn reach(&self, _: &crate::filters::Params, _: &ImageInfo) -> Option<usize> {
                 None
             }
-            fn apply(&self, p: &crate::layers::Plane, _: &crate::layers::Params, _: &crate::layers::Cx) -> Result<Vec<f32>, crate::layers::FilterError> {
+            fn apply(&self, p: &crate::filters::Plane, _: &crate::filters::Params, _: &crate::filters::Cx) -> Result<Vec<f32>, crate::filters::FilterError> {
                 Ok(p.data.to_vec())
             }
         }
@@ -1560,7 +1560,7 @@ mod tests {
     #[test]
     fn a_saved_record_of_filters_comes_back_and_old_bragg_settings_mean_what_they_did() {
         use crate::lattice::LatticeKind;
-        use crate::layers::bragg::{self, Object};
+        use crate::filters::bragg::{self, Object};
         let reg = Registry::builtin();
         let info = ImageInfo { w: 64, h: 64, ..Default::default() };
         let lattice = |f: f64, keep: bool| Object::lattice(LatticeKind::Rectangular, [[f, 0.0], [0.0, f]], 1, keep);
@@ -1629,8 +1629,8 @@ mod tests {
     #[test]
     fn a_strain_record_without_spots_takes_them_from_the_lattice_in_its_list() {
         use crate::lattice::LatticeKind;
-        use crate::layers::bragg::{self, Object};
-        use crate::layers::gpa;
+        use crate::filters::bragg::{self, Object};
+        use crate::filters::gpa;
         let reg = Registry::builtin();
         let info = ImageInfo { w: 64, h: 64, ..Default::default() };
         let mut b = Layer::new(reg.get("bragg").unwrap(), &info);
@@ -1651,7 +1651,7 @@ mod tests {
     #[test]
     fn each_bragg_output_is_a_file_of_its_own() {
         use crate::lattice::LatticeKind;
-        use crate::layers::bragg;
+        use crate::filters::bragg;
         let mut c = capture("a.dm4", 1, 0, 0);
         let mut b = Layer::new(Registry::builtin().get("bragg").unwrap(), &c.info);
         let lattice = |g| bragg::Object::lattice(LatticeKind::Rectangular, g, 1, true);
@@ -1684,7 +1684,7 @@ mod tests {
 
     #[test]
     fn each_strain_map_is_a_file_of_its_own() {
-        use crate::layers::gpa;
+        use crate::filters::gpa;
         let mut c = capture("a.dm4", 1, 0, 0);
         let mut layers = c.layers();
         layers.push(Layer::new(Registry::builtin().get("gpa").unwrap(), &c.info));

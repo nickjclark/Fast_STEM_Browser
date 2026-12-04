@@ -1,7 +1,7 @@
 //! Drawing what a tool hands its window: charts, tables and small images.
 
-use fsb_engine::layers::tool_data::{Chart, FftMask, Table, Tile, TileGroup};
-use fsb_engine::layers::{Params, Value, pca_layer};
+use fsb_engine::filters::tool_data::{Chart, FftMask, Table, Tile, TileGroup};
+use fsb_engine::filters::{Params, Value, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::axis::{Spacing, tick_text, ticks};
@@ -523,9 +523,9 @@ mod tests {
 
     #[test]
     fn leaving_out_toggles_and_keeping_sets_the_count() {
-        let info = fsb_engine::layers::ImageInfo { w: 64, h: 64, ..Default::default() };
+        let info = fsb_engine::filters::ImageInfo { w: 64, h: 64, ..Default::default() };
         let f = pca_layer::PatchPca::default();
-        let mut v: Params = fsb_engine::layers::Filter::params(&f, &info).into_iter().map(|d| d.default).collect();
+        let mut v: Params = fsb_engine::filters::Filter::params(&f, &info).into_iter().map(|d| d.default).collect();
         TilePick::LeaveOut(4).apply(&mut v);
         TilePick::LeaveOut(2).apply(&mut v);
         assert_eq!(pca_layer::left_out(&v), vec![2, 4]);

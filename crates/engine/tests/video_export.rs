@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use fsb_engine::export::series::{self, VideoFormat, VideoOptions, frame_clock, time_label};
 use fsb_engine::export::{Cal, Format, Look, Request, What};
-use fsb_engine::layers::{ImageInfo, Layer, Registry};
+use fsb_engine::filters::{ImageInfo, Layer, Registry};
 use fsb_save::tiff::{TiffDepth, TiffOptions, export_tiff};
 use fsb_save::{IfExists, Job, Signal};
 

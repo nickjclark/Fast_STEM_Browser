@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use super::*;
-use crate::layers::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Stop, Value};
+use crate::filters::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Stop, Value};
 
 /// Files held in memory: each file's outputs by name, every pixel of one value.
 struct Held(Vec<(u64, &'static str, usize, f32)>);

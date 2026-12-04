@@ -285,7 +285,7 @@ impl App {
                 let (Some(pca), Some(_)) = (self.busy_row(k, "patch_pca"), self.busy_row(k, "gaussian")) else { return false };
                 // A run too short to drag over is made longer with a bigger patch (STEM_BUSY_PATCH, in the image's length unit).
                 if let Some(size) = std::env::var("STEM_BUSY_PATCH").ok().and_then(|v| v.parse::<f64>().ok()) {
-                    self.layers.set_param(k, pca, 0, fsb_engine::layers::Value::Num(size));
+                    self.layers.set_param(k, pca, 0, fsb_engine::filters::Value::Num(size));
                 }
                 true
             }

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use fsb_engine::graph::{self, BoxId, FileId, Files, Graph, OutRef, Shape};
-use fsb_engine::layers::ImageInfo;
-use fsb_engine::layers::video::process_output;
+use fsb_engine::filters::ImageInfo;
+use fsb_engine::filters::video::process_output;
 use fsb_engine::task::Stop;
 
 use super::LayerPanel;

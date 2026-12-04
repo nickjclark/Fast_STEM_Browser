@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use list_engine::{Engine, Levels, Probe, Published, Source};
-use fsb_engine::layers::*;
+use fsb_engine::filters::*;
 
 /// Bins 2 x 2: half the size, twice the pixel size.
 struct Bin2;
@@ -208,7 +208,7 @@ fn a_comparison_across_a_size_change_has_no_residual() {
 
 #[test]
 fn a_point_maps_through_the_layers_between_two_levels() {
-    use fsb_engine::layers::geometry::{Bin, Crop, Rotate};
+    use fsb_engine::filters::geometry::{Bin, Crop, Rotate};
     let i = info(64, 48);
     let mut layers = stack(vec![Arc::new(Crop), Arc::new(Tell), Arc::new(Bin), Arc::new(Rotate)], &i);
     layers[0].params = vec![Value::Num(8.0), Value::Num(4.0), Value::Num(40.0), Value::Num(32.0)];

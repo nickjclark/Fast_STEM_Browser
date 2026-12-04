@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, RichText};
 use fsb_engine::export::{self, Look, Request};
 use fsb_engine::graph::{FileId, FileSpec, Graph, OnDisk, OutRef, OutputDef, Recipe, SaveAs, Shape, What, keys_for};
-use fsb_engine::layers::{ImageInfo, Layer};
+use fsb_engine::filters::{ImageInfo, Layer};
 use fsb_engine::task::{Cx, Poll, Task};
 use fsb_save::IfExists;
 
@@ -456,7 +456,7 @@ mod tests {
         }
         files.push(dir.join("missing.tif"));
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
-        let layers = vec![Layer::new(fsb_engine::layers::Registry::builtin().get("gaussian").unwrap(), &from)];
+        let layers = vec![Layer::new(fsb_engine::filters::Registry::builtin().get("gaussian").unwrap(), &from)];
         let look = Look::at_percentiles(fsb_engine::Colormap::TORCH, 1.0, 0.5, 99.5, true);
         let (graph, out_ref) = Graph::of_list(FileSpec::Follow, &keys_for(&from.channels, 1)[0], &layers);
         let keys = keys_for(&from.channels, from.channel + 1);
@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn a_graph_with_a_save_box_on_a_branch_is_run_on_every_ticked_file_and_a_second_file_box_stays_on_its_file() {
         use fsb_engine::graph::{DataKind, InRef, Maths, Node, Save};
-        use fsb_engine::layers::Value;
+        use fsb_engine::filters::Value;
         let (dir, out) = scratch("graph");
         let (mut files, images) = made_up_files(&dir, 3);
         files.push(dir.join("missing.tif"));
@@ -606,26 +606,26 @@ mod tests {
     /// Can run only on an image with a pixel size.
     struct NeedsPixelSize;
 
-    impl fsb_engine::layers::Filter for NeedsPixelSize {
+    impl fsb_engine::filters::Filter for NeedsPixelSize {
         fn id(&self) -> &'static str {
             "needs_pixel_size"
         }
         fn name(&self) -> &'static str {
             "Needs pixel size"
         }
-        fn params(&self, _: &ImageInfo) -> Vec<fsb_engine::layers::ParamDef> {
+        fn params(&self, _: &ImageInfo) -> Vec<fsb_engine::filters::ParamDef> {
             Vec::new()
         }
-        fn summary(&self, _: &fsb_engine::layers::Params, _: &ImageInfo) -> String {
+        fn summary(&self, _: &fsb_engine::filters::Params, _: &ImageInfo) -> String {
             String::new()
         }
-        fn reach(&self, _: &fsb_engine::layers::Params, _: &ImageInfo) -> Option<usize> {
+        fn reach(&self, _: &fsb_engine::filters::Params, _: &ImageInfo) -> Option<usize> {
             Some(0)
         }
         fn available(&self, info: &ImageInfo) -> bool {
             info.nm_per_px().is_some()
         }
-        fn apply(&self, p: &fsb_engine::layers::Plane, _: &fsb_engine::layers::Params, _: &fsb_engine::layers::Cx) -> Result<Vec<f32>, fsb_engine::layers::FilterError> {
+        fn apply(&self, p: &fsb_engine::filters::Plane, _: &fsb_engine::filters::Params, _: &fsb_engine::filters::Cx) -> Result<Vec<f32>, fsb_engine::filters::FilterError> {
             Ok(p.data.to_vec())
         }
     }
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn with_no_save_box_what_the_picture_shows_is_saved_and_a_graph_is_no_reason_to_refuse() {
         use fsb_engine::graph::{DataKind, InRef, Mix, Node};
-        use fsb_engine::layers::Value;
+        use fsb_engine::filters::Value;
         let (dir, out) = scratch("shows");
         let (files, images) = made_up_files(&dir, 2);
         let from = ImageInfo::of(&fsb_engine::loader::read_file(&files[0], 0).unwrap());
@@ -700,7 +700,7 @@ mod tests {
     fn two_scans_each_give_a_detector_image_through_a_save_box() {
         use fsb_engine::fourd::boxes::VirtualDetector;
         use fsb_engine::graph::{DataKind, InRef, Node, Save};
-        use fsb_engine::layers::Value;
+        use fsb_engine::filters::Value;
         let (dir, out) = scratch("scans");
         let files: Vec<PathBuf> = (0..2).map(|k| dir.join(format!("scan{k}.mib"))).collect();
         for (k, f) in files.iter().enumerate() {
@@ -736,7 +736,7 @@ mod tests {
     #[test]
     fn a_scan_or_a_spectrum_image_cannot_be_wired_into_a_save_box() {
         use fsb_engine::graph::{DataKind, InRef, Node, Save};
-        use fsb_engine::layers::Value;
+        use fsb_engine::filters::Value;
         let mut g = Graph::default();
         let file = Node::new(What::File(FileSpec::Follow), Vec::new());
         let file_id = file.id;

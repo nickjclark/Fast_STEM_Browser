@@ -14,7 +14,7 @@ use super::data::{DataKind, Shape, Values};
 use super::def::OutputDef;
 use super::graph::{OutRef, Recipe, What};
 use super::json::{Hooks, num_from, num_json};
-use crate::layers::ImageInfo;
+use crate::filters::ImageInfo;
 use crate::spectrum::EnergyAxis;
 
 /// The `format` of a filters file.
@@ -241,7 +241,7 @@ mod tests {
     use super::super::graph::{FileId, FileSpec, Graph, InRef, Node};
     use super::super::json::VERSION;
     use super::*;
-    use crate::layers::{Cx, Filter, FilterError, Kind, ParamDef, Params, Plane, Quality, Registry, Value};
+    use crate::filters::{Cx, Filter, FilterError, Kind, ParamDef, Params, Plane, Quality, Registry, Value};
 
     const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/saved_filters");
 
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_setting_the_file_lacks_is_its_default() {
-        let (g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[crate::layers::Layer::new(Registry::builtin().get("gaussian").unwrap(), &ImageInfo { w: 8, h: 8, ..Default::default() })]);
+        let (g, _) = Graph::of_list(FileSpec::Follow, "HAADF", &[crate::filters::Layer::new(Registry::builtin().get("gaussian").unwrap(), &ImageInfo { w: 8, h: 8, ..Default::default() })]);
         let r = Recipe::new(g);
         let mut j = on_disk(&r.to_filters_json(&Hooks::plain(), "test", None));
         let at = j["boxes"].as_array().unwrap().iter().position(|b| b["id"] == json!("gaussian")).unwrap();
@@ -452,7 +452,7 @@ mod tests {
             "Renamed"
         }
         fn params(&self, _: &ImageInfo) -> Vec<ParamDef> {
-            vec![ParamDef { label: "Strength", kind: Kind::Num { min: 0.0, max: 10.0, log: false, int: false, unit: crate::layers::Unit::None }, default: Value::Num(1.0), show_if: None }]
+            vec![ParamDef { label: "Strength", kind: Kind::Num { min: 0.0, max: 10.0, log: false, int: false, unit: crate::filters::Unit::None }, default: Value::Num(1.0), show_if: None }]
         }
         fn summary(&self, _: &Params, _: &ImageInfo) -> String {
             String::new()

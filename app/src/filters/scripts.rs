@@ -5,7 +5,7 @@
 
 use super::*;
 use std::time::Instant;
-use fsb_engine::layers::{Kind, ParamDef, Value, pca_layer};
+use fsb_engine::filters::{Kind, ParamDef, Value, pca_layer};
 use eframe::egui::Vec2;
 use crate::App;
 use crate::dev::{places, stats_json, trace};
@@ -533,7 +533,7 @@ impl App {
             28 if sc.events.is_empty() && el > 1.0 => {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| m.points.len()));
-                let view = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
+                let view = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::filters::ViewKind::Marks);
                 sc.res.insert("pca_peaks_view".into(), json!({"peaks": n, "ok": view && n.is_some_and(|n| n > 0)}));
                 sc.value0 = n.unwrap_or(0) as f64;
                 let Some(r) = places::get("slider1") else {
@@ -551,7 +551,7 @@ impl App {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let distance = self.layers.row(k, id).unwrap().params[1].num();
                 let n = self.layers.extras.shown_for(id, Some(src.id)).and_then(|d| d.data.marks.as_ref().map(|m| (m.points.len(), m.text.clone())));
-                let opened = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Marks);
+                let opened = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::filters::ViewKind::Marks);
                 let ok = opened && !distance.is_nan() && n.as_ref().is_some_and(|(c, _)| (*c as f64) < sc.value0);
                 sc.res.insert("pca_peaks_follow_distance".into(), json!({"peaks_before": sc.value0, "distance_after": distance, "peaks_after": n.as_ref().map(|x| x.0), "label": n.map(|x| x.1), "peaks_view_opened": opened, "ok": ok}));
                 // Split image: the pointer over the left half, echoed in the right.
@@ -603,7 +603,7 @@ impl App {
             }
             48 if sc.events.is_empty() && el > 0.5 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let kept = self.layers.row(k, id).unwrap().params[fsb_engine::layers::pca_layer::COMPONENTS_PARAM].num();
+                let kept = self.layers.row(k, id).unwrap().params[fsb_engine::filters::pca_layer::COMPONENTS_PARAM].num();
                 let plot = places::get("component_plot").map(|r| [r.left(), r.top(), r.right(), r.bottom()]);
                 sc.res.insert("component_handle".into(), json!({"kept_after_drag": kept, "plot": plot, "ok": kept == 3.0}));
                 // A click on the second bar: that component's map.
@@ -614,7 +614,7 @@ impl App {
                 sc.next(49);
             }
             49 if sc.events.is_empty() && el > 0.3 => {
-                let maps = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::layers::ViewKind::Maps);
+                let maps = self.pic.cmp.mode == ViewMode::Layer(fsb_engine::filters::ViewKind::Maps);
                 let c = self.layers.extras.map_component;
                 sc.res.insert("component_bar_click".into(), json!({"maps_view": maps, "component": c, "ok": maps && c == 1}));
                 self.show_view(ViewMode::After);
@@ -688,7 +688,7 @@ impl App {
             }
             82 if sc.events.is_empty() && el > 1.5 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::layers::gpa::spots(&l.params));
+                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::filters::gpa::spots(&l.params));
                 let f = |v: &serde_json::Value| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0)];
                 let clicked = [f(&sc.store["clicked"][0]), f(&sc.store["clicked"][1])];
                 let error = self.layers.errors.get(&id).cloned();
@@ -717,7 +717,7 @@ impl App {
             }
             83 if sc.events.is_empty() && el > 1.0 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::layers::gpa::spots(&l.params));
+                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::filters::gpa::spots(&l.params));
                 let c = [sc.store["third"][0].as_f64().unwrap_or(0.0), sc.store["third"][1].as_f64().unwrap_or(0.0)];
                 let bin = 1.0 / src.info.w.max(1) as f64;
                 let off = spots.map(|g| (g[1][0] - c[0]).hypot(g[1][1] - c[1]) / bin);
@@ -731,7 +731,7 @@ impl App {
             }
             84 if sc.events.is_empty() && el > 1.5 => {
                 let id = self.layers.selected_one().unwrap_or(0);
-                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::layers::gpa::spots(&l.params));
+                let spots = self.layers.row(k, id).and_then(|l| fsb_engine::filters::gpa::spots(&l.params));
                 let error = self.layers.errors.get(&id).cloned();
                 let changed = json!(spots) != sc.store["before_hexagon"];
                 let ok = changed && spots.is_some_and(|g| !super::fft_spots::in_line(g[0], g[1])) && error.is_none();

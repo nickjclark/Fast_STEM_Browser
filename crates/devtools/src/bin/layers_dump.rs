@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-use fsb_engine::layers::dsp::{self, BandShape, Shape};
-use fsb_engine::layers::{Stop, restore, scanline, spectral};
+use fsb_engine::filters::dsp::{self, BandShape, Shape};
+use fsb_engine::filters::{Stop, restore, scanline, spectral};
 
 fn save(dir: &Path, name: &str, v: &[f32]) {
     let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();

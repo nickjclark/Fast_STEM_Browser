@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 
 use super::{Control, EelsSignal, SpectrumError};
 use crate::graph::{Data, Feed, In, Job, Shape};
-use crate::layers::FilterError;
+use crate::filters::FilterError;
 
 /// The spectrum image wired into input 0 of a box.
 fn signal_in(job: &Job) -> Result<Arc<EelsSignal>, FilterError> {
@@ -63,7 +63,7 @@ pub(super) mod made_up {
     use std::sync::{Arc, Mutex};
 
     use crate::graph::{BoxDef, Data, In, Job, Made, Pass, Slot, Wired};
-    use crate::layers::{NoChannels, Params, Quality, Stop};
+    use crate::filters::{NoChannels, Params, Quality, Stop};
     use crate::spectrum::store::{Backing, Store};
     use crate::spectrum::{Acquisition, EelsSignal, EnergyAxis, LossKind, Spatial, SpatialSource};
 
@@ -101,7 +101,7 @@ pub(super) mod made_up {
 
     /// What a box makes (first output) from a spectrum image with these settings, its kept slot,
     /// and the note it left.
-    pub fn run(def: &dyn BoxDef, sig: &Arc<EelsSignal>, v: &Params, pass: Pass, kept: &Slot) -> (Result<Made, crate::layers::FilterError>, Option<String>) {
+    pub fn run(def: &dyn BoxDef, sig: &Arc<EelsSignal>, v: &Params, pass: Pass, kept: &Slot) -> (Result<Made, crate::filters::FilterError>, Option<String>) {
         let none = Vec::new();
         let inputs = [vec![Wired { data: In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
         let (stop, progress, note) = (Stop::never(), AtomicU32::new(0), Mutex::new(None));

@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use fsb_engine::fft;
-use fsb_engine::layers::{Stop, dsp};
+use fsb_engine::filters::{Stop, dsp};
 use eframe::egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;
 

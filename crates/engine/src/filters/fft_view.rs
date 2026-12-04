@@ -1095,8 +1095,8 @@ mod tests {
         }
         assert_eq!(crate::contrast::flat_top(0.0), 1.0);
         // A result of the wrong size is the filter's own error.
-        assert!(crate::layers::whole(vec![0.0; 6], 3, 2).is_ok());
-        assert!(crate::layers::whole(vec![0.0; 5], 3, 2).is_err());
+        assert!(crate::filters::whole(vec![0.0; 6], 3, 2).is_ok());
+        assert!(crate::filters::whole(vec![0.0; 5], 3, 2).is_err());
     }
 
     #[test]

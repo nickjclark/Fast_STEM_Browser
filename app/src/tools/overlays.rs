@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::{FftImage, Pixels, angle_deg};
+use fsb_engine::filters::fft_view::{FftImage, Pixels, angle_deg};
 use eframe::egui::{self, Pos2, Rect};
 
 use crate::App;
