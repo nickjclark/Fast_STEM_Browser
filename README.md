@@ -20,7 +20,7 @@ written in Rust. Runs on Windows, macOS and Linux.
 ## Download
 
 Windows, Mac (Apple silicon) and Linux (Ubuntu 22.04 or newer) builds are on the **Releases**
-page. How to install each, and first steps: [the user manual](docs/viewer.md).
+page.
 
 ## Building from source
 
@@ -43,8 +43,6 @@ built against libtorch. It is optional.
 ```
 fast_stem_browser [folder or file]
 ```
-
-See the [user manual](docs/viewer.md).
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 

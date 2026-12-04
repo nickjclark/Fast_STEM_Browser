@@ -1,7 +1,6 @@
 # Building on Windows
 
 For a Mac, see [mac_build.md](mac_build.md); for Linux (Ubuntu), [linux_build.md](linux_build.md).
-How to use the viewer, and its command-line options, are in [viewer.md](viewer.md).
 
 ## Set up, once
 

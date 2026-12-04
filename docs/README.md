@@ -2,7 +2,6 @@
 
 ## User
 
-- [viewer.md](viewer.md): user manual
 - [windows_build.md](windows_build.md), [mac_build.md](mac_build.md),
   [linux_build.md](linux_build.md): building, installing and what to check
 

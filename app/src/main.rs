@@ -5,7 +5,7 @@
 //!
 //!   fast_stem_browser [folder ...] [options]
 //!
-//! Options: `--help`, and `docs/viewer.md`, Running it. The test options are in the dev build
+//! Options: `--help`. The test options are in the dev build
 //! (the `dev` feature; CONTRIBUTING.md, "The dev build").
 //!
 //! With no folder given, nothing is opened. A folder path opens that folder; a file path opens

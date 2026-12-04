@@ -91,7 +91,7 @@ read sample files kept outside the project.
 
 ## The dev build
 
-The program people download answers only the options in `docs/viewer.md` (a folder or file,
+The program people download answers only these options (a folder or file,
 `--threads`, `--integrated`, `--software`, `--verbose`, `--help`, `--version`). The test and
 timing options below, and the code behind them, are in the dev build only:
 
@@ -201,7 +201,7 @@ Switches for comparing paths on one computer:
 ## Style
 
 - Formatting is manual; `rustfmt.toml` disables `cargo fmt`. Match the surrounding code.
-- Keep UI text short. Explanations belong in [docs/viewer.md](docs/viewer.md).
+- Keep UI text short.
 - Update the docs with user-facing changes.
 - Never commit microscope data.
 
