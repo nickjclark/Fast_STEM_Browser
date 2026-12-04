@@ -44,7 +44,7 @@ const SMALL_MIN: f32 = 120.0;
 /// Room kept for the layers under everything else.
 const LAYERS_MIN: f32 = 110.0;
 /// The same for the graph: its header, the switch and the canvas at its least.
-const GRAPH_MIN: f32 = HEADER_H + 40.0 + crate::filters::CANVAS_MIN;
+const GRAPH_MIN: f32 = HEADER_H + 40.0 + crate::graph::CANVAS_MIN;
 /// With the Graph face, the column at least this wide puts the canvas beside Info, the FFT and
 /// Display, which then stand in a strip this wide.
 const WIDE_MIN: f32 = 640.0;

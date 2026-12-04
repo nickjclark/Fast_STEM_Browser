@@ -13,7 +13,7 @@ use fsb_engine::graph::BoxId;
 use fsb_engine::filters::{ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
-use super::tool_plots;
+use crate::filter_tools::tool_plots;
 use super::Touched;
 use crate::App;
 use crate::colours::contrast_colour;

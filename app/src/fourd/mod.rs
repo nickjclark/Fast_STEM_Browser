@@ -6,7 +6,7 @@
 //! that box's settings, so the picture follows through the engine like any other setting.
 //!
 //! The scan itself (the held patterns) arrives with the engine's results for the picture
-//! (`filters::asking::ScanNow`); until it is read the picture is the sum of the patterns read so
+//! (`graph::asking::ScanNow`); until it is read the picture is the sum of the patterns read so
 //! far. The window keeps only how you look: the pattern's pan and zoom and colouring, the picks, the
 //! profiles, and the sum of a rectangle at full size.
 //!

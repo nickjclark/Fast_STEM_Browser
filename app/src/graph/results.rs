@@ -336,7 +336,7 @@ mod tests {
     use fsb_engine::filters::video::{Video, process_output};
     use fsb_engine::filters::{ImageInfo, Plane, Stop, ViewKind};
 
-    use crate::filters::asking::Source;
+    use crate::graph::asking::Source;
     use crate::picture::compare::SideState;
 
     fn out(node: u64) -> OutRef {

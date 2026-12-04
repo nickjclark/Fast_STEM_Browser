@@ -11,7 +11,7 @@ use fsb_engine::filters::{ImageInfo, Plane, ViewKind};
 use fsb_engine::filters::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 
-use crate::filters::{ReducedFrame, Stats};
+use crate::graph::{ReducedFrame, Stats};
 use crate::picture::{pane, view};
 
 /// The views on the bar, in order.

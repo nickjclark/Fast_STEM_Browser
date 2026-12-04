@@ -20,7 +20,7 @@ use serde_json::json;
 use super::window_of;
 use crate::App;
 use crate::dev::places;
-use crate::filters::scripts::{click_events_stay, drag_events};
+use crate::graph::scripts::{click_events_stay, drag_events};
 
 /// What a step keeps for the checks after it.
 type Store = HashMap<&'static str, Vec<f32>>;

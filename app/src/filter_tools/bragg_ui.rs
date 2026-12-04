@@ -21,10 +21,10 @@ use fsb_engine::filters::{ImageInfo, Plane, Value};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
-use super::filter_ui::FilterUi;
+use crate::graph::filter_ui::FilterUi;
 use crate::colours::contrast_colours;
-use super::rows::OpenLayer;
-use super::Touched;
+use crate::graph::rows::OpenLayer;
+use crate::graph::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
@@ -89,7 +89,7 @@ struct Hit {
 #[derive(Default)]
 pub(crate) struct BraggUi {
     /// The FFT of the layer's input, for snapping.
-    pub(super) fft: SnapMap,
+    pub(crate) fft: SnapMap,
     /// Clicks made before the FFT was ready, with the tool they were made with.
     pending: Vec<([f64; 2], f64, Tool)>,
     pub(crate) tool: Tool,
@@ -255,7 +255,7 @@ fn twist_and_mismatch(a: &Object, b: &Object) -> (f64, f64) {
 }
 
 /// The window's extras for Bragg filtering.
-pub(super) const FILTER_UI: FilterUi = FilterUi {
+pub(crate) const FILTER_UI: FilterUi = FilterUi {
     id: "bragg",
     edit: Some("Edit circles"),
     every_frame: Some(App::bragg_follow),

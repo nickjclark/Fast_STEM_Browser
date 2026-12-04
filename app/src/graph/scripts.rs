@@ -670,9 +670,9 @@ impl App {
                 // with it, on screen.
                 let peaks = map.strongest(0.02, 0.4, 12);
                 let a = peaks.first().map(|p| p.freq);
-                let b = a.and_then(|a| peaks.iter().map(|p| p.freq).find(|q| !super::fft_spots::in_line(a, *q)));
+                let b = a.and_then(|a| peaks.iter().map(|p| p.freq).find(|q| !crate::filter_tools::fft_spots::in_line(a, *q)));
                 // A third, for spot 2 to be dragged onto.
-                let c = a.zip(b).and_then(|(a, b)| peaks.iter().map(|p| p.freq).find(|q| *q != b && !super::fft_spots::in_line(a, *q) && !super::fft_spots::in_line(b, *q)));
+                let c = a.zip(b).and_then(|(a, b)| peaks.iter().map(|p| p.freq).find(|q| *q != b && !crate::filter_tools::fft_spots::in_line(a, *q) && !crate::filter_tools::fft_spots::in_line(b, *q)));
                 let (Some(a), Some(b), Some(c)) = (a, b, c) else {
                     sc.res.insert("strain_spots".into(), json!({"ok": false, "why": "no three spots in the FFT"}));
                     sc.next(35);
@@ -734,7 +734,7 @@ impl App {
                 let spots = self.layers.row(k, id).and_then(|l| fsb_engine::filters::gpa::spots(&l.params));
                 let error = self.layers.errors.get(&id).cloned();
                 let changed = json!(spots) != sc.store["before_hexagon"];
-                let ok = changed && spots.is_some_and(|g| !super::fft_spots::in_line(g[0], g[1])) && error.is_none();
+                let ok = changed && spots.is_some_and(|g| !crate::filter_tools::fft_spots::in_line(g[0], g[1])) && error.is_none();
                 sc.res.insert("strain_hexagon".into(), json!({"spots": spots, "changed": changed, "error": error, "ok": ok}));
                 sc.next(35);
             }

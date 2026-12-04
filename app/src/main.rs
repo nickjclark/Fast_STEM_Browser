@@ -27,9 +27,10 @@ mod dev;
 #[cfg(not(feature = "dev"))]
 #[path = "dev/off.rs"]
 mod dev;
-mod filters;
+mod filter_tools;
 mod filters_file;
 mod fourd;
+mod graph;
 mod history;
 mod identity;
 mod jobs;
@@ -157,7 +158,7 @@ struct App {
     frames_played: u64,
     /// ms spent this frame in: background results, menu+status, side bar, inspector+image, scheduling.
     parts: [f64; 5],
-    layers: filters::LayerPanel,
+    layers: graph::LayerPanel,
     /// What the arrow keys act on: whatever was clicked last.
     arrows: ArrowsOn,
     /// Where each place the arrows can belong to is on screen this frame.
@@ -191,7 +192,7 @@ impl App {
         let pal = if args.light { style::LIGHT } else { style::DARK };
         style::apply(&ctx, &pal);
         let browser = browse::Browser::new(&ctx, &args, sched);
-        let layer_panel = filters::LayerPanel::new(&ctx, &args);
+        let layer_panel = graph::LayerPanel::new(&ctx, &args);
         let ctx_for_fft = ctx.clone();
         let mut app = App {
             pal,

@@ -1438,7 +1438,7 @@ mod tests {
 
     impl Joined {
         fn new() -> Joined {
-            use crate::filters::asking::Source;
+            use crate::graph::asking::Source;
             use fsb_engine::graph::Maths;
             use fsb_engine::filters::Plane;
             let mut p = panel();
@@ -1569,7 +1569,7 @@ mod tests {
 
     #[test]
     fn what_is_wired_into_a_box_is_its_own_image_and_not_the_files() {
-        use crate::filters::feed::Feed;
+        use crate::graph::feed::Feed;
         use fsb_engine::task::Stop;
         let mut j = Joined::new();
         // The Median reads the Bin's result, which is smaller than the file's image.
@@ -1825,7 +1825,7 @@ mod tests {
     #[test]
     fn each_graph_the_dev_build_can_put_on_an_image_is_a_graph_with_every_wire_on_an_output() {
         use super::super::canvas::sample::shapes_of;
-        use crate::filters::asking::Source;
+        use crate::graph::asking::Source;
         use fsb_engine::filters::Plane;
         // (name, boxes, wires)
         for (name, boxes, wires) in [("mix", 2, 2), ("overlay", 2, 2), ("bands", 4, 5), ("branches", 4, 3)] {
@@ -2181,7 +2181,7 @@ mod tests {
         let file = FileId { key: 1, path: PathBuf::from("a.emd"), version: 0 };
         let made = p.made_on(&file, "a.emd", &info, 1);
         assert!(made.is_some());
-        (serde_json::to_string(&crate::filters::saved::filters_json(p.recipe(1).unwrap(), made.as_ref())).unwrap(), info)
+        (serde_json::to_string(&crate::graph::saved::filters_json(p.recipe(1).unwrap(), made.as_ref())).unwrap(), info)
     }
 
     fn radius(p: &LayerPanel, file: u64) -> f64 {
@@ -2190,7 +2190,7 @@ mod tests {
     }
 
     fn read_filters(text: &str, info: &ImageInfo) -> Recipe {
-        crate::filters::saved::filters_from(text, info, "HAADF", (None, None)).unwrap()
+        crate::graph::saved::filters_from(text, info, "HAADF", (None, None)).unwrap()
     }
 
     #[test]
@@ -2268,9 +2268,9 @@ mod tests {
         assert_eq!(p.recipe(2).unwrap().fingerprint(), before);
         // Newer, and not filters: refused as it is read.
         j["graph_version"] = serde_json::json!(99);
-        assert_eq!(crate::filters::saved::filters_from(&j.to_string(), &info, "HAADF", (None, None)).err().unwrap().to_string(), "Saved by a newer version");
-        assert_eq!(crate::filters::saved::filters_from("[1, 2", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
-        assert_eq!(crate::filters::saved::filters_from("{\"a\": 1}", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
+        assert_eq!(crate::graph::saved::filters_from(&j.to_string(), &info, "HAADF", (None, None)).err().unwrap().to_string(), "Saved by a newer version");
+        assert_eq!(crate::graph::saved::filters_from("[1, 2", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
+        assert_eq!(crate::graph::saved::filters_from("{\"a\": 1}", &info, "HAADF", (None, None)).err().unwrap().to_string(), "Not a filters file");
     }
 
     fn filters_of(p: &LayerPanel, k: (u64, usize)) -> Vec<&'static str> {

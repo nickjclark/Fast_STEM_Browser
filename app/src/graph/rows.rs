@@ -453,7 +453,7 @@ impl App {
     }
 
     /// Keep settings changed in the row or the bar.
-    pub(super) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
+    pub(crate) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
         if t.changed && self.layers.box_row(o.k.0, o.id).is_some() {
             // A box on the list on screen is changed through the list; any other where it is.
             if self.layers.on_list(o.k, BoxId(o.id)) {

@@ -14,7 +14,7 @@ use serde_json::{Value as Json, json};
 
 use super::{places, stats_json, trace};
 use crate::App;
-use crate::filters::scripts::{Drag, click_events_stay, drag_param};
+use crate::graph::scripts::{Drag, click_events_stay, drag_param};
 
 /// The cases, with the file each is run on (under the testing kit's `test_data` unless said) and
 /// what else the viewer is started with: the table is in CONTRIBUTING.md.
@@ -475,7 +475,7 @@ impl App {
     }
 
     /// One frame of the drag the case makes: gives true once it is let go (or done).
-    fn busy_drag_frame(&mut self, b: &mut Busy, k: (u64, usize), src: &std::sync::Arc<crate::filters::asking::Source>, frame_ms: f64) -> bool {
+    fn busy_drag_frame(&mut self, b: &mut Busy, k: (u64, usize), src: &std::sync::Arc<crate::graph::asking::Source>, frame_ms: f64) -> bool {
         match b.case {
             "slider_while_run" | "slider_while_thumbs" => {
                 if b.frames.is_empty() {
@@ -566,7 +566,7 @@ impl App {
     }
 
     /// After the drag is let go: waits for what it measures, and gives it when it is there.
-    fn busy_drag_end(&mut self, b: &mut Busy, k: (u64, usize), src: &std::sync::Arc<crate::filters::asking::Source>) -> Option<Json> {
+    fn busy_drag_end(&mut self, b: &mut Busy, k: (u64, usize), src: &std::sync::Arc<crate::graph::asking::Source>) -> Option<Json> {
         let el = b.t.elapsed().as_secs_f64();
         let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
         match b.case {

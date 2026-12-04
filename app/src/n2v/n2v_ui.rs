@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::filters::feed::Feed;
-use crate::filters::filter_ui::FilterUi;
+use crate::graph::feed::Feed;
+use crate::graph::filter_ui::FilterUi;
 use fsb_engine::graph::{BoxId, FilterBox};
 use fsb_engine::filters::ImageInfo;
 use fsb_engine::filters::tool_data::{Chart, Series};
@@ -908,7 +908,7 @@ impl App {
         if let Some(st) = state {
             if !st.losses.is_empty() {
                 ui.add_space(6.0);
-                crate::filters::tool_plots::chart(ui, &p, &loss_chart(st));
+                crate::filter_tools::tool_plots::chart(ui, &p, &loss_chart(st));
                 let mut facts = Vec::new();
                 if let Some(l) = st.heldout.last() {
                     facts.push(format!("held-out {:.4}", l.1));

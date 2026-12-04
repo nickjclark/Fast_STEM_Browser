@@ -20,13 +20,9 @@ pub(crate) mod asking;
 pub(crate) mod follow;
 mod box_run;
 mod box_settings;
-mod bragg_ui;
 mod controls;
 pub(crate) use controls::LOG_FROM_ZERO;
 pub(crate) mod filter_ui;
-mod crop_ui;
-mod fft_spots;
-mod gpa_ui;
 mod add_menu;
 mod second;
 mod graph_face;
@@ -45,8 +41,6 @@ pub(crate) mod saved;
 pub(crate) mod graph_script;
 #[cfg(feature = "dev")]
 pub(crate) mod scripts;
-pub(crate) mod tool_plots;
-mod layer_tools;
 pub(crate) mod layer_views;
 
 use asking::{Asking, CompNow, Profiles, ScanNow, Sent, Source};
@@ -255,7 +249,7 @@ pub struct LayerPanel {
     /// Where the open rows' settings are, so that a click there doesn't count as empty space.
     open_areas: Vec<Rect>,
     before: bool,
-    source: Option<Arc<Source>>,
+    pub(crate) source: Option<Arc<Source>>,
     /// Full-resolution result on screen, and the one still being copied to the GPU.
     full: Option<Arc<Loaded>>,
     full_stats: Option<Stats>,
@@ -268,7 +262,7 @@ pub struct LayerPanel {
     raw_stats: Option<((u64, usize, u64), Stats)>,
     version: u64,
     /// The stack changed and has to be sent to the engine.
-    dirty: bool,
+    pub(crate) dirty: bool,
     dragging_slider: bool,
     released: bool,
     /// An arrow key is held down on a setting (`nudge_held`).
@@ -294,7 +288,7 @@ pub struct LayerPanel {
     video_frame: Option<VideoFrame>,
     video_version: u64,
     /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
-    source_stale: bool,
+    pub(crate) source_stale: bool,
     /// The file's other channels the loader holds, handed to the engine with the image on screen.
     siblings: Vec<Arc<Source>>,
     /// Boxes that run on Run to start at the next chance.
@@ -309,7 +303,7 @@ pub struct LayerPanel {
     result_frames: HashMap<(u64, usize), (usize, usize, Option<f64>)>,
     /// The optional larger window for the selected layer.
     /// What the selected layer adds outside its settings (`layer_tools.rs`).
-    extras: layer_tools::LayerTools,
+    pub(crate) extras: crate::filter_tools::layer_tools::LayerTools,
     /// A view the picture is to open, as a layer just selected asks (`Filters › opens_on`).
     pub(crate) opens: Option<ViewMode>,
     /// Filters > Keep filters when changing image.

@@ -18,36 +18,36 @@ use crate::picture::fft_pane::FftView;
 use crate::tools::overlays::scene::{LabelBox, Mark, Place};
 
 /// How far from a click to look for the spot it means, in screen points.
-pub(super) const SNAP_REACH: f32 = 10.0;
+pub(crate) const SNAP_REACH: f32 = 10.0;
 /// A press this close to a spot's centre, in screen points, picks it up even if it is small.
-pub(super) const HIT: f32 = 7.0;
+pub(crate) const HIT: f32 = 7.0;
 /// A spot clicked by hand must stand this many times above its background to be snapped to.
-pub(super) const CLICK_RATIO: f64 = 3.0;
+pub(crate) const CLICK_RATIO: f64 = 3.0;
 
 /// Cycles per pixel to the screen and back, on one FFT pane.
-pub(super) struct Frame<'a> {
+pub(crate) struct Frame<'a> {
     pub rect: Rect,
     pub view: &'a FftView,
     pub unit: f64,
 }
 
 impl Frame<'_> {
-    pub(super) fn to_screen(&self, f: [f64; 2]) -> Pos2 {
+    pub(crate) fn to_screen(&self, f: [f64; 2]) -> Pos2 {
         self.view.to_screen(self.rect, [f[0] * self.unit, f[1] * self.unit])
     }
-    pub(super) fn at(&self, q: Pos2) -> [f64; 2] {
+    pub(crate) fn at(&self, q: Pos2) -> [f64; 2] {
         let g = self.view.to_g(self.rect, q);
         [g[0] / self.unit, g[1] / self.unit]
     }
     /// Screen points per cycle per pixel.
-    pub(super) fn per_freq(&self) -> f64 {
+    pub(crate) fn per_freq(&self) -> f64 {
         self.unit / self.view.per_point(self.rect)
     }
 }
 
 /// Where the FFT used for snapping stands, for the layer's input this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum MapState {
+pub(crate) enum MapState {
     /// Ready, of this input.
     Ready,
     /// Being worked out for this input.
@@ -69,19 +69,19 @@ pub(crate) struct SnapMap {
 
 impl SnapMap {
     /// The FFT, if one is ready.
-    pub(super) fn get(&self) -> Option<Arc<FftMap>> {
+    pub(crate) fn get(&self) -> Option<Arc<FftMap>> {
         self.map.as_ref().map(|m| m.1.clone())
     }
 
     /// It is being worked out (for the scripted checks).
     #[cfg(feature = "dev")]
-    pub(super) fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         self.job.is_some()
     }
 
     /// Each frame: collect a finished FFT, and start one for `input` if it has none. `None`
     /// without an input.
-    pub(super) fn keep_up(&mut self, ctx: &egui::Context, input: Option<&Plane>, name: &str) -> Option<MapState> {
+    pub(crate) fn keep_up(&mut self, ctx: &egui::Context, input: Option<&Plane>, name: &str) -> Option<MapState> {
         if let Some((k, t)) = &mut self.job {
             match t.poll() {
                 Poll::Done(Some(map)) => {
@@ -126,7 +126,7 @@ impl SnapMap {
 }
 
 /// How far from a click on frame `f` to look for its spot, in spot half-widths.
-pub(super) fn reach(map: Option<&FftMap>, f: &Frame) -> f64 {
+pub(crate) fn reach(map: Option<&FftMap>, f: &Frame) -> f64 {
     let rho = map.map_or(3.0, |map| {
         let w = map.spot_width();
         SNAP_REACH as f64 / (w[0].max(w[1]) * f.per_freq()).max(1e-9)
@@ -135,13 +135,13 @@ pub(super) fn reach(map: Option<&FftMap>, f: &Frame) -> f64 {
 }
 
 /// The spot a click at `q` would snap to.
-pub(super) fn snap_under(map: &FftMap, f: &Frame, q: Pos2) -> Option<Peak> {
+pub(crate) fn snap_under(map: &FftMap, f: &Frame, q: Pos2) -> Option<Peak> {
     map.snap(f.at(q), reach(Some(map), f), CLICK_RATIO)
 }
 
 /// The shortest basis of the lattice two spots make (Lagrange's reduction), or `None` if they are
 /// in one line.
-pub(super) fn reduced(a: [f64; 2], b: [f64; 2]) -> Option<[[f64; 2]; 2]> {
+pub(crate) fn reduced(a: [f64; 2], b: [f64; 2]) -> Option<[[f64; 2]; 2]> {
     if in_line(a, b) {
         return None;
     }
@@ -159,24 +159,24 @@ pub(super) fn reduced(a: [f64; 2], b: [f64; 2]) -> Option<[[f64; 2]; 2]> {
 }
 
 /// Two spots too close to one line through the centre to make a lattice (or one at the centre).
-pub(super) fn in_line(a: [f64; 2], b: [f64; 2]) -> bool {
+pub(crate) fn in_line(a: [f64; 2], b: [f64; 2]) -> bool {
     let len2 = |v: [f64; 2]| v[0] * v[0] + v[1] * v[1];
     let cross = a[0] * b[1] - a[1] * b[0];
     len2(a) <= 0.0 || len2(b) <= 0.0 || cross.abs() < 0.1 * (len2(a) * len2(b)).sqrt()
 }
 
 /// The angle between two vectors, 0 to 180 degrees.
-pub(super) fn between_deg(a: [f64; 2], b: [f64; 2]) -> f64 {
+pub(crate) fn between_deg(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs().to_degrees()
 }
 
-pub(super) fn rotated(v: [f64; 2], deg: f64) -> [f64; 2] {
+pub(crate) fn rotated(v: [f64; 2], deg: f64) -> [f64; 2] {
     let (s, c) = deg.to_radians().sin_cos();
     [c * v[0] - s * v[1], s * v[0] + c * v[1]]
 }
 
 /// A spacing in the image's units: nm when calibrated, pixels otherwise.
-pub(super) fn spacing_text(d_px: f64, info: &ImageInfo) -> String {
+pub(crate) fn spacing_text(d_px: f64, info: &ImageInfo) -> String {
     match info.nm_per_px() {
         Some(nm) => fmt_len(d_px * nm, "nm"),
         None => format!("{d_px:.2} px"),
@@ -184,20 +184,20 @@ pub(super) fn spacing_text(d_px: f64, info: &ImageInfo) -> String {
 }
 
 /// A spot's spacing and direction, by it on the FFT.
-pub(super) fn spacing_label(at: [f64; 2], d: f64, angle_deg: f64, info: &ImageInfo) -> Mark {
+pub(crate) fn spacing_label(at: [f64; 2], d: f64, angle_deg: f64, info: &ImageInfo) -> Mark {
     let text = format!("{}  {:.1}°", spacing_text(d, info), angle_deg);
     Mark::Label { at, text, size: 11.5, colour: Color32::WHITE, place: Place::UpRight { by: 12.0 }, frame: LabelBox { inset: [3.0, 1.0], grow: [6.0, 2.0], rounding: 3.0, shade: 160 } }
 }
 
 /// A lattice fitted to the FFT from a seed, as a basis, or why not.
-pub(super) fn fitted(map: &FftMap, seed: &Seed, order: i32) -> Result<[[f64; 2]; 2], String> {
+pub(crate) fn fitted(map: &FftMap, seed: &Seed, order: i32) -> Result<[[f64; 2]; 2], String> {
     let opts = FitOptions { max_order: order.max(2), min_ratio: 4.0, ..FitOptions::default() };
     fit_lattice(map, seed, &opts).map(|f| [f.g1, f.g2]).map_err(|e| e.reason)
 }
 
 /// A hexagon fitted from one spot `p`, taking in the other five at 60°: its basis, and why the
 /// fit failed if it did (a perfect hexagon is given then).
-pub(super) fn hexagon_from(map: &FftMap, p: [f64; 2]) -> ([[f64; 2]; 2], Option<String>) {
+pub(crate) fn hexagon_from(map: &FftMap, p: [f64; 2]) -> ([[f64; 2]; 2], Option<String>) {
     match fitted(map, &Seed::new(LatticeKind::Hexagonal, vec![p]), 1) {
         Ok(g) => (g, None),
         Err(e) => ([p, rotated(p, 60.0)], Some(e)),
@@ -207,7 +207,7 @@ pub(super) fn hexagon_from(map: &FftMap, p: [f64; 2]) -> ([[f64; 2]; 2], Option<
 /// The lattice two spots `a` and `b` make, from any two of its spots not in one line (01 and 11
 /// do as well as 01 and 10): its kind, the shortest basis fitted to the FFT, and why the fit
 /// failed if it did (the two spots' basis as it is is given then). `None` if they are in line.
-pub(super) fn lattice_from_pair(map: &FftMap, a: [f64; 2], b: [f64; 2]) -> Option<(LatticeKind, [[f64; 2]; 2], Option<String>)> {
+pub(crate) fn lattice_from_pair(map: &FftMap, a: [f64; 2], b: [f64; 2]) -> Option<(LatticeKind, [[f64; 2]; 2], Option<String>)> {
     let r = reduced(a, b)?;
     let kind = if (between_deg(r[0], r[1]) - 90.0).abs() < 8.0 { LatticeKind::Rectangular } else { kind_of_pair(r[0], r[1]) };
     Some(match fitted(map, &Seed::new(kind, vec![r[0], r[1]]), 1) {

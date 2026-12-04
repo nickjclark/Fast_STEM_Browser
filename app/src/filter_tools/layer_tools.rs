@@ -12,10 +12,10 @@ use fsb_engine::filters::{Filter, FilterError, ImageInfo, Params, Plane, Stop, T
 use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, Color32, Rect, RichText};
 
-use super::filter_ui;
-use super::rows::OpenLayer;
+use crate::graph::filter_ui;
+use crate::graph::rows::OpenLayer;
 use super::tool_plots;
-use super::Touched;
+use crate::graph::Touched;
 use crate::App;
 use crate::picture::compare::ViewMode;
 use crate::picture::fft_pane::{FftView, unit_of};
@@ -69,7 +69,7 @@ pub(crate) struct ShownData {
     mask: Option<(egui::TextureHandle, Arc<Vec<u8>>)>,
 }
 
-pub(super) struct DataJob {
+pub(crate) struct DataJob {
     key: DataKey,
     /// Stopped when what it depends on changes.
     work: Task<Option<MadeData>>,
@@ -104,7 +104,7 @@ pub(crate) struct LayerTools {
     /// Strain (GPA)'s reference area being drawn.
     pub(crate) gpa: super::gpa_ui::GpaUi,
     data: Option<Arc<ShownData>>,
-    pub(super) data_job: Option<DataJob>,
+    pub(crate) data_job: Option<DataJob>,
     /// `data` is for the layer as it is now.
     data_current: bool,
     /// The FFT filter's mask is hidden on the FFT.

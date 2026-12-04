@@ -749,7 +749,7 @@ impl LayerPanel {
 
     /// A row's input and, if it has been worked out at full size, its output. None if the row is
     /// switched off or its input isn't there yet.
-    pub(super) fn layer_planes(&self, src: &Arc<Source>, layer: u64) -> Option<(Plane, Option<Plane>)> {
+    pub(crate) fn layer_planes(&self, src: &Arc<Source>, layer: u64) -> Option<(Plane, Option<Plane>)> {
         let a = self.asking(src)?;
         let i = a.row(layer)?;
         let keys = self.engine.names_of(&a.graph, &a.files, Some(&a.file), &a.points[i..i + 2], src.id.2);

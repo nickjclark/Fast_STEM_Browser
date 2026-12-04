@@ -319,7 +319,7 @@ impl App {
         // What is on screen first.
         plain.sort_by_key(|w| (!wanted.contains(w), w.index()));
         plain.dedup();
-        let nm = crate::filters::nm_of(s);
+        let nm = crate::graph::nm_of(s);
         // A comparison's version with no pixels yet has no FFT: the original must not stand in.
         let sources = plain
             .into_iter()

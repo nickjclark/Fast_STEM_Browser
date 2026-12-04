@@ -5,12 +5,12 @@ use fsb_engine::filters::Value;
 use fsb_engine::filters::geometry::{HEIGHT, LEFT, TOP, WIDTH};
 use eframe::egui::{self, Pos2};
 
-use super::filter_ui::FilterUi;
-use super::Touched;
+use crate::graph::filter_ui::FilterUi;
+use crate::graph::Touched;
 use crate::App;
 use crate::tools::overlays::ImagePane;
 
-pub(super) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(App::crop_input), edit: Some("Edit rectangle"), ..FilterUi::NONE };
+pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(App::crop_input), edit: Some("Edit rectangle"), ..FilterUi::NONE };
 
 /// The rectangle between two points of an image `w` x `h`, out to whole pixels and kept inside
 /// it: left, top, width and height. `None` if it is less than two pixels either way.

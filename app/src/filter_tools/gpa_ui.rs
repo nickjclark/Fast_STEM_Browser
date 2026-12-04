@@ -22,10 +22,10 @@ use fsb_engine::filters::{Plane, Value};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, CLICK_RATIO, Frame, HIT, MapState, SnapMap, fitted, spacing_text};
-use super::filter_ui::FilterUi;
+use crate::graph::filter_ui::FilterUi;
 use crate::colours::contrast_colours;
-use super::rows::OpenLayer;
-use super::Touched;
+use crate::graph::rows::OpenLayer;
+use crate::graph::Touched;
 use crate::App;
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
@@ -61,7 +61,7 @@ pub(crate) struct GpaUi {
     /// The corners of the one being drawn, in image pixels.
     drawing: Option<([f64; 2], [f64; 2])>,
     /// The FFT of the layer's input, for snapping.
-    pub(super) fft: SnapMap,
+    pub(crate) fft: SnapMap,
     tool: Tool,
     /// + Spots or + Rectangle: the first spot, waiting for the second.
     first: Option<[f64; 2]>,
@@ -139,7 +139,7 @@ fn refit(map: &fsb_engine::lattice::FftMap, g: [[f64; 2]; 2]) -> Result<[[f64; 2
 }
 
 /// The window's extras for Strain (GPA).
-pub(super) const FILTER_UI: FilterUi = FilterUi {
+pub(crate) const FILTER_UI: FilterUi = FilterUi {
     id: "gpa",
     edit: Some("Edit spots"),
     every_frame: Some(App::gpa_follow),

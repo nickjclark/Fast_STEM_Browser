@@ -20,7 +20,7 @@ fn series_colour(p: &Pal, i: usize) -> Color32 {
 }
 
 /// A small image as RGBA, in grey.
-pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
+pub(crate) fn tile_rgba(t: &Tile) -> Vec<u8> {
     if let Some(c) = t.rgba.as_ref().filter(|c| c.len() == t.w * t.h * 4) {
         return c.clone();
     }
@@ -42,13 +42,13 @@ pub(super) fn tile_rgba(t: &Tile) -> Vec<u8> {
 }
 
 /// Side of the picture holding an FFT mask. The mask is smooth, so this is plenty.
-pub(super) const MASK_SIDE: usize = 512;
+pub(crate) const MASK_SIDE: usize = 512;
 /// How dark the part of the FFT the filter removes is drawn.
 const MASK_DARKEST: f64 = 0.72;
 
 /// The mask as RGBA, covering half a cycle per pixel either side of zero frequency: clear where
 /// the filter keeps everything, dark where it removes everything.
-pub(super) fn mask_rgba(mask: &FftMask) -> Vec<u8> {
+pub(crate) fn mask_rgba(mask: &FftMask) -> Vec<u8> {
     let centre = 0.5;
     let at = |i: usize| (i as f64 + 0.5) / MASK_SIDE as f64 - centre;
     let mut out = Vec::with_capacity(MASK_SIDE * MASK_SIDE * 4);
@@ -172,7 +172,7 @@ pub(crate) fn chart(ui: &mut egui::Ui, p: &Pal, c: &Chart) {
     }
 }
 
-pub(super) fn table(ui: &mut egui::Ui, p: &Pal, t: &Table) {
+pub(crate) fn table(ui: &mut egui::Ui, p: &Pal, t: &Table) {
     egui::Grid::new("tool table").striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
         for c in &t.columns {
             ui.label(RichText::new(c).size(11.0).color(p.text2));
@@ -190,7 +190,7 @@ pub(super) fn table(ui: &mut egui::Ui, p: &Pal, t: &Table) {
 /// A group of small images. Returns the number of components to keep if one was clicked.
 /// What a click on a tile asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TilePick {
+pub(crate) enum TilePick {
     /// Keep the components up to this one.
     Keep(usize),
     /// Leave this component out, or put it back.
@@ -200,7 +200,7 @@ pub(super) enum TilePick {
 impl TilePick {
     /// Change the settings as the pick asks: the number of components kept, or the list of
     /// components left out.
-    pub(super) fn apply(self, vals: &mut Params) {
+    pub(crate) fn apply(self, vals: &mut Params) {
         match self {
             TilePick::Keep(n) => vals[pca_layer::COMPONENTS_PARAM] = Value::Num(n as f64),
             TilePick::LeaveOut(n) => {
@@ -218,12 +218,12 @@ impl TilePick {
     }
 }
 
-pub(super) fn tile_group(ui: &mut egui::Ui, p: &Pal, g: &TileGroup, tex: &[egui::TextureHandle], kept: usize) -> Option<TilePick> {
+pub(crate) fn tile_group(ui: &mut egui::Ui, p: &Pal, g: &TileGroup, tex: &[egui::TextureHandle], kept: usize) -> Option<TilePick> {
     tile_group_sized(ui, p, g, tex, kept, 132.0)
 }
 
 /// As [`tile_group`], with tiles up to `largest` points across.
-pub(super) fn tile_group_sized(ui: &mut egui::Ui, p: &Pal, g: &TileGroup, tex: &[egui::TextureHandle], kept: usize, largest: f32) -> Option<TilePick> {
+pub(crate) fn tile_group_sized(ui: &mut egui::Ui, p: &Pal, g: &TileGroup, tex: &[egui::TextureHandle], kept: usize, largest: f32) -> Option<TilePick> {
     ui.label(RichText::new(&g.title).size(12.5).color(p.text));
     ui.add_space(3.0);
     let cols = g.columns.max(1);
@@ -268,13 +268,13 @@ pub(super) fn tile_group_sized(ui: &mut egui::Ui, p: &Pal, g: &TileGroup, tex: &
 
 /// Height of the component bar: the variance plot and the strip of components beside it. It
 /// fits the settings bar at its starting height, with the filter's name and the heading above.
-pub(super) const BAR_HEIGHT: f32 = 128.0;
+pub(crate) const BAR_HEIGHT: f32 = 128.0;
 /// The variance plot's width over its height.
 const PLOT_ASPECT: f32 = 1.3;
 
 /// What the component bar asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BarPick {
+pub(crate) enum BarPick {
     /// A tile clicked or right-clicked, or the handle dragged to keep this many.
     Tile(TilePick),
     /// A bar clicked: show this component (from 0) large, with its map.
@@ -283,7 +283,7 @@ pub(super) enum BarPick {
 
 /// What the component bar did this frame.
 #[derive(Default)]
-pub(super) struct BarOut {
+pub(crate) struct BarOut {
     pub pick: Option<BarPick>,
     /// The handle is being dragged.
     pub dragging: bool,
@@ -293,13 +293,13 @@ pub(super) struct BarOut {
 
 /// The number of components kept for a pointer at `x` on a plot of `n` bars from `left`, `bw`
 /// wide each: the nearest boundary between bars, at least one.
-pub(super) fn kept_at(x: f32, left: f32, bw: f32, n: usize) -> usize {
+pub(crate) fn kept_at(x: f32, left: f32, bw: f32, n: usize) -> usize {
     (((x - left) / bw).round().max(1.0) as usize).min(n.max(1))
 }
 
 /// How far the strip of components is scrolled so that the boundary after `kept` tiles sits in
 /// its middle, within what the strip can scroll.
-pub(super) fn strip_offset(kept: usize, count: usize, tile: f32, width: f32) -> f32 {
+pub(crate) fn strip_offset(kept: usize, count: usize, tile: f32, width: f32) -> f32 {
     let step = tile + TILE_GAP;
     let total = count as f32 * step - TILE_GAP;
     let boundary = kept as f32 * step - TILE_GAP / 2.0;
@@ -311,7 +311,7 @@ pub(super) fn strip_offset(kept: usize, count: usize, tile: f32, width: f32) -> 
 /// between kept and left out stays in view. Drag on the plot to move the handle; click a bar to
 /// show that component; click a component to keep up to it, right-click to leave it out.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn component_bar(ui: &mut egui::Ui, p: &Pal, scree: &[f64], kept: usize, suggested: usize, g: Option<&TileGroup>, tex: &[egui::TextureHandle], rects: &mut Vec<(String, Rect)>) -> BarOut {
+pub(crate) fn component_bar(ui: &mut egui::Ui, p: &Pal, scree: &[f64], kept: usize, suggested: usize, g: Option<&TileGroup>, tex: &[egui::TextureHandle], rects: &mut Vec<(String, Rect)>) -> BarOut {
     let mut out = BarOut::default();
     let n = scree.len();
     if n == 0 {
