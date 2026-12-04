@@ -257,6 +257,12 @@ pub trait BoxDef: Send + Sync {
     fn runs(&self, _v: &Params) -> Runs {
         Runs::WithRequest
     }
+    /// The places of settings that only change how a result it has kept is read out, for a box
+    /// that runs on Run: changing one makes it hand over its outputs again at once, from what it
+    /// kept, with no Run. Every other setting changes the work, and its result waits for Run.
+    fn readout_settings(&self, _v: &Params) -> &'static [usize] {
+        &[]
+    }
     /// With these settings it can't work from a reduced image.
     fn full_only(&self, _v: &Params) -> bool {
         false

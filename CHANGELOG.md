@@ -4,6 +4,7 @@ What changes for the user in each version. The newest is at the top.
 
 ## Unreleased
 
+- On a 4D scan's or spectrum image's PCA or NMF box, ticking **Rebuild from** or changing how many components it uses gives the new Rebuilt output at once, from the components already found, with no Run; a change to Components, Region or anything else that changes the work still waits for Run.
 - Strain's **Max shear** output is shown in the same colours as the Maps view (lightness the size of the shear, hue its direction) with their key in the corner of the picture, and Save and Copy image give that colour picture. File > Save's Each output, a Save box and Batch write Max shear as its size in %, a number for each pixel, as before.
 - A new box, **Background** (Add › Spectrum), takes a power-law background off a spectrum image: the power law is fitted at every pixel to the window **From** to **To** and taken off from there upwards, with the channels below the window zero. Choose an **Element** and an **Edge** (onsets from exspy's table) and an Auto window ends 5 eV before the edge's onset. With the box selected, the spectrum shows the window and the edge's onset.
 - Copy all panels draws an Overlay's picture in its colours, and the label over a picture that starts at an Overlay or a Mix names that box, not **Original**.

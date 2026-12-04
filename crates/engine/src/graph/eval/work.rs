@@ -282,7 +282,7 @@ fn sync_runs(sh: &Shared, req: &Req) {
 
 /// Start a box that runs on Run: work out what is wired into it at full size, then run it on a
 /// thread of its own.
-fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result<(), Cancelled> {
+fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop, again: bool) -> Result<(), Cancelled> {
     let Some((node, def)) = req.boxed(id) else {
         // A file: what it was reading and was stopped or failed is read again.
         sh.kept.restart_reads(id);
@@ -338,6 +338,8 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
         jobs.insert(id, RunJob {
             home,
             key,
+            read: readout_hash(node, def),
+            again,
             stop: flag.clone(),
             running: true,
             queued: true,
@@ -418,6 +420,37 @@ fn start_run(sh: &Arc<Shared>, req: &Arc<Req>, id: BoxId, stop: &Stop) -> Result
             (sh2.wake)();
         })
         .unwrap();
+    Ok(())
+}
+
+/// A box that runs on Run whose settings for how its result is read out have changed since its
+/// last run is started again, to hand over its outputs from what it kept.
+fn ensure_read(sh: &Arc<Shared>, req: &Arc<Req>, stop: &Stop) -> Result<(), Cancelled> {
+    let runs = sh.kept.ran();
+    let mut asked: Vec<(usize, Vec<OutRef>)> = req.pictures.iter().map(|p| (p.frame, Plan::of(req, p).all)).collect();
+    for (o, frame) in sh.small_wanted() {
+        let mut behind = Vec::new();
+        req.behind(&o, &mut behind);
+        asked.push((frame, behind));
+    }
+    let mut again: Vec<BoxId> = Vec::new();
+    for (frame, outs) in &asked {
+        let mut walk = Walk::new(&sh.kept, req, *frame, Level::Full, stop, &runs, outs);
+        for (node, def, _) in walk.boxes(outs) {
+            if !node.on || readout_places(node, def).is_empty() || again.contains(&node.id) || !matches!(req.kind(node.id), Frames::Each | Frames::Series { all_at_once: true }) {
+                continue;
+            }
+            let key = walk.names.base(node, def, Level::Full);
+            let stale = sh.kept.jobs.lock().unwrap().get(&node.id).is_some_and(|j| j.key == key && !j.running && !j.latest.is_empty() && j.read != readout_hash(node, def));
+            if stale {
+                again.push(node.id);
+            }
+        }
+        stop.check()?;
+    }
+    for id in again {
+        start_run(sh, req, id, stop, true)?;
+    }
     Ok(())
 }
 
@@ -736,7 +769,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
     sh.kept.sweep_bg(req);
     sh.kept.sweep(req);
     for (n, id) in starts.iter().enumerate() {
-        if start_run(sh, req, *id, &stop).is_err() {
+        if start_run(sh, req, *id, &stop, false).is_err() {
             // Overtaken by a newer request: start it from that one.
             let mut st = sh.m.lock().unwrap();
             st.start.extend_from_slice(&starts[n..]);
@@ -744,6 +777,7 @@ pub(super) fn run(sh: &Arc<Shared>, req: &Arc<Req>, gen_id: u64, starts: Vec<Box
             return Err(Cancelled);
         }
     }
+    ensure_read(sh, req, &stop)?;
     ensure_bg(sh, req, &stop)?;
     let runs = sh.kept.ran();
     let plans: Vec<Plan> = req.pictures.iter().map(|p| Plan::of(req, p)).collect();
