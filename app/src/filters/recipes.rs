@@ -467,7 +467,7 @@ impl LayerPanel {
     }
 
     /// The list on screen as layers ([`Graph::list`]): what undo, Keep filters and a saved list
-    /// carry, and what [`LayerPanel::replace_list`] makes boxes of again. Empty if it has no list.
+    /// carry, and what is made into boxes again. Empty if it has no list.
     pub(crate) fn as_layers(&self, k: (u64, usize)) -> Vec<Layer> {
         self.end(k).map_or_else(Vec::new, |(r, end)| r.graph().list(end))
     }
@@ -1075,22 +1075,12 @@ impl LayerPanel {
     /// Removes every row of a channel's list. Only the scripted checks do, so far.
     #[cfg_attr(not(any(test, feature = "dev")), allow(dead_code))]
     pub(crate) fn clear_rows(&mut self, k: (u64, usize)) {
-        self.replace_list(k, Vec::new());
-    }
-
-    /// Puts `layers` in the place of a channel's whole list: its boxes go, and the layers become
-    /// a new line of boxes with the layers' numbers.
-    pub(crate) fn replace_list(&mut self, k: (u64, usize), layers: Vec<Layer>) {
         self.change_list(k, |r, channel, _| {
             let Some(end) = r.end_of(channel) else { return };
-            // A box still there stays as open as it was.
-            let sizes: Vec<(BoxId, u8)> = r.graph().route(end).rows.iter().filter_map(|row| Some((row.node, r.graph().node(row.node)?.size))).collect();
             for row in r.graph().route(end).rows {
                 r.remove(row.node);
             }
-            let end = r.edit(|g| g.add_chain(channel.clone(), &layers));
-            r.arrange(|g| sizes.iter().for_each(|(id, size)| g.set_size(*id, *size)));
-            r.set_end(channel.clone(), end);
+            r.set_end(channel.clone(), channel.clone());
         });
     }
 }
@@ -1104,6 +1094,20 @@ mod tests {
 
     fn panel() -> LayerPanel {
         LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default())
+    }
+
+    /// Puts `layers` in the place of a channel's whole list, keeping how open each box was.
+    fn replace_list(p: &mut LayerPanel, k: (u64, usize), layers: Vec<Layer>) {
+        p.change_list(k, |r, channel, _| {
+            let Some(end) = r.end_of(channel) else { return };
+            let sizes: Vec<(BoxId, u8)> = r.graph().route(end).rows.iter().filter_map(|row| Some((row.node, r.graph().node(row.node)?.size))).collect();
+            for row in r.graph().route(end).rows {
+                r.remove(row.node);
+            }
+            let end = r.edit(|g| g.add_chain(channel.clone(), &layers));
+            r.arrange(|g| sizes.iter().for_each(|(id, size)| g.set_size(*id, *size)));
+            r.set_end(channel.clone(), end);
+        });
     }
 
     fn layer(p: &LayerPanel, id: &str) -> Layer {
@@ -1172,7 +1176,7 @@ mod tests {
         let k = (1, 0);
         assert!(!p.has_list(k) && p.rows(k).is_empty());
         let layers = seven(&p);
-        p.replace_list(k, layers.clone());
+        replace_list(&mut p, k, layers.clone());
         check(&p, k, &layers, "put in whole");
         // Each "With" is a wire: to Gaussian's box, to the file's, to Median's, and none.
         let from: Vec<Option<u64>> = [2, 4, 5, 6].iter().map(|i| second_from(&p, k, layers[*i].id)).collect();
@@ -1245,7 +1249,8 @@ mod tests {
         use fsb_engine::n2v::filter::{Model, Noise2Void};
         let mut p = panel();
         let k = (1, 0);
-        p.replace_list(k, vec![layer(&p, "gaussian"), layer(&p, "noise2void"), layer(&p, "median")]);
+        let ls = vec![layer(&p, "gaussian"), layer(&p, "noise2void"), layer(&p, "median")];
+        replace_list(&mut p, k, ls);
         let id = p.as_layers(k)[1].id;
         p.move_box(1, id, [30.0, 40.0]);
         let flips = Value::Choice(1);
@@ -1279,15 +1284,16 @@ mod tests {
         let mut p = panel();
         let (a, b) = ((1, 0), (1, 1));
         let first = vec![layer(&p, "gaussian"), layer(&p, "median")];
-        p.replace_list(a, first.clone());
-        p.replace_list(b, vec![layer(&p, "gaussian")]);
+        replace_list(&mut p, a, first.clone());
+        let ls = vec![layer(&p, "gaussian")];
+        replace_list(&mut p, b, ls);
         for (i, id) in p.places(1).iter().map(|(id, _)| *id).collect::<Vec<_>>().into_iter().enumerate() {
             p.move_box(1, id, [10.0 * i as f32, 7.0]);
         }
         let mut placed = p.places(1);
         placed.sort_by_key(|(id, _)| *id);
         // The line is set again: its boxes keep their numbers, and every place comes back.
-        p.replace_list(a, first.clone());
+        replace_list(&mut p, a, first.clone());
         assert_eq!(p.as_layers(a).iter().map(|l| l.id).collect::<Vec<_>>(), first.iter().map(|l| l.id).collect::<Vec<_>>());
         p.set_places(1, &placed);
         let mut back = p.places(1);
@@ -1300,7 +1306,7 @@ mod tests {
         let mut p = panel();
         let k = (7, 0);
         let layers = seven(&p);
-        p.replace_list(k, layers.clone());
+        replace_list(&mut p, k, layers.clone());
         let ids: Vec<u64> = layers.iter().map(|l| l.id).collect();
         let (gaussian, median, blend, pca) = (ids[0], ids[1], ids[2], ids[5]);
         // A lower row switched off, a row put in below, rows moved: each wire stays where it was.
@@ -1329,7 +1335,8 @@ mod tests {
     fn a_strain_row_leaves_by_the_map_chosen_and_an_old_row_by_the_default() {
         let mut p = panel();
         let k = (3, 0);
-        p.replace_list(k, vec![layer(&p, "gpa"), layer(&p, "median")]);
+        let ls = vec![layer(&p, "gpa"), layer(&p, "median")];
+        replace_list(&mut p, k, ls);
         let strain_id = p.rows(k)[0].id;
         let next = BoxId(p.rows(k)[1].id);
         let wired = |p: &LayerPanel| {
@@ -1359,7 +1366,8 @@ mod tests {
     fn a_row_with_a_choice_of_outputs_leaves_by_the_one_chosen() {
         let mut p = panel();
         let k = (3, 0);
-        p.replace_list(k, vec![layer(&p, "gaussian"), layer(&p, "median")]);
+        let ls = vec![layer(&p, "gaussian"), layer(&p, "median")];
+        replace_list(&mut p, k, ls);
         let mut lattice = layer(&p, "bragg");
         lattice.params[bragg::OBJECTS] = bragg::to_value(&[bragg::Object::lattice(LatticeKind::Rectangular, [[0.1, 0.0], [0.0, 0.125]], 1, true)]);
         let bragg_id = lattice.id;
@@ -1384,7 +1392,7 @@ mod tests {
         let mut p = panel();
         p.know_channels(1, &["HAADF".to_string(), "BF".to_string(), "BF".to_string()]);
         let (a, b) = (seven(&p), vec![layer(&p, "sobel"), layer_with(&p, "blend", "With", Value::Choice(0))]);
-        p.replace_list((1, 0), a.clone());
+        replace_list(&mut p, (1, 0), a.clone());
         for l in &b {
             p.add_row((1, 2), l.clone());
         }
@@ -1843,7 +1851,7 @@ mod tests {
     fn the_face_drawn_is_the_switch_or_a_graph_and_a_graph_is_marked() {
         let mut j = Joined::new();
         let lines = seven(&j.p);
-        j.p.replace_list((2, 0), lines);
+        replace_list(&mut j.p, (2, 0), lines);
         let p = &mut j.p;
         // File 1 is a graph (a Maths box joins its channels), file 2 is lines.
         assert!(p.graph_shown(1) && !p.graph_shown(2) && !p.graph_shown(3));
