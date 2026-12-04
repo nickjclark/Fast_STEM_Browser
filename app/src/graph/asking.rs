@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use fsb_engine::graph::{self, Absent, Asked, BoxId, Curves, Data, DataKind, Feed, FileId, Files, Graph, Image, InRef, Node, OnDisk, OnScreen, OutRef, OutputDef, Picture, REMOVED, Request, Results, Shape, Shown, What};
+use fsb_engine::graph::{self, Absent, Asked, BoxId, Curves, Data, DataKind, Feed, FileId, Files, Graph, Image, InRef, Node, OnDisk, OnScreen, OutRef, OutputDef, Picture, REMOVED, Recipe, Request, Results, Shape, Shown, What};
 use fsb_engine::contrast::display_stats;
 use fsb_engine::filters::video::VideoJob;
 use fsb_engine::filters::{ImageInfo, Plane};
@@ -39,12 +39,8 @@ pub(crate) struct Source {
 /// What is asked about the image on screen. Made again when the file's recipe or the image
 /// changes; the graph is copied only when the recipe has changed.
 pub(super) struct Asking {
-    /// The recipe's stamp, the image and how many channel keys its file had when this was made.
-    stamp: u64,
-    src: Arc<Source>,
-    keys: usize,
-    /// The file's other channels the window held ([`LayerPanel::siblings`]).
-    siblings: Vec<Arc<Source>>,
+    /// What this was made from: it is made again when any of it changes.
+    of: AskedOf,
     /// The file's own graph, as the recipe has it.
     base: Arc<Graph>,
     /// The graph the engine is sent: the file's own, and when the picture is of a scan or a
@@ -56,10 +52,6 @@ pub(super) struct Asking {
     pub(super) view_out: Option<OutRef>,
     pub(super) files: Arc<dyn Files>,
     pub(super) file: FileId,
-    /// What was known of the graph's second files when this was made ([`super::second::Seconds`]).
-    seconds: u64,
-    /// The count of the live detector's changes when this was made ([`LayerPanel::view_dets`]).
-    view_set: u64,
     /// The image after each switched-on row of the list on screen, where it starts first.
     pub(super) points: Vec<OutRef>,
     /// The file's own image of the channel on screen: the file box's output of that channel.
@@ -82,10 +74,44 @@ pub(super) struct Asking {
     shapes: OnceCell<Arc<Vec<(OutRef, OutputDef, Shape)>>>,
     /// See [`Asking::viewer`]. Worked out when first needed.
     viewer: OnceCell<Viewer>,
-    /// The box whose tool is out beside the picture ([`LayerPanel::edit`]).
+}
+
+/// Everything an [`Asking`] is made from besides the recipe's graph, which the stamp stands for:
+/// when any of it changes, the asking is made again. Made in one place, [`LayerPanel::asked_of`],
+/// and compared field by field in `eq`, which names every field: a field added here has to be
+/// made and compared too, or the program does not build.
+pub(super) struct AskedOf {
+    /// The recipe's stamp.
+    stamp: u64,
+    /// The image.
+    src: Arc<Source>,
+    /// How many channel keys its file had.
+    keys: usize,
+    /// The file's other channels the window held ([`super::link::Link::siblings`]).
+    siblings: Vec<Arc<Source>>,
+    /// What was known of the graph's second files ([`super::second::Seconds`]).
+    seconds: u64,
+    /// The count of the live detector's changes ([`super::book::Book::view_dets`]).
+    view_set: u64,
+    /// The box whose tool is out beside the picture ([`super::pick::Pick::edit`]).
     edit: Option<u64>,
-    /// The box that finds components and the one of them shown ([`LayerPanel::comp`]).
+    /// The box that finds components and the one of them shown ([`super::pick::Pick::comp`]).
     comp: (BoxId, usize),
+}
+
+impl PartialEq for AskedOf {
+    fn eq(&self, o: &Self) -> bool {
+        let AskedOf { stamp, src, keys, siblings, seconds, view_set, edit, comp } = self;
+        *stamp == o.stamp
+            && Arc::ptr_eq(src, &o.src)
+            && *keys == o.keys
+            && siblings.len() == o.siblings.len()
+            && siblings.iter().zip(&o.siblings).all(|(x, y)| Arc::ptr_eq(x, y))
+            && *seconds == o.seconds
+            && *view_set == o.view_set
+            && *edit == o.edit
+            && *comp == o.comp
+    }
 }
 
 /// The components of the box that is the 4D view's tool: where its maps and patterns are, how
@@ -144,7 +170,7 @@ impl Asking {
         if let Some(d) = self.viewer().data() {
             return Some(d.clone());
         }
-        let from = self.input_of(self.edit?)?;
+        let from = self.input_of(self.of.edit?)?;
         self.shapes().iter().any(|s| s.0 == from && matches!(s.1.kind, graph::DataKind::FourD | graph::DataKind::SpectrumImage)).then_some(from)
     }
 
@@ -160,7 +186,7 @@ impl Asking {
         let (maps, patterns) = def.components()?;
         let (maps, patterns) = (OutRef { node: tool, output: maps.to_string() }, OutRef { node: tool, output: patterns.to_string() });
         let count = self.shapes().iter().find(|s| s.0 == maps).and_then(|s| if let Shape::Image { frames, .. } = &s.2 { Some(*frames) } else { None })?;
-        let frame = if self.comp.0 == tool { self.comp.1 } else { 0 }.min(count.saturating_sub(1));
+        let frame = if self.of.comp.0 == tool { self.of.comp.1 } else { 0 }.min(count.saturating_sub(1));
         Some(Comps { tool, maps, patterns, count, frame })
     }
 
@@ -177,7 +203,7 @@ impl Asking {
         // The picture shows the component picked when it is a series of them.
         let comps = self.comps();
         let lead = self.lead();
-        let frame = comps.as_ref().filter(|c| *lead == c.maps || *lead == c.patterns).map_or(self.src.id.2, |c| c.frame);
+        let frame = comps.as_ref().filter(|c| *lead == c.maps || *lead == c.patterns).map_or(self.of.src.id.2, |c| c.frame);
         let mut pictures = vec![Picture { asks, frame, on_screen }];
         if let Some(data) = self.view_data() {
             pictures.push(Picture { asks: vec![Asked::Output(data.clone())], frame: 0, on_screen: None });
@@ -199,7 +225,7 @@ impl Asking {
 
     /// The outputs of the graph with what each will be, `end` among them shown.
     pub(super) fn shows(&self, end: Option<OutRef>) -> Shows {
-        Shows::new((self.src.id.0, self.src.id.1), self.own.clone(), end, self.graph.clone(), self.shapes())
+        Shows::new((self.of.src.id.0, self.of.src.id.1), self.own.clone(), end, self.graph.clone(), self.shapes())
     }
 
     /// The whole image an output will be, at full size ([`Shows::info_of`]).
@@ -533,6 +559,11 @@ fn tell_channels(disk: &mut OnDisk, file: &FileId, keys: &[String], extras: &[(O
 
 impl LayerPanel {
 
+    /// What an asking about this image is made from now, besides the recipe's graph.
+    fn asked_of(&self, r: &Recipe, src: &Arc<Source>, keys: usize) -> AskedOf {
+        AskedOf { stamp: r.stamp(), src: src.clone(), keys, siblings: self.link.siblings.clone(), seconds: self.book.seconds.version, view_set: self.book.view_set, edit: self.pick.edit, comp: self.pick.comp }
+    }
+
     /// What to ask about this image, or None if its channel has no list.
     pub(super) fn asking(&self, src: &Arc<Source>) -> Option<Arc<Asking>> {
         let k = (src.id.0, src.id.1);
@@ -542,7 +573,8 @@ impl LayerPanel {
         // The Original row selected on a list that starts at a box, a scan or a spectrum image
         // asks for that start.
         let start_selected = |apart: bool, data: bool| self.pick.original && (apart || data);
-        if let Some(a) = last.as_ref().filter(|a| a.edit == self.pick.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.comp == self.pick.comp && a.seconds == self.book.seconds.version && a.view_set == self.book.view_set && a.siblings.len() == self.link.siblings.len() && a.siblings.iter().zip(&self.link.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart, a.start_data)) {
+        let of = self.asked_of(r, src, keys.len());
+        if let Some(a) = last.as_ref().filter(|a| a.of == of && a.lead_start == start_selected(a.start_apart, a.start_data)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -550,7 +582,7 @@ impl LayerPanel {
         let has_start = self.end(k).is_some_and(|(r, end)| r.graph().route(end).start.is_some());
         let start_apart = has_start && points[0] != own;
         // The graph is copied when the recipe has changed, not when only the image has.
-        let base = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.base.clone());
+        let base = last.filter(|a| a.of.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.base.clone());
         // A convergence angle typed for the scan makes everything from it afresh, as a pixel size set
         // by hand does for an image: the file is not read again.
         let typed = self.book.convergence.get(&src.path).copied();
@@ -571,7 +603,7 @@ impl LayerPanel {
             Some(kind) => self.with_view(k.0, &base, lead, kind, &*files, &file),
             None => (base.clone(), None),
         };
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.link.siblings.clone(), base, graph, view_out, files, file, seconds: self.book.seconds.version, view_set: self.book.view_set, points, own, start_apart, lead_start, start_data, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.pick.edit, comp: self.pick.comp });
+        let a = Arc::new(Asking { of, base, graph, view_out, files, file, points, own, start_apart, lead_start, start_data, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new() });
         *self.link.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
@@ -656,7 +688,7 @@ impl LayerPanel {
             self.stop_small();
             return;
         }
-        self.link.small_for = Some((a.src.id.0, a.src.version));
+        self.link.small_for = Some((a.of.src.id.0, a.of.src.version));
         self.engine.submit_small(fsb_engine::graph::SmallRequest { graph: a.graph.clone(), files: a.files.clone(), following: Some(a.file.clone()), small });
     }
 
@@ -685,21 +717,21 @@ impl LayerPanel {
     /// one on screen). All of them, in view or not, so that panning changes nothing asked. Places
     /// and sizes are the recipe's as it is now, which `Asking` does not follow.
     pub(super) fn small_wanted(&self, a: &Asking) -> Vec<(OutRef, usize, u32)> {
-        let Some(g) = self.book.recipes.get(&a.src.id.0).map(|r| r.graph()) else { return Vec::new() };
+        let Some(g) = self.book.recipes.get(&a.of.src.id.0).map(|r| r.graph()) else { return Vec::new() };
         let shapes = a.shapes();
         let mut wanted = Vec::new();
         for n in g.nodes().iter().filter(|n| n.size != 0) {
             let outs: Vec<OutRef> = if matches!(n.what, What::File(_)) {
                 // A scan or a spectrum image has no small picture: the box that reads it has.
-                let mut wired: Vec<OutRef> = shapes.iter().map(|s| &s.0).filter(|o| o.node == n.id && o.output != REMOVED && !self.is_extra(a.src.id.0, o) && g.wires().iter().any(|w| w.from == **o)).cloned().collect();
-                if a.own.node == n.id && !wired.contains(&a.own) && !self.is_extra(a.src.id.0, &a.own) {
+                let mut wired: Vec<OutRef> = shapes.iter().map(|s| &s.0).filter(|o| o.node == n.id && o.output != REMOVED && !self.is_extra(a.of.src.id.0, o) && g.wires().iter().any(|w| w.from == **o)).cloned().collect();
+                if a.own.node == n.id && !wired.contains(&a.own) && !self.is_extra(a.of.src.id.0, &a.own) {
                     wired.push(a.own.clone());
                 }
                 wired
             } else {
                 super::graph_face::leaves_by(g, &shapes, n.id).into_iter().collect()
             };
-            wanted.extend(outs.into_iter().map(|o| (o, a.src.id.2, SMALL_PX)));
+            wanted.extend(outs.into_iter().map(|o| (o, a.of.src.id.2, SMALL_PX)));
         }
         // What is wired into an opened box with a range for each wire (a Mix) has a histogram, so
         // a small picture even where its own box is drawn as a title only.
@@ -708,7 +740,7 @@ impl LayerPanel {
             for input in def.inputs().iter().filter(|i| !i.per_wire.is_empty()) {
                 for w in g.wires_into(fsb_engine::graph::InRef { node: n.id, input: input.key }) {
                     if !wanted.iter().any(|x| x.0 == w.from) {
-                        wanted.push((w.from.clone(), a.src.id.2, SMALL_PX));
+                        wanted.push((w.from.clone(), a.of.src.id.2, SMALL_PX));
                     }
                 }
             }
