@@ -249,6 +249,22 @@ pub(super) struct Ran {
 pub(super) const BG_FAILED: u64 = u64::MAX - 2;
 pub(super) const BG_ENDED: u64 = u64::MAX - 1;
 
+/// The places of the settings of a box that runs on Run that only change how its result is read out.
+pub(super) fn readout_places(node: &Node, def: &Arc<dyn BoxDef>) -> &'static [usize] {
+    if def.runs(&node.v) == Runs::OnRun { def.readout_settings(&node.v) } else { &[] }
+}
+
+/// A number for those settings as they stand.
+pub(super) fn readout_hash(node: &Node, def: &Arc<dyn BoxDef>) -> u64 {
+    let mut s = DefaultHasher::new();
+    for i in readout_places(node, def) {
+        if let Some(x) = node.v.get(*i) {
+            x.hash_into(&mut s);
+        }
+    }
+    s.finish()
+}
+
 pub(super) fn snapshot(jobs: &HashMap<BoxId, RunJob>) -> HashMap<BoxId, Ran> {
     jobs.iter().filter(|(_, j)| !j.latest.is_empty()).map(|(id, j)| (*id, Ran { key: j.key, revision: j.revision, complete: j.complete, stand: 0, failed: false, running: j.running })).collect()
 }
@@ -350,7 +366,7 @@ impl<'a> Names<'a> {
             (_, _, Some(f)) => self.bg_revision(node, def, f),
             (_, _, None) => 0,
         };
-        h((k, node.id.0, revision))
+        h((k, node.id.0, revision, readout_hash(node, def)))
     }
 
     /// The number of the result a box that runs in the background answers with for its name now:
@@ -373,7 +389,8 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// A box's name without its output or its run: its kind, settings and what is wired in.
+    /// A box's name without its output or its run: its kind, settings and what is wired in. A box
+    /// that runs on Run leaves out the settings that only change how its result is read out.
     pub(super) fn base(&mut self, node: &Node, def: &Arc<dyn BoxDef>, lv: Level) -> u64 {
         self.base_at(node, def, lv, Some(self.frame))
     }
@@ -385,7 +402,17 @@ impl<'a> Names<'a> {
         }
         let mut s = DefaultHasher::new();
         (def.id(), def.state_key(), def.quick_differs() && lv != Level::Full).hash(&mut s);
-        hash_params(&node.v, &mut s);
+        let apart = readout_places(node, def);
+        if apart.is_empty() {
+            hash_params(&node.v, &mut s);
+        } else {
+            node.v.len().hash(&mut s);
+            for (i, x) in node.v.iter().enumerate() {
+                if !apart.contains(&i) {
+                    x.hash_into(&mut s);
+                }
+            }
+        }
         for input in def.inputs() {
             let wires = self.req.graph.wires_into(InRef { node: node.id, input: input.key });
             (input.key, wires.len()).hash(&mut s);

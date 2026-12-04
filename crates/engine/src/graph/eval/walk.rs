@@ -10,6 +10,11 @@ pub(super) fn run_matches(req: &Req, id: BoxId, j: &RunJob, runs: &HashMap<BoxId
     node.on && def.runs(&node.v) == Runs::OnRun && Names::new(req, req.frame_of(id), Some(runs)).base(node, def, Level::Full) == j.key
 }
 
+/// The run of a box that runs on Run is making its outputs again for settings of how its result is read out, or has outputs made before them.
+fn being_read(j: &RunJob, node: &Node, def: &Arc<dyn BoxDef>) -> bool {
+    if j.latest.is_empty() { j.again && j.running } else { j.read != readout_hash(node, def) }
+}
+
 /// What a box that runs in the background answers with.
 pub(super) enum BgAnswer {
     /// Results by output, their number, and whether they are the finished ones for the name.
@@ -374,6 +379,9 @@ impl<'a> Walk<'a> {
         let key = self.names.base(node, def, Level::Full);
         let (latest, revision) = {
             let jobs = self.sh.jobs.lock().unwrap();
+            if jobs.get(&node.id).is_some_and(|j| j.key == key && being_read(j, node, def)) {
+                return Ok(Err(Miss::Absent(Absent::Working)));
+            }
             let job = jobs.get(&node.id).filter(|j| j.key == key && !j.latest.is_empty());
             (job.and_then(|j| j.latest.iter().find(|l| l.0 == o.output).map(|l| l.1.clone())), job.map_or(0, |j| j.revision))
         };
@@ -579,6 +587,9 @@ impl<'a> Walk<'a> {
         let key = self.names.base(node, def, Level::Full);
         let (latest, revision) = {
             let jobs = self.sh.jobs.lock().unwrap();
+            if jobs.get(&node.id).is_some_and(|j| j.key == key && being_read(j, node, def)) {
+                return Ok(Err(Miss::Absent(Absent::Working)));
+            }
             let job = jobs.get(&node.id).filter(|j| j.key == key && !j.latest.is_empty());
             (job.and_then(|j| j.latest.iter().find(|l| l.0 == o.output).map(|l| l.1.clone())), job.map_or(0, |j| j.revision))
         };

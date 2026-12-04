@@ -132,6 +132,10 @@ pub(super) struct RunJob {
     /// The box's name without its run when it was started ([`Names::base`]): its settings and
     /// what was wired into it.
     pub(super) key: u64,
+    /// The box's settings that only change how its result is read out, as they were when it started ([`readout_hash`]).
+    pub(super) read: u64,
+    /// Started again for those settings, from what the box kept: until it hands something over, its outputs are being made.
+    pub(super) again: bool,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) running: bool,
     /// Waiting for its turn: not started yet.

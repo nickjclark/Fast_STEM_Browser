@@ -228,6 +228,10 @@ impl BoxDef for SpectrumReduce {
     fn runs(&self, _: &Params) -> Runs {
         Runs::OnRun
     }
+    /// The rebuilt spectrum image is made from the components kept.
+    fn readout_settings(&self, _: &Params) -> &'static [usize] {
+        &[Self::REBUILD, Self::REBUILD_FROM]
+    }
     fn components(&self) -> Option<(&'static str, &'static str)> {
         Some((Self::MAPS, Self::SPECTRA))
     }
