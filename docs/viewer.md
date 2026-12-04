@@ -609,7 +609,7 @@ not the picture's, brings its pattern and detector beside the picture of the box
     there. Full-size results on a Mac run on the processor.
   - **Rebuild from** with **First components** puts the data rebuilt from that many components
     (PCA: the mean pattern plus them; NMF: their sum) on the **Rebuilt** output: a detector, centre
-    of mass or SSB box after it works on that. Run again after changing it.
+    of mass or SSB box after it works on that. Changing either shows the new result at once, without Run.
 - **SSB** (single side-band ptychography) makes the **Phase** image (about half a second
   for a 17 GB scan), in the background while its box is shown. **Guess** works out the
   probe's defocus, two-fold and three-fold astigmatism and spherical aberration from the data
