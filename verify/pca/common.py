@@ -14,7 +14,7 @@ OUT = Path(tempfile.gettempdir()) / "pca_core_out"
 OUT.mkdir(parents=True, exist_ok=True)
 PROJECTS = Path(__file__).resolve().parents[3]
 PATCH_SRC = PROJECTS / "Patch_PCA_denoise" / "src"
-TOOL = Path(os.environ.get("CARGO_TARGET_DIR", r"C:\STEM Viewer\build")) / "release" / "pca_tool.exe"
+TOOL = Path(os.environ.get("CARGO_TARGET_DIR", r"C:\STEM Viewer\build")) / "release" / "fsb_devtools.exe"
 
 
 def is_online_only(path) -> bool:
@@ -29,7 +29,7 @@ def require_local(path):
 
 
 def tool(*args):
-    r = subprocess.run([str(TOOL), *map(str, args)], capture_output=True, text=True)
+    r = subprocess.run([str(TOOL), "pca_tool", *map(str, args)], capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit(f"pca_tool failed: {r.stderr[-1500:]}")
     return [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")]

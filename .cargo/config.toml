@@ -1,0 +1,5 @@
+# Windows: link with rust-lld, which comes with Rust, rather than Microsoft's linker: a rebuild
+# after a change takes about half the time. Set as a flag so that scripts/build_share.ps1, which
+# sets its own flags, still makes the program people download with Microsoft's linker.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Clinker=rust-lld"]

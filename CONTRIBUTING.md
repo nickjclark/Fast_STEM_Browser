@@ -180,13 +180,13 @@ result only from the cache, or one that only passed its input through (a slow la
 run); one drawn sooner after it was first asked for than it took to work out, or under 1 ms after
 letting go; moments out of order; an FFT pane that never showed it.
 
-The timing programs, and the programs that check the engine on real files, are in
-`crates/devtools/src/bin/`, one per file; each says how to run it at the top. They are left out
-of `cargo build` and `cargo test`; build one with
-`cargo run --release -p fsb_devtools --bin <name> -- <arguments>`. On
-Windows the viewer gets its memory from mimalloc: a timing program measures what the viewer does
-only if it does too, with the lines marked "Memory from mimalloc" in `layers_bench.rs`
-(the allocator, and `fsb_engine::tune_memory()` first in `main`).
+The timing runs, and the checks of the engine on real files, are tools of one program,
+`fsb_devtools`, whose first argument names the tool; each tool is a file in
+`crates/devtools/src/tools/` that says how to run it at the top. It is left out of `cargo build`
+and `cargo test`; build and run it with
+`cargo run --release -p fsb_devtools -- <tool> <arguments>`. On Windows the viewer and this
+program get their memory from mimalloc; a timing tool measures what the viewer does only if it
+also calls `fsb_engine::tune_memory()` first, as `layers_bench` does.
 Switches for comparing paths on one computer:
 
 | Variable | Effect |
