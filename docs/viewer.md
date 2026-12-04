@@ -1308,7 +1308,7 @@ ways of working. Without ticks the panel says so.
 
 ## Filters
 
-A stack of live filters on the image, like an editable history. The original data is never
+Live filters on the image, like an editable history. The original data is never
 changed.
 
 **Using it** (Filters, on the right, under the FFT):
@@ -1349,9 +1349,8 @@ changed.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
 - **List or Graph**, at the top of the section (Ctrl+E switches): the file's filters as a list or as boxes joined by wires. See "The graph".
-- Each image and channel has its own stack, kept while the app is open. Save stores it in the
-  `.hspy` file; with Remember my folders and settings on, the filters on the last image (the
-  stack, or the graph) come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files. A second file or model a filters file uses is looked for beside the filters file, then at its full path, then by name beside the image; a model with no file is written beside the filters file on saving, and **Find file…** on a box that cannot find its file chooses another.
+- Each file has its own filters, kept while the app is open. Save stores them in the
+  `.hspy` file; with Remember my folders and settings on, the filters on the last file come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files. A second file or model a filters file uses is looked for beside the filters file, then at its full path, then by name beside the image; a model with no file is written beside the filters file on saving, and **Find file…** on a box that cannot find its file chooses another.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
 the session and writes nothing to disk. With it on, each file you move to gets a copy of the filters of the file you
