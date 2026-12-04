@@ -12,8 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::graph::feed::Feed;
-use crate::graph::filter_ui::FilterUi;
-use fsb_engine::graph::{BoxId, FilterBox};
+use fsb_engine::graph::BoxId;
 use fsb_engine::filters::ImageInfo;
 use fsb_engine::filters::tool_data::{Chart, Series};
 use fsb_engine::loader::Loaded;
@@ -25,8 +24,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, S
 use rayon::prelude::*;
 use serde_json::Value as Json;
 
-use crate::App;
-use crate::picture::display::Slot;
+use super::around::{Around, Event};
 use crate::picture::pane::PanZoom;
 
 const PANEL_W: f32 = 310.0;
@@ -412,99 +410,95 @@ impl N2vUi {
     }
 }
 
-/// Noise2Void is added from its view, where it is trained.
-pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), buttons: Some(App::n2v_rows), ..FilterUi::NONE };
-
-impl App {
-    pub(crate) fn open_n2v(&mut self) {
-        self.n2v.for_box = None;
-        self.n2v.input = Input::File;
-        self.open_n2v_view();
+impl N2vUi {
+    /// Opens the view: from the menu, or for the filter `for_box` (file, box) of the graph, whose
+    /// large button then puts the model on that filter.
+    pub(crate) fn open_for(&mut self, for_box: Option<(u64, BoxId)>) {
+        self.open = true;
+        self.addon.look_again();
+        self.message = None;
+        self.for_box = for_box;
+        self.input = Input::File;
     }
 
-    /// The view, for the filter `id` of the file `file`: its large button then puts the model on that filter.
-    pub(crate) fn open_n2v_for(&mut self, file: u64, id: BoxId) {
-        self.open_n2v_view();
-        self.n2v.for_box = Some((file, id));
-        self.n2v.input = Input::File;
-    }
-
-    fn open_n2v_view(&mut self) {
-        self.n2v.open = true;
-        self.n2v.addon.look_again();
-        self.n2v.message = None;
-    }
-
-    /// The view, in the image area.
-    pub(crate) fn n2v_view(&mut self, ui: &mut egui::Ui) {
-        let all = ui.max_rect();
-        let panel = Rect::from_min_max(Pos2::new(all.right() - PANEL_W, all.top()), all.max);
-        let image = Rect::from_min_max(all.min, Pos2::new(panel.left(), all.bottom()));
-        self.n2v_input_step();
-        self.n2v.take_images();
-        if let Some(d) = self.n2v.take_done() {
-            self.n2v_done(d);
+    /// Before the view is drawn: what is wired into the filter, what the trainer sent, and what
+    /// finished off the window's thread.
+    pub(crate) fn step(&mut self, a: &Around) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.input_step(a);
+        self.take_images();
+        if let Some(d) = self.take_done() {
+            events = self.done(d, a);
         }
-        let state = self.n2v.session.as_ref().map(|s| s.state());
+        let state = self.session.as_ref().map(|s| s.state());
         // Weights count as trained once a run has done a step; a run that failed at the start
         // leaves the trainer's earlier weights.
-        if let Some(st) = state.as_ref().filter(|st| st.runs != self.n2v.runs_seen) {
-            self.n2v.runs_seen = st.runs;
+        if let Some(st) = state.as_ref().filter(|st| st.runs != self.runs_seen) {
+            self.runs_seen = st.runs;
             if st.finished.is_some_and(|f| f.0 > 0) {
-                self.n2v.trained = true;
+                self.trained = true;
             }
             // A run of 20 steps or more: how long its steps took, under the settings it ran with,
             // for next time.
             if let (Some(t), Some(dev), Some((n, _)), Some(ran)) = (st.per_step, &st.device, st.finished, &st.ran_with) {
                 if n >= 20 {
-                    self.n2v.times.insert(time_key(dev, st.precision.as_deref(), ran), t);
+                    self.times.insert(time_key(dev, st.precision.as_deref(), ran), t);
                     if let Some(p) = times_file() {
-                        if let Ok(j) = serde_json::to_string_pretty(&self.n2v.times) {
+                        if let Ok(j) = serde_json::to_string_pretty(&self.times) {
                             let _ = std::fs::write(p, j);
                         }
                     }
                 }
             }
         }
-        self.n2v_image(ui, image);
+        events
+    }
+
+    /// The view, in the image area.
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, a: &Around) {
+        let all = ui.max_rect();
+        let panel = Rect::from_min_max(Pos2::new(all.right() - PANEL_W, all.top()), all.max);
+        let image = Rect::from_min_max(all.min, Pos2::new(panel.left(), all.bottom()));
+        let state = self.session.as_ref().map(|s| s.state());
+        self.image(ui, image, a);
         // Train and Use as filter stay at the foot of the panel; the settings scroll above them.
         let inner = panel.shrink2(Vec2::new(10.0, 8.0));
         let mut top = inner.bottom();
-        if self.n2v.addon.ready() && !self.n2v.addon.installing() {
+        if self.addon.ready() && !self.addon.installing() {
             let layout = egui::Layout::bottom_up(egui::Align::Min);
-            top = ui.scope_builder(UiBuilder::new().max_rect(inner).layout(layout), |ui| self.n2v_actions(ui, state.as_ref())).response.rect.top() - 4.0;
+            top = ui.scope_builder(UiBuilder::new().max_rect(inner).layout(layout), |ui| self.actions(ui, state.as_ref(), a)).response.rect.top() - 4.0;
         }
         let above = Rect::from_min_max(inner.min, Pos2::new(inner.right(), top.max(inner.top())));
         ui.scope_builder(UiBuilder::new().max_rect(above), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.n2v_panel(ui, state.as_ref()));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.panel(ui, state.as_ref(), a));
         });
-        if state.as_ref().is_some_and(|st| st.training) || self.n2v.busy.is_some() {
+        if state.as_ref().is_some_and(|st| st.training) || self.busy.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
     }
 
     /// The filter the view was opened for, when it is in the graph of the file on screen.
-    fn n2v_box_here(&self) -> Option<(u64, BoxId)> {
-        let (file, id) = self.n2v.for_box?;
-        let on_screen = self.shown.as_ref().is_some_and(|s| s.key == file);
-        (on_screen && self.layers.box_row(file, id.0).is_some()).then_some((file, id))
+    fn box_here(&self, a: &Around) -> Option<(u64, BoxId)> {
+        let (file, id) = self.for_box?;
+        let on_screen = a.shown.as_ref().is_some_and(|s| s.key == file);
+        (on_screen && a.layers.box_row(file, id.0).is_some()).then_some((file, id))
     }
 
     /// What is wired into the filter the view was opened for, worked out when it is not the
     /// file's own channel: the image the view shows and trains on.
-    fn n2v_input_step(&mut self) {
-        let Some((file, id)) = self.n2v_box_here() else {
-            self.n2v.input = Input::File;
+    fn input_step(&mut self, a: &Around) {
+        let Some((file, id)) = self.box_here(a) else {
+            self.input = Input::File;
             return;
         };
-        let Some((base, _)) = self.n2v_shown_file() else { return };
-        match self.layers.feed_of(file, id) {
-            Feed::Own => self.n2v.input = Input::File,
-            Feed::Nothing => self.n2v.input = Input::Nothing,
+        let Some((base, _)) = a.shown_file.clone() else { return };
+        match a.layers.feed_of(file, id) {
+            Feed::Own => self.input = Input::File,
+            Feed::Nothing => self.input = Input::Nothing,
             Feed::Wired(w) => {
                 let key = (id, w.name);
-                if self.n2v.input.key() != Some(key) {
-                    let t = Task::spawn(crate::repaint(&self.ctx), move |cx| {
+                if self.input.key() != Some(key) {
+                    let t = Task::spawn(crate::repaint(a.ctx), move |cx| {
                         let stop = cx.stop();
                         fsb_engine::lanes::install(fsb_engine::lanes::Lane::Heavy, || {
                             let len = w.info.w * w.info.h;
@@ -519,15 +513,15 @@ impl App {
                             Ok(Arc::new(fed_image(&base, &w.info, w.frames, w.name, data)))
                         })
                     });
-                    self.n2v.input = Input::Working(key, t);
+                    self.input = Input::Working(key, t);
                 }
-                if let Input::Working(k, t) = &mut self.n2v.input {
+                if let Input::Working(k, t) = &mut self.input {
                     let k = *k;
                     match t.poll() {
                         Poll::Running => {}
-                        Poll::Done(Ok(l)) => self.n2v.input = Input::Ready(k, l),
-                        Poll::Done(Err(e)) => self.n2v.input = Input::Failed(k, e),
-                        Poll::Lost => self.n2v.input = Input::Failed(k, "No image".into()),
+                        Poll::Done(Ok(l)) => self.input = Input::Ready(k, l),
+                        Poll::Done(Err(e)) => self.input = Input::Failed(k, e),
+                        Poll::Lost => self.input = Input::Failed(k, "No image".into()),
                     }
                 }
             }
@@ -535,32 +529,24 @@ impl App {
     }
 
     /// The image the view is of: the file's own, or what is wired into the filter it was opened for.
-    pub(crate) fn n2v_shown(&self) -> Option<(Arc<Loaded>, usize)> {
-        match &self.n2v.input {
-            Input::File => self.n2v_shown_file(),
+    pub(crate) fn shown(&self, a: &Around) -> Option<(Arc<Loaded>, usize)> {
+        match &self.input {
+            Input::File => a.shown_file.clone(),
             Input::Ready(_, l) => {
-                self.n2v_shown_file()?;
-                Some((l.clone(), self.pic.frame.min(l.nframes.saturating_sub(1))))
+                a.shown_file.as_ref()?;
+                Some((l.clone(), a.frame.min(l.nframes.saturating_sub(1))))
             }
             _ => None,
         }
     }
 
-    /// The selected file's image, once it is read: never the one before it.
-    fn n2v_shown_file(&self) -> Option<(Arc<Loaded>, usize)> {
-        let sel = self.sel_entry().map(|e| e.key);
-        let s = self.shown.clone().filter(|s| s.channel == self.channel && Some(s.key) == sel)?;
-        let f = self.pic.frame.min(s.nframes.saturating_sub(1));
-        Some((s, f))
-    }
-
-    fn n2v_image(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let p = self.pal;
+    fn image(&mut self, ui: &mut egui::Ui, rect: Rect, a: &Around) {
+        let p = a.pal;
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bgv);
-        let Some((s, f)) = self.n2v_shown() else {
-            let text = match &self.n2v.input {
+        let Some((s, f)) = self.shown(a) else {
+            let text = match &self.input {
                 Input::Working(..) => "Working out the image…",
                 Input::Failed(_, e) => e.as_str(),
                 _ => "No image",
@@ -570,9 +556,9 @@ impl App {
         };
         let (w, h) = (s.meta.w, s.meta.h);
         let id = (s.key, s.channel, f, s.version);
-        let map = self.pic.disp.shown(Slot::Image);
+        let map = a.map;
         let fold = shrink(ui.ctx(), w, h);
-        let u = &mut self.n2v;
+        let u = &mut *self;
         // Black and white levels from the original frame, for both halves.
         if u.levels.as_ref().is_none_or(|l| l.0 != id) {
             let frame = &s.data[f * w * h..(f + 1) * w * h];
@@ -716,24 +702,24 @@ impl App {
         }
     }
 
-    fn n2v_panel(&mut self, ui: &mut egui::Ui, state: Option<&State>) {
-        let p = self.pal;
-        let shown = self.n2v_shown();
+    fn panel(&mut self, ui: &mut egui::Ui, state: Option<&State>, a: &Around) {
+        let p = a.pal;
+        let shown = self.shown(a);
         let info = shown.as_ref().map(|(s, _)| ImageInfo::of(s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
         let nframes = shown.as_ref().map_or(1, |(s, _)| s.nframes);
-        let queue = self.n2v.each.running();
+        let queue = self.each.running();
         let training = state.is_some_and(|st| st.training) || queue;
-        let ticked = self.ticked_files().len();
+        let ticked = a.ticked.len();
         if ticked == 0 {
-            self.n2v.train_on = TrainOn::Shown;
+            self.train_on = TrainOn::Shown;
         }
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Noise2Void").size(15.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Close").clicked() {
-                    self.n2v.open = false;
+                    self.open = false;
                 }
             });
         });
@@ -743,16 +729,16 @@ impl App {
         }
         ui.add_space(6.0);
         // Without the add-on, offer it first.
-        if !self.n2v.addon.ready() || self.n2v.addon.installing() {
-            self.n2v_addon_section(ui);
-            if !self.n2v.addon.ready() {
+        if !self.addon.ready() || self.addon.installing() {
+            self.addon_section(ui, p);
+            if !self.addon.ready() {
                 return;
             }
-            self.n2v.problem = None;
+            self.problem = None;
             ui.add_space(8.0);
         }
 
-        let u = &mut self.n2v;
+        let u = &mut *self;
         ui.add_enabled_ui(!training, |ui| {
             // Preset
             ui.horizontal(|ui| {
@@ -924,8 +910,8 @@ impl App {
 
         ui.add_space(8.0);
         ui.separator();
-        let has_weights = self.n2v.trained || self.n2v.loaded.is_some();
-        let idle = !training && self.n2v.busy.is_none();
+        let has_weights = self.trained || self.loaded.is_some();
+        let idle = !training && self.busy.is_none();
         // Many images: the model applied to the ticked files through Batch, or each file (or
         // frame) trained on by itself.
         let series = nframes > 1;
@@ -935,18 +921,18 @@ impl App {
                     let r = ui.add_enabled(idle && has_weights, egui::Button::new(format!("Apply to ticked ({ticked})…")));
                     let r = r.on_hover_text("Use as filter, then File › Batch").on_disabled_hover_text("Train a model, or load one, first");
                     if r.clicked() {
-                        self.n2v.then_batch = true;
-                        self.n2v_for_filter();
+                        self.then_batch = true;
+                        self.for_filter(a);
                     }
                 }
-                if ui.add_enabled(!training && self.n2v.busy.is_none(), egui::Button::new("Each on its own…")).on_hover_text("Train on each file or frame by itself, and save each result").clicked() {
-                    self.open_n2v_each(ui.ctx());
+                if ui.add_enabled(!training && self.busy.is_none(), egui::Button::new("Each on its own…")).on_hover_text("Train on each file or frame by itself, and save each result").clicked() {
+                    self.open_each(a);
                 }
             });
         } else {
             ui.label(RichText::new("Tick files in the browser (T) to train on several or apply to many").size(11.0).color(p.text3));
         }
-        if let Some((name, meta)) = &self.n2v.loaded {
+        if let Some((name, meta)) = &self.loaded {
             let steps = meta["steps_done"].as_u64().unwrap_or(0);
             ui.label(RichText::new(format!("Model: {name} · {steps} steps")).size(11.0).color(p.text2));
             if let Some(note) = meta["nm"].as_f64().zip(nm).and_then(|(a, b)| fsb_engine::n2v::filter::scale_note(a, b)) {
@@ -955,32 +941,32 @@ impl App {
         }
         ui.horizontal(|ui| {
             if ui.add_enabled(idle && has_weights, egui::Button::new("Save model…")).clicked() {
-                self.n2v_save_model();
+                self.save_model(a);
             }
             if ui.add_enabled(idle, egui::Button::new("Load model…")).clicked() {
-                self.n2v_load_model(ui.ctx());
+                self.load_model(a);
             }
         });
     }
 
     /// Train (Stop while training) and Use as filter, big at the foot of the panel, with how the
     /// run is going above them. Laid out from the bottom up.
-    fn n2v_actions(&mut self, ui: &mut egui::Ui, state: Option<&State>) {
-        let p = self.pal;
-        let info = self.n2v_shown().map(|(s, _)| ImageInfo::of(&s));
+    fn actions(&mut self, ui: &mut egui::Ui, state: Option<&State>, a: &Around) {
+        let p = a.pal;
+        let info = self.shown(a).map(|(s, _)| ImageInfo::of(&s));
         let nm = info.as_ref().and_then(|i| i.nm_per_px());
-        let queue = self.n2v.each.running();
+        let queue = self.each.running();
         let training = state.is_some_and(|st| st.training);
-        let idle = !training && self.n2v.busy.is_none() && !queue;
-        let has_weights = self.n2v.trained || self.n2v.loaded.is_some();
+        let idle = !training && self.busy.is_none() && !queue;
+        let has_weights = self.trained || self.loaded.is_some();
         let problem = match &info {
             _ if queue => Some("Each on its own is running".to_string()),
-            None => Some(match &self.n2v.input {
+            None => Some(match &self.input {
                 Input::Working(..) => "Working out the image…".to_string(),
                 Input::Failed(_, e) => e.clone(),
                 _ => "No image to train on".to_string(),
             }),
-            Some(i) => self.n2v.settings.problem(nm, i.w, i.h),
+            Some(i) => self.settings.problem(nm, i.w, i.h),
         };
         let w = ui.available_width();
         let big = |text: &str, fill: Color32, width: f32| egui::Button::new(RichText::new(text).size(15.0).strong().color(Color32::WHITE)).fill(fill).min_size(Vec2::new(width, BIG_H));
@@ -989,57 +975,57 @@ impl App {
         };
 
         // From the bottom: what the last action did, Use as filter, Train, then the run.
-        if let Some((m, bad)) = &self.n2v.message {
+        if let Some((m, bad)) = &self.message {
             note(ui, m, if *bad { p.warn } else { p.text2 });
         }
         // Only once it has taken a moment, so that a quick one doesn't flash.
-        if let Some((what, _, since)) = &self.n2v.busy {
+        if let Some((what, _, since)) = &self.busy {
             if since.elapsed() > Duration::from_millis(300) {
                 note(ui, what, p.text2);
             }
         }
         let wait = if has_weights { "Wait until training ends" } else { "Train a model, or load one, first" };
-        let for_box = self.n2v_box_here();
+        let for_box = self.box_here(a);
         let r = ui.add_enabled(idle && has_weights, big(if for_box.is_some() { "Use model" } else { "Use as filter" }, p.accent, w));
         if r.on_disabled_hover_text(wait).clicked() {
-            self.n2v.then_batch = false;
-            self.n2v_for_filter();
+            self.then_batch = false;
+            self.for_filter(a);
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if training && !queue {
                 if ui.add(big("Stop", p.err, w)).clicked() {
-                    self.n2v_stop();
+                    self.stop();
                 }
                 return;
             }
-            let from_model = self.n2v.loaded.is_some() && !self.n2v.trained;
-            let can_continue = self.n2v.trained;
+            let from_model = self.loaded.is_some() && !self.trained;
+            let can_continue = self.trained;
             let wide = if can_continue { w - CONTINUE_W - ui.spacing().item_spacing.x } else { w };
-            let ok = problem.is_none() && self.n2v.busy.is_none();
+            let ok = problem.is_none() && self.busy.is_none();
             let why = problem.clone().unwrap_or_else(|| "Busy".into());
             let r = ui.add_enabled(ok, big(if from_model { "Train from model" } else { "Train" }, p.accent, wide));
             if r.on_disabled_hover_text(&why).clicked() {
-                self.n2v_train(ui.ctx(), if from_model { From::Model } else { From::Scratch });
+                self.train(a, if from_model { From::Model } else { From::Scratch });
             }
             if can_continue {
                 let r = ui.add_enabled(ok, egui::Button::new(RichText::new("Continue").size(13.0)).min_size(Vec2::new(CONTINUE_W, BIG_H)));
                 if r.on_hover_text("Train Steps more").on_disabled_hover_text(&why).clicked() {
-                    self.n2v_train(ui.ctx(), From::Current);
+                    self.train(a, From::Current);
                 }
             }
         });
         ui.add_space(4.0);
         // Before Train: how long it should take here, from earlier runs.
         if !training {
-            if let Some(t) = state.and_then(|st| estimate(&self.n2v.times, st.device.as_deref()?, st.precision.as_deref(), &self.n2v.settings)) {
+            if let Some(t) = state.and_then(|st| estimate(&self.times, st.device.as_deref()?, st.precision.as_deref(), &self.settings)) {
                 note(ui, &format!("About {}", secs(t)), p.text2);
             }
         }
         if let Some(pr) = problem.as_ref().filter(|_| !training) {
             note(ui, pr, p.warn);
         }
-        if let Some(e) = &self.n2v.problem {
+        if let Some(e) = &self.problem {
             note(ui, e, p.warn);
         }
         if let Some(st) = state {
@@ -1070,82 +1056,82 @@ impl App {
 
     /// Ask the trainer to stop, from a thread: the frames for the run may still be on their way,
     /// and the message waits behind them.
-    fn n2v_stop(&self) {
-        if let Some(s) = self.n2v.session.clone() {
+    fn stop(&self) {
+        if let Some(s) = self.session.clone() {
             std::thread::spawn(move || {
                 let _ = s.stop();
             });
         }
     }
 
-    fn n2v_train(&mut self, ctx: &egui::Context, from: From) {
-        let Some((s, f)) = self.n2v_shown() else { return };
-        let session = match self.n2v.session(ctx) {
+    fn train(&mut self, a: &Around, from: From) {
+        let Some((s, f)) = self.shown(a) else { return };
+        let session = match self.session(a.ctx) {
             Ok(x) => x,
             Err(e) => {
-                self.n2v.problem = Some(e);
+                self.problem = Some(e);
                 return;
             }
         };
-        self.n2v.problem = None;
-        self.n2v.message = None;
-        let files = self.ticked_files();
-        if self.n2v.train_on == TrainOn::Ticked && !files.is_empty() {
+        self.problem = None;
+        self.message = None;
+        let files = a.ticked.clone();
+        if self.train_on == TrainOn::Ticked && !files.is_empty() {
             // The ticked files' own images, whatever is wired into the filter.
-            let Some((file, _)) = self.n2v_shown_file() else { return };
-            self.n2v_train_set(file, files, session, from);
+            let Some((file, _)) = a.shown_file.clone() else { return };
+            self.train_set(file, files, session, from, a);
             return;
         }
         let (w, h) = (s.meta.w, s.meta.h);
         let nm = ImageInfo::of(&s).nm_per_px();
-        let list: Vec<usize> = match self.n2v.frames {
+        let list: Vec<usize> = match self.frames {
             _ if s.nframes == 1 => vec![0],
             Frames::This => vec![f],
             Frames::All => (0..s.nframes).collect(),
-            Frames::Range => (self.n2v.range[0].min(s.nframes - 1)..=self.n2v.range[1].min(s.nframes - 1)).collect(),
+            Frames::Range => (self.range[0].min(s.nframes - 1)..=self.range[1].min(s.nframes - 1)).collect(),
         };
         let show = list.iter().position(|&i| i == f).unwrap_or(0);
         let shown_frame = list[show];
-        let region = (w * h > WHOLE_LIVE).then(|| self.n2v.region_sent).flatten();
+        let region = (w * h > WHOLE_LIVE).then(|| self.region_sent).flatten();
         let name = s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let of = Of { key: s.key, channel: s.channel, version: s.version, shown: shown_frame, w };
-        if self.n2v.of.as_ref() != Some(&of) || self.n2v.live.len() != w * h {
-            self.n2v.live = Arc::new(vec![f32::NAN; w * h]);
-            self.n2v.tex_live = None;
+        if self.of.as_ref() != Some(&of) || self.live.len() != w * h {
+            self.live = Arc::new(vec![f32::NAN; w * h]);
+            self.tex_live = None;
         }
-        self.n2v.of = Some(of);
-        self.n2v.live_done = false;
-        self.n2v.run_frames = list.clone();
+        self.of = Some(of);
+        self.live_done = false;
+        self.run_frames = list.clone();
         // The frames go from a thread: a long series takes a while to pass to the trainer.
-        let settings = self.n2v.settings.clone();
-        let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
+        let settings = self.settings.clone();
+        let t = Task::spawn(crate::repaint(a.ctx), move |_| {
             let frames: Vec<Frame> = list.iter().map(|&i| Frame { w, h, nm, data: &s.data[i * w * h..(i + 1) * w * h] }).collect();
             Some(Done::Sent(session.train(&settings, &frames, show, region, from, &name).map(|_| None)))
         });
-        self.n2v.busy = Some(("Starting…", t, Instant::now()));
+        self.busy = Some(("Starting…", t, Instant::now()));
     }
 
     /// Train once on the ticked files together: a few frames of each (`queue::set_frames`). The
     /// live image is of the image shown when it is one of them.
-    fn n2v_train_set(&mut self, s: Arc<Loaded>, files: Vec<PathBuf>, session: Arc<Session>, from: From) {
+    fn train_set(&mut self, s: Arc<Loaded>, files: Vec<PathBuf>, session: Arc<Session>, from: From, a: &Around) {
         let (w, h) = (s.meta.w, s.meta.h);
         let in_set = files.contains(&s.path);
         if in_set {
             let of = Of { key: s.key, channel: s.channel, version: s.version, shown: 0, w };
-            if self.n2v.of.as_ref() != Some(&of) || self.n2v.live.len() != w * h {
-                self.n2v.live = Arc::new(vec![f32::NAN; w * h]);
-                self.n2v.tex_live = None;
+            if self.of.as_ref() != Some(&of) || self.live.len() != w * h {
+                self.live = Arc::new(vec![f32::NAN; w * h]);
+                self.tex_live = None;
             }
-            self.n2v.of = Some(of);
+            self.of = Some(of);
         } else {
-            self.n2v.forget_live();
+            self.forget_live();
         }
-        self.n2v.live_done = false;
-        self.n2v.run_frames.clear();
-        let settings = self.n2v.settings.clone();
-        let name = self.shown_channel_name();
+        self.live_done = false;
+        self.run_frames.clear();
+        let settings = self.settings.clone();
+        let name = a.channel_name();
         let shown_path = s.path.clone();
-        let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
+        let t = Task::spawn(crate::repaint(a.ctx), move |_| {
             let sent = fsb_engine::n2v::queue::set_frames(&files, &|p| fsb_engine::loader::channel_named(p, name.as_deref()), &settings).and_then(|(set, left_out)| {
                 let show = set.iter().position(|f| f.file == shown_path).map_or(0, |i| set[..i].iter().map(|f| f.n).sum());
                 let frames: Vec<Frame> = set.iter().flat_map(|f| f.frames()).collect();
@@ -1155,18 +1141,18 @@ impl App {
             });
             Some(Done::Sent(sent))
         });
-        self.n2v.busy = Some(("Reading the ticked files…", t, Instant::now()));
+        self.busy = Some(("Reading the ticked files…", t, Instant::now()));
     }
 
-    fn n2v_save_model(&mut self) {
-        let Some(session) = self.n2v.session.clone() else { return };
-        let stem = self.shown.as_ref().and_then(|s| s.path.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "model".into());
-        let dir = self.shown.as_ref().and_then(|s| s.path.parent().map(|d| d.to_path_buf()));
+    fn save_model(&mut self, a: &Around) {
+        let Some(session) = self.session.clone() else { return };
+        let stem = a.shown.as_ref().and_then(|s| s.path.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "model".into());
+        let dir = a.shown.as_ref().and_then(|s| s.path.parent().map(|d| d.to_path_buf()));
         let mut d = rfd::AsyncFileDialog::new().set_file_name(format!("{stem}_n2v.safetensors")).add_filter("Noise2Void model", &["safetensors"]);
         if let Some(dir) = dir {
             d = d.set_directory(dir);
         }
-        let t = crate::jobs::ask_then(&self.ctx, d.save_file(), move |path, _| {
+        let t = crate::jobs::ask_then(a.ctx, d.save_file(), move |path, _| {
             let path = path?;
             // Written beside it and moved into place, so a full disk or a lost connection never
             // leaves part of a model where a good one was. The dialog asked about replacing.
@@ -1180,21 +1166,21 @@ impl App {
             });
             Some(Done::Saved(saved))
         });
-        self.n2v.busy = Some(("Saving the model…", t, Instant::now()));
+        self.busy = Some(("Saving the model…", t, Instant::now()));
     }
 
-    fn n2v_load_model(&mut self, ctx: &egui::Context) {
-        let session = match self.n2v.session(ctx) {
+    fn load_model(&mut self, a: &Around) {
+        let session = match self.session(a.ctx) {
             Ok(x) => x,
             Err(e) => {
-                self.n2v.problem = Some(e);
+                self.problem = Some(e);
                 return;
             }
         };
         let dialog = rfd::AsyncFileDialog::new().add_filter("Noise2Void model", &["safetensors"]).pick_file();
-        let shown = self.n2v_shown();
-        let cancel = self.n2v.cancel.clone();
-        let t = crate::jobs::ask_then(&self.ctx, dialog, move |path, cx| {
+        let shown = self.shown(a);
+        let cancel = self.cancel.clone();
+        let t = crate::jobs::ask_then(a.ctx, dialog, move |path, cx| {
             let path = path?;
             let got = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|bytes| session.load(Err(&bytes)).map(|meta| (path.clone(), bytes, meta)));
             // Show what it does to the image on screen straight away.
@@ -1210,12 +1196,12 @@ impl App {
             };
             Some(Done::Loaded(got, preview))
         });
-        self.n2v.busy = Some(("Loading the model…", t, Instant::now()));
+        self.busy = Some(("Loading the model…", t, Instant::now()));
     }
 
-    fn n2v_for_filter(&mut self) {
-        let Some(session) = self.n2v.session.clone() else { return };
-        let t = Task::spawn(crate::repaint(&self.ctx), move |_| {
+    fn for_filter(&mut self, a: &Around) {
+        let Some(session) = self.session.clone() else { return };
+        let t = Task::spawn(crate::repaint(a.ctx), move |_| {
             let got = session.save(None).and_then(|b| {
                 let b = b.ok_or("The trainer sent no model")?;
                 let meta = n2v::model_meta(&b).ok_or("The trainer's model has no header")?;
@@ -1223,11 +1209,11 @@ impl App {
             });
             Some(Done::ForFilter(got))
         });
-        self.n2v.busy = Some(("Adding the filter…", t, Instant::now()));
+        self.busy = Some(("Adding the filter…", t, Instant::now()));
     }
 
-    fn n2v_done(&mut self, d: Done) {
-        let u = &mut self.n2v;
+    fn done(&mut self, d: Done, a: &Around) -> Vec<Event> {
+        let u = &mut *self;
         match d {
             Done::Loaded(Ok((path, bytes, meta)), _) => {
                 n2v::filter::set_file(n2v::filter::number_of(&bytes), path.clone());
@@ -1267,23 +1253,25 @@ impl App {
                     (n2v::filter::FLIPS, fsb_engine::filters::Value::Choice(usize::from(u.settings.average_flips))),
                     (n2v::filter::OUTPUT, fsb_engine::filters::Value::Choice(usize::from(u.settings.output == "deconvolved"))),
                 ];
-                let done = match self.n2v_box_here() {
-                    Some((file, id)) => {
-                        self.layers.set_box_def(file, id.0, Arc::new(FilterBox(Arc::new(Noise2Void::with(model)))), &set);
-                        true
-                    }
-                    None => self.use_model_filter(Arc::new(Noise2Void::with(model)), &set),
-                };
-                if done {
-                    self.n2v.open = false;
-                    if std::mem::take(&mut self.n2v.then_batch) {
-                        self.open_batch();
-                    }
-                } else {
-                    self.n2v.message = Some(("No image for the filter: select one, then Use as filter again".into(), true));
-                }
+                // The glue puts it there, and says through `added` whether it could.
+                return vec![Event::UseModel { on: self.box_here(a).map(|(file, id)| (file, id.0)), filter: Arc::new(Noise2Void::with(model)), set: set.to_vec() }];
             }
         }
+        Vec::new()
+    }
+
+    /// The model's filter is on the image (or on the box the view was opened for): the view closes,
+    /// and Batch opens when it was Apply to ticked. Not when there is no image to put it on.
+    pub(crate) fn added(&mut self, done: bool) -> Vec<Event> {
+        if done {
+            self.open = false;
+            if std::mem::take(&mut self.then_batch) {
+                return vec![Event::OpenBatch];
+            }
+        } else {
+            self.message = Some(("No image for the filter: select one, then Use as filter again".into(), true));
+        }
+        Vec::new()
     }
 }
 

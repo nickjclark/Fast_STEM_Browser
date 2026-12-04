@@ -1,22 +1,23 @@
 //! The buttons on a Noise2Void filter's row and opened box: Load model…, Save model… and Train….
-//! Drawing only notes what was pressed; the window's step (`n2v_box_step`) acts on it, reading and
+//! Drawing only notes what was pressed; the panel's step (`N2vUi::box_step`) acts on it, reading and
 //! writing the model files off the window's thread.
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use eframe::egui::{self, RichText};
-use fsb_engine::graph::{BoxId, FilterBox};
+use fsb_engine::graph::BoxId;
 use fsb_engine::n2v::filter::{Model, Noise2Void, file_of, set_file};
 use fsb_engine::n2v;
 use fsb_engine::task::{Poll, Task};
 use serde_json::Value as Json;
 
-use crate::App;
+use super::around::{Around, Event};
+use super::n2v_ui::N2vUi;
 use crate::graph::rows::OpenLayer;
+use crate::style::Pal;
 
 /// What was pressed, on the box of a file.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +55,30 @@ impl Boxes {
     pub(crate) fn ask_for_file(&mut self, file: u64, id: u64) {
         self.ask = Some((Ask::Load, file, id));
     }
+    /// Under the settings of a Noise2Void row or box.
+    pub(crate) fn rows(&mut self, ui: &mut egui::Ui, o: &OpenLayer, p: Pal) {
+        let (has, busy) = (o.filter.model().is_some(), self.busy(o.id));
+        let small = |t: &str| egui::Button::new(RichText::new(t).size(12.0));
+        let mut ask = None;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!busy, small("Load model…")).clicked() {
+                ask = Some(Ask::Load);
+            }
+            if ui.add_enabled(has && !busy, small("Save model…")).clicked() {
+                ask = Some(Ask::Save);
+            }
+            if ui.add(small("Train…")).clicked() {
+                ask = Some(Ask::Train);
+            }
+        });
+        if let Some(s) = self.says.get(&o.id) {
+            ui.label(RichText::new(s.as_str()).size(11.5).color(p.warn));
+        }
+        if let Some(a) = ask {
+            self.ask = Some((a, o.k.0, o.id));
+        }
+    }
 }
 
 /// The model in a model file: its bytes and its header. `Not a Noise2Void model` for a file with no header.
@@ -85,40 +110,15 @@ pub(crate) fn file_name_for(model: &Model) -> String {
     format!("{}.safetensors", stem.unwrap_or_else(|| model.shown_name()))
 }
 
-impl App {
-    /// Under the settings of a Noise2Void row or box.
-    pub(crate) fn n2v_rows(&mut self, ui: &mut egui::Ui, o: &OpenLayer) {
-        let p = self.pal;
-        let (has, busy) = (o.filter.model().is_some(), self.n2v.boxes.busy(o.id));
-        let small = |t: &str| egui::Button::new(RichText::new(t).size(12.0));
-        let mut ask = None;
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!busy, small("Load model…")).clicked() {
-                ask = Some(Ask::Load);
-            }
-            if ui.add_enabled(has && !busy, small("Save model…")).clicked() {
-                ask = Some(Ask::Save);
-            }
-            if ui.add(small("Train…")).clicked() {
-                ask = Some(Ask::Train);
-            }
-        });
-        if let Some(s) = self.n2v.boxes.says.get(&o.id) {
-            ui.label(RichText::new(s.as_str()).size(11.5).color(p.warn));
-        }
-        if let Some(a) = ask {
-            self.n2v.boxes.ask = Some((a, o.k.0, o.id));
-        }
-    }
-
+impl N2vUi {
     /// Once a frame: acts on a button pressed, and takes in the reads and writes that have ended.
-    pub(crate) fn n2v_box_step(&mut self) {
-        if let Some((ask, file, id)) = self.n2v.boxes.ask.take() {
-            self.n2v_box_ask(ask, file, id);
+    pub(crate) fn box_step(&mut self, a: &Around) -> Vec<Event> {
+        let mut events = Vec::new();
+        if let Some((ask, file, id)) = self.boxes.ask.take() {
+            self.box_ask(ask, file, id, a);
         }
         let mut ended = Vec::new();
-        self.n2v.boxes.jobs.retain_mut(|j| match j.task.poll() {
+        self.boxes.jobs.retain_mut(|j| match j.task.poll() {
             Poll::Running => true,
             Poll::Done(out) => {
                 ended.push((j.file, j.id, out));
@@ -130,33 +130,34 @@ impl App {
             }
         });
         for (file, id, out) in ended {
-            self.n2v.boxes.says.remove(&id);
+            self.boxes.says.remove(&id);
             match out {
                 Some(Out::Loaded(Ok((path, bytes, meta)))) => {
                     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     let model = Model::new(stem, bytes, meta);
                     set_file(model.uid, path);
-                    if self.layers.box_row(file, id).is_some() {
-                        self.layers.set_box_def(file, id, Arc::new(FilterBox(Arc::new(Noise2Void::with(model)))), &[]);
+                    if a.layers.box_row(file, id).is_some() {
+                        events.push(Event::SetBox { file, id, filter: Arc::new(Noise2Void::with(model)) });
                     }
                 }
                 Some(Out::Loaded(Err(e))) => {
-                    self.n2v.boxes.says.insert(id, e);
+                    self.boxes.says.insert(id, e);
                 }
                 Some(Out::Saved(Ok((path, uid)))) => {
                     set_file(uid, path.clone());
-                    self.undone = Some((format!("Saved {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Instant::now()));
+                    events.push(Event::Status(format!("Saved {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())));
                 }
                 Some(Out::Saved(Err(e))) => {
-                    self.n2v.boxes.says.insert(id, e);
+                    self.boxes.says.insert(id, e);
                 }
                 None => {}
             }
         }
+        events
     }
 
-    fn n2v_box_ask(&mut self, ask: Ask, file: u64, id: u64) {
-        let dir = self.shown.as_ref().and_then(|s| s.path.parent().map(Path::to_path_buf));
+    fn box_ask(&mut self, ask: Ask, file: u64, id: u64, a: &Around) {
+        let dir = a.shown.as_ref().and_then(|s| s.path.parent().map(Path::to_path_buf));
         let dialog = rfd::AsyncFileDialog::new().add_filter("Noise2Void model", &["safetensors"]);
         match ask {
             Ask::Load => {
@@ -164,26 +165,26 @@ impl App {
                     Some(d) => dialog.set_directory(d),
                     None => dialog,
                 };
-                let task = crate::jobs::ask_then(&self.ctx, dialog.pick_file(), |path, _| {
+                let task = crate::jobs::ask_then(a.ctx, dialog.pick_file(), |path, _| {
                     let path = path?;
                     Some(Out::Loaded(read_model_file(&path).map(|(bytes, meta)| (path, bytes, meta))))
                 });
-                self.n2v.boxes.says.insert(id, "Loading the model".into());
-                self.n2v.boxes.jobs.push(Job { file, id, task });
+                self.boxes.says.insert(id, "Loading the model".into());
+                self.boxes.jobs.push(Job { file, id, task });
             }
             Ask::Save => {
-                let Some(model) = self.layers.box_row(file, id).and_then(|l| l.filter.model()) else { return };
+                let Some(model) = a.layers.box_row(file, id).and_then(|l| l.filter.model()) else { return };
                 let mut dialog = dialog.set_file_name(file_name_for(&model));
                 if let Some(d) = dir {
                     dialog = dialog.set_directory(d);
                 }
-                let task = crate::jobs::ask_then(&self.ctx, dialog.save_file(), move |path, _| {
+                let task = crate::jobs::ask_then(a.ctx, dialog.save_file(), move |path, _| {
                     let path = path?;
                     Some(Out::Saved(write_model_file(&path, &model).map(|()| (path, model.uid))))
                 });
-                self.n2v.boxes.jobs.push(Job { file, id, task });
+                self.boxes.jobs.push(Job { file, id, task });
             }
-            Ask::Train => self.open_n2v_for(file, BoxId(id)),
+            Ask::Train => self.open_for(Some((file, BoxId(id)))),
         }
     }
 }
