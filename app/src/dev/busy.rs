@@ -328,7 +328,7 @@ impl App {
             b.res.insert("error".into(), "the run did not finish".into());
             return true;
         }
-        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
+        let frame_ms = self.timing.frame_ms.back().copied().unwrap_or(0.0);
         // A run is started from the line on screen: the second once the first is going, and it goes on.
         if let (Some(second), Some(file)) = (b.second, self.layers.file_on_screen().map(|f| f.0)) {
             if self.busy_two(file).first().is_some_and(|&first| self.layers.engine.run_status(BoxId(first)).is_some_and(|s| s.running)) {
@@ -568,7 +568,7 @@ impl App {
     /// After the drag is let go: waits for what it measures, and gives it when it is there.
     fn busy_drag_end(&mut self, b: &mut Busy, k: (u64, usize), src: &std::sync::Arc<crate::graph::asking::Source>) -> Option<Json> {
         let el = b.t.elapsed().as_secs_f64();
-        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
+        let frame_ms = self.timing.frame_ms.back().copied().unwrap_or(0.0);
         match b.case {
             "slider_while_run" | "slider_while_thumbs" => {
                 // With the load still going the final result may be long coming: not waited for beyond the limit.

@@ -428,8 +428,8 @@ impl App {
         let el = now.duration_since(b.t_step).as_secs_f64() * 1e3;
         b.step_frames += 1;
         let (n, any, fin, full) = self.vis_counts();
-        let frame_ms = self.frame_ms.back().copied().unwrap_or(0.0);
-        let ui_ms = self.ui_ms.back().copied().unwrap_or(0.0);
+        let frame_ms = self.timing.frame_ms.back().copied().unwrap_or(0.0);
+        let ui_ms = self.timing.ui_ms.back().copied().unwrap_or(0.0);
         let next = |b: &mut Bench, s: Step| {
             b.step = s;
             b.t_step = Instant::now();
@@ -440,10 +440,10 @@ impl App {
         };
         match b.step {
             Step::WaitList => {
-                if let (Some(a), Some(f)) = (self.first_ui_ms, self.first_frame_ms) {
+                if let (Some(a), Some(f)) = (self.timing.first_ui_ms, self.timing.first_frame_ms) {
                     b.res.insert("startup_first_ui_ms".into(), a.into());
                     b.res.insert("startup_first_frame_ms".into(), f.into());
-                    b.res.insert("startup_window_and_gpu_ready_ms".into(), self.t_window_gpu_ms.into());
+                    b.res.insert("startup_window_and_gpu_ready_ms".into(), self.timing.t_window_gpu_ms.into());
                 }
                 if !self.browser.order.is_empty() && !self.browser.visible.is_empty() {
                     b.res.insert("files".into(), self.browser.order.len().into());
@@ -495,7 +495,7 @@ impl App {
             Step::Scroll => {
                 // Scroll at 3000 points per second, timed by the clock, to the end or for 4 s.
                 b.frame_log.push((frame_ms, ui_ms, n, any, full));
-                b.parts_log.push(self.parts);
+                b.parts_log.push(self.timing.parts);
                 let speed = self.args.dev.scroll_speed.unwrap_or(3000.0);
                 let y = (el / 1000.0 * speed) as f32;
                 b.scroll_y = Some(y);
@@ -583,7 +583,7 @@ impl App {
                 // Drag the contrast limits and gamma every frame for 3 s.
                 b.frame_log.push((frame_ms, ui_ms, 0, 0, 0));
                 if frame_ms > 20.0 {
-                    b.slow.push(serde_json::json!({"at_ms": el, "frame_ms": frame_ms, "ui_ms": ui_ms, "parts": self.parts}));
+                    b.slow.push(serde_json::json!({"at_ms": el, "frame_ms": frame_ms, "ui_ms": ui_ms, "parts": self.timing.parts}));
                 }
                 let t = el / 1000.0;
                 self.pic.disp.image.lo_pct = (2.0 + 2.0 * (t * 3.0).sin()) as f32;

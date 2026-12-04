@@ -63,7 +63,7 @@ impl App {
         let p = self.pal;
         let bar = |fill, x| egui::Frame::NONE.fill(fill).inner_margin(egui::Margin::symmetric(x, 0));
         let edge = |panel: egui::Panel| panel.exact_size(EDGE_W).resizable(false).show_separator_line(false).frame(egui::Frame::NONE);
-        self.arrow_areas.clear();
+        self.arrow.areas.clear();
 
         egui::Panel::top("menu").exact_size(30.0).frame(bar(p.bg3, 6)).show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").exact_size(26.0).frame(bar(p.bg3, 10)).show(ui, |ui| self.status_bar(ui));
