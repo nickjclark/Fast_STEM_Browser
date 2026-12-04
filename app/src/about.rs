@@ -66,7 +66,7 @@ impl App {
         [
             version_line(),
             system_line() + &limit,
-            format!("Graphics: {} (drawing with the {drawing})", self.gpu_info),
+            format!("Graphics: {} (drawing with the {drawing})", self.help.gpu_info),
             format!("Noise2Void add-on: {addon}"),
         ]
         .join("\n")
@@ -74,10 +74,10 @@ impl App {
 
     /// Help › About.
     pub(crate) fn about_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_about;
+        let mut open = self.help.show_about;
         egui::Window::new("About").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let icon = self.about_icon.get_or_insert_with(|| {
+                let icon = self.help.about_icon.get_or_insert_with(|| {
                     let i = crate::identity::window_icon();
                     ctx.load_texture("about_icon", egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba), Default::default())
                 });
@@ -91,20 +91,20 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Licences").clicked() {
-                    self.show_notices = !self.show_notices;
+                    self.help.show_notices = !self.help.show_notices;
                 }
                 if ui.button("Copy diagnostics").clicked() {
                     ui.ctx().copy_text(self.diagnostics());
                 }
             });
-            if self.show_notices {
+            if self.help.show_notices {
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(NOTICES).monospace().size(11.0)).wrap());
                 });
             }
         });
-        self.show_about = open;
+        self.help.show_about = open;
     }
 }
 

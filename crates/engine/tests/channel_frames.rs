@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use list_engine::{Engine, Published, Source};
-use fsb_engine::layers::*;
+use fsb_engine::filters::*;
 use rust_hdf5::H5File;
 
 const H: usize = 4;
@@ -90,7 +90,7 @@ fn the_viewer_mixes_the_same_frame_or_says_it_cannot() {
 
 #[test]
 fn video_processing_mixes_the_same_frame_or_says_it_cannot() {
-    use fsb_engine::layers::video::process_output;
+    use fsb_engine::filters::video::process_output;
     let p = file("video");
     let data: Vec<f32> = (0..4).flat_map(|k| vec![pixel(0, k); W * H]).collect();
     let data = Arc::new(data);

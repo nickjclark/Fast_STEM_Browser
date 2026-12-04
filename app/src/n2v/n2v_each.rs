@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
-use fsb_engine::layers::{Filter, ImageInfo, Layer, Value};
+use fsb_engine::filters::{Filter, ImageInfo, Layer, Value};
 use fsb_engine::n2v::queue::{self, Out, Summary, Work};
 use fsb_engine::n2v::{self, Settings};
 use fsb_engine::task::{Cx, Poll, Task};
 
-use crate::App;
+use super::around::Around;
+use super::n2v_ui::N2vUi;
 use crate::out::batch::{self, SaveTo};
 use crate::out::save_ui::Kind;
 
@@ -65,56 +66,62 @@ fn save_out(out: Out, s: &Settings, to: &SaveTo, cx: &Cx) -> Result<PathBuf, Str
     batch::save_file(&out.file, out.channel, &graph, out.finished, to, cx.flag())
 }
 
-impl App {
+impl N2vUi {
     /// The series shown, if all of it is held: its frames can each be trained on.
-    fn n2v_series(&self) -> Option<Arc<fsb_engine::loader::Loaded>> {
-        self.n2v_shown().map(|(s, _)| s).filter(|s| s.nframes > 1 && s.nframes == s.meta.frames)
+    fn series(&self, a: &Around) -> Option<Arc<fsb_engine::loader::Loaded>> {
+        self.shown(a).map(|(s, _)| s).filter(|s| s.nframes > 1 && s.nframes == s.meta.frames)
     }
 
-    pub(crate) fn open_n2v_each(&mut self, ctx: &egui::Context) {
-        let e = &mut self.n2v.each;
+    pub(crate) fn open_each(&mut self, a: &Around) {
+        let ctx = a.ctx;
+        let e = &mut self.each;
         e.show = true;
         e.summary = None;
         e.problem = None;
         if e.folder.is_none() {
-            e.folder = self.browser.folder.clone();
+            e.folder = a.folder.clone();
         }
-        e.source = if self.browser.ticked.is_empty() { Source::Frames } else { Source::Ticked };
+        e.source = if a.ticked.is_empty() { Source::Frames } else { Source::Ticked };
         // The trainer says which card it runs on, for the estimate.
-        if let Err(err) = self.n2v.session(ctx) {
-            self.n2v.each.problem = Some(err);
+        if let Err(err) = self.session(ctx) {
+            self.each.problem = Some(err);
         }
     }
 
-    pub(crate) fn n2v_each_window(&mut self, ctx: &egui::Context) {
-        batch::take_picked(&mut self.n2v.each.picking, &mut self.n2v.each.folder);
-        if let Some(t) = &mut self.n2v.each.task {
+    /// Once a frame: the folder picked and the queue's end, taken in.
+    pub(crate) fn poll_each(&mut self) {
+        batch::take_picked(&mut self.each.picking, &mut self.each.folder);
+        if let Some(t) = &mut self.each.task {
             match t.poll() {
                 Poll::Done(sum) => {
-                    self.n2v.each.summary = Some(sum);
-                    self.n2v.each.task = None;
+                    self.each.summary = Some(sum);
+                    self.each.task = None;
                 }
                 Poll::Lost => {
-                    self.n2v.each.problem = Some("The queue stopped unexpectedly".into());
-                    self.n2v.each.task = None;
+                    self.each.problem = Some("The queue stopped unexpectedly".into());
+                    self.each.task = None;
                 }
                 Poll::Running => {}
             }
         }
-        if !self.n2v.each.show {
+    }
+
+    pub(crate) fn each_window(&mut self, a: &Around) {
+        let ctx = a.ctx;
+        if !self.each.show {
             return;
         }
-        let p = self.pal;
-        let files = self.ticked_files();
-        let series = self.n2v_series();
-        let state = self.n2v.session.as_ref().map(|s| s.state());
-        let settings = self.n2v.settings.clone();
-        let preset = self.n2v.preset_name();
-        let view_busy = self.n2v.training() && !self.n2v.each.running();
+        let p = a.pal;
+        let files = a.ticked.clone();
+        let series = self.series(a);
+        let state = self.session.as_ref().map(|s| s.state());
+        let settings = self.settings.clone();
+        let preset = self.preset_name();
+        let view_busy = self.training() && !self.each.running();
         let mut open = true;
         let mut start = false;
         egui::Window::new("Noise2Void: each on its own").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            let e = &mut self.n2v.each;
+            let e = &mut self.each;
             let running = e.task.is_some();
             ui.add_enabled_ui(!running, |ui| {
                 if series.is_some() && !files.is_empty() {
@@ -157,7 +164,7 @@ impl App {
                 crate::jobs::progress_row(ui, t, (i as f32 + within) / total.max(1) as f32, RichText::new(text).size(11.0));
             } else {
                 // Before Start: how long it should take here, from earlier runs.
-                let est = state.as_ref().and_then(|st| crate::n2v::n2v_ui::estimate(&self.n2v.times, st.device.as_deref()?, st.precision.as_deref(), &settings));
+                let est = state.as_ref().and_then(|st| crate::n2v::n2v_ui::estimate(&self.times, st.device.as_deref()?, st.precision.as_deref(), &settings));
                 if runs > 0 {
                     let text = match est {
                         Some(t) => format!("About {} ({} × {})", crate::n2v::n2v_ui::secs(t * runs as f64), runs, crate::n2v::n2v_ui::secs(t)),
@@ -174,18 +181,18 @@ impl App {
                     }
                 }
             }
-            if let Some(e) = &self.n2v.each.problem {
+            if let Some(e) = &self.each.problem {
                 ui.label(RichText::new(e).size(11.0).color(p.warn));
             }
-            let problem = match (&series, self.n2v.each.source) {
+            let problem = match (&series, self.each.source) {
                 (Some(s), Source::Frames) => settings.problem(s.meta.scale.and_then(|sc| fsb_engine::nm_per_unit(&s.meta.unit).map(|u| u * sc)), s.meta.w, s.meta.h),
                 _ => None,
             };
             if let Some(pr) = &problem {
                 ui.label(RichText::new(pr).size(11.0).color(p.warn));
             }
-            let e = &self.n2v.each;
-            let ready = runs > 0 && e.folder.is_some() && e.task.is_none() && !view_busy && problem.is_none() && self.n2v.addon.ready();
+            let e = &self.each;
+            let ready = runs > 0 && e.folder.is_some() && e.task.is_none() && !view_busy && problem.is_none() && self.addon.ready();
             let why = if view_busy { "Wait until training ends" } else if e.folder.is_none() { "Choose a folder" } else { "" };
             let r = ui.add_enabled(ready, egui::Button::new("Start"));
             if !why.is_empty() {
@@ -195,44 +202,45 @@ impl App {
                 start = true;
             }
         });
-        self.n2v.each.show = open || self.n2v.each.running();
+        self.each.show = open || self.each.running();
         if start {
-            self.start_n2v_each(ctx, files, series);
+            self.start_each(a, files, series);
         }
     }
 
-    fn start_n2v_each(&mut self, ctx: &egui::Context, files: Vec<PathBuf>, series: Option<Arc<fsb_engine::loader::Loaded>>) {
-        let Some(folder) = self.n2v.each.folder.clone() else { return };
-        let session = match self.n2v.session(ctx) {
+    fn start_each(&mut self, a: &Around, files: Vec<PathBuf>, series: Option<Arc<fsb_engine::loader::Loaded>>) {
+        let ctx = a.ctx;
+        let Some(folder) = self.each.folder.clone() else { return };
+        let session = match self.session(ctx) {
             Ok(s) => s,
             Err(e) => {
-                self.n2v.each.problem = Some(e);
+                self.each.problem = Some(e);
                 return;
             }
         };
-        let work = match (self.n2v.each.source, series) {
+        let work = match (self.each.source, series) {
             (Source::Frames, Some(s)) => {
                 let nm = s.meta.scale.and_then(|sc| fsb_engine::nm_per_unit(&s.meta.unit).map(|u| u * sc));
                 Work::Frames { file: s.path.clone(), channel: s.channel, w: s.meta.w, h: s.meta.h, nm, data: s.data.clone(), n: s.nframes }
             }
             (Source::Frames, None) => return,
             (Source::Ticked, _) => {
-                let name = self.shown_channel_name();
+                let name = a.channel_name();
                 Work::Files { files, channel: Box::new(move |p| fsb_engine::loader::channel_named(p, name.as_deref())) }
             }
         };
-        let settings = self.n2v.settings.clone();
-        let to = SaveTo { kind: self.n2v.each.kind, folder, suffix: self.n2v.each.suffix.clone(), look: self.batch_look(), threads: self.batch_threads() };
-        self.n2v.each.plan = (work.runs(), settings.steps);
-        self.n2v.each.summary = None;
-        self.n2v.each.problem = None;
+        let settings = self.settings.clone();
+        let to = SaveTo { kind: self.each.kind, folder, suffix: self.each.suffix.clone(), look: a.look, threads: a.threads };
+        self.each.plan = (work.runs(), settings.steps);
+        self.each.summary = None;
+        self.each.problem = None;
         // The view's live image is of its own run, not of these.
-        self.n2v.forget_live();
-        let turns = self.layers.queue.clone();
+        self.forget_live();
+        let turns = a.layers.queue.clone();
         let task = Task::spawn_named("n2v queue", crate::repaint(ctx), move |cx| queue::run_each_in(work, &settings, &session, cx, Some(&turns), &|out, cx| save_out(out, &settings, &to, cx)));
         match task {
-            Ok(t) => self.n2v.each.task = Some(t),
-            Err(e) => self.n2v.each.problem = Some(e.to_string()),
+            Ok(t) => self.each.task = Some(t),
+            Err(e) => self.each.problem = Some(e.to_string()),
         }
     }
 }

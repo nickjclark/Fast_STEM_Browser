@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use fsb_engine::export::{self, Capture, Format, Look, TiffType, What};
 use fsb_engine::fourd::boxes::VirtualDetector;
 use fsb_engine::graph::{DataKind, FileId, FileSpec, Graph, InRef, Node, OutRef};
-use fsb_engine::layers::{ImageInfo, Stop, Value};
+use fsb_engine::filters::{ImageInfo, Stop, Value};
 use fsb_save::IfExists;
 
 /// A Merlin file of an 8 x 8 scan of 16 x 16 patterns, each a bright disc of radius 4 at the
@@ -73,6 +73,7 @@ fn capture(file: &Path, choice: usize, held: Vec<(OutRef, Arc<Vec<f32>>)>) -> (C
         look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
         unseen: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 0.0),
         percentiles: (1.0, 99.0),
+        removed: fsb_engine::Look { map: fsb_engine::Colormap::ICEBURN, lo: 0.0, hi: 0.0, gamma: 1.0, mode: fsb_engine::Mode::Diverging },
         threads: 2,
         made: Some("BF".into()),
         pixel_size: None,
@@ -93,7 +94,7 @@ fn save(c: &Capture, path: PathBuf) -> Vec<f32> {
 
 /// The detector image as the engine makes it, which the picture shows.
 fn picture(c: &Capture, out: &OutRef) -> Vec<f32> {
-    let done = fsb_engine::layers::video::process_output(&c.graph, &c.files, c.following.as_ref(), out, 0, None, &Stop::never(), true, true).unwrap();
+    let done = fsb_engine::filters::video::process_output(&c.graph, &c.files, c.following.as_ref(), out, 0, None, &Stop::never(), true, true).unwrap();
     done.0.unwrap().data.to_vec()
 }
 

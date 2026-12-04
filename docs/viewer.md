@@ -74,7 +74,7 @@ Keys:
 | Delete | On the Graph: remove the selected boxes, or the wire clicked |
 | Home, End, Page Up, Page Down | Jump |
 | Ctrl+S | Save |
-| Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo the last change to what is on screen, and say what was undone in the status line for a few seconds ("Undo: Gaussian blur, Sigma"). A file with lines: this channel's line, its measurements, a pixel size set by hand (and whether it is for all images like it). A file with a graph: the whole graph, the file's measurements and its pixel size. Undo past the step that made the graph gives the lines back, and Redo goes forward again, until you change the lines. Moving boxes and Tidy are steps (moves one after another are one); showing a box's picture or settings is not. Undo never changes the file, and the picture keeps showing what it shows unless that box is gone. Each image keeps its own history until the viewer closes, 200 steps; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
+| Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo the last change made to the file, on any of its channels, and say what was undone in the status line for a few seconds ("Undo: Gaussian blur, Sigma"; a change on a channel that is not on screen adds its name). A step is the file's whole graph, its measurements and the pixel size set by hand, which goes back only on the channel it was set on. Moving boxes and Tidy are steps (moves one after another are one); showing a box's picture or settings is not. Undo never changes the file, and the picture keeps showing what it shows unless that box is gone. Each file keeps its own history until the viewer closes, 200 steps; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
 | F | In Blink, swap between the two pictures compared (a click on the picture does the same) |
@@ -412,9 +412,11 @@ Pick a spectrum image (**EELS low-loss**, **EELS core-loss**, **EDS**) in the ch
   window's. It is an image like any other as far as the rest of the program goes: Save, Copy,
   measuring, the FFT and the filters work on it, and filters added go on top of the Energy window.
   Its label at the top left says which (Sum, an energy range).
+- **Element map** (EDS) has **Element**, **Line** (Auto is the strongest line in the energy range) and **Width** in keV (Auto is twice the peak's width at half height); its image is the counts in that window, named by the line (**Fe Ka**).
 - **Energy window** has **From** and **To**, in the energy axis' unit; both on Auto is every
   energy. **Edit energy window** on the box brings its spectrum beside the picture of another box
   selected.
+- **Background** (Add › Spectrum) takes a power-law background off every spectrum: it is fitted to the window **From** to **To** (in eV) and extended to higher energies, and the channels below the window are zero. Pick an **Element** and an **Edge** and an Auto window ends 5 eV before the edge's onset (a tenth of the onset long, 20 to 60 eV); with the box selected the spectrum marks the window and the edge.
 - **The spectrum** is the whole image's sum until something is picked on the image.
   - **Point at the image** to see that position's spectrum; **click** to keep it; **drag** a
     rectangle to see its summed spectrum. What is picked is how you look: it is not a step of
@@ -1306,7 +1308,7 @@ ways of working. Without ticks the panel says so.
 
 ## Filters
 
-A stack of live filters on the image, like an editable history. The original data is never
+Live filters on the image, like an editable history. The original data is never
 changed.
 
 **Using it** (Filters, on the right, under the FFT):
@@ -1347,16 +1349,16 @@ changed.
 - **×** deletes a filter.
 - To compare a filter's input and output, select it and use the view bar (see Comparing).
 - **List or Graph**, at the top of the section (Ctrl+E switches): the file's filters as a list or as boxes joined by wires. See "The graph".
-- Each image and channel has its own stack, kept while the app is open. Save stores it in the
-  `.hspy` file; with Remember my folders and settings on, the filters on the last image (the
-  stack, or the graph) come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files. A second file or model a filters file uses is looked for beside the filters file, then at its full path, then by name beside the image; a model with no file is written beside the filters file on saving, and **Find file…** on a box that cannot find its file chooses another.
+- Each file has its own filters, kept while the app is open. Save stores them in the
+  `.hspy` file; with Remember my folders and settings on, the filters on the last file come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files. A second file or model a filters file uses is looked for beside the filters file, then at its full path, then by name beside the image; a model with no file is written beside the filters file on saving, and **Find file…** on a box that cannot find its file chooses another.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
-the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were
-using, with their settings and on/off state.
+the session and writes nothing to disk. With it on, each file you move to gets a copy of the filters of the file you
+were using, on every channel whose name it has, with their settings and on/off state. Moving to
+another channel of the same file copies that channel's filters onto the new one.
 
-- **An image with its own stack keeps it.** A copy you haven't changed or run is brought up to
-  date when you come back with different filters. Once you change it or run it, it is that image's
+- **A file with its own filters keeps them.** A copy you haven't changed or run is brought up to
+  date when you come back with different filters. Once you change it or run it, it is that file's
   own.
 - **Settings stay valid on the new image.** Lengths keep their size in nm between calibrated
   images, and their pixels if either image isn't calibrated. Every value is kept within the new
@@ -1391,7 +1393,7 @@ using, with their settings and on/off state.
 | | Despike | Threshold; radius; square or circular window | The Python app's despike at its default 3 × 3. On low-count images a limit based on counting noise stops it removing real counts |
 | FFT | FFT filter | Low-pass, high-pass or band-pass; the band (cut-offs in nm and 1/nm); Sharpness | See below |
 | | Wiener / ABSF | Strength; Method: Power (Wiener) or Amplitude (ABSF) | Measures the noise power at each spatial frequency, leaving bright spots out. Power scales each bin by (power - strength x noise) / power; Amplitude subtracts strength x the mean noise amplitude from each amplitude, keeping its phase. The same share of the noise comes off at any image size |
-| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy); two spots picked on the FFT | Geometric phase analysis of two spots picked on the FFT of its input. Strains in %, rotation in degrees, against the image's typical lattice or a reference area. See below |
+| | Strain (GPA) | Output: along spot 1 or 2, εxx, εyy, εxy, rotation, hydrostatic, max shear; Mask; Axes (for εxx, εyy, εxy); two spots picked on the FFT | Geometric phase analysis of two spots picked on the FFT of its input. Strains in %, rotation in degrees, against the image's typical lattice or a reference area. Max shear is a colour picture (lightness the size, hue the direction) with its key in the corner. See below |
 | | FFT peak mask (Bragg) | Aperture, Softness; spots, lattices, boxes and polygons placed on the FFT, each switched on or off, and the rest's switch | Soft-edged apertures round the spots placed and their mirror spots: the result is the apertures switched on and, with its switch on, everything outside them. Save's Each output and the Outputs view give each lattice alone and the rest too. With nothing placed the image is unchanged |
 | Background and scan | Background flatten | Fitted plane (as in the Python app), polynomial (order 2–5), large Gaussian, or rolling ball (radius in calibrated units) | Subtracts the background and keeps the mean |
 | | Scan-line correction | Fast-scan rows or columns; brightness on/off; shift on/off (off by default); strength; show the result or what was removed | See below |
@@ -1755,8 +1757,8 @@ change the picture shown.
   measurements and its pixel size, as one history. Moving boxes and Tidy are steps; opening a box
   or showing its picture is not. Undo never changes the file.
 - **The arrow keys** browse the files as before. After a click on the canvas they stay with it.
-- **Keep filters when changing image**, on: moving from a file whose filters are a graph to
-  another file gives that file the graph, fitted to it (lengths in nm, settings left on Auto
+- **Keep filters when changing image**, on: moving from a file that has filters to
+  another file gives that file them, fitted to it (lengths in nm, settings left on Auto
   worked out again, boxes the file can't run switched off). A file with filters of its own keeps
   them. A second file box stays on its own file.
   What is carried goes by what you were looking at: images get the graph of the last file left

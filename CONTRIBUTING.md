@@ -30,13 +30,13 @@ See [docs/code_map.md](docs/code_map.md) for details.
 
 ## Adding a filter
 
-Implement the `Filter` trait (`crates/engine/src/layers/filters.rs` has short examples; Patch-PCA,
+Implement the `Filter` trait (`crates/engine/src/filters/basic.rs` has short examples; Patch-PCA,
 the FFT peak mask and Strain (GPA) are in `pca_layer.rs`, `bragg.rs` and `gpa.rs`) and add one line
-to `Registry::builtin` in `crates/engine/src/layers/mod.rs`. Its controls, previews, caching and
+to `Registry::builtin` in `crates/engine/src/filters/mod.rs`. Its controls, previews, caching and
 cancelling then work without further code. Slow filters (Patch-PCA, Noise2Void) use the same trait
 with `slow()` and `iterate()`; `crates/engine/tests/layers.rs` checks this with a fake slow filter
 that is in no menu. A filter that changes the image's size implements `output_info` and
-`apply_plane` (`layers/geometry.rs`).
+`apply_plane` (`filters/geometry.rs`).
 
 How the window treats it is said by the filter too, through trait methods with defaults: the view
 its layer opens on (`opens_on`; After unless it says otherwise), how its result is coloured
@@ -44,12 +44,12 @@ its layer opens on (`opens_on`; After unless it says otherwise), how its result 
 (`links`), what happens to it when carried to another image (`carry`), outputs saved one file
 each (`outputs`), and a setting a new fit renumbers (`renumbers`). Window code of its own beyond
 its settings (Bragg's apertures, Strain's spots and reference area, the view Noise2Void is added
-from) goes in a file of its own in `app/src/filters/`, with one entry in `filters/filter_ui.rs`. Shared
+from) goes in a file of its own in `app/src/graph/`, with one entry in `graph/filter_ui.rs`. Shared
 window code never checks a filter's id.
 
 A filter's id, its settings' names and its inputs' and outputs' keys are permanent: filters files
 that people have saved hold them. To rename one, keep the old name in the old-names table
-(`OLD_NAMES` in `layers/mod.rs` for a filter's id, `Filter::old_keys` for a setting's name,
+(`OLD_NAMES` in `filters/mod.rs` for a filter's id, `Filter::old_keys` for a setting's name,
 `BoxDef::old_keys` for an input's or output's key) so that an old file still finds it. Every
 version of the file of every box is kept in `crates/engine/tests/saved_filters/` and must load to the
 graph it was made as; a test says so if a name was changed without its old one kept. A new box
@@ -105,7 +105,7 @@ test option stops the program with a message saying it needs the dev build. The 
 checks that the dev build and `crates/devtools` still build.
 
 The dev code is in `app/src/dev/`, except the checks that read a part of the window's own state,
-which sit beside that part (`filters/scripts.rs`, `tools/measure_ui/scripts.rs`,
+which sit beside that part (`graph/scripts.rs`, `tools/measure_ui/scripts.rs`,
 `out/save_ui/scripts.rs`, `fourd/bench.rs`, and what `--screenshot` asks before it takes its
 picture: `spectrum_settled`, `fourd_settled`, `video_settled`), each behind one
 `#[cfg(feature = "dev")]` line. The

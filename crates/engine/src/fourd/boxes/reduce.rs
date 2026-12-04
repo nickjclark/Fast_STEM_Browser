@@ -9,12 +9,15 @@ use super::reporting;
 use crate::fourd::reduce::{self, Method, Prepared, Reduced};
 use crate::fourd::bright_disc;
 use crate::graph::{BoxDef, Data, DataKind, Feed, Frames, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
-use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, SlowReport, Unit, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, SlowReport, Unit, Value};
 use crate::ResultId;
 
 /// PCA or NMF of a scan's patterns, over the whole pattern, the bright disc or what is outside it.
 pub struct FourDReduce {
     method: Method,
+    /// How many times the components were searched for, in tests.
+    #[cfg(test)]
+    searches: Arc<AtomicU64>,
 }
 
 impl FourDReduce {
@@ -34,10 +37,10 @@ impl FourDReduce {
     pub const MOST: usize = 32;
 
     pub fn pca() -> Self {
-        FourDReduce { method: Method::Pca }
+        FourDReduce { method: Method::Pca, #[cfg(test)] searches: Default::default() }
     }
     pub fn nmf() -> Self {
-        FourDReduce { method: Method::Nmf }
+        FourDReduce { method: Method::Nmf, #[cfg(test)] searches: Default::default() }
     }
 
     /// How many components are asked for.
@@ -247,6 +250,8 @@ impl FourDReduce {
             return Ok(r);
         }
         let (stop, progress, note, method) = (job.stop, job.progress, job.note, self.method);
+        #[cfg(test)]
+        self.searches.fetch_add(1, Ordering::Relaxed);
         let r = Arc::new(reporting(progress, note, || reduce::run(&prep, method, k, stop)).map_err(failed)?);
         cell.0.lock().unwrap().last = Some((k, r.clone()));
         Ok(r)
@@ -370,6 +375,10 @@ impl BoxDef for FourDReduce {
     fn runs(&self, _: &Params) -> Runs {
         Runs::OnRun
     }
+    /// The rebuilt scan is made from the components kept.
+    fn readout_settings(&self, _: &Params) -> &'static [usize] {
+        &[Self::REBUILD, Self::REBUILD_FROM]
+    }
     fn components(&self) -> Option<(&'static str, &'static str)> {
         Some((Self::MAPS, Self::PATTERNS))
     }
@@ -391,7 +400,7 @@ mod tests {
     use crate::fourd::{Detector, Held};
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Absent, Asked, Boxes, Engine, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, Picture, Request, Slot, What, Wired};
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
 
     fn settings(k: usize, region: usize, rebuild: Option<usize>) -> Params {
         vec![Value::Num(k as f64), Value::Choice(region), Value::Choice(rebuild.is_some() as usize), Value::Num(rebuild.unwrap_or(1) as f64)]
@@ -693,6 +702,72 @@ mod tests {
         let held = read_scan(&path).held;
         let want = reduce::reduce(&held, Method::Pca, 3, None, &Stop::never()).unwrap();
         close(&third.data.to_vec(), &want.maps[2]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_changed_rebuild_gives_the_new_rebuilt_scan_without_a_run_and_a_changed_count_waits_for_run() {
+        let (path, mut graph, pca, files) = engine_rig("pcareadout");
+        let def = FourDReduce::pca();
+        let searches = def.searches.clone();
+        graph.set_def(pca, Arc::new(def));
+        let e = Engine::new(1 << 28, Box::new(|| {}));
+        let held = read_scan(&path).held;
+        let runs = || searches.load(Ordering::Relaxed);
+        let ask = |graph: &Graph, output: &str| Request {
+            graph: Arc::new(graph.clone()),
+            files: files.clone(),
+            following: None,
+            pictures: vec![Picture { asks: vec![Asked::Output(OutRef::new(pca, output))], frame: 0, on_screen: None }],
+            settled: true,
+        };
+        let wait = |ok: &dyn Fn(&crate::graph::Results) -> bool| {
+            let t = Instant::now();
+            let mut last = String::new();
+            loop {
+                let polled = e.poll();
+                if polled.as_ref().is_some_and(|r| ok(r)) {
+                    return polled.unwrap();
+                }
+                if let Some(r) = &polled {
+                    last = format!("{:?}", r.shown.iter().map(|s| s.data.as_ref().map(|d| d.kind()).map_err(|a| format!("{a:?}"))).collect::<Vec<_>>());
+                }
+                assert!(t.elapsed() < Duration::from_secs(20), "gave up waiting: last {last}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let rebuilt_from = |r: &crate::graph::Results| match &r.shown[0].data {
+            Ok(Data::FourD(s)) if s.held.is_rebuilt() => Some(s.held.clone()),
+            _ => None,
+        };
+        let mut graph = graph;
+        e.submit(ask(&graph, "maps"));
+        wait(&|r| r.shown.len() == 1 && matches!(r.shown[0].data, Err(Absent::NotRun)));
+        e.run(pca);
+        wait(&|r| r.shown.len() == 1 && r.shown[0].data.is_ok() && r.shown[0].full);
+        assert_eq!(runs(), 1);
+        // Rebuild from 2 and then 1: each gives its rebuilt scan with no new search for components.
+        let mut got = Vec::new();
+        for n in [2, 1] {
+            graph.set(pca, settings(3, 0, Some(n)));
+            e.submit(ask(&graph, "rebuilt"));
+            let r = wait(&|r| r.shown.len() == 1 && rebuilt_from(r).is_some() && r.shown[0].full);
+            got.push(rebuilt_from(&r).unwrap());
+        }
+        assert_eq!(runs(), 1);
+        let want = |n: usize| reduce::reduce(&held, Method::Pca, 3, None, &Stop::never()).unwrap().rebuilt(n);
+        let det = Detector::ring(held.det, 8.0, 8.0, 0.0, 5.0);
+        for (g, n) in got.iter().zip([2, 1]) {
+            close(&g.images(&[det.clone()]).remove(0), &want(n).images(&[det.clone()]).remove(0));
+        }
+        // Another count of components waits for Run.
+        graph.set(pca, settings(4, 0, Some(1)));
+        e.submit(ask(&graph, "maps"));
+        wait(&|r| r.shown.len() == 1 && matches!(r.shown[0].data, Err(Absent::NotRun)));
+        assert_eq!(runs(), 1);
+        e.run(pca);
+        wait(&|r| r.shown.len() == 1 && r.shown[0].data.is_ok() && r.shown[0].full);
+        assert_eq!(runs(), 2);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

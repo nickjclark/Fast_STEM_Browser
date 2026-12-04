@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use super::data::DataKind;
-use super::def::FilterBox;
+use super::FilterBox;
 use super::graph::{BoxId, Graph, InRef, Node, OutRef, What};
-use crate::layers::{Filter, ImageInfo, Kind, Layer, Params, Value};
+use crate::filters::{Filter, ImageInfo, Kind, Layer, Params, Value};
 
 /// The filter a box holds.
 fn filter_of(node: &Node) -> Option<&Arc<dyn Filter>> {
@@ -126,7 +126,7 @@ impl Graph {
 
     /// How a point moves between the levels of a list of layers on an image like `info` (the
     /// image after that many switched-on layers, 0 the list's input), through the crops, bins and
-    /// rotations between, as [`crate::layers::MapLevels`] asks: for a list read back, before it
+    /// rotations between, as [`crate::filters::MapLevels`] asks: for a list read back, before it
     /// is in the window. A point that can't be carried stays where it is.
     pub fn levels_of_list(layers: &[Layer], info: &ImageInfo) -> Box<dyn Fn(usize, usize, [f64; 2]) -> [f64; 2]> {
         use super::{FileId, FileSpec, OnDisk};

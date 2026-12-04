@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::layers::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Stop, Value};
+use crate::filters::{FilterError, ImageInfo, ParamDef, Params, Plane, Quality, Stop, Value};
 
 /// Permits the test hands out, one for each result the test box makes.
 #[derive(Clone, Default)]

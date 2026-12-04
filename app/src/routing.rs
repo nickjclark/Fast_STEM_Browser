@@ -108,7 +108,7 @@ pub fn nudged(v: f64, min: f64, max: f64, log: bool, int: bool, up: bool) -> f64
         v * (max / min).powf(dir / 100.0)
     } else if log {
         // A log scale that starts at 0: 0, then the smallest value, then up by steps of a ratio.
-        let first = max * crate::filters::LOG_FROM_ZERO;
+        let first = max * crate::graph::LOG_FROM_ZERO;
         if v <= 0.0 {
             if up { first } else { 0.0 }
         } else if !up && v <= first {

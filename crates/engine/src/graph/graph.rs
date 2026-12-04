@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::data::{DataKind, Feed, Scan, Shape};
 use super::read::Read;
-use super::def::{BoxDef, FilterBox, Frames, InputDef, OutputDef};
-use crate::layers::{Layer, ParamDef, Params, Plane, hash_params};
+use super::FilterBox;
+use super::def::{BoxDef, Frames, InputDef, OutputDef};
+use crate::filters::{Layer, ParamDef, Params, Plane, hash_params};
 use crate::spectrum::EelsSignal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,7 +21,7 @@ pub struct BoxId(pub u64);
 impl BoxId {
     /// A number no box or layer has had.
     pub fn fresh() -> BoxId {
-        BoxId(crate::layers::fresh_id())
+        BoxId(crate::filters::fresh_id())
     }
 }
 
@@ -635,7 +636,7 @@ impl Graph {
     /// definition lacks is dropped, and one it adds is at its default.
     pub fn set_def(&mut self, node: BoxId, def: Arc<dyn BoxDef>) {
         let Some(n) = self.nodes.iter_mut().find(|n| n.id == node) else { return };
-        let old: Vec<(&'static str, crate::layers::Value)> = match &n.what {
+        let old: Vec<(&'static str, crate::filters::Value)> = match &n.what {
             What::Box(d) => d.params(&[]).iter().map(|p| p.label).zip(n.v.iter().cloned()).collect(),
             _ => return,
         };

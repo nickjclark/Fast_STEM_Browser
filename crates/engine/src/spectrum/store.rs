@@ -37,6 +37,11 @@ pub(super) enum Backing {
     /// one value per scan position. Read as 32-bit floats, linearly between channels, zero where
     /// the move runs off the ends.
     Shifted { inner: Arc<EelsSignal>, by: Arc<Vec<f32>> },
+    /// Another cube with a power-law background taken off each spectrum: `a` and `r` are the
+    /// background `a * E^-r` at each scan position (E in the cube's energy unit, 0 where E is not
+    /// above 0), `first` the first channel kept (those before it read as zero). Read as 32-bit
+    /// floats.
+    Background { inner: Arc<EelsSignal>, a: Arc<Vec<f32>>, r: Arc<Vec<f32>>, first: usize },
 }
 
 impl Store {
@@ -111,6 +116,27 @@ impl Store {
                     }
                 }
             }
+            Backing::Background { inner, a, r, first } => {
+                let isb = inner.store.spectrum_bytes();
+                let mut raw = vec![0u8; w * isb];
+                inner.store.read(y, x, w, &mut raw)?;
+                let ne = self.ne;
+                let (mut s, ln_e) = (vec![0.0f32; ne], (0..ne).map(|c| inner.energy.energy(c)).map(|e| if e > 0.0 { e.ln() } else { f64::NAN }).collect::<Vec<f64>>());
+                for (k, (o, rw)) in out.chunks_exact_mut(sb).zip(raw.chunks_exact(isb)).enumerate() {
+                    super::access::to_f32(inner.px, rw, &mut s);
+                    let i = y * self.nx + x + k;
+                    let (a, r) = (a[i] as f64, r[i] as f64);
+                    for (c, b) in o.chunks_exact_mut(4).enumerate() {
+                        let v = if c < *first {
+                            0.0
+                        } else {
+                            let bg = if ln_e[c].is_nan() { 0.0 } else { a * (-r * ln_e[c]).exp() };
+                            (s[c] as f64 - bg) as f32
+                        };
+                        b.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -123,6 +149,7 @@ impl Store {
             Backing::Events { starts, ch } => starts.len() * 8 + ch.len() * 2,
             Backing::Rank { spectra, maps } => spectra.iter().chain(maps).map(|v| v.len() * 4).sum(),
             Backing::Shifted { by, .. } => by.len() * 4,
+            Backing::Background { a, r, .. } => (a.len() + r.len()) * 4,
         }
     }
 }

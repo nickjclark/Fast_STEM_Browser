@@ -12,7 +12,7 @@ use fsb_engine::export::{Capture, Format, Outcome, Request, Status, What};
 use fsb_engine::task::{Poll, Task};
 use fsb_save::IfExists;
 
-use crate::App;
+use crate::out::glue::ExportSource;
 
 /// The formats offered, in order.
 #[cfg(feature = "mp4")]
@@ -105,35 +105,37 @@ fn confirmed_path(mut path: PathBuf, f: VideoFormat) -> (PathBuf, IfExists) {
     (path, IfExists::Refuse)
 }
 
-impl App {
-    pub(crate) fn open_video_out(&mut self) {
-        self.video_out.show = true;
-    }
+/// What the video window needs the window to do.
+pub(crate) enum VideoEvent {
+    /// Take what is on screen now, to ask where to save it.
+    Pick,
+}
 
+impl VideoOut {
     /// The series' frames: as many as the file has.
-    fn video_total(&self) -> Option<(u64, usize)> {
-        self.shown.as_ref().filter(|s| s.nframes > 1).map(|s| (s.key, s.meta.frames.max(s.nframes)))
+    fn video_total(src: &ExportSource) -> Option<(u64, usize)> {
+        src.shown.filter(|s| s.nframes > 1).map(|s| (s.key, s.meta.frames.max(s.nframes)))
     }
 
-    pub(crate) fn video_out_window(&mut self, ctx: &egui::Context) {
-        self.video_out_step();
-        if !self.video_out.show {
-            return;
+    pub(crate) fn window(&mut self, src: &ExportSource) -> Option<VideoEvent> {
+        let ctx = src.ctx;
+        self.step(src);
+        if !self.show {
+            return None;
         }
-        let p = self.pal;
-        let total = self.video_total();
-        if total.is_some() && total != self.video_out.for_image {
-            let v = &mut self.video_out;
-            v.for_image = total;
-            (v.from, v.to) = (1, total.map_or(1, |t| t.1));
+        let p = src.pal;
+        let total = Self::video_total(src);
+        if total.is_some() && total != self.for_image {
+            self.for_image = total;
+            (self.from, self.to) = (1, total.map_or(1, |t| t.1));
         }
         let n = total.map_or(1, |t| t.1);
-        let on = self.shown.as_ref().and_then(|s| self.layers.points((s.key, s.channel))).map_or(0, |p| p.len() - 1);
-        let unit = self.shown.as_ref().is_some_and(|s| s.meta.scale.is_some());
+        let on = src.shown.and_then(|s| src.layers.points((s.key, s.channel))).map_or(0, |p| p.len() - 1);
+        let unit = src.shown.is_some_and(|s| s.meta.scale.is_some());
         let mut open = true;
         let mut save = false;
         egui::Window::new("Export video").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            let v = &mut self.video_out;
+            let v = &mut *self;
             egui::Grid::new("video_out").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Format");
                 ui.horizontal(|ui| {
@@ -197,26 +199,24 @@ impl App {
                 }
             }
         });
-        self.video_out.show = open;
-        if save {
-            self.pick_video_path();
-        }
+        self.show = open;
+        save.then_some(VideoEvent::Pick)
     }
 
     /// Follow the dialog and the work.
-    fn video_out_step(&mut self) {
-        let v = &mut self.video_out;
+    fn step(&mut self, src: &ExportSource) {
+        let v = &mut *self;
         if let Some((task, _, _)) = &mut v.picking {
             match task.poll() {
                 Poll::Running => {}
                 Poll::Done(Some(path)) => {
                     let (_, r, o) = v.picking.take().unwrap();
-                    self.start_video(r, o, path);
+                    self.start_video(r, o, path, src);
                 }
                 Poll::Done(None) | Poll::Lost => v.picking = None,
             }
         }
-        let v = &mut self.video_out;
+        let v = &mut *self;
         if let Some((task, _)) = &mut v.work {
             let done = match task.poll() {
                 Poll::Running => return,
@@ -236,13 +236,13 @@ impl App {
         }
     }
 
-    /// Take what is on screen now and ask where to save it.
-    fn pick_video_path(&mut self) {
-        let Some(c) = self.capture() else {
-            self.video_out.note = Some("Still reading".into());
+    /// What is on screen now, as the window took it: ask where to save it.
+    pub(crate) fn pick(&mut self, capture: Option<Capture>, src: &ExportSource) {
+        let Some(c) = capture else {
+            self.note = Some("Still reading".into());
             return;
         };
-        let v = &self.video_out;
+        let v = &*self;
         let o = v.options();
         let processed = v.filtered && c.filters_on() > 0;
         let r = video_request(&c, processed, v.scale_bar);
@@ -252,23 +252,23 @@ impl App {
         if let Some(dir) = c.file.parent() {
             d = d.set_directory(dir);
         }
-        let task = crate::jobs::ask(&self.ctx, d.save_file());
-        self.video_out.note = None;
-        self.video_out.picking = Some((task, r, o));
+        let task = crate::jobs::ask(src.ctx, d.save_file());
+        self.note = None;
+        self.picking = Some((task, r, o));
     }
 
-    fn start_video(&mut self, mut r: Request, o: VideoOptions, path: PathBuf) {
+    fn start_video(&mut self, mut r: Request, o: VideoOptions, path: PathBuf, src: &ExportSource) {
         let (path, if_exists) = confirmed_path(path, o.format);
         // The file being viewed is never written over.
         if crate::out::save_ui::same_file(&path, &r.file) {
-            self.video_out.note = Some("That is the file being viewed: save under another name".into());
+            self.note = Some("That is the file being viewed: save under another name".into());
             return;
         }
         (r.path, r.if_exists) = (path, if_exists);
-        let queue = self.layers.queue.clone();
+        let queue = src.layers.queue.clone();
         let status: Status = Arc::new(Mutex::new((0.0, if queue.busy() { "Waiting" } else { "Starting" }.to_string())));
         let st = status.clone();
-        let spawned = Task::spawn_named("video", crate::repaint(&self.ctx), move |cx| {
+        let spawned = Task::spawn_named("video", crate::repaint(src.ctx), move |cx| {
             fsb_engine::background_priority(1);
             // One turn for the whole export, behind single jobs.
             let ticket = fsb_engine::lanes::Ticket { file: None, quick: false, bulk: true, beside: false, label: "Export video".into(), stop: fsb_engine::task::Stop::flag(cx.flag()) };
@@ -277,8 +277,8 @@ impl App {
             fsb_engine::export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Heavy, || series::run(&r, &o, cx.flag(), st)))
         });
         match spawned {
-            Ok(task) => self.video_out.work = Some((task, status)),
-            Err(e) => self.video_out.note = Some(format!("Could not start: {e}")),
+            Ok(task) => self.work = Some((task, status)),
+            Err(e) => self.note = Some(format!("Could not start: {e}")),
         }
     }
 }

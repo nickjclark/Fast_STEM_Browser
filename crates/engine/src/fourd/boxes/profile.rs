@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::fourd::profile::{self, PatternPolar};
 use crate::fourd::bright_disc;
 use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, In, InputDef, Job, Made, OutputDef, Shape};
-use crate::layers::{FilterError, ParamDef, Params, Quality};
+use crate::filters::{FilterError, ParamDef, Params, Quality};
 
 /// The mean of a pattern in each ring about the bright disc (Radial) and in each degree round it
 /// (Angular). Radial is against mrad when the pattern's pixel size is, else pattern pixels.
@@ -95,7 +95,7 @@ mod tests {
 
     use super::*;
     use crate::graph::{Boxes, Image, Pass, Part, Slot, Values, Wired};
-    use crate::layers::{ImageInfo, NoChannels, Stop};
+    use crate::filters::{ImageInfo, NoChannels, Stop};
 
     fn pattern(step: usize, scale: Option<f64>, unit: &str) -> Image {
         let n = 32 / step;

@@ -82,7 +82,7 @@ mod tests {
         let (g, file) = Graph::of_file(FileSpec::Follow);
         let id = FileId { key: 1, path: "x.emd".into(), version: 0 };
         let mut disk = OnDisk::new();
-        let info = fsb_engine::layers::ImageInfo { w: 8, h: 8, ..Default::default() };
+        let info = fsb_engine::filters::ImageInfo { w: 8, h: 8, ..Default::default() };
         disk.tell_like(&id, &["HAADF".to_string()], &info, 1);
         let extra = |key: &str, kind| (OutputDef { key: key.into(), name: key.into(), kind }, Shape::Unknown(kind));
         disk.tell_also(&id, &[extra(SCAN, DataKind::FourD), extra(SI, DataKind::SpectrumImage)]);

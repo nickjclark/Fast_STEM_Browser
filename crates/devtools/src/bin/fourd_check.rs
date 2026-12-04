@@ -11,7 +11,7 @@
 use std::time::Instant;
 
 use fsb_engine::fourd::{self, Detector};
-use fsb_engine::layers::Stop;
+use fsb_engine::filters::Stop;
 
 /// Memory from mimalloc on Windows, as the viewer (see `fsb_engine::tune_memory`).
 #[cfg(windows)]

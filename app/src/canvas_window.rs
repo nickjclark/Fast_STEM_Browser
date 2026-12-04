@@ -53,7 +53,7 @@ impl App {
     /// Once a frame, at the end of the main window's: draws the canvas window while it is open.
     pub(crate) fn canvas_window(&mut self, ctx: &egui::Context) {
         if !self.layers.window_open {
-            self.window_keys_held = false;
+            self.arrow.window_keys_held = false;
             return;
         }
         let title = match self.layers.image_on_screen() {
@@ -98,9 +98,9 @@ impl App {
         let keyed = ctx.input(|i| !i.keys_down.is_empty() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))));
         if keyed {
             self.keys(ctx, true);
-        } else if self.window_keys_held {
+        } else if self.arrow.window_keys_held {
             self.layers.nudge_held(false);
-            self.window_keys_held = false;
+            self.arrow.window_keys_held = false;
         }
     }
 
@@ -108,7 +108,7 @@ impl App {
     fn window_click(&mut self, ctx: &egui::Context) {
         let Some(q) = ctx.input(|i| if i.pointer.primary_pressed() { i.pointer.interact_pos() } else { None }) else { return };
         if ctx.layer_id_at(q).is_some_and(|l| l.order == egui::Order::Background) {
-            self.arrows = ArrowsOn::Canvas;
+            self.arrow.on = ArrowsOn::Canvas;
         }
     }
 }

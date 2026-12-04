@@ -27,9 +27,10 @@ mod dev;
 #[cfg(not(feature = "dev"))]
 #[path = "dev/off.rs"]
 mod dev;
-mod filters;
+mod filter_tools;
 mod filters_file;
 mod fourd;
+mod graph;
 mod history;
 mod identity;
 mod jobs;
@@ -88,9 +89,8 @@ struct App {
     /// The file browser: the folder open, its files, their small pictures and the selection.
     browser: browse::Browser,
     prefs: prefs::Prefs,
-    batch: out::batch::Batch,
-    figure: out::figure::Figure,
-    video_out: out::video_out::VideoOut,
+    /// Saving and exporting: Save, Batch, figures, videos and tables.
+    out: out::Out,
 
     // selection and view
     channel: usize,
@@ -105,14 +105,12 @@ struct App {
     measure: tools::measure_ui::Measure,
     /// Pixel sizes set by hand, for this session.
     hand_scales: tools::measure_ui::HandScales,
-    /// Undo and Redo, per image.
+    /// Undo and Redo, one history for each file.
     history: history::History,
     /// What the last Undo or Redo did, for the status line, and when.
     undone: Option<(String, Instant)>,
     /// Save filters… and Load filters….
     filters_io: filters_file::FiltersIo,
-    /// A table being saved as CSV.
-    csv_jobs: Vec<out::csv_out::CsvJob>,
     /// A 4D-STEM file's patterns and detectors.
     fourd: fourd::FourDUi,
     spec: spectrum::SpecUi,
@@ -126,19 +124,38 @@ struct App {
     show_side: bool,
     /// A layout command's wish for the panels' widths, met by the next frame's layout.
     layout_sizes: Option<layout::Layout>,
-    /// Image details and speed figures, under the layers.
     /// The right column's sections.
     col: column::Column,
     /// The Info section: what has been read from files, and the pins.
     info: browse::info::InfoState,
+    /// The Keyboard shortcuts and Help › About windows.
+    help: HelpWindows,
+    /// Frame timing for the status line and the dev build's runs.
+    timing: Timing,
+
+    /// The dev build's test and timing runs (`dev/`); nothing in the program people download.
+    dev: dev::Dev,
+    /// The window's title as last set: the selected file's name, then the program's.
+    title: String,
+    /// Frames of a series stepped on while playing.
+    frames_played: u64,
+    layers: graph::LayerPanel,
+    arrow: ArrowFocus,
+}
+
+/// The Keyboard shortcuts and About windows.
+#[derive(Default)]
+struct HelpWindows {
     show_keys: bool,
     /// Help › About, its licences, and the graphics adapter it reports.
     show_about: bool,
     show_notices: bool,
     about_icon: Option<egui::TextureHandle>,
     gpu_info: String,
+}
 
-    // timing
+/// How long frames take and when the window first appeared.
+struct Timing {
     t_main: Instant,
     /// ms from start to the window and GPU being ready (before the app itself is set up).
     t_window_gpu_ms: f64,
@@ -148,23 +165,18 @@ struct App {
     last_frame: Option<Instant>,
     frame_ms: VecDeque<f64>,
     ui_ms: VecDeque<f64>,
-
-    /// The dev build's test and timing runs (`dev/`); nothing in the program people download.
-    dev: dev::Dev,
-    /// The window's title as last set: the selected file's name, then the program's.
-    title: String,
-    /// Frames of a series stepped on while playing.
-    frames_played: u64,
     /// ms spent this frame in: background results, menu+status, side bar, inspector+image, scheduling.
     parts: [f64; 5],
-    layers: filters::LayerPanel,
+}
+
+/// What the arrow keys act on, and where each such place is.
+struct ArrowFocus {
     /// What the arrow keys act on: whatever was clicked last.
-    arrows: ArrowsOn,
+    on: ArrowsOn,
     /// Where each place the arrows can belong to is on screen this frame.
-    arrow_areas: Vec<([f32; 4], ArrowsOn)>,
+    areas: Vec<([f32; 4], ArrowsOn)>,
     /// An arrow key was held on a setting in the canvas window in its last frame.
     window_keys_held: bool,
-    save: out::save_ui::SavePanel,
 }
 
 /// The channel to show on selecting a file: the one on screen if this is the same file, as after
@@ -191,7 +203,7 @@ impl App {
         let pal = if args.light { style::LIGHT } else { style::DARK };
         style::apply(&ctx, &pal);
         let browser = browse::Browser::new(&ctx, &args, sched);
-        let layer_panel = filters::LayerPanel::new(&ctx, &args);
+        let layer_panel = graph::LayerPanel::new(&ctx, &args);
         let ctx_for_fft = ctx.clone();
         let mut app = App {
             pal,
@@ -199,9 +211,7 @@ impl App {
             loader,
             browser,
             prefs,
-            batch: Default::default(),
-            figure: Default::default(),
-            video_out: Default::default(),
+            out: Default::default(),
             channel: 0,
             shown: None,
             pending: None,
@@ -214,7 +224,6 @@ impl App {
             history: Default::default(),
             undone: None,
             filters_io: Default::default(),
-            csv_jobs: Vec::new(),
             fourd: Default::default(),
             spec: Default::default(),
             plot: Default::default(),
@@ -225,28 +234,13 @@ impl App {
             layout_sizes: None,
             col: Default::default(),
             info: Default::default(),
-            show_keys: false,
-            show_about: false,
-            show_notices: false,
-            about_icon: None,
-            gpu_info: String::new(),
-            t_main,
-            t_window_gpu_ms: 0.0,
-            frames: 0,
-            first_ui_ms: None,
-            first_frame_ms: None,
-            last_frame: None,
-            frame_ms: VecDeque::new(),
-            ui_ms: VecDeque::new(),
+            help: Default::default(),
+            timing: Timing { t_main, t_window_gpu_ms: 0.0, frames: 0, first_ui_ms: None, first_frame_ms: None, last_frame: None, frame_ms: VecDeque::new(), ui_ms: VecDeque::new(), parts: [0.0; 5] },
             dev: dev::Dev::new(&args.dev),
             title: String::new(),
             frames_played: 0,
-            parts: [0.0; 5],
             layers: layer_panel,
-            arrows: ArrowsOn::Images,
-            arrow_areas: Vec::new(),
-            window_keys_held: false,
-            save: Default::default(),
+            arrow: ArrowFocus { on: ArrowsOn::Images, areas: Vec::new(), window_keys_held: false },
             args,
         };
         app.apply_saved();
@@ -397,7 +391,7 @@ impl App {
     /// Step a playing series on by the time since the last frame (or one frame per refresh).
     fn advance_play(&mut self, ctx: &egui::Context) {
         let Some(s) = self.shown.clone() else { return };
-        let ms = self.frame_ms.back().copied().unwrap_or(16.0);
+        let ms = self.timing.frame_ms.back().copied().unwrap_or(16.0);
         let layers = &self.layers;
         if self.pic.advance_play(ctx, &s, ms, &|f| layers.frame_ready(f)) {
             self.frames_played += 1;
@@ -524,7 +518,7 @@ impl App {
         if esc && !egui::Popup::is_any_open(ctx) && !self.layers.wire_in_hand() {
             if self.layers.group().is_empty() {
                 self.layers.deselect();
-                self.arrows = ArrowsOn::Images;
+                self.arrow.on = ArrowsOn::Images;
             } else {
                 // Several selected together: back to the one clicked last.
                 self.layers.clear_group();
@@ -546,9 +540,9 @@ impl App {
         let nudges = |a| matches!(route(a, false, on, video.is_some()), Action::NudgeLess(_) | Action::NudgeMore(_));
         let held = ctx.input(|i| (i.key_down(Key::ArrowLeft) && nudges(Arrow::Left)) || (i.key_down(Key::ArrowRight) && nudges(Arrow::Right)));
         // Held in the canvas window: the main window's frame, which has no key, doesn't let go.
-        self.layers.nudge_held(held || (!in_window && self.window_keys_held));
+        self.layers.nudge_held(held || (!in_window && self.arrow.window_keys_held));
         if in_window {
-            self.window_keys_held = held;
+            self.arrow.window_keys_held = held;
         }
         let (home, end, pd, pu) = ctx.input(|i| (i.key_pressed(Key::Home), i.key_pressed(Key::End), i.key_pressed(Key::PageDown), i.key_pressed(Key::PageUp)));
         let pressed = ctx.input(|i| {
@@ -571,8 +565,8 @@ impl App {
                     self.layers.set_selection(vec![id]);
                     // Left and Right then go to the newly selected layer, not to a slider left
                     // open in another row.
-                    if matches!(self.arrows, ArrowsOn::Slider(..)) {
-                        self.arrows = ArrowsOn::Layers;
+                    if matches!(self.arrow.on, ArrowsOn::Slider(..)) {
+                        self.arrow.on = ArrowsOn::Layers;
                     }
                 }
             }
@@ -786,7 +780,7 @@ fn curved_arrow(centre: egui::Pos2, r: f32, back: bool) -> (Vec<egui::Pos2>, [eg
 impl App {
     /// What the arrow keys act on now.
     pub(crate) fn arrows_now(&self) -> ArrowsOn {
-        let on = self.arrows.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id));
+        let on = self.arrow.on.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id));
         // With no canvas on screen the arrows can't be on it.
         match on {
             ArrowsOn::Canvas if !self.layers.graph_on_screen() => ArrowsOn::Images,
@@ -796,7 +790,7 @@ impl App {
 
     /// Record where a place the arrows can belong to is drawn this frame.
     pub(crate) fn arrow_area(&mut self, r: egui::Rect, on: ArrowsOn) {
-        self.arrow_areas.push(([r.left(), r.top(), r.right(), r.bottom()], on));
+        self.arrow.areas.push(([r.left(), r.top(), r.right(), r.bottom()], on));
     }
 
     /// A press on a panel gives the arrows to the place under it. Presses in menus, popups and
@@ -806,8 +800,8 @@ impl App {
         if !ctx.layer_id_at(q).is_some_and(|l| l.order == egui::Order::Background) {
             return;
         }
-        if let Some(on) = clicked_area(&self.arrow_areas, q.x, q.y) {
-            self.arrows = on;
+        if let Some(on) = clicked_area(&self.arrow.areas, q.x, q.y) {
+            self.arrow.on = on;
         }
     }
 
@@ -834,27 +828,27 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        self.save.stop_for_exit();
+        self.out.save.stop_for_exit();
         self.prefs_exit();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t_ui = Instant::now();
         let ctx = ui.ctx().clone();
-        if self.first_ui_ms.is_none() {
-            self.first_ui_ms = Some(self.t_main.elapsed().as_secs_f64() * 1e3);
-        } else if self.first_frame_ms.is_none() {
+        if self.timing.first_ui_ms.is_none() {
+            self.timing.first_ui_ms = Some(self.timing.t_main.elapsed().as_secs_f64() * 1e3);
+        } else if self.timing.first_frame_ms.is_none() {
             // The second call starts after the first frame was handed to the GPU.
-            self.first_frame_ms = Some(self.t_main.elapsed().as_secs_f64() * 1e3);
+            self.timing.first_frame_ms = Some(self.timing.t_main.elapsed().as_secs_f64() * 1e3);
         }
-        if let Some(l) = self.last_frame {
-            self.frame_ms.push_back((t_ui - l).as_secs_f64() * 1e3);
-            if self.frame_ms.len() > 120 {
-                self.frame_ms.pop_front();
+        if let Some(l) = self.timing.last_frame {
+            self.timing.frame_ms.push_back((t_ui - l).as_secs_f64() * 1e3);
+            if self.timing.frame_ms.len() > 120 {
+                self.timing.frame_ms.pop_front();
             }
         }
-        self.last_frame = Some(t_ui);
-        self.frames += 1;
+        self.timing.last_frame = Some(t_ui);
+        self.timing.frames += 1;
 
         self.dev_frame_start(&ctx);
         self.advance_play(&ctx);
@@ -898,11 +892,11 @@ impl eframe::App for App {
         self.save_step(&ctx);
         self.csv_step();
         self.dev_frame_end(&ctx);
-        self.parts = parts;
+        self.timing.parts = parts;
 
-        self.ui_ms.push_back(t_ui.elapsed().as_secs_f64() * 1e3);
-        if self.ui_ms.len() > 120 {
-            self.ui_ms.pop_front();
+        self.timing.ui_ms.push_back(t_ui.elapsed().as_secs_f64() * 1e3);
+        if self.timing.ui_ms.len() > 120 {
+            self.timing.ui_ms.pop_front();
         }
         // Keep drawing while read-ahead images are still being copied to the GPU; with no main
         // image drawn, the copies are moved along here.
@@ -1046,9 +1040,9 @@ fn main() -> eframe::Result {
             let gpu = picture::view::init(rs, up.clone());
             style::fonts(&cc.egui_ctx);
             let mut app = App::new(cc.egui_ctx.clone(), args, cache, thumbs_dir, up, gpu, t_main);
-            app.t_window_gpu_ms = t_wg;
+            app.timing.t_window_gpu_ms = t_wg;
             let info = rs.adapter.get_info();
-            app.gpu_info = format!("{} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info);
+            app.help.gpu_info = format!("{} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info);
             if app.args.verbose || app.args.scripted() {
                 eprintln!("GPU adapter: {:?}", rs.adapter.get_info());
             }

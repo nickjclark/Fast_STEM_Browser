@@ -8,7 +8,7 @@ use super::detector::{VirtualDetector, data_of, step_of};
 use crate::fourd::shapes::DetShape;
 use crate::fourd::{Detector, bright_disc, com};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Shape, Values};
-use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, Unit, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, Unit, Value};
 use crate::ResultId;
 
 /// A scan's centre of mass (or DPC, by quadrants) over an area of the patterns, at each scan
@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Boxes, Pass, Scan, Slot, Wired};
-    use crate::layers::{NoChannels, SlowReport, Stop};
+    use crate::filters::{NoChannels, SlowReport, Stop};
 
     fn settings(area: usize, pts: &[f64], turn: f64, mirror: bool) -> Params {
         vec![Value::Choice(area), Value::Weights(pts.to_vec()), Value::Num(turn), Value::Choice(mirror as usize)]

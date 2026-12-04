@@ -16,7 +16,7 @@ use super::read::Read;
 use crate::formats::{self, FourD};
 use crate::fourd::read::{hold_file, twin_mask_of};
 use crate::fourd::{Cube, Held as Patterns, Microscope};
-use crate::layers::{ImageInfo, Plane, PlaneData};
+use crate::filters::{ImageInfo, Plane, PlaneData};
 use crate::reader;
 use crate::spectrum::{item_name, kind_label, limit};
 use crate::spectrum::{Control, EelsSignal, LossKind, Spatial, SpatialSource};
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn a_mix_of_a_channel_of_each_of_two_files_names_the_file_box_that_is_gone() {
         use super::super::{Asked, Engine, Graph, InRef, Mix, Node, OutRef, Picture, Request, What};
-        use crate::layers::Value;
+        use crate::filters::Value;
         let dir = std::env::temp_dir().join(format!("stem_two_files_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("a.tif"), dir.join("b.tif"));

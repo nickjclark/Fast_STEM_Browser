@@ -139,6 +139,13 @@ impl Loader {
         self.sh.m.lock().unwrap().have.retain(|k, _| k.0 != key);
     }
 
+    /// Nothing being read and nothing left to read (the tests wait for this).
+    #[cfg(test)]
+    fn idle(&self) -> bool {
+        let s = self.sh.m.lock().unwrap();
+        s.inflight.is_empty() && next_wanted(&s).is_none()
+    }
+
     /// Images currently held in memory.
     pub fn held(&self) -> Vec<(u64, usize)> {
         self.sh.m.lock().unwrap().have.keys().copied().collect()
@@ -270,6 +277,23 @@ pub fn shrink4(data: &[f32], w: usize, h: usize, nframes: usize) -> (Vec<f32>, (
     (out, (sw, sh))
 }
 
+/// The first image wanted that is neither held, being read, nor given up for lack of room.
+/// Not read yet, or only its first frame was read and the whole series is wanted now.
+fn next_wanted(s: &State) -> Option<Req> {
+    s.want
+        .iter()
+        .find(|r| {
+            !s.inflight.contains(&(r.0, r.1))
+                && !s.no_room.contains(&(r.0, r.1))
+                && match s.have.get(&(r.0, r.1)) {
+                    None => true,
+                    Some(Ok(l)) => r.3 && !l.complete,
+                    Some(Err(_)) => false,
+                }
+        })
+        .cloned()
+}
+
 fn worker(sh: Arc<Shared>) {
     crate::background_priority(1);
     loop {
@@ -280,19 +304,7 @@ fn worker(sh: Arc<Shared>) {
                     return;
                 }
                 // Not read yet, or only its first frame was read and the whole series is wanted now.
-                let next = s
-                    .want
-                    .iter()
-                    .find(|r| {
-                        !s.inflight.contains(&(r.0, r.1))
-                            && !s.no_room.contains(&(r.0, r.1))
-                            && match s.have.get(&(r.0, r.1)) {
-                                None => true,
-                                Some(Ok(l)) => r.3 && !l.complete,
-                                Some(Err(_)) => false,
-                            }
-                    })
-                    .cloned();
+                let next = next_wanted(&s);
                 if let Some(r) = next {
                     s.inflight.insert((r.0, r.1));
                     // A series to show that isn't held at all: its first frame first, so that it
@@ -425,16 +437,12 @@ mod read_ahead_tests {
             r.fetch_add(1, Ordering::SeqCst);
         }));
         loader.want(paths.iter().enumerate().map(|(i, p)| (i as u64 + 1, 0, p.clone(), i == 0)).collect());
-        // Wait until it has read nothing for a while.
+        // Wait until the loader has nothing left to read (a read again would keep it busy).
         let t = Instant::now();
-        let mut last = (0, Instant::now());
-        while last.1.elapsed() < Duration::from_millis(400) && t.elapsed() < Duration::from_secs(10) {
-            let n = reads.load(Ordering::SeqCst);
-            if n != last.0 {
-                last = (n, Instant::now());
-            }
+        while !loader.idle() && t.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(loader.idle());
         assert_eq!(reads.load(Ordering::SeqCst), 5, "each image read once");
         assert!(loader.reading().is_none());
         assert_eq!(loader.held().len(), 3);

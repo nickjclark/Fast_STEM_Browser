@@ -5,11 +5,10 @@
 //! would put streaks across the FFT.
 
 use fsb_engine::fmt_len;
-use fsb_engine::layers::fft_view::Area;
+use fsb_engine::filters::fft_view::Area;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect};
 
-use crate::App;
-use crate::picture::display::Slot;
+use crate::tools::around::Around;
 use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, Place};
 use crate::tools::overlays::shapes::ShapeKind;
 use crate::picture::pane::PanZoom;
@@ -144,26 +143,26 @@ fn on_screen(view: &PanZoom, rect: Rect, a: Area) -> Rect {
     Rect::from_min_max(p(a.x0, a.y0), p(a.x0 + a.w, a.y0 + a.h))
 }
 
-impl App {
+impl Region {
     /// Take hold of the region or move it. Returns whether it has the drag, so the image won't pan.
-    pub(crate) fn drag_region(&mut self, ui: &egui::Ui, resp: &egui::Response, view: &PanZoom, rect: Rect, w: usize, h: usize, nm_per_px: Option<f64>) -> bool {
-        if !self.region.on {
-            self.region.held = None;
+    pub(crate) fn drag(&mut self, ui: &egui::Ui, resp: &egui::Response, view: &PanZoom, rect: Rect, w: usize, h: usize, nm_per_px: Option<f64>) -> bool {
+        if !self.on {
+            self.held = None;
             return false;
         }
-        let a = self.region.area(w, h, nm_per_px);
+        let a = self.area(w, h, nm_per_px);
         let square = on_screen(view, rect, a);
-        self.layers.note_rect("region", square);
+        crate::dev::note_rect("region", square);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             // Where the button went down: by now the pointer has already moved a little.
-            self.region.held = ui.input(|i| i.pointer.press_origin()).and_then(|q| grip_at(square, q));
+            self.held = ui.input(|i| i.pointer.press_origin()).and_then(|q| grip_at(square, q));
         }
-        if let (None, Some(q)) = (self.region.held, resp.hover_pos()) {
+        if let (None, Some(q)) = (self.held, resp.hover_pos()) {
             if let Some(g) = grip_at(square, q) {
                 ui.ctx().set_cursor_icon(cursor_for(g));
             }
         }
-        let Some(g) = self.region.held else { return false };
+        let Some(g) = self.held else { return false };
         ui.ctx().set_cursor_icon(cursor_for(g));
         if resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(q) = resp.interact_pointer_pos() {
@@ -178,23 +177,23 @@ impl App {
                     let (rx, ry) = (dx - (moved.x0 as f32 - a.x0 as f32), dy - (moved.y0 as f32 - a.y0 as f32));
                     ui.data_mut(|m| m.insert_temp(carry, (rx.clamp(-1.0, 1.0), ry.clamp(-1.0, 1.0))));
                 }
-                self.region.set(moved, w, h, nm_per_px);
+                self.set(moved, w, h, nm_per_px);
             }
         }
         if resp.drag_stopped() {
-            self.region.held = None;
+            self.held = None;
         }
         true
     }
 
     /// The square or disc over an image `w` by `h` pixels, with its handles and its size above
     /// it, in image pixels. `None` while the region is off.
-    pub(crate) fn region_marks(&self, w: usize, h: usize, nm_per_px: Option<f64>) -> Option<Marks> {
-        if !self.region.on {
+    pub(crate) fn marks(&self, a: &Around, w: usize, h: usize, nm_per_px: Option<f64>) -> Option<Marks> {
+        if !self.on {
             return None;
         }
-        let colour = crate::colours::contrast_colour(self.pic.disp.shown(Slot::Image));
-        Some(marks_of(self.region.area(w, h, nm_per_px), self.region.round, colour, nm_per_px))
+        let colour = crate::colours::contrast_colour(a.shown_map);
+        Some(marks_of(self.area(w, h, nm_per_px), self.round, colour, nm_per_px))
     }
 }
 

@@ -9,13 +9,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fsb_engine::export::{self, Capture, Format, Outcome, Request, Status, TiffType, What};
-use fsb_engine::layers::ImageInfo;
 use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, RichText};
 use fsb_save::IfExists;
 
 use crate::out::pane_export::{self, Panel, Wanted};
-use crate::App;
+use crate::out::glue::{Colour, ExportSource};
 
 // `--save-to` (dev build).
 #[cfg(feature = "dev")]
@@ -253,46 +252,71 @@ fn human(b: u64) -> String {
     }
 }
 
-impl App {
-    /// Open the options window.
-    pub(crate) fn open_save(&mut self, kind: Kind) {
-        if self.save.busy() {
-            return;
+/// The system's save dialog, which waits on another thread so the window keeps running.
+fn ask_path(ctx: &egui::Context, source: &std::path::Path, name: String, kind: Kind) -> Task<Option<PathBuf>> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_file_name(name).add_filter(kind.filter(), &[kind.ext()]);
+    if let Some(dir) = source.parent() {
+        dialog = dialog.set_directory(dir);
+    }
+    crate::jobs::ask(ctx, dialog.save_file())
+}
+
+/// What the save panel needs the window to do.
+pub(crate) enum SaveEvent {
+    /// Take what is selected now (`Capture`) and hand it back for the options window.
+    Capture(Kind),
+    /// Draw the panes asked for in a right-click menu and hand the pictures back.
+    Carry(Wanted),
+}
+
+impl SavePanel {
+    /// Open the options window: with a colour picture on screen, a dialog for its file, otherwise
+    /// the options once the window has taken what is selected.
+    pub(crate) fn open_save(&mut self, kind: Kind, src: &ExportSource) -> Option<SaveEvent> {
+        if self.busy() {
+            return None;
         }
-        if self.layers.colour_picture() {
-            return self.open_save_colour(kind);
+        if !matches!(src.colour, Colour::Off) {
+            self.open_save_colour(kind, src);
+            return None;
         }
-        if self.scan_result_pending() {
-            self.save.waiting = Some(kind);
-            self.save.message = Some(("Still reading".to_string(), false, Instant::now()));
-            return;
+        if src.scan_result_pending() {
+            self.waiting = Some(kind);
+            self.message = Some(("Still reading".to_string(), false, Instant::now()));
+            return None;
         }
-        let Some(capture) = self.capture() else {
-            self.say_if_still_reading();
+        Some(SaveEvent::Capture(kind))
+    }
+
+    /// What is selected now, as the window took it: the options for it, or why there are none.
+    pub(crate) fn captured(&mut self, kind: Kind, capture: Option<Capture>, src: &ExportSource) {
+        let Some(capture) = capture else {
+            self.say_if_still_reading(src);
             return;
         };
         let what = if capture.filters_on() > 0 { What::Processed } else { What::Original };
-        self.save.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
+        self.dialog = Some(Dialog { capture, kind, what, all_channels: false, tiff: TiffType::Own, scale_bar: true, each_output: false });
     }
 
     /// Save the colour picture on screen: a PNG or an RGB TIFF of its bytes.
-    fn open_save_colour(&mut self, kind: Kind) {
-        let say = |s: &mut Self, text: &str| s.save.message = Some((text.to_string(), false, Instant::now()));
+    fn open_save_colour(&mut self, kind: Kind, src: &ExportSource) {
+        let say = |s: &mut Self, text: &str| s.message = Some((text.to_string(), false, Instant::now()));
         if kind == Kind::Hspy {
             return say(self, "A colour picture saves as PNG or TIFF");
         }
-        let Some(pic) = self.layers.colour.finished().cloned() else { return say(self, "Not finished") };
-        let source = self.shown_for_save().map(|s| s.path.clone()).unwrap_or_default();
+        let Colour::Ready(pic) = &src.colour else { return say(self, "Not finished") };
+        let pic = pic.clone();
+        let source = src.shown_for_save().map(|s| s.path.clone()).unwrap_or_default();
         let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
-        let rx = self.ask_path(&source, offered_name(&source, &stem, "_overlay", kind.ext()), kind);
-        self.save.picking = Some((rx, Picking::Colour(pic, kind)));
+        let rx = ask_path(src.ctx, &source, offered_name(&source, &stem, pic.ending, kind.ext()), kind);
+        self.picking = Some((rx, Picking::Colour(pic, kind)));
     }
 
     /// Write a colour picture's bytes on a background thread.
-    pub(super) fn start_colour(&mut self, pic: Arc<fsb_engine::graph::Rgba>, kind: Kind, path: PathBuf, if_exists: IfExists) {
+    pub(crate) fn start_colour(&mut self, ctx: &egui::Context, pic: Arc<fsb_engine::graph::Rgba>, kind: Kind, path: PathBuf, if_exists: IfExists) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let status: Status = Arc::new(Mutex::new((0.0, "Writing".to_string())));
-        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |_| {
+        let spawned = Task::spawn_named("save", crate::repaint(ctx), move |_| {
             fsb_engine::background_priority(1);
             export::guarded(|| {
                 let (scale, unit) = (pic.info.scale.unwrap_or(0.0), pic.info.unit.clone());
@@ -306,94 +330,26 @@ impl App {
             })
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label: format!("Saving {name}"), files: 1, copied: "", status, work, saved: Arc::new(AtomicUsize::new(0)) }),
-            Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
+            Ok(work) => self.task = Some(Saving { label: format!("Saving {name}"), files: 1, copied: "", status, work, saved: Arc::new(AtomicUsize::new(0)) }),
+            Err(e) => self.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
-    }
-
-    /// The picture is of a 4D scan or a spectrum image and is not yet the finished result.
-    fn scan_result_pending(&self) -> bool {
-        (self.fourd_on() || self.spectrum_on()) && self.layers.scan_now().is_some_and(|n| !n.full)
-    }
-
-    pub(crate) fn shown_for_save(&self) -> Option<Arc<fsb_engine::loader::Loaded>> {
-        self.shown.clone().filter(|s| s.complete && s.channel == self.channel && self.sel_entry().is_some_and(|e| e.key == s.key))
     }
 
     /// Save and Copy wait for the whole series: say so rather than doing nothing.
-    fn say_if_still_reading(&mut self) {
-        let selected = self.sel_entry().map(|e| e.key);
-        let reading = self.shown.as_ref().is_some_and(|s| Some(s.key) == selected && s.channel == self.channel && !s.complete);
-        if let Some(text) = not_ready_note(reading) {
-            self.save.message = Some((text.to_string(), false, Instant::now()));
+    fn say_if_still_reading(&mut self, src: &ExportSource) {
+        if let Some(text) = not_ready_note(src.still_reading()) {
+            self.message = Some((text.to_string(), false, Instant::now()));
         }
     }
 
-    /// How an image that isn't on screen is coloured when saved: the image's own map, gamma and
-    /// scale, plain or log. Its limits come from the data saved.
-    pub(crate) fn unseen_look(&self) -> fsb_engine::Look {
-        let l = self.pic.disp.image;
-        fsb_engine::Look { map: l.cmap, lo: 0.0, hi: 0.0, gamma: l.gamma, mode: if l.log { fsb_engine::Mode::Log } else { fsb_engine::Mode::Plain } }
-    }
-
-    /// Copy what is selected now: the image, frame, channel, layers and how it looks.
-    pub(crate) fn capture(&mut self) -> Option<Capture> {
-        let s = self.shown_for_save()?;
-        let frame = self.pic.frame.min(s.nframes.saturating_sub(1));
-        let info = ImageInfo::of(&s);
-        let base = self.layers.base_image(&s);
-        let d = self.layers.display_stats(&base);
-        // As the main view colours it: on a log scale if that is on, about zero in its own map
-        // for a signed result.
-        let look = self.colours(self.image_limits(&d, crate::picture::compare::Which::Final));
-        let cores = fsb_engine::lanes::cores();
-        // What the picture shows, and the other outputs that can be saved from it.
-        let residual = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == crate::picture::compare::ViewMode::Residual;
-        let for_saving = self.layers.save_choices((s.key, s.channel), &info.channels, residual);
-        let (graph, keys, line_end) = (for_saving.graph, for_saving.keys, for_saving.line_end);
-        let out = for_saving.choices.get(for_saving.shown).map_or_else(|| line_end.clone(), |c| c.1.clone());
-        let total_frames = s.meta.frames.max(s.nframes);
-        let file = fsb_engine::graph::FileId { key: s.key, path: s.path.clone(), version: s.version };
-        let files = export::held_files_with(&file, &keys, &info, total_frames, s.data.clone(), &self.layers.scan_outputs());
-        let outs: Vec<fsb_engine::graph::OutRef> = for_saving.choices.iter().map(|c| c.1.clone()).collect();
-        let held = self.layers.held_outputs(&graph, &outs);
-        Some(Capture {
-            file: s.path.clone(),
-            file_key: s.key,
-            channel: s.channel,
-            frame,
-            nframes: s.nframes,
-            info,
-            data: s.data.clone(),
-            graph,
-            out,
-            line_end,
-            choices: for_saving.choices,
-            files,
-            following: Some(file),
-            finished: self.layers.finished_frames(s.nframes),
-            held,
-            total_frames,
-            shows_processed: self.layers.showing_processed(),
-            look,
-            unseen: self.unseen_look(),
-            percentiles: (self.pic.disp.image.lo_pct as f64, self.pic.disp.image.hi_pct as f64),
-            threads: (cores / 2).max(1),
-            // A 4D file's image is made from its patterns: saved from memory, under its name.
-            made: if self.fourd_on() { self.fourd_image_name() } else if self.spectrum_on() { self.spectrum_image_name() } else { None },
-            pixel_size: self.loader.get(s.key, s.channel).and_then(|r| r.ok()).and_then(|own| self.hand_scales.of(&own)),
-            own_type: s.meta.dtype.clone(),
-        })
-    }
-
     /// Run the saves one after another on a background thread, stopping at the first that fails.
-    fn start_task(&mut self, rs: Vec<Request>, label: String) {
+    fn start_task(&mut self, ctx: &egui::Context, rs: Vec<Request>, label: String) {
         let status: Status = Arc::new(Mutex::new((0.0, String::new())));
         let st = status.clone();
         let files = rs.len();
         let saved = Arc::new(AtomicUsize::new(0));
         let s2 = saved.clone();
-        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
+        let spawned = Task::spawn_named("save", crate::repaint(ctx), move |cx| {
             let c2 = cx.flag();
             fsb_engine::background_priority(1);
             export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Picture, || {
@@ -412,17 +368,17 @@ impl App {
             }))
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved }),
-            Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
+            Ok(work) => self.task = Some(Saving { label, files, copied: "Image copied to the clipboard", status, work, saved }),
+            Err(e) => self.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
 
     /// Draw pictures of the panes on a background thread, then put them on the clipboard, or in
     /// a file if `to` is given.
-    pub(crate) fn start_panels(&mut self, panels: Vec<Panel>, to: Option<(PathBuf, IfExists)>, label: String, copied: &'static str) {
+    pub(crate) fn start_panels(&mut self, ctx: &egui::Context, panels: Vec<Panel>, to: Option<(PathBuf, IfExists)>, label: String, copied: &'static str) {
         let status: Status = Arc::new(Mutex::new((0.0, "Drawing".to_string())));
         let st = status.clone();
-        let spawned = Task::spawn_named("save", crate::repaint(&self.ctx), move |cx| {
+        let spawned = Task::spawn_named("save", crate::repaint(ctx), move |cx| {
             let c2 = cx.flag();
             fsb_engine::background_priority(1);
             export::guarded(|| fsb_engine::lanes::install(fsb_engine::lanes::Lane::Picture, || {
@@ -444,48 +400,65 @@ impl App {
             }))
         });
         match spawned {
-            Ok(work) => self.save.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)) }),
-            Err(e) => self.save.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
+            Ok(work) => self.task = Some(Saving { label, files: 1, copied, status, work, saved: Arc::new(AtomicUsize::new(0)) }),
+            Err(e) => self.message = Some((format!("Could not start saving: {e}"), true, Instant::now())),
         }
     }
 
-    /// The system's save dialog, which waits on another thread so the window keeps running.
-    fn ask_path(&self, source: &std::path::Path, name: String, kind: Kind) -> Task<Option<PathBuf>> {
-        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(name).add_filter(kind.filter(), &[kind.ext()]);
-        if let Some(dir) = source.parent() {
-            dialog = dialog.set_directory(dir);
-        }
-        crate::jobs::ask(&self.ctx, dialog.save_file())
-    }
-
-    fn pick_path(&mut self, d: Dialog) {
+    fn pick_path(&mut self, ctx: &egui::Context, d: Dialog) {
         let source = d.capture.file.clone();
         let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
         let tail = if d.what == What::Processed { "_processed" } else { "" };
-        let rx = self.ask_path(&source, offered_name(&source, &stem, tail, d.kind.ext()), d.kind);
-        self.save.picking = Some((rx, Picking::Save(d)));
+        let rx = ask_path(ctx, &source, offered_name(&source, &stem, tail, d.kind.ext()), d.kind);
+        self.picking = Some((rx, Picking::Save(d)));
     }
 
     /// Ask where to put a picture of the FFT pane.
-    pub(crate) fn pick_panel_path(&mut self, panels: Vec<Panel>, source: PathBuf) {
+    fn pick_panel_path(&mut self, ctx: &egui::Context, panels: Vec<Panel>, source: PathBuf) {
         let stem = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
-        let rx = self.ask_path(&source, format!("{stem}_fft.png"), Kind::Png);
-        self.save.picking = Some((rx, Picking::Panels(panels)));
+        let rx = ask_path(ctx, &source, format!("{stem}_fft.png"), Kind::Png);
+        self.picking = Some((rx, Picking::Panels(panels)));
     }
 
-    fn begin(&mut self, d: &Dialog, path: PathBuf) {
+    /// What a right-click menu asked for, drawn by the window as `result`: copy it or ask where
+    /// to put it.
+    pub(crate) fn carried(&mut self, ctx: &egui::Context, wanted: Wanted, result: Result<Vec<Panel>, String>, source: PathBuf) {
+        match result {
+            Err(text) => self.say(text),
+            Ok(panels) => match wanted {
+                Wanted::CopyFft(_) => self.start_panels(ctx, panels, None, "Copying the FFT".into(), "FFT copied"),
+                Wanted::CopyAll => self.start_panels(ctx, panels, None, "Copying the panels".into(), "Panels copied"),
+                Wanted::CopyImage => self.start_panels(ctx, panels, None, "Copying the image".into(), "Image copied"),
+                Wanted::ExportFft(_) => self.pick_panel_path(ctx, panels, source),
+            },
+        }
+    }
+
+    /// A colour picture is copied as it is, not drawn again from its brightness.
+    pub(crate) fn copy_colour(&mut self, finished: Option<Arc<fsb_engine::graph::Rgba>>) {
+        let text = match finished {
+            Some(c) => match set_clipboard(c.w, c.h, c.px.clone()) {
+                Ok(()) => "Image copied to the clipboard".to_string(),
+                Err(e) => e,
+            },
+            None => "Not finished".to_string(),
+        };
+        self.say(text);
+    }
+
+    fn begin(&mut self, ctx: &egui::Context, d: &Dialog, path: PathBuf) {
         let (path, if_exists) = confirmed_path(path, d.kind);
         // The file being viewed is never written over: it is the data the save is made from.
         if same_file(&path, &d.capture.file) {
-            self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+            self.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
             return;
         }
         let each = d.each_output && d.what == What::Processed;
-        self.begin_at(&d.capture, d.kind, d.what, d.all_channels, d.tiff, d.scale_bar, each, path, if_exists);
+        self.begin_at(ctx, &d.capture, d.kind, d.what, d.all_channels, d.tiff, d.scale_bar, each, path, if_exists);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn begin_at(&mut self, c: &Capture, kind: Kind, what: What, all: bool, tiff: TiffType, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
+    pub(crate) fn begin_at(&mut self, ctx: &egui::Context, c: &Capture, kind: Kind, what: What, all: bool, tiff: TiffType, scale_bar: bool, each: bool, path: PathBuf, if_exists: IfExists) {
         let format = kind.format(tiff);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // Each box that saves writes its own file beside the one chosen.
@@ -494,22 +467,37 @@ impl App {
         rs.extend(beside);
         // None of them is the file being viewed.
         if rs.iter().any(|r| same_file(&r.path, &c.file)) {
-            self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+            self.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
             return;
         }
         let label = if rs.len() > 1 { format!("Saving {name} and {} more", rs.len() - 1) } else { format!("Saving {name}") };
-        self.start_task(rs, label);
+        self.start_task(ctx, rs, label);
     }
 
-    /// Once a frame: follow the dialog and the save, and draw their windows.
-    pub(crate) fn save_step(&mut self, ctx: &egui::Context) {
+    /// A save is under way.
+    #[cfg(feature = "dev")]
+    pub(crate) fn running(&self) -> bool {
+        self.task.is_some()
+    }
+
+    /// The program quits when the save that is about to start ends.
+    #[cfg(feature = "dev")]
+    pub(crate) fn quit_after(&mut self) {
+        self.quit_after = true;
+    }
+
+    /// Once a frame: follow the dialog and the save. What it needs of the window comes back as
+    /// events.
+    pub(crate) fn step(&mut self, src: &ExportSource) -> Vec<SaveEvent> {
+        let ctx = src.ctx;
+        let mut events = Vec::new();
         // The window's close button, during a save.
         if ctx.input(|i| i.viewport().close_requested()) {
-            let scripted = self.save.quit_after;
-            match on_close(self.save.task.is_some(), self.save.close_after, scripted) {
+            let scripted = self.quit_after;
+            match on_close(self.task.is_some(), self.close_after, scripted) {
                 OnClose::Close => {}
                 OnClose::Ask => {
-                    self.save.asking_close = true;
+                    self.asking_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }
                 OnClose::StopThenClose => {
@@ -518,34 +506,34 @@ impl App {
                 }
             }
         }
-        if let Some((t, _)) = &mut self.save.picking {
+        if let Some((t, _)) = &mut self.picking {
             match t.poll() {
                 Poll::Done(picked) => {
-                    let (_, what) = self.save.picking.take().unwrap();
+                    let (_, what) = self.picking.take().unwrap();
                     match (what, picked) {
-                        (Picking::Save(d), Some(p)) => self.begin(&d, p),
+                        (Picking::Save(d), Some(p)) => self.begin(ctx, &d, p),
                         (Picking::Panels(panels), Some(p)) => {
                             let (path, if_exists) = confirmed_path(p, Kind::Png);
                             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            self.start_panels(panels, Some((path, if_exists)), format!("Saving {name}"), "");
+                            self.start_panels(ctx, panels, Some((path, if_exists)), format!("Saving {name}"), "");
                         }
                         (Picking::Colour(pic, kind), Some(p)) => {
                             let (path, if_exists) = confirmed_path(p, kind);
-                            let viewed = self.shown_for_save().map(|s| s.path.clone());
+                            let viewed = src.shown_for_save().map(|s| s.path.clone());
                             if viewed.is_some_and(|v| same_file(&path, &v)) {
-                                self.save.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
+                                self.message = Some(("That is the file being viewed: save under another name".into(), true, Instant::now()));
                             } else {
-                                self.start_colour(pic, kind, path, if_exists);
+                                self.start_colour(ctx, pic, kind, path, if_exists);
                             }
                         }
                         _ => {}
                     }
                 }
-                Poll::Lost => self.save.picking = None,
+                Poll::Lost => self.picking = None,
                 Poll::Running => {}
             }
         }
-        if let Some(t) = &mut self.save.task {
+        if let Some(t) = &mut self.task {
             // A worker that vanished without answering counts as a failed save.
             let answer = match t.work.poll() {
                 Poll::Done(res) => Some(res),
@@ -555,8 +543,8 @@ impl App {
             if let Some(res) = answer {
                 let label = t.label.clone();
                 let (copied, files, saved) = (t.copied, t.files, t.saved.load(Ordering::Relaxed));
-                self.save.task = None;
-                self.save.asking_close = false;
+                self.task = None;
+                self.asking_close = false;
                 let text = match &res {
                     Ok(o) => match &o.path {
                         Some(_) if files > 1 => format!("Saved {files} files ({})", human(o.bytes)),
@@ -566,53 +554,55 @@ impl App {
                     Err(e) => stopped_text(&label, e, saved, files),
                 };
                 let failed = res.as_ref().err().is_some_and(|e| e != "Cancelled");
-                if self.save.quit_after {
+                if self.quit_after {
                     println!("{text}");
                     if failed {
                         eprintln!("{text}");
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if self.save.close_after {
+                if self.close_after {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                self.save.message = Some((text, failed, Instant::now()));
+                self.message = Some((text, failed, Instant::now()));
             } else {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }
         }
-        if let Some(kind) = self.save.waiting {
-            if !(self.fourd_on() || self.spectrum_on()) {
-                self.save.waiting = None;
-            } else if !self.scan_result_pending() {
-                self.save.waiting = None;
-                self.open_save(kind);
+        if let Some(kind) = self.waiting {
+            if !src.scan_on {
+                self.waiting = None;
+            } else if !src.scan_result_pending() {
+                self.waiting = None;
+                events.extend(self.open_save(kind, src));
             } else {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }
         }
-        if let Some(w) = self.save.wanted.take() {
-            self.carry_out(w);
+        if let Some(w) = self.wanted.take() {
+            if !self.busy() {
+                events.push(SaveEvent::Carry(w));
+            }
         }
-        self.save_windows(ctx);
+        events
     }
 
     /// Stop the running save; the window closes once it has ended.
     fn stop_and_close(&mut self) {
-        if let Some(t) = &self.save.task {
+        if let Some(t) = &self.task {
             t.work.stop();
-            self.save.close_after = true;
+            self.close_after = true;
         }
-        self.save.asking_close = false;
+        self.asking_close = false;
     }
 
     /// Closing the window during a save: keep saving, or stop and close.
     fn close_question(&mut self, ctx: &egui::Context) {
-        if !self.save.asking_close {
+        if !self.asking_close {
             return;
         }
         let (mut keep, mut stop) = (false, false);
-        let label = self.save.task.as_ref().map(|t| t.label.clone()).unwrap_or_default();
+        let label = self.task.as_ref().map(|t| t.label.clone()).unwrap_or_default();
         egui::Window::new("Close while saving?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_min_width(300.0);
             ui.label(format!("{label}…"));
@@ -623,18 +613,20 @@ impl App {
             });
         });
         if keep {
-            self.save.asking_close = false;
+            self.asking_close = false;
         }
         if stop {
             self.stop_and_close();
         }
     }
 
-    fn save_windows(&mut self, ctx: &egui::Context) {
+    /// The options, the progress and how it ended.
+    pub(crate) fn windows(&mut self, src: &ExportSource) {
+        let ctx = src.ctx;
         self.close_question(ctx);
-        let p = self.pal;
+        let p = src.pal;
         // The options.
-        if let Some(mut d) = self.save.dialog.take() {
+        if let Some(mut d) = self.dialog.take() {
             let (mut go, mut close) = (false, false);
             let active = d.capture.filters_on() > 0;
             let (nf, nch) = (d.capture.total_frames, d.capture.info.channels.len().max(1));
@@ -736,14 +728,14 @@ impl App {
                 });
             });
             if go {
-                self.pick_path(d);
+                self.pick_path(ctx, d);
             } else if !close {
-                self.save.dialog = Some(d);
+                self.dialog = Some(d);
             }
         }
         // Progress.
         let mut cancel = false;
-        if let Some(t) = &self.save.task {
+        if let Some(t) = &self.task {
             let (fraction, stage) = t.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
             egui::Window::new("save progress").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -34.0)).show(ctx, |ui| {
                 ui.set_width(340.0);
@@ -761,7 +753,7 @@ impl App {
         }
         // How it ended, for a few seconds (errors until dismissed).
         let mut dismiss = false;
-        if let Some((text, failed, at)) = &self.save.message {
+        if let Some((text, failed, at)) = &self.message {
             if *failed || at.elapsed() < Duration::from_secs(6) {
                 let colour = if *failed { p.err } else { p.text };
                 egui::Window::new("save message").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -34.0)).show(ctx, |ui| {
@@ -780,7 +772,7 @@ impl App {
             }
         }
         if dismiss {
-            self.save.message = None;
+            self.message = None;
         }
     }
 }

@@ -9,8 +9,10 @@ This file must go with every copy of the program that is passed on, next to the 
 | Hack font | epaint_default_fonts 0.37.0 | MIT, Bitstream Vera License |
 | Ubuntu Light font | epaint_default_fonts 0.37.0 | Ubuntu Font Licence 1.0 |
 | egui icons font (from emoji-icon-font) | epaint_default_fonts 0.37.0 | MIT |
+| EELS edge onset energies (`crates/engine/src/spectrum/edges.rs`) | exspy 0.4.0, `eels_binding_energies.json` | GNU GPL 3 or later |
 | Noise2Void trainer | PyTorch 2.9.0 (libtorch) | BSD 3-Clause |
 | MP4 export | x264 (0.163 to 0.165, from vcpkg, Homebrew or Ubuntu) | GNU GPL 2 or later |
+| X-ray line energies and weights (`crates/engine/src/spectrum/xray_lines.rs`) | exspy 0.4.0 element database | GNU GPL 3 or later |
 | Rust libraries | crates.io | Below, in each download |
 
 The colour map tables are in `crates/colormaps/src/tables.bin`, written by `scripts/make_colormaps.py`.

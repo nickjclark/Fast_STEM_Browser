@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use fsb_engine::export::{self, Format, Look, Request, What};
-use fsb_engine::layers::{ImageInfo, Layer, Registry};
+use fsb_engine::filters::{ImageInfo, Layer, Registry};
 use fsb_save::IfExists;
 
 fn main() {

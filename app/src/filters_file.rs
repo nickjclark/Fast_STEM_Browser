@@ -10,13 +10,13 @@ use std::time::Instant;
 
 use fsb_engine::graph::{Boxes, FileId, Hooks, Load, OldList, Recipe, What};
 use fsb_engine::n2v::filter::{Model, file_of};
-use fsb_engine::layers::ImageInfo;
+use fsb_engine::filters::ImageInfo;
 use fsb_engine::loader::Loaded;
 use fsb_engine::task::{Poll, Task};
 
 use crate::App;
-use crate::filters::places;
-use crate::filters::saved::{filters_from, filters_json, model_from};
+use crate::graph::places;
+use crate::graph::saved::{filters_from, filters_json, model_from};
 use crate::jobs;
 
 /// What saving gives: the name of the file written and how many model files were written with it, or why it could not be.
@@ -66,7 +66,7 @@ fn filters_in(path: &Path, info: &ImageInfo, channel: &str, channel_name: &str, 
     }
     let records = fsb_save::read_filter_records(path).map_err(|_| said(&Load::NotFilters))?;
     let record = records.iter().find(|r| r.title == channel_name).or(records.first()).ok_or("No filters in this file")?;
-    let reg = fsb_engine::layers::Registry::builtin();
+    let reg = fsb_engine::filters::Registry::builtin();
     let mut record = record.record.clone();
     places::found(&mut record, None, image_dir);
     // A model the record names is read from its file, as for remembered filters.
@@ -215,7 +215,7 @@ impl App {
         }
         let Some(s) = self.on_screen() else { return };
         // Until the file's own state is taken, a change written would become that state.
-        if !self.history.has_state((s.key, s.channel), self.layers.graph_history(s.key)) {
+        if !self.history.has_state(s.key) {
             self.ctx.request_repaint();
             return;
         }
@@ -237,7 +237,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use fsb_engine::graph::{Graph, FileSpec, What};
-    use fsb_engine::layers::{Layer, Registry};
+    use fsb_engine::filters::{Layer, Registry};
     use fsb_save::{Hdf5Options, Job, Signal};
 
     use super::*;

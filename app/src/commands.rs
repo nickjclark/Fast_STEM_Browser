@@ -220,7 +220,7 @@ impl App {
             Command::Tick => self.sel_entry().is_some(),
             Command::UntickAll | Command::Batch => !self.browser.ticked.is_empty(),
             Command::TickAllShown => !self.browser.order.is_empty(),
-            Command::Save | Command::ExportTiff | Command::ExportPng => !self.save.busy() && self.shown_for_save().is_some(),
+            Command::Save | Command::ExportTiff | Command::ExportPng => !self.out.save.busy() && self.shown_for_save().is_some(),
             Command::Fit | Command::ActualPixels | Command::ExportFigure => self.shown.is_some(),
             Command::NextChannel => self.shown.as_ref().is_some_and(|s| s.meta.channels.len() > 1),
             Command::Back => self.browser.can_back(),
@@ -248,8 +248,8 @@ impl App {
             Command::Save => self.open_save(save_ui::Kind::Hspy),
             Command::ExportTiff => self.open_save(save_ui::Kind::Tiff),
             Command::ExportPng => self.open_save(save_ui::Kind::Png),
-            Command::ExportFigure => self.figure.show = true,
-            Command::ExportVideo => self.open_video_out(),
+            Command::ExportFigure => self.out.figure.show = true,
+            Command::ExportVideo => self.out.video.show = true,
             Command::Quit => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
             Command::Settings => self.open_settings(),
             Command::Fit => self.zoom_fit(),
@@ -277,9 +277,9 @@ impl App {
                 self.browser.only_ticked = false;
                 self.browser.reorder_keeping_selection();
             }
-            Command::KeyboardShortcuts => self.show_keys = true,
+            Command::KeyboardShortcuts => self.help.show_keys = true,
             Command::CopyDiagnostics => ctx.copy_text(self.diagnostics()),
-            Command::About => self.show_about = true,
+            Command::About => self.help.show_about = true,
             Command::Back => self.go_back(),
             Command::Forward => self.go_forward(),
             Command::Up => self.go_up(),
@@ -331,7 +331,7 @@ impl App {
 
     /// Help › Keyboard shortcuts.
     pub(crate) fn keys_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_keys;
+        let mut open = self.help.show_keys;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("keys").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 let rows = OTHER_KEYS.iter().copied().chain(SHORTCUTS.iter().map(|s| (s.text, s.command.description())));
@@ -342,7 +342,7 @@ impl App {
                 }
             });
         });
-        self.show_keys = open;
+        self.help.show_keys = open;
     }
 }
 

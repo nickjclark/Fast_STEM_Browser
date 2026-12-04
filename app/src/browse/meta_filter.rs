@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use fsb_engine::layers::ImageInfo;
+use fsb_engine::filters::ImageInfo;
 use fsb_engine::thumb::ThumbMeta;
 
 /// Pixel sizes within this share of each other count as the same.

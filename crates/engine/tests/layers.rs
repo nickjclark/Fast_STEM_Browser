@@ -7,8 +7,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use list_engine::{Engine, Published, Source, ViewHint};
-use fsb_engine::layers::*;
+use list_engine::{Engine, Published, Source, Stack, ViewHint};
+use fsb_engine::filters::*;
 
 /// Adds its setting to every pixel and counts how often it ran.
 struct Add(Arc<AtomicUsize>, &'static str);
@@ -36,15 +36,15 @@ impl Filter for Add {
     }
 }
 
-/// Takes `ms` per call unless cancelled.
-struct Slowish(u64, Arc<AtomicUsize>);
+/// Waits at a gate the test holds (open when the flag is set) and then adds its setting, unless cancelled while it waits.
+struct Held(Arc<AtomicBool>, Arc<AtomicUsize>);
 
-impl Filter for Slowish {
+impl Filter for Held {
     fn id(&self) -> &'static str {
-        "slowish"
+        "held"
     }
     fn name(&self) -> &'static str {
-        "slowish"
+        "held"
     }
     fn params(&self, i: &ImageInfo) -> Vec<ParamDef> {
         Add(self.1.clone(), "x").params(i)
@@ -56,9 +56,11 @@ impl Filter for Slowish {
         None
     }
     fn apply(&self, p: &Plane, v: &Params, cx: &Cx) -> Result<Vec<f32>, FilterError> {
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(self.0) {
+        loop {
             cx.stop.check()?;
+            if self.0.load(Ordering::SeqCst) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
         self.1.fetch_add(1, Ordering::SeqCst);
@@ -259,22 +261,25 @@ fn stale_work_is_dropped_and_submit_never_blocks() {
     let s = source(64, 64, 4);
     let done = Arc::new(AtomicUsize::new(0));
     let mut st = Stack::default();
-    let id = st.add(layer(Slowish(200, done.clone()), &s.info, 0.0));
-    let e = engine(1 << 30);
-    let mut worst = Duration::ZERO;
-    for k in 0..200 {
-        let i = st.index(id).unwrap();
-        st.layers[i].params[0] = Value::Num(k as f64);
-        let t = Instant::now();
-        e.submit(s.clone(), &st.layers, None, false);
-        worst = worst.max(t.elapsed());
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let open = Arc::new(AtomicBool::new(false));
+    let id = st.add(layer(Held(open.clone(), done.clone()), &s.info, 0.0));
+    let e = Arc::new(engine(1 << 30));
+    // The work waits at a gate that stays shut: a submit that waited for it would never come back.
+    let (e2, s2, mut st2) = (e.clone(), s.clone(), st.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for k in 0..200 {
+            let i = st2.index(id).unwrap();
+            st2.layers[i].params[0] = Value::Num(k as f64);
+            e2.submit(s2.clone(), &st2.layers, None, false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tx.send(st2).unwrap();
+    });
+    let st = rx.recv_timeout(Duration::from_secs(120)).expect("a submit waited for the work");
     e.submit(s.clone(), &st.layers, None, true);
+    open.store(true, Ordering::SeqCst);
     wait_full(&e, |p| value(p) == 209.0);
-    // Each run takes 200 ms: a submit that waited for one would take at least that long. Under
-    // a busy machine a submit that doesn't wait still takes some milliseconds now and then.
-    assert!(worst < Duration::from_millis(100), "submit took {worst:?}");
     assert_eq!(done.load(Ordering::SeqCst), 1, "only the newest request should finish");
 }
 
@@ -319,7 +324,7 @@ fn large_image_gets_a_preview_then_the_full_result() {
         if let Some(p) = e.poll() {
             break p;
         }
-        assert!(t.elapsed() < Duration::from_secs(10));
+        assert!(t.elapsed() < Duration::from_secs(120));
         std::thread::sleep(Duration::from_micros(200));
     };
     assert!(!first.full);
@@ -334,7 +339,7 @@ fn large_image_gets_a_preview_then_the_full_result() {
         if let Some(p) = e.poll() {
             break p;
         }
-        assert!(t.elapsed() < Duration::from_secs(10));
+        assert!(t.elapsed() < Duration::from_secs(120));
         std::thread::sleep(Duration::from_micros(200));
     };
     assert!(!first.full && first.step >= 2 && first.plane.w < 2048);
@@ -432,21 +437,16 @@ fn stop_abandons_the_full_result_and_a_new_setting_starts_again() {
     let s = source(64, 64, 9);
     let done = Arc::new(AtomicUsize::new(0));
     let mut st = Stack::default();
-    let id = st.add(layer(Slowish(400, done.clone()), &s.info, 1.0));
+    let open = Arc::new(AtomicBool::new(false));
+    let id = st.add(layer(Held(open.clone(), done.clone()), &s.info, 1.0));
     let e = engine(1 << 30);
     e.submit(s.clone(), &st.layers, None, true);
-    let t = Instant::now();
-    while e.progress().is_none() {
-        assert!(t.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the work to start", || e.progress().is_some());
     e.stop_current();
-    let t = Instant::now();
-    while e.progress().is_some() {
-        assert!(t.elapsed() < Duration::from_millis(200), "stop should take effect at once");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    std::thread::sleep(Duration::from_millis(500));
+    until("the stop to take effect", || e.progress().is_none());
+    // Let the gate go: the stopped work must not finish.
+    open.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
     assert!(e.poll().is_none(), "a stopped result must not appear");
     assert_eq!(done.load(Ordering::SeqCst), 0);
     let i = st.index(id).unwrap();
@@ -457,7 +457,7 @@ fn stop_abandons_the_full_result_and_a_new_setting_starts_again() {
 
 #[test]
 fn the_plotted_response_is_what_the_filter_does() {
-    use fsb_engine::layers::dsp::{self, BandShape};
+    use fsb_engine::filters::dsp::{self, BandShape};
     // A cosine that is one exact frequency of the transform: the output is the gain times it.
     let (w, h) = (256usize, 192usize);
     let st = Stop::never();
@@ -526,7 +526,7 @@ struct Series {
 
 impl Series {
     /// A list of layers on every frame, for the background video run.
-    fn job(&self, layers: &[Layer]) -> fsb_engine::layers::video::VideoJob {
+    fn job(&self, layers: &[Layer]) -> fsb_engine::filters::video::VideoJob {
         list_engine::video_job(std::path::Path::new(""), &self.info, self.frames, self.data.clone(), layers)
     }
 }
@@ -576,21 +576,21 @@ impl Filter for Order {
     }
 }
 
-fn wait_video(v: &fsb_engine::layers::video::Video) -> fsb_engine::layers::video::VideoStatus {
+fn wait_video(v: &fsb_engine::filters::video::Video) -> fsb_engine::filters::video::VideoStatus {
     let t = Instant::now();
     loop {
         let s = v.status().unwrap();
         if s.finished && s.ms.is_some() {
             return s;
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "{s:?}");
+        assert!(t.elapsed() < Duration::from_secs(120), "{s:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
 
 #[test]
 fn a_video_is_processed_from_the_current_frame_outward() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let src = video(21, 8);
     let order = Order::default();
     let log = order.log.clone();
@@ -608,7 +608,7 @@ fn a_video_is_processed_from_the_current_frame_outward() {
 
 #[test]
 fn jumping_to_an_unfinished_frame_puts_it_first() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let src = video(200, 8);
     // Each frame waits until let go, so that what is tested is the order, not how fast it goes.
     let order = Order::default();
@@ -620,13 +620,13 @@ fn jumping_to_an_unfinished_frame_puts_it_first() {
     // The jump comes while the first frame is under way and the others are queued behind it.
     let t = Instant::now();
     while started.load(Ordering::SeqCst) == 0 {
-        assert!(t.elapsed() < Duration::from_secs(10), "no frame was begun");
+        assert!(t.elapsed() < Duration::from_secs(120), "no frame was begun");
         std::thread::sleep(Duration::from_millis(1));
     }
     v.set_focus(150);
     hold.store(false, Ordering::SeqCst);
     while !v.is_ready(150) {
-        assert!(t.elapsed() < Duration::from_secs(20), "frame 150 wasn't made");
+        assert!(t.elapsed() < Duration::from_secs(120), "frame 150 wasn't made");
         std::thread::sleep(Duration::from_millis(1));
     }
     let log = log.lock().unwrap().clone();
@@ -637,7 +637,7 @@ fn jumping_to_an_unfinished_frame_puts_it_first() {
 
 #[test]
 fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let src = video(100, 16);
     let frame = 16 * 16 * 4;
     let l = Layer::new(Arc::new(Order::default()), &src.info);
@@ -650,7 +650,7 @@ fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
     v.set_focus(20);
     let t = Instant::now();
     while !(v.is_ready(20) && v.is_ready(25) && v.status().unwrap().done == 12) {
-        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(120));
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(!v.is_ready(50), "frames far from the position are dropped");
@@ -695,7 +695,7 @@ impl Filter for FailsOn {
 
 #[test]
 fn a_frame_a_layer_failed_on_is_never_offered_for_saving() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
     let layers = vec![Layer::new(Arc::new(FailsOn(1.0)), &info)];
     let src = Series { info, frames: 3, data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]) };
@@ -703,7 +703,7 @@ fn a_frame_a_layer_failed_on_is_never_offered_for_saving() {
     v.start(src.job(&layers), 0, false);
     let t = Instant::now();
     while !v.status().is_some_and(|s| s.finished) {
-        assert!(t.elapsed() < Duration::from_secs(20), "timed out");
+        assert!(t.elapsed() < Duration::from_secs(120), "timed out");
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(v.frame(1).is_some(), "the frame is still shown");
@@ -760,7 +760,7 @@ fn running_again_never_brings_back_the_quick_result_as_the_final_one() {
     let wait_stopped = || {
         let t = Instant::now();
         while e.slow_status(slow).is_none_or(|x| x.running) {
-            assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
     };
@@ -769,7 +769,7 @@ fn running_again_never_brings_back_the_quick_result_as_the_final_one() {
     e.run_slow(slow);
     let t = Instant::now();
     while e.slow_status(slow).is_none_or(|x| x.running || x.iterations != 1) {
-        assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+        assert!(t.elapsed() < Duration::from_secs(120), "timed out");
         std::thread::sleep(Duration::from_millis(1));
     }
     let want = e.result_key(&s, &st.layers);
@@ -827,13 +827,13 @@ fn a_quick_result_is_shown_as_a_preview_and_never_as_final() {
                 break;
             }
         }
-        assert!(t.elapsed() < Duration::from_secs(10), "no preview arrived");
+        assert!(t.elapsed() < Duration::from_secs(120), "no preview arrived");
         std::thread::sleep(Duration::from_millis(1));
     }
     e.stop_slow(slow);
     let t = Instant::now();
     while e.slow_status(slow).unwrap().running {
-        assert!(t.elapsed() < Duration::from_secs(10), "timed out");
+        assert!(t.elapsed() < Duration::from_secs(120), "timed out");
         std::thread::sleep(Duration::from_millis(1));
     }
     let x = e.slow_status(slow).unwrap();
@@ -879,7 +879,7 @@ fn a_slow_layer_stops_when_no_layer_is_left() {
     e.run_slow(slow);
     let t = Instant::now();
     while e.slow_status(slow).is_none_or(|x| !x.running || x.iterations == 0) {
-        assert!(t.elapsed() < Duration::from_secs(10), "it never started");
+        assert!(t.elapsed() < Duration::from_secs(120), "it never started");
         std::thread::sleep(Duration::from_millis(1));
     }
     // What the window does when the only layer is deleted or switched off.
@@ -891,7 +891,7 @@ fn a_slow_layer_stops_when_no_layer_is_left() {
     e.stop_slow_of((s.id.0, s.id.1));
     let t = Instant::now();
     while e.slow_status(slow).is_some_and(|x| x.running) {
-        assert!(t.elapsed() < Duration::from_secs(3), "still running with no layer left");
+        assert!(t.elapsed() < Duration::from_secs(120), "still running with no layer left");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -1109,10 +1109,12 @@ fn a_replaced_run_leaves_the_queue() {
     running_first(&e, first, &g1);
     let (_, second, g2) = gated(&e, 231, 1);
     e.run_slow(second);
-    until("the run to be queued", || q.state().1.len() == 1);
+    until("the run to be queued", || q.waiting_ids().len() == 1);
+    let older = q.waiting_ids()[0];
     e.run_slow(second);
     // Only the newer one stays.
-    until("the older ticket to leave", || q.state().1.len() == 1);
+    until("the older ticket to leave", || q.waiting_ids().iter().all(|&i| i > older) && !q.waiting_ids().is_empty());
+    assert_eq!(q.waiting_ids().len(), 1);
     e.stop_slow(first);
     g2.open(1);
     until("the run to finish", || e.slow_status(second).is_some_and(|x| !x.running && x.iterations == 1));

@@ -12,9 +12,45 @@ use std::time::Instant;
 
 use fsb_engine::graph::{self, Absent, Asked, BoxId, Data, DataKind, FileId, FileSpec, Files, Graph, Image, OnScreen, OutRef, OutputDef, Picture, Request, Results, Shape, Shown, Values};
 use fsb_engine::contrast::display_stats;
-use fsb_engine::layers::{self, ImageInfo, Layer, Plane, SlowReport};
+use fsb_engine::filters::{self, ImageInfo, Layer, Plane, SlowReport};
 
 pub use fsb_engine::graph::DEFAULT_BUDGET;
+
+/// An ordered list of layers. Index 0 is applied first.
+#[derive(Clone, Default)]
+pub struct Stack {
+    pub layers: Vec<Layer>,
+}
+
+impl Stack {
+    pub fn add(&mut self, l: Layer) -> u64 {
+        let id = l.id;
+        self.layers.push(l);
+        id
+    }
+    pub fn index(&self, id: u64) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id)
+    }
+    pub fn remove(&mut self, id: u64) {
+        self.layers.retain(|l| l.id != id);
+    }
+    pub fn set_on(&mut self, id: u64, on: bool) {
+        if let Some(i) = self.index(id) {
+            self.layers[i].on = on;
+        }
+    }
+    /// Move a layer so that it ends up at index `to`.
+    pub fn move_to(&mut self, id: u64, to: usize) {
+        if let Some(i) = self.index(id) {
+            let l = self.layers.remove(i);
+            let to = to.min(self.layers.len());
+            self.layers.insert(to, l);
+        }
+    }
+    pub fn active(&self) -> usize {
+        self.layers.iter().filter(|l| l.on).count()
+    }
+}
 
 /// The image a stack works on.
 #[derive(Clone)]
@@ -216,10 +252,10 @@ pub fn held_file(path: &std::path::Path, info: &ImageInfo, frames: usize, data: 
 
 /// A list of layers on every frame of a series held in `data`, as a job for the background video
 /// run.
-pub fn video_job(path: &std::path::Path, info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>, layers: &[Layer]) -> fsb_engine::layers::video::VideoJob {
+pub fn video_job(path: &std::path::Path, info: &ImageInfo, frames: usize, data: Arc<Vec<f32>>, layers: &[Layer]) -> fsb_engine::filters::video::VideoJob {
     let (file, key, files) = held_file(path, info, frames, data);
     let (graph, out) = Graph::of_list(FileSpec::Follow, &key, layers);
-    fsb_engine::layers::video::VideoJob { graph: Arc::new(graph), files, file, out, frames }
+    fsb_engine::filters::video::VideoJob { graph: Arc::new(graph), files, file, out, frames }
 }
 
 /// A list of layers on one image, worked out now: the result and the first layer that failed.
@@ -258,14 +294,14 @@ impl Levels {
     }
 }
 
-pub fn run_list(plane: Plane, info: &ImageInfo, layers: &[Layer], run_slow: bool, stop_at_failure: bool) -> (Vec<f32>, Option<fsb_engine::layers::video::LayerFailure>) {
+pub fn run_list(plane: Plane, info: &ImageInfo, layers: &[Layer], run_slow: bool, stop_at_failure: bool) -> (Vec<f32>, Option<fsb_engine::filters::video::LayerFailure>) {
     let info = ImageInfo { w: plane.w, h: plane.h, channels: if info.channels.is_empty() { vec!["image".into()] } else { info.channels.clone() }, ..info.clone() };
     let (file, key, files) = held_file(std::path::Path::new(""), &info, 1, Arc::new(plane.data.to_vec()));
     let (graph, out) = Graph::of_list(FileSpec::Fixed(file), &key, layers);
-    let (result, failure) = fsb_engine::layers::video::process_output(&Arc::new(graph), &files, None, &out, 0, None, &fsb_engine::layers::Stop::never(), run_slow, stop_at_failure).unwrap();
+    let (result, failure) = fsb_engine::filters::video::process_output(&Arc::new(graph), &files, None, &out, 0, None, &fsb_engine::filters::Stop::never(), run_slow, stop_at_failure).unwrap();
     match result {
         Ok(image) => (image.data.to_vec(), failure),
-        Err(absent) => (plane.data.to_vec(), failure.or(Some(fsb_engine::layers::video::LayerFailure { layer: "Filters".into(), message: format!("{absent:?}") }))),
+        Err(absent) => (plane.data.to_vec(), failure.or(Some(fsb_engine::filters::video::LayerFailure { layer: "Filters".into(), message: format!("{absent:?}") }))),
     }
 }
 

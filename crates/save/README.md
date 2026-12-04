@@ -93,7 +93,7 @@ Images are the best of 5 runs and the series a single run, on a PC doing other w
 
 - No real multi-frame file was among the inputs. The series tests use synthetic data and one real
   4k image shifted frame by frame.
-- The viewer uses this library through `crates/engine/src/export.rs`, which reads the original
+- The viewer uses this library through `crates/engine/src/export/mod.rs`, which reads the original
   pixels and metadata from the source file.
 - A process killed mid-save leaves no file at the destination, but does leave a hidden
   `.~save-*.partial` file. Nothing cleans these up yet.

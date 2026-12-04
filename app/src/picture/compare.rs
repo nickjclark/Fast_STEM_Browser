@@ -7,11 +7,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use fsb_engine::graph::{Data, Graph, OutRef, OutputDef, Shape, Shown};
-use fsb_engine::layers::{ImageInfo, Plane, ViewKind};
-use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::filters::{ImageInfo, Plane, ViewKind};
+use fsb_engine::filters::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 
-use crate::filters::{ReducedFrame, Stats};
+use crate::graph::{ReducedFrame, Stats};
 use crate::picture::{pane, view};
 
 /// The views on the bar, in order.

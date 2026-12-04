@@ -128,9 +128,9 @@ pub fn run(input: impl Read + Send + 'static, mut out: impl Write + Send + 'stat
                     } else {
                         let img = scaled(&b, gain);
                         let id = m["id"].as_u64();
-                        // A slow image: one the viewer gives up on before its reply comes. The wait is
+                        // A slow image: one the viewer gives up on before its reply comes (it waits to be cancelled, for a minute at most). The wait is
                         // in slices, between which a `cancel` for it is looked for as the trainer does between passes.
-                        let slices = if img.first().is_some_and(|v| *v < 0.0) { 30 } else { 1 };
+                        let slices = if img.first().is_some_and(|v| *v < 0.0) { 6000 } else { 1 };
                         let mut stopped = false;
                         for _ in 0..slices {
                             while let Ok(c) = rx.try_recv() {

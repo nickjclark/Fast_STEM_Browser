@@ -9,7 +9,7 @@ use super::{controlled, fed, signal_in};
 use crate::fourd::boxes::reporting;
 use crate::fourd::reduce::Method;
 use crate::graph::{BoxDef, Curves, Data, DataKind, Feed, Frames, Image, InputDef, Job, Made, OutputDef, Part, Runs, Shape, Values};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, SlowReport, Unit, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, SlowReport, Unit, Value};
 use crate::spectrum::{Comps, MOST_COMPS, rebuilt, run_nmf, run_pca, whole_map};
 use crate::spectrum::{EelsSignal, PcaRegion, Rect};
 
@@ -228,6 +228,10 @@ impl BoxDef for SpectrumReduce {
     fn runs(&self, _: &Params) -> Runs {
         Runs::OnRun
     }
+    /// The rebuilt spectrum image is made from the components kept.
+    fn readout_settings(&self, _: &Params) -> &'static [usize] {
+        &[Self::REBUILD, Self::REBUILD_FROM]
+    }
     fn components(&self) -> Option<(&'static str, &'static str)> {
         Some((Self::MAPS, Self::SPECTRA))
     }
@@ -246,7 +250,7 @@ mod tests {
     use super::*;
     use crate::graph::{Boxes, Pass, Slot};
     use crate::spectrum::{Control, decompose_binned, nmf};
-    use crate::layers::Stop;
+    use crate::filters::Stop;
 
     fn settings(k: usize, rect: Option<[f64; 4]>, window: Option<(f64, f64)>, rebuild: Option<usize>) -> Params {
         vec![
@@ -266,7 +270,7 @@ mod tests {
         let none = Vec::new();
         let inputs = [vec![crate::graph::Wired { data: crate::graph::In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
         let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
-        let job = Job { inputs: &inputs, v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::layers::NoChannels, kept, room: &|_| true };
+        let job = Job { inputs: &inputs, v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::filters::NoChannels, kept, room: &|_| true };
         def.run(&job, &mut |_: Made, _: Quality| {}).unwrap()
     }
 
@@ -369,7 +373,7 @@ mod tests {
         let inputs = [vec![crate::graph::Wired { data: crate::graph::In::One(Data::SpectrumImage(sig.clone())), v: &none }]];
         let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
         let v = settings(3, Some([1.0, 1.0, 4.0, 4.0]), None, Some(2));
-        let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::layers::NoChannels, kept: &Slot::default(), room: &|_| true };
+        let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: None, channels: &crate::filters::NoChannels, kept: &Slot::default(), room: &|_| true };
         let out = SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
         assert!(matches!(&out[2], Some(Data::SpectrumImage(s)) if Arc::ptr_eq(s, &sig)));
         assert!(note.lock().unwrap().is_some());
@@ -404,7 +408,7 @@ mod tests {
         let (stop, progress, note) = (Stop::never(), std::sync::atomic::AtomicU32::new(0), std::sync::Mutex::new(None));
         let slow = std::sync::Mutex::new(SlowReport::default());
         let v = settings(3, None, None, None);
-        let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: Some(&slow), channels: &crate::layers::NoChannels, kept: &Slot::default(), room: &|_| true };
+        let job = Job { inputs: &inputs, v: &v, wanted: &[true; 3], pass: Pass::Full, frame: 0, stop: &stop, progress: &progress, note: &note, slow: Some(&slow), channels: &crate::filters::NoChannels, kept: &Slot::default(), room: &|_| true };
         SpectrumReduce::pca().run(&job, &mut |_: Made, _: Quality| {}).unwrap();
         let want = decompose_binned(&sig, &PcaRegion::full(&sig), 1, &crate::spectrum::SpectrumSettings { poisson: crate::spectrum::Setting::Value(true), memory_limit: crate::spectrum::limit(), ..Default::default() }, &Control::none()).unwrap();
         let s = slow.lock().unwrap();

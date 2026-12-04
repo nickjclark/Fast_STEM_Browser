@@ -7,13 +7,13 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use fsb_engine::fourd::boxes::VirtualDetector;
 use fsb_engine::fourd::profile::{self, PatternPolar};
 use fsb_engine::graph::{BoxId, Scan};
-use fsb_engine::layers::{Params, Value};
+use fsb_engine::filters::{Params, Value};
 use fsb_engine::task::{Poll, Task};
 
 use super::detectors::{COLOURS, Det, DetShape, GRAB, NewDet, Part, RegionKind, det_at, drawn, pattern_cells};
 use super::full::FullKey;
-use super::{Disc, PatternFrom};
-use crate::App;
+use super::{Around, Disc, Event, FourDUi, Measuring, PatternFrom};
+use crate::picture::panel::Picture;
 use crate::picture::display::{FftLimits, Slot};
 use crate::tools::overlays::shapes::{self, outline_colour};
 use crate::picture::polar_view::{linear_ticks, strip_draw, strip_input, strip_parts};
@@ -70,32 +70,32 @@ fn dragged(shape: &DetShape, part: Part, at: [f64; 2]) -> (DetShape, Part) {
     (shape, part)
 }
 
-impl App {
+impl FourDUi {
     /// The pattern pane, in `rect`: the pattern, the detector in hand on it, and its dragging.
-    pub(crate) fn fourd_pattern(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let Some(view) = self.layers.scan_view() else { return };
-        let Some((file, _)) = self.layers.file_on_screen() else { return };
-        if self.fourd_component_pattern(ui, rect) {
+    pub(super) fn pattern(&mut self, env: &Around, pic: &mut Picture, meas: &mut Measuring, ui: &mut egui::Ui, rect: Rect) {
+        let Some(view) = env.layers.scan_view() else { return };
+        let Some((file, _)) = env.layers.file_on_screen() else { return };
+        if self.component_pattern(env, pic, ui, rect) {
             return;
         }
-        let now = self.layers.scan_now().cloned();
+        let now = env.layers.scan_now().cloned();
         let scan = now.as_ref().and_then(|n| n.scan()).cloned();
         // The profiles in a strip under it, when asked for and there is room.
-        let (rect, strip) = if self.fourd.profiles && scan.is_some() { crate::picture::fft_pane::picture_and_strip(rect, true) } else { (rect, None) };
+        let (rect, strip) = if self.profiles && scan.is_some() { crate::picture::fft_pane::picture_and_strip(rect, true) } else { (rect, None) };
         if let (Some(s), Some(scan)) = (strip, &scan) {
-            self.fourd_profiles(ui, s, scan);
+            self.draw_profiles(env, pic, ui, s, scan);
         }
-        let p = self.pal;
-        let (look, map) = (self.pic.disp.pattern, self.pic.disp.shown(Slot::Pattern));
+        let p = env.pal;
+        let (look, map) = (pic.disp.pattern, pic.disp.shown(Slot::Pattern));
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
         let Some(scan) = scan else {
             // While the patterns are read, one clicked on the scan image comes from the file.
-            if self.fourd_early_pattern(ui, &resp, rect) {
+            if self.early_pattern(env, pic, ui, &resp, rect) {
                 return;
             }
-            let f = &self.fourd;
+            let f = &*self;
             let text = match &now {
                 Some(n) if n.reading.is_empty() => "",
                 Some(_) if f.pick.is_some() => "A rectangle's sum shows once the patterns are read",
@@ -106,7 +106,7 @@ impl App {
             return;
         };
         let held = scan.held.clone();
-        let f = &mut self.fourd;
+        let f = &mut *self;
         let full = [held.det[0] * held.bin, held.det[1] * held.bin];
         f.pz.apply_fit(rect, full[1] as f32, full[0] as f32);
         let lim = look.limits();
@@ -167,7 +167,7 @@ impl App {
         }
         // The detectors: the one in hand first, thick, then the others reading this scan, thin.
         let disc = f.disc.filter(|d| d.held == held.id());
-        let hand = self.layers.detector_in_hand(file, &view);
+        let hand = env.layers.detector_in_hand(file, &view);
         let mut dets: Vec<Det> = Vec::new();
         let mut ids: Vec<BoxId> = Vec::new();
         let hand_shape = hand.as_ref().and_then(|(_, v)| shape_of(v, &scan, disc));
@@ -176,13 +176,13 @@ impl App {
             ids.push(*id);
         }
         let mine = hand_shape.is_some() as usize;
-        for (k, (id, v)) in self.layers.detectors_of(file, &view.scan).into_iter().filter(|d| Some(d.0) != hand.as_ref().map(|h| h.0)).enumerate() {
+        for (k, (id, v)) in env.layers.detectors_of(file, &view.scan).into_iter().filter(|d| Some(d.0) != hand.as_ref().map(|h| h.0)).enumerate() {
             if let Some(shape) = shape_of(&v, &scan, disc) {
                 dets.push(Det { shape, colour: 1 + k % (COLOURS.len() - 1) });
                 ids.push(id);
             }
         }
-        let f = &mut self.fourd;
+        let f = &mut *self;
         for (i, d) in dets.iter().enumerate() {
             let c = COLOURS[d.colour % COLOURS.len()];
             let (w, active) = if i < mine { (2.2, true) } else { (1.0, false) };
@@ -214,10 +214,11 @@ impl App {
         // Measuring, as on the image: the pattern's own measurements, and a measuring tool out
         // takes presses before the detectors do.
         let zoom = pz.zoom;
-        self.measure_draw_pattern(ui, rect, zoom, &to_scr);
-        if self.measure_input_pattern(ui, &resp, &to_pat, &to_scr) {
-            if !self.measure.took_right {
-                self.fourd_pattern_menu(&resp);
+        meas.tools.on_pattern = self.on_pattern;
+        meas.draw(ui, rect, zoom, &to_scr);
+        if meas.input(ui, &resp, &to_pat, &to_scr) {
+            if !meas.took_right() {
+                self.pattern_menu(env, pic, &resp);
             }
             return;
         }
@@ -231,7 +232,7 @@ impl App {
         // The change to the box in hand this frame: its new shape.
         let mut change: Option<DetShape> = None;
         let mut released = false;
-        let f = &mut self.fourd;
+        let f = &mut *self;
         let on_pattern = |at: [f64; 2]| at[0] >= 0.0 && at[1] >= 0.0 && at[0] < full[1] as f64 && at[1] < full[0] as f64;
         let press = ui.input(|i| i.pointer.press_origin());
         if resp.drag_started_by(egui::PointerButton::Primary) && f.poly.is_none() {
@@ -300,8 +301,8 @@ impl App {
                     _ => match hit_at(q) {
                         // Another detector's rim chooses its box.
                         Some((i, _)) if i >= mine => {
-                            if let Some(out) = ids.get(i).and_then(|id| self.layers.output_of(file, *id)) {
-                                self.layers.look_at(file, Some(out));
+                            if let Some(out) = ids.get(i).and_then(|id| env.layers.output_of(file, *id)) {
+                                f.tell(Event::LookAt(file, Some(out)));
                             }
                         }
                         // On the detector in hand, nothing; elsewhere on the pattern a click picks that pixel.
@@ -345,16 +346,16 @@ impl App {
             if params[VirtualDetector::DETECTOR] != kind || params[VirtualDetector::SHAPE] != points {
                 params[VirtualDetector::DETECTOR] = kind;
                 params[VirtualDetector::SHAPE] = points;
-                self.layers.set_box(file, id.0, params);
-                self.layers.pane_changed(dragging, released);
+                self.tell(Event::SetBox(file, id.0, params));
+                self.tell(Event::PaneChanged { dragging, released });
                 released = false;
             }
         }
         if released {
-            self.layers.pane_changed(false, true);
+            self.tell(Event::PaneChanged { dragging: false, released: true });
         }
-        if !self.measure.took_right {
-            self.fourd_pattern_menu(&resp);
+        if !meas.took_right() {
+            self.pattern_menu(env, pic, &resp);
         }
     }
 
@@ -363,11 +364,11 @@ impl App {
     /// FFT, a drag on one chooses the band the other averages over, a double-click goes back to
     /// all of it, and a right-click offers Save CSV…. Pixels left out of the detectors are left
     /// out here too.
-    fn fourd_profiles(&mut self, ui: &egui::Ui, strip: Rect, scan: &Scan) {
-        let p = self.pal;
-        let k = self.fourd_mrad_per_px();
-        let log = self.pic.disp.pattern.log;
-        let f = &mut self.fourd;
+    fn draw_profiles(&mut self, env: &Around, pic: &Picture, ui: &egui::Ui, strip: Rect, scan: &Scan) {
+        let p = env.pal;
+        let k = self.mrad_per_px(env);
+        let log = pic.disp.pattern.log;
+        let f = &mut *self;
         ui.painter_at(strip).rect_filled(strip, 0.0, p.bg);
         let Some((pat, det, from)) = f.shown_pat.clone() else { return };
         let held = &scan.held;
@@ -402,7 +403,7 @@ impl App {
             let mut rows: Vec<Vec<String>> = radial.iter().enumerate().filter_map(|(j, x)| x.map(|q| vec!["radial".into(), (polar.radius_of(j) * unit).to_string(), q.to_string()])).collect();
             rows.extend(angle.iter().enumerate().filter_map(|(a, x)| x.map(|q| vec!["angle".into(), PatternPolar::angle_of(a).to_string(), q.to_string()])));
             let text = crate::out::csv_out::csv(&["profile", &format!("radius ({unit_name}) or angle (degrees)"), "mean"], &rows);
-            self.save_csv("pattern_profiles", text);
+            self.tell(Event::SaveCsv("pattern_profiles", text));
             return;
         }
         // On the pattern's own scale: Log as the pattern pane shows it.
@@ -418,10 +419,10 @@ impl App {
 
     /// While the patterns are being read: the pattern at the one scan position picked, read
     /// from the file off the window's thread. False when there is none to show yet.
-    fn fourd_early_pattern(&mut self, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) -> bool {
-        let (look, map) = (self.pic.disp.pattern, self.pic.disp.shown(Slot::Pattern));
-        let Some((_, path)) = self.layers.file_on_screen() else { return false };
-        let f = &mut self.fourd;
+    fn early_pattern(&mut self, env: &Around, pic: &Picture, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect) -> bool {
+        let (look, map) = (pic.disp.pattern, pic.disp.shown(Slot::Pattern));
+        let Some((_, path)) = env.layers.file_on_screen() else { return false };
+        let f = &mut *self;
         let Some([y, x, y1, x1]) = f.pick else { return false };
         if y1.saturating_sub(y) * x1.saturating_sub(x) != 1 {
             return false;
@@ -477,76 +478,76 @@ impl App {
     }
 
     /// The pattern's right-click menu: its contrast, colour map and view, and the convergence angle.
-    pub(super) fn fourd_pattern_menu(&mut self, resp: &egui::Response) {
+    pub(super) fn pattern_menu(&mut self, env: &Around, pic: &mut Picture, resp: &egui::Response) {
         let config = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let mut converge = None;
         config.show(|ui| {
             ui.set_min_width(210.0);
             ui.set_max_width(270.0);
-            let p = self.pal;
+            let p = env.pal;
             ui.label(RichText::new("Contrast").size(11.0).color(p.text3));
-            self.pattern_display(ui, true, false);
+            self.pattern_display(env, pic, ui, true, false);
             ui.label(RichText::new("Colour map").size(11.0).color(p.text3));
-            let now = self.pic.disp.pattern.cmap;
+            let now = pic.disp.pattern.cmap;
             egui::ComboBox::from_id_salt("pattern colour map").selected_text(now.name()).show_ui(ui, |ui| {
                 for (group, maps) in fsb_engine::Colormap::grouped(Slot::Pattern.family()) {
                     ui.label(RichText::new(group).size(11.0).color(p.text3));
                     for m in maps {
                         let m = m.with_reversed(now.is_reversed());
                         if ui.selectable_label(m == now, m.name()).clicked() {
-                            self.pic.disp.pattern.cmap = m;
+                            pic.disp.pattern.cmap = m;
                         }
                     }
                 }
             });
-            let mut inverted = self.pic.disp.inverted(Slot::Pattern);
+            let mut inverted = pic.disp.inverted(Slot::Pattern);
             if ui.checkbox(&mut inverted, "Reverse").changed() {
-                self.pic.disp.toggle_reverse(Slot::Pattern);
+                pic.disp.toggle_reverse(Slot::Pattern);
             }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Convergence");
-                let mut mrad = self.fourd_convergence().unwrap_or(0.0);
+                let mut mrad = FourDUi::convergence(env).unwrap_or(0.0);
                 let r = ui.add(egui::DragValue::new(&mut mrad).range(0.0..=100.0).speed(0.1).fixed_decimals(2).suffix(" mrad").update_while_editing(false));
                 if r.changed() && mrad > 0.0 {
                     converge = Some(mrad);
                 }
             });
             if ui.button("Reset view").clicked() {
-                self.fourd.pz.fit = true;
+                self.pz.fit = true;
                 ui.close();
             }
         });
         if let Some(mrad) = converge {
-            self.layers.set_convergence(mrad);
+            self.tell(Event::SetConvergence(mrad));
         }
     }
 
     /// The patterns' display settings, in the Display section and the pattern's right-click menu.
     /// Short, only the histogram with its handles; full, also Normal or Log and gamma; with
     /// `with_map`, the colour map first.
-    pub(crate) fn pattern_display(&mut self, ui: &mut egui::Ui, full: bool, with_map: bool) {
-        let p = self.pal;
+    pub(super) fn pattern_display(&mut self, env: &Around, pic: &mut Picture, ui: &mut egui::Ui, full: bool, with_map: bool) {
+        let p = env.pal;
         if with_map {
-            crate::picture::cmap_picker::show(ui, &p, &mut self.pic.picker, &mut self.pic.disp, Slot::Pattern);
+            crate::picture::cmap_picker::show(ui, &p, &mut pic.picker, &mut pic.disp, Slot::Pattern);
             ui.add_space(4.0);
         }
         if full {
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.pic.disp.pattern.log, "Normal").clicked() {
-                    self.pic.disp.pattern.log = false;
+                if ui.selectable_label(!pic.disp.pattern.log, "Normal").clicked() {
+                    pic.disp.pattern.log = false;
                 }
-                if ui.selectable_label(self.pic.disp.pattern.log, "Log").clicked() {
-                    self.pic.disp.pattern.log = true;
+                if ui.selectable_label(pic.disp.pattern.log, "Log").clicked() {
+                    pic.disp.pattern.log = true;
                 }
             });
         }
-        if !self.fourd.pat_hist.is_empty() {
-            let l = self.pic.disp.pattern.limits();
-            let strip = crate::picture::display::Strip { map: self.pic.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::picture::display::even };
-            let id = if self.pic.disp.pattern.log { "pattern log" } else { "pattern" };
-            let e = crate::picture::display::histogram(ui, &p, id, &self.fourd.pat_hist, [l.lo, l.hi], Some(strip));
-            let t = self.pic.disp.pattern.limits_mut();
+        if !self.pat_hist.is_empty() {
+            let l = pic.disp.pattern.limits();
+            let strip = crate::picture::display::Strip { map: pic.disp.shown(Slot::Pattern), gamma: l.gamma, value: crate::picture::display::even };
+            let id = if pic.disp.pattern.log { "pattern log" } else { "pattern" };
+            let e = crate::picture::display::histogram(ui, &p, id, &self.pat_hist, [l.lo, l.hi], Some(strip));
+            let t = pic.disp.pattern.limits_mut();
             if e.reset {
                 (t.lo, t.hi) = (0.0, 1.0);
             } else if let Some(q) = e.moved {
@@ -556,7 +557,7 @@ impl App {
         if !full {
             return;
         }
-        let t = self.pic.disp.pattern.limits_mut();
+        let t = pic.disp.pattern.limits_mut();
         let inverted = if t.hi < t.lo { "  ·  inverted" } else { "" };
         ui.label(RichText::new(format!("Black {:.3}  ·  white {:.3}{inverted}", t.lo, t.hi)).size(11.0).color(p.text3));
         crate::picture::display::gamma_row(ui, &p, &mut t.gamma, 0.1..=3.0);

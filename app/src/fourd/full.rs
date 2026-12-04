@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use fsb_engine::fourd;
-use fsb_engine::layers::Stop;
+use fsb_engine::filters::Stop;
 use fsb_engine::task::{Poll, Task};
 use fsb_engine::ResultId;
 

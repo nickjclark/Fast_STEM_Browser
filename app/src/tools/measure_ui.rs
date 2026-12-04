@@ -21,21 +21,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::filters::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 use fsb_engine::measure::{self, ProfileRequest, Scale};
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use fsb_engine::Colormap;
 
-use crate::App;
 use crate::colours::{self, Pick, contrast_colours, on_dark, rgb};
-use crate::picture::display::Slot;
 use crate::axis::{Spacing, tick_text, ticks};
-use crate::picture::compare::Part;
 use crate::picture::fft_pane::FftView;
 use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, OnScreen, Pen, Place, Radius, point};
 use crate::tools::overlays::shapes::{self, ShapeKind};
 use crate::tools::overlays::{ImagePane, Shown};
+use crate::tools::around::{Around, Event, PanelIn};
+use crate::style::Pal;
 
 // `--measure-demo` and what the scripted check of the layers reads (dev build).
 #[cfg(feature = "dev")]
@@ -213,6 +212,14 @@ fn same_recorded(a: &Option<(f64, String)>, scale: Option<f64>, unit: &str) -> b
 }
 
 impl HandScales {
+    /// The image, with its pixel size set by hand if there is one.
+    pub(crate) fn apply(&self, l: Arc<Loaded>) -> Arc<Loaded> {
+        match self.of(&l) {
+            Some(nm) => Arc::new(l.with_pixel_size(nm)),
+            None => l,
+        }
+    }
+
     /// The pixel size set by hand for this image (as read, with its own calibration), if any.
     pub fn of(&self, l: &Loaded) -> Option<f64> {
         self.source(l).map(|s| s.0)
@@ -660,87 +667,61 @@ fn pointer_ring(q: Pos2) -> Mark {
     Mark::Circle { centre: point(q), radius: Radius::Points(6.0), pen: Pen { width: 1.6, colour: Color32::WHITE, outline: Some((3.0, Color32::from_black_alpha(170))) } }
 }
 
-impl App {
-    /// The colour map the image's measurements stand out from: the main area's, which is the
-    /// residual's when that is first.
-    pub(crate) fn image_map(&self) -> Colormap {
-        let residual = matches!(self.parts().0.first(), Some(Part::Image(crate::picture::compare::Which::Residual)));
-        self.pic.disp.shown(if residual { Slot::ImageResidual } else { Slot::Image })
-    }
-
-    /// The same for the FFT's measurements, its spot marks and their rulers.
-    pub(crate) fn fft_map(&self) -> Colormap {
-        let signed = self.fft.current().is_some_and(|m| m.signed);
-        self.pic.disp.shown(if signed { Slot::FftResidual } else { Slot::Fft })
-    }
-
+impl Measure {
     /// The colour map a set of measurements stands out from.
-    fn set_map(&self, on: u8) -> Colormap {
+    fn set_map(a: &Around, on: u8) -> Colormap {
         match on {
-            ON_FFT => self.fft_map(),
-            ON_PATTERN => self.pic.disp.shown(Slot::Pattern),
-            _ => self.image_map(),
+            ON_FFT => a.fft_map,
+            ON_PATTERN => a.pattern_map,
+            _ => a.image_map,
         }
     }
 
-    fn measure_image(&self) -> Option<Image> {
-        let e = self.sel_entry()?;
-        let k = (e.key, self.channel);
-        let (w, h, scale) = self.layers.picture_size(k)?;
-        let start = self.layers.line_start(k).map_or(Start::Channel(self.channel), Start::Box);
-        Some((e.key, Where { start, size: (w, h, scale.map(f64::to_bits)) }))
-    }
-
     /// An angle or polygon is being placed: one point follows the pointer.
-    pub(crate) fn measure_placing(&self) -> bool {
-        self.measure.open_angle.is_some() || self.measure.open_poly.is_some()
-    }
-
-    /// The FFT is in the main area (not log-polar), so measuring there is on the FFT.
-    pub(crate) fn measure_on_fft(&self) -> bool {
-        !self.fft.polar.on && matches!(self.parts().0.first(), Some(Part::Fft(_)))
+    pub(crate) fn placing(&self) -> bool {
+        self.open_angle.is_some() || self.open_poly.is_some()
     }
 
     /// The set measured in the main area now: on the FFT when it is there, on a 4D file's
     /// patterns when the pattern pane was the last one pressed, else on the image.
-    fn measure_key(&self) -> Option<SetKey> {
-        let on = if self.measure_on_fft() {
+    fn key(&self, a: &Around) -> Option<SetKey> {
+        let on = if a.on_fft {
             ON_FFT
-        } else if self.fourd_on() && self.fourd.on_pattern {
+        } else if a.on_pattern {
             ON_PATTERN
         } else {
             ON_IMAGE
         };
-        Some((self.measure_image()?, on))
+        Some((a.line?, on))
     }
 
     /// A press or drag on a 4D file's pattern pane, measuring there: points in pattern pixels.
     /// True if it was used, so that the pane doesn't take it.
-    pub(crate) fn measure_input_pattern(&mut self, ui: &egui::Ui, resp: &egui::Response, to_pt: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
-        if self.measure_key().is_none_or(|k| k.1 != ON_PATTERN) {
+    pub(crate) fn input_pattern(&mut self, a: &Around, ui: &egui::Ui, resp: &egui::Response, to_pt: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
+        if self.key(a).is_none_or(|k| k.1 != ON_PATTERN) {
             return false;
         }
-        self.measure_input_on(ui, resp, false, to_pt, to_scr)
+        self.input_on(a, ui, resp, false, to_pt, to_scr)
     }
 
     /// A 4D file's measurements on its patterns, over the pattern pane.
-    pub(crate) fn measure_draw_pattern(&self, ui: &egui::Ui, rect: Rect, zoom: f32, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
-        let Some(image) = self.measure_image() else { return };
-        let Some(list) = self.measure.sets.get(&(image, ON_PATTERN)) else { return };
-        let chosen = self.measure.chosen.filter(|_| self.measure_key() == Some((image, ON_PATTERN)));
-        let s = self.fourd_pattern_scale();
-        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen::points(rect), items_marks(list, self.pic.disp.shown(Slot::Pattern), chosen, None, zoom, &s, 0, to_scr).all());
+    /// `s` is the patterns' scale.
+    pub(crate) fn draw_pattern(&self, a: &Around, ui: &egui::Ui, rect: Rect, zoom: f32, s: &Scale, to_scr: &dyn Fn([f64; 2]) -> Pos2) {
+        let Some(image) = a.line else { return };
+        let Some(list) = self.sets.get(&(image, ON_PATTERN)) else { return };
+        let chosen = self.chosen.filter(|_| self.key(a) == Some((image, ON_PATTERN)));
+        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen::points(rect), items_marks(list, a.pattern_map, chosen, None, zoom, s, 0, to_scr).all());
     }
 
     /// The measurements in the main area.
-    fn measurements(&self) -> &[Item] {
-        self.measure_key().and_then(|k| self.measure.sets.get(&k)).map_or(&[], |v| v.as_slice())
+    fn measurements(&self, a: &Around) -> &[Item] {
+        self.key(a).and_then(|k| self.sets.get(&k)).map_or(&[], |v| v.as_slice())
     }
 
     /// Forget which measurement is chosen, dragged or waiting for its second arm when another
     /// image, or its FFT, comes into the main area: those are places in the old list.
-    fn measure_follow_image(&mut self, image: SetKey) {
-        let m = &mut self.measure;
+    fn follow_image(&mut self, image: SetKey) {
+        let m = self;
         if m.for_image != Some(image) {
             m.for_image = Some(image);
             m.chosen = None;
@@ -757,13 +738,13 @@ impl App {
     /// half of a split, whose regions give their own statistics.
     /// Region statistics are worked out again on `pixels`, the picture being exported, so that a
     /// label never shows another version's numbers.
-    pub(crate) fn measure_shots(&self, pixels: &Pixels, nm_per_px: Option<f64>) -> Vec<MeasureShot> {
+    pub(crate) fn shots(&self, a: &Around, pixels: &Pixels, nm_per_px: Option<f64>) -> Vec<MeasureShot> {
         let s = scale_of(nm_per_px);
-        let list = self.measure_image().and_then(|k| self.measure.sets.get(&(k, ON_IMAGE))).map_or(&[][..], |v| v.as_slice());
-        let colours = item_colours(list, self.image_map());
+        let list = a.line.and_then(|k| self.sets.get(&(k, ON_IMAGE))).map_or(&[][..], |v| v.as_slice());
+        let colours = item_colours(list, a.image_map);
         list.iter()
             .enumerate()
-            .filter(|(n, it)| (it.tool != Tool::Angle || it.pts.len() == 3) && (it.tool != Tool::Region(ShapeKind::Polygon) || (it.pts.len() >= 3 && self.measure.open_poly != Some(*n))))
+            .filter(|(n, it)| (it.tool != Tool::Angle || it.pts.len() == 3) && (it.tool != Tool::Region(ShapeKind::Polygon) || (it.pts.len() >= 3 && self.open_poly != Some(*n))))
             .map(|(n, it)| {
                 let c = colours[n];
                 let mut own = it.clone();
@@ -775,108 +756,71 @@ impl App {
     }
 
     /// There are measurements on this image, or a tool is out: the panel shows.
-    pub(crate) fn measure_panel_wanted(&self) -> bool {
-        self.measure.tool.is_some() || !self.measurements().is_empty() || self.measure.set_scale
-    }
-
-    /// The lattices of the layers on this image (FFT peak masks, Bragg), switched on, in stack
-    /// order, each as its reciprocal basis.
-    pub(crate) fn lattices(&self, key: u64) -> Vec<[[f64; 2]; 2]> {
-        self.layers.rows((key, self.channel)).iter().filter(|l| l.on).flat_map(|l| l.filter.lattices(&l.params)).collect()
+    pub(crate) fn panel_wanted(&self, a: &Around) -> bool {
+        self.tool.is_some() || !self.measurements(a).is_empty() || self.set_scale
     }
 
     /// The first lattice's two spacings and the angle between its spots, for the Measure panel.
-    fn lattice_line(&self, key: u64, s: &Scale) -> Option<String> {
-        let lat = self.lattices(key).into_iter().next()?;
+    fn lattice_line(lattices: &[[[f64; 2]; 2]], s: &Scale) -> Option<String> {
+        let lat = *lattices.first()?;
         let d = |g: [f64; 2]| 1.0 / g[0].hypot(g[1]);
         let angle = |g: [f64; 2]| g[1].atan2(g[0]).to_degrees();
         let between = (angle(lat[0]) - angle(lat[1])).abs() % 180.0;
         Some(format!("Lattice  {}  ·  {}  ·  {:.1}°", length_text(d(lat[0]), s), length_text(d(lat[1]), s), between.min(180.0 - between)))
     }
 
-    /// This image's measurements on itself and on its FFT, for the undo history.
-    pub(crate) fn measure_snapshot(&self, image: (u64, usize)) -> Lists<Vec<Item>> {
-        let mut out: Lists<Vec<Item>> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
-        out.sort_by_key(|(w, on, _)| (*w, *on));
-        out
-    }
-
-    /// The same, without copying them, for its fingerprint.
-    pub(crate) fn measure_refs(&self, image: (u64, usize)) -> Lists<&[Item]> {
-        let mut out: Lists<&[Item]> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
-        out.sort_by_key(|(w, on, _)| (*w, *on));
-        out
-    }
-
     /// Every measurement list of a file, by line, size and image or FFT, for the undo history.
-    pub(crate) fn measure_snapshot_file(&self, file: u64) -> Lists<Vec<Item>> {
-        let mut out: Lists<Vec<Item>> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
+    pub(crate) fn snapshot_file(&self, file: u64) -> Lists<Vec<Item>> {
+        let mut out: Lists<Vec<Item>> = self.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.iter().map(Item::bare).collect())).collect();
         out.sort_by_key(|(w, on, _)| (*w, *on));
         out
     }
 
     /// The same, without copying them, for its fingerprint.
-    pub(crate) fn measure_refs_file(&self, file: u64) -> Lists<&[Item]> {
-        let mut out: Lists<&[Item]> = self.measure.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
+    pub(crate) fn refs_file(&self, file: u64) -> Lists<&[Item]> {
+        let mut out: Lists<&[Item]> = self.sets.iter().filter(|(k, l)| k.0.0 == file && !l.is_empty()).map(|(k, l)| (k.0.1, k.1, l.as_slice())).collect();
         out.sort_by_key(|(w, on, _)| (*w, *on));
         out
     }
 
     /// Put back a file's measurements from the undo history.
-    pub(crate) fn measure_restore_file(&mut self, file: u64, sets: Lists<Vec<Item>>) {
-        self.measure.sets.retain(|k, _| k.0.0 != file);
+    pub(crate) fn restore_file(&mut self, file: u64, sets: Lists<Vec<Item>>) {
+        self.sets.retain(|k, _| k.0.0 != file);
         for (w, on, l) in sets {
-            self.measure.sets.insert(((file, w), on), l);
+            self.sets.insert(((file, w), on), l);
         }
-        self.measure_idle();
-    }
-
-    /// Put back a channel's measurements from the undo history.
-    pub(crate) fn measure_restore(&mut self, image: (u64, usize), sets: Lists<Vec<Item>>) {
-        self.measure.sets.retain(|k, _| !(k.0.0 == image.0 && k.0.1.start == Start::Channel(image.1) && k.1 != ON_PATTERN));
-        for (w, on, l) in sets {
-            self.measure.sets.insert(((image.0, w), on), l);
-        }
-        self.measure_idle();
+        self.idle();
     }
 
     /// What was chosen, dragged or being drawn may be gone.
-    fn measure_idle(&mut self) {
-        self.measure.chosen = None;
-        self.measure.plotted = None;
-        self.measure.drag = None;
-        self.measure.open_angle = None;
-        self.measure.open_poly = None;
-        self.measure.moving = None;
-        self.measure.menu = None;
-        self.measure.drawing_angle = false;
-        self.measure.creating = false;
+    fn idle(&mut self) {
+        self.chosen = None;
+        self.plotted = None;
+        self.drag = None;
+        self.open_angle = None;
+        self.open_poly = None;
+        self.moving = None;
+        self.menu = None;
+        self.drawing_angle = false;
+        self.creating = false;
     }
 
-    /// The image shown, its pixel size set by hand if there is one.
-    pub(crate) fn with_hand_scale(&self, l: Arc<Loaded>) -> Arc<Loaded> {
-        match self.hand_scales.of(&l) {
-            Some(nm) => Arc::new(l.with_pixel_size(nm)),
-            None => l,
-        }
-    }
-
-    /// Set scale, at the top of the Measure panel.
-    fn set_scale_section(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        let Some(sel) = self.sel_entry().map(|e| e.key) else { return };
+    /// Set scale, at the top of the Measure panel. `hand` holds the pixel sizes set by hand; the
+    /// window is told when one is set or cleared.
+    fn set_scale_section(&mut self, a: &Around, inn: &PanelIn, hand: &mut HandScales, ui: &mut egui::Ui) -> Vec<Event> {
+        let p = a.pal;
         // The image as read, with its own calibration: what a rule for images like it is matched on.
-        let Some(Ok(own)) = self.loader.get(sel, self.channel) else { return };
-        let by_hand = self.hand_scales.of(&own);
+        let Some(own) = inn.own.clone() else { return Vec::new() };
+        let by_hand = hand.of(&own);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Set scale").size(12.5).strong().color(p.text));
             for (i, name) in ["Spot", "Line", "Pixel size", "Lattice"].iter().enumerate() {
-                if ui.selectable_label(self.measure.scale_how == i, *name).clicked() {
-                    self.measure.scale_how = i;
+                if ui.selectable_label(self.scale_how == i, *name).clicked() {
+                    self.scale_how = i;
                 }
             }
             if ui.small_button("×").on_hover_text("Close").clicked() {
-                self.measure.set_scale = false;
+                self.set_scale = false;
             }
         });
         let now = match (by_hand, own.meta.scale) {
@@ -886,19 +830,19 @@ impl App {
         };
         ui.label(RichText::new(now).size(11.0).color(p.text2));
         // What the known length is set against.
-        let (measured, what, label) = match self.measure.scale_how {
+        let (measured, what, label) = match self.scale_how {
             0 => {
-                let g = self.marks_image().and_then(|im| self.marks.of(im).last().map(|m| m.f[0].hypot(m.f[1])));
+                let g = inn.last_spot;
                 (g, g.map_or("Click an FFT spot".to_string(), |g| format!("Spot: {} px", number(1.0 / g))), "Spacing")
             }
             1 => {
-                let lines: Vec<&Item> = self.measure_image().and_then(|im| self.measure.sets.get(&(im, ON_IMAGE))).map_or(vec![], |l| l.iter().filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).collect());
-                let pick = self.measure.chosen.and_then(|c| self.measure_image().and_then(|im| self.measure.sets.get(&(im, ON_IMAGE)))?.get(c)).filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).or(lines.last().copied());
+                let lines: Vec<&Item> = a.line.and_then(|im| self.sets.get(&(im, ON_IMAGE))).map_or(vec![], |l| l.iter().filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).collect());
+                let pick = self.chosen.and_then(|c| a.line.and_then(|im| self.sets.get(&(im, ON_IMAGE)))?.get(c)).filter(|i| i.tool == Tool::Distance && i.pts.len() == 2).or(lines.last().copied());
                 let len = pick.map(|i| (i.pts[1][0] - i.pts[0][0]).hypot(i.pts[1][1] - i.pts[0][1]));
                 (len, len.map_or("Draw a Distance".to_string(), |l| format!("Line: {} px", number(l))), "Length")
             }
             3 => {
-                let d = self.lattices(sel).first().and_then(fsb_engine::layers::spacing_of);
+                let d = inn.lattices.first().and_then(fsb_engine::filters::spacing_of);
                 (d.map(|d| 1.0 / d), d.map_or("Fit a lattice in the FFT peak mask".to_string(), |d| format!("Lattice: {} px", number(d))), "Spacing")
             }
             _ => (None, String::new(), "Pixel size"),
@@ -909,12 +853,12 @@ impl App {
                 ui.label(RichText::new(what).size(11.5).color(p.text));
             }
             ui.label(RichText::new(label).size(11.5).color(p.text2));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.measure.scale_text).desired_width(64.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.scale_text).desired_width(64.0));
             ui.label(RichText::new("nm").size(11.5).color(p.text2));
-            let typed = self.measure.scale_text.trim().replace(',', ".").parse::<f64>().ok();
-            let nm = typed.and_then(|t| pixel_size_from(self.measure.scale_how, measured, t));
+            let typed = self.scale_text.trim().replace(',', ".").parse::<f64>().ok();
+            let nm = typed.and_then(|t| pixel_size_from(self.scale_how, measured, t));
             // A spot or a line measured on a binned result: its pixels are larger than the file's.
-            let nm = if self.measure.scale_how < 2 { nm.map(|n| n / self.pic.result_growth(&own)) } else { nm };
+            let nm = if self.scale_how < 2 { nm.map(|n| n / inn.growth) } else { nm };
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.add_enabled(nm.is_some(), egui::Button::new("Set")).clicked() || enter) && nm.is_some() {
                 set = nm;
@@ -922,63 +866,65 @@ impl App {
         });
         let mut clear = false;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.measure.scale_alike, "All like it in this folder");
+            ui.checkbox(&mut self.scale_alike, "All like it in this folder");
             clear = ui.add_enabled(by_hand.is_some(), egui::Button::new("From file").small()).clicked();
         });
+        let mut events = Vec::new();
         if let Some(nm) = set {
-            self.hand_scales.set(&own, nm, self.measure.scale_alike);
+            hand.set(&own, nm, self.scale_alike);
         }
         if clear {
-            self.hand_scales.clear(&own);
+            hand.clear(&own);
         }
         if set.is_some() || clear {
-            self.hand_scales.set_on = Some(own.key);
-            self.rescaled(own);
+            hand.set_on = Some(own.key);
+            events.push(Event::Rescaled(own));
         }
         ui.separator();
+        events
     }
 
     /// The Measure button on the tools bar, and its menu.
-    pub(crate) fn measure_button(&mut self, ui: &mut egui::Ui) {
-        let label = match self.measure.tool {
+    pub(crate) fn button(&mut self, ui: &mut egui::Ui, pal: Pal) {
+        let label = match self.tool {
             Some(t) => format!("Measure: {}", t.name()),
             None => "Measure".to_string(),
         };
-        let text = if self.measure.tool.is_some() { RichText::new(label).color(self.pal.accent) } else { RichText::new(label) };
+        let text = if self.tool.is_some() { RichText::new(label).color(pal.accent) } else { RichText::new(label) };
         ui.menu_button(text, |ui| {
             ui.set_min_width(200.0);
             for t in Tool::ALL {
-                if ui.selectable_label(self.measure.tool == Some(t), t.name()).clicked() {
-                    self.measure.tool = if self.measure.tool == Some(t) { None } else { Some(t) };
+                if ui.selectable_label(self.tool == Some(t), t.name()).clicked() {
+                    self.tool = if self.tool == Some(t) { None } else { Some(t) };
                     ui.close();
                 }
             }
             ui.separator();
-            if ui.selectable_label(self.measure.set_scale, "Set scale").clicked() {
-                self.measure.set_scale = !self.measure.set_scale;
+            if ui.selectable_label(self.set_scale, "Set scale").clicked() {
+                self.set_scale = !self.set_scale;
                 ui.close();
             }
         });
     }
 
     /// Remove every measurement on this image.
-    fn measure_clear(&mut self) {
-        if let Some(k) = self.measure_key() {
-            self.measure.sets.remove(&k);
+    pub(crate) fn clear(&mut self, a: &Around) {
+        if let Some(k) = self.key(a) {
+            self.sets.remove(&k);
         }
-        self.measure.chosen = None;
-        self.measure.drag = None;
-        self.measure.open_angle = None;
-        self.measure.menu = None;
-        self.measure.drawing_angle = false;
-        self.measure.creating = false;
-        self.measure.open_poly = None;
-        self.measure.moving = None;
+        self.chosen = None;
+        self.drag = None;
+        self.open_angle = None;
+        self.menu = None;
+        self.drawing_angle = false;
+        self.creating = false;
+        self.open_poly = None;
+        self.moving = None;
     }
 
     /// A press or drag on the image. True if it was used, so that the image doesn't pan.
-    pub(crate) fn measure_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
-        if !pane.main || self.measure_on_fft() {
+    pub(crate) fn input(&mut self, a: &Around, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
+        if !pane.main || a.on_fft {
             return false;
         }
         let to_img = |q: Pos2| {
@@ -986,13 +932,13 @@ impl App {
             [v.x.clamp(0.0, pane.w as f32) as f64, v.y.clamp(0.0, pane.h as f32) as f64]
         };
         let to_scr = |p: [f64; 2]| pane.view.to_screen(pane.rect, Vec2::new(p[0] as f32, p[1] as f32));
-        self.measure_input_on(ui, resp, false, &to_img, &to_scr)
+        self.input_on(a, ui, resp, false, &to_img, &to_scr)
     }
 
     /// A press or drag on the FFT in the main area. True if it was used, so that it doesn't pan.
     /// `unit`: the FFT's reciprocal units (1/nm, or 1/px) in a cycle per pixel.
-    pub(crate) fn measure_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, v: &FftView, unit: f64) -> bool {
-        if !self.measure_on_fft() {
+    pub(crate) fn input_fft(&mut self, a: &Around, ui: &egui::Ui, resp: &egui::Response, rect: Rect, v: &FftView, unit: f64) -> bool {
+        if !a.on_fft {
             return false;
         }
         let to_c = |q: Pos2| {
@@ -1000,59 +946,59 @@ impl App {
             [g[0] / unit, g[1] / unit]
         };
         let to_scr = |c: [f64; 2]| v.to_screen(rect, [c[0] * unit, c[1] * unit]);
-        self.measure_input_on(ui, resp, true, &to_c, &to_scr)
+        self.input_on(a, ui, resp, true, &to_c, &to_scr)
     }
 
     /// Measuring with the pointer, in points that `to_pt` and `to_scr` convert: image pixels, or
     /// spatial frequencies on the FFT (`recip`).
-    fn measure_input_on(&mut self, ui: &egui::Ui, resp: &egui::Response, fft: bool, to_img: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
-        if (self.measure.tool.is_some() || self.measure.open_poly.is_some()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    fn input_on(&mut self, a: &Around, ui: &egui::Ui, resp: &egui::Response, fft: bool, to_img: &dyn Fn(Pos2) -> [f64; 2], to_scr: &dyn Fn([f64; 2]) -> Pos2) -> bool {
+        if (self.tool.is_some() || self.open_poly.is_some()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             // Esc drops a polygon being drawn; with none, it puts the tool away.
-            if !self.drop_open_poly() {
-                self.measure.tool = None;
+            if !self.drop_open_poly(a) {
+                self.tool = None;
             }
-            self.drop_open_angle();
+            self.drop_open_angle(a);
         }
-        let Some(key) = self.measure_key() else { return false };
-        self.measure_follow_image(key);
+        let Some(key) = self.key(a) else { return false };
+        self.follow_image(key);
         // Profiles and regions read pixels, so only Distance and Angle work on the FFT and on a
         // 4D file's patterns.
-        let tool = self.measure.tool.filter(|t| (!fft && key.1 != ON_PATTERN) || matches!(t, Tool::Distance | Tool::Angle));
-        let list = self.measure.sets.entry(key).or_default();
+        let tool = self.tool.filter(|t| (!fft && key.1 != ON_PATTERN) || matches!(t, Tool::Distance | Tool::Angle));
+        let list = self.sets.entry(key).or_default();
         // Right-click: on a measurement, pick it and open its menu; elsewhere, put the tool away.
         if resp.secondary_clicked() {
             if let Some(q) = resp.interact_pointer_pos() {
                 if let Some(i) = hit(list, q, to_scr) {
-                    self.measure.chosen = Some(i);
-                    self.measure.menu = Some((i, q));
-                    self.measure.took_right = true;
-                } else if self.measure.tool.is_some() || self.measure.open_angle.is_some() || self.measure.open_poly.is_some() {
-                    self.measure.tool = None;
-                    self.measure.took_right = true;
-                    self.drop_open_angle();
-                    self.drop_open_poly();
+                    self.chosen = Some(i);
+                    self.menu = Some((i, q));
+                    self.took_right = true;
+                } else if self.tool.is_some() || self.open_angle.is_some() || self.open_poly.is_some() {
+                    self.tool = None;
+                    self.took_right = true;
+                    self.drop_open_angle(a);
+                    self.drop_open_poly(a);
                     return true;
                 }
             }
         }
         // An angle waiting for its second arm follows the pointer until a click places it.
-        if let Some(i) = self.measure.open_angle {
+        if let Some(i) = self.open_angle {
             if let (Some(item), Some(q)) = (list.get_mut(i), resp.hover_pos()) {
                 if item.pts.len() == 3 {
                     item.pts[2] = to_img(q);
                 }
             }
             if resp.clicked() {
-                self.measure.open_angle = None;
+                self.open_angle = None;
                 return true;
             }
         }
-        let list = self.measure.sets.entry(key).or_default();
+        let list = self.sets.entry(key).or_default();
         // A polygon being clicked out: its last corner follows the pointer; a click adds a corner,
         // and a click on the first corner or a double-click closes it.
-        if let Some(i) = self.measure.open_poly {
+        if let Some(i) = self.open_poly {
             let Some(item) = list.get_mut(i) else {
-                self.measure.open_poly = None;
+                self.open_poly = None;
                 return true;
             };
             if let Some(q) = resp.hover_pos() {
@@ -1069,10 +1015,10 @@ impl App {
                     if resp.double_clicked() && item.pts.len() >= 2 && to_scr(item.pts[item.pts.len() - 1]).distance(to_scr(item.pts[item.pts.len() - 2])) < MIN_DRAG {
                         item.pts.pop();
                     }
-                    self.measure.open_poly = None;
+                    self.open_poly = None;
                     if item.pts.len() < 3 {
                         list.remove(i);
-                        self.measure.chosen = None;
+                        self.chosen = None;
                     }
                 } else {
                     item.pts.push(to_img(q));
@@ -1083,12 +1029,12 @@ impl App {
         if tool == Some(Tool::Region(ShapeKind::Polygon)) && resp.clicked() {
             if let Some(q) = resp.interact_pointer_pos() {
                 if let Some(i) = hit(list, q, to_scr) {
-                    self.measure.chosen = Some(i);
+                    self.chosen = Some(i);
                 } else {
                     let a = to_img(q);
                     list.push(Item { tool: Tool::Region(ShapeKind::Polygon), pts: vec![a, a], colour: None, width: 1, result: None, other: None, fft, spans: Vec::new() });
-                    self.measure.open_poly = Some(list.len() - 1);
-                    self.measure.chosen = Some(list.len() - 1);
+                    self.open_poly = Some(list.len() - 1);
+                    self.chosen = Some(list.len() - 1);
                 }
             }
             return true;
@@ -1112,115 +1058,115 @@ impl App {
             // Then a region the drag starts inside, which moves whole.
             let inside = || list.iter().rposition(|it| matches!(it.tool, Tool::Region(k) if shapes::contains(k, &it.pts, to_img(start))));
             if let Some((_, i, j)) = best {
-                self.measure.drag = Some((i, j));
-                self.measure.chosen = Some(i);
+                self.drag = Some((i, j));
+                self.chosen = Some(i);
             } else if let Some(i) = inside() {
-                self.measure.moving = Some((i, to_img(start)));
-                self.measure.chosen = Some(i);
+                self.moving = Some((i, to_img(start)));
+                self.chosen = Some(i);
             } else if let Some(t) = tool.filter(|t| *t != Tool::Region(ShapeKind::Polygon)) {
                 let a = to_img(start);
                 let pts = if t == Tool::Angle { vec![a, a, a] } else { vec![a, a] };
                 list.push(Item { tool: t, pts, colour: None, width: 1, result: None, other: None, fft, spans: Vec::new() });
-                self.measure.drawing_angle = t == Tool::Angle;
-                self.measure.creating = true;
+                self.drawing_angle = t == Tool::Angle;
+                self.creating = true;
                 // The handle the drag pulls: a rectangle's far corner, a circle's rim, a line's end.
                 let j = match t {
                     Tool::Region(ShapeKind::Rect) => 2,
                     Tool::Region(_) => 0,
                     _ => 1,
                 };
-                self.measure.drag = Some((list.len() - 1, j));
-                self.measure.chosen = Some(list.len() - 1);
+                self.drag = Some((list.len() - 1, j));
+                self.chosen = Some(list.len() - 1);
             }
         }
-        if let Some((i, from)) = self.measure.moving {
+        if let Some((i, from)) = self.moving {
             if let (Some(item), Some(q)) = (list.get_mut(i), resp.interact_pointer_pos()) {
                 if resp.dragged_by(egui::PointerButton::Primary) {
                     let p = to_img(q);
                     shapes::translate(&mut item.pts, [p[0] - from[0], p[1] - from[1]]);
-                    self.measure.moving = Some((i, p));
+                    self.moving = Some((i, p));
                 }
             }
             if resp.drag_stopped() {
-                self.measure.moving = None;
+                self.moving = None;
             }
             return true;
         }
-        let Some((i, j)) = self.measure.drag else { return tool.is_some() || self.measure.open_angle.is_some() };
+        let Some((i, j)) = self.drag else { return tool.is_some() || self.open_angle.is_some() };
         if let (Some(item), Some(q)) = (list.get_mut(i).filter(|it| matches!(it.tool, Tool::Region(_)) || j < it.pts.len()), resp.interact_pointer_pos()) {
             if resp.dragged_by(egui::PointerButton::Primary) {
                 match item.tool {
                     Tool::Region(k) => shapes::move_handle(k, &mut item.pts, j, to_img(q)),
                     _ => item.pts[j] = to_img(q),
                 }
-                if self.measure.drawing_angle {
+                if self.drawing_angle {
                     // Still drawing the first arm: the second lies along it until released.
                     item.pts[2] = item.pts[1];
                 }
             }
         }
         if resp.drag_stopped() {
-            self.measure.drag = None;
+            self.drag = None;
             if let Some(item) = list.get(i) {
                 let size = to_scr(item.pts[0]).distance(to_scr(item.pts[1]));
-                if size < MIN_DRAG && self.measure.creating {
+                if size < MIN_DRAG && self.creating {
                     // A click, not a drag: no measurement.
                     list.remove(i);
-                    self.measure.chosen = None;
-                } else if self.measure.drawing_angle {
-                    self.measure.open_angle = Some(i);
+                    self.chosen = None;
+                } else if self.drawing_angle {
+                    self.open_angle = Some(i);
                 }
             }
-            self.measure.drawing_angle = false;
-            self.measure.creating = false;
+            self.drawing_angle = false;
+            self.creating = false;
         }
         true
     }
 
     /// Drop a polygon being drawn. Returns whether there was one.
-    fn drop_open_poly(&mut self) -> bool {
-        let (Some(i), Some(k)) = (self.measure.open_poly.take(), self.measure_key()) else { return false };
-        if let Some(list) = self.measure.sets.get_mut(&k) {
+    fn drop_open_poly(&mut self, a: &Around) -> bool {
+        let (Some(i), Some(k)) = (self.open_poly.take(), self.key(a)) else { return false };
+        if let Some(list) = self.sets.get_mut(&k) {
             if i < list.len() {
                 list.remove(i);
             }
         }
-        self.measure.chosen = None;
+        self.chosen = None;
         true
     }
 
-    fn drop_open_angle(&mut self) {
-        if let (Some(i), Some(k)) = (self.measure.open_angle.take(), self.measure_key()) {
-            if let Some(list) = self.measure.sets.get_mut(&k) {
+    fn drop_open_angle(&mut self, a: &Around) {
+        if let (Some(i), Some(k)) = (self.open_angle.take(), self.key(a)) {
+            if let Some(list) = self.sets.get_mut(&k) {
                 if i < list.len() {
                     list.remove(i);
                 }
             }
-            self.measure.chosen = None;
+            self.chosen = None;
         }
     }
 
     /// What the measurements draw over the image, in screen points. The first main pane works
     /// out profiles and statistics from its own pixels.
-    pub(crate) fn measure_marks(&mut self, ctx: &egui::Context, pane: &ImagePane, shown: Option<&Shown>) -> Marks {
-        let Some(image) = self.measure_image() else { return Marks::default() };
+    pub(crate) fn marks(&mut self, a: &Around, ctx: &egui::Context, pane: &ImagePane, shown: Option<&Shown>) -> Marks {
+        let Some(image) = a.line else { return Marks::default() };
         let s = scale_of(pane.nm_per_px);
         // The chosen one is picked out only where measuring happens.
-        let here = self.measure_key() == Some((image, ON_IMAGE));
-        let map = self.image_map();
-        let Some(list) = self.measure.sets.get_mut(&(image, ON_IMAGE)) else { return Marks::default() };
+        let here = self.key(a) == Some((image, ON_IMAGE));
+        let map = a.image_map;
+        let Some(list) = self.sets.get_mut(&(image, ON_IMAGE)) else { return Marks::default() };
         let side = shown.map_or(0, |sh| sh.side);
         if let Some(sh) = shown.filter(|sh| sh.side < 2) {
             for (i, it) in list.iter_mut().enumerate() {
-                ask(&mut self.measure.asked, ((image, ON_IMAGE), i, sh.side), it, sh.plane, sh.pixels, &s, ctx);
+                ask(&mut self.asked, ((image, ON_IMAGE), i, sh.side), it, sh.plane, sh.pixels, &s, ctx);
             }
-            self.measure.scale = Some(s.clone());
+            self.scale = Some(s.clone());
         }
         let to_scr = |p: [f64; 2]| pane.view.to_screen(pane.rect, Vec2::new(p[0] as f32, p[1] as f32));
-        let chosen = self.measure.chosen.filter(|_| here);
-        let mut out = items_marks(list, map, chosen, self.measure.open_poly.filter(|_| here), pane.view.zoom, &s, side, &to_scr);
+        let chosen = self.chosen.filter(|_| here);
+        let mut out = items_marks(list, map, chosen, self.open_poly.filter(|_| here), pane.view.zoom, &s, side, &to_scr);
         // Where the pointer is on the plotted profile.
-        if let (Some(t), Some(it)) = (self.measure.hover, self.measure.plotted.filter(|_| here).and_then(|i| list.get(i)).filter(|it| it.tool == Tool::Profile)) {
+        if let (Some(t), Some(it)) = (self.hover, self.plotted.filter(|_| here).and_then(|i| list.get(i)).filter(|it| it.tool == Tool::Profile)) {
             let p = [it.pts[0][0] + (it.pts[1][0] - it.pts[0][0]) * t, it.pts[0][1] + (it.pts[1][1] - it.pts[0][1]) * t];
             out.live(pointer_ring(to_scr(p)));
         }
@@ -1228,37 +1174,38 @@ impl App {
     }
 
     /// The FFT's measurements, over the FFT in the main area.
-    /// `unit` as for `measure_input_fft`.
-    pub(crate) fn measure_draw_fft(&self, ui: &egui::Ui, rect: Rect, v: &FftView, unit: f64) {
-        let Some(image) = self.measure_image() else { return };
-        let Some(list) = self.measure.sets.get(&(image, ON_FFT)) else { return };
+    /// `unit` as for `input_fft`.
+    pub(crate) fn draw_fft(&self, a: &Around, ui: &egui::Ui, rect: Rect, v: &FftView, unit: f64) {
+        let Some(image) = a.line else { return };
+        let Some(list) = self.sets.get(&(image, ON_FFT)) else { return };
         let to_scr = |c: [f64; 2]| v.to_screen(rect, [c[0] * unit, c[1] * unit]);
-        let chosen = self.measure.chosen.filter(|_| self.measure_key() == Some((image, ON_FFT)));
+        let chosen = self.chosen.filter(|_| self.key(a) == Some((image, ON_FFT)));
         let s = if unit != 1.0 { Scale::square(1.0 / unit, "nm") } else { Scale::pixels() };
-        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen::points(rect), items_marks(list, self.fft_map(), chosen, None, 1.0, &s, 0, &to_scr).all());
+        scene::paint_on_screen(&ui.painter_at(rect), &OnScreen::points(rect), items_marks(list, a.fft_map, chosen, None, 1.0, &s, 0, &to_scr).all());
     }
 
     /// The measurements panel under the image: a row per measurement, and the chosen profile.
-    pub(crate) fn measure_panel(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        if self.measure.set_scale {
-            self.set_scale_section(ui);
+    pub(crate) fn panel(&mut self, a: &Around, inn: &PanelIn, hand: &mut HandScales, ui: &mut egui::Ui) -> Vec<Event> {
+        let p = a.pal;
+        let mut events = Vec::new();
+        if self.set_scale {
+            events = self.set_scale_section(a, inn, hand, ui);
         }
-        let Some(image) = self.measure_key() else { return };
-        self.measure_follow_image(image);
-        let s = if image.1 == ON_PATTERN { self.fourd_pattern_scale() } else { self.measure.scale.clone().unwrap_or_else(Scale::pixels) };
-        self.measure.hover = None;
+        let Some(image) = self.key(a) else { return events };
+        self.follow_image(image);
+        let s = if image.1 == ON_PATTERN { inn.pattern_scale.clone() } else { self.scale.clone().unwrap_or_else(Scale::pixels) };
+        self.hover = None;
         let mut remove = None;
         let mut recolour: Option<(usize, Option<[u8; 3]>)> = None;
-        let map = self.set_map(image.1);
-        let mut chosen = self.measure.chosen;
+        let map = Self::set_map(a, image.1);
+        let mut chosen = self.chosen;
         let mut copy: Option<String> = None;
-        let tool = self.measure.tool;
+        let tool = self.tool;
         // In Split image both halves are measured: Before on the left, After on the right.
-        let split = self.pic.cmp.probe.is_some() && self.pic.cmp.mode == crate::picture::compare::ViewMode::SplitImage;
+        let split = inn.split;
         let mut clear = false;
         let mut table: Option<(&'static str, String)> = None;
-        if let Some(t) = (image.1 == ON_IMAGE).then(|| self.lattice_line(image.0 .0, &s)).flatten() {
+        if let Some(t) = (image.1 == ON_IMAGE).then(|| Self::lattice_line(&inn.lattices, &s)).flatten() {
             ui.label(RichText::new(t).size(11.5).color(p.text2));
         }
         ui.horizontal(|ui| {
@@ -1266,35 +1213,35 @@ impl App {
             if let Some(t) = tool {
                 ui.label(RichText::new(t.name()).size(11.0).color(p.text2));
             }
-            let any = self.measure.sets.get(&image).is_some_and(|l| !l.is_empty());
+            let any = self.sets.get(&image).is_some_and(|l| !l.is_empty());
             clear = ui.add_enabled(any, egui::Button::new("Clear all").small()).clicked();
             if ui.add_enabled(any, egui::Button::new("Save CSV…").small()).clicked() {
                 // One row per quantity, as numbers: a measurement can have several (a line's length
                 // and direction).
-                let rows: Vec<Vec<String>> = self.measure.sets.get(&image).map_or(vec![], |l| {
+                let rows: Vec<Vec<String>> = self.sets.get(&image).map_or(vec![], |l| {
                     l.iter().enumerate().flat_map(|(n, it)| it.quantities(&s).into_iter().map(move |(what, v, unit)| vec![(n + 1).to_string(), it.tool.name().to_string(), what.to_string(), v.to_string(), unit])).collect()
                 });
                 table = Some(("measurements", crate::out::csv_out::csv(&["number", "tool", "quantity", "value", "unit"], &rows)));
             }
         });
         if let Some((what, text)) = table.take() {
-            self.save_csv(what, text);
+            events.push(Event::SaveCsv { what, text });
         }
         if clear {
-            self.measure_clear();
-            return;
+            self.clear(a);
+            return events;
         }
         // The menu of a right-clicked measurement, or of the number in the list.
-        if let Some((i, at)) = self.measure.menu {
+        if let Some((i, at)) = self.menu {
             let (current, auto) = {
-                let list = self.measure.sets.get(&image).map_or(&[][..], |l| l.as_slice());
+                let list = self.sets.get(&image).map_or(&[][..], |l| l.as_slice());
                 (list.get(i).and_then(|it| it.colour), contrast_colours(map, i + 1).pop().unwrap_or(Color32::WHITE))
             };
             let area = egui::Area::new(egui::Id::unique("measure menu")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| colours::colour_menu(ui, current, auto)).inner
             });
             let (pick, delete) = area.inner;
-            self.layers.note_rect("measure_delete", delete);
+            crate::dev::note_rect("measure_delete", delete);
             let outside = ui.input(|q| q.pointer.any_pressed() && q.pointer.interact_pos().is_some_and(|x| !area.response.rect.contains(x)));
             match pick {
                 Some(Pick::Delete) => remove = Some(i),
@@ -1302,12 +1249,12 @@ impl App {
                 None => {}
             }
             if pick.is_some() {
-                self.measure.menu = None;
+                self.menu = None;
             } else if outside || ui.input(|q| q.key_pressed(egui::Key::Escape)) {
-                self.measure.menu = None;
+                self.menu = None;
             }
         }
-        let Some(list) = self.measure.sets.get_mut(&image) else { return };
+        let Some(list) = self.sets.get_mut(&image) else { return events };
         if let Some((i, c)) = recolour {
             if let Some(it) = list.get_mut(i) {
                 it.colour = c;
@@ -1321,7 +1268,7 @@ impl App {
         // Which profile is plotted: the chosen one if it is a profile, else the one plotted last,
         // else the newest.
         let profiles: Vec<usize> = list.iter().enumerate().filter(|(_, it)| it.tool == Tool::Profile).map(|(i, _)| i).collect();
-        let mut plotted = chosen.filter(|c| profiles.contains(c)).or(self.measure.plotted.filter(|c| profiles.contains(c))).or(profiles.last().copied());
+        let mut plotted = chosen.filter(|c| profiles.contains(c)).or(self.plotted.filter(|c| profiles.contains(c))).or(profiles.last().copied());
         let full = ui.available_rect_before_wrap();
         let list_w = if plotted.is_some() { (full.width() * 0.36).clamp(200.0, 460.0).min(full.width()) } else { full.width() };
         let list_rect = Rect::from_min_size(full.min, Vec2::new(list_w, full.height()));
@@ -1335,7 +1282,7 @@ impl App {
                         // The number is the measurement's colour: it opens the colours.
                         let digit = ui.add(egui::Button::new(RichText::new(format!("{}", n + 1)).size(12.0).strong().color(c)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if digit.clicked() {
-                            self.measure.menu = Some((n, digit.rect.left_bottom()));
+                            self.menu = Some((n, digit.rect.left_bottom()));
                             chosen = Some(n);
                         }
                         let pick = ui.selectable_label(chosen == Some(n), RichText::new(it.tool.name()).size(12.0).color(c));
@@ -1411,7 +1358,7 @@ impl App {
                     Some((_, _, _, Ok(Worked::Profile(prof, _)))) => {
                         // The plot takes exactly the height left, so the panel never grows to fit it.
                         if let Some(t) = profile_plot(ui, &p, prof, after.as_ref(), colour, &mut it.spans) {
-                            self.measure.hover = Some(t);
+                            self.hover = Some(t);
                         }
                     }
                     Some((_, _, _, Err(e))) => {
@@ -1424,13 +1371,13 @@ impl App {
         ui.advance_cursor_after_rect(full);
         if let Some(n) = remove.filter(|n| *n < list.len()) {
             list.remove(n);
-            self.measure.menu = None;
-            self.measure.open_poly = None;
-            self.measure.moving = None;
+            self.menu = None;
+            self.open_poly = None;
+            self.moving = None;
             // Whatever was being dragged or drawn may have been this one, or moved down.
-            self.measure.drag = None;
-            self.measure.drawing_angle = false;
-            self.measure.creating = false;
+            self.drag = None;
+            self.drawing_angle = false;
+            self.creating = false;
             let shift = |x: Option<usize>| match x {
                 Some(c) if c == n => None,
                 Some(c) if c > n => Some(c - 1),
@@ -1438,16 +1385,17 @@ impl App {
             };
             chosen = shift(chosen);
             plotted = shift(plotted);
-            self.measure.open_angle = None;
+            self.open_angle = None;
         }
-        self.measure.chosen = chosen;
-        self.measure.plotted = plotted;
+        self.chosen = chosen;
+        self.plotted = plotted;
         if let Some(t) = copy {
             ui.ctx().copy_text(t);
         }
         if let Some((what, text)) = table {
-            self.save_csv(what, text);
+            events.push(Event::SaveCsv { what, text });
         }
+        events
     }
 }
 

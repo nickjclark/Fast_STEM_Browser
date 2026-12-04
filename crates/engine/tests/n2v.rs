@@ -136,7 +136,7 @@ fn a_late_reply_is_never_taken_for_the_next_image() {
 fn a_denoise_given_up_on_is_stopped_and_the_trainer_goes_on() {
     let (s, log) = fsb_engine::n2v::stand_in::session(0);
     s.load(Err(b"model bytes")).unwrap();
-    // The slow image takes the stand-in 300 ms if left alone.
+    // The slow image keeps the stand-in busy for a minute if left alone.
     let slow = vec![-2.0f32; 16];
     let t0 = std::time::Instant::now();
     assert!(s.denoise(&Frame { w: 4, h: 4, nm: None, data: &slow }, None, None, &|| t0.elapsed() > Duration::from_millis(30)).is_err());
@@ -144,7 +144,7 @@ fn a_denoise_given_up_on_is_stopped_and_the_trainer_goes_on() {
     let t1 = std::time::Instant::now();
     let out = s.denoise(&Frame { w: 4, h: 4, nm: None, data: &next }, None, None, &|| false).unwrap();
     assert_eq!(out, next.iter().map(|v| v * 0.5).collect::<Vec<_>>());
-    assert!(t1.elapsed() < Duration::from_millis(150), "the next image waited {:?} behind the one given up on", t1.elapsed());
+    assert!(t1.elapsed() < Duration::from_secs(30), "the next image waited {:?} behind the one given up on", t1.elapsed());
     assert_eq!(fsb_engine::n2v::stand_in::commands(&log), ["load", "denoise", "cancel", "denoise"]);
 }
 
@@ -319,7 +319,7 @@ fn the_queue_trains_and_saves_each_file_in_order_in_one_trainer() {
     let work = Work::Files { files: files.clone(), channel: Box::new(|_: &Path| 0) };
     let mut t = fsb_engine::task::Task::spawn(|| {}, move |cx| {
         run_each(work, &small(), &s2, cx, &|out, _| {
-            let m = fsb_engine::layers::Filter::model(&*out.filter).unwrap();
+            let m = fsb_engine::filters::Filter::model(&*out.filter).unwrap();
             sv.lock().unwrap().push((fsb_engine::n2v::queue::name_of(&out.file), m.steps_done(), out.finished.len()));
             Ok(out.file.with_extension("out"))
         })
@@ -520,7 +520,7 @@ fn make_three_models() {
 #[test]
 #[ignore = "needs the n2v_train program, libtorch and the three models; run with STEM_N2V_TRAINER and STEM_N2V_MODELS set and --ignored --nocapture"]
 fn swapping_models_loads_and_a_dragged_setting() {
-    use fsb_engine::layers::{Cx, Filter, ImageInfo, NoChannels, Plane, Stop};
+    use fsb_engine::filters::{Cx, Filter, ImageInfo, NoChannels, Plane, Stop};
     use fsb_engine::n2v::filter::{Model, Noise2Void, set_starter};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};

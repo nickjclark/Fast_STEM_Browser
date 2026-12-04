@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use fsb_engine::fourd::{self, Detector, com, ssb};
-use fsb_engine::layers::Stop;
+use fsb_engine::filters::Stop;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

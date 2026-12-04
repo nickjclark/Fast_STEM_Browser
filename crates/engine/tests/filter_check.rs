@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 
-use fsb_engine::layers::*;
+use fsb_engine::filters::*;
 
 /// A calibrated image with two channels, and a plain one.
 fn infos() -> Vec<ImageInfo> {

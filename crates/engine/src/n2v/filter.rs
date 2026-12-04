@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value as Json;
 
 use super::client::{Frame, Session};
-use crate::layers::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, Outputs, ParamDef, Params, Plane, Value};
+use crate::filters::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, Outputs, ParamDef, Params, Plane, Value};
 
 /// A trained model, in memory: the bytes of its `.safetensors` file and its header.
 pub struct Model {
@@ -302,7 +302,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
     use crate::n2v::stand_in;
 
     /// The starter is shared by the whole program: tests that set it take turns.
@@ -416,7 +416,14 @@ mod tests {
                 let v: Params = f.params(&info).into_iter().map(|d| d.default).collect();
                 f.apply(&plane, &v, &cx)
             }));
-            std::thread::sleep(Duration::from_millis(40));
+            if m == 0 {
+                // The first move is with the trainer before it is given up on, so the trainer is told to stop it.
+                let t = Instant::now();
+                while !stand_in::commands(&log).iter().any(|c| c == "denoise") {
+                    assert!(t.elapsed() < Duration::from_secs(120), "the first denoise never reached the trainer");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
         }
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         let took = t0.elapsed();
@@ -427,8 +434,8 @@ mod tests {
         assert_eq!(starts.load(Ordering::Relaxed), 1);
         assert_eq!(cmds.iter().filter(|c| *c == "load").count(), 1);
         assert!(cmds.iter().any(|c| c == "cancel"));
-        // Five 300 ms images left to finish would take 1.5 s.
-        assert!(took < Duration::from_millis(900), "{took:?}");
+        // Five slow images left to finish would each keep the trainer for a minute.
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     #[test]

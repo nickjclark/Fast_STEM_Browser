@@ -7,12 +7,11 @@ use eframe::egui::{self, RichText};
 use fsb_engine::task::{Poll, Task};
 use fsb_save::IfExists;
 
-use crate::App;
-use crate::picture::compare::Part;
+use crate::out::glue::ExportSource;
 use crate::out::pane_export::{self, BarChoice, FigureLook, Panel};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Out {
+pub(crate) enum Format {
     Png,
     Tiff,
 }
@@ -23,7 +22,7 @@ pub(crate) struct Figure {
     look: FigureLook,
     /// The length typed for the scale bar, kept while Auto or None is chosen.
     length: f64,
-    out: Out,
+    out: Format,
     /// A drawing or a file being written, and what to say when it ends.
     busy: Option<Task<Result<String, String>>>,
     note: Option<String>,
@@ -31,40 +30,44 @@ pub(crate) struct Figure {
 
 impl Default for Figure {
     fn default() -> Self {
-        Figure { show: false, width: 2048, look: FigureLook::default(), length: 5.0, out: Out::Png, busy: None, note: None }
+        Figure { show: false, width: 2048, look: FigureLook::default(), length: 5.0, out: Format::Png, busy: None, note: None }
     }
 }
 
-impl App {
-    /// The main area's image as it is on screen now, ready to draw at any size.
-    fn figure_panel(&mut self) -> Result<Panel, String> {
-        let part = self.pic.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0).ok_or("No image on screen")?;
-        let mut p = self.panel_of(part)?;
-        p.label = None;
-        Ok(p)
+/// What the figure window needs the window to do.
+pub(crate) enum FigureEvent {
+    /// Draw the main area's image, then save it in this format or copy it.
+    Draw(Option<Format>),
+}
+
+impl Figure {
+    /// A word where the window says how the figure went.
+    pub(crate) fn say(&mut self, note: String) {
+        self.note = Some(note);
     }
 
-    pub(crate) fn figure_window(&mut self, ctx: &egui::Context) {
-        if let Some(t) = &mut self.figure.busy {
+    pub(crate) fn window(&mut self, src: &ExportSource) -> Option<FigureEvent> {
+        let ctx = src.ctx;
+        if let Some(t) = &mut self.busy {
             let said = match t.poll() {
                 Poll::Running => None,
                 Poll::Done(r) => Some(r.unwrap_or_else(|e| e)),
                 Poll::Lost => Some("It stopped unexpectedly".to_string()),
             };
             if said.is_some() {
-                self.figure.busy = None;
-                self.figure.note = said;
+                self.busy = None;
+                self.note = said;
             }
         }
-        if !self.figure.show {
-            return;
+        if !self.show {
+            return None;
         }
-        let p = self.pal;
-        let unit = self.shown.as_ref().filter(|s| s.meta.scale.is_some()).map(|s| s.meta.unit.clone());
+        let p = src.pal;
+        let unit = src.shown.filter(|s| s.meta.scale.is_some()).map(|s| s.meta.unit.clone());
         let mut open = true;
-        let mut go: Option<Option<Out>> = None;
+        let mut go: Option<Option<Format>> = None;
         egui::Window::new("Figure").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            let f = &mut self.figure;
+            let f = &mut *self;
             egui::Grid::new("figure").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Width");
                 ui.add(egui::DragValue::new(&mut f.width).range(256..=8192).speed(16).suffix(" px"));
@@ -106,8 +109,8 @@ impl App {
                 ui.end_row();
                 ui.label("Format");
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut f.out, Out::Png, "PNG");
-                    ui.selectable_value(&mut f.out, Out::Tiff, "TIFF");
+                    ui.selectable_value(&mut f.out, Format::Png, "PNG");
+                    ui.selectable_value(&mut f.out, Format::Tiff, "TIFF");
                 });
                 ui.end_row();
             });
@@ -125,52 +128,48 @@ impl App {
                 }
             });
         });
-        self.figure.show = open;
-        if let Some(to) = go {
-            match self.figure_panel() {
-                Err(e) => self.figure.note = Some(e),
-                Ok(panel) => self.start_figure(panel, to),
-            }
-        }
+        self.show = open;
+        go.map(FigureEvent::Draw)
     }
 
-    fn start_figure(&mut self, panel: Panel, to: Option<Out>) {
-        let (look, width) = (self.figure.look.clone(), self.figure.width);
+    /// Draw `panel` as a figure and save or copy it.
+    pub(crate) fn start(&mut self, panel: Panel, to: Option<Format>, src: &ExportSource) {
+        let (look, width) = (self.look.clone(), self.width);
         // Drawn, then written to `target` or copied.
-        let draw = move |target: Option<(PathBuf, Out)>| {
+        let draw = move |target: Option<(PathBuf, Format)>| {
             fsb_engine::export::guarded(|| {
                 let im = pane_export::draw_figure(&panel, width, &look)?;
                 match target {
                     // The system's dialog has already asked about replacing.
-                    Some((path, Out::Png)) => pane_export::write_png(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
-                    Some((path, Out::Tiff)) => pane_export::write_rgb_tiff(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
+                    Some((path, Format::Png)) => pane_export::write_png(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
+                    Some((path, Format::Tiff)) => pane_export::write_rgb_tiff(&path, IfExists::Replace, &im).map(|(p, _)| format!("Saved {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
                     None => crate::out::save_ui::set_clipboard(im.width, im.height, im.rgba).map(|_| "Copied".into()),
                 }
             })
         };
-        self.figure.note = Some(if to.is_some() { "Saving…" } else { "Copying…" }.into());
+        self.note = Some(if to.is_some() { "Saving…" } else { "Copying…" }.into());
         let task = match to {
             // A path asked for first, on the same thread.
             Some(out) => {
-                let stem = self.shown.as_ref().and_then(|s| s.path.file_stem()).map_or("figure".into(), |n| n.to_string_lossy().into_owned());
+                let stem = src.shown.and_then(|s| s.path.file_stem()).map_or("figure".into(), |n| n.to_string_lossy().into_owned());
                 let (ext, kind) = match out {
-                    Out::Png => ("png", "PNG"),
-                    Out::Tiff => ("tif", "TIFF"),
+                    Format::Png => ("png", "PNG"),
+                    Format::Tiff => ("tif", "TIFF"),
                 };
                 let mut d = rfd::AsyncFileDialog::new().set_file_name(format!("{stem}_figure.{ext}")).add_filter(kind, &[ext]);
-                if let Some(dir) = self.shown.as_ref().and_then(|s| s.path.parent()) {
+                if let Some(dir) = src.shown.and_then(|s| s.path.parent()) {
                     d = d.set_directory(dir);
                 }
-                Ok(crate::jobs::ask_then(&self.ctx, d.save_file(), move |path, _| match path {
+                Ok(crate::jobs::ask_then(src.ctx, d.save_file(), move |path, _| match path {
                     Some(path) => draw(Some((path, out))),
                     None => Ok(String::new()),
                 }))
             }
-            None => Task::spawn_named("figure", crate::repaint(&self.ctx), move |_| draw(None)),
+            None => Task::spawn_named("figure", crate::repaint(src.ctx), move |_| draw(None)),
         };
         match task {
-            Ok(t) => self.figure.busy = Some(t),
-            Err(e) => self.figure.note = Some(format!("Could not start: {e}")),
+            Ok(t) => self.busy = Some(t),
+            Err(e) => self.note = Some(format!("Could not start: {e}")),
         }
     }
 }

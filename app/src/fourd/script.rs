@@ -12,13 +12,13 @@ use fsb_engine::fourd::boxes::{FourDReduce, Ssb, VirtualDetector};
 use fsb_engine::fourd::reduce::{self, Method};
 use fsb_engine::fourd::shapes::DetShape;
 use fsb_engine::graph::{BoxId, OutRef, Scan, What};
-use fsb_engine::layers::{Value};
-use fsb_engine::layers::Stop;
+use fsb_engine::filters::{Value};
+use fsb_engine::filters::Stop;
 use serde_json::json;
 
 use crate::App;
 use crate::dev::places;
-use crate::filters::scripts::{click_events_stay, drag_events};
+use crate::graph::scripts::{click_events_stay, drag_events};
 
 /// What a step keeps for the checks after it.
 type Store = HashMap<&'static str, Vec<f32>>;
@@ -61,7 +61,7 @@ fn scan_of(a: &App) -> Option<Scan> {
 }
 
 /// The settings of the detector that makes the picture.
-fn detector(a: &App) -> Option<(BoxId, fsb_engine::layers::Params)> {
+fn detector(a: &App) -> Option<(BoxId, fsb_engine::filters::Params)> {
     let view = a.layers.scan_view()?;
     a.layers.detector_in_hand(a.layers.file_on_screen()?.0, &view)
 }
