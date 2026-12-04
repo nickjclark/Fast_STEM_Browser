@@ -176,7 +176,7 @@ impl FourDUi {
             ids.push(*id);
         }
         let mine = hand_shape.is_some() as usize;
-        for (k, (id, v)) in env.layers.detectors_of(file, &view.scan).into_iter().filter(|d| Some(d.0) != hand.as_ref().map(|h| h.0)).enumerate() {
+        for (k, (id, v)) in env.layers.detectors_of(file, &view.data).into_iter().filter(|d| Some(d.0) != hand.as_ref().map(|h| h.0)).enumerate() {
             if let Some(shape) = shape_of(&v, &scan, disc) {
                 dets.push(Det { shape, colour: 1 + k % (COLOURS.len() - 1) });
                 ids.push(id);

@@ -184,7 +184,7 @@ fn steps() -> Vec<Act> {
         Settled,
         Check("4D filters added on the scan by itself: the 4D view stays, BF still live on what they make", |a, st| {
             let Some(p) = box_of(a, "prepare") else { return false };
-            a.fourd_on() && tool(a).is_none() && choice(a) == Some(1) && a.layers.scan_view().is_some_and(|v| v.scan.node == p) && a.layers.data_in_hand() == Some(DataKind::FourD) && is_engines(a, st)
+            a.fourd_on() && tool(a).is_none() && choice(a) == Some(1) && a.layers.scan_view().is_some_and(|v| v.data.node == p) && a.layers.data_in_hand() == Some(DataKind::FourD) && is_engines(a, st)
         }),
         Events(key(egui::Key::Z, true)),
         Wait(12),
@@ -436,7 +436,7 @@ fn box_steps() -> Vec<Act> {
         Check("PCA added from the menu is a second branch off the scan, drawn as a graph", |a, _| {
             let Some(file) = a.layers.file_on_screen().map(|f| f.0) else { return false };
             let (Some(pca), Some(view)) = (box_of(a, "fourd_pca"), a.layers.scan_view()) else { return false };
-            a.layers.is_graph(file) && a.layers.graph_shown(file) && tool(a) == Some(pca) && !a.layers.detectors_of(file, &view.scan).is_empty() && a.layers.bar_id() == Some(pca)
+            a.layers.is_graph(file) && a.layers.graph_shown(file) && tool(a) == Some(pca) && !a.layers.detectors_of(file, &view.data).is_empty() && a.layers.bar_id() == Some(pca)
         }),
         Check("it has not been run, so there is no strip", |a, _| !a.fourd_comps_shown() && a.layers.comp_now().is_none()),
         // Three components, so that what the engine finds is quick to find again here.

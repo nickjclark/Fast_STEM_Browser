@@ -42,7 +42,7 @@ impl Around<'_> {
     pub(super) fn signal(&self) -> Option<Arc<EelsSignal>> {
         let view = self.layers.spectrum_view()?;
         let now = self.layers.scan_now()?;
-        now.signal().filter(|_| now.data_of.as_ref() == Some(&view.si)).cloned()
+        now.signal().filter(|_| now.data_of.as_ref() == Some(&view.data)).cloned()
     }
 
     /// What the box in hand marks on this energy axis, when it has a box in hand.

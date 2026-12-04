@@ -1,5 +1,6 @@
-//! What the picture area's 4D pane asks of the panel: the scan it is of, what the engine has sent
-//! of it, and the virtual detectors that read it.
+//! What the picture area's 4D and spectrum panes ask of the panel: the scan or spectrum image each
+//! is of, what the engine has sent of it, and the boxes that read it for a picture (virtual
+//! detectors, energy windows).
 
 use fsb_engine::graph::{BoxId, DataKind, OutRef, Shape, What};
 use fsb_engine::filters::Params;
@@ -8,18 +9,14 @@ use super::asking::ScanNow;
 use super::LayerPanel;
 use crate::picture::viewer::Viewer;
 
-/// The scan the 4D pane is of, and the box that reads it for the picture.
+/// The scan the 4D pane is of, or the spectrum image the spectrum pane is of (`kind`), and the
+/// box that reads it for the picture.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ScanView {
-    pub scan: OutRef,
+pub(crate) struct DataView {
+    pub data: OutRef,
     pub tool: Option<BoxId>,
-}
-
-/// The spectrum image the spectrum pane is of, and the box that reads it for the picture.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SpectrumView {
-    pub si: OutRef,
-    pub tool: Option<BoxId>,
+    /// `DataKind::FourD` or `DataKind::SpectrumImage`.
+    pub kind: DataKind,
 }
 
 impl LayerPanel {
@@ -58,55 +55,65 @@ impl LayerPanel {
 impl LayerPanel {
     /// The scan the picture area draws a pane of: the one the picture is of, or the one the box
     /// whose Edit was pressed reads when the picture is of something else.
-    pub(crate) fn scan_view(&self) -> Option<ScanView> {
-        let a = self.source.as_ref().and_then(|s| self.asking(s))?;
-        match a.viewer() {
-            Viewer::FourD { scan, tool } => Some(ScanView { scan, tool }),
-            Viewer::Image => {
-                let scan = a.view_data().filter(|d| a.kind_of(d) == Some(DataKind::FourD))?;
-                Some(ScanView { scan, tool: self.pick.edit.map(BoxId) })
-            }
-            _ => None,
-        }
+    pub(crate) fn scan_view(&self) -> Option<DataView> {
+        self.data_view(DataKind::FourD)
     }
 
     /// The spectrum image the picture area draws a pane of: the one the picture is of, or the one
     /// the box whose Edit was pressed reads when the picture is of something else.
-    pub(crate) fn spectrum_view(&self) -> Option<SpectrumView> {
+    pub(crate) fn spectrum_view(&self) -> Option<DataView> {
+        self.data_view(DataKind::SpectrumImage)
+    }
+
+    /// The scan or spectrum image (`kind`) the picture area draws a pane of.
+    fn data_view(&self, kind: DataKind) -> Option<DataView> {
         let a = self.source.as_ref().and_then(|s| self.asking(s))?;
         match a.viewer() {
-            Viewer::Spectrum { si, tool } => Some(SpectrumView { si, tool }),
+            Viewer::FourD { scan, tool } if kind == DataKind::FourD => Some(DataView { data: scan, tool, kind }),
+            Viewer::Spectrum { si, tool } if kind == DataKind::SpectrumImage => Some(DataView { data: si, tool, kind }),
             Viewer::Image => {
-                let si = a.view_data().filter(|d| a.kind_of(d) == Some(DataKind::SpectrumImage))?;
-                Some(SpectrumView { si, tool: self.pick.edit.map(BoxId) })
+                let data = a.view_data().filter(|d| a.kind_of(d) == Some(kind))?;
+                Some(DataView { data, tool: self.pick.edit.map(BoxId), kind })
             }
             _ => None,
         }
     }
 
-    /// The energy windows of the file's graph that read `si`, with their settings.
-    pub(crate) fn windows_of(&self, file: u64, si: &OutRef) -> Vec<(BoxId, Params)> {
+    /// The boxes of the file's graph that read `data`, a scan or a spectrum image (`kind`), for a
+    /// picture (virtual detectors, energy windows), with their settings.
+    fn readers_of(&self, file: u64, data: &OutRef, kind: DataKind) -> Vec<(BoxId, Params)> {
         let Some(r) = self.book.recipes.get(&file) else { return Vec::new() };
         let g = r.graph();
         g.nodes()
             .iter()
             .filter_map(|n| {
                 let What::Box(def) = &n.what else { return None };
-                if def.image_of() != Some(DataKind::SpectrumImage) {
+                if def.image_of() != Some(kind) {
                     return None;
                 }
                 let into = g.main_in(n.id)?;
-                g.wires_into(into).first().is_some_and(|w| w.from == *si).then(|| (n.id, n.v.clone()))
+                g.wires_into(into).first().is_some_and(|w| w.from == *data).then(|| (n.id, n.v.clone()))
             })
             .collect()
     }
 
-    /// The energy window the pane draws and drags: the one whose Edit was pressed, else the one
-    /// selected, else the one that makes the picture; each if it reads the spectrum image.
-    pub(crate) fn window_in_hand(&self, file: u64, view: &SpectrumView) -> Option<(BoxId, Params)> {
-        let all = self.windows_of(file, &view.si);
+    /// Of the boxes that read the view's scan or spectrum image for a picture: the one whose Edit
+    /// was pressed, else the one selected, else the one that makes the picture.
+    fn reader_in_hand(&self, file: u64, view: &DataView) -> Option<(BoxId, Params)> {
+        let all = self.readers_of(file, &view.data, view.kind);
         let wanted = [self.pick.edit, self.pick.solo(), view.tool.map(|t| t.0)];
         wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned())
+    }
+
+    /// The energy windows of the file's graph that read `si`, with their settings.
+    pub(crate) fn windows_of(&self, file: u64, si: &OutRef) -> Vec<(BoxId, Params)> {
+        self.readers_of(file, si, DataKind::SpectrumImage)
+    }
+
+    /// The energy window the pane draws and drags: the one whose Edit was pressed, else the one
+    /// selected, else the one that makes the picture; each if it reads the spectrum image.
+    pub(crate) fn window_in_hand(&self, file: u64, view: &DataView) -> Option<(BoxId, Params)> {
+        self.reader_in_hand(file, view)
     }
 
     /// What the box in hand has the spectrum pane mark, if it has marks.
@@ -135,28 +142,14 @@ impl LayerPanel {
 
     /// The virtual detectors of the file's graph that read `scan`, with their settings.
     pub(crate) fn detectors_of(&self, file: u64, scan: &OutRef) -> Vec<(BoxId, Params)> {
-        let Some(r) = self.book.recipes.get(&file) else { return Vec::new() };
-        let g = r.graph();
-        g.nodes()
-            .iter()
-            .filter_map(|n| {
-                let What::Box(def) = &n.what else { return None };
-                if def.image_of() != Some(DataKind::FourD) {
-                    return None;
-                }
-                let into = g.main_in(n.id)?;
-                g.wires_into(into).first().is_some_and(|w| w.from == *scan).then(|| (n.id, n.v.clone()))
-            })
-            .collect()
+        self.readers_of(file, scan, DataKind::FourD)
     }
 
     /// The detector the pane draws and drags: the one whose Edit was pressed, else the one
     /// selected, else the one that makes the picture; each if it reads the scan.
     /// With the scan shown by itself, the live detector.
-    pub(crate) fn detector_in_hand(&self, file: u64, view: &ScanView) -> Option<(BoxId, Params)> {
-        let all = self.detectors_of(file, &view.scan);
-        let wanted = [self.pick.edit, self.pick.solo(), view.tool.map(|t| t.0)];
-        let box_in_hand = wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned());
+    pub(crate) fn detector_in_hand(&self, file: u64, view: &DataView) -> Option<(BoxId, Params)> {
+        let box_in_hand = self.reader_in_hand(file, view);
         box_in_hand.or_else(|| self.view_detector().filter(|d| d.0 == file && view.tool.is_none()).map(|d| (d.1, d.2)))
     }
 
@@ -243,7 +236,7 @@ impl LayerPanel {
         let view = self.scan_view()?;
         let a = self.source.as_ref().and_then(|s| self.asking(s))?;
         a.shapes().iter().find_map(|s| match &s.2 {
-            Shape::FourD { scan, .. } if s.0 == view.scan => Some(*scan),
+            Shape::FourD { scan, .. } if s.0 == view.data => Some(*scan),
             _ => None,
         })
     }

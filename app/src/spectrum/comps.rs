@@ -52,7 +52,7 @@ impl SpecUi {
             }
         }
         if now.2 && !before.2 {
-            let window = env.layers.window_in_hand(file, &view).or_else(|| env.layers.windows_of(file, &view.si).into_iter().next());
+            let window = env.layers.window_in_hand(file, &view).or_else(|| env.layers.windows_of(file, &view.data).into_iter().next());
             let axis = env.signal().map(|s| s.energy.clone());
             if let Some((a, b)) = window.zip(axis).and_then(|((_, w), e)| window_of(&w, &e)) {
                 new[SpectrumReduce::FROM] = Value::Num(a);

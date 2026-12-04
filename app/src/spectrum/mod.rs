@@ -113,7 +113,7 @@ impl SpecUi {
     /// the sums wanted for this one are made.
     pub(super) fn step(&mut self, env: &Around, on: bool, ctx: &egui::Context) {
         let view = env.layers.spectrum_view().filter(|_| on);
-        let key = view.zip(env.layers.file_on_screen()).map(|(v, (file, _))| (file, v.si));
+        let key = view.zip(env.layers.file_on_screen()).map(|(v, (file, _))| (file, v.data));
         if self.of != key {
             let log = self.log;
             *self = SpecUi { of: key, log, ..SpecUi::default() };
