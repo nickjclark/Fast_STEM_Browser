@@ -222,6 +222,10 @@ pub trait BoxDef: Send + Sync {
     fn edit_label(&self) -> Option<&'static str> {
         None
     }
+    /// What to mark on the spectrum pane while the box is the one in hand: energies in eV.
+    fn spectrum_marks(&self, _v: &Params) -> SpectrumMarks {
+        SpectrumMarks::default()
+    }
     /// The input its Removed is taken against: that input minus its first output. None if that
     /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.
     fn removed_from(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {
@@ -327,6 +331,14 @@ pub trait BoxDef: Send + Sync {
     }
 }
 
+/// What a box has the spectrum pane mark: a stretch of energy (the window a background is fitted
+/// to) and single energies with their names (the onset of an edge).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpectrumMarks {
+    pub window: Option<(f64, f64)>,
+    pub lines: Vec<(f64, String)>,
+}
+
 /// Every kind of box there is, by `id`: for the Add menu and for loading a saved graph.
 #[derive(Clone, Default)]
 pub struct Boxes {
@@ -346,6 +358,7 @@ impl Boxes {
         defs.push(Arc::new(crate::spectrum::boxes::SumSpectrum));
         defs.push(Arc::new(crate::spectrum::boxes::ZeroLossPeak));
         defs.push(Arc::new(crate::spectrum::boxes::ShiftEnergy));
+        defs.push(Arc::new(crate::spectrum::boxes::Background));
         defs.push(Arc::new(crate::spectrum::boxes::SpectrumReduce::pca()));
         defs.push(Arc::new(crate::spectrum::boxes::SpectrumReduce::nmf()));
         defs.push(Arc::new(crate::fourd::boxes::VirtualDetector));

@@ -12,10 +12,12 @@
 //! the current rayon pool.
 
 mod access;
+mod background;
 pub mod boxes;
 mod decompose;
 mod dm;
 mod eds;
+pub mod edges;
 mod nmf;
 pub mod picks;
 mod comps;
@@ -27,6 +29,7 @@ use std::fmt;
 use std::ops::Range;
 
 pub use access::{EnergyIndex, WindowInfo};
+pub use background::{PowerLaw, edge_onset, fit_power_law, power_law_channels};
 pub use comps::{Comps, Curve, MOST_COMPS, run_pca};
 pub(crate) use comps::{item_name, kind_label, limit, rebuilt, run_nmf, whole_map, with_control};
 pub use eds::EdsStreams;

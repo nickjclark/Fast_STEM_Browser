@@ -207,6 +207,27 @@ impl EelsSignal {
         }
     }
 
+    /// This cube with a power-law background taken off each spectrum (see `Backing::Background`):
+    /// read through the original, as 32-bit floats. Nothing is read until the cube is.
+    pub fn background_removed(self: &std::sync::Arc<Self>, a: Vec<f32>, r: Vec<f32>, first: usize) -> EelsSignal {
+        EelsSignal {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            kind: self.kind,
+            nx: self.nx,
+            ny: self.ny,
+            ne: self.ne,
+            px: Px::F32,
+            energy: self.energy.clone(),
+            spatial: self.spatial.clone(),
+            acquisition: self.acquisition.clone(),
+            missing_rows: self.missing_rows,
+            notes: self.notes.clone(),
+            metadata: self.metadata.clone(),
+            store: super::store::Store { px: Px::F32, nx: self.nx, ne: self.ne, data: Backing::Background { inner: self.clone(), a: std::sync::Arc::new(a), r: std::sync::Arc::new(r), first } },
+        }
+    }
+
     /// Memory this cube's numbers take in the program: none when they are read from the file.
     pub fn memory_bytes(&self) -> usize {
         self.store.memory_bytes()

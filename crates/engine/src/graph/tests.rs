@@ -748,10 +748,10 @@ fn a_slow_filter_s_box_runs_on_run_and_shows_each_result_it_is_handed() {
     assert_eq!(made.frame(0).data[0], plane.data[0] + 2.0);
     for d in &Boxes::builtin().defs {
         // Noise2Void applies a trained model: quick, so it runs with the request. PCA and NMF of a
-        // scan or spectrum image run on Run, SSB and the zero-loss peak by themselves in the background.
+        // scan or spectrum image run on Run, SSB, the zero-loss peak and the background by themselves in the background.
         let way = match d.id() {
             "patch_pca" | "fourd_pca" | "fourd_nmf" | "spectrum_pca" | "spectrum_nmf" => Runs::OnRun,
-            "ssb" | "zero_loss_peak" => Runs::Background,
+            "ssb" | "zero_loss_peak" | "background" => Runs::Background,
             _ => Runs::WithRequest,
         };
         assert_eq!(d.runs(&Vec::new()), way, "{}", d.id());

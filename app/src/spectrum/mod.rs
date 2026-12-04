@@ -223,9 +223,10 @@ impl App {
             Some((c, name)) => Curves { start: c.axis.offset, step: c.axis.dispersion, unit, value_unit: "counts".into(), each: vec![(name.clone(), (*c.v).clone())] },
             None => Curves { start: e.offset, step: e.dispersion, unit, value_unit: "counts".into(), each: vec![(String::new(), vec![f64::NAN; e.channels])] },
         };
+        let marks = self.layers.file_on_screen().map(|(file, _)| self.layers.marks_in_hand(file)).unwrap_or_default();
         let mut state = PlotView { view: f.view, log: f.log };
         // The energy window.
-        let mut under = |painter: &egui::Painter, m: &PlotMap| {
+        let under = |painter: &egui::Painter, m: &PlotMap| {
             let Some((a, b)) = window else { return };
             let c = e.channels_between(a, b);
             let (wa, wb) = (m.sx(e.energy(c.start) - e.dispersion / 2.0), m.sx(e.energy(c.end) - e.dispersion / 2.0));
@@ -239,7 +240,26 @@ impl App {
                 }
             }
         };
-        let map = plot::draw(ui, &p, rect, &curves, &mut state, &mut under);
+        // What the box in hand marks: the stretch a background is fitted to and an edge's onset.
+        let over = |painter: &egui::Painter, m: &PlotMap| {
+            if let Some((a, b)) = marks.window {
+                let r = Rect::from_x_y_ranges(m.sx(a).max(m.plot.left())..=m.sx(b).min(m.plot.right()), m.plot.y_range());
+                if r.width() > 0.0 {
+                    painter.rect_filled(r, 0.0, p.accent.gamma_multiply(0.15));
+                }
+            }
+            for (at, name) in &marks.lines {
+                let x = m.sx(*at);
+                if x >= m.plot.left() && x <= m.plot.right() {
+                    painter.line_segment([Pos2::new(x, m.plot.top()), Pos2::new(x, m.plot.bottom())], Stroke::new(1.0, p.accent));
+                    painter.text(Pos2::new(x + 3.0, m.plot.top() + 4.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(11.0), p.accent);
+                }
+            }
+        };
+        let map = plot::draw(ui, &p, rect, &curves, &mut state, &mut |painter: &egui::Painter, m: &PlotMap| {
+            under(painter, m);
+            over(painter, m);
+        });
         f.view = state.view;
         let Some(map) = map else { return };
         let (plot, sx, ex, resp) = (map.plot, |v: f64| map.sx(v), |x: f32| map.ex(x), &map.resp);
