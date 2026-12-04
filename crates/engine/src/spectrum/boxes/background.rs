@@ -121,7 +121,7 @@ impl BoxDef for Background {
             let (el, edge) = (ELEMENT_CHOICES.get(v.get(Self::ELEMENT)?.choice())?, EDGE_NAMES.get(v.get(Self::EDGE)?.choice())?);
             Some(format!("{el} {edge}"))
         };
-        SpectrumMarks { window: Self::window(v), lines: Self::onset(v).zip(name(v)).into_iter().collect() }
+        SpectrumMarks { window: Self::window(v), lines: Self::onset(v).zip(name(v)).into_iter().collect(), ..Default::default() }
     }
     fn summary(&self, v: &Params, inputs: &[Vec<Feed>]) -> String {
         match (Self::window(v), fed(inputs)) {

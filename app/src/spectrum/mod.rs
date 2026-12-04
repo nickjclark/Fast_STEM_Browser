@@ -101,6 +101,15 @@ impl App {
         now.signal().filter(|_| now.data_of.as_ref() == Some(&view.si)).cloned()
     }
 
+    /// What the box in hand marks on this energy axis, when it has a box in hand.
+    fn marks_on(&self, file: u64, axis: &EnergyAxis) -> Option<fsb_engine::graph::SpectrumMarks> {
+        let node = self.layers.recipe(file)?.graph().node(BoxId(self.layers.in_hand()?))?;
+        match &node.what {
+            fsb_engine::graph::What::Box(def) => Some(def.spectrum_marks_on(&node.v, axis)),
+            _ => None,
+        }
+    }
+
     /// The energy window box in hand, with its file and settings.
     fn spectrum_hand(&self) -> Option<(u64, BoxId, Params)> {
         let view = self.layers.spectrum_view()?;
@@ -215,6 +224,7 @@ impl App {
             let f = &mut self.spec;
             f.picks.curve(&sig, f.hover, f.pick)
         });
+        let marks = self.layers.file_on_screen().map(|(file, _)| self.marks_on(file, &sig.energy).unwrap_or_else(|| self.layers.marks_in_hand(file))).unwrap_or_default();
         let f = &mut self.spec;
         let window = hand.as_ref().and_then(|(_, _, v)| window_of(v, &sig.energy));
         let e = sig.energy.clone();
@@ -223,7 +233,6 @@ impl App {
             Some((c, name)) => Curves { start: c.axis.offset, step: c.axis.dispersion, unit, value_unit: "counts".into(), each: vec![(name.clone(), (*c.v).clone())] },
             None => Curves { start: e.offset, step: e.dispersion, unit, value_unit: "counts".into(), each: vec![(String::new(), vec![f64::NAN; e.channels])] },
         };
-        let marks = self.layers.file_on_screen().map(|(file, _)| self.layers.marks_in_hand(file)).unwrap_or_default();
         let mut state = PlotView { view: f.view, log: f.log };
         // The energy window.
         let under = |painter: &egui::Painter, m: &PlotMap| {
@@ -246,6 +255,13 @@ impl App {
                 let r = Rect::from_x_y_ranges(m.sx(a).max(m.plot.left())..=m.sx(b).min(m.plot.right()), m.plot.y_range());
                 if r.width() > 0.0 {
                     painter.rect_filled(r, 0.0, p.accent.gamma_multiply(0.15));
+                }
+            }
+            for (at, name) in &marks.faint {
+                let x = m.sx(*at);
+                if x >= m.plot.left() && x <= m.plot.right() {
+                    painter.line_segment([Pos2::new(x, m.plot.top()), Pos2::new(x, m.plot.bottom())], Stroke::new(1.0, p.accent.gamma_multiply(0.4)));
+                    painter.text(Pos2::new(x + 3.0, m.plot.top() + 18.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(10.0), p.accent.gamma_multiply(0.6));
                 }
             }
             for (at, name) in &marks.lines {

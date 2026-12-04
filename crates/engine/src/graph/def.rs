@@ -226,6 +226,11 @@ pub trait BoxDef: Send + Sync {
     fn spectrum_marks(&self, _v: &Params) -> SpectrumMarks {
         SpectrumMarks::default()
     }
+    /// The same for the spectrum image on screen, in the units of its energy axis; a box whose
+    /// marks depend on the axis overrides this.
+    fn spectrum_marks_on(&self, v: &Params, _axis: &crate::spectrum::EnergyAxis) -> SpectrumMarks {
+        self.spectrum_marks(v)
+    }
     /// The input its Removed is taken against: that input minus its first output. None if that
     /// would mean nothing (edges, strain, a changed size, a blend, a mask). Patch-PCA's is "Patches from" when that is wired, else its image.
     fn removed_from(&self, _v: &Params, _inputs: &[Vec<Feed>]) -> Option<usize> {
@@ -332,11 +337,13 @@ pub trait BoxDef: Send + Sync {
 }
 
 /// What a box has the spectrum pane mark: a stretch of energy (the window a background is fitted
-/// to) and single energies with their names (the onset of an edge).
+/// to), single energies with their names (the onset of an edge) and fainter ones (the other lines
+/// of an element).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpectrumMarks {
     pub window: Option<(f64, f64)>,
     pub lines: Vec<(f64, String)>,
+    pub faint: Vec<(f64, String)>,
 }
 
 /// Every kind of box there is, by `id`: for the Add menu and for loading a saved graph.
