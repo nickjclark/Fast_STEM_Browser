@@ -203,7 +203,7 @@ pub(crate) fn is_4d(l: &Loaded) -> bool {
 }
 
 /// The key of a 4D file's scan among its outputs.
-const SCAN: &str = "4D scan";
+pub(crate) const SCAN: &str = "4D scan";
 
 impl FourDUi {
     /// Nothing is being read or made for the 4D view and the picture is the finished one (for

@@ -454,7 +454,10 @@ impl App {
         let Some(s) = self.shown.clone().filter(|s| Some(s.key) == sel) else { return };
         let extras = self.layers.extra_outputs(s.key);
         let total = s.meta.channels.len() + extras.len();
-        if total <= 1 {
+        // A file that is only a 4D scan has the one "Sum" image beside it, the same as the
+        // virtual detector on Sum: nothing to choose.
+        let only_scan = s.meta.channels.len() == 1 && extras.len() == 1 && extras[0].0 == crate::fourd::SCAN;
+        if total <= 1 || only_scan {
             return;
         }
         // No channel is lit while what is shown comes from a box that joins channels.
