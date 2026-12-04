@@ -931,6 +931,7 @@ mod tests {
         let mask = |len: usize| (0..len).map(|j| j % 17 == 3).collect::<Vec<bool>>();
         // Every pixel on the card; then 10 to a piece (128 bytes each), one piece on the card
         // and one in main memory, the processor doing the rest.
+        let _turn = reduce::BUDGETS_SET.lock().unwrap_or_else(|e| e.into_inner());
         for part in [false, true] {
             if part {
                 fsb_gpu::set_piece_bytes(10 * 128);

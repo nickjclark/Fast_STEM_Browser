@@ -41,7 +41,7 @@ pub fn main() {
     }
     for bin in std::env::var("BINS").map(|v| v.split(',').map(|x| x.parse().unwrap()).collect::<Vec<usize>>()).unwrap_or(vec![4, 2, 1]).into_iter().filter(|b| *b >= hold_bin) {
     let prep = reduce::prepare(&held, bin, mask.as_deref(), &Stop::never()).unwrap();
-    println!("binned {bin}: matrix made in {:.2} s", prep.secs);
+    println!("binned {bin}: matrix made in {:.2} s ({:.2} s made, {:.2} s onto the card)", prep.secs, prep.secs - prep.card_secs, prep.card_secs);
     for method in [reduce::Method::Pca, reduce::Method::Nmf] {
         let r = reduce::run(&prep, method, k, &Stop::never()).unwrap();
         let w: Vec<String> = r.weight.iter().map(|v| format!("{:.4}", v)).collect();

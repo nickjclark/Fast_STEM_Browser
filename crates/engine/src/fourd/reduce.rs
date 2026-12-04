@@ -10,7 +10,8 @@
 //! The held data is already the matrix they need: one pattern pixel's values over the scan sit
 //! together, so each pixel is one column (scan positions x pixels, column-major). At the held
 //! binning the matrix is the held data itself, read where it lies; binned further, it is made
-//! once (counts as 16-bit integers). Masked pixels are left out. All the work is a handful of large matrix products, spread over every core.
+//! once (counts as 16-bit integers); held 8-bit counts are binned as they are sent to the card,
+//! and made on the processor only if the card hasn't taken them all. Masked pixels are left out. All the work is a handful of large matrix products, spread over every core.
 //!
 //! - PCA: a randomised SVD of the data less its mean pattern (Halko, Martinsson and Tropp 2011),
 //!   with power iterations, on the column side.
@@ -61,6 +62,9 @@ fn host_budget(held: u64) -> u64 {
 /// Test switch: the card's and main memory's budgets, in bytes.
 #[cfg(test)]
 pub(crate) static TEST_BUDGETS: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+/// Held by a test while it sets them, so tests setting them take turns.
+#[cfg(test)]
+pub(crate) static BUDGETS_SET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The graphics card for the products, found once; `None` without one (or with `STEM_NO_GPU`
 /// set). Anything that goes wrong on the card falls back to the processor.
@@ -148,6 +152,65 @@ enum TableData {
     /// Full-size frames read one at a time (`HeldData::Full`), binned as the table is: each
     /// product is one pass over them, which `Stop` ends part-way (its result then thrown away).
     Full(Arc<Held>, Stop),
+    /// Held 8-bit counts binned further, as 16-bit counts: binned column by column as they are
+    /// sent to the graphics card, and made on the processor only if it needs them.
+    Binned(Box<Binned>),
+}
+
+/// Held 8-bit counts binned `extra` x `extra` further ([`TableData::Binned`]).
+struct Binned {
+    held: Arc<Held>,
+    extra: usize,
+    /// The binned patterns' width.
+    dw: usize,
+    /// The table on the processor, column after column, once made.
+    made: std::sync::OnceLock<Vec<u16>>,
+    /// Each column's total and sum of squares, kept as it is sent to the card; `ready` once
+    /// every column has been.
+    sums: Vec<[std::sync::atomic::AtomicU64; 2]>,
+    ready: AtomicBool,
+}
+
+impl Binned {
+    /// Binned pixel `p`'s counts over the scan, into `out`.
+    fn column(&self, p: u32, out: &mut [u16]) {
+        let HeldData::U8(d) = &self.held.data else { unreachable!("binned on the way are 8-bit counts") };
+        bin_u8(d, out.len(), self.held.det[1], self.dw, self.extra, p, out);
+    }
+
+    /// The table on the processor, made now if it isn't yet.
+    fn made(&self, cols: &[u32], n: usize) -> &[u16] {
+        self.made.get_or_init(|| self.make(cols, n, &Stop::never()).unwrap_or_default())
+    }
+
+    fn make(&self, cols: &[u32], n: usize, stop: &Stop) -> Result<Vec<u16>, String> {
+        let mut d = vec![0u16; n * cols.len()];
+        d.par_chunks_mut(n.max(1)).zip(cols.par_iter()).try_for_each(|(col, &p)| -> Result<(), String> {
+            stop.check().map_err(|_| "stopped".to_string())?;
+            self.column(p, col);
+            Ok(())
+        })?;
+        Ok(d)
+    }
+}
+
+/// Binned pixel `p` (on patterns `dw` wide, binned `extra` x `extra` from the held 8-bit data `d`,
+/// whose patterns are `det_w` wide) over the `out.len()` scan positions: the sum of the held runs
+/// it bins. At most 255 x 16 x 16 a value, so the sums fit.
+fn bin_u8(d: &[u8], n: usize, det_w: usize, dw: usize, extra: usize, p: u32, out: &mut [u16]) {
+    let (oy, ox) = (p as usize / dw, p as usize % dw);
+    let mut first = true;
+    for y in oy * extra..(oy + 1) * extra {
+        for x in ox * extra..(ox + 1) * extra {
+            let run = &d[(y * det_w + x) * n..(y * det_w + x + 1) * n];
+            if first {
+                out.iter_mut().zip(run).for_each(|(o, v)| *o = *v as u16);
+                first = false;
+            } else {
+                out.iter_mut().zip(run).for_each(|(o, v)| *o += *v as u16);
+            }
+        }
+    }
 }
 
 /// Run `$f` on the table's numbers, whatever their type.
@@ -164,6 +227,10 @@ macro_rules! on_data {
                 HeldData::Full(_) => unreachable!("full-size frames are held as TableData::Full"),
             },
             TableData::Full(..) => unreachable!("full-size frames are read by the passes in `frames`"),
+            TableData::Binned(b) => {
+                let $d = b.made(&$t.cols, $t.n);
+                $f
+            }
         }
     };
 }
@@ -486,11 +553,25 @@ impl Table {
         }
     }
 
-    /// The matrix put on the graphics card, if there is one.
-    fn to_card(&mut self) {
+    /// The matrix put on the graphics card, if there is one. Binned on the way, it is made on
+    /// the processor too if the card hasn't taken all of it (or there is none).
+    fn send_to_card(&mut self, stop: &Stop) -> Result<(), String> {
+        self.put_on_card();
+        if let TableData::Binned(b) = &self.data {
+            let whole = self.card.as_ref().is_some_and(|m| m.sizes().2 == 0);
+            if !whole && b.made.get().is_none() {
+                let d = b.make(&self.cols, self.n, stop)?;
+                let _ = b.made.set(d);
+            }
+        }
+        Ok(())
+    }
+
+    fn put_on_card(&mut self) {
         let Some(gpu) = card() else { return };
         let elem = match &self.data {
             TableData::Full(..) => return self.frames_to_card(&gpu),
+            TableData::Binned(_) => fsb_gpu::Elem::U16,
             TableData::U16(_) => fsb_gpu::Elem::U16,
             TableData::F32(_) => fsb_gpu::Elem::F32,
             TableData::Held(h) => match &h.data {
@@ -513,14 +594,52 @@ impl Table {
         }
         let done = |f: f64| super::report(f as f32, "Putting the data on the graphics card");
         if let Ok(m) = fsb_gpu::Matrix::new(&gpu, self.n, self.p(), elem, card_budget(), host, &|j, out| self.fill(j, out), &done) {
+            // Every column's sums are kept only if every column was sent (none left to be made
+            // again for each product).
+            if let TableData::Binned(b) = &self.data
+                && m.sizes().2 == 0
+            {
+                b.ready.store(true, Ordering::Relaxed);
+            }
             self.card = Some(Arc::new(m));
             self.card_cols = self.p();
             self.card_name = Some(gpu.name.clone());
         }
     }
 
-    /// Column j's values as bytes (little-endian), for the card.
+    /// Column j's values as bytes (little-endian), for the card. Binned on the way, its total
+    /// and sum of squares are kept.
     fn fill(&self, j: usize, out: &mut [u8]) {
+        if let TableData::Binned(b) = &self.data
+            && b.made.get().is_none()
+        {
+            let n = self.n;
+            let keep = |col: &[u16]| {
+                let (mut s, mut q) = (0u64, 0u64);
+                for v in col {
+                    s += *v as u64;
+                    q += *v as u64 * *v as u64;
+                }
+                b.sums[j][0].store(s, Ordering::Relaxed);
+                b.sums[j][1].store(q, Ordering::Relaxed);
+            };
+            // Straight into `out` when its bytes are lined up for 16-bit numbers (and the
+            // computer stores them as the card does).
+            if cfg!(target_endian = "little")
+                && let Ok(col) = bytemuck::try_cast_slice_mut::<u8, u16>(&mut out[..2 * n])
+            {
+                b.column(self.cols[j], col);
+                keep(col);
+            } else {
+                let mut col = vec![0u16; n];
+                b.column(self.cols[j], &mut col);
+                keep(&col);
+                for (o, v) in out.chunks_exact_mut(2).zip(&col) {
+                    o.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            return;
+        }
         on_data!(self, d => {
             let col = &d[self.starts[j]..self.starts[j] + self.n];
             let bytes: &[u8] = bytemuck::cast_slice(col);
@@ -552,6 +671,24 @@ impl Table {
     fn col_sums(&self, mean: Option<&[f32]>) -> Vec<f64> {
         if let Some((f, st)) = self.frames() {
             return frames::col_sums(f, &self.cols, self.n, mean, st);
+        }
+        // Binned on the way to the card: from each column's total and sum of squares, whole
+        // numbers, so as from the table but for its rounding (|a - m|^2 summed is |a|^2 - 2 m sum
+        // + n m^2).
+        if let TableData::Binned(b) = &self.data
+            && b.ready.load(Ordering::Relaxed)
+        {
+            let n = self.n as f64;
+            return b.sums.iter().enumerate().map(|(j, s)| {
+                let (t, q) = (s[0].load(Ordering::Relaxed) as f64, s[1].load(Ordering::Relaxed) as f64);
+                match mean {
+                    None => t,
+                    Some(m) => {
+                        let m = m[j] as f64;
+                        q - 2.0 * m * t + n * m * m
+                    }
+                }
+            }).collect();
         }
         fn go<T: Cell>(d: &[T], starts: &[usize], n: usize, mean: Option<&[f32]>) -> Vec<f64> {
             starts.par_iter().enumerate().map(|(j, s)| {
@@ -1010,6 +1147,13 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
         let starts = cols.iter().map(|p| *p as usize * n).collect();
         return Ok(Table { data: TableData::Held(held.clone()), card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin });
     }
+    let starts = (0..cols.len()).map(|j| j * n).collect();
+    // 8-bit counts are binned as they go to the card; made here only if they don't.
+    if matches!(held.data, HeldData::U8(_)) && extra * extra * 255 <= 65535 {
+        let sums = (0..cols.len()).map(|_| [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)]).collect();
+        let b = Binned { held: held.clone(), extra, dw, made: std::sync::OnceLock::new(), sums, ready: AtomicBool::new(false) };
+        return Ok(Table { data: TableData::Binned(Box::new(b)), card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin * extra });
+    }
     // One column: the sum of the held runs of the pixels it bins.
     let fill = |p: u32, col: &mut [f32]| {
         let (oy, ox) = (p as usize / dw, p as usize % dw);
@@ -1019,7 +1163,7 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
             }
         }
     };
-    let small = matches!(held.data, HeldData::U8(_)) && extra * extra * 255 <= 65535 || matches!(held.data, HeldData::U16(_)) && extra == 1;
+    let small = matches!(held.data, HeldData::U16(_)) && extra == 1;
     let data = if small {
         let mut d = vec![0u16; n * cols.len()];
         d.par_chunks_mut(n.max(1)).zip(cols.par_iter()).try_for_each_init(|| vec![0f32; n], |buf, (col, &p)| -> Result<(), String> {
@@ -1041,7 +1185,6 @@ fn table(held: &Arc<Held>, extra: usize, mask: Option<&[bool]>, stop: &Stop) -> 
         })?;
         TableData::F32(d)
     };
-    let starts = (0..cols.len()).map(|j| j * n).collect();
     Ok(Table { data, card: None, card_cols: 0, card_sums: None, card_name: None, off_card: AtomicBool::new(false), starts, n, cols, det: [dh, dw], bin: held.bin * extra })
 }
 
@@ -1323,6 +1466,8 @@ pub struct Prepared {
     t: Table,
     scan: [usize; 2],
     pub secs: f64,
+    /// Of `secs`, the time putting it on the graphics card.
+    pub card_secs: f64,
     /// What it was made from: the held data, the binning asked for, the pixels left out.
     from: (std::sync::Weak<Held>, usize, Option<Vec<bool>>),
 }
@@ -1347,14 +1492,17 @@ pub fn prepare(held: &Arc<Held>, bin: usize, mask: Option<&[bool]>, stop: &Stop)
     let t0 = std::time::Instant::now();
     super::report(0.0, "Making the matrix");
     let extra = if bin == 0 { extra_bin(held.det) } else { (bin / held.bin.max(1)).max(1) };
-    let mut t = table(held, extra, mask, stop)?;
+    // The graphics card is found (the first time) while the table is made.
+    let (t, _) = rayon::join(|| table(held, extra, mask, stop), card);
+    let mut t = t?;
     if t.cols.is_empty() || t.n < 2 {
         return Err("nothing to decompose".into());
     }
-    t.to_card();
+    let t1 = std::time::Instant::now();
+    t.send_to_card(stop)?;
     // Stopped while going on the card, it is on the processor: not to be kept.
     stop.check().map_err(|_| "stopped".to_string())?;
-    Ok(Prepared { t, scan: held.scan, secs: t0.elapsed().as_secs_f64(), from: (Arc::downgrade(held), bin, mask.map(|m| m.to_vec())) })
+    Ok(Prepared { t, scan: held.scan, secs: t0.elapsed().as_secs_f64(), card_secs: t1.elapsed().as_secs_f64(), from: (Arc::downgrade(held), bin, mask.map(|m| m.to_vec())) })
 }
 
 /// `k` components of the held data by `method`. See [`prepare`].
@@ -1563,5 +1711,65 @@ mod tests {
         assert_eq!(t.at(3 * 30 + 4, 0), p[2] + p[3] + p[18] + p[19]);
         assert_eq!(extra_bin([515, 515]), 4);
         assert_eq!(extra_bin([128, 128]), 1);
+    }
+
+    #[test]
+    fn counts_binned_on_the_way_to_the_card_are_those_binned_here() {
+        // 8-bit counts binned 2 x 2: sent to the card (binned as they go, when there is one) and
+        // made on the processor give the same sums, products and PCA.
+        let f = two_parts();
+        let bytes: Vec<u8> = match &f.data {
+            HeldData::F32(d) => d.iter().map(|v| (v * 20.0).round().min(255.0) as u8).collect(),
+            _ => unreachable!(),
+        };
+        let h = Arc::new(f.with(HeldData::U8(bytes)));
+        let mut mask = vec![false; 256];
+        mask[17] = true;
+        let mut sent = table(&h, 2, Some(&mask), &Stop::never()).unwrap();
+        sent.send_to_card(&Stop::never()).unwrap();
+        let here = table(&h, 2, Some(&mask), &Stop::never()).unwrap();
+        assert!(matches!(here.data, TableData::Binned(_)));
+        // Every value against the held runs added up.
+        for (j, c) in here.cols.iter().enumerate() {
+            let mut run = vec![0f32; here.n];
+            let (oy, ox) = (*c as usize / 8, *c as usize % 8);
+            for y in 2 * oy..2 * oy + 2 {
+                for x in 2 * ox..2 * ox + 2 {
+                    h.add_run(y * 16 + x, &mut run);
+                }
+            }
+            for (i, v) in run.iter().enumerate() {
+                assert_eq!(here.at(i, j), *v);
+            }
+        }
+        let p = here.p();
+        assert_eq!(sent.col_sums(None), here.col_sums(None));
+        let mean: Vec<f32> = here.col_sums(None).iter().map(|s| (s / here.n as f64) as f32).collect();
+        for (a, b) in sent.col_sums(Some(&mean)).iter().zip(here.col_sums(Some(&mean))) {
+            // Here each value less the mean is rounded to 32 bits first.
+            assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{a} {b}");
+        }
+        let x = Mat::<f32>::from_fn(p, 3, |j, c| ((j * 31 + c * 17) % 13) as f32 * 0.1 - 0.6);
+        let y = Mat::<f32>::from_fn(here.n, 3, |i, c| ((i * 29 + c * 11) % 17) as f32 * 0.01 - 0.08);
+        let (ax, bx) = (sent.mul(&x), here.mul(&x));
+        let (aty, bty) = (sent.mul_t(&y), here.mul_t(&y));
+        assert!((0..here.n).all(|i| (0..3).all(|c| (ax[(i, c)] - bx[(i, c)]).abs() <= 1e-3 * bx[(i, c)].abs().max(1.0))));
+        assert!((0..p).all(|j| (0..3).all(|c| (aty[(j, c)] - bty[(j, c)]).abs() <= 1e-3 * bty[(j, c)].abs().max(1.0))));
+        let (a, b) = (pca(&sent, 3, &Stop::never()).unwrap(), pca(&here, 3, &Stop::never()).unwrap());
+        for (u, v) in a.share.iter().zip(&b.share) {
+            assert!((u - v).abs() < 1e-4, "{:?} {:?}", a.share, b.share);
+        }
+        // No room on the card or in main memory to send from: the columns are made again for
+        // each product, and the sums come from the table.
+        let _turn = BUDGETS_SET.lock().unwrap_or_else(|e| e.into_inner());
+        *TEST_BUDGETS.lock().unwrap() = Some((0, 0));
+        let mut again = table(&h, 2, Some(&mask), &Stop::never()).unwrap();
+        again.send_to_card(&Stop::never()).unwrap();
+        *TEST_BUDGETS.lock().unwrap() = None;
+        assert_eq!(again.col_sums(None), here.col_sums(None));
+        let c = pca(&again, 3, &Stop::never()).unwrap();
+        for (u, v) in c.share.iter().zip(&b.share) {
+            assert!((u - v).abs() < 1e-4, "{:?} {:?}", c.share, b.share);
+        }
     }
 }

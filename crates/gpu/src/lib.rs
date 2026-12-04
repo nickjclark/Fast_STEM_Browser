@@ -368,6 +368,73 @@ impl Gpu {
         self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(4), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })
     }
 
+    /// Speeds of sending `bytes` to the card, in bytes a second, for timing runs: the queue's
+    /// own write of data already made; writing into a mapped transfer buffer and copying it
+    /// across; and the copy across alone (the link's speed).
+    pub fn send_speed(&self, bytes: usize) -> Result<Vec<(&'static str, f64)>, String> {
+        let size = bytes as u64;
+        let dst = self.try_storage("speed", size).ok_or("no room on the card")?;
+        let src: Vec<u8> = (0..bytes).map(|i| i as u8).collect();
+        let wait = || self.device.poll(wgpu::PollType::wait_indefinitely()).map(|_| ()).map_err(|e| format!("graphics card: {e}"));
+        let mut out = Vec::new();
+        let t = std::time::Instant::now();
+        self.queue.write_buffer(&dst, 0, &src);
+        self.queue.submit([]);
+        wait()?;
+        out.push(("queue write", size as f64 / t.elapsed().as_secs_f64()));
+        let st = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("speed"), size, usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true });
+        st.get_mapped_range_mut(..).map_err(|e| format!("{e:?}"))?.slice(..).copy_from_slice(&src);
+        st.unmap();
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let (tx, rx) = std::sync::mpsc::channel();
+            st.map_async(wgpu::MapMode::Write, .., move |r| {
+                let _ = tx.send(r);
+            });
+            wait()?;
+            rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("{e}"))?;
+            st.get_mapped_range_mut(..).map_err(|e| format!("{e:?}"))?.slice(..).copy_from_slice(&src);
+            st.unmap();
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&st, 0, &dst, 0, size);
+            self.queue.submit([enc.finish()]);
+            wait()?;
+            out.push(("mapped buffer written, then copied", size as f64 / t.elapsed().as_secs_f64()));
+        }
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let (tx, rx) = std::sync::mpsc::channel();
+            st.map_async(wgpu::MapMode::Write, .., move |r| {
+                let _ = tx.send(r);
+            });
+            wait()?;
+            rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("{e}"))?;
+            let t1 = std::time::Instant::now();
+            {
+                let mut view = st.get_mapped_range_mut(..).map_err(|e| format!("{e:?}"))?;
+                write_on_every_core(view.slice(..), &src);
+            }
+            let w = t1.elapsed().as_secs_f64();
+            st.unmap();
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&st, 0, &dst, 0, size);
+            self.queue.submit([enc.finish()]);
+            wait()?;
+            out.push(("mapped buffer written on every core, then copied", size as f64 / t.elapsed().as_secs_f64()));
+            out.push(("  of which the writing", size as f64 / w));
+        }
+        for _ in 0..2 {
+            let t = std::time::Instant::now();
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&st, 0, &dst, 0, size);
+            self.queue.submit([enc.finish()]);
+            wait()?;
+            out.push(("copy across alone", size as f64 / t.elapsed().as_secs_f64()));
+        }
+        self.check()?;
+        Ok(out)
+    }
+
     /// A buffer's contents read back.
     fn read(&self, buf: &wgpu::Buffer, len: usize) -> Result<Vec<f32>, String> {
         let size = (len * 4).max(4) as u64;
@@ -437,6 +504,26 @@ fn fill_into(to: wgpu::WriteOnly<'_, [u8]>, fill: Fill, col0: usize, ncols: usiz
     });
 }
 
+/// `src` copied into `to` (memory the card copies from), a stretch on each core.
+fn write_on_every_core(to: wgpu::WriteOnly<'_, [u8]>, src: &[u8]) {
+    struct Share<'a>(wgpu::WriteOnly<'a, [u8]>);
+    // SAFETY: as for `&mut [u8]`, which is `Send`: the view is the only way to its bytes.
+    unsafe impl Send for Share<'_> {}
+    let chunk = src.len().div_ceil(rayon::current_num_threads()).max(1);
+    let mut rest = to;
+    std::thread::scope(|s| {
+        for c in src.chunks(chunk) {
+            let (a, b) = rest.split_at(c.len());
+            rest = b;
+            let a = Share(a);
+            s.spawn(move || {
+                let mut a = a;
+                a.0.copy_from_slice(c);
+            });
+        }
+    });
+}
+
 /// A matrix ready for products on the card.
 pub struct Matrix {
     gpu: Arc<Gpu>,
@@ -485,26 +572,45 @@ impl Matrix {
         let spans: Vec<(usize, usize)> = (0..p).step_by(per_piece).map(|c0| (c0, per_piece.min(p - c0))).collect();
         let size_of = |ncols: usize| (ncols * wpc * 4) as u64;
         let (on_card, _, mut host_used) = card_pieces(gpu, &spans, &size_of, budget, host);
-        // Then every piece written: the card's straight into the memory it copies from, the next
-        // ones into transfer buffers while main memory allows; the rest are made again for each
-        // product. One piece is copied across while the next is written.
+        // Then every piece written: the card's a stretch of columns at a time into one of two
+        // sending buffers, which the card copies from while the next stretch goes into the other;
+        // the next ones into transfer buffers while main memory allows; the rest are made again
+        // for each product. The queue's own writes (a new sending buffer for each piece, its
+        // memory touched for the first time) went at 4 GB/s, against 30 GB/s this way (RTX 5090).
         let mut pieces = Vec::new();
+        let stage_cols = ((STAGE_SEND / col_bytes.max(1)) as usize).clamp(1, per_piece);
+        let stages: Vec<wgpu::Buffer> = if on_card.is_empty() {
+            Vec::new()
+        } else {
+            let k = if p > stage_cols { 2 } else { 1 };
+            (0..k).map(|_| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("columns to send"), size: stage_cols as u64 * col_bytes, usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: true })).collect()
+        };
+        let mut in_flight: Vec<Option<wgpu::SubmissionIndex>> = vec![None; stages.len()];
+        let mut turn = 0usize;
         let mut card = on_card.into_iter();
-        let mut last_sent = None;
         let whole_size: u64 = spans.iter().map(|s| size_of(s.1)).sum();
         let mut written = 0u64;
         for &(col0, ncols) in &spans {
             let size = size_of(ncols);
             let mut piece = Piece { col0, ncols, on_card: None, here: None };
             if let Some(b) = card.next() {
-                let len = wgpu::BufferSize::new(size).ok_or("an empty piece of the matrix")?;
-                let mut view = gpu.queue.write_buffer_with(&b, 0, len).ok_or("graphics card: no room to send the matrix")?;
-                fill_into(view.slice(..), fill, col0, ncols, wpc);
-                drop(view);
-                let sent = gpu.queue.submit([]);
-                // Wait for the piece before, so no more than two are waiting in main memory.
-                if let Some(i) = last_sent.replace(sent) {
-                    gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None }).map_err(|e| format!("graphics card: {e}"))?;
+                for c0 in (col0..col0 + ncols).step_by(stage_cols) {
+                    let k = stage_cols.min(col0 + ncols - c0);
+                    let si = turn % stages.len();
+                    turn += 1;
+                    let st = &stages[si];
+                    // A sending buffer used before is mapped again once the card has copied from it.
+                    if let Some(i) = in_flight[si].take() {
+                        map_for_writing(gpu, st, i)?;
+                    }
+                    let mut view = st.get_mapped_range_mut(..).map_err(|e| format!("graphics card: {e:?}"))?;
+                    fill_into(view.slice(..k * wpc * 4), fill, c0, k, wpc);
+                    drop(view);
+                    st.unmap();
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    enc.copy_buffer_to_buffer(st, 0, &b, ((c0 - col0) * wpc * 4) as u64, (k * wpc * 4) as u64);
+                    in_flight[si] = Some(gpu.queue.submit([enc.finish()]));
+                    done((written + ((c0 + k - col0) * wpc * 4) as u64) as f64 / whole_size.max(1) as f64);
                 }
                 piece.on_card = Some(b);
             } else if host_used + size <= host {
@@ -531,6 +637,9 @@ impl Matrix {
             None => None,
         };
         gpu.queue.submit([]);
+        for i in in_flight.into_iter().flatten() {
+            gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None }).map_err(|e| format!("graphics card: {e}"))?;
+        }
         gpu.check()?;
         Ok(Matrix { gpu: gpu.clone(), n, p, elem, wpc, bw: wpc, pieces, spare, partial, total, out, x, y })
     }
@@ -627,13 +736,7 @@ impl Matrix {
             let stage = stages.get(si);
             // A sending buffer used before is mapped again once the card has copied from it.
             if let (Some(st), Some(i)) = (stage, in_flight.get_mut(si).and_then(|f| f.take())) {
-                wait(i)?;
-                let (tx, rx) = std::sync::mpsc::channel();
-                st.map_async(wgpu::MapMode::Write, .., move |r| {
-                    let _ = tx.send(r);
-                });
-                gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("graphics card: {e}"))?;
-                rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("graphics card: {e}"))?;
+                map_for_writing(gpu, st, i)?;
             }
             let mut sview = match stage {
                 Some(st) => Some(st.get_mapped_range_mut(..).map_err(|e| format!("graphics card: {e:?}"))?),
@@ -900,6 +1003,20 @@ fn card_pieces(gpu: &Gpu, spans: &[(usize, usize)], size_of: &dyn Fn(usize) -> u
 
 /// Main memory the two sending buffers of [`Matrix::from_rows`] may take at least.
 const STAGE_BYTES: u64 = 1 << 30;
+/// Each of the two sending buffers of [`Matrix::new`], at most (at least one column).
+const STAGE_SEND: u64 = 256 << 20;
+
+/// A sending buffer mapped for writing again, once the card has done submission `i` (its copy
+/// from it).
+fn map_for_writing(gpu: &Gpu, st: &wgpu::Buffer, i: wgpu::SubmissionIndex) -> Result<(), String> {
+    gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None }).map_err(|e| format!("graphics card: {e}"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    st.map_async(wgpu::MapMode::Write, .., move |r| {
+        let _ = tx.send(r);
+    });
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("graphics card: {e}"))?;
+    rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("graphics card: {e}"))
+}
 
 /// The type of the function that writes rows of the matrix: `rows(i0, i1, columns, bytes)`.
 pub type Rows<'a> = &'a (dyn Fn(usize, usize, usize, &mut [u8]) -> Result<(), String> + Sync);

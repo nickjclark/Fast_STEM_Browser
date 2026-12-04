@@ -1,11 +1,14 @@
 //! Times the two products on the graphics card: cargo run --release -p fsb_devtools -- gpu_speed
 //! -- [columns] [u8|u16|f32] [l]. The default is a 4D-STEM scan binned 4 x 4 (64770 x 16384,
-//! 16-bit, l = 18).
+//! 16-bit, l = 18). gpu_speed --send times sending data to the card and main memory's speed.
 
 use std::time::Instant;
 
 pub fn main() {
     let args: Vec<String> = crate::args().collect();
+    if args.get(1).map(|a| a.as_str()) == Some("--send") {
+        return send_speed(&fsb_gpu::Gpu::new().unwrap());
+    }
     let p: usize = args.get(1).map_or(16384, |a| a.parse().unwrap());
     let elem = match args.get(2).map(|a| a.as_str()) {
         Some("u8") => fsb_gpu::Elem::U8,
@@ -42,5 +45,26 @@ pub fn main() {
         let t = Instant::now();
         let _ = m.mul_t(&y, l, Some(&fill)).unwrap();
         println!("A x {:.3} s, A^T y {:.3} s", a, t.elapsed().as_secs_f64());
+    }
+}
+
+/// The link to the card and main memory's speeds: gpu_speed --send.
+fn send_speed(gpu: &fsb_gpu::Gpu) {
+    use rayon::prelude::*;
+    println!("card: {}", gpu.name);
+    for (what, v) in gpu.send_speed(1 << 30).unwrap() {
+        println!("1 GB to the card, {what}: {:.1} GB/s", v / 1e9);
+    }
+    let big = vec![1u8; 8 << 30];
+    for _ in 0..3 {
+        let t = Instant::now();
+        let s: u64 = big.par_chunks(1 << 20).map(|c| c.iter().map(|v| *v as u64).sum::<u64>()).sum();
+        println!("main memory read on every core: {:.1} GB/s ({s})", big.len() as f64 / 1e9 / t.elapsed().as_secs_f64());
+    }
+    let mut dst = vec![0u8; 8 << 30];
+    for _ in 0..2 {
+        let t = Instant::now();
+        dst.par_chunks_mut(1 << 20).zip(big.par_chunks(1 << 20)).for_each(|(d, s)| d.copy_from_slice(s));
+        println!("main memory copy on every core: {:.1} GB/s read", big.len() as f64 / 1e9 / t.elapsed().as_secs_f64());
     }
 }
