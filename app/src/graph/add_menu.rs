@@ -158,10 +158,16 @@ impl LayerPanel {
     }
 
     /// The 4D scan or spectrum image itself is what is selected: the file holds one, and nothing
-    /// is selected or the Original row is. Then the top bar offers what works on it (SSB, PCA and
-    /// the rest), not the image filters.
+    /// is selected, or the Original row, or the virtual detector or energy window that makes its
+    /// image. Then the top bar offers what works on it (SSB, PCA and the rest), not the image
+    /// filters.
     pub(crate) fn scan_selected(&self) -> bool {
-        (!self.has_selection() || self.original_selected()) && !self.data_menus().is_empty()
+        let first_row = || {
+            let (Some(id), Some(src)) = (self.solo(), self.source.as_ref()) else { return false };
+            let node = self.recipes.get(&src.id.0).and_then(|r| r.graph().node(fsb_engine::graph::BoxId(id)).map(|n| n.what.clone()));
+            matches!(node, Some(What::Box(def)) if def.first_row_of().is_some())
+        };
+        (!self.has_selection() || self.original_selected() || first_row()) && !self.data_menus().is_empty()
     }
 
     /// The box chosen from one of [`Self::data_menus`], added as the strip's Add menu adds it.
