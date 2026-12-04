@@ -208,7 +208,7 @@ impl App {
 
     /// Left or Right on a layer: one small step of one of its settings, the main one unless `pi`
     /// names another. The layer is `id` (a slider's, whose row may be open without being selected),
-    /// or else the selected one. A setting on Auto starts from the value the program chose.
+    /// or else the selected one. A setting on Auto starts from the value the slider shows.
     pub(crate) fn nudge_setting(&mut self, id: Option<u64>, pi: Option<usize>, up: bool) {
         let Some(mut o) = (match id {
             Some(id) => self.layer_at(id),
@@ -222,7 +222,7 @@ impl App {
             Kind::Num { min, max, log, int, .. } | Kind::Auto { min, max, log, int, .. } => {
                 let mut v = o.vals[pi].num();
                 if v.is_nan() {
-                    let found = self.layers.engine.run_detail(BoxId(o.id)).and_then(|x| x.0.values.iter().find(|q| q.0 == pi).map(|q| q.1));
+                    let found = self.layers.auto_found(o.id, pi);
                     let Some(f) = found else { return };
                     v = f;
                 }
