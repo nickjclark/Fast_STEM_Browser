@@ -105,7 +105,7 @@ struct App {
     measure: tools::measure_ui::Measure,
     /// Pixel sizes set by hand, for this session.
     hand_scales: tools::measure_ui::HandScales,
-    /// Undo and Redo, per image.
+    /// Undo and Redo, one history for each file.
     history: history::History,
     /// What the last Undo or Redo did, for the status line, and when.
     undone: Option<(String, Instant)>,
