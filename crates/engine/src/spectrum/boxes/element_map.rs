@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use super::{controlled, failed, fed, signal_in, EnergyWindow};
-use crate::graph::{BoxDef, Data, DataKind, Feed, Image, InputDef, Job, Made, OutputDef, Part, Shape, Values};
+use crate::graph::{BoxDef, Data, DataKind, Feed, Image, InputDef, Job, Made, OutputDef, Part, Shape, SpectrumMarks, Values};
 use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Value};
 use crate::spectrum::xray_lines::{Element, XrayLine, ELEMENTS, LINE_NAMES};
 use crate::spectrum::{limit, EnergyAxis, Rect};
@@ -168,6 +168,11 @@ impl BoxDef for ElementMap {
             None => element.symbol.to_string(),
         }
     }
+    fn spectrum_marks_on(&self, v: &Params, axis: &EnergyAxis) -> SpectrumMarks {
+        let (Ok(plan), Some(element), Some(k)) = (Self::plan(v, axis), Self::element(v), per_kev(axis)) else { return SpectrumMarks::default() };
+        let faint = Self::lines_in_range(element, axis).into_iter().filter(|l| l.name != plan.line).map(|l| (l.energy * k, format!("{} {}", plan.element, l.name))).collect();
+        SpectrumMarks { window: Some((plan.window.0 * k, plan.window.1 * k)), lines: vec![(plan.energy * k, format!("{} {}", plan.element, plan.line))], faint }
+    }
     fn follows(&self) -> Option<usize> {
         Some(0)
     }
@@ -276,6 +281,26 @@ mod tests {
 
     fn p_channels(lo: f64, hi: f64) -> Range<usize> {
         ((lo * 100.0).round() as usize)..((hi * 100.0).round() as usize)
+    }
+
+    #[test]
+    fn the_marks_are_the_window_the_line_and_the_other_lines_in_range() {
+        let axis = eds().energy;
+        let m = ElementMap.spectrum_marks_on(&settings("Fe", None, f64::NAN), &axis);
+        let (a, b) = m.window.unwrap();
+        let w = 2.0 * fwhm_kev(6.4039);
+        assert!((a - (6.4039 - w / 2.0)).abs() < 1e-9 && (b - (6.4039 + w / 2.0)).abs() < 1e-9);
+        assert_eq!(m.lines, vec![(6.4039, "Fe Ka".to_string())]);
+        assert!(m.faint.contains(&(7.058, "Fe Kb".to_string())) && m.faint.contains(&(0.7045, "Fe La".to_string())) && m.faint.iter().all(|f| f.1 != "Fe Ka"));
+        // On an axis in eV the energies are in eV, and a named line is the one marked.
+        let ev = EnergyAxis { offset: 0.0, dispersion: 10.0, unit: "eV".into(), channels: 1000, calibrated: true };
+        let m = ElementMap.spectrum_marks_on(&settings("Fe", Some("Kb"), 0.5), &ev);
+        assert!(m.lines.len() == 1 && m.lines[0].1 == "Fe Kb" && (m.lines[0].0 - 7058.0).abs() < 1e-6);
+        assert!(m.faint.iter().any(|f| f.1 == "Fe Ka" && (f.0 - 6403.9).abs() < 1e-6) && m.faint.iter().all(|f| f.1 != "Fe Kb"));
+        assert!((m.window.unwrap().1 - m.window.unwrap().0 - 500.0).abs() < 1e-6);
+        // No element, or a line out of range: nothing.
+        assert_eq!(ElementMap.spectrum_marks_on(&vec![Value::Choice(0), Value::Choice(0), Value::Num(f64::NAN)], &axis), SpectrumMarks::default());
+        assert_eq!(ElementMap.spectrum_marks_on(&settings("Au", Some("Ka"), f64::NAN), &axis), SpectrumMarks::default());
     }
 
     #[test]
