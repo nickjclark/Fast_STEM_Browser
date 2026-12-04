@@ -473,7 +473,7 @@ pub(crate) fn port_counts(graph: &Graph, shapes: &[(OutRef, OutputDef, Shape)]) 
                 What::Box(def) => input_slots(graph, n.id, &def.inputs()).len(),
                 What::File(_) => 0,
             };
-            (n.id, (inputs, shapes.iter().filter(|s| s.0.node == n.id).count()))
+            (n.id, (inputs, shapes.iter().filter(|s| s.0.node == n.id && !preview_only(graph, shapes, s)).count()))
         })
         .collect()
 }
@@ -747,7 +747,7 @@ impl Canvas {
                     What::Box(def) => def.inputs(),
                     What::File(_) => Vec::new(),
                 };
-                let outputs: Vec<&(OutRef, OutputDef, Shape)> = input.shapes.iter().filter(|s| s.0.node == node.id).collect();
+                let outputs: Vec<&(OutRef, OutputDef, Shape)> = input.shapes.iter().filter(|s| s.0.node == node.id && !preview_only(input.graph, &input.shapes, s)).collect();
                 let slots = input_slots(input.graph, node.id, &inputs);
                 let size = node.size.min(1);
                 let open = node.size == OPEN && matches!(node.what, What::Box(_));
@@ -1397,3 +1397,12 @@ fn screen_back(to_global: TSTransform, q: Pos2) -> Pos2 {
     to_global.inverse() * q
 }
 
+/// The one image of a file that is only a 4D scan: a rough picture made while the file opens,
+/// for its thumbnail. It is not an output to wire from or look at.
+fn preview_only(graph: &Graph, shapes: &[(OutRef, OutputDef, Shape)], s: &(OutRef, OutputDef, Shape)) -> bool {
+    if s.1.kind != DataKind::Image || !matches!(graph.node(s.0.node).map(|n| &n.what), Some(What::File(_))) {
+        return false;
+    }
+    let of_file = || shapes.iter().filter(|x| x.0.node == s.0.node);
+    of_file().filter(|x| x.1.kind == DataKind::Image).count() == 1 && of_file().any(|x| x.1.kind == DataKind::FourD)
+}
