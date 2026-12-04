@@ -1353,11 +1353,12 @@ changed.
   stack, or the graph) come back at the next start. **Filters › Save filters…** writes the file's filters to a `.json` file and **Load filters…** puts them on the file on screen in the place of what it has (one Undo brings it back); it also takes a saved `.hspy`, and **Recent filters** lists the last eight files. A second file or model a filters file uses is looked for beside the filters file, then at its full path, then by name beside the image; a model with no file is written beside the filters file on saving, and **Find file…** on a box that cannot find its file chooses another.
 
 **Keep filters when changing image** (Filters menu) is on by default. Switching it off lasts for
-the session and writes nothing to disk. With it on, each image you move to gets copies of the filters you were
-using, with their settings and on/off state.
+the session and writes nothing to disk. With it on, each file you move to gets a copy of the filters of the file you
+were using, on every channel whose name it has, with their settings and on/off state. Moving to
+another channel of the same file copies that channel's filters onto the new one.
 
-- **An image with its own stack keeps it.** A copy you haven't changed or run is brought up to
-  date when you come back with different filters. Once you change it or run it, it is that image's
+- **A file with its own filters keeps them.** A copy you haven't changed or run is brought up to
+  date when you come back with different filters. Once you change it or run it, it is that file's
   own.
 - **Settings stay valid on the new image.** Lengths keep their size in nm between calibrated
   images, and their pixels if either image isn't calibrated. Every value is kept within the new
@@ -1756,8 +1757,8 @@ change the picture shown.
   measurements and its pixel size, as one history. Moving boxes and Tidy are steps; opening a box
   or showing its picture is not. Undo never changes the file.
 - **The arrow keys** browse the files as before. After a click on the canvas they stay with it.
-- **Keep filters when changing image**, on: moving from a file whose filters are a graph to
-  another file gives that file the graph, fitted to it (lengths in nm, settings left on Auto
+- **Keep filters when changing image**, on: moving from a file that has filters to
+  another file gives that file them, fitted to it (lengths in nm, settings left on Auto
   worked out again, boxes the file can't run switched off). A file with filters of its own keeps
   them. A second file box stays on its own file.
   What is carried goes by what you were looking at: images get the graph of the last file left
