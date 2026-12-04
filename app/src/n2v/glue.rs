@@ -14,7 +14,12 @@ use crate::graph::rows::OpenLayer;
 use crate::picture::display::Slot;
 
 /// Noise2Void is added from its view, where it is trained.
-pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), buttons: Some(App::n2v_rows), ..FilterUi::NONE };
+pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "noise2void", open_view: Some(App::open_n2v), buttons: Some(n2v_buttons), ..FilterUi::NONE };
+
+/// Under the settings of a Noise2Void row or box.
+fn n2v_buttons(a: &crate::graph::around::Around, ui: &mut egui::Ui, o: &OpenLayer) -> Option<crate::graph::around::Event> {
+    a.n2v.rows(ui, o, a.pal).map(|ask| crate::graph::around::Event::N2v(ask, o.k.0, o.id))
+}
 
 impl App {
     /// The window as the panel reads it this frame, except the graph (`Around::of` takes it).
@@ -65,11 +70,6 @@ impl App {
 
     pub(crate) fn open_n2v(&mut self) {
         self.n2v.open_for(None);
-    }
-
-    /// Under the settings of a Noise2Void row or box.
-    pub(crate) fn n2v_rows(&mut self, ui: &mut egui::Ui, o: &OpenLayer) {
-        self.n2v.boxes.rows(ui, o, self.pal);
     }
 
     /// Once a frame: acts on the buttons of Noise2Void rows and boxes.

@@ -7,10 +7,11 @@ use eframe::egui::{self, Pos2};
 
 use crate::graph::filter_ui::FilterUi;
 use crate::graph::Touched;
-use crate::App;
+use crate::graph::LayerPanel;
+use crate::graph::around::Around;
 use crate::tools::overlays::ImagePane;
 
-pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(App::crop_input), edit: Some("Edit rectangle"), ..FilterUi::NONE };
+pub(crate) const FILTER_UI: FilterUi = FilterUi { id: "crop", input: Some(LayerPanel::crop_input), edit: Some("Edit rectangle"), ..FilterUi::NONE };
 
 /// The rectangle between two points of an image `w` x `h`, out to whole pixels and kept inside
 /// it: left, top, width and height. `None` if it is less than two pixels either way.
@@ -22,9 +23,9 @@ pub(crate) fn drawn_rect(a: [f32; 2], b: [f32; 2], w: usize, h: usize) -> Option
     (x1 - x0 >= 2.0 && y1 - y0 >= 2.0).then_some([x0 as usize, y0 as usize, (x1 - x0) as usize, (y1 - y0) as usize])
 }
 
-impl App {
+impl LayerPanel {
     /// A left drag on the crop's input draws its rectangle; the other buttons still pan.
-    fn crop_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
+    fn crop_input(&mut self, _env: &Around, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
         let Some(mut o) = self.open_layer() else { return false };
         if !pane.main || (pane.w, pane.h) != (o.info.w, o.info.h) {
             return false;

@@ -26,8 +26,8 @@ use crate::graph::filter_ui::FilterUi;
 use crate::colours::contrast_colours;
 use crate::graph::rows::OpenLayer;
 use crate::graph::Touched;
-use crate::App;
-use crate::picture::display::Slot;
+use crate::graph::LayerPanel;
+use crate::graph::around::Around;
 use crate::picture::fft_pane::{FftView, unit_of};
 use crate::tools::overlays::ImagePane;
 use crate::tools::overlays::scene::{self, LabelBox, Mark, Marks, Pen, Place, Radius};
@@ -142,15 +142,15 @@ fn refit(map: &fsb_engine::lattice::FftMap, g: [[f64; 2]; 2]) -> Result<[[f64; 2
 pub(crate) const FILTER_UI: FilterUi = FilterUi {
     id: "gpa",
     edit: Some("Edit spots"),
-    every_frame: Some(App::gpa_follow),
-    step: Some(App::gpa_step),
-    rows: Some(App::gpa_rows),
-    fft_input: Some(App::gpa_input_fft),
-    fft_marks: Some(App::gpa_marks),
+    every_frame: Some(LayerPanel::gpa_follow),
+    step: Some(LayerPanel::gpa_step),
+    rows: Some(LayerPanel::gpa_rows),
+    fft_input: Some(LayerPanel::gpa_input_fft),
+    fft_marks: Some(LayerPanel::gpa_marks),
     ..FilterUi::NONE
 };
 
-impl App {
+impl LayerPanel {
     fn gpa_open(&self) -> Option<OpenLayer> {
         self.open_layer().filter(|o| o.filter.id() == "gpa")
     }
@@ -159,13 +159,13 @@ impl App {
     /// given up.
     fn gpa_follow(&mut self) {
         let owner = self.gpa_open().map(|o| (o.id, o.k));
-        self.layers.extras.gpa.follow(owner);
+        self.extras.gpa.follow(owner);
     }
 
     /// Each frame: keep the FFT used for snapping up to date, and place clicks that were waiting
     /// for it.
     fn gpa_step(&mut self, ctx: &egui::Context, input: Option<&Plane>) {
-        let g = &mut self.layers.extras.gpa;
+        let g = &mut self.extras.gpa;
         match g.fft.keep_up(ctx, input, "strain fft") {
             Some(MapState::Ready) => {
                 for (at, rho, tool) in std::mem::take(&mut g.pending) {
@@ -180,12 +180,12 @@ impl App {
     /// Place what the tool places at the spot nearest `at` (within `rho` spot half-widths).
     fn gpa_place(&mut self, at: [f64; 2], rho: f64, tool: Tool) {
         let Some(mut o) = self.gpa_open() else { return };
-        let Some(map) = self.layers.extras.gpa.fft.get() else {
-            self.layers.extras.gpa.pending.push((at, rho, tool));
+        let Some(map) = self.extras.gpa.fft.get() else {
+            self.extras.gpa.pending.push((at, rho, tool));
             return;
         };
         let Some(p) = map.snap(at, rho, CLICK_RATIO) else { return };
-        let g = &mut self.layers.extras.gpa;
+        let g = &mut self.extras.gpa;
         g.note = None;
         let placed = match (tool, g.first.take()) {
             (Tool::Hexagon, _) => Some(fft_spots::hexagon_from(&map, p.freq)),
@@ -213,15 +213,15 @@ impl App {
 
     /// Refit the two spots to this image's FFT. True if they were.
     fn gpa_fit(&mut self, o: &mut OpenLayer) -> bool {
-        let (Some(map), Some(g)) = (self.layers.extras.gpa.fft.get(), gpa::spots(&o.vals)) else { return false };
+        let (Some(map), Some(g)) = (self.extras.gpa.fft.get(), gpa::spots(&o.vals)) else { return false };
         match refit(&map, g) {
             Ok(g) => {
                 o.vals[SPOTS] = gpa::spots_value(g);
-                self.layers.extras.gpa.note = None;
+                self.extras.gpa.note = None;
                 true
             }
             Err(e) => {
-                self.layers.extras.gpa.note = Some(e);
+                self.extras.gpa.note = Some(e);
                 false
             }
         }
@@ -229,7 +229,7 @@ impl App {
 
     /// A press, drag or click on the FFT of the Strain layer's input. True if it was used, so
     /// that the FFT doesn't pan or take a mark.
-    fn gpa_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
+    fn gpa_input_fft(&mut self, _env: &Around, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
         let Some(mut o) = self.gpa_open() else { return false };
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let spots = gpa::spots(&o.vals);
@@ -238,21 +238,21 @@ impl App {
         let press = ui.input(|i| i.pointer.press_origin());
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(i) = press.filter(|q| rect.contains(*q)).and_then(over) {
-                self.layers.extras.gpa.grab = Some(i);
+                self.extras.gpa.grab = Some(i);
             }
         }
-        if let Some(i) = self.layers.extras.gpa.grab {
+        if let Some(i) = self.extras.gpa.grab {
             let ended = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
             let q = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.hover_pos()));
             if let (Some(q), Some(mut g)) = (q, spots) {
                 // Let go: onto the spot under it, if there is one.
-                let snapped = ended.then(|| self.layers.extras.gpa.fft.get().and_then(|map| fft_spots::snap_under(&map, &f, q))).flatten();
+                let snapped = ended.then(|| self.extras.gpa.fft.get().and_then(|map| fft_spots::snap_under(&map, &f, q))).flatten();
                 g[i] = snapped.map_or_else(|| f.at(q), |p| p.freq);
                 o.vals[SPOTS] = gpa::spots_value(g);
             }
             self.apply_settings(&o, Touched { changed: q.is_some(), dragging: !ended, released: ended });
             if ended {
-                self.layers.extras.gpa.grab = None;
+                self.extras.gpa.grab = None;
             }
             return true;
         }
@@ -261,8 +261,8 @@ impl App {
             if over(q).is_some() {
                 return true;
             }
-            let rho = fft_spots::reach(self.layers.extras.gpa.fft.get().as_deref(), &f);
-            let tool = self.layers.extras.gpa.tool;
+            let rho = fft_spots::reach(self.extras.gpa.fft.get().as_deref(), &f);
+            let tool = self.extras.gpa.tool;
             self.gpa_place(f.at(q), rho, tool);
             return true;
         }
@@ -273,14 +273,14 @@ impl App {
     /// What Strain draws over an FFT in the pane `rect`, in cycles per image pixel, while it is
     /// the selected layer: its two spots, each with the mask's circle round it and its number,
     /// kept for pictures. `pointer` is where the pointer is over the pane.
-    fn gpa_marks(&self, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
+    fn gpa_marks(&self, env: &Around, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
         let o = self.gpa_open()?;
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let mut out = Marks::default();
         let spots = gpa::spots(&o.vals);
         let radius = spots.map_or(0.0, |g| gpa::mask_radius(g, o.vals[MASK].num()));
         if let Some(g) = spots {
-            let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), 2);
+            let colours = contrast_colours(env.map_fft, 2);
             for (i, at) in g.iter().enumerate() {
                 out.add(true, scene::shape(ShapeKind::Circle, &[*at, [at[0] + radius, at[1]]], colours[i], 1.4, false));
                 // Its number, by the circle's upper right.
@@ -290,7 +290,7 @@ impl App {
         }
         let white = |width: f32| Pen::plain(width, Color32::WHITE);
         // The first spot, waiting for the second.
-        if let Some(a) = self.layers.extras.gpa.first {
+        if let Some(a) = self.extras.gpa.first {
             out.live(Mark::Circle { centre: a, radius: Radius::Points(6.0), pen: white(1.4) });
         }
         // Under the pointer: the spot and its spacing, or what a click would snap to.
@@ -300,7 +300,7 @@ impl App {
                 let (d, ang) = spacing_and_angle(at);
                 Some(fft_spots::spacing_label(at, d, ang, &o.info))
             }
-            None => self.layers.extras.gpa.fft.get().and_then(|map| {
+            None => self.extras.gpa.fft.get().and_then(|map| {
                 let p = fft_spots::snap_under(&map, &f, q)?;
                 out.live(Mark::Circle { centre: p.freq, radius: Radius::Points(((radius * f.per_freq()) as f32).max(4.0)), pen: white(1.0) });
                 Some(fft_spots::spacing_label(p.freq, p.d, p.angle_deg, &o.info))
@@ -314,15 +314,15 @@ impl App {
 
     /// The settings bar: the two spots, what a click on the FFT places, Fit, and the Reference
     /// row. Returns true if the settings changed.
-    pub(crate) fn gpa_rows(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> bool {
-        let p = self.pal;
+    pub(crate) fn gpa_rows(&mut self, env: &Around, ui: &mut egui::Ui, o: &mut OpenLayer) -> bool {
+        let p = env.pal;
         let small = |t: &str| RichText::new(t).size(12.0);
         let mut edited = false;
         let spots = gpa::spots(&o.vals);
         // Off with spots: carried from the last image, waiting for Fit on this one's.
-        let off = self.layers.row(o.k, o.id).is_some_and(|l| !l.on);
+        let off = self.row(o.k, o.id).is_some_and(|l| !l.on);
         if let Some(g) = spots {
-            let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), 2);
+            let colours = contrast_colours(env.map_fft, 2);
             for (i, at) in g.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
@@ -337,37 +337,37 @@ impl App {
         let mut fit = false;
         ui.horizontal(|ui| {
             for t in Tool::ALL {
-                let g = &mut self.layers.extras.gpa;
+                let g = &mut self.extras.gpa;
                 let r = ui.selectable_label(g.tool == t, small(t.name()));
                 if r.clicked() {
                     g.tool = t;
                     g.first = None;
                     g.note = None;
                 }
-                self.layers.note_rect(format_args!("gpa_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
+                self.note_rect(format_args!("gpa_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
             }
             ui.separator();
             let button = if off && spots.is_some() { egui::Button::new(small("Fit").color(Color32::WHITE)).fill(p.accent) } else { egui::Button::new(small("Fit")) };
             let r = ui.add_enabled(spots.is_some(), button);
-            self.layers.note_rect("gpa_fit", r.rect);
+            self.note_rect("gpa_fit", r.rect);
             fit = r.clicked();
         });
         if fit && self.gpa_fit(o) {
             edited = true;
             // Fitted on this image: the filter goes on.
-            if off && self.layers.row(o.k, o.id).is_some() {
-                self.layers.switch_row(o.k, o.id, true);
-                self.layers.dirty = true;
+            if off && self.row(o.k, o.id).is_some() {
+                self.switch_row(o.k, o.id, true);
+                self.dirty = true;
             }
         }
-        if let Some(n) = &self.layers.extras.gpa.note {
+        if let Some(n) = &self.extras.gpa.note {
             ui.label(small(n).color(p.text3));
         }
         let set = area_of(&o.vals);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(small("Reference").color(p.text2));
-            let g = &mut self.layers.extras.gpa;
+            let g = &mut self.extras.gpa;
             if ui.selectable_label(set.is_none() && !g.armed, small("Whole image")).clicked() {
                 g.armed = false;
                 g.drawing = None;
@@ -391,11 +391,11 @@ impl App {
     /// A drag on the image while Area is armed draws the reference area. True if it took the
     /// drag, so the image doesn't pan.
     pub(crate) fn gpa_reference_input(&mut self, ui: &egui::Ui, resp: &egui::Response, pane: &ImagePane) -> bool {
-        if !pane.main || !self.layers.extras.gpa.armed {
+        if !pane.main || !self.extras.gpa.armed {
             return false;
         }
         let Some(mut o) = self.gpa_open() else {
-            let g = &mut self.layers.extras.gpa;
+            let g = &mut self.extras.gpa;
             g.armed = false;
             g.drawing = None;
             return false;
@@ -406,19 +406,19 @@ impl App {
         };
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(q) = ui.input(|i| i.pointer.press_origin()).filter(|q| pane.rect.contains(*q)) {
-                self.layers.extras.gpa.drawing = Some((at(q), at(q)));
+                self.extras.gpa.drawing = Some((at(q), at(q)));
             }
         }
-        let Some((a, _)) = self.layers.extras.gpa.drawing else {
+        let Some((a, _)) = self.extras.gpa.drawing else {
             // Armed, not yet drawing: a press here is the start of the drag, not a pan.
             return resp.is_pointer_button_down_on();
         };
         if let Some(q) = resp.interact_pointer_pos() {
-            self.layers.extras.gpa.drawing = Some((a, at(q)));
+            self.extras.gpa.drawing = Some((a, at(q)));
         }
         let ended = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
         if ended {
-            let g = &mut self.layers.extras.gpa;
+            let g = &mut self.extras.gpa;
             if let Some((a, b)) = g.drawing.take() {
                 // At least a few pixels each way, or it was a click.
                 if (a[0] - b[0]).abs() >= 4.0 && (a[1] - b[1]).abs() >= 4.0 {
@@ -434,15 +434,15 @@ impl App {
     /// What Strain (GPA) draws over an image `w` by `h` pixels in the main area while it is the
     /// selected layer, in image pixels. The reference area set is kept for pictures; the one
     /// being drawn is not.
-    pub(crate) fn gpa_reference_marks(&self, w: usize, h: usize) -> Option<Marks> {
+    pub(crate) fn gpa_reference_marks(&self, env: &Around, w: usize, h: usize) -> Option<Marks> {
         let o = self.gpa_open()?;
         let (w, h) = (w as f64, h as f64);
-        let (corners, kept) = match (self.layers.extras.gpa.drawing, area_of(&o.vals)) {
+        let (corners, kept) = match (self.extras.gpa.drawing, area_of(&o.vals)) {
             (Some((a, b)), _) => ([a, b], false),
             (None, Some(r)) => ([[r[0] * w, r[1] * h], [r[2] * w, r[3] * h]], true),
             (None, None) => return None,
         };
-        let colour = crate::colours::contrast_colour(self.pic.disp.shown(Slot::Image));
+        let colour = crate::colours::contrast_colour(env.map);
         let mut out = Marks::default();
         out.add(kept, scene::shape(ShapeKind::Rect, &corners, colour, 1.4, false));
         // Its name, over the top-left corner.

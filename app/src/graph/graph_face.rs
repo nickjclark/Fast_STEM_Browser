@@ -14,7 +14,8 @@ use super::{OPEN, ORIGINAL};
 /// How far right and down a duplicate is put from the boxes it is a copy of.
 const DUPLICATE_STEP: f32 = 40.0;
 use crate::routing::ArrowsOn;
-use crate::App;
+use super::around::{Around, Event};
+use super::LayerPanel;
 
 /// The output of a box that clicking the box shows: the one the line it is on leaves by (the one a
 /// main input reads), else its first.
@@ -103,19 +104,19 @@ impl super::LayerPanel {
     }
 }
 
-impl App {
+impl LayerPanel {
     /// Draws the canvas for the image `k` on screen in `rect`, and makes what was done on it to
     /// the file's graph.
-    pub(crate) fn layer_graph(&mut self, ui: &mut egui::Ui, k: (u64, usize), rect: Rect) {
+    pub(crate) fn layer_graph(&mut self, env: &Around, ui: &mut egui::Ui, k: (u64, usize), rect: Rect) {
         let file = k.0;
-        let Some(src) = self.layers.source.clone() else { return };
-        let Some(a) = self.layers.asking(&src) else { return };
+        let Some(src) = self.source.clone() else { return };
+        let Some(a) = self.asking(&src) else { return };
         let shapes = a.shapes();
         self.lay_out(file, &shapes);
         // What is selected, and the output the picture shows.
-        let selection = self.layers.selection();
+        let selection = self.selection();
         let mut selected: Vec<BoxId> = selection.iter().filter(|id| **id != ORIGINAL).map(|id| BoxId(*id)).collect();
-        if self.layers.original_selected() && (a.starts_at_own() || a.start_apart) {
+        if self.original_selected() && (a.starts_at_own() || a.start_apart) {
             selected.extend(a.points.first().map(|o| o.node));
         }
         let shown = match selection.as_slice() {
@@ -124,60 +125,60 @@ impl App {
             _ => None,
         }
         .unwrap_or_else(|| a.lead().clone());
-        let also: Vec<BoxId> = self.layers.group().iter().map(|x| BoxId(*x)).filter(|b| !selected.contains(b)).collect();
-        let second = self.layers.second.clone();
-        let more = self.layers.more.clone();
+        let also: Vec<BoxId> = self.group().iter().map(|x| BoxId(*x)).filter(|b| !selected.contains(b)).collect();
+        let second = self.second.clone();
+        let more = self.more.clone();
         let name = src.path.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        self.layers.canvas_seen = super::frame_nr(ui.ctx());
+        self.canvas_seen = super::frame_nr(ui.ctx());
         // The small pictures the canvas wants: asked for again when they change.
-        let wanted = self.layers.small_wanted(&a);
-        if wanted != self.layers.small_seen {
-            self.layers.small_seen = wanted.clone();
-            self.layers.dirty = true;
+        let wanted = self.small_wanted(&a);
+        if wanted != self.small_seen {
+            self.small_seen = wanted.clone();
+            self.dirty = true;
         }
         let looks = self.box_looks(file, &src, &a, &wanted);
-        let map = self.pic.disp.shown(crate::picture::display::Slot::Image);
-        let mut canvas = std::mem::take(&mut self.layers.canvas);
+        let map = env.map;
+        let mut canvas = std::mem::take(&mut self.canvas);
         let out = {
-            let Some(r) = self.layers.recipes.get(&file) else {
-                self.layers.canvas = canvas;
+            let Some(r) = self.recipes.get(&file) else {
+                self.canvas = canvas;
                 return;
             };
             // A file box says how its scan is binned.
-            let bins = self.layers.scan_bins(&shapes);
+            let bins = self.scan_bins(&shapes);
             let summary = |id: BoxId| match bins.iter().find(|b| b.0 == id) {
                 Some((_, b)) => format!("binned {b} × {b}"),
                 None => self.box_summary(file, id, &shapes),
             };
-            let input = CanvasInput { pal: &self.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), more: &more, shown: Some(&shown), errors: &self.layers.errors, summary: &summary, looks: &looks, map, window: cfg!(target_os = "windows").then_some(self.layers.window_open) };
+            let input = CanvasInput { pal: &env.pal, file, file_name: &name, graph: r.graph(), shapes: &shapes, selected: &selected, also: &also, second: second.as_ref(), more: &more, shown: Some(&shown), errors: &self.errors, summary: &summary, looks: &looks, map, window: cfg!(target_os = "windows").then_some(self.window_open) };
             canvas.show(ui, &input, rect)
         };
-        self.layers.canvas = canvas;
-        self.arrow_area(rect, ArrowsOn::Canvas);
+        self.canvas = canvas;
+        self.ask_arrow_area(rect, ArrowsOn::Canvas);
         // The settings of the boxes opened out, as their rows in the list have them.
         for o in &out.opened {
             let mut cui = ui.new_child(egui::UiBuilder::new().layer_id(o.layer).max_rect(o.space).id_salt(("settings on box", file, o.id.0)).layout(egui::Layout::top_down(egui::Align::Min)));
             cui.set_clip_rect(o.clip.intersect(o.space));
-            if self.open_row(&mut cui, file, o.id.0, 0).is_some() {
+            if self.open_row(env, &mut cui, file, o.id.0, 0).is_some() {
                 let h = cui.min_rect().height() + 4.0;
-                if self.layers.canvas.note_height(file, o.id, h) {
+                if self.canvas.note_height(file, o.id, h) {
                     ui.ctx().request_repaint();
                 }
             }
         }
         if let Some(add) = out.add {
-            self.strip_menu(&add, &shapes);
+            self.strip_menu(env, &add, &shapes);
         }
-        self.canvas_menu(ui, k, &shapes);
+        self.canvas_menu(env, ui, k, &shapes);
         for event in out.events {
-            self.canvas_event(k, &shapes, event);
+            self.canvas_event(env, k, &shapes, event);
         }
     }
 
     /// What the canvas is told of each box's picture: its output and that output's name now, whether
     /// the box is being worked out, and whether it runs on Run and hasn't been.
     fn box_looks(&self, file: u64, src: &std::sync::Arc<super::asking::Source>, a: &super::asking::Asking, wanted: &[(OutRef, usize, u32)]) -> HashMap<BoxId, BoxLook> {
-        let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return HashMap::new() };
+        let Some(g) = self.recipes.get(&file).map(|r| r.graph()) else { return HashMap::new() };
         let picks: Vec<(BoxId, OutRef)> = g
             .nodes()
             .iter()
@@ -189,8 +190,8 @@ impl App {
             })
             .collect();
         let outs: Vec<OutRef> = picks.iter().map(|p| p.1.clone()).collect();
-        let names = self.layers.names_now(src, &outs);
-        let engine = &self.layers.engine;
+        let names = self.names_now(src, &outs);
+        let engine = &self.engine;
         let progress = engine.progress();
         picks
             .into_iter()
@@ -199,7 +200,7 @@ impl App {
                 let node = g.node(id);
                 let slow = node.is_some_and(|n| matches!(&n.what, What::Box(def) if def.runs(&n.v) == Runs::OnRun));
                 let status = engine.run_status(id);
-                let current = self.layers.canvas.name_of(&out) == Some(name);
+                let current = self.canvas.name_of(&out) == Some(name);
                 let working = if status.is_some_and(|s| s.running) { Some(0.0) } else if !current { progress } else { None };
                 (id, BoxLook { out, name, working, not_run: slow && status.is_none(), waiting: status.is_some_and(|s| s.queued) })
             })
@@ -208,7 +209,7 @@ impl App {
 
     /// A box's settings in a few words, for the tooltip of its title.
     pub(crate) fn box_summary(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> String {
-        let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return String::new() };
+        let Some(g) = self.recipes.get(&file).map(|r| r.graph()) else { return String::new() };
         let Some((node, What::Box(def))) = g.node(id).map(|n| (n, &n.what)) else { return String::new() };
         def.summary(&node.v, &feeds_of(g, shapes, id, def))
     }
@@ -216,19 +217,19 @@ impl App {
     /// Lays the boxes out when nobody has placed one by hand, and what they were laid out for has
     /// changed: the graph, how much of each box is drawn, or what the file's outputs are.
     fn lay_out(&mut self, file: u64, shapes: &[(OutRef, OutputDef, Shape)]) {
-        let Some(r) = self.layers.recipes.get(&file).filter(|r| !r.arranged()) else { return };
+        let Some(r) = self.recipes.get(&file).filter(|r| !r.arranged()) else { return };
         let key = (r.stamp(), r.graph().nodes().iter().map(|n| n.size as usize).sum::<usize>(), shapes.len());
-        if self.layers.canvas.laid_for(file, key) {
+        if self.canvas.laid_for(file, key) {
             self.tidy(file, shapes);
         }
     }
 
     /// Tidy: the boxes in columns, each right of what feeds it.
     fn tidy(&mut self, file: u64, shapes: &[(OutRef, OutputDef, Shape)]) {
-        let Some(r) = self.layers.recipes.get(&file) else { return };
+        let Some(r) = self.recipes.get(&file) else { return };
         let counts = port_counts(r.graph(), shapes);
-        let heights = self.layers.canvas.heights(file);
-        self.layers.tidy_boxes(file, &|n| {
+        let heights = self.canvas.heights(file);
+        self.tidy_boxes(file, &|n| {
             let (inputs, outputs) = counts.get(&n.id).copied().unwrap_or((0, 0));
             let mut size = box_size(n.size.min(1), inputs, outputs);
             if n.size == OPEN {
@@ -239,52 +240,52 @@ impl App {
     }
 
     /// Makes what was done on the canvas to the file's graph.
-    fn canvas_event(&mut self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], event: CanvasEvent) {
+    fn canvas_event(&mut self, env: &Around, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], event: CanvasEvent) {
         let file = k.0;
         // A change to the wires or the boxes leaves the boxes where they are.
         if matches!(event, CanvasEvent::Connect { .. } | CanvasEvent::Disconnect(..) | CanvasEvent::DisconnectOutput(_) | CanvasEvent::Reorder(..) | CanvasEvent::PutOn(..) | CanvasEvent::Delete(_) | CanvasEvent::Paste(_) | CanvasEvent::Duplicate) {
-            if let Some(r) = self.layers.recipes.get_mut(&file) {
+            if let Some(r) = self.recipes.get_mut(&file) {
                 r.keep_arranged();
             }
         }
         match event {
             CanvasEvent::Box(id) => {
-                self.layers.unpick();
+                self.unpick();
                 let out = self.box_output(k, shapes, id);
                 self.look_at_output(file, out);
             }
             CanvasEvent::SecondBox(id) => {
                 if let Some(out) = self.box_output(k, shapes, id) {
-                    self.layers.pick_second(out);
+                    self.pick_second(out);
                 }
             }
-            CanvasEvent::SecondOutput(out) => self.layers.pick_second(out),
-            CanvasEvent::AddCompare => self.layers.add_compare(k),
+            CanvasEvent::SecondOutput(out) => self.pick_second(out),
+            CanvasEvent::AddCompare => self.add_compare(k),
             CanvasEvent::FindFile(id) => {
-                let is_file = self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).is_some_and(|n| matches!(n.what, What::File(_)));
+                let is_file = self.recipes.get(&file).and_then(|r| r.graph().node(id)).is_some_and(|n| matches!(n.what, What::File(_)));
                 if is_file {
-                    let ctx = self.ctx.clone();
-                    self.layers.find_file_from_dialog(&ctx, file, id);
+                    let ctx = env.ctx.clone();
+                    self.find_file_from_dialog(&ctx, file, id);
                 } else {
-                    self.n2v.boxes.ask_for_file(file, id.0);
+                    self.tell(Event::N2v(crate::n2v::n2v_box::Ask::Load, file, id.0));
                 }
             }
             CanvasEvent::Output(out) => {
-                self.layers.unpick();
-                let g = self.layers.recipes.get(&file).map(|r| r.graph());
-                match g.and_then(|g| channel_clicked(g, self.layers.channel_keys(file), &out)) {
+                self.unpick();
+                let g = self.recipes.get(&file).map(|r| r.graph());
+                match g.and_then(|g| channel_clicked(g, self.channel_keys(file), &out)) {
                     // A channel of the file's box: the same as picking it in the channel picker.
                     Some(ch) => {
-                        self.set_channel(ch);
-                        self.layers.dirty = true;
+                        self.tell(Event::SetChannel(ch));
+                        self.dirty = true;
                     }
                     None => self.look_at_output(file, Some(out)),
                 }
             }
-            CanvasEvent::Moved(id, pos) => self.layers.move_box(file, id.0, pos),
-            CanvasEvent::MovedAll(to) => self.layers.move_boxes(file, &to.iter().map(|(id, pos)| (id.0, *pos)).collect::<Vec<_>>()),
+            CanvasEvent::Moved(id, pos) => self.move_box(file, id.0, pos),
+            CanvasEvent::MovedAll(to) => self.move_boxes(file, &to.iter().map(|(id, pos)| (id.0, *pos)).collect::<Vec<_>>()),
             CanvasEvent::AddBox(id) => {
-                let mut all = self.layers.boxes_selected();
+                let mut all = self.boxes_selected();
                 let added = match all.iter().position(|b| *b == id) {
                     Some(i) => {
                         all.remove(i);
@@ -299,57 +300,57 @@ impl App {
                 self.select_together(k, shapes, all, lead);
             }
             CanvasEvent::Boxes(all) => {
-                let is_file = |b: &BoxId| self.layers.recipes.get(&file).and_then(|r| r.graph().node(*b)).is_some_and(|n| matches!(n.what, What::File(_)));
+                let is_file = |b: &BoxId| self.recipes.get(&file).and_then(|r| r.graph().node(*b)).is_some_and(|n| matches!(n.what, What::File(_)));
                 let lead = all.iter().rev().find(|b| !is_file(b)).or(all.last()).copied();
                 self.select_together(k, shapes, all, lead);
             }
             CanvasEvent::Copy => {
-                let ids = self.layers.boxes_selected();
-                self.layers.copy_boxes(file, &ids);
+                let ids = self.boxes_selected();
+                self.copy_boxes(file, &ids);
             }
             CanvasEvent::Paste(at) => {
-                if let Some(clip) = self.layers.clip.clone() {
+                if let Some(clip) = self.clip.clone() {
                     let at = at.unwrap_or_else(|| [clip.corner()[0] + DUPLICATE_STEP, clip.corner()[1] + DUPLICATE_STEP]);
-                    self.paste_boxes(file, &clip, at);
+                    self.paste_and_show(file, &clip, at);
                 }
             }
             CanvasEvent::Duplicate => {
-                let ids = self.layers.boxes_selected();
-                if let Some(clip) = self.layers.recipes.get(&file).map(|r| r.graph().copy_of(&ids)).filter(|c| !c.is_empty()) {
+                let ids = self.boxes_selected();
+                if let Some(clip) = self.recipes.get(&file).map(|r| r.graph().copy_of(&ids)).filter(|c| !c.is_empty()) {
                     let corner = clip.corner();
-                    self.paste_boxes(file, &clip, [corner[0] + DUPLICATE_STEP, corner[1] + DUPLICATE_STEP]);
+                    self.paste_and_show(file, &clip, [corner[0] + DUPLICATE_STEP, corner[1] + DUPLICATE_STEP]);
                 }
             }
-            CanvasEvent::Size(id, size) => self.layers.set_box_size(file, id.0, size),
+            CanvasEvent::Size(id, size) => self.set_box_size(file, id.0, size),
             // Boxes the user has placed stay in their columns; boxes the window placed are laid out again.
             CanvasEvent::Grew(id, by) => {
-                if self.layers.arranged(file) {
-                    self.layers.shift_below(file, id.0, by);
+                if self.arranged(file) {
+                    self.shift_below(file, id.0, by);
                 } else {
                     self.tidy(file, shapes);
                 }
             }
             CanvasEvent::Switch(id, on) => {
-                self.layers.switch_box(file, id.0, on);
-                self.layers.dirty = true;
+                self.switch_box(file, id.0, on);
+                self.dirty = true;
             }
             CanvasEvent::Delete(id) => {
-                self.layers.unpick_node(id.0);
-                self.layers.remove_box(file, id.0);
-                let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id.0).collect();
-                self.layers.set_selection(left);
-                self.layers.dirty = true;
+                self.unpick_node(id.0);
+                self.remove_box(file, id.0);
+                let left: Vec<u64> = self.selection().into_iter().filter(|x| *x != id.0).collect();
+                self.set_selection(left);
+                self.dirty = true;
             }
             CanvasEvent::Window => {
-                if self.layers.window_open {
-                    self.dock_canvas();
+                if self.window_open {
+                    self.tell(Event::DockCanvas);
                 } else {
-                    self.apply_layout(crate::layout::Layout::GraphWindow);
+                    self.tell(Event::CanvasWindow);
                 }
             }
             CanvasEvent::Tidy => {
                 self.tidy(file, shapes);
-                self.layers.canvas.fit(file);
+                self.canvas.fit(file);
             }
             CanvasEvent::Connect { from, kind, to, was } => {
                 let before = self.feeds_before(file, to.node, shapes);
@@ -368,7 +369,7 @@ impl App {
                 let before = self.feeds_before(file, id, shapes);
                 self.edit_wires(file, |g| drop(g.put_on(to, place, id)));
                 self.fit_first_wire(file, id, before, shapes);
-                let shows = self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).and_then(|n| match &n.what {
+                let shows = self.recipes.get(&file).and_then(|r| r.graph().node(id)).and_then(|n| match &n.what {
                     What::Box(def) => Some(OutRef { node: id, output: def.leaves_by(&n.v) }),
                     What::File(_) => None,
                 });
@@ -383,9 +384,9 @@ impl App {
     /// These boxes are selected together, the picture on `lead`, the one clicked last. One alone is
     /// a plain click on it, none leave nothing selected.
     fn select_together(&mut self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], all: Vec<BoxId>, lead: Option<BoxId>) {
-        self.layers.unpick();
+        self.unpick();
         match (all.as_slice(), lead) {
-            ([], _) | (_, None) => self.layers.deselect(),
+            ([], _) | (_, None) => self.deselect(),
             ([one], _) => {
                 let out = self.box_output(k, shapes, *one);
                 self.look_at_output(k.0, out);
@@ -393,41 +394,41 @@ impl App {
             (_, Some(lead)) => {
                 let out = self.box_output(k, shapes, lead);
                 self.look_at_output(k.0, out);
-                self.layers.set_group(all.iter().map(|b| b.0).collect());
+                self.set_group(all.iter().map(|b| b.0).collect());
             }
         }
     }
 
     /// Pastes boxes in the file's graph with their top left at `at`, selects them (the picture on
     /// the last) and works the file out again.
-    fn paste_boxes(&mut self, file: u64, clip: &fsb_engine::graph::Clip, at: [f32; 2]) {
-        let made = self.layers.paste_boxes(file, clip, at);
-        let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return };
+    fn paste_and_show(&mut self, file: u64, clip: &fsb_engine::graph::Clip, at: [f32; 2]) {
+        let made = self.paste_boxes(file, clip, at);
+        let Some(g) = self.recipes.get(&file).map(|r| r.graph()) else { return };
         let Some(lead) = made.last().and_then(|id| g.node(*id).map(|n| (id, n))).and_then(|(id, n)| match &n.what {
             What::Box(def) => Some(OutRef { node: *id, output: def.leaves_by(&n.v) }),
             What::File(_) => None,
         }) else {
             return;
         };
-        self.layers.unpick();
+        self.unpick();
         self.look_at_output(file, Some(lead));
-        self.layers.set_group(made.iter().map(|b| b.0).collect());
+        self.set_group(made.iter().map(|b| b.0).collect());
     }
 
     /// The output a click on a box shows: its file's channel on screen, or the output its line
     /// leaves by.
     fn box_output(&self, k: (u64, usize), shapes: &[(OutRef, OutputDef, Shape)], id: BoxId) -> Option<OutRef> {
         let file = k.0;
-        match self.layers.recipes.get(&file).and_then(|r| r.graph().node(id)).map(|n| matches!(n.what, What::File(_))) {
-            Some(true) => self.layers.channel_out(k),
-            Some(false) => self.layers.recipes.get(&file).and_then(|r| leaves_by(r.graph(), shapes, id)),
+        match self.recipes.get(&file).and_then(|r| r.graph().node(id)).map(|n| matches!(n.what, What::File(_))) {
+            Some(true) => self.channel_out(k),
+            Some(false) => self.recipes.get(&file).and_then(|r| leaves_by(r.graph(), shapes, id)),
             None => None,
         }
     }
 
     /// What is wired into each input of a box before a change, if it has no wire at all.
     fn feeds_before(&self, file: u64, id: BoxId, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<Vec<Vec<Feed>>> {
-        let g = self.layers.recipes.get(&file)?.graph();
+        let g = self.recipes.get(&file)?.graph();
         let Some(What::Box(def)) = g.node(id).map(|n| &n.what) else { return None };
         Some(feeds_of(g, shapes, id, def)).filter(|f| f.iter().all(|w| w.is_empty()))
     }
@@ -436,29 +437,29 @@ impl App {
     /// loose, gets the defaults for what is wired in ([`settings_on_first_wire`]).
     fn fit_first_wire(&mut self, file: u64, id: BoxId, before: Option<Vec<Vec<Feed>>>, shapes: &[(OutRef, OutputDef, Shape)]) {
         let Some(was) = before else { return };
-        let Some(g) = self.layers.recipes.get(&file).map(|r| r.graph()) else { return };
+        let Some(g) = self.recipes.get(&file).map(|r| r.graph()) else { return };
         let Some((node, What::Box(def))) = g.node(id).map(|n| (n, &n.what)) else { return };
         let now = feeds_of(g, shapes, id, def);
         if let Some(fitted) = settings_on_first_wire(def.as_ref(), &node.v, &was, &now) {
-            self.layers.set_box(file, id.0, fitted);
-            self.layers.dirty = true;
+            self.set_box(file, id.0, fitted);
+            self.dirty = true;
         }
     }
 
     /// Makes a change to the wires of the file's graph: the channels' ends settle where their
     /// branches now end, and the filters are worked out again.
     fn edit_wires(&mut self, file: u64, change: impl FnOnce(&mut Graph)) {
-        let Some(r) = self.layers.recipes.get_mut(&file) else { return };
+        let Some(r) = self.recipes.get_mut(&file) else { return };
         r.edit(change);
         r.settle_ends();
-        self.layers.dirty = true;
+        self.dirty = true;
     }
 
     /// The picture shows what `out` leads to, and its box is selected.
     fn look_at_output(&mut self, file: u64, out: Option<OutRef>) {
         let Some(out) = out else { return };
-        self.layers.look_at(file, Some(out));
-        self.layers.dirty = true;
+        self.look_at(file, Some(out));
+        self.dirty = true;
     }
 }
 

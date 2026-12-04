@@ -25,8 +25,8 @@ use crate::graph::filter_ui::FilterUi;
 use crate::colours::contrast_colours;
 use crate::graph::rows::OpenLayer;
 use crate::graph::Touched;
-use crate::App;
-use crate::picture::display::Slot;
+use crate::graph::LayerPanel;
+use crate::graph::around::{Around, Event};
 use crate::picture::fft_pane::{FftView, unit_of};
 use crate::tools::overlays::scene::{self, Mark, Marks, Pen, Radius};
 use crate::tools::overlays::shapes::{ShapeKind, outline_colour};
@@ -131,7 +131,7 @@ fn radii(list: &[Object], vals: &[Value], info: &ImageInfo) -> Vec<f64> {
 }
 
 /// A moiré basis that can be a lattice: two vectors of some length, not along one line. Set
-/// aside with the moiré (see [`App::bragg_moire_set_aside`]).
+/// aside with the moiré (see [`LayerPanel::bragg_moire_set_aside`]).
 #[allow(dead_code)]
 fn moire_usable(mg: [[f64; 2]; 2]) -> bool {
     let cross = mg[0][0] * mg[1][1] - mg[0][1] * mg[1][0];
@@ -258,15 +258,15 @@ fn twist_and_mismatch(a: &Object, b: &Object) -> (f64, f64) {
 pub(crate) const FILTER_UI: FilterUi = FilterUi {
     id: "bragg",
     edit: Some("Edit circles"),
-    every_frame: Some(App::bragg_follow),
-    step: Some(App::bragg_step),
-    rows: Some(App::bragg_rows),
-    fft_input: Some(App::bragg_input_fft),
-    fft_marks: Some(App::bragg_marks),
+    every_frame: Some(LayerPanel::bragg_follow),
+    step: Some(LayerPanel::bragg_step),
+    rows: Some(LayerPanel::bragg_rows),
+    fft_input: Some(LayerPanel::bragg_input_fft),
+    fft_marks: Some(LayerPanel::bragg_marks),
     ..FilterUi::NONE
 };
 
-impl App {
+impl LayerPanel {
     /// The selected layer, if it is Bragg filtering.
     fn bragg_open(&self) -> Option<OpenLayer> {
         self.open_layer().filter(|o| o.filter.id() == "bragg")
@@ -276,14 +276,14 @@ impl App {
     /// dragged is given up.
     fn bragg_follow(&mut self) {
         let owner = self.bragg_open().map(|o| (o.id, o.k));
-        self.layers.extras.bragg.follow(owner);
+        self.extras.bragg.follow(owner);
     }
 
     /// Each frame: keep the FFT used for snapping up to date, and place clicks that were waiting
     /// for it.
     pub(crate) fn bragg_step(&mut self, ctx: &egui::Context, input: Option<&Plane>) {
-        self.layers.extras.bragg.took_right = false;
-        let b = &mut self.layers.extras.bragg;
+        self.extras.bragg.took_right = false;
+        let b = &mut self.extras.bragg;
         match b.fft.keep_up(ctx, input, "bragg fft") {
             Some(MapState::Ready) => {
                 let clicks = std::mem::take(&mut b.pending);
@@ -300,12 +300,12 @@ impl App {
     /// Put down what the tool places, at the spot nearest `at` (within `rho` spot half-widths).
     fn bragg_place(&mut self, at: [f64; 2], rho: f64, tool: Tool) {
         let Some(mut o) = self.bragg_open() else { return };
-        let Some(map) = self.layers.extras.bragg.fft.get() else {
-            self.layers.extras.bragg.pending.push((at, rho, tool));
+        let Some(map) = self.extras.bragg.fft.get() else {
+            self.extras.bragg.pending.push((at, rho, tool));
             return;
         };
         let Some(p) = map.snap(at, rho, fft_spots::CLICK_RATIO) else { return };
-        let b = &mut self.layers.extras.bragg;
+        let b = &mut self.extras.bragg;
         b.note = None;
         let added = match tool {
             // Drawn by dragging, or point by point, instead.
@@ -346,7 +346,7 @@ impl App {
 
     /// Refit lattice `i` to the FFT from its current basis, up to its order.
     fn bragg_fit(&mut self, o: &mut OpenLayer, i: usize) -> bool {
-        let Some(map) = self.layers.extras.bragg.fft.get() else { return false };
+        let Some(map) = self.extras.bragg.fft.get() else { return false };
         let mut list = bragg::objects(&o.vals[OBJECTS]);
         let Some(obj) = list.get_mut(i) else { return false };
         let Shape::Lattice(kind) = obj.shape else { return false };
@@ -354,12 +354,12 @@ impl App {
         match fitted(&map, &seed, obj.order) {
             Ok(g) => {
                 obj.g = g;
-                self.layers.extras.bragg.note = None;
+                self.extras.bragg.note = None;
                 store(&mut o.vals, &list);
                 true
             }
             Err(e) => {
-                self.layers.extras.bragg.note = Some(e);
+                self.extras.bragg.note = Some(e);
                 false
             }
         }
@@ -367,18 +367,18 @@ impl App {
 
     /// A press, drag, click or right-click on the FFT of the Bragg layer's input. True if it was
     /// used, so that the FFT doesn't pan or take a mark.
-    fn bragg_input_fft(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
+    fn bragg_input_fft(&mut self, _env: &Around, ui: &egui::Ui, resp: &egui::Response, rect: Rect, m: &FftImage, v: &FftView) -> bool {
         let Some(mut o) = self.bragg_open() else { return false };
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let list = bragg::objects(&o.vals[OBJECTS]);
         let r_freq = radii(&list, &o.vals, &o.info);
         let press = ui.input(|i| i.pointer.press_origin());
-        let tool = self.layers.extras.bragg.tool;
+        let tool = self.extras.bragg.tool;
         if resp.drag_started_by(egui::PointerButton::Primary) {
             let inside = press.filter(|q| rect.contains(*q));
             if let Some((h, q)) = inside.and_then(|q| hit(&list, &f, &r_freq, q).map(|h| (h, q))) {
                 let shape = list[h.obj].shape;
-                self.layers.extras.bragg.grab = Some(if h.rim && shape == Shape::Box {
+                self.extras.bragg.grab = Some(if h.rim && shape == Shape::Box {
                     Grab::Edge { obj: h.obj, centre: h.at, edges: box_edges(&list[h.obj], &f, h.at, q) }
                 } else if h.rim {
                     Grab::Rim { obj: h.obj, centre: h.at }
@@ -389,26 +389,26 @@ impl App {
                 });
             } else if let Some(q) = inside.filter(|_| tool == Tool::Box) {
                 let a = f.at(q);
-                self.layers.extras.bragg.drawing = Some((a, a));
+                self.extras.bragg.drawing = Some((a, a));
             }
         }
-        if let Some((a, _)) = self.layers.extras.bragg.drawing {
+        if let Some((a, _)) = self.extras.bragg.drawing {
             let ended = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
             if let Some(q) = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.hover_pos())) {
-                self.layers.extras.bragg.drawing = Some((a, f.at(q)));
+                self.extras.bragg.drawing = Some((a, f.at(q)));
             }
-            if ended && let Some((a, b)) = self.layers.extras.bragg.drawing.take() {
+            if ended && let Some((a, b)) = self.extras.bragg.drawing.take() {
                 // At least a bin of the FFT each way.
                 let (bx, by) = (1.0 / o.info.w.max(1) as f64, 1.0 / o.info.h.max(1) as f64);
                 if (a[0] - b[0]).abs() >= bx && (a[1] - b[1]).abs() >= by {
                     with_added(&mut o.vals, Object::boxed(a, b, true));
-                    self.layers.extras.bragg.tool = Tool::Spot;
+                    self.extras.bragg.tool = Tool::Spot;
                     self.apply_settings(&o, Touched::SET);
                 }
             }
             return true;
         }
-        if let Some(g) = self.layers.extras.bragg.grab {
+        if let Some(g) = self.extras.bragg.grab {
             let ended = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
             if let Some(q) = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.hover_pos())) {
                 let to = f.at(q);
@@ -452,15 +452,15 @@ impl App {
                 self.apply_settings(&o, Touched { changed: true, dragging: !ended, released: ended });
             }
             if ended {
-                self.layers.extras.bragg.grab = None;
+                self.extras.bragg.grab = None;
             }
             return true;
         }
         if resp.secondary_clicked() {
             // A polygon being placed: given up.
-            if !self.layers.extras.bragg.poly.is_empty() {
-                self.layers.extras.bragg.poly.clear();
-                self.layers.extras.bragg.took_right = true;
+            if !self.extras.bragg.poly.is_empty() {
+                self.extras.bragg.poly.clear();
+                self.extras.bragg.took_right = true;
                 return true;
             }
             if let Some(h) = resp.interact_pointer_pos().and_then(|q| hit(&list, &f, &r_freq, q)) {
@@ -473,14 +473,14 @@ impl App {
                 }
                 store(&mut o.vals, &list);
                 self.apply_settings(&o, Touched::SET);
-                self.layers.extras.bragg.took_right = true;
+                self.extras.bragg.took_right = true;
                 return true;
             }
             return false;
         }
         if resp.clicked() && tool == Tool::Polygon {
             let Some(q) = resp.interact_pointer_pos() else { return true };
-            let b = &mut self.layers.extras.bragg;
+            let b = &mut self.extras.bragg;
             let close = resp.double_clicked() || closes_polygon(&b.poly, &f, q);
             if !close {
                 b.poly.push(f.at(q));
@@ -489,7 +489,7 @@ impl App {
                 let pts = std::mem::take(&mut b.poly);
                 if let Some(obj) = Object::polygon(pts, true) {
                     with_added(&mut o.vals, obj);
-                    self.layers.extras.bragg.tool = Tool::Spot;
+                    self.extras.bragg.tool = Tool::Spot;
                     self.apply_settings(&o, Touched::SET);
                 }
             }
@@ -504,7 +504,7 @@ impl App {
             if tool == Tool::Box {
                 return true;
             }
-            let rho = fft_spots::reach(self.layers.extras.bragg.fft.get().as_deref(), &f);
+            let rho = fft_spots::reach(self.extras.bragg.fft.get().as_deref(), &f);
             self.bragg_place(f.at(q), rho, tool);
             return true;
         }
@@ -516,12 +516,12 @@ impl App {
     /// What Bragg draws over an FFT in the pane `rect`, in cycles per image pixel, while it is
     /// the selected layer. Kept for pictures: the apertures switched on.
     /// `pointer` is where the pointer is over the pane.
-    fn bragg_marks(&self, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
+    fn bragg_marks(&self, env: &Around, rect: Rect, m: &FftImage, v: &FftView, pointer: Option<Pos2>) -> Option<Marks> {
         let o = self.bragg_open()?;
         let mut out = Marks::default();
         let f = Frame { rect, view: v, unit: unit_of(m) };
         let list = bragg::objects(&o.vals[OBJECTS]);
-        let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
+        let colours = contrast_colours(env.map_fft, list.len() + 1);
         let rs_all = radii(&list, &o.vals, &o.info);
         let soft = o.vals.get(bragg::SOFT).map_or(0.5, |s| s.num());
         let centre = |at: [f64; 2], c: Color32| Mark::Cross { at, arm: 4.0, diagonal: false, pen: Pen::plain(1.0, c) };
@@ -557,11 +557,11 @@ impl App {
         }
         let white = |width: f32| Pen::plain(width, Color32::WHITE);
         // Rectangle: its first spot, waiting for the second.
-        if let Some(a) = self.layers.extras.bragg.first {
+        if let Some(a) = self.extras.bragg.first {
             out.live(Mark::Circle { centre: a, radius: Radius::Points(6.0), pen: white(1.4) });
         }
         // Box: the one being drawn, and its mirror.
-        if let Some((a, b)) = self.layers.extras.bragg.drawing {
+        if let Some((a, b)) = self.extras.bragg.drawing {
             for s in [1.0, -1.0] {
                 let (a, b) = ([s * a[0], s * a[1]], [s * b[0], s * b[1]]);
                 out.add(false, scene::shape(ShapeKind::Rect, &[a, b], Color32::WHITE, 1.4, false));
@@ -569,7 +569,7 @@ impl App {
         }
         // Polygon: the points so far and the pointer, and the mirror; the first point ringed once
         // a click on it would close the polygon.
-        let poly = &self.layers.extras.bragg.poly;
+        let poly = &self.extras.bragg.poly;
         if !poly.is_empty() {
             for s in [1.0, -1.0] {
                 let mut pts: Vec<[f64; 2]> = poly.iter().map(|q| [s * q[0], s * q[1]]).collect();
@@ -591,7 +591,7 @@ impl App {
                 let (d, ang) = spacing_and_angle(h.at);
                 Some(fft_spots::spacing_label(h.at, d, ang, &o.info))
             }
-            None => self.layers.extras.bragg.fft.get().and_then(|map| {
+            None => self.extras.bragg.fft.get().and_then(|map| {
                 let p = fft_spots::snap_under(&map, &f, q)?;
                 out.live(Mark::Circle { centre: p.freq, radius: Radius::Points(((r * f.per_freq()) as f32).max(4.0)), pen: white(1.0) });
                 Some(fft_spots::spacing_label(p.freq, p.d, p.angle_deg, &o.info))
@@ -605,16 +605,16 @@ impl App {
 
     /// The settings bar: shortcuts that set the switches, one row per object and one for the
     /// rest, then the tools. Returns true if the settings changed.
-    pub(crate) fn bragg_rows(&mut self, ui: &mut egui::Ui, o: &mut OpenLayer) -> bool {
-        let p = self.pal;
+    pub(crate) fn bragg_rows(&mut self, env: &Around, ui: &mut egui::Ui, o: &mut OpenLayer) -> bool {
+        let p = env.pal;
         let mut list = bragg::objects(&o.vals[OBJECTS]);
         let mut rest = bragg::rest_on(&o.vals[OBJECTS]);
-        let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
+        let colours = contrast_colours(env.map_fft, list.len() + 1);
         let (mut edited, mut remove, mut fit) = (false, None, None);
         let mut fit_all = false;
         let small = |t: String| RichText::new(t).size(12.0);
         // Off with lattices: carried from the last image, waiting for Fit on this one's spots.
-        let off = self.layers.row(o.k, o.id).is_some_and(|l| !l.on);
+        let off = self.row(o.k, o.id).is_some_and(|l| !l.on);
         let fit_button = |t: &str| if off { egui::Button::new(small(t.into()).color(egui::Color32::WHITE)).fill(p.accent) } else { egui::Button::new(small(t.into())) };
         // Which lattice each object is, counting from 1.
         let mut n = 0;
@@ -734,25 +734,25 @@ impl App {
         edited |= fitted_now;
         // Fitted on this image: the filter goes on.
         if fitted_now && off {
-            if self.layers.row(o.k, o.id).is_some() {
-                self.layers.switch_row(o.k, o.id, true);
-                self.layers.dirty = true;
+            if self.row(o.k, o.id).is_some() {
+                self.switch_row(o.k, o.id, true);
+                self.dirty = true;
             }
         }
-        if let Some(n) = &self.layers.extras.bragg.note {
+        if let Some(n) = &self.extras.bragg.note {
             ui.label(small(n.clone()).color(p.text3));
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             for t in Tool::ALL {
-                let on = self.layers.extras.bragg.tool == t;
+                let on = self.extras.bragg.tool == t;
                 let r = ui.selectable_label(on, small(t.name().into()));
-                self.layers.note_rect(format_args!("bragg_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
+                self.note_rect(format_args!("bragg_{}", t.name().trim_start_matches("+ ").to_lowercase()), r.rect);
                 if r.clicked() {
-                    self.layers.extras.bragg.tool = t;
-                    self.layers.extras.bragg.first = None;
-                    self.layers.extras.bragg.drawing = None;
-                    self.layers.extras.bragg.poly.clear();
+                    self.extras.bragg.tool = t;
+                    self.extras.bragg.first = None;
+                    self.extras.bragg.drawing = None;
+                    self.extras.bragg.poly.clear();
                 }
             }
             ui.separator();
@@ -776,7 +776,7 @@ impl App {
                 }).collect();
                 let (s1, s2) = (format!("spacing 1 ({unit})"), format!("spacing 2 ({unit})"));
                 let text = crate::out::csv_out::csv(&["number", "shape", &s1, "direction 1 (degrees)", &s2, "direction 2 (degrees)", "order", "on or off", "spots left out (h k)"], &rows);
-                self.save_csv("lattices", text);
+                self.tell(Event::SaveCsv("lattices", text));
             }
             if ui.add_enabled(!list.is_empty(), egui::Button::new(small("Clear".into()))).clicked() {
                 o.vals[OBJECTS] = Value::Weights(vec![]);
@@ -791,9 +791,9 @@ impl App {
     /// between them, the difference in spacing, their moiré period and direction, and + Moiré,
     /// which added the moiré as a lattice of its own. Returns true if the settings changed.
     #[allow(dead_code)]
-    fn bragg_moire_set_aside(&self, ui: &mut egui::Ui, o: &mut OpenLayer, out: &mut Marks) -> bool {
+    fn bragg_moire_set_aside(&self, env: &Around, ui: &mut egui::Ui, o: &mut OpenLayer, out: &mut Marks) -> bool {
         let mut list = bragg::objects(&o.vals[OBJECTS]);
-        let colours = contrast_colours(self.pic.disp.shown(Slot::Fft), list.len() + 1);
+        let colours = contrast_colours(env.map_fft, list.len() + 1);
         let lattices: Vec<Object> = list.iter().filter(|x| matches!(x.shape, Shape::Lattice(_))).cloned().collect();
         let [a, b, ..] = lattices.as_slice() else { return false };
         let mg = moire(a.g, b.g);
@@ -811,7 +811,7 @@ impl App {
         let (d, ang) = spacing_and_angle(mg[0]);
         let mut edited = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Twist {twist:.2}°  ·  mismatch {mismatch:+.2} %  ·  moiré {}  {ang:.1}°", spacing_text(d, &o.info))).size(12.0).color(self.pal.text2));
+            ui.label(RichText::new(format!("Twist {twist:.2}°  ·  mismatch {mismatch:+.2} %  ·  moiré {}  {ang:.1}°", spacing_text(d, &o.info))).size(12.0).color(env.pal.text2));
             if ui.add_enabled(moire_usable(mg), egui::Button::new(RichText::new("+ Moiré").size(12.0))).clicked() {
                 list.push(Object { id: bragg::next_id(&list), ..Object::lattice(kind_of_pair(mg[0], mg[1]), mg, 1, true) });
                 store(&mut o.vals, &list);
@@ -824,13 +824,13 @@ impl App {
     /// A second Bragg layer just above this one, with every switch flipped: the other half of a
     /// split.
     fn bragg_duplicate(&mut self, o: &OpenLayer) {
-        let Some(i) = self.layers.rows(o.k).iter().position(|l| l.id == o.id) else { return };
+        let Some(i) = self.rows(o.k).iter().position(|l| l.id == o.id) else { return };
         let mut copy = fsb_engine::filters::Layer::new(o.filter.clone(), &o.info);
         copy.params = o.vals.clone();
         copy.params[OBJECTS] = bragg::flipped(&o.vals[OBJECTS]);
-        let id = self.layers.insert_row(o.k, copy, i + 1);
-        self.layers.set_selection(vec![id]);
-        self.layers.dirty = true;
+        let id = self.insert_row(o.k, copy, i + 1);
+        self.set_selection(vec![id]);
+        self.dirty = true;
     }
 }
 
