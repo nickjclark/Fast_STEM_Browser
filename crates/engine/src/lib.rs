@@ -19,7 +19,6 @@ pub fn tune_memory() {
     }
 }
 
-pub mod align;
 pub mod columns;
 pub mod contrast;
 pub mod export;
