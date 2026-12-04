@@ -178,13 +178,13 @@ impl LayerPanel {
         let (first, second) = self.pair_in(&a)?;
         // Three or four: they are shown together, or one at a time.
         if !self.more_in(&a).is_empty() {
-            return Some(vec![ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Blink]);
+            return Some(vec![ViewMode::SplitImage, ViewMode::SplitFft]);
         }
         let mut modes = vec![ViewMode::Before, ViewMode::After];
         if a.same_size(&first, &second) {
             modes.push(ViewMode::Residual);
         }
-        modes.extend([ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink]);
+        modes.extend([ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider]);
         Some(modes)
     }
 

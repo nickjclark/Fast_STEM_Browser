@@ -625,7 +625,7 @@ fn probe_of(a: &App) -> Option<(OutRef, OutRef)> {
 
 /// Two boxes compared: Ctrl+click a second box and the picture is split between the two results;
 /// a third and a fourth join them, up to four side by side, and the second again goes back to one; a Compare box shows
-/// what is wired into it; the Divider and Blink are views of any comparison.
+/// what is wired into it; the Divider is a view of any comparison.
 fn compared_boxes() -> Vec<Act> {
     use crate::picture::compare::ViewMode;
     vec![
@@ -639,22 +639,16 @@ fn compared_boxes() -> Vec<Act> {
         Check("Ctrl+click a second box compares the two results, the first on the left", |a, _| probe_of(a) == Some((OutRef::new(find(a, "gauss").unwrap_or(BoxId(0)), FilterBox::RESULT), OutRef::new(find(a, "median").unwrap_or(BoxId(0)), FilterBox::RESULT)))),
         Check("and the picture is split", |a, _| a.pic.cmp.mode == ViewMode::SplitImage && a.pic.drawn.iter().filter(|d| d.2).count() >= 2),
         Check("and the first box is still the selected one", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0)),
-        Check("the bar offers the two boxes, Difference, the splits, Divider and Blink", |a, _| a.layers.view_modes() == vec![ViewMode::Before, ViewMode::After, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink] && a.layers.view_name(ViewMode::Residual) == "Difference" && a.layers.view_name(ViewMode::After).to_lowercase().contains("median") && places::get("view_Before").is_some() && places::get("view_Blink").is_some()),
+        Check("the bar offers the two boxes, Difference, the splits and Divider", |a, _| a.layers.view_modes() == vec![ViewMode::Before, ViewMode::After, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider] && a.layers.view_name(ViewMode::Residual) == "Difference" && a.layers.view_name(ViewMode::After).to_lowercase().contains("median") && places::get("view_Before").is_some()),
         Plan(|a, _| vec![Events(ctrl_click(box_rect(find(a, "sobel")).center())), Wait(25)]),
         Check("a third is shown beside the two", |a, _| a.pic.cmp.probe.as_ref().is_some_and(|p| p.after.node == find(a, "median").unwrap_or(BoxId(0)) && p.more.len() == 1 && p.more[0].node == find(a, "sobel").unwrap_or(BoxId(0))) && a.pic.cmp.mode == ViewMode::SplitImage),
         Check("in three panes, each with the box's name", |a, _| a.pic.drawn.iter().filter(|d| d.2).count() == 3 && a.layers.side_name(crate::picture::compare::Which::Third).to_lowercase().contains("sobel")),
-        Check("and the bar offers Split image, Split FFT and Blink", |a, _| a.layers.view_modes() == vec![ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Blink]),
+        Check("and the bar offers Split image and Split FFT", |a, _| a.layers.view_modes() == vec![ViewMode::SplitImage, ViewMode::SplitFft]),
         Plan(|a, _| {
             a.show_view(ViewMode::SplitFft);
             vec![Wait(30)]
         }),
         Check("Split FFT shows the three FFTs", |a, _| a.pic.drawn.iter().filter(|d| d.2 && matches!(d.0, crate::picture::compare::Part::Fft(_))).count() == 3),
-        Plan(|a, _| {
-            a.show_view(ViewMode::Blink);
-            a.pic.cmp.blink_at = 0;
-            vec![Wait(10), Events(key(egui::Key::F, false)), Wait(10), Events(key(egui::Key::F, false)), Wait(15)]
-        }),
-        Check("Blink steps on to the third", |a, _| a.pic.cmp.blink_which() == 2 && a.parts().0 == vec![crate::picture::compare::Part::Image(crate::picture::compare::Which::Third)]),
         Plan(|a, _| {
             a.show_view(ViewMode::SplitImage);
             vec![Wait(5), Events(ctrl_click(box_rect(find(a, "sobel")).center())), Wait(25)]
@@ -672,22 +666,6 @@ fn compared_boxes() -> Vec<Act> {
             vec![Events(pull(p, p + Vec2::new(60.0, 0.0), false)), Wait(15)]
         }),
         Check("dragging the line moves it", |a, s| s.get("divide").is_some_and(|d| a.pic.divide > d[0] + 0.02)),
-        // Blink: one at a time, swapped by F and by a click on the picture.
-        Plan(|a, _| {
-            a.show_view(ViewMode::Blink);
-            a.pic.cmp.blink_at = 0;
-            vec![Wait(20)]
-        }),
-        Check("Blink shows the first alone", |a, _| !a.pic.cmp.blink_after() && a.pic.drawn.iter().filter(|d| d.2).count() == 1 && a.parts().0 == vec![crate::picture::compare::Part::Image(crate::picture::compare::Which::Before)]),
-        Events(key(egui::Key::F, false)),
-        Wait(20),
-        Check("F swaps to the second", |a, _| a.pic.cmp.blink_after() && a.parts().0 == vec![crate::picture::compare::Part::Image(crate::picture::compare::Which::After)]),
-        Plan(|a, _| {
-            let r = places::get("main_picture").unwrap_or(Rect::ZERO);
-            let _ = a;
-            vec![Events(click_events_stay(r.center())), Wait(20)]
-        }),
-        Check("a click on the picture swaps back to the first", |a, _| !a.pic.cmp.blink_after()),
         Plan(|a, _| {
             a.show_view(ViewMode::SplitImage);
             vec![Wait(5), Events(ctrl_click(box_rect(find(a, "median")).center())), Wait(25)]

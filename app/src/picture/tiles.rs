@@ -43,16 +43,12 @@ pub fn cells(area: Rect, n: usize) -> Vec<Rect> {
 }
 
 /// What the main area and the small pane show with `n` outputs side by side, in view `mode`.
-/// `blink`: the one Blink shows, of the `n`. A view that is not one of the three that apply to
-/// these (Split image, Split FFT and Blink) shows as Split image.
-pub fn layout(mode: ViewMode, n: usize, swapped: bool, blink: usize) -> (Vec<Part>, Part) {
+/// A view that is not one of the two that apply to these (Split image, Split FFT) shows as Split
+/// image.
+pub fn layout(mode: ViewMode, n: usize) -> (Vec<Part>, Part) {
     let all = versions(n);
     match mode {
         ViewMode::SplitFft => (all.iter().map(|w| Part::Fft(*w)).collect(), Part::Image(Which::After)),
-        ViewMode::Blink => {
-            let w = all[blink % all.len()];
-            if swapped { (vec![Part::Fft(w)], Part::Image(w)) } else { (vec![Part::Image(w)], Part::Fft(w)) }
-        }
         _ => (all.iter().map(|w| Part::Image(*w)).collect(), Part::Fft(Which::After)),
     }
 }

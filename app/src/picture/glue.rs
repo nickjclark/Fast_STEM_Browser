@@ -444,10 +444,6 @@ impl App {
                 SideView::Spectrum => self.spectrum_scan_input(ui, resp, rect, &v.view),
             });
         let scan = beside.is_some();
-        // A click no tool took: Blink swaps on it.
-        if resp.clicked() && !held && in_main {
-            self.pic.clicked = true;
-        }
         if !v.follower {
             v.view.input(ui, resp, rect, !held && !scan);
             v.view.apply_fit(rect, w, h);

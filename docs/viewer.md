@@ -67,7 +67,7 @@ Keys:
 
 | Key | What it does |
 |---|---|
-| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT, Divider, Blink), stopping at the ends |
+| ← → | Act on whatever was clicked last. The image, FFT or browser: previous / next image. A filter's row, the filters panel or the settings bar: one small step of the selected filter's main setting. A particular slider, also in an open row that isn't selected: one step of that slider. Held down on a setting, it shows quick previews and works out the full result once let go. The comparison bar: step the view (After, Before, Residual, Split image, Split FFT, Divider), stopping at the ends |
 | ↑ ↓ | The image, FFT or browser: on a video, previous / next frame, hold to scroll at 30 frames per second; otherwise a row in the grid or list. Anything else: the filter above / below |
 | Esc | Close a menu, or deselect the filters and go back to browsing (with several boxes selected, back to the one clicked last) |
 | Ctrl+C, Ctrl+V, Ctrl+D | On the Graph with the pointer over it: copy, paste and duplicate the selected boxes |
@@ -77,7 +77,6 @@ Keys:
 | Ctrl+Z, Ctrl+Y (or Ctrl+Shift+Z) | Undo, Redo the last change made to the file, on any of its channels, and say what was undone in the status line for a few seconds ("Undo: Gaussian blur, Sigma"; a change on a channel that is not on screen adds its name). A step is the file's whole graph, its measurements and the pixel size set by hand, which goes back only on the channel it was set on. Moving boxes and Tidy are steps (moves one after another are one); showing a box's picture or settings is not. Undo never changes the file, and the picture keeps showing what it shows unless that box is gone. Each file keeps its own history until the viewer closes, 200 steps; a drag, or placing an angle or polygon, is one step. What the viewer changes by itself (filters carried from the last image, a lattice passed from the FFT peak mask, Patch-PCA renumbering its components) is not a step of its own |
 | Space | Play / pause a video |
 | T | Tick or untick the image, to choose files for Batch (Ctrl+click a thumbnail does the same) |
-| F | In Blink, swap between the two pictures compared (a click on the picture does the same) |
 | Ctrl+E | Switch the Filters between List and Graph (a file whose filters are a graph stays on Graph) |
 | Ctrl+A | Tick every file the browser shows: after the filter box or the metadata filter (Pixel size, say), all those files |
 | , and . | Previous / next frame of a video, wrapping round at the ends |
@@ -279,7 +278,7 @@ the image if either file is uncalibrated.
 ### Comparing
 
 While a filter is selected, the bar in the middle of the tools bar offers After, Before, Residual,
-Split image, Split FFT, Divider and Blink. One filter compares its input with its output. Several selected with Shift+click compare the input
+Split image, Split FFT and Divider. One filter compares its input with its output. Several selected with Shift+click compare the input
 of the lowest with the output of the highest; two selected with Ctrl+click compare their two results (below). Before and After share one contrast, unless the
 filter's output is a different quantity. Residuals use a diverging colour map, `iceburn` unless you
 choose another, centred exactly on zero, so the middle of the colour map is no change. The FFT residual is |FFT before| minus |FFT after|. Deselecting returns to
@@ -294,17 +293,16 @@ In Split image and Split FFT, a small crosshair in the other half marks the poin
 pointer, so the same feature can be found on both sides.
 
 **Divider** puts both in one picture: Before left of a line you drag, After right of it
-(double-click the line to put it back in the middle). **Blink** shows one at a time: click the
-picture (while no tool is out) or press F to swap between them. Both follow the pan and zoom of
-the split, and both are on the bar for a filter's Before and After as much as for two boxes.
+(double-click the line to put it back in the middle). It follows the pan and zoom of the split,
+and is on the bar for a filter's Before and After as much as for two boxes.
 
 **Two boxes.** Ctrl+click a second box (or its output's name, or a second row of the list, or the
 Original row) and the picture compares the two results, the first one clicked on the left. The
-bar then reads the first box's name, the second's, Difference, Split image, Split FFT, Divider and
-Blink, and the picture opens on Split image. The two can be on one line or on different branches,
+bar then reads the first box's name, the second's, Difference, Split image, Split FFT and Divider,
+and the picture opens on Split image. The two can be on one line or on different branches,
 and the file's channel (or Original) can be either. Ctrl+click a third and a fourth to see up to
-four side by side, each named; the bar then reads Split image, Split FFT and Blink, which steps
-through all of them. A fifth replaces the fourth, and Ctrl+click one already picked takes it out. Two of different sizes are shown side
+four side by side, each named; the bar then reads Split image and Split FFT.
+A fifth replaces the fourth, and Ctrl+click one already picked takes it out. Two of different sizes are shown side
 by side with the same place under the pointer, and have no Difference. To see what a run of
 filters did together, select the top one and Ctrl+click the row under the run (or Original). With
 two compared there is no settings bar. Right-click a box and choose **Add Compare** to make a
@@ -1740,7 +1738,7 @@ change the picture shown.
   back to the one clicked last.
 - **Two boxes.** Ctrl+click a second box (or its output's name, or a second row of the list, or
   the Original row) and the picture compares the two results, the first one clicked on the left.
-  The bar offers the two boxes, Difference, Split image, Split FFT, **Divider** and **Blink**
+  The bar offers the two boxes, Difference, Split image, Split FFT and **Divider**
   (see Comparing). Right-click a box and choose **Add Compare** to make a Compare box from the two.
 - **Copying.** Ctrl+C copies the selected boxes with the wires between them, Ctrl+V pastes them at
   the pointer, and Ctrl+D copies and pastes them a little down and right. These work with the

@@ -61,8 +61,6 @@ pub(crate) struct StepWith<'a> {
     pub cmp: &'a mut Compare,
     pub gpu: &'a Gpu,
     pub shows: &'a mut Option<Shows>,
-    /// The picture was clicked since the last step: taken here.
-    pub clicked: &'a mut bool,
     pub marks: &'a mut Spots,
     pub history: &'a mut History,
 }
@@ -297,10 +295,6 @@ impl LayerPanel {
         // The view a layer just selected opens on.
         if let Some(m) = self.opens.take() {
             w.cmp.mode = m;
-        }
-        // Blink swaps between the two on a click on the picture.
-        if std::mem::take(w.clicked) && w.cmp.mode == ViewMode::Blink && w.cmp.probe.is_some() {
-            w.cmp.step_blink();
         }
         // A view of a layer's own that the selected layer doesn't offer goes back to After.
         if let ViewMode::Layer(k) = w.cmp.mode {

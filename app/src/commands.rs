@@ -47,7 +47,6 @@ pub(crate) enum Command {
     NextFrame,
     Undo,
     Redo,
-    Blink,
 }
 
 /// A shortcut: the command, its keys, how they are written, and whether it works while typing
@@ -84,7 +83,6 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     sc(Command::Tick, Modifiers::NONE, Key::T, "T", false),
     sc(Command::PrevFrame, Modifiers::NONE, Key::Comma, ",", false),
     sc(Command::NextFrame, Modifiers::NONE, Key::Period, ".", false),
-    sc(Command::Blink, Modifiers::NONE, Key::F, "F", false),
 ];
 
 /// Keys that aren't commands, for the shortcuts window.
@@ -139,7 +137,6 @@ impl Command {
             Command::NextFrame => "next frame",
             Command::Undo => "undo",
             Command::Redo => "redo",
-            Command::Blink => "swap between the two compared, in Blink",
         }
     }
 
@@ -191,7 +188,6 @@ impl App {
             Command::NextFrame => "Next frame",
             Command::Undo => "Undo",
             Command::Redo => "Redo",
-            Command::Blink => "Blink",
         }
     }
 
@@ -229,7 +225,6 @@ impl App {
             Command::PlayPause | Command::PrevFrame | Command::NextFrame | Command::ExportVideo => self.video_frames().is_some(),
             Command::Undo => self.can_undo(false),
             Command::Redo => self.can_undo(true),
-            Command::Blink => self.pic.cmp.mode == crate::picture::compare::ViewMode::Blink && self.pic.cmp.probe.is_some(),
         }
     }
 
@@ -291,7 +286,6 @@ impl App {
             }
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
-            Command::Blink => self.pic.cmp.step_blink(),
         }
     }
 

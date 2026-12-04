@@ -22,9 +22,9 @@ impl Picture {
     /// What the main area and the small pane show now.
     pub(crate) fn parts(&self, env: &Around) -> (Vec<Part>, Part) {
         if let Some(p) = self.cmp.probe.as_ref().filter(|p| !p.more.is_empty()) {
-            return crate::picture::tiles::layout(self.cmp.mode, p.count(), self.swapped, self.cmp.blink_which());
+            return crate::picture::tiles::layout(self.cmp.mode, p.count());
         }
-        compare::layout_beside(self.cmp.probe.is_some(), self.cmp.mode, self.swapped, env.layers.fft_beside(), self.cmp.blink_after())
+        compare::layout_beside(self.cmp.probe.is_some(), self.cmp.mode, self.swapped, env.layers.fft_beside())
     }
 
     /// Where a pointer at `q` over one of the pictures `versions`, in `cells`, falls in each of the

@@ -141,7 +141,7 @@ impl App {
             None => Vec::new(),
         };
         let inp = StepIn { ctx, shown, unreadable, frame: self.pic.frame, playing: self.pic.playing, browse: (self.browser.sel.unwrap_or(0), self.browser.order.len()), siblings };
-        let w = StepWith { cmp: &mut self.pic.cmp, gpu: &self.pic.gpu, shows: &mut self.pic.shows, clicked: &mut self.pic.clicked, marks: &mut self.marks, history: &mut self.history };
+        let w = StepWith { cmp: &mut self.pic.cmp, gpu: &self.pic.gpu, shows: &mut self.pic.shows, marks: &mut self.marks, history: &mut self.history };
         self.layers.step(inp, w);
         self.graph_events();
     }

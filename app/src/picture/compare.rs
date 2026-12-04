@@ -25,14 +25,12 @@ pub enum ViewMode {
     SplitFft,
     /// One picture, the first left of a line that is dragged and the second right of it.
     Divider,
-    /// One picture that swaps between the first and the second.
-    Blink,
     /// A view of the selected layer's own (see `Filter::views`).
     Layer(ViewKind),
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 7] = [ViewMode::After, ViewMode::Before, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider, ViewMode::Blink];
+    pub const ALL: [ViewMode; 6] = [ViewMode::After, ViewMode::Before, ViewMode::Residual, ViewMode::SplitImage, ViewMode::SplitFft, ViewMode::Divider];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -42,7 +40,6 @@ impl ViewMode {
             ViewMode::SplitImage => "Split image",
             ViewMode::SplitFft => "Split FFT",
             ViewMode::Divider => "Divider",
-            ViewMode::Blink => "Blink",
             ViewMode::Layer(_) => "",
         }
     }
@@ -104,8 +101,8 @@ pub enum Part {
 
 /// As [`layout`]. `beside`: the selected layer is worked on the FFT of its input (Bragg), so
 /// that FFT sits on the left of the main area, with the image the view bar chooses on the right:
-/// for Split image, both halves. Split FFT stays as it is. `blink_after`: Blink is showing After.
-pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: bool, blink_after: bool) -> (Vec<Part>, Part) {
+/// for Split image, both halves. Split FFT stays as it is.
+pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: bool) -> (Vec<Part>, Part) {
     let plain = |w: Which| if swapped { (vec![Part::Fft(w)], Part::Image(w)) } else { (vec![Part::Image(w)], Part::Fft(w)) };
     if beside && comparing {
         match mode {
@@ -126,7 +123,6 @@ pub fn layout_beside(comparing: bool, mode: ViewMode, swapped: bool, beside: boo
         ViewMode::Residual => plain(Which::Residual),
         ViewMode::SplitImage | ViewMode::Divider => (vec![Part::Image(Which::Before), Part::Image(Which::After)], Part::Fft(Which::After)),
         ViewMode::SplitFft => (vec![Part::Fft(Which::Before), Part::Fft(Which::After)], Part::Image(Which::After)),
-        ViewMode::Blink => plain(if blink_after { Which::After } else { Which::Before }),
         // The peaks go on the layer's input, and the maps on what the patches are cut from: both
         // are Before, with the level chosen in `probe_for_level`.
         // Always the image in the main area, even with the FFT swapped into it.
@@ -515,8 +511,6 @@ pub struct Came {
 #[derive(Default)]
 pub struct Compare {
     pub mode: ViewMode,
-    /// Blink shows the second, not the first.
-    pub blink_at: usize,
     pub probe: Option<Probe>,
     /// Before, After and Residual, then the third and fourth side by side.
     pub sides: [Side; 5],
@@ -546,21 +540,6 @@ impl Compare {
             Which::Third => Some(&self.sides[3]),
             Which::Fourth => Some(&self.sides[4]),
         }
-    }
-
-    /// Which of the outputs side by side Blink shows: 0 is the first.
-    pub fn blink_which(&self) -> usize {
-        self.blink_at % self.probe.as_ref().map_or(2, |p| p.count())
-    }
-
-    /// Blink shows the second of two.
-    pub fn blink_after(&self) -> bool {
-        self.blink_which() == 1
-    }
-
-    /// Blink goes on to the next output, and from the last back to the first.
-    pub fn step_blink(&mut self) {
-        self.blink_at = (self.blink_which() + 1) % self.probe.as_ref().map_or(2, |p| p.count());
     }
 
     pub fn set_probe(&mut self, probe: Option<Probe>) {
