@@ -118,7 +118,9 @@ The main screen has:
   it glides to keep the current one in view, keeping up with a held key; the mouse wheel stops it;
 - a tools bar: on the left Fit, 1:1 (and, with the FFT in the main area, Reset and Region), Measure
   and the channel when a file has several; in the
-  middle, while a filter is selected, the comparison views; on the right the filter menus;
+  middle, while a filter is selected, the comparison views; on the right the filter menus, or
+  for a 4D scan or spectrum image with nothing or its Original row selected, the **4D** or
+  **Spectrum** menu instead;
 - the image in the middle, the largest thing on screen;
 - the right column, top to bottom: **Info**, the **FFT** (the image when they are swapped),
   **Display** and **Filters**;
@@ -539,8 +541,10 @@ image, then **4D scan**; picking the summed image shows it as any image.
 The virtual detector's settings are under the picture while its box is selected: a ring of
 buttons for the ready-made detectors (**Sum**, **BF**, **ABF**, **ADF**, **HAADF**) and a second
 row for the shapes to draw (**Disc**, **Ring**, **Rectangle**, **Polygon**). The other 4D
-boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern, Pattern profile, PCA, NMF, SSB) are in the Add menu's
-**4D** group, which is there while the line of the selected box has a 4D scan on it. A box that
+boxes (4D filters, Centre of mass, DPC, iDPC, Mean pattern, Pattern profile, PCA, NMF, SSB) are in the **4D** menu at the
+right of the tools bar, which takes the place of the filter menus while nothing or the Original row
+is selected. Select a box that makes an image (the virtual detector, SSB, a filter) and the filter
+menus come back. A box that
 reads the scan the picture's line reads is a second branch: the Filters show the graph and the
 new box is selected. Centre of mass, DPC, PCA, NMF and SSB show their settings under the picture
 while their box is selected, side by side, with their units (kV, mrad, pm, nm, µm, °). A box that

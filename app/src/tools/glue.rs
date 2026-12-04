@@ -387,7 +387,7 @@ impl App {
         let right = ui
             .scope_builder(row(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if room >= ROOM_FOR_GROUPS {
+                if room >= ROOM_FOR_GROUPS || self.layers.scan_selected() {
                     self.filter_menus(ui);
                 } else {
                     let menu = ui.menu_button("Filters", |ui| self.filter_list(ui));
@@ -487,10 +487,25 @@ impl App {
     }
 
     /// One menu per filter group, in a right-to-left row. A group with nothing to offer this image
-    /// isn't shown.
+    /// isn't shown. With the 4D scan or spectrum image itself selected, its own menus instead.
     fn filter_menus(&mut self, ui: &mut egui::Ui) {
-        // The boxes that read a 4D scan or a spectrum image, when the line on screen has one: drawn
-        // first, so they sit at the right-hand end.
+        if self.layers.scan_selected() {
+            self.scan_menus(ui);
+            return;
+        }
+        let info = self.layers.source_info();
+        for (group, filters) in self.layers.reg.grouped().into_iter().rev() {
+            let usable = info.as_ref().is_none_or(|i| filters.iter().any(|f| f.available(i)));
+            if !usable {
+                continue;
+            }
+            let menu = ui.add_enabled_ui(info.is_some(), |ui| ui.menu_button(short_group(group), |ui| self.filter_group(ui, group, &filters))).inner;
+            self.layers.note_rect(format_args!("menu_{group}"), menu.response.rect);
+        }
+    }
+
+    /// The menus of what works on a 4D scan or a spectrum image (SSB, PCA and the rest).
+    fn scan_menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         for (group, defs) in self.layers.data_menus().into_iter().rev() {
             let menu = ui.menu_button(group, |ui| {
@@ -509,15 +524,6 @@ impl App {
         }
         if let Some(d) = chosen {
             self.layers.add_from_data_menu(d);
-        }
-        let info = self.layers.source_info();
-        for (group, filters) in self.layers.reg.grouped().into_iter().rev() {
-            let usable = info.as_ref().is_none_or(|i| filters.iter().any(|f| f.available(i)));
-            if !usable {
-                continue;
-            }
-            let menu = ui.add_enabled_ui(info.is_some(), |ui| ui.menu_button(short_group(group), |ui| self.filter_group(ui, group, &filters))).inner;
-            self.layers.note_rect(format_args!("menu_{group}"), menu.response.rect);
         }
     }
 

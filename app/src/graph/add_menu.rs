@@ -157,6 +157,13 @@ impl LayerPanel {
         groups
     }
 
+    /// The 4D scan or spectrum image itself is what is selected: the file holds one, and nothing
+    /// is selected or the Original row is. Then the top bar offers what works on it (SSB, PCA and
+    /// the rest), not the image filters.
+    pub(crate) fn scan_selected(&self) -> bool {
+        (!self.has_selection() || self.original_selected()) && !self.data_menus().is_empty()
+    }
+
     /// The box chosen from one of [`Self::data_menus`], added as the strip's Add menu adds it.
     pub(crate) fn add_from_data_menu(&mut self, d: Arc<dyn BoxDef>) {
         self.add_from_menu(d);
