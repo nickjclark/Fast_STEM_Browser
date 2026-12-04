@@ -8,10 +8,11 @@ license.workspace = true
 [lints]
 workspace = true
 
-# Timing runs and checks against real files, with no window: one program per file in src/bin/,
-# whose first lines say what it does and how to run it. Left out of `cargo build` and `cargo test`
-# at the top of the project (it isn't in `default-members`); build one when needed with
-#   cargo run --release -p fsb_devtools --bin <name> -- <arguments>
+# Timing runs and checks against real files, with no window: one program, whose first argument
+# names the tool. Each tool is a file in src/tools/ whose first lines say what it does and how to
+# run it. Left out of `cargo build` and `cargo test` at the top of the project (it isn't in
+# `default-members`); build and run it when needed with
+#   cargo run --release -p fsb_devtools -- <tool> <arguments>
 [dependencies]
 fsb_engine.workspace = true
 fsb_gpu.workspace = true

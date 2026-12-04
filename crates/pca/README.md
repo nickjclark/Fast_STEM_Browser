@@ -184,13 +184,13 @@ On Windows only. The Python checks are in `verify/pca/` at the top of the projec
 the others in [verify/README.md](../../verify/README.md). They read sample images and spectrum
 images from folders beside this project, and the Python app's code (`../Patch_PCA_denoise`); the
 paths are in `make_inputs.py` and `common.py`. Their data goes to `pca_core_out` in the
-temporary folder. `common.py` looks for `pca_tool` under `CARGO_TARGET_DIR` (outside any synced
+temporary folder. `common.py` looks for `fsb_devtools` under `CARGO_TARGET_DIR` (outside any synced
 folder; `C:\STEM Viewer\build` when unset).
 
 ```
 set "CARGO_TARGET_DIR=C:\STEM Viewer\build"
 cargo test -j 4 --release
-cargo build -j 4 --release -p fsb_devtools --bin pca_tool
+cargo build -j 4 --release -p fsb_devtools
 cd ../../verify/pca
 python make_inputs.py                 # exports the test data
 python check_peaks.py                 # 4096² images and awkward cases

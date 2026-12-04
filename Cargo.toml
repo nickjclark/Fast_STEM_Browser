@@ -54,8 +54,11 @@ zstd = { version = "0.13", default-features = false }
 [profile.release]
 debug = false
 
-# Fast enough to use while developing (image decoding loops are slow unoptimised).
+# Fast enough to use while developing (image decoding loops are slow unoptimised). Debug info is
+# only file and line numbers for panics, and none for the libraries: linking is much faster.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
