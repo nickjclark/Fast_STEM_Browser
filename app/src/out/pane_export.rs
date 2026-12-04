@@ -12,14 +12,13 @@ use fsb_save::IfExists;
 use fsb_save::font::GLYPH_H;
 use fsb_save::render::{RgbaImage, round_length};
 
-use crate::App;
-use crate::picture::compare::{self, Part, Which};
+use crate::picture::compare::{Part, Which};
 use crate::picture::display::Slot;
 use crate::picture::fft_pane::{FftView, unit_of};
 use crate::tools::measure_ui::{MeasureShot, shot_marks};
 use crate::tools::overlays::scene::{Corner, Mark, Pen, Place, Radius};
 use crate::tools::overlays::shapes::outline_colour;
-use crate::picture::polar_view::{PolarView, nice_ticks, picture_size, tick_text};
+use crate::picture::polar_view::{PolarView, nice_ticks, tick_text};
 
 /// Longer side of a picture of the FFT alone, as in the Python app.
 const LONG_SIDE: usize = 1400;
@@ -933,210 +932,10 @@ pub(crate) struct Limits {
     pub map: Option<fsb_engine::Colormap>,
 }
 
-impl App {
-    /// The FFT's limits, for the FFT pane, the log-polar view and export.
-    pub(crate) fn fft_limits(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Limits {
-        let look = self.pic.disp.fft;
-        let l = look.limits();
-        if signed {
-            let limit = levels.limit * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::FftResidual, map: None }
-        } else if look.log {
-            let s = levels.log_max - levels.log_min;
-            Limits { lo: levels.log_min + l.lo * s, hi: levels.log_min + l.hi * s, gamma: l.gamma, mode: Mode::Log, slot: Slot::Fft, map: None }
-        } else {
-            let s = levels.max - levels.min;
-            Limits { lo: levels.min + l.lo * s, hi: levels.min + l.hi * s, gamma: l.gamma, mode: Mode::Plain, slot: Slot::Fft, map: None }
-        }
-    }
-
-    /// The image's limits from its statistics, for the main area and export.
-    pub(crate) fn image_limits(&self, d: &crate::graph::Stats, which: Which) -> Limits {
-        let look = self.pic.disp.image;
-        if which == Which::Residual {
-            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: None }
-        } else if let fsb_engine::filters::Shading::Signed(map) = self.layers.shading_for(which) {
-            // A signed result (Strain's strains and rotation): centred on zero in its own map, with
-            // the residual's limit and gamma.
-            let limit = compare::residual_limit(&d.sorted) * look.residual.limit;
-            Limits { lo: -limit, hi: limit, gamma: look.residual.gamma, mode: Mode::Diverging, slot: Slot::ImageResidual, map: Some(map) }
-        } else {
-            let (lo, hi) = (d.percentile(look.lo_pct as f64), d.percentile(look.hi_pct as f64));
-            if look.log {
-                // log10 of the values; anything at or below a ten-thousandth of the brighter end
-                // is black.
-                let (lo, hi) = Look::log_limits(lo, hi);
-                Limits { lo, hi, gamma: look.gamma, mode: Mode::Log, slot: Slot::Image, map: None }
-            } else {
-                Limits { lo, hi, gamma: look.gamma, mode: Mode::Plain, slot: Slot::Image, map: None }
-            }
-        }
-    }
-
-    /// The colouring export draws with.
-    pub(crate) fn colours(&self, l: Limits) -> Look {
-        Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: l.map.unwrap_or_else(|| self.pic.disp.map(l.slot)), mode: l.mode }
-    }
-
-    /// The FFT's colouring, as `draw_fft` and `draw_polar` work it out.
-    fn fft_colours(&self, levels: fsb_engine::filters::fft_view::Levels, signed: bool) -> Look {
-        self.colours(self.fft_limits(levels, signed))
-    }
-
-    fn fft_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
-        let waiting = which != Which::Final && !self.fft.has_target(which);
-        let m = self.fft.shown_of(which).filter(|_| !waiting && self.fft.is_current(which)).ok_or(STILL_WORKING)?;
-        let shared = which.follows_before() && self.pic.cmp.shared;
-        let label = panel_label(which);
-        if self.fft.polar.on {
-            let (m, polar) = self.fft.polar_shown(which).ok_or(STILL_WORKING)?;
-            let before = if shared { self.fft.current_before().and_then(|b| b.polar()) } else { None };
-            let levels = before.map_or(polar.levels, |b| b.levels);
-            let colours = self.fft_colours(levels, polar.signed);
-            let view = self.fft.polar.view_of(&polar, unit_of(&m));
-            let overlay = self.spot_marks_polar(m.nm_per_px, true).kept();
-            return Ok(Panel { picture: Picture::Polar(PolarPanel { m, polar, view, pane: picture_size(rect, in_main), colours, overlay }), label });
-        }
-        let levels = if shared { self.fft.current_before().map_or(m.levels, |b| b.levels) } else { m.levels };
-        let colours = self.fft_colours(levels, m.signed);
-        let view = self.fft.view_of(&m);
-        // The selected layer's mask, Bragg's apertures and Strain's spots, which every FFT on
-        // screen has.
-        let mut overlay = self.fft_mask_marks().map_or_else(Vec::new, |k| k.kept());
-        overlay.extend(self.filter_fft_marks(rect, &m, &view, None).map_or_else(Vec::new, |k| k.kept()));
-        overlay.extend(self.spot_marks(m.nm_per_px).kept());
-        Ok(Panel { picture: Picture::Fft(FftPanel { m, view, pane: [rect.width(), rect.height()], colours, overlay }), label })
-    }
-
-    fn image_panel(&mut self, which: Which, rect: Rect, in_main: bool) -> Result<Panel, String> {
-        let e = self.sel_entry().cloned().ok_or(STILL_WORKING)?;
-        let raw = self.shown.clone().filter(|s| s.key == e.key && s.channel == self.channel).ok_or(STILL_WORKING)?;
-        if !self.layers.settled(&self.pic.cmp) {
-            return Err(STILL_WORKING.to_string());
-        }
-        let frame = self.pic.frame.min(raw.nframes.saturating_sub(1));
-        let nm = crate::graph::nm_of(&raw);
-        let (image, pixels) = match self.pic.cmp.side(which) {
-            // The file's own image, or a video's frame from the background run: on the frame the
-            // comparison shows.
-            Some(_) if self.pic.cmp.is_source(which) || self.pic.cmp.from_pair(which) => (raw.clone(), self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1),
-            Some(q) => {
-                let image = q.full.clone().ok_or(STILL_WORKING)?;
-                (image, self.pic.cmp.pixels_of(which, &raw, frame, nm).ok_or(STILL_WORKING)?.1)
-            }
-            None => (self.layers.base_image(&raw), self.layers.final_pixels(&raw, frame).1),
-        };
-        // A colour result is drawn from its own bytes, as on screen.
-        let colour = if self.pic.cmp.side(which).is_none() && self.layers.colour_picture() { Some(self.layers.colour.finished().cloned().ok_or(STILL_WORKING)?) } else { None };
-        let d = self.layers.stats_for(which, &image, &self.pic.cmp);
-        let colours = self.colours(self.image_limits(&d, which));
-        // This version's own size and pixel size, which a crop, bin or rotate changes.
-        let at = self.pic.frame_info(which, &raw);
-        let (iw, ih) = (at.w, at.h);
-        // The second half of a split across a size change follows the first, as on screen.
-        let second = in_main && which.follows_before() && self.parts().0.contains(&Part::Image(Which::Before));
-        let view = match self.pic.follow_view(self.pic.im, &raw, which).filter(|_| second) {
-            Some(mut v) => {
-                v.apply_fit(rect, iw as f32, ih as f32);
-                v
-            }
-            None if in_main => self.pic.im,
-            None => self.pic.im_small,
-        };
-        let (a, b) = (view.to_image(rect, rect.min), view.to_image(rect, rect.max));
-        let crop = [(a.x as f64).max(0.0), (a.y as f64).max(0.0), (b.x as f64).min(iw as f64), (b.y as f64).min(ih as f64)];
-        if crop[2] <= crop[0] || crop[3] <= crop[1] {
-            return Err("Image out of view".to_string());
-        }
-        // Measuring and rulers are in the result's pixels: not on a version of another size.
-        let tools = crate::picture::main_view::same_frame(&at, &self.pic.frame_info(Which::Final, &raw));
-        let scale = at.scale.map(|s| (s, at.unit.clone()));
-        let measures = if tools { self.measure_shots(&pixels, pixels.nm_per_px) } else { Default::default() };
-        // What the tools draw, in the screen's order: the FFT region, Strain's reference area,
-        // which is in the main area only, then the rulers.
-        let mut overlay = self.region_marks(iw, ih, pixels.nm_per_px).map_or_else(Vec::new, |k| k.kept());
-        overlay.extend(self.gpa_reference_marks(iw, ih).filter(|_| in_main).map_or_else(Vec::new, |k| k.kept()));
-        if tools {
-            overlay.extend(self.ruler_marks(rect, &view, &pixels, pixels.nm_per_px, None).kept());
-        }
-        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, colours, colour, scale, measures, overlay };
-        Ok(Panel { picture: Picture::Image(picture), label: panel_label(which) })
-    }
-
-    pub(crate) fn panel_of(&mut self, part: Part) -> Result<Panel, String> {
-        let &(_, rect, in_main) = self.pic.drawn.iter().find(|d| d.0 == part).ok_or(STILL_WORKING)?;
-        match part {
-            Part::Image(w) => self.image_panel(w, rect, in_main),
-            Part::Fft(w) => self.fft_panel(w, rect, in_main),
-        }
-    }
-
-    /// The panes on screen in reading order: the two halves of a split, otherwise the image and
-    /// then the FFT. Only those drawn this frame: with the right column or its FFT section folded
-    /// (as it always is for a 4D file) the small pane isn't there, and asking for it made every
-    /// copy fail with "Still working".
-    fn panels_on_screen(&mut self) -> Result<Vec<Panel>, String> {
-        let (parts, small) = self.parts();
-        let list: Vec<Part> = order_panels(&parts, small).into_iter().filter(|p| self.pic.drawn.iter().any(|d| d.0 == *p)).collect();
-        if list.is_empty() {
-            return Err("Nothing on screen to copy".to_string());
-        }
-        list.into_iter().map(|p| self.panel_of(p)).collect()
-    }
-
-    /// Carry out what was chosen in a right-click menu, now that the frame has been drawn.
-    pub(crate) fn carry_out(&mut self, wanted: Wanted) {
-        if self.save.busy() {
-            return;
-        }
-        if !self.fft.settled() {
-            self.save.say(STILL_WORKING.to_string());
-            return;
-        }
-        // A colour picture is copied as it is, not drawn again from its brightness.
-        if matches!(wanted, Wanted::CopyImage) && self.layers.colour_picture() {
-            let text = match self.layers.colour.finished() {
-                Some(c) => match crate::out::save_ui::set_clipboard(c.w, c.h, c.px.clone()) {
-                    Ok(()) => "Image copied to the clipboard".to_string(),
-                    Err(e) => e,
-                },
-                None => "Not finished".to_string(),
-            };
-            self.save.say(text);
-            return;
-        }
-        let source = self.shown.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-        let result = match wanted {
-            Wanted::CopyFft(w) | Wanted::ExportFft(w) => self.panel_of(Part::Fft(w)).map(|mut p| {
-                p.label = None;
-                vec![p]
-            }),
-            Wanted::CopyAll => self.panels_on_screen(),
-            Wanted::CopyImage => match self.pic.drawn.iter().find(|d| matches!(d.0, Part::Image(_)) && d.2).map(|d| d.0) {
-                None => Err("Nothing on screen to copy".to_string()),
-                Some(part) => self.panel_of(part).map(|mut p| {
-                    p.label = None;
-                    vec![p]
-                }),
-            },
-        };
-        match result {
-            Err(text) => self.save.say(text),
-            Ok(panels) => match wanted {
-                Wanted::CopyFft(_) => self.start_panels(panels, None, "Copying the FFT".into(), "FFT copied"),
-                Wanted::CopyAll => self.start_panels(panels, None, "Copying the panels".into(), "Panels copied"),
-                Wanted::CopyImage => self.start_panels(panels, None, "Copying the image".into(), "Image copied"),
-                Wanted::ExportFft(_) => self.pick_panel_path(panels, source),
-            },
-        }
-    }
-}
-
-const STILL_WORKING: &str = "Still working";
+pub(crate) const STILL_WORKING: &str = "Still working";
 
 /// What a panel is labelled with in a comparison.
-fn panel_label(which: Which) -> Option<&'static str> {
+pub(crate) fn panel_label(which: Which) -> Option<&'static str> {
     match which {
         Which::Final => None,
         Which::Before => Some("Before"),

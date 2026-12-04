@@ -738,15 +738,15 @@ impl App {
             }
             ui.separator();
             if ui.add_enabled(m.is_some(), egui::Button::new("Copy FFT")).clicked() {
-                self.save.ask(Wanted::CopyFft(which));
+                self.out.save.ask(Wanted::CopyFft(which));
                 ui.close();
             }
             if ui.add_enabled(m.is_some(), egui::Button::new("Export FFT PNG…")).clicked() {
-                self.save.ask(Wanted::ExportFft(which));
+                self.out.save.ask(Wanted::ExportFft(which));
                 ui.close();
             }
             if ui.add_enabled(m.is_some(), egui::Button::new("Copy all panels")).clicked() {
-                self.save.ask(Wanted::CopyAll);
+                self.out.save.ask(Wanted::CopyAll);
                 ui.close();
             }
         });

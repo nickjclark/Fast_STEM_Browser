@@ -15,7 +15,7 @@ use fsb_engine::filters::{ImageInfo, Layer};
 use fsb_engine::task::{Cx, Poll, Task};
 use fsb_save::IfExists;
 
-use crate::App;
+use crate::out::glue::ExportSource;
 use crate::out::save_ui::Kind;
 
 /// How a run went: files tried of all, and those that failed, with why.
@@ -294,40 +294,34 @@ pub(crate) fn take_picked(picking: &mut Option<Task<Option<PathBuf>>>, folder: &
     }
 }
 
-impl App {
-    /// The ticked files in the browser's order.
-    pub(crate) fn ticked_files(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = self.browser.files.iter().map(|e| e.path.clone()).filter(|p| self.browser.ticked.contains(p)).collect();
-        v.dedup();
-        v
-    }
-
-    pub(crate) fn open_batch(&mut self) {
-        self.batch.show = true;
-        if self.batch.folder.is_none() {
-            self.batch.folder = self.browser.folder.clone();
+impl Batch {
+    pub(crate) fn open(&mut self, src: &ExportSource) {
+        self.show = true;
+        if self.folder.is_none() {
+            self.folder = src.browser.folder.clone();
         }
     }
 
-    pub(crate) fn batch_window(&mut self, ctx: &egui::Context) {
-        take_picked(&mut self.batch.picking, &mut self.batch.folder);
-        if let Some(t) = &mut self.batch.run {
+    pub(crate) fn window(&mut self, src: &ExportSource) {
+        let ctx = src.ctx;
+        take_picked(&mut self.picking, &mut self.folder);
+        if let Some(t) = &mut self.run {
             let ended = match t.poll() {
                 Poll::Running => None,
                 Poll::Done(r) => Some(Ok(r)),
                 Poll::Lost => Some(Err("It stopped unexpectedly".to_string())),
             };
             if ended.is_some() {
-                self.batch.run = None;
-                self.batch.ran = ended;
+                self.run = None;
+                self.ran = ended;
             }
         }
-        if !self.batch.show {
+        if !self.show {
             return;
         }
-        let p = self.pal;
-        let files = self.ticked_files();
-        let saving = self.shown.as_ref().map(|s| self.layers.save_choices((s.key, s.channel), &s.meta.channels, false));
+        let p = src.pal;
+        let files = src.ticked_files();
+        let saving = src.shown.map(|s| src.layers.save_choices((s.key, s.channel), &s.meta.channels, false));
         // What the picture shows, which is what is saved where no Save box says otherwise.
         let shows = saving.as_ref().and_then(|f| f.choices.get(f.shown).map(|c| c.1.clone()));
         let (on, savers) = match (&saving, &shows) {
@@ -337,7 +331,7 @@ impl App {
         let mut open = true;
         let mut start = false;
         egui::Window::new("Batch").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            let b = &mut self.batch;
+            let b = &mut *self;
             ui.label(format!("{} ticked file{}", files.len(), if files.len() == 1 { "" } else { "s" }));
             if savers > 0 {
                 ui.label(format!("{savers} Save box{}", if savers == 1 { "" } else { "es" }));
@@ -370,7 +364,7 @@ impl App {
                 start = true;
             }
         });
-        self.batch.show = open;
+        self.show = open;
         if start {
             // With no image shown, a file's own channel alone.
             let (graph, out, keys) = match (saving, shows) {
@@ -381,46 +375,29 @@ impl App {
                 }
             };
             // The original: the channel the filters start from.
-            let out = if self.batch.filtered { out } else { graph.route(&out).start.unwrap_or(out) };
-            self.start_batch(files, graph, out, &keys);
+            let out = if self.filtered { out } else { graph.route(&out).start.unwrap_or(out) };
+            self.start_batch(src, files, graph, out, &keys);
         }
     }
 
-    /// How Batch saves pictures: the image's colour map, gamma and scale (plain or log), with
-    /// each file's limits at the percentiles on screen.
-    pub(crate) fn batch_look(&self) -> Look {
-        Look { look: self.unseen_look(), scale_bar: true, percentiles: Some((self.pic.disp.image.lo_pct as f64, self.pic.disp.image.hi_pct as f64)) }
-    }
-
-    /// Threads for saving: half the processor's.
-    pub(crate) fn batch_threads(&self) -> usize {
-        let cores = fsb_engine::lanes::cores();
-        (cores / 2).max(1)
-    }
-
-    /// The name of the image shown, to find the same image in other files.
-    pub(crate) fn shown_channel_name(&self) -> Option<String> {
-        self.shown.as_ref().and_then(|s| s.meta.channels.get(s.channel).cloned())
-    }
-
-    fn start_batch(&mut self, files: Vec<PathBuf>, graph: Arc<Graph>, out: OutRef, keys: &[String]) {
-        let Some(folder) = self.batch.folder.clone() else { return };
-        let from = self.shown.as_ref().map(|s| ImageInfo::of(s)).unwrap_or_default();
-        let to = SaveTo { kind: self.batch.kind, folder, suffix: self.batch.suffix.clone(), look: self.batch_look(), threads: self.batch_threads() };
-        let shown_file = self.shown.as_ref().map(|s| (s.key, s.path.clone()));
+    fn start_batch(&mut self, src: &ExportSource, files: Vec<PathBuf>, graph: Arc<Graph>, out: OutRef, keys: &[String]) {
+        let Some(folder) = self.folder.clone() else { return };
+        let from = src.shown.map(|s| ImageInfo::of(s)).unwrap_or_default();
+        let to = SaveTo { kind: self.kind, folder, suffix: self.suffix.clone(), look: src.batch_look(), threads: src.batch_threads() };
+        let shown_file = src.shown.map(|s| (s.key, s.path.clone()));
         // The file's own recipe, when it has one, so that the places and what is shown go with it.
-        let mut plan = Plan::of(files, (*graph).clone(), out.clone(), shown_file.as_ref().map_or(Path::new(""), |s| &s.1), keys, from, self.shown_channel_name(), to, Some(self.layers.queue.clone()));
-        if let Some(r) = shown_file.and_then(|s| self.layers.recipe(s.0)) {
+        let mut plan = Plan::of(files, (*graph).clone(), out.clone(), shown_file.as_ref().map_or(Path::new(""), |s| &s.1), keys, from, src.shown_channel_name(), to, Some(src.layers.queue.clone()));
+        if let Some(r) = shown_file.and_then(|s| src.layers.recipe(s.0)) {
             let mut r = r.clone();
             r.show(Some(out));
             plan.recipe = r;
         }
-        match Task::spawn_named("batch", crate::repaint(&self.ctx), move |cx| run(plan, cx)) {
+        match Task::spawn_named("batch", crate::repaint(src.ctx), move |cx| run(plan, cx)) {
             Ok(t) => {
-                self.batch.run = Some(t);
-                self.batch.ran = None;
+                self.run = Some(t);
+                self.ran = None;
             }
-            Err(e) => self.batch.ran = Some(Err(format!("Could not start: {e}"))),
+            Err(e) => self.ran = Some(Err(format!("Could not start: {e}"))),
         }
     }
 }
