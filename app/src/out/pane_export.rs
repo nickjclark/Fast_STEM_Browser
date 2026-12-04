@@ -112,6 +112,35 @@ fn paint(d: &[f32], w: usize, h: usize, p: &Placing, smooth: bool, c: &Look, out
     RgbaImage { width: out_w, height: out_h, rgba }
 }
 
+/// A colour picture placed: each pixel as it is when magnified, the mean of those under it when
+/// reduced, on black where it doesn't reach.
+fn paint_colour(c: &fsb_engine::graph::Rgba, p: &Placing, out_w: usize, out_h: usize) -> RgbaImage {
+    let mut rgba = vec![255u8; out_w * out_h * 4];
+    let (kx, ky) = ((p.dx.ceil() as usize).clamp(1, MOST_SAMPLES), (p.dy.ceil() as usize).clamp(1, MOST_SAMPLES));
+    for j in 0..out_h {
+        for i in 0..out_w {
+            let (mut sum, mut n) = ([0u32; 3], 0u32);
+            for b in 0..ky {
+                let y = p.y0 + (j as f64 + (b as f64 + 0.5) / ky as f64) * p.dy;
+                for a in 0..kx {
+                    let x = p.x0 + (i as f64 + (a as f64 + 0.5) / kx as f64) * p.dx;
+                    if x >= 0.0 && y >= 0.0 {
+                        if let Some(q) = c.rgb_at(x as usize, y as usize) {
+                            (0..3).for_each(|m| sum[m] += q[m] as u32);
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            let o = &mut rgba[(j * out_w + i) * 4..][..3];
+            for m in 0..3 {
+                o[m] = if n > 0 { ((sum[m] + n / 2) / n) as u8 } else { 0 };
+            }
+        }
+    }
+    RgbaImage { width: out_w, height: out_h, rgba }
+}
+
 /// Drawing marks, rulers and text over a finished picture.
 struct Canvas<'a> {
     im: &'a mut RgbaImage,
@@ -479,6 +508,8 @@ pub struct ImagePanel {
     /// The part on show, in image pixels: left, top, right, bottom.
     pub crop: [f64; 4],
     pub colours: Look,
+    /// A colour result (an Overlay's): drawn from its own bytes, not through `colours`.
+    pub colour: Option<Arc<fsb_engine::graph::Rgba>>,
     pub scale: Option<(f64, String)>,
     pub measures: Vec<MeasureShot>,
     /// What else the tools draw over it (the FFT region, Strain's reference area, the rulers),
@@ -645,14 +676,27 @@ pub fn draw_figure(p: &Panel, w: usize, look: &FigureLook) -> Result<RgbaImage, 
     Ok(draw_image_with(ip, w, h, look))
 }
 
+/// The scale bar's length and label: a length set by hand is labelled as the automatic one is.
+fn bar_of(choice: BarChoice, field: f64, unit: &str) -> Option<(f64, String)> {
+    match choice {
+        BarChoice::Auto => Some(nice_scalebar(field, unit)),
+        BarChoice::Length(l) => Some((l, fsb_save::render::length_label(l, unit))),
+        BarChoice::Off => None,
+    }
+}
+
 fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> RgbaImage {
     let step = p.step.max(1) as f64;
     let per_out = (p.crop[2] - p.crop[0]) / w as f64;
     let per_out_y = (p.crop[3] - p.crop[1]) / h as f64;
     let at = Placing { x0: p.crop[0] / step, y0: p.crop[1] / step, dx: per_out / step, dy: per_out_y / step };
-    let Some(frame) = p.data.get(p.offset..p.offset + p.w * p.h) else { return RgbaImage { width: w, height: h, rgba: vec![0; w * h * 4] } };
-    // A reduced copy is drawn smoothly when magnified, as on screen.
-    let mut im = paint(frame, p.w, p.h, &at, p.step > 1, &p.colours, w, h);
+    let mut im = if let Some(c) = &p.colour {
+        paint_colour(c, &Placing { x0: p.crop[0], y0: p.crop[1], dx: per_out, dy: per_out_y }, w, h)
+    } else {
+        let Some(frame) = p.data.get(p.offset..p.offset + p.w * p.h) else { return RgbaImage { width: w, height: h, rgba: vec![0; w * h * 4] } };
+        // A reduced copy is drawn smoothly when magnified, as on screen.
+        paint(frame, p.w, p.h, &at, p.step > 1, &p.colours, w, h)
+    };
     let out_per_px = 1.0 / per_out;
     let scale = overlay_scale(w, h);
     let mut c = Canvas { im: &mut im };
@@ -664,11 +708,7 @@ fn draw_image_with(p: &ImagePanel, w: usize, h: usize, look: &FigureLook) -> Rgb
     paint_on_canvas(&mut c, &|q| [q[0] * scale, q[1] * scale], scale, &measures.kept());
     let tscale = scale * look.text;
     if let Some((sc, unit)) = &p.scale {
-        let bar = match look.bar {
-            BarChoice::Auto => Some(nice_scalebar((p.crop[2] - p.crop[0]) * sc, unit)),
-            BarChoice::Length(l) => Some((l, fsb_engine::fmt_len(l, unit))),
-            BarChoice::Off => None,
-        };
+        let bar = bar_of(look.bar, (p.crop[2] - p.crop[0]) * sc, unit);
         if let Some((len, label)) = bar.filter(|b| b.0 > 0.0) {
             scale_bar(&mut c, len / sc * out_per_px, &label, tscale, look.bar_right);
         }
@@ -987,6 +1027,8 @@ impl App {
             }
             None => (self.layers.base_image(&raw), self.layers.final_pixels(&raw, frame).1),
         };
+        // A colour result is drawn from its own bytes, as on screen.
+        let colour = if self.pic.cmp.side(which).is_none() && self.layers.colour_picture() { Some(self.layers.colour.finished().cloned().ok_or(STILL_WORKING)?) } else { None };
         let d = self.layers.stats_for(which, &image, &self.pic.cmp);
         let colours = self.colours(self.image_limits(&d, which));
         // This version's own size and pixel size, which a crop, bin or rotate changes.
@@ -1018,7 +1060,7 @@ impl App {
         if tools {
             overlay.extend(self.ruler_marks(rect, &view, &pixels, pixels.nm_per_px, None).kept());
         }
-        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, colours, scale, measures, overlay };
+        let picture = ImagePanel { data: pixels.data, offset: pixels.offset, w: pixels.w, h: pixels.h, step: pixels.step, crop, colours, colour, scale, measures, overlay };
         Ok(Panel { picture: Picture::Image(picture), label: panel_label(which) })
     }
 
@@ -1230,6 +1272,7 @@ mod tests {
                 step: 1,
                 crop,
                 colours: grey(0.0, (w - 1) as f32),
+                colour: None,
                 scale: None,
                 measures: Vec::new(),
                 overlay: Vec::new(),
@@ -1258,6 +1301,13 @@ mod tests {
     }
 
     #[test]
+    fn a_scale_bar_length_set_by_hand_is_labelled_like_the_automatic_one() {
+        assert_eq!(bar_of(BarChoice::Length(5.0), 100.0, "nm").unwrap().1, "5 nm");
+        assert_eq!(bar_of(BarChoice::Length(0.5), 100.0, "nm").unwrap().1, "500 pm");
+        assert_eq!(bar_of(BarChoice::Auto, 25.0, "nm").unwrap().1, "5 nm");
+    }
+
+    #[test]
     fn an_rgb_tiff_of_a_figure_reads_back() {
         let p = image_panel_of(64, 32, [0.0, 0.0, 64.0, 32.0]);
         let im = draw_figure(&p, 300, &FigureLook::default()).unwrap();
@@ -1268,6 +1318,20 @@ mod tests {
         let _ = std::fs::remove_file(&done);
         let back = back.unwrap();
         assert_eq!((back.w, back.h), (300, 150));
+    }
+
+    #[test]
+    fn a_colour_picture_is_drawn_in_its_own_colours() {
+        let info = Arc::new(fsb_engine::layers::ImageInfo::default());
+        let px: Vec<u8> = (0..4).flat_map(|i| [i * 60, 255 - i * 60, 7, 255]).collect();
+        let c = Arc::new(fsb_engine::graph::Rgba::new(2, 2, px, fsb_engine::graph::Part::whole(2, 2, 1), info));
+        let mut p = image_panel_of(2, 2, [0.0, 0.0, 2.0, 2.0]);
+        if let Picture::Image(ip) = &mut p.picture {
+            ip.colour = Some(c);
+        }
+        let im = p.draw(4, 4);
+        assert_eq!(&im.rgba[..3], &[0, 255, 7]);
+        assert_eq!(&im.rgba[(3 * 4 + 3) * 4..][..3], &[180, 75, 7]);
     }
 
     #[test]

@@ -332,6 +332,14 @@ impl App {
         }
     }
 
+    /// What the start of the list on screen is called: the box the line starts at, the scan or
+    /// spectrum image it starts at, or the file's own image.
+    pub(crate) fn original_label(&self) -> String {
+        let Some(k) = self.layers.source.as_ref().map(|s| (s.id.0, s.id.1)) else { return "Original".to_string() };
+        let boxed = self.layers.line_start(k).and_then(|id| self.start_name(k.0, id));
+        boxed.or_else(|| self.layers.start_output_name(k)).unwrap_or_else(|| "Original".to_string())
+    }
+
     /// The name of the box a line starts at.
     fn start_name(&self, file: u64, id: u64) -> Option<String> {
         match &self.layers.recipe(file)?.graph().node(BoxId(id))?.what {

@@ -243,6 +243,8 @@ pub struct Capture {
     /// of the data saved.
     pub unseen: fsb_colormaps::Look,
     pub percentiles: (f64, f64),
+    /// For saving a box's Removed output: the residual's map and gamma, about zero, as on screen.
+    pub removed: fsb_colormaps::Look,
     pub threads: usize,
     /// See [`Request::made`].
     pub made: Option<String>,
@@ -336,7 +338,8 @@ impl Capture {
         // The contrast on screen if that is what is saved, otherwise the same percentiles of
         // the data being saved.
         let on_screen = if processed { self.shows_processed && self.at_line_end() } else { !self.shows_processed };
-        let look = if on_screen { self.look } else { self.unseen };
+        let removed = processed && self.out.output == crate::graph::REMOVED;
+        let look = if removed { self.removed } else if on_screen { self.look } else { self.unseen };
         Request {
             path,
             if_exists,
@@ -370,7 +373,7 @@ impl Capture {
                     None => Vec::new(),
                 }
             },
-            look: Look { look, scale_bar, percentiles: (!on_screen).then_some(self.percentiles) },
+            look: Look { look, scale_bar, percentiles: if removed { Some((0.2, 99.8)) } else { (!on_screen).then_some(self.percentiles) } },
             threads: self.threads,
             made: self.made.clone(),
             pixel_size: self.pixel_size,
@@ -1347,6 +1350,7 @@ mod tests {
             look: fsb_colormaps::Look::plain(Colormap::INFERNO, 1.0, 2.0),
             unseen: fsb_colormaps::Look::plain(Colormap::INFERNO, 0.0, 0.0),
             percentiles: (1.0, 99.0),
+            removed: fsb_colormaps::Look { map: Colormap::ICEBURN, lo: 0.0, hi: 0.0, gamma: 1.0, mode: fsb_colormaps::Mode::Diverging },
             threads: 2,
             made: None,
             pixel_size: None,
@@ -1464,6 +1468,7 @@ mod tests {
             look: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 1.0),
             unseen: fsb_colormaps::Look::plain(Colormap::GREY, 0.0, 0.0),
             percentiles: (1.0, 99.0),
+            removed: fsb_colormaps::Look { map: Colormap::ICEBURN, lo: 0.0, hi: 0.0, gamma: 1.0, mode: fsb_colormaps::Mode::Diverging },
             threads: 1,
             made: None,
             pixel_size: None,
@@ -1707,6 +1712,16 @@ mod tests {
         assert!(other.look.look == c.unseen && other.look.percentiles == Some((1.0, 99.0)));
         let opt = other.look.options(None);
         assert!(opt.mode == Mode::Log && opt.gamma == 0.8 && opt.contrast == Contrast::Percentile { low: 1.0, high: 99.0 });
+    }
+
+    #[test]
+    fn a_removed_output_is_saved_in_the_two_sided_map() {
+        use fsb_colormaps::Mode;
+        let mut c = capture("a.dm4", 1, 0, 0);
+        c.unseen = fsb_colormaps::Look::plain(Colormap::TORCH, 0.0, 0.0);
+        c.out = OutRef::new(BoxId(3), crate::graph::REMOVED);
+        let r = c.request(Format::Png, What::Processed, false, PathBuf::from("o.png"), IfExists::Refuse, true);
+        assert!(r.look.look.map == Colormap::ICEBURN && r.look.look.mode == Mode::Diverging && r.look.percentiles == Some((0.2, 99.8)));
     }
 
     #[test]

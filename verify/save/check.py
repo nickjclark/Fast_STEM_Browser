@@ -572,7 +572,7 @@ def run_export(out, t):
             frac = diff.mean()
             box = (ys.max() - ys.min() + 1) * (xs.max() - xs.min() + 1) / (h * w)
             t.check("PNG changes only in the small scale-bar area", frac < 0.01 and box < 0.05, f"{name}: {frac:.4f}, box {box:.4f}")
-            colour = 0 if "black" in name else 255
+            colour = 255 if "white" in name else 0  # the bar is black unless the name says white
             g = im if im.ndim == 2 else im[..., 0]
             row_max = max(longest_run(g[y] == colour) for y in range(ys.min(), ys.max() + 1))
             with warnings.catch_warnings():

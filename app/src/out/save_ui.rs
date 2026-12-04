@@ -377,6 +377,7 @@ impl App {
             shows_processed: self.layers.showing_processed(),
             look,
             unseen: self.unseen_look(),
+            removed: fsb_engine::Look { map: self.pic.disp.image.residual.cmap, lo: 0.0, hi: 0.0, gamma: self.pic.disp.image.residual.gamma, mode: fsb_engine::Mode::Diverging },
             percentiles: (self.pic.disp.image.lo_pct as f64, self.pic.disp.image.hi_pct as f64),
             threads: (cores / 2).max(1),
             // A 4D file's image is made from its patterns: saved from memory, under its name.

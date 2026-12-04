@@ -73,6 +73,7 @@ fn capture(file: &Path, choice: usize, held: Vec<(OutRef, Arc<Vec<f32>>)>) -> (C
         look: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 1.0),
         unseen: fsb_engine::Look::plain(fsb_engine::Colormap::GREY, 0.0, 0.0),
         percentiles: (1.0, 99.0),
+        removed: fsb_engine::Look { map: fsb_engine::Colormap::ICEBURN, lo: 0.0, hi: 0.0, gamma: 1.0, mode: fsb_engine::Mode::Diverging },
         threads: 2,
         made: Some("BF".into()),
         pixel_size: None,
