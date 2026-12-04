@@ -96,6 +96,38 @@ impl Picture {
         }
     }
 
+    /// Fit: the image, or the FFT when it is in the main area (`on_fft`).
+    pub fn zoom_fit(&mut self, fft: &mut super::fft_pane::FftPane, on_fft: bool) {
+        if on_fft {
+            fft.zoom_to = Some(super::fft_pane::FftZoom::Fit);
+        } else {
+            self.im.fit = true;
+        }
+    }
+
+    /// 1:1: one image pixel, or one FFT sample, to a pixel of the screen.
+    pub fn zoom_actual(&mut self, fft: &mut super::fft_pane::FftPane, on_fft: bool, ppp: f32) {
+        if on_fft {
+            fft.zoom_to = Some(super::fft_pane::FftZoom::Actual);
+        } else {
+            self.im.actual_pixels(ppp);
+        }
+    }
+
+    /// Exchange the image and the FFT. A split exchanges with the other split: the view to show
+    /// in its place is given back.
+    pub fn swap_views(&mut self) -> Option<super::compare::ViewMode> {
+        use super::compare::ViewMode;
+        match self.cmp.mode {
+            ViewMode::SplitImage if self.cmp.probe.is_some() => Some(ViewMode::SplitFft),
+            ViewMode::SplitFft if self.cmp.probe.is_some() => Some(ViewMode::SplitImage),
+            _ => {
+                self.swapped = !self.swapped;
+                None
+            }
+        }
+    }
+
     /// The whole image a pane of version `w` of `raw` shows, at full size: its size and pixel
     /// size, which a crop, bin or rotate changes. The pane is fitted, measured and labelled in
     /// these pixels.

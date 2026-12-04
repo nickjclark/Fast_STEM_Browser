@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use fsb_engine::filters::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use fsb_engine::filters::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::picture::compare::Which;
-use crate::picture::display::Active;
 use crate::picture::fft_pane::{FftHover, unit_of};
-use crate::{App, picture::pane};
+use crate::picture::fft_pane::FftPane;
+use crate::picture::panel::Picture;
+use crate::picture::pane;
+use crate::style::Pal;
 
 /// Width of the radial profile and height of the angle profile, with their axis labels.
 const RADIAL_W: f32 = 118.0;
@@ -147,31 +149,34 @@ pub(crate) fn tick_text(v: f64) -> String {
     if v >= 10.0 { format!("{v:.0}") } else if v >= 1.0 { format!("{v:.1}") } else if v >= 0.1 { format!("{v:.2}") } else { format!("{v:.3}") }
 }
 
-impl App {
-    /// The log-polar FFT in `rect`, with profiles if it is in the main area.
-    pub(crate) fn polar_in(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, which: Which, in_main: bool, side: usize) {
-        let p = self.pal;
-        let latest = self.fft.shown_of(which).filter(|_| which == Which::Final || self.fft.has_target(which));
-        let impossible = latest.as_ref().is_some_and(|x| x.polar_impossible());
-        // The picture and the FFT it was made from, which may be a step behind the latest.
-        let m = self.fft.polar.from[which.index()].clone().filter(|_| latest.is_some() && !impossible);
-        let polar = self.fft.polar.shown[which.index()].clone();
-        let (Some(m), Some(polar)) = (m, polar) else {
-            let resp = ui.allocate_rect(rect, Sense::click());
-            if resp.is_pointer_button_down_on() {
-                self.pic.disp.active = Active::Fft;
-            }
-            let text = if impossible { "Image too narrow" } else { "Working…" };
-            ui.painter_at(rect).text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(12.0), p.text3);
-            self.pane_outline(ui, rect, Active::Fft);
-            let shown = self.fft.shown_of(which);
-            self.fft_menu(&resp, shown.as_ref(), which);
-            return;
-        };
-        let up_to_date = latest.as_ref().is_some_and(|x| Arc::ptr_eq(x, &m));
-        let unit = unit_of(&m);
+/// What the log-polar picture's input found, for the pane to draw and to give the tools.
+pub(crate) struct PolarInput {
+    pub v: PolarView,
+    /// The picture, and in the main area the strips along its left and bottom.
+    pub pic: Rect,
+    pub radial: Option<Rect>,
+    pub angle: Option<Rect>,
+    pub resp: egui::Response,
+    /// The pointer went down on the picture or a strip.
+    pub pressed: bool,
+}
+
+/// What the profiles under the FFT ask of the window.
+#[derive(Default)]
+pub(crate) struct ProfilesOut {
+    /// The pointer went down on a profile.
+    pub pressed: bool,
+    /// A table of both profiles to save.
+    pub csv: Option<String>,
+}
+
+impl FftPane {
+    /// The pointer on the log-polar picture and on the strips along its edges: pan, zoom, and the
+    /// bands the profiles average over. `m` is the FFT the picture was made from.
+    pub(crate) fn polar_input(&mut self, ui: &mut egui::Ui, rect: Rect, slot: usize, in_main: bool, m: &Arc<FftImage>, polar: &Arc<Polar>) -> PolarInput {
+        let unit = unit_of(m);
         let full = PolarView { a: [0.0, 180.0], y: [(polar.r_min * unit).ln(), (polar.r_max * unit).ln()] };
-        let mut v = self.fft.polar.view.unwrap_or(full).clamped(full);
+        let mut v = self.polar.view.unwrap_or(full).clamped(full);
         // The picture, and the strips along its edges in the main area.
         let (pic, radial, angle) = if in_main {
             let pic = Rect::from_min_max(Pos2::new(rect.left() + RADIAL_W, rect.top()), Pos2::new(rect.right(), rect.bottom() - ANGLE_H));
@@ -203,7 +208,7 @@ impl App {
                 v.a = [v.a[0] - da, v.a[1] - da];
                 v.y = [v.y[0] + dy, v.y[1] + dy];
             }
-            self.fft.hover = Some(FftHover { g: g_at(v.angle_at(pic, q.x), v.log_at(pic, q.y).exp()), calibrated: m.nm_per_px.is_some() });
+            self.hover = Some(FftHover { g: g_at(v.angle_at(pic, q.x), v.log_at(pic, q.y).exp()), calibrated: m.nm_per_px.is_some() });
         }
         // The profiles: drag to choose the band the other one averages over.
         if let Some(r) = radial {
@@ -213,15 +218,15 @@ impl App {
                 if wheel {
                     v = v.zoomed(None, Some(v.log_at(pic, q.y)), zoom);
                 }
-                let (a0, a1) = self.fft.polar.angle_band.unwrap_or((v.a[0], v.a[1]));
-                self.fft.hover = Some(FftHover { g: g_at((a0 + a1) / 2.0, v.log_at(pic, q.y).exp()), calibrated: m.nm_per_px.is_some() });
+                let (a0, a1) = self.polar.angle_band.unwrap_or((v.a[0], v.a[1]));
+                self.hover = Some(FftHover { g: g_at((a0 + a1) / 2.0, v.log_at(pic, q.y).exp()), calibrated: m.nm_per_px.is_some() });
             }
             if strip.double_clicked() {
-                self.fft.polar.radius_band = None;
+                self.polar.radius_band = None;
             } else if strip.dragged_by(egui::PointerButton::Primary) {
                 if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), strip.interact_pointer_pos()) {
                     let (x, y) = (v.log_at(pic, a.y), v.log_at(pic, b.y));
-                    self.fft.polar.radius_band = Some((x.min(y), x.max(y)));
+                    self.polar.radius_band = Some((x.min(y), x.max(y)));
                 }
             }
         }
@@ -232,57 +237,37 @@ impl App {
                 if wheel {
                     v = v.zoomed(Some(v.angle_at(pic, q.x)), None, zoom);
                 }
-                let (y0, y1) = self.fft.polar.radius_band.unwrap_or((v.y[0], v.y[1]));
-                self.fft.hover = Some(FftHover { g: g_at(v.angle_at(pic, q.x), ((y0 + y1) / 2.0).exp()), calibrated: m.nm_per_px.is_some() });
+                let (y0, y1) = self.polar.radius_band.unwrap_or((v.y[0], v.y[1]));
+                self.hover = Some(FftHover { g: g_at(v.angle_at(pic, q.x), ((y0 + y1) / 2.0).exp()), calibrated: m.nm_per_px.is_some() });
             }
             if strip.double_clicked() {
-                self.fft.polar.angle_band = None;
+                self.polar.angle_band = None;
             } else if strip.dragged_by(egui::PointerButton::Primary) {
                 if let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), strip.interact_pointer_pos()) {
                     let (x, y) = (v.angle_at(pic, a.x).clamp(0.0, 180.0), v.angle_at(pic, b.x).clamp(0.0, 180.0));
-                    self.fft.polar.angle_band = Some((x.min(y), x.max(y)));
+                    self.polar.angle_band = Some((x.min(y), x.max(y)));
                 }
             }
         }
-        if pressed {
-            self.pic.disp.active = Active::Fft;
-        }
         v = v.clamped(full);
-        self.fft.polar.view = Some(v);
-        // A click reads the frequency with this FFT's pixel size, so it must be of this image.
-        if resp.clicked() && up_to_date && self.fft.is_current(which) {
-            if let (Some(q), Some(find_in)) = (resp.interact_pointer_pos(), self.fft.spots_in(&m)) {
-                self.polar_tools_click(&find_in, &v, pic, q);
-            }
-        }
-        self.draw_polar(ui, pic, slot, which, &m, &polar, &v);
-        self.draw_bands(ui, pic, &v);
-        self.polar_tools_draw(ui, pic, &m, &v);
-        self.polar_caption(ui, pic, &m, !up_to_date || self.fft.says_out_of_date(which));
-        if let (Some(r), Some(a)) = (radial, angle) {
-            self.draw_profiles(ui, pic, r, a, &polar, unit, m.nm_per_px.is_some(), &v, side);
-        }
-        self.pane_outline(ui, rect, Active::Fft);
-        self.marks_right_polar(&resp, &v, pic, unit);
-        if !self.measure.took_right {
-            self.fft_menu(&resp, Some(&m), which);
-        }
+        self.polar.view = Some(v);
+        PolarInput { v, pic, radial, angle, resp, pressed }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_polar(&self, ui: &egui::Ui, pic: Rect, slot: usize, which: Which, m: &FftImage, polar: &Arc<Polar>, v: &PolarView) {
+    pub(crate) fn draw_polar(&self, ui: &egui::Ui, pic: Rect, slot: usize, which: Which, m: &FftImage, polar: &Arc<Polar>, v: &PolarView, host: &Picture, software: bool) {
         let ppp = ui.ctx().pixels_per_point();
         let unit = unit_of(m);
         let zx = pic.width() / (v.a[1] - v.a[0]) as f32 * (180.0 / POLAR_ANGLES as f32);
         let zy = pic.height() / (v.y[1] - v.y[0]) as f32 * (polar.span() / POLAR_RADII as f64) as f32;
         let origin = Pos2::new(v.x_of(pic, 0.0), v.y_of(pic, (polar.r_max * unit).ln()));
         // Before and After share their limits, unless the output is another quantity.
-        let shared = which.follows_before() && self.pic.cmp.shared;
-        let before = if shared { self.fft.current_before().and_then(|b| b.polar()) } else { None };
+        let shared = which.follows_before() && host.cmp.shared;
+        let before = if shared { self.current_before().and_then(|b| b.polar()) } else { None };
         let levels = before.map_or(polar.levels, |b| b.levels);
-        let l = self.fft_limits(levels, polar.signed);
-        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: self.pic.disp.shown(l.slot), mode: l.mode };
-        let mut u = pane::uniforms(&self.pic.gpu, &polar.picture, 0, origin, [zx, zy], ppp, c, if self.args.software { 2 } else { 6 });
+        let l = host.disp.fft_limits(levels, polar.signed);
+        let c = fsb_engine::Look { lo: l.lo, hi: l.hi, gamma: l.gamma, map: host.disp.shown(l.slot), mode: l.mode };
+        let mut u = pane::uniforms(&host.gpu, &polar.picture, 0, origin, [zx, zy], ppp, c, if software { 2 } else { 6 });
         u.smooth = 1;
         pane::paint(ui, pic, slot, &polar.picture, u, None, false);
     }
@@ -294,13 +279,13 @@ impl App {
         let painter = ui.painter_at(rect);
         let stroke = Stroke::new(1.0, Color32::from_rgb(120, 220, 255));
         let centre = v.to_screen(rect, [0.0, 0.0]);
-        if let Some((a, b)) = self.fft.polar.radius_band {
+        if let Some((a, b)) = self.polar.radius_band {
             for g in [a.exp(), b.exp()] {
                 let r = (v.to_screen(rect, [g, 0.0]).x - centre.x).abs();
                 painter.circle_stroke(centre, r, stroke);
             }
         }
-        if let Some((a, b)) = self.fft.polar.angle_band {
+        if let Some((a, b)) = self.polar.angle_band {
             // Long enough to cross the pane whatever the zoom.
             let far = v.per_point(rect) * (rect.width() + rect.height()) as f64;
             for deg in [a, b] {
@@ -313,22 +298,22 @@ impl App {
     }
 
     /// The chosen bands, marked on the picture.
-    fn draw_bands(&self, ui: &egui::Ui, pic: Rect, v: &PolarView) {
+    pub(crate) fn draw_bands(&self, ui: &egui::Ui, pic: Rect, v: &PolarView) {
         let painter = ui.painter_at(pic);
         let colour = Color32::from_rgb(120, 220, 255);
-        if let Some((a, b)) = self.fft.polar.radius_band {
+        if let Some((a, b)) = self.polar.radius_band {
             for y in [v.y_of(pic, a), v.y_of(pic, b)] {
                 painter.line_segment([Pos2::new(pic.left(), y), Pos2::new(pic.right(), y)], Stroke::new(1.0, colour));
             }
         }
-        if let Some((a, b)) = self.fft.polar.angle_band {
+        if let Some((a, b)) = self.polar.angle_band {
             for x in [v.x_of(pic, a), v.x_of(pic, b)] {
                 painter.line_segment([Pos2::new(x, pic.top()), Pos2::new(x, pic.bottom())], Stroke::new(1.0, colour));
             }
         }
     }
 
-    fn polar_caption(&self, ui: &egui::Ui, pic: Rect, m: &FftImage, out_of_date: bool) {
+    pub(crate) fn polar_caption(ui: &egui::Ui, pic: Rect, m: &FftImage, out_of_date: bool) {
         let what = if m.whole { "whole image".to_string() } else { format!("region {} × {} px", m.area.w, m.area.h) };
         let tail = if out_of_date { crate::picture::fft_pane::OUT_OF_DATE } else { "" };
         let painter = ui.painter_at(pic);
@@ -339,15 +324,14 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_profiles(&mut self, ui: &egui::Ui, pic: Rect, radial: Rect, angle: Rect, polar: &Arc<Polar>, unit: f64, calibrated: bool, v: &PolarView, side: usize) {
-        let p = self.pal;
-        let bands = [self.fft.polar.angle_band, self.fft.polar.radius_band];
-        let fresh = self.fft.polar.profiles[side].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
+    pub(crate) fn draw_profiles(&mut self, ui: &egui::Ui, p: &Pal, pic: Rect, radial: Rect, angle: Rect, polar: &Arc<Polar>, unit: f64, calibrated: bool, v: &PolarView, side: usize) {
+        let bands = [self.polar.angle_band, self.polar.radius_band];
+        let fresh = self.polar.profiles[side].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
         if !fresh {
             let radius = bands[1].map(|(a, b)| (a.exp() / unit, b.exp() / unit));
-            self.fft.polar.profiles[side] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
+            self.polar.profiles[side] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
         }
-        let Some(c) = &self.fft.polar.profiles[side] else { return };
+        let Some(c) = &self.polar.profiles[side] else { return };
         let accent = p.accent;
         let colour = Stroke::new(1.3, p.text);
         // Angle profile, along the bottom of the picture.
@@ -405,20 +389,19 @@ impl App {
     /// log scale, and its angle profile, from the same sums as the log-polar view's. Dragging on one
     /// chooses the band the other averages over, the same bands as the log-polar view's; a
     /// double-click goes back to all of it.
-    pub(crate) fn profiles_under_fft(&mut self, ui: &egui::Ui, strip: Rect, m: &Arc<FftImage>, slot: usize, side: usize) {
+    pub(crate) fn profiles_under_fft(&mut self, ui: &egui::Ui, p: &Pal, strip: Rect, m: &Arc<FftImage>, slot: usize, side: usize) -> ProfilesOut {
         // Each half of a split keeps its own: with one between them, two FFTs worked theirs out
         // again every frame.
         let side = side.min(1);
-        let p = self.pal;
         let painter = ui.painter_at(strip);
         painter.rect_filled(strip, 0.0, p.bg);
         let Some(polar) = m.polar() else {
             if !m.polar_impossible() {
-                self.fft.worker.want_polar(vec![m.clone()]);
+                self.worker.want_polar(vec![m.clone()]);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                 painter.text(strip.center(), egui::Align2::CENTER_CENTER, "Working…", egui::FontId::proportional(11.0), p.text3);
             }
-            return;
+            return ProfilesOut::default();
         };
         let unit = unit_of(m);
         let calibrated = m.nm_per_px.is_some();
@@ -427,21 +410,18 @@ impl App {
         let (g0, g1) = ((polar.r_min * unit).ln(), (polar.r_max * unit).ln());
         let input = strip_input(ui, &parts, ui.scope_id().with(("profiles under fft", slot)), (g0, g1), 180.0);
         if let Some(b) = input.radius_band {
-            self.fft.polar.radius_band = b;
+            self.polar.radius_band = b;
         }
         if let Some(b) = input.angle_band {
-            self.fft.polar.angle_band = b;
+            self.polar.angle_band = b;
         }
-        if input.pressed {
-            self.pic.disp.active = Active::Fft;
-        }
-        let bands = [self.fft.polar.angle_band, self.fft.polar.radius_band];
-        let fresh = self.fft.polar.profiles[side].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
+        let bands = [self.polar.angle_band, self.polar.radius_band];
+        let fresh = self.polar.profiles[side].as_ref().is_some_and(|c| c.picture == polar.picture.key && c.bands == bands);
         if !fresh {
             let radius = bands[1].map(|(a, b)| (a.exp() / unit, b.exp() / unit));
-            self.fft.polar.profiles[side] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
+            self.polar.profiles[side] = Some(Profiles { picture: polar.picture.key, bands, angle: polar.angle_profile(radius), radial: polar.radial_profile(bands[0]) });
         }
-        let Some(c) = &self.fft.polar.profiles[side] else { return };
+        let Some(c) = &self.polar.profiles[side] else { return ProfilesOut { pressed: input.pressed, csv: None } };
         // Right-click either profile: both, as a table.
         if input.save {
             let (per, len) = if calibrated { ("1/nm", "nm") } else { ("1/px", "px") };
@@ -451,8 +431,7 @@ impl App {
             })).collect();
             rows.extend(c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| vec!["angle".into(), Polar::angle_of_column(i).to_string(), String::new(), q.to_string()])));
             let text = crate::out::csv_out::csv(&["profile", &format!("|g| ({per}) or angle (degrees)"), &format!("spacing ({len})"), "mean magnitude"], &rows);
-            self.save_csv("fft_profiles", text);
-            return;
+            return ProfilesOut { pressed: input.pressed, csv: Some(text) };
         }
         // A signed residual has no log, so it stays linear.
         let height = |q: f64| if polar.signed { q } else { q.max(1e-30).ln() };
@@ -462,43 +441,8 @@ impl App {
         let angle: Vec<(f64, f64)> = c.angle.iter().enumerate().filter_map(|(i, x)| x.map(|q| (Polar::angle_of_column(i), q))).collect();
         let (per, len) = if calibrated { ("/nm", "nm") } else { ("/px", "px") };
         let ticks: Vec<(f64, String)> = nice_ticks(g0.exp(), g1.exp()).into_iter().map(|g| (g.ln(), format!("{} {per}\n{} {len}", tick_text(g), tick_text(1.0 / g)))).collect();
-        strip_draw(ui, &p, &parts, (g0, g1), &radial, &ticks, 180.0, &angle, bands);
-    }
-
-    /// A click on the picture: remove the mark there, or look for a spot.
-    pub(crate) fn polar_click(&mut self, m: &Arc<FftImage>, v: &PolarView, pic: Rect, q: Pos2) {
-        let Some(image) = self.marks_image() else { return };
-        let unit = unit_of(m);
-        if self.remove_mark_where(image, |f| {
-            let at = Pos2::new(v.x_of(pic, angle_deg(f)), v.y_of(pic, (f[0].hypot(f[1]) * unit).ln()));
-            at.distance(q) <= 9.0
-        }) {
-            return;
-        }
-        let (angle, log_g) = (v.angle_at(pic, q.x), v.log_at(pic, q.y));
-        let g = g_at(angle, log_g.exp());
-        let click = [g[0] / unit, g[1] / unit];
-        // Ten screen points, along the arc and along the radius, in FFT pixels.
-        let size = log_g.exp() / unit / m.df;
-        let along_arc = 10.0 / pic.width() as f64 * (v.a[1] - v.a[0]).to_radians() * size;
-        let along_r = 10.0 / pic.height() as f64 * (v.y[1] - v.y[0]) * size;
-        self.ask_spot(image, m, click, along_arc.max(along_r).max(2.0));
-    }
-
-    /// Display: Cartesian or log-polar, in the FFT's right-click menu.
-    pub(crate) fn polar_choice(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal;
-        ui.label(RichText::new("Display").size(11.0).color(p.text3));
-        ui.horizontal(|ui| {
-            if ui.selectable_label(!self.fft.polar.on, "Cartesian").clicked() {
-                self.fft.polar.on = false;
-            }
-            let polar = ui.selectable_label(self.fft.polar.on, "Log-polar");
-            self.layers.note_rect("polar_on", polar.rect);
-            if polar.clicked() {
-                self.fft.polar.on = true;
-            }
-        });
+        strip_draw(ui, p, &parts, (g0, g1), &radial, &ticks, 180.0, &angle, bands);
+        ProfilesOut { pressed: input.pressed, csv: None }
     }
 }
 
@@ -622,6 +566,7 @@ pub(crate) fn linear_ticks(lo: f64, hi: f64) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fsb_engine::filters::fft_view::angle_deg;
 
     #[test]
     fn the_view_maps_axes_both_ways() {

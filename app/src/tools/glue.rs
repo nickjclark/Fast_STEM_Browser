@@ -3,8 +3,7 @@
 //! `impl App` of this folder.
 //!
 //! The bar and the overlay lists stay here: they reach the graph panel's own tools (Strain's
-//! reference area, the layers' marks on the FFT), the picture and the channel, which are other
-//! parts of the window.
+//! reference area, the layers' marks on the FFT) and the channel, which are other parts of the window.
 
 use std::sync::Arc;
 
@@ -79,15 +78,6 @@ impl App {
     }
 
     // ---------------------------------------------------------------- measuring
-
-    /// The FFT is in the main area (not log-polar), so measuring there is on the FFT.
-    pub(crate) fn measure_on_fft(&self) -> bool {
-        self.on_fft_with(self.parts().0.first().copied())
-    }
-
-    fn on_fft_with(&self, first: Option<Part>) -> bool {
-        !self.fft.polar.on && matches!(first, Some(Part::Fft(_)))
-    }
 
     /// An angle or polygon is being placed: one point follows the pointer.
     pub(crate) fn measure_placing(&self) -> bool {
@@ -470,33 +460,6 @@ impl App {
         }
     }
 
-    /// Fit: the image, or the FFT when it is in the main area.
-    pub(crate) fn zoom_fit(&mut self) {
-        if self.measure_on_fft() {
-            self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Fit);
-        } else {
-            self.pic.im.fit = true;
-        }
-    }
-
-    /// 1:1: one image pixel, or one FFT sample, to a pixel of the screen.
-    pub(crate) fn zoom_actual(&mut self, ppp: f32) {
-        if self.measure_on_fft() {
-            self.fft.zoom_to = Some(crate::picture::fft_pane::FftZoom::Actual);
-        } else {
-            self.pic.im.actual_pixels(ppp);
-        }
-    }
-
-    /// Exchange the image and the FFT. A split exchanges with the other split.
-    pub(crate) fn swap_views(&mut self) {
-        match self.pic.cmp.mode {
-            ViewMode::SplitImage if self.pic.cmp.probe.is_some() => self.show_view(ViewMode::SplitFft),
-            ViewMode::SplitFft if self.pic.cmp.probe.is_some() => self.show_view(ViewMode::SplitImage),
-            _ => self.pic.swapped = !self.pic.swapped,
-        }
-    }
-
     /// Which output of the file is shown, when it has several: its image channels, then its 4D
     /// scan and its spectrum images.
     fn channel_choice(&mut self, ui: &mut egui::Ui) {
@@ -573,13 +536,6 @@ impl App {
         }
     }
 
-    /// The FFT, or the image when swapped, in the small pane.
-    pub(crate) fn small_pane(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.max_rect();
-        let (_, small) = self.parts();
-        let slot = self.pic.slots.slot("small pane");
-        self.draw_part(ui, rect, small, false, slot, 0);
-    }
 }
 
 #[cfg(test)]
