@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use fsb_engine::align::{Refine, Settings, Shift, moved, shift_between_with};
-use fsb_engine::layers::Plane;
+use fsb_engine::filters::Plane;
 use fsb_engine::reader;
 
 fn read(path: &Path, channel: usize, frame: usize) -> Option<Plane> {

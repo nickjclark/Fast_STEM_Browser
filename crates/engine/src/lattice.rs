@@ -25,7 +25,7 @@ use rayon::prelude::*;
 
 use crate::fft;
 use crate::task::Stop;
-use crate::layers::fft_view::{Grid, Padding, Window};
+use crate::filters::fft_view::{Grid, Padding, Window};
 use crate::measure::Scale;
 
 /// A pair of reciprocal basis vectors.

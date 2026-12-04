@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::layers::Plane;
+use crate::filters::Plane;
 
 /// A Merlin file of an 8 x 8 scan of 16 x 16 patterns, each a bright disc of radius 4 at the
 /// middle on a faint background.
@@ -230,7 +230,7 @@ fn work_out_reads_a_scan_on_the_callers_thread() {
     let files: Arc<dyn Files> = Arc::new(OnDisk::new());
     let rig = Rig::new(file_id(&path, 0));
     let kept = Kept::new(1 << 28);
-    let stop = crate::layers::Stop::never();
+    let stop = crate::filters::Stop::never();
     let out = OutRef::new(rig.node, "4D scan");
     let worked = work_out(&kept, &rig.graph, &files, None, &out, 0, &Now { run_slow: true, stop_at_failure: false, stop: &stop, channels: None }).unwrap();
     assert!(matches!(&worked.data, Ok(Data::FourD(s)) if s.held.scan == [8, 8]));

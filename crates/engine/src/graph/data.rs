@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::fourd::{Cube, Held, Microscope};
-use crate::layers::{ImageInfo, Params, Plane, PlaneData, Shading};
+use crate::filters::{ImageInfo, Params, Plane, PlaneData, Shading};
 use crate::n2v::filter::Model;
 use crate::spectrum::{EelsSignal, EnergyAxis};
 

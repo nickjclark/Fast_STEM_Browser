@@ -42,7 +42,7 @@ pub struct Picture {
     /// The picture that also moves read-ahead along has been drawn this frame.
     pub primary_drawn: bool,
     /// A frame past what the graphics card holds, drawn on its own from where it lies in its series.
-    pub past_frame: Option<((u64, usize, usize), fsb_engine::layers::PlaneData)>,
+    pub past_frame: Option<((u64, usize, usize), fsb_engine::filters::PlaneData)>,
     /// Colour map, limits and gamma of images and of FFTs, and which is being edited.
     pub disp: display::Display,
     pub picker: cmap_picker::Picker,
@@ -99,10 +99,10 @@ impl Picture {
     /// The whole image a pane of version `w` of `raw` shows, at full size: its size and pixel
     /// size, which a crop, bin or rotate changes. The pane is fitted, measured and labelled in
     /// these pixels.
-    pub fn frame_info(&self, w: super::compare::Which, raw: &Loaded) -> fsb_engine::layers::ImageInfo {
+    pub fn frame_info(&self, w: super::compare::Which, raw: &Loaded) -> fsb_engine::filters::ImageInfo {
         match &self.shows {
             Some(s) => s.frame_info(w, self.cmp.probe.as_ref(), raw),
-            None => fsb_engine::layers::ImageInfo::of(raw),
+            None => fsb_engine::filters::ImageInfo::of(raw),
         }
     }
 

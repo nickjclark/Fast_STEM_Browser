@@ -30,13 +30,13 @@ See [docs/code_map.md](docs/code_map.md) for details.
 
 ## Adding a filter
 
-Implement the `Filter` trait (`crates/engine/src/layers/filters.rs` has short examples; Patch-PCA,
+Implement the `Filter` trait (`crates/engine/src/filters/basic.rs` has short examples; Patch-PCA,
 the FFT peak mask and Strain (GPA) are in `pca_layer.rs`, `bragg.rs` and `gpa.rs`) and add one line
-to `Registry::builtin` in `crates/engine/src/layers/mod.rs`. Its controls, previews, caching and
+to `Registry::builtin` in `crates/engine/src/filters/mod.rs`. Its controls, previews, caching and
 cancelling then work without further code. Slow filters (Patch-PCA, Noise2Void) use the same trait
 with `slow()` and `iterate()`; `crates/engine/tests/layers.rs` checks this with a fake slow filter
 that is in no menu. A filter that changes the image's size implements `output_info` and
-`apply_plane` (`layers/geometry.rs`).
+`apply_plane` (`filters/geometry.rs`).
 
 How the window treats it is said by the filter too, through trait methods with defaults: the view
 its layer opens on (`opens_on`; After unless it says otherwise), how its result is coloured
@@ -49,7 +49,7 @@ window code never checks a filter's id.
 
 A filter's id, its settings' names and its inputs' and outputs' keys are permanent: filters files
 that people have saved hold them. To rename one, keep the old name in the old-names table
-(`OLD_NAMES` in `layers/mod.rs` for a filter's id, `Filter::old_keys` for a setting's name,
+(`OLD_NAMES` in `filters/mod.rs` for a filter's id, `Filter::old_keys` for a setting's name,
 `BoxDef::old_keys` for an input's or output's key) so that an old file still finds it. Every
 version of the file of every box is kept in `crates/engine/tests/saved_filters/` and must load to the
 graph it was made as; a test says so if a name was changed without its old one kept. A new box

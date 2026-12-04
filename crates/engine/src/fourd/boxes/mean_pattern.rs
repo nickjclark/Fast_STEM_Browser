@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::detector::data_of;
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Shape, Values};
-use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
 use crate::ResultId;
 
 /// The mean of the patterns over a rectangle of scan positions, or over every position.
@@ -131,7 +131,7 @@ mod tests {
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Boxes, Pass, Slot, Wired};
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
 
     fn run_on(scan: &Scan, area: &[f64], pass: Pass, kept: &Slot) -> Image {
         let none = Vec::new();

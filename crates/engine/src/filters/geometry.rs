@@ -291,7 +291,7 @@ impl Filter for Rotate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::{NoChannels, Stop, video::tests::run_list, Layer};
+    use crate::filters::{NoChannels, Stop, video::tests::run_list, Layer};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;

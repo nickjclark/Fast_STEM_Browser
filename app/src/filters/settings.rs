@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use fsb_engine::graph::BoxId;
-use fsb_engine::layers::{Filter, ImageInfo, Kind, ParamDef, Params, Value, pca_layer};
+use fsb_engine::filters::{Filter, ImageInfo, Kind, ParamDef, Params, Value, pca_layer};
 use eframe::egui::{self, Rect, RichText, Stroke, Vec2};
 
 use crate::picture::compare::ViewMode;

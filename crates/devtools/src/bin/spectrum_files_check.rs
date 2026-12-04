@@ -80,7 +80,7 @@ fn check(out: &Path, path: &Path, k: usize, s: &EelsSignal, open_s: f64) -> serd
             }
             Err(e) => println!("  PCA: {e}"),
         }
-        let stop = fsb_engine::layers::Stop::never();
+        let stop = fsb_engine::filters::Stop::never();
         let quarter = PcaRegion { rect: Rect { x: s.nx / 4, y: s.ny / 4, w: (s.nx / 2).max(2), h: (s.ny / 2).max(2) }, channels: s.ne / 4..s.ne * 3 / 4 };
         for (what, region) in [("whole", PcaRegion::full(s)), ("quarter", quarter)] {
             let t = Instant::now();

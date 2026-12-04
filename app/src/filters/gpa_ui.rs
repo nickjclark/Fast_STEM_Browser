@@ -1,5 +1,5 @@
 //! Strain (GPA) in the window: its two spots, picked on the FFT of its input, and its reference
-//! area, drawn on the image. Both are hidden settings of the filter (`fsb_engine::layers::gpa`):
+//! area, drawn on the image. Both are hidden settings of the filter (`fsb_engine::filters::gpa`):
 //! the spots in cycles per pixel of its input, the reference as fractions of the image (empty is
 //! the whole image).
 //!
@@ -16,9 +16,9 @@
 //! drag after that pans again. Whole image clears it.
 
 use fsb_engine::lattice::{LatticeKind, Seed, spacing_and_angle};
-use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::gpa::{self, MASK, REFERENCE, SPOTS};
-use fsb_engine::layers::{Plane, Value};
+use fsb_engine::filters::fft_view::FftImage;
+use fsb_engine::filters::gpa::{self, MASK, REFERENCE, SPOTS};
+use fsb_engine::filters::{Plane, Value};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke};
 
 use super::fft_spots::{self, CLICK_RATIO, Frame, HIT, MapState, SnapMap, fitted, spacing_text};

@@ -2,7 +2,7 @@
 //! of it, and the virtual detectors that read it.
 
 use fsb_engine::graph::{BoxId, DataKind, OutRef, Shape, What};
-use fsb_engine::layers::Params;
+use fsb_engine::filters::Params;
 
 use super::asking::ScanNow;
 use super::LayerPanel;

@@ -10,7 +10,7 @@
 
 use fsb_engine::{Colormap, ResultId};
 use fsb_engine::graph::BoxId;
-use fsb_engine::layers::{ViewKind, pca_layer};
+use fsb_engine::filters::{ViewKind, pca_layer};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use super::tool_plots;

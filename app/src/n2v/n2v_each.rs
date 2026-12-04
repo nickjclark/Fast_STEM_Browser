@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
-use fsb_engine::layers::{Filter, ImageInfo, Layer, Value};
+use fsb_engine::filters::{Filter, ImageInfo, Layer, Value};
 use fsb_engine::n2v::queue::{self, Out, Summary, Work};
 use fsb_engine::n2v::{self, Settings};
 use fsb_engine::task::{Cx, Poll, Task};

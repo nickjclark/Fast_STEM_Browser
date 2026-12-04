@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use fsb_engine::fourd::boxes::FourDReduce;
-use fsb_engine::layers::Shading;
+use fsb_engine::filters::Shading;
 
 use super::pattern::{Spread, look_key, pattern_picture};
 use crate::App;

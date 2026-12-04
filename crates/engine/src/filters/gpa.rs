@@ -49,7 +49,7 @@ fn unit_of(output: usize) -> &'static str {
 /// between changes of Output, Axes and Reference (at 4096 px, 200 ms each without).
 #[derive(Default)]
 pub struct Gpa {
-    kept: super::filters::Kept<Phases>,
+    kept: super::basic::Kept<Phases>,
 }
 
 /// The phase gradient of the image's fringes of `g` (cycles per pixel), in radians per pixel,
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn the_max_shear_picture_is_the_shear_colours_of_the_maps_view() {
         use crate::graph::{BoxDef, DataKind, FilterBox, Shape};
-        use crate::layers::{Cx, NoChannels};
+        use crate::filters::{Cx, NoChannels};
         // A made-up field of strains, the shear of each as the maps give it.
         let field = |exx: f32, eyy: f32, exy: f32| {
             let mut q = [0f32; 8];
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn the_kept_phases_give_every_output_as_the_whole_filter() {
-        use crate::layers::{Cx, NoChannels};
+        use crate::filters::{Cx, NoChannels};
         let (n, g) = (128, [[0.11, 0.02], [-0.03, 0.12]]);
         let p = Plane::new(n, n, lattice(n, g, 0.01, 0.0));
         let info = ImageInfo { w: n, h: n, ..Default::default() };

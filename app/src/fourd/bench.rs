@@ -8,7 +8,7 @@ use fsb_engine::fourd::boxes::{Prepare, Ssb, VirtualDetector};
 use fsb_engine::fourd::com;
 use fsb_engine::fourd::shapes::DetShape;
 use fsb_engine::graph::{BoxId, What};
-use fsb_engine::layers::Value;
+use fsb_engine::filters::Value;
 
 use crate::App;
 

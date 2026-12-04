@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
+use fsb_engine::filters::fft_view::{FftImage, POLAR_ANGLES, POLAR_RADII, Polar, angle_deg};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 use crate::picture::compare::Which;

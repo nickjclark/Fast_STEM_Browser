@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value as Json;
 
 use super::client::{Frame, Session};
-use crate::layers::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, Outputs, ParamDef, Params, Plane, Value};
+use crate::filters::{Cx, Filter, FilterError, ImageInfo, Kind, OpensOn, Outputs, ParamDef, Params, Plane, Value};
 
 /// A trained model, in memory: the bytes of its `.safetensors` file and its header.
 pub struct Model {
@@ -302,7 +302,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
     use crate::n2v::stand_in;
 
     /// The starter is shared by the whole program: tests that set it take turns.

@@ -7,8 +7,8 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU32;
 
-use fsb_engine::layers::dsp::{self, BandShape};
-use fsb_engine::layers::*;
+use fsb_engine::filters::dsp::{self, BandShape};
+use fsb_engine::filters::*;
 
 struct Rng(u64);
 
@@ -479,11 +479,11 @@ fn rolling_ball_preview_matches_the_final_result() {
 /// Rolling ball rests on single dark pixels, so it must not be previewed from an averaged image.
 #[test]
 fn only_rolling_ball_flatten_needs_the_full_image() {
-    let info = fsb_engine::layers::ImageInfo { w: 64, h: 64, channels: vec!["A".into()], ..Default::default() };
-    let f = fsb_engine::layers::Registry::builtin().get("flatten").unwrap();
-    let mut v = fsb_engine::layers::Layer::new(f.clone(), &info).params;
+    let info = fsb_engine::filters::ImageInfo { w: 64, h: 64, channels: vec!["A".into()], ..Default::default() };
+    let f = fsb_engine::filters::Registry::builtin().get("flatten").unwrap();
+    let mut v = fsb_engine::filters::Layer::new(f.clone(), &info).params;
     for (method, full) in [(0, false), (1, false), (2, false), (3, true)] {
-        v[0] = fsb_engine::layers::Value::Choice(method);
+        v[0] = fsb_engine::filters::Value::Choice(method);
         assert_eq!(f.full_only(&v), full, "method {method}");
     }
 }

@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use super::data::{Data, DataKind, Feed, Image, Rgba, Shape, Values};
 use super::def::{BoxDef, Frames, In, InputDef, Job, Made, OutputDef, SaveAs};
 use crate::contrast::{display_stats, flat_top, percentile};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 
 /// The sum, difference, product or quotient of two images, pixel by pixel.
 pub struct Maths;
@@ -540,7 +540,7 @@ mod tests {
 
     use super::super::def::{Pass, Wired};
     use super::*;
-    use crate::layers::{ImageInfo, NoChannels, Plane, Shading, Stop};
+    use crate::filters::{ImageInfo, NoChannels, Plane, Shading, Stop};
 
     fn on_wire(w: usize, h: usize, data: Vec<f32>, values: Values) -> Image {
         let info = ImageInfo { w, h, ..Default::default() };

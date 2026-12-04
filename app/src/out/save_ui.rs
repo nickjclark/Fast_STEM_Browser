@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fsb_engine::export::{self, Capture, Format, Outcome, Request, Status, TiffType, What};
-use fsb_engine::layers::ImageInfo;
+use fsb_engine::filters::ImageInfo;
 use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, RichText};
 use fsb_save::IfExists;

@@ -213,7 +213,7 @@ fn steps() -> Vec<Act> {
         // A Mix with nothing wired has one free dot.
         Plan(|a, _| {
             let Some(file) = a.layers.source.as_ref().map(|s| s.id.0) else { return vec![] };
-            let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::layers::Value::Choice(1)]);
+            let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::filters::Value::Choice(1)]);
             if let Some(r) = a.layers.recipes.get_mut(&file) {
                 r.edit(|g| g.add(node));
             }
@@ -845,7 +845,7 @@ fn wire_setting(a: &App, place: usize, k: usize) -> f64 {
 fn wire_settings(a: &App, place: usize) -> Vec<f64> {
     let Some(g) = graph(a) else { return Vec::new() };
     let Some(mix) = find(a, "mix") else { return Vec::new() };
-    g.wires_into(InRef { node: mix, input: Mix::IN }).get(place).map_or_else(Vec::new, |w| w.v.iter().take(2).map(|v| if let fsb_engine::layers::Value::Choice(c) = v { *c as f64 } else { v.num() }).collect())
+    g.wires_into(InRef { node: mix, input: Mix::IN }).get(place).map_or_else(Vec::new, |w| w.v.iter().take(2).map(|v| if let fsb_engine::filters::Value::Choice(c) = v { *c as f64 } else { v.num() }).collect())
 }
 
 // ---------------------------------------------------------------- the run

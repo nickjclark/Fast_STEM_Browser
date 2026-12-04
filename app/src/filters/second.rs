@@ -278,7 +278,7 @@ impl LayerPanel {
 mod tests {
     use super::*;
     use crate::filters::asking::Source;
-    use fsb_engine::layers::{ImageInfo, Layer, Plane};
+    use fsb_engine::filters::{ImageInfo, Layer, Plane};
     use std::sync::Arc;
 
     /// An uncompressed 8-bit TIFF of one page, `side` x `side` px.

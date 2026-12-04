@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
 use fsb_engine::graph::{BoxDef, BoxId, Curves, Image, Runs, What};
-use fsb_engine::layers::{Kind, Params, Value};
+use fsb_engine::filters::{Kind, Params, Value};
 
 use super::asking::{Asking, CompNow};
 use super::{LayerPanel, Touched};

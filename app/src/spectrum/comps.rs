@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Rect};
 use fsb_engine::graph::What;
-use fsb_engine::layers::Value;
+use fsb_engine::filters::Value;
 use fsb_engine::spectrum::boxes::SpectrumReduce;
 use fsb_engine::spectrum::{Curve, EnergyAxis};
 

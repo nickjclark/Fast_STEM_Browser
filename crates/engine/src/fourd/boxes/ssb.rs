@@ -8,7 +8,7 @@ use super::reporting;
 use crate::fourd::ssb::{self, Optics, Prepared};
 use crate::fourd::{Detector, bright_disc, com};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::ResultId;
 
 /// A scan's phase by single sideband ptychography.
@@ -58,7 +58,7 @@ impl Ssb {
     }
 
     fn values() -> Values {
-        Values { unit: "rad".into(), look: crate::layers::Shading::Image }
+        Values { unit: "rad".into(), look: crate::filters::Shading::Image }
     }
 }
 
@@ -281,7 +281,7 @@ mod tests {
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Boxes, Slot, Wired};
-    use crate::layers::{NoChannels, SlowReport, Stop};
+    use crate::filters::{NoChannels, SlowReport, Stop};
 
     /// A scan of the simulated weak phase object: the tiny file's facts, the simulation's patterns.
     fn simulated(name: &str) -> (Scan, std::path::PathBuf) {

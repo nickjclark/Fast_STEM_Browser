@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use fsb_engine::graph::BoxId;
-use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, WeakData, pca_layer};
+use fsb_engine::filters::fft_view::FftImage;
+use fsb_engine::filters::{Filter, FilterError, ImageInfo, Params, Plane, Stop, ToolData, ViewKind, WeakData, pca_layer};
 use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, Color32, Rect, RichText};
 
@@ -407,14 +407,14 @@ mod tests {
 
     #[test]
     fn a_view_of_small_pictures_has_them_worked_out() {
-        let reg = fsb_engine::layers::Registry::builtin();
+        let reg = fsb_engine::filters::Registry::builtin();
         // Bragg's Outputs and Strain's Maps were never asked for once.
         for id in ["bragg", "gpa", "patch_pca", "fft"] {
             assert!(wants_data(reg.get(id).unwrap().as_ref()), "{id}");
         }
         assert!(!wants_data(reg.get("gaussian").unwrap().as_ref()));
     }
-    use fsb_engine::layers::{PlaneData, Value};
+    use fsb_engine::filters::{PlaneData, Value};
 
     #[test]
     fn data_is_asked_for_again_only_when_something_changed() {

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, emath::TSTransform, pos2, vec2};
 use fsb_engine::graph::{BoxId, DataKind, FileSpec, Graph, Image, InRef, InputDef, Node, OutRef, OutputDef, Refused, Shape, What};
-use fsb_engine::layers::Shading;
+use fsb_engine::filters::Shading;
 use fsb_engine::{Colormap, Look, Mode};
 
 use super::{OPEN, draw_eye};
@@ -1409,7 +1409,7 @@ fn screen_back(to_global: TSTransform, q: Pos2) -> Pos2 {
 pub(super) mod sample {
     use super::*;
     use fsb_engine::graph::{FileId, OnDisk};
-    use fsb_engine::layers::{ImageInfo, Layer, Registry};
+    use fsb_engine::filters::{ImageInfo, Layer, Registry};
 
     pub(crate) struct Sample {
         pub graph: Graph,
@@ -2001,7 +2001,7 @@ mod tests {
     fn with_mix() -> (Window, BoxId) {
         use fsb_engine::graph::{Mix, Node};
         let mut w = Window::new();
-        let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::layers::Value::Choice(1)]);
+        let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::filters::Value::Choice(1)]);
         let id = node.id;
         let (gaussian, median) = (w.sample.gaussian, w.sample.median);
         w.sample.graph.add(node);

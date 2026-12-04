@@ -9,7 +9,7 @@ use super::reporting;
 use crate::fourd::reduce::{self, Method, Prepared, Reduced};
 use crate::fourd::bright_disc;
 use crate::graph::{BoxDef, Data, DataKind, Feed, Frames, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Runs, Scan, Shape, Values};
-use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, SlowReport, Unit, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Shading, SlowReport, Unit, Value};
 use crate::ResultId;
 
 /// PCA or NMF of a scan's patterns, over the whole pattern, the bright disc or what is outside it.
@@ -391,7 +391,7 @@ mod tests {
     use crate::fourd::{Detector, Held};
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Absent, Asked, Boxes, Engine, FileId, FileSpec, Graph, InRef, Node, OnDisk, OutRef, Picture, Request, Slot, What, Wired};
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
 
     fn settings(k: usize, region: usize, rebuild: Option<usize>) -> Params {
         vec![Value::Num(k as f64), Value::Choice(region), Value::Choice(rebuild.is_some() as usize), Value::Num(rebuild.unwrap_or(1) as f64)]

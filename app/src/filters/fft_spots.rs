@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use fsb_engine::fmt_len;
 use fsb_engine::lattice::{FftMap, FftOptions, FitOptions, LatticeKind, Peak, Seed, fit_lattice, kind_of_pair};
-use fsb_engine::layers::{ImageInfo, Plane, Stop, WeakData};
+use fsb_engine::filters::{ImageInfo, Plane, Stop, WeakData};
 use fsb_engine::measure::Scale;
 use fsb_engine::task::{Poll, Task};
 use eframe::egui::{self, Color32, Pos2, Rect};

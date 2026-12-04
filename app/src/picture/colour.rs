@@ -113,7 +113,7 @@ pub fn screen_rect(part: [usize; 4], origin: egui::Pos2, zoom: f32) -> Rect {
 mod tests {
     use super::*;
     use fsb_engine::graph::Part;
-    use fsb_engine::layers::ImageInfo;
+    use fsb_engine::filters::ImageInfo;
 
     fn picture(w: usize, h: usize, part: Part, f: impl Fn(usize, usize) -> [u8; 3]) -> Arc<Rgba> {
         let px = (0..w * h).flat_map(|at| {

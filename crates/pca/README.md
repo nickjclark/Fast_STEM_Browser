@@ -1,7 +1,7 @@
 # fsb_pca
 
 A PCA library for STEM data, with no GUI. The viewer uses patch-PCA as a layer
-(`crates/engine/src/layers/pca_layer.rs`) and spectrum-image PCA in its spectrum view
+(`crates/engine/src/filters/pca_layer.rs`) and spectrum-image PCA in its spectrum view
 (`crates/engine/src/spectrum/decompose.rs`).
 
 - **Patch-PCA:** denoises an atomic-resolution image.

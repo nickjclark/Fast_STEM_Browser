@@ -3,8 +3,8 @@
 //! is added from. Each entry is written in that filter's own file; shared code asks here, and never checks
 //! a filter's id.
 
-use fsb_engine::layers::fft_view::FftImage;
-use fsb_engine::layers::{Filter, Plane};
+use fsb_engine::filters::fft_view::FftImage;
+use fsb_engine::filters::{Filter, Plane};
 use eframe::egui::{self, Pos2, Rect};
 
 use super::rows::OpenLayer;
@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn every_entry_is_for_a_filter_and_every_filter_added_from_a_view_has_one() {
-        let reg = fsb_engine::layers::Registry::builtin();
+        let reg = fsb_engine::filters::Registry::builtin();
         for (i, x) in ALL.iter().enumerate() {
             assert!(reg.get(x.id).is_some(), "{} is not a filter", x.id);
             assert!(ALL[..i].iter().all(|y| y.id != x.id), "{} twice", x.id);

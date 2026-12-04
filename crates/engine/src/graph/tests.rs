@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::lattice::LatticeKind;
-use crate::layers::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, Layer, NoChannels, ParamDef, Params, Plane, Quality, Registry, Stop, Unit, Value, bragg, geometry};
+use crate::filters::{Channels, Cx, Filter, FilterError, ImageInfo, Kind, Layer, NoChannels, ParamDef, Params, Plane, Quality, Registry, Stop, Unit, Value, bragg, geometry};
 
 fn info() -> ImageInfo {
     ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() }

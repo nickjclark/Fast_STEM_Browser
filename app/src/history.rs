@@ -386,7 +386,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fsb_engine::layers::{Layer, Registry, Value};
+    use fsb_engine::filters::{Layer, Registry, Value};
 
     #[test]
     fn measurements_made_on_another_line_or_size_change_the_fingerprint() {
@@ -402,7 +402,7 @@ mod tests {
     /// A file's recipe with one line: a Gaussian on the channel.
     fn lines(sigma: f64) -> Recipe {
         use fsb_engine::graph::{FileSpec, Graph};
-        let info = fsb_engine::layers::ImageInfo { w: 16, h: 16, channels: vec!["A".into()], ..Default::default() };
+        let info = fsb_engine::filters::ImageInfo { w: 16, h: 16, channels: vec!["A".into()], ..Default::default() };
         let mut g = Layer::new(Registry::builtin().get("gaussian").unwrap(), &info);
         g.params[0] = Value::Num(sigma);
         let (graph, end) = Graph::of_list(FileSpec::Follow, "A", &[g]);

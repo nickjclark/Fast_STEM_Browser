@@ -1,8 +1,8 @@
 //! Crop's own window code: a drag on its input (Before, or the left half of Split image) draws
 //! the rectangle it keeps.
 
-use fsb_engine::layers::Value;
-use fsb_engine::layers::geometry::{HEIGHT, LEFT, TOP, WIDTH};
+use fsb_engine::filters::Value;
+use fsb_engine::filters::geometry::{HEIGHT, LEFT, TOP, WIDTH};
 use eframe::egui::{self, Pos2};
 
 use super::filter_ui::FilterUi;

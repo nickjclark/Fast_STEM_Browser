@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use fsb_engine::lattice::{FftMap, FftOptions, find_lattices, spacing_and_angle};
-use fsb_engine::layers::{Filter, ImageInfo, Plane, Stop, Value, gpa};
+use fsb_engine::filters::{Filter, ImageInfo, Plane, Stop, Value, gpa};
 use fsb_engine::measure::Scale;
 use fsb_engine::metadata::{self, MetaError};
 use fsb_engine::reader;
@@ -45,8 +45,8 @@ fn main() {
     let plane = Plane::new(w, h, data);
     // The image itself, grey, at most 1024 px across.
     let k = w.max(h).div_ceil(1024).max(1);
-    let (small, sw, sh) = fsb_engine::layers::dsp::box_down(&plane.data, w, h, k);
-    let (lo, hi) = fsb_engine::layers::dsp::robust_range(&small);
+    let (small, sw, sh) = fsb_engine::filters::dsp::box_down(&plane.data, w, h, k);
+    let (lo, hi) = fsb_engine::filters::dsp::robust_range(&small);
     let rgba: Vec<u8> = small.iter().flat_map(|v| {
         let c = (((v - lo) / (hi - lo).max(1e-12)).clamp(0.0, 1.0) * 255.0) as u8;
         [c, c, c, 255]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::{Control, EelsSignal, EnergyAxis, LossKind, PcaRegion, Rect, Setting, SpectrumError, SpectrumSettings};
 use crate::lanes::Lane;
-use crate::layers::Stop;
+use crate::filters::Stop;
 use crate::task::Cx;
 
 /// Working memory for one background call: half of what is free, at most 8 GB.

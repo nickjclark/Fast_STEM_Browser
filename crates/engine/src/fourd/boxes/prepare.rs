@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use crate::fourd::read::twin_mask_of;
 use crate::fourd::{Detector, Held, bright_disc, prep};
 use crate::graph::{BoxDef, Data, DataKind, Feed, In, InputDef, Job, Made, OutputDef, Runs, Scan, Shape};
-use crate::layers::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
+use crate::filters::{FilterError, Kind, ParamDef, Params, Quality, Unit, Value};
 use crate::ResultId;
 
 /// A scan with its patterns centred, binned, and its pattern pixels to leave out chosen.
@@ -229,7 +229,7 @@ impl BoxDef for Prepare {
 }
 
 /// `held` with its totals added up (a pass over every frame of full-size ones).
-fn totalled(held: Held, stop: &crate::layers::Stop) -> Result<Held, String> {
+fn totalled(held: Held, stop: &crate::filters::Stop) -> Result<Held, String> {
     let totals = held.totals_while(stop)?;
     Ok(held.with_totals(totals))
 }
@@ -242,7 +242,7 @@ mod tests {
     use super::*;
     use crate::fourd::boxes::made_up::{read_scan, tiny_file};
     use crate::graph::{Pass, Slot, Wired};
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
 
     fn settings(hot: bool, centre: bool, bin: usize, cross: usize, width: f64) -> Params {
         vec![Value::Choice(hot as usize), Value::Choice(centre as usize), Value::Choice(bin), Value::Choice(cross), Value::Num(width)]

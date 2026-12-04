@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use fsb_engine::layers::{Filter, ViewKind};
+use fsb_engine::filters::{Filter, ViewKind};
 use eframe::egui::{self, Align, Layout, Pos2, Rect, RichText, UiBuilder};
 
 use crate::App;

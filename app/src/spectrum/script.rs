@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Modifiers, Pos2};
 use fsb_engine::graph::{BoxId, What};
-use fsb_engine::layers::Value;
+use fsb_engine::filters::Value;
 use fsb_engine::spectrum::boxes::{EnergyWindow, SpectrumReduce};
 use fsb_engine::spectrum::{self as sp, Control, EelsSignal, PcaRegion, run_pca};
 use serde_json::json;
@@ -93,7 +93,7 @@ fn is_engines(a: &App, _: &mut Store) -> bool {
 }
 
 /// Every energy window box of the file's graph, with its settings.
-fn all_windows(a: &App) -> Vec<(BoxId, fsb_engine::layers::Params)> {
+fn all_windows(a: &App) -> Vec<(BoxId, fsb_engine::filters::Params)> {
     let Some((file, _)) = a.layers.file_on_screen() else { return Vec::new() };
     let Some(r) = a.layers.recipe(file) else { return Vec::new() };
     let boxes = &r.graph().nodes();
@@ -217,7 +217,7 @@ fn window_steps() -> Vec<Act> {
         Check("both energy windows are in the graph, each set", |a, st| {
             let all = all_windows(a);
             let core = st.get("core box").and_then(|v| v.first().copied()).unwrap_or(-1.0);
-            let set = |v: &fsb_engine::layers::Params| v.iter().take(2).all(|x| !x.num().is_nan());
+            let set = |v: &fsb_engine::filters::Params| v.iter().take(2).all(|x| !x.num().is_nan());
             all.len() == 2 && all.iter().all(|w| set(&w.1)) && all.iter().any(|w| w.0.0 as f32 == core)
         }),
         // Back to the core-loss one: the window is as it was left.

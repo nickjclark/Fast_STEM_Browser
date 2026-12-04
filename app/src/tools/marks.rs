@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::{FftImage, Fringes, Pixels, angle_between, angle_deg, fringes_at, line_offsets};
+use fsb_engine::filters::fft_view::{FftImage, Fringes, Pixels, angle_between, angle_deg, fringes_at, line_offsets};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use fsb_engine::Colormap;
 

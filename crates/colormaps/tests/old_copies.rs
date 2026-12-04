@@ -77,7 +77,7 @@ fn old_component_map(map: Colormap, top: f32, v: f32) -> usize {
     (t * (map.len() - 1) as f32).round() as usize
 }
 
-/// Strain's maps in the engine's `layers/gpa.rs`.
+/// Strain's maps in the engine's `filters/gpa.rs`.
 fn old_strain(lim: f32, x: f32) -> usize {
     let t = if x.is_finite() { ((x / lim + 1.0) * 0.5).clamp(0.0, 1.0) } else { 0.5 };
     (t * (Colormap::ICEBURN.len() - 1) as f32).round() as usize

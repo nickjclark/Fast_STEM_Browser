@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::fourd::shapes::{DetShape, Preset, RegionKind, disc_on, ring_text};
 use crate::fourd::{Detector, Held, bright_disc};
 use crate::graph::{BoxDef, Data, DataKind, Feed, Image, In, InputDef, Job, Made, OutputDef, Part, Pass, Scan, Shape, Values};
-use crate::layers::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
+use crate::filters::{FilterError, ImageInfo, Kind, ParamDef, Params, Quality, Value};
 use crate::ResultId;
 
 /// A scan's image for a detector: the sum of the pattern pixels it covers, at each scan position.
@@ -303,7 +303,7 @@ mod tests {
 
     use super::*;
     use crate::graph::{Boxes, FileId, Files, OnDisk, Read, Slot, Wired};
-    use crate::layers::{NoChannels, Stop};
+    use crate::filters::{NoChannels, Stop};
 
     /// A Merlin file of an 8 x 8 scan of 16 x 16 patterns, each a bright disc of radius 4 at the
     /// middle on a faint background.

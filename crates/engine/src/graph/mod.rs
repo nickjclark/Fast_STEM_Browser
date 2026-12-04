@@ -33,7 +33,8 @@ pub use ask::{Absent, Asked, BoxState, OnScreen, Picture, Reading, Request, Resu
 pub use boxes::{Compare, FramesBox, Maths, Mix, Overlay, Save};
 pub use carry::{Carried, carried_params};
 pub use data::{Coloured, Curves, Data, DataKind, Feed, Image, Part, Rgba, Scan, Shape, Values};
-pub use def::{BoxDef, Boxes, FilterBox, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, SaveAs, Series, Slot, SpectrumMarks, Wired};
+pub use crate::filters::graph_box::FilterBox;
+pub use def::{BoxDef, Boxes, Frames, In, InputDef, Job, Made, OutputDef, Pass, Runs, SaveAs, Series, Slot, SpectrumMarks, Wired};
 pub use disk::{OnDisk, keys_for};
 pub use read::Read;
 pub use eval::{CRASHED, DEFAULT_BUDGET, Engine, Kept, Now, Worked, content_of, output_content, work_out};

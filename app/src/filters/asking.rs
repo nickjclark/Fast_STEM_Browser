@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use fsb_engine::graph::{self, Absent, Asked, BoxId, Curves, Data, FileId, Files, Graph, Image, OnDisk, OnScreen, OutRef, OutputDef, Picture, REMOVED, Request, Results, Shape, Shown, What};
 use fsb_engine::contrast::display_stats;
-use fsb_engine::layers::video::VideoJob;
-use fsb_engine::layers::{self, ImageInfo, Plane};
+use fsb_engine::filters::video::VideoJob;
+use fsb_engine::filters::{ImageInfo, Plane};
 
 use super::LayerPanel;
 use crate::picture::compare::{Came, Probe, Shows};
@@ -776,7 +776,7 @@ impl LayerPanel {
                 if !self.profiles.busy.swap(true, Ordering::AcqRel) {
                     let (profiles, woken) = (self.profiles.clone(), self.engine.waker());
                     self.engine.spawn(move || {
-                        let (freq, power) = layers::spectral::radial_power(&plane.data, plane.w, plane.h);
+                        let (freq, power) = fsb_engine::filters::spectral::radial_power(&plane.data, plane.w, plane.h);
                         let mut kept = profiles.latest.lock().unwrap();
                         kept.insert(0, Arc::new(Profile { key, freq, power }));
                         kept.truncate(PROFILES_KEPT);
@@ -808,8 +808,8 @@ impl LayerPanel {
 mod tests {
     use super::*;
     use fsb_engine::graph::FileSpec;
-    use fsb_engine::layers::video::process_output;
-    use fsb_engine::layers::{Layer, Stop, Value};
+    use fsb_engine::filters::video::process_output;
+    use fsb_engine::filters::{Layer, Stop, Value};
     use std::time::Duration;
 
     const W: usize = 64;

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use list_engine::{Engine, Published, Source, Stack, ViewHint};
-use fsb_engine::layers::*;
+use fsb_engine::filters::*;
 
 /// Adds its setting to every pixel and counts how often it ran.
 struct Add(Arc<AtomicUsize>, &'static str);
@@ -457,7 +457,7 @@ fn stop_abandons_the_full_result_and_a_new_setting_starts_again() {
 
 #[test]
 fn the_plotted_response_is_what_the_filter_does() {
-    use fsb_engine::layers::dsp::{self, BandShape};
+    use fsb_engine::filters::dsp::{self, BandShape};
     // A cosine that is one exact frequency of the transform: the output is the gain times it.
     let (w, h) = (256usize, 192usize);
     let st = Stop::never();
@@ -526,7 +526,7 @@ struct Series {
 
 impl Series {
     /// A list of layers on every frame, for the background video run.
-    fn job(&self, layers: &[Layer]) -> fsb_engine::layers::video::VideoJob {
+    fn job(&self, layers: &[Layer]) -> fsb_engine::filters::video::VideoJob {
         list_engine::video_job(std::path::Path::new(""), &self.info, self.frames, self.data.clone(), layers)
     }
 }
@@ -576,7 +576,7 @@ impl Filter for Order {
     }
 }
 
-fn wait_video(v: &fsb_engine::layers::video::Video) -> fsb_engine::layers::video::VideoStatus {
+fn wait_video(v: &fsb_engine::filters::video::Video) -> fsb_engine::filters::video::VideoStatus {
     let t = Instant::now();
     loop {
         let s = v.status().unwrap();
@@ -590,7 +590,7 @@ fn wait_video(v: &fsb_engine::layers::video::Video) -> fsb_engine::layers::video
 
 #[test]
 fn a_video_is_processed_from_the_current_frame_outward() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let src = video(21, 8);
     let order = Order::default();
     let log = order.log.clone();
@@ -608,7 +608,7 @@ fn a_video_is_processed_from_the_current_frame_outward() {
 
 #[test]
 fn jumping_to_an_unfinished_frame_puts_it_first() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let src = video(200, 8);
     // Each frame waits until let go, so that what is tested is the order, not how fast it goes.
     let order = Order::default();
@@ -637,7 +637,7 @@ fn jumping_to_an_unfinished_frame_puts_it_first() {
 
 #[test]
 fn a_video_too_big_for_memory_keeps_the_frames_around_the_position() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let src = video(100, 16);
     let frame = 16 * 16 * 4;
     let l = Layer::new(Arc::new(Order::default()), &src.info);
@@ -695,7 +695,7 @@ impl Filter for FailsOn {
 
 #[test]
 fn a_frame_a_layer_failed_on_is_never_offered_for_saving() {
-    use fsb_engine::layers::video::Video;
+    use fsb_engine::filters::video::Video;
     let info = ImageInfo { w: 2, h: 1, channels: vec!["A".into()], ..Default::default() };
     let layers = vec![Layer::new(Arc::new(FailsOn(1.0)), &info)];
     let src = Series { info, frames: 3, data: Arc::new(vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0]) };

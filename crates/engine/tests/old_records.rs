@@ -2,7 +2,7 @@
 
 mod list_engine;
 
-use fsb_engine::layers::{ImageInfo, Plane, Registry};
+use fsb_engine::filters::{ImageInfo, Plane, Registry};
 
 #[test]
 fn a_list_record_that_mixes_a_channel_the_file_lacks_is_refused() {

@@ -653,7 +653,7 @@ fn worker(sh: Arc<Shared>) {
 pub(crate) mod tests {
     use super::*;
     use crate::graph::OnDisk;
-    use crate::layers::{ImageInfo, Layer};
+    use crate::filters::{ImageInfo, Layer};
 
     /// For tests of the filters' maths: a list of layers on one image as a line of boxes, worked
     /// out now, ending at the first failure. The result, or the image if there is none.
@@ -682,7 +682,7 @@ pub(crate) mod tests {
         let mut disk = OnDisk::new();
         disk.tell_like(&file, &["image".to_string()], &info, n);
         disk.hold_series(&file, "image", w, h, Arc::new(series));
-        let layers = [Layer::new(Arc::new(crate::layers::filters::Gaussian), &info), Layer::new(Arc::new(crate::layers::filters::Median), &info)];
+        let layers = [Layer::new(Arc::new(crate::filters::basic::Gaussian), &info), Layer::new(Arc::new(crate::filters::basic::Median), &info)];
         let (graph, end) = Graph::of_list(FileSpec::Follow, "image", &layers);
         let route = graph.route(&end);
         let own = route.start.clone().unwrap();

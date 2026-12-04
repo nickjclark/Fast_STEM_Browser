@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use list_engine::{DEFAULT_BUDGET, Engine, Published, Source, ViewHint};
-use fsb_engine::layers::{ImageInfo, Kind, Layer, Plane, Registry, Value};
+use fsb_engine::filters::{ImageInfo, Kind, Layer, Plane, Registry, Value};
 use serde_json::json;
 
 fn wait(e: &Engine, want_full: bool) -> Published {

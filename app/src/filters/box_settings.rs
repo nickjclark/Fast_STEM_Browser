@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Rect, RichText};
 use fsb_engine::graph::{BoxDef, BoxId, Feed, InRef, OutRef, What};
-use fsb_engine::layers::{ImageInfo, Kind, ParamDef, Params};
+use fsb_engine::filters::{ImageInfo, Kind, ParamDef, Params};
 
 use super::controls::{auto_control, choice_control, flags_control, in_cell, num_control, typed_control, wire_control};
 use super::graph_face::feeds_of;

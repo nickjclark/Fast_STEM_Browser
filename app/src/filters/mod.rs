@@ -1,14 +1,14 @@
 //! The Layers section of the inspector, and what connects it to the image view. The stack and
-//! all image work live in `fsb_engine::layers`; this file only draws controls and shows results.
+//! all image work live in `fsb_engine::filters`; this file only draws controls and shows results.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fsb_engine::graph::{BoxId, Boxes, DEFAULT_BUDGET, Engine, OnScreen, OutRef, Recipe, RunStatus};
-use fsb_engine::layers::fft_view::Pixels;
-use fsb_engine::layers::video::{self, Video};
-use fsb_engine::layers::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
+use fsb_engine::filters::fft_view::Pixels;
+use fsb_engine::filters::video::{self, Video};
+use fsb_engine::filters::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
 use fsb_engine::loader::Loaded;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 
@@ -704,8 +704,8 @@ impl LayerPanel {
 
     /// How the image `w` shows is best coloured: as its filter says (`Filter::shading`). The end
     /// of the stack is the top filter that is on; After is the highest selected one.
-    pub fn shading_for(&self, w: Which) -> fsb_engine::layers::Shading {
-        let none = fsb_engine::layers::Shading::Image;
+    pub fn shading_for(&self, w: Which) -> fsb_engine::filters::Shading {
+        let none = fsb_engine::filters::Shading::Image;
         let rows = self.active_rows();
         let layer = match w {
             Which::Final if self.showing_result() => rows.iter().rev().find(|l| l.on),
@@ -1019,12 +1019,12 @@ mod tests {
 
     mod sizes {
         use super::super::{LayerPanel, Which};
-        use fsb_engine::layers::ImageInfo;
+        use fsb_engine::filters::ImageInfo;
         use super::super::asking::{Arrived, Sent, Source, arrived};
         use crate::picture::compare::{Compare, Probe};
         use fsb_engine::graph::{Data, Image, Part, Results, Shown, Stats, Values};
-        use fsb_engine::layers::geometry::{Bin, Crop};
-        use fsb_engine::layers::{Filter, Layer, Plane, Value};
+        use fsb_engine::filters::geometry::{Bin, Crop};
+        use fsb_engine::filters::{Filter, Layer, Plane, Value};
         use fsb_engine::loader::Loaded;
         use std::sync::Arc;
 
@@ -1262,7 +1262,7 @@ mod tests {
 
     #[test]
     fn every_filter_opens_on_after_but_crop_and_rotate() {
-        for f in &fsb_engine::layers::Registry::builtin().filters {
+        for f in &fsb_engine::filters::Registry::builtin().filters {
             let want = if ["crop", "rotate"].contains(&f.id()) { ViewMode::SplitImage } else { ViewMode::After };
             assert_eq!(opens_on(f.as_ref()), want, "{}", f.id());
         }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fsb_engine::graph::{Added, BoxDef, BoxId, DataKind, Feed, FileId, FileKind, FileSpec, Graph, InRef, MadeOn, Node, OnDisk, OutRef, OutputDef, REMOVED, Recipe, Shape, What, channel_keys};
-use fsb_engine::layers::{Filter, ImageInfo, Layer, Params, Value};
+use fsb_engine::filters::{Filter, ImageInfo, Layer, Params, Value};
 
 use super::{LayerPanel, ORIGINAL};
 use crate::picture::compare::ViewMode;
@@ -1090,7 +1090,7 @@ mod tests {
     use super::*;
     use fsb_engine::graph::{FilterBox, InRef};
     use fsb_engine::lattice::LatticeKind;
-    use fsb_engine::layers::{ImageInfo, bragg};
+    use fsb_engine::filters::{ImageInfo, bragg};
 
     fn panel() -> LayerPanel {
         LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default())
@@ -1440,7 +1440,7 @@ mod tests {
         fn new() -> Joined {
             use crate::filters::asking::Source;
             use fsb_engine::graph::Maths;
-            use fsb_engine::layers::Plane;
+            use fsb_engine::filters::Plane;
             let mut p = panel();
             let names = ["HAADF".to_string(), "BF".to_string()];
             p.know_channels(1, &names);
@@ -1826,7 +1826,7 @@ mod tests {
     fn each_graph_the_dev_build_can_put_on_an_image_is_a_graph_with_every_wire_on_an_output() {
         use super::super::canvas::sample::shapes_of;
         use crate::filters::asking::Source;
-        use fsb_engine::layers::Plane;
+        use fsb_engine::filters::Plane;
         // (name, boxes, wires)
         for (name, boxes, wires) in [("mix", 2, 2), ("overlay", 2, 2), ("bands", 4, 5), ("branches", 4, 3)] {
             let mut p = panel();
@@ -2109,7 +2109,7 @@ mod tests {
     fn a_dragged_range_handle_sets_that_wires_low_alone_and_a_double_click_gives_auto_again() {
         use eframe::egui::{Event, PointerButton, pos2};
         use fsb_engine::graph::{Image, Part, Values};
-        use fsb_engine::layers::PlaneData;
+        use fsb_engine::filters::PlaneData;
         let mut j = Joined::new();
         let id = add_mix(&mut j);
         // The small pictures of what the Mix reads: a ramp.

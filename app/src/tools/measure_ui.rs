@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fsb_engine::layers::fft_view::Pixels;
+use fsb_engine::filters::fft_view::Pixels;
 use fsb_engine::loader::Loaded;
 use fsb_engine::measure::{self, ProfileRequest, Scale};
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -875,7 +875,7 @@ impl App {
                 (len, len.map_or("Draw a Distance".to_string(), |l| format!("Line: {} px", number(l))), "Length")
             }
             3 => {
-                let d = self.lattices(sel).first().and_then(fsb_engine::layers::spacing_of);
+                let d = self.lattices(sel).first().and_then(fsb_engine::filters::spacing_of);
                 (d.map(|d| 1.0 / d), d.map_or("Fit a lattice in the FFT peak mask".to_string(), |d| format!("Lattice: {} px", number(d))), "Spacing")
             }
             _ => (None, String::new(), "Pixel size"),

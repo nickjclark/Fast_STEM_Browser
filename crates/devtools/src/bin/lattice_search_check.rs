@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fsb_engine::lattice::{FftMap, FftOptions, SpotStatus, find_lattices, twist};
-use fsb_engine::layers::{Stop, spectral};
+use fsb_engine::filters::{Stop, spectral};
 use fsb_engine::measure::Scale;
 use fsb_engine::metadata::{self, MetaError};
 use fsb_engine::reader;
@@ -57,7 +57,7 @@ fn run(path: &Path, out: &Path, count: usize, channel: usize) {
     };
     let raw = im.frame().expect("pixels");
     let (w, h) = (im.w, im.h);
-    let nm = fsb_engine::layers::ImageInfo { w, h, scale: im.scale, unit: im.unit.clone(), ..Default::default() }.nm_per_px();
+    let nm = fsb_engine::filters::ImageInfo { w, h, scale: im.scale, unit: im.unit.clone(), ..Default::default() }.nm_per_px();
     let scale = match nm {
         Some(s) => Scale::square(s, "nm"),
         None => Scale::pixels(),

@@ -26,7 +26,7 @@
 //! distance every candidate is far above most pixels.
 
 use crate::lattice::{FftMap, FftOptions, Peak};
-use crate::layers::ImageInfo;
+use crate::filters::ImageInfo;
 use crate::task::Stop;
 use crate::measure::Scale;
 
@@ -120,7 +120,7 @@ pub fn fft_spacing(data: &[f32], info: &ImageInfo, stop: &Stop) -> Result<Option
 /// The image with its slowly varying background taken off: `data` minus a Gaussian blur of
 /// `spacing_px`. Fails only when stopped.
 pub fn flatten(data: &[f32], w: usize, h: usize, spacing_px: f64, stop: &Stop) -> Result<Vec<f32>, String> {
-    let bg = crate::layers::dsp::gaussian(data, w, h, spacing_px.max(2.0), stop).map_err(|_| "stopped".to_string())?;
+    let bg = crate::filters::dsp::gaussian(data, w, h, spacing_px.max(2.0), stop).map_err(|_| "stopped".to_string())?;
     Ok(data.iter().zip(&bg).map(|(a, b)| a - b).collect())
 }
 

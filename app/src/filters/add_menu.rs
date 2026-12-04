@@ -217,7 +217,7 @@ fn open_view_of(d: &Arc<dyn BoxDef>) -> Option<fn(&mut App)> {
 mod tests {
     use super::*;
     use fsb_engine::graph::{Boxes, DataKind};
-    use fsb_engine::layers::ImageInfo;
+    use fsb_engine::filters::ImageInfo;
 
     fn image() -> Shape {
         Shape::Image { info: ImageInfo { w: 64, h: 48, scale: Some(0.5), unit: "nm".into(), ..Default::default() }, frames: 1, values: Values::counts() }

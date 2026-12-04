@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use fsb_engine::graph::BoxId;
-use fsb_engine::layers::{Filter, ImageInfo, ParamDef, Params};
+use fsb_engine::filters::{Filter, ImageInfo, ParamDef, Params};
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Stroke};
 
 use super::box_settings::PlainBox;
@@ -501,7 +501,7 @@ impl OpenLayer {
 #[cfg(test)]
 mod tests {
     use super::{run_text, wants_bar};
-    use fsb_engine::layers::{ImageInfo, Layer, Registry};
+    use fsb_engine::filters::{ImageInfo, Layer, Registry};
     use std::time::Duration;
 
     #[test]
