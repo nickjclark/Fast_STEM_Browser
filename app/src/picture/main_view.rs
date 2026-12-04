@@ -218,11 +218,11 @@ impl Picture {
         pane::paint_part(ui, rect, slot, s, u, overlay, primary, hide_base);
         if in_colour {
             let painter = ui.painter_at(rect);
-            for (part, id) in layers.colour.textures(ui.ctx(), self.gpu.max_side as usize, zoom * ppp) {
+            for (part, id) in layers.link.colour.textures(ui.ctx(), self.gpu.max_side as usize, zoom * ppp) {
                 painter.image(id, crate::picture::colour::screen_rect(part, origin, zoom), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             // The key to its colours, in the corner of the picture area.
-            if let Some(id) = layers.colour.key_texture(ui.ctx()) {
+            if let Some(id) = layers.link.colour.key_texture(ui.ctx()) {
                 let at = Rect::from_min_size(rect.right_bottom() - egui::vec2(92.0, 92.0), egui::vec2(80.0, 80.0));
                 painter.image(id, at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
@@ -249,7 +249,7 @@ impl Picture {
             if q.x >= 0.0 && q.y >= 0.0 && q.x < w && q.y < h {
                 let (x, y) = (q.x as usize, q.y as usize);
                 if self.cmp.side(which).is_none() && env.layers.colour_picture() {
-                    self.hover_rgb = env.layers.colour.rgb_at(x, y);
+                    self.hover_rgb = env.layers.link.colour.rgb_at(x, y);
                     self.hover = self.hover_rgb.map(|_| (x, y, 0.0));
                     return;
                 }

@@ -50,7 +50,7 @@ impl Joined {
         let info = ImageInfo { w: 8, h: 6, scale: Some(0.1), unit: "nm".into(), channels: names.to_vec(), ..Default::default() };
         let data: Vec<f32> = (0..48).map(|v| v as f32).collect();
         p.source = Some(Arc::new(Source { id: (1, 0, 0), version: 0, info, plane: Plane::new(8, 6, data), path: Default::default(), frames: 1 }));
-        let r = p.recipes.get_mut(&1).unwrap();
+        let r = p.book.recipes.get_mut(&1).unwrap();
         let file = file_box(r).unwrap();
         let maths = Node::new(What::Box(Arc::new(Maths)), vec![Value::Choice(0)]);
         let maths_id = maths.id;
@@ -62,7 +62,7 @@ impl Joined {
         let maths = OutRef::new(maths_id, Maths::RESULT);
         let layers = [layer(&p, "gaussian"), layer(&p, "bin"), layer(&p, "median")];
         let ids = [layers[0].id, layers[1].id, layers[2].id];
-        let r = p.recipes.get_mut(&1).unwrap();
+        let r = p.book.recipes.get_mut(&1).unwrap();
         r.edit(|g| g.add_chain(maths.clone(), &layers));
         Joined { p, maths, gaussian: ids[0], bin: ids[1], median: ids[2] }
     }
@@ -192,7 +192,7 @@ fn saved_filters(p: &mut LayerPanel) -> (String, ImageInfo) {
     p.add_row((1, 0), patch);
     let mix = Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(0)]);
     let mix_id = mix.id;
-    p.recipes.get_mut(&1).unwrap().edit(|g| {
+    p.book.recipes.get_mut(&1).unwrap().edit(|g| {
         let file = g.nodes().iter().find(|n| matches!(n.what, What::File(_))).unwrap().id;
         g.add(mix);
         for key in ["HAADF", "BF"] {

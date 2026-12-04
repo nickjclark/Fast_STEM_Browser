@@ -29,13 +29,13 @@ impl LayerPanel {
         // On the canvas, empty space is the canvas's: a click there leaves the selection alone.
         let on_canvas = self.graph_in_panel();
         if empty.clicked() && !on_canvas {
-            let inside = empty.interact_pointer_pos().is_some_and(|q| self.open_areas.iter().any(|r| r.contains(q)));
+            let inside = empty.interact_pointer_pos().is_some_and(|q| self.pick.open_areas.iter().any(|r| r.contains(q)));
             if !inside {
                 self.deselect();
             }
         }
         // Noted again as the open rows are drawn.
-        self.open_areas.clear();
+        self.pick.open_areas.clear();
         ui.add_space(6.0);
         let (Some(k), Some(info)) = (key, info) else { return };
         // The filters as a list, or as a graph of boxes. A file whose filters are a graph can only
@@ -43,15 +43,15 @@ impl LayerPanel {
         let graph = self.graph_shown(k.0);
         let forced = self.is_graph(k.0);
         // With the canvas in a window of its own the section holds the list, and has no switch.
-        if !self.window_open {
+        if !self.pick.window_open {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.selectable_label(graph, RichText::new("Graph").size(11.0)).clicked() {
-                        self.graph_face = true;
+                        self.pick.graph_face = true;
                     }
                     let list = ui.add_enabled_ui(!forced, |ui| ui.selectable_label(!graph, RichText::new("List").size(11.0))).inner;
                     if list.clicked() {
-                        self.graph_face = false;
+                        self.pick.graph_face = false;
                     }
                     self.note_rect("graph_switch", list.rect);
                 });
@@ -59,7 +59,7 @@ impl LayerPanel {
         }
         if graph {
             // The canvas has the room the lines under it leave.
-            let lines = [self.video_key.and_then(|_| self.video.status()).is_some(), self.engine.progress().is_some() && self.waiting_full];
+            let lines = [self.runs.video_key.and_then(|_| self.runs.video.status()).is_some(), self.engine.progress().is_some() && self.link.waiting_full];
             let below = 3.0 + if lines[0] { 16.0 } else { 0.0 } + if lines[1] { 16.0 } else { 0.0 };
             let free = ui.available_rect_before_wrap();
             let rect = egui::Rect::from_min_size(free.min, egui::vec2(free.width(), (free.height() - below).max(CANVAS_MIN)));
@@ -69,7 +69,7 @@ impl LayerPanel {
         }
         // What the engine is doing.
         ui.add_space(3.0);
-        if let Some(st) = self.video_key.and_then(|_| self.video.status()) {
+        if let Some(st) = self.runs.video_key.and_then(|_| self.runs.video.status()) {
             let mb = st.bytes as f64 / (1u64 << 20) as f64;
             let t = match (st.limit, st.finished) {
                 (Some(n), _) => format!("Video: {n} of {} frames kept  ·  limit {:.1} GB", st.total, st.budget as f64 / (1u64 << 30) as f64),
@@ -81,11 +81,11 @@ impl LayerPanel {
                 ui.label(RichText::new(e).size(11.0).color(p.warn));
             }
         }
-        if let Some(fr) = self.engine.progress().filter(|_| self.waiting_full) {
+        if let Some(fr) = self.engine.progress().filter(|_| self.link.waiting_full) {
             ui.horizontal(|ui| {
                 if ui.small_button("Stop").clicked() {
                     self.engine.stop_current();
-                    self.waiting_full = false;
+                    self.link.waiting_full = false;
                 }
                 ui.add(egui::ProgressBar::new(fr).desired_height(10.0).desired_width(ui.available_width()).text(RichText::new("Full resolution").size(10.0)));
             });
@@ -95,7 +95,7 @@ impl LayerPanel {
     /// Show view `m` of the picture. It wins over a view a layer selected earlier asked to open,
     /// which would otherwise replace it at the next update.
     pub(crate) fn show_view(&mut self, m: ViewMode) {
-        self.opens = None;
+        self.pick.opens = None;
         self.tell(Event::ShowView(m));
     }
 
@@ -118,7 +118,7 @@ impl LayerPanel {
         let Some((id, _)) = self.add_box_on_line(k, def, &shapes) else { return false };
         if slow && self.on_list(k, id) {
             // One click gives a fully automatic result, on the current frame.
-            self.slow_want.insert(id);
+            self.runs.slow_want.insert(id);
         }
         true
     }
@@ -146,9 +146,9 @@ impl LayerPanel {
         }
         self.insert_row(k, layer, at);
         self.set_selection(vec![id]);
-        self.before = false;
-        self.dirty = true;
-        self.slow_want.insert(BoxId(id));
+        self.pick.before = false;
+        self.link.dirty = true;
+        self.runs.slow_want.insert(BoxId(id));
         true
     }
 
@@ -162,13 +162,13 @@ impl LayerPanel {
         let input = self.asking(&src).and_then(|a| a.info_of(a.first_of(&[below])?)).unwrap_or_else(|| src.info.clone());
         let id = self.insert_row(k, Layer::new(f.clone(), &input), i + 1);
         self.set_selection(vec![id]);
-        self.before = false;
-        self.dirty = true;
+        self.pick.before = false;
+        self.link.dirty = true;
         if let Some(v) = f.views().first() {
             self.show_view(ViewMode::Layer(v.kind));
         }
         if f.slow() {
-            self.slow_want.insert(BoxId(id));
+            self.runs.slow_want.insert(BoxId(id));
         }
     }
 

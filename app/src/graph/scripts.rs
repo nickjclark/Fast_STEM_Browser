@@ -63,7 +63,7 @@ impl App {
                 sc.drag.param = drag_param(&l.params, &f, &src.info);
                 let added = self.layers.add_row(k, l);
                 self.layers.select_quietly(added);
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 self.drag_begin(&mut sc.drag);
                 sc.next(2);
             }
@@ -95,7 +95,7 @@ impl App {
                     let added = self.layers.add_row(k, l);
                     self.layers.select_quietly(added);
                 }
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 sc.next(4);
             }
             4 if el > 0.4 => {
@@ -193,7 +193,7 @@ impl App {
                 let added = self.layers.add_row(k, l);
                 self.layers.select_quietly(added);
                 places::forget("cut2");
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 sc.next(17);
             }
             17 if el > 0.5 => {
@@ -252,18 +252,18 @@ impl App {
             19 => {
                 // The mains layer reports what it measured.
                 self.layers.clear_rows(k);
-                self.layers.notes.clear();
+                self.layers.link.notes.clear();
                 let l = Layer::new(self.layers.reg.get("mains").unwrap(), &src.info);
                 let added = self.layers.add_row(k, l);
                 self.layers.select_quietly(added);
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 sc.next(20);
             }
             20 => {
-                let id = self.layers.selected.unwrap();
-                let note = self.layers.notes.get(&id).cloned();
-                if note.is_some() || self.layers.errors.contains_key(&id) || el > 15.0 {
-                    sc.res.insert("mains_layer".into(), json!({"ok": note.is_some(), "note": note, "error": self.layers.errors.get(&id)}));
+                let id = self.layers.pick.selected.unwrap();
+                let note = self.layers.link.notes.get(&id).cloned();
+                if note.is_some() || self.layers.link.errors.contains_key(&id) || el > 15.0 {
+                    sc.res.insert("mains_layer".into(), json!({"ok": note.is_some(), "note": note, "error": self.layers.link.errors.get(&id)}));
                     sc.next(21);
                 }
             }
@@ -271,7 +271,7 @@ impl App {
                 // Measuring with the pointer: Distance, dragged across the middle of the image.
                 self.layers.clear_rows(k);
                 self.layers.deselect();
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 self.measure.tool = Some(crate::tools::measure_ui::Tool::Distance);
                 sc.next(22);
             }
@@ -518,7 +518,7 @@ impl App {
                 let id = self.layers.add_row(k, l);
                 self.layers.set_selection(vec![id]);
                 places::forget_if(|n| n.starts_with("view_") || n.starts_with("slider"));
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 sc.next(27);
             }
             27 if el > 0.5 => {
@@ -578,7 +578,7 @@ impl App {
                 self.show_view(ViewMode::After);
                 // Run Patch-PCA, for its component bar.
                 let id = self.layers.selected_one().unwrap_or(0);
-                self.layers.slow_want.insert(BoxId(id));
+                self.layers.runs.slow_want.insert(BoxId(id));
                 places::forget("component_plot");
                 sc.next(47);
             }
@@ -631,14 +631,14 @@ impl App {
                 sc.next(32);
             }
             32 if sc.events.is_empty() && el > 0.3 => {
-                let (on, raw) = (self.layers.original_selected(), !self.layers.showing_result());
+                let (on, raw) = (self.layers.pick.original_selected(), !self.layers.showing_result());
                 let r = places::at("original");
                 sc.events = click_events(r.center());
                 sc.value0 = f64::from(u8::from(on && raw));
                 sc.next(33);
             }
             33 if sc.events.is_empty() && el > 0.3 => {
-                let back = !self.layers.original_selected() && self.layers.showing_result();
+                let back = !self.layers.pick.original_selected() && self.layers.showing_result();
                 sc.res.insert("original_row".into(), json!({"shows_the_original": sc.value0 == 1.0, "second_click_goes_back": back, "ok": sc.value0 == 1.0 && back}));
                 sc.next(80);
             }
@@ -651,7 +651,7 @@ impl App {
                 self.layers.set_selection(vec![id]);
                 self.show_view(ViewMode::After);
                 places::forget_if(|n| n.starts_with("gpa_"));
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 sc.next(81);
             }
             81 if el > 0.5 => {
@@ -691,7 +691,7 @@ impl App {
                 let spots = self.layers.row(k, id).and_then(|l| fsb_engine::filters::gpa::spots(&l.params));
                 let f = |v: &serde_json::Value| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0)];
                 let clicked = [f(&sc.store["clicked"][0]), f(&sc.store["clicked"][1])];
-                let error = self.layers.errors.get(&id).cloned();
+                let error = self.layers.link.errors.get(&id).cloned();
                 // Spot 1 and spot 2 are the two clicked, in order, to within a bin of the FFT.
                 let bin = 1.0 / src.info.w.max(1) as f64;
                 let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < bin;
@@ -732,7 +732,7 @@ impl App {
             84 if sc.events.is_empty() && el > 1.5 => {
                 let id = self.layers.selected_one().unwrap_or(0);
                 let spots = self.layers.row(k, id).and_then(|l| fsb_engine::filters::gpa::spots(&l.params));
-                let error = self.layers.errors.get(&id).cloned();
+                let error = self.layers.link.errors.get(&id).cloned();
                 let changed = json!(spots) != sc.store["before_hexagon"];
                 let ok = changed && spots.is_some_and(|g| !crate::filter_tools::fft_spots::in_line(g[0], g[1])) && error.is_none();
                 sc.res.insert("strain_hexagon".into(), json!({"spots": spots, "changed": changed, "error": error, "ok": ok}));
@@ -782,7 +782,7 @@ impl LayerPanel {
             .collect();
         let pca = [layer(self, "patch_pca"), layer(self, "patch_pca")];
         let mix = |normalise: bool| Node::new(What::Box(Arc::new(Mix)), vec![Value::Choice(usize::from(normalise))]);
-        let Some(r) = self.recipes.get_mut(&k.0) else { return };
+        let Some(r) = self.book.recipes.get_mut(&k.0) else { return };
         let file = channel.node;
         let shows = match name {
             "mix" => {
@@ -857,7 +857,7 @@ impl LayerPanel {
             }
         };
         r.settle_ends();
-        self.dirty = true;
+        self.link.dirty = true;
         if shows.is_some() {
             self.look_at(k.0, shows);
         }
@@ -871,8 +871,8 @@ impl LayerPanel {
             self.engine.forget_results();
             self.reg.filters.iter().for_each(|f| f.forget_kept());
         }
-        self.slow_want.insert(BoxId(id));
-        self.dirty = true;
+        self.runs.slow_want.insert(BoxId(id));
+        self.link.dirty = true;
     }
 
     /// The image the layers are of.
@@ -882,19 +882,19 @@ impl LayerPanel {
 
     /// The layer or box selected.
     pub(crate) fn busy_selected(&self) -> Option<u64> {
-        self.selected
+        self.pick.selected
     }
 
     /// The picture is to be worked out again.
     pub(crate) fn busy_dirty(&mut self) {
-        self.dirty = true;
+        self.link.dirty = true;
     }
 
     /// Brings the line through this box onto the screen, with the box selected.
     pub(crate) fn busy_show(&mut self, file: u64, id: u64) {
         self.look_at(file, Some(fsb_engine::graph::OutRef::new(BoxId(id), "result")));
         self.select_quietly(id);
-        self.dirty = true;
+        self.link.dirty = true;
     }
 
     /// What the picture is of.
@@ -905,7 +905,7 @@ impl LayerPanel {
     /// Brings this output onto the screen.
     pub(crate) fn busy_look(&mut self, file: u64, out: fsb_engine::graph::OutRef) {
         self.look_at(file, Some(out));
-        self.dirty = true;
+        self.link.dirty = true;
     }
 
     /// How many channels the file has.
@@ -917,7 +917,7 @@ impl LayerPanel {
     pub(crate) fn small_pending(&self) -> bool {
         let Some(src) = self.source.as_ref() else { return false };
         let Some(a) = self.asking(src) else { return false };
-        self.small_wanted(&a).iter().any(|w| !self.canvas.has_small(&w.0))
+        self.small_wanted(&a).iter().any(|w| !self.pick.canvas.has_small(&w.0))
     }
 
     /// The selected layer's extras are still being worked out.
@@ -932,12 +932,12 @@ impl LayerPanel {
         let file = (src.id.0, src.id.1);
         let layers = self.as_layers(file);
         if !layers.iter().any(|l| l.on) {
-            return self.video_key.is_none();
+            return self.runs.video_key.is_none();
         }
         if s.nframes < 2 || !s.complete || !self.runs_as_video(file, &layers) {
             return true;
         }
-        self.video_key.is_some() && self.video_key == self.whole_key(file) && self.video.status().is_some_and(|x| x.finished)
+        self.runs.video_key.is_some() && self.runs.video_key == self.whole_key(file) && self.runs.video.status().is_some_and(|x| x.finished)
     }
 }
 
@@ -1045,7 +1045,7 @@ impl App {
     /// The layer is selected and in place: the drag starts. Without a slider, adding the layer is
     /// what is timed.
     pub(crate) fn drag_begin(&mut self, d: &mut Drag) {
-        self.layers.dragging_slider = d.param.is_some();
+        self.layers.link.dragging_slider = d.param.is_some();
         d.frames.clear();
         trace::take();
         trace::released();
@@ -1063,7 +1063,7 @@ impl App {
         d.frames.push(frame_ms);
         let now = Instant::now();
         let el = now.duration_since(d.started).as_secs_f64();
-        let id = self.layers.selected.unwrap();
+        let id = self.layers.pick.selected.unwrap();
         let release = el > 1.2;
         let t = if release { 0.85 } else { 0.5 + 0.2 * (el * 2.5).sin() };
         let move_now = release || now >= d.moved_at + std::time::Duration::from_millis(16);
@@ -1072,26 +1072,26 @@ impl App {
             let v = if log { (min.ln() + t * (max.ln() - min.ln())).exp() } else { min + t * (max - min) };
             let v = if matches!(l.filter.params(info)[pi].kind, Kind::Num { int: true, .. }) { v.round() } else { v };
             self.layers.set_param(k, id, pi, Value::Num(v));
-            self.layers.dirty = true;
+            self.layers.link.dirty = true;
             if !release {
                 trace::moved();
             }
         }
-        self.layers.dragging_slider = !release && d.param.is_some();
+        self.layers.link.dragging_slider = !release && d.param.is_some();
         if !release {
             return false;
         }
-        self.layers.released = true;
+        self.layers.link.released = true;
         if d.param.is_some() {
             self.layers.engine.forget_results();
-            self.layers.dirty = true;
+            self.layers.link.dirty = true;
             trace::released();
             d.release = Instant::now();
         }
         // A slow layer (Patch-PCA) runs only when asked: the check asks, as its button does.
         d.slow = self.layers.row(k, id).is_some_and(|l| l.filter.slow());
         if d.slow {
-            self.layers.slow_want.insert(BoxId(id));
+            self.layers.runs.slow_want.insert(BoxId(id));
         }
         d.waiting = Instant::now();
         true
@@ -1101,7 +1101,7 @@ impl App {
     /// and gives what was measured. A slow layer's wait is longer.
     pub(crate) fn drag_wait(&mut self, d: &mut Drag, src: &Arc<Source>, limit: Option<f64>) -> Option<DragEnd> {
         let el = d.waiting.elapsed().as_secs_f64();
-        let id = self.layers.selected.unwrap();
+        let id = self.layers.pick.selected.unwrap();
         let content = self.layers.asking(src).map_or(0, |a| a.plain());
         let key = d.slow.then(|| self.layers.result_key(src)).flatten();
         let complete = !d.slow || self.layers.engine.run_status(BoxId(id)).is_some_and(|s| s.complete);
@@ -1128,7 +1128,7 @@ impl App {
         }
         if errors && !done {
             // It could not run (Noise2Void without a model): nothing to time.
-            v["could_not_run"] = slow_error.or_else(|| self.layers.errors.get(&id).cloned()).into();
+            v["could_not_run"] = slow_error.or_else(|| self.layers.link.errors.get(&id).cloned()).into();
             problems.clear();
         } else if !done {
             v["timed_out_after_s"] = limit.into();
@@ -1202,14 +1202,14 @@ impl App {
             return false;
         };
         let nf = s.nframes;
-        let on_screen = self.layers.video_frame.as_ref().map(|v| v.frame);
+        let on_screen = self.layers.runs.video_frame.as_ref().map(|v| v.frame);
         match b.step {
             0 => {
-                let st = self.layers.video_key.and_then(|_| self.layers.video.status());
+                let st = self.layers.runs.video_key.and_then(|_| self.layers.runs.video.status());
                 if let Some(st) = st.filter(|x| x.finished && x.ms.is_some()) {
                     b.res.insert("video".into(), json!({"frames": st.total, "size": format!("{} x {}", s.meta.w, s.meta.h), "layers": self.layers.source.as_ref().map(|x| self.layers.rows((x.id.0, x.id.1)).iter().map(|l| l.filter.id()).collect::<Vec<_>>())}));
                     // A filtered frame must differ from the file's own frame.
-                    if let Some(v) = &self.layers.video_frame {
+                    if let Some(v) = &self.layers.runs.video_frame {
                         let n = s.meta.w * s.meta.h;
                         b.res.insert("frame_differs_from_file".into(), s.data.get(v.frame * n..(v.frame + 1) * n).map(|f| f != v.data.as_slice()).into());
                     }
@@ -1220,8 +1220,8 @@ impl App {
                     // With a layer selected the Up and Down keys belong to the layers.
                     self.layers.deselect();
                     b.next(1);
-                } else if el > 30.0 || (el > 5.0 && self.layers.video_key.is_none()) {
-                    b.res.insert("error".into(), video_stall(self.layers.video_key.is_some()).into());
+                } else if el > 30.0 || (el > 5.0 && self.layers.runs.video_key.is_none()) {
+                    b.res.insert("error".into(), video_stall(self.layers.runs.video_key.is_some()).into());
                     return true;
                 }
             }
@@ -1275,7 +1275,7 @@ impl App {
                         }
                     }
                 }
-                self.layers.dirty = true;
+                self.layers.link.dirty = true;
                 b.badge = false;
                 b.target = nf * 4 / 5;
                 b.next(6);
@@ -1308,7 +1308,7 @@ impl App {
                 }
             }
             9 => {
-                let st = self.layers.video.status();
+                let st = self.layers.runs.video.status();
                 if st.as_ref().is_some_and(|x| x.finished) || el > 15.0 {
                     b.res.insert("second_run_ms".into(), st.and_then(|x| x.ms).into());
                     // Compare the lowest filter, in Split FFT, from the first frame.
@@ -1405,7 +1405,7 @@ impl App {
         match b.step {
             0 => {
                 // The clock starts when the layer has been sent off.
-                if !self.layers.slow_want.contains(&BoxId(id)) && status.is_some() {
+                if !self.layers.runs.slow_want.contains(&BoxId(id)) && status.is_some() {
                     b.t0 = Instant::now();
                     b.t = Instant::now();
                     b.step = 1;
@@ -1432,7 +1432,7 @@ impl App {
                     // Choose another number of components, as a click on the plot does.
                     let n = if d.used > 3 { d.used - 2 } else { d.used + 2 };
                     self.layers.set_param(k, id, pca_layer::COMPONENTS_PARAM, Value::Num(n as f64));
-                    self.layers.dirty = true;
+                    self.layers.link.dirty = true;
                     b.done = n;
                     b.t = Instant::now();
                     b.step = 2;
@@ -1459,27 +1459,27 @@ impl App {
             }
             3 if el > 0.6 => {
                 let st = self.layers.engine.run_status(BoxId(id));
-                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame, &self.pic.cmp)}));
+                b.res.insert("next_frame_left_alone".into(), json!({"pca_started": st.as_ref().is_some_and(|x| x.running), "video_run_started": self.layers.runs.video_key.is_some(), "label": self.layers.video_badge(self.pic.frame, &self.pic.cmp)}));
                 // The button: run on the whole video.
                 self.layers.engine.stop_run(BoxId(id));
-                self.layers.whole = self.layers.whole_key(k);
-                self.layers.dirty = true;
+                self.layers.runs.whole = self.layers.whole_key(k);
+                self.layers.link.dirty = true;
                 b.t = Instant::now();
                 b.step = 4;
             }
             4 => {
-                let v = self.layers.video.status();
+                let v = self.layers.runs.video.status();
                 if el > 4.0 || v.as_ref().is_some_and(|x| x.finished) {
                     let before = v.as_ref().map_or(0, |x| x.done);
-                    self.layers.video.set_paused(true);
+                    self.layers.runs.video.set_paused(true);
                     b.done = before;
-                    b.res.insert("whole_video_after_4_s".into(), json!({"frames_done": before, "of": v.map(|x| x.total), "error": self.layers.video.status().and_then(|x| x.error)}));
+                    b.res.insert("whole_video_after_4_s".into(), json!({"frames_done": before, "of": v.map(|x| x.total), "error": self.layers.runs.video.status().and_then(|x| x.error)}));
                     b.t = Instant::now();
                     b.step = 5;
                 }
             }
             5 if el > 1.2 => {
-                let after = self.layers.video.status().map_or(0, |x| x.done);
+                let after = self.layers.runs.video.status().map_or(0, |x| x.done);
                 // One frame may have been finishing when Stop was pressed.
                 b.res.insert("stop_keeps_frames".into(), json!({"at_stop": b.done, "1_s_later": after, "ok": after >= b.done && after <= b.done + 1 && after > 0}));
                 return true;

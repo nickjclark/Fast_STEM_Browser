@@ -20,22 +20,22 @@ use super::asking::Arrived;
 impl LayerPanel {
     /// Frames already processed with the present stack, so that saving doesn't repeat them.
     pub fn finished_frames(&self, nframes: usize) -> Vec<Option<Arc<Vec<f32>>>> {
-        if self.video_key.is_some() {
-            return (0..nframes).map(|f| self.video.finished_frame(f)).collect();
+        if self.runs.video_key.is_some() {
+            return (0..nframes).map(|f| self.runs.video.finished_frame(f)).collect();
         }
         let mut out = vec![None; nframes];
-        if nframes == 1 && !self.dirty && !self.waiting_full && self.pending.is_none() && !self.dragging_slider {
+        if nframes == 1 && !self.link.dirty && !self.link.waiting_full && self.link.pending.is_none() && !self.link.dragging_slider {
             // A slow layer must have finished on this image for the result to include it.
             let slow_done = self.active_rows().iter().filter(|l| l.on && l.filter.slow()).all(|l| {
                 self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running && x.complete) && self.engine.run_detail(BoxId(l.id)).is_some_and(|d| d.2.is_none())
             });
             // Only if what is on screen is the result of the stack as it is now.
-            let exact = match (&self.source, &self.full) {
+            let exact = match (&self.source, &self.link.full) {
                 (Some(src), Some(f)) => self.has_list((src.id.0, src.id.1)) && self.result_key(src).is_some_and(|key| f.key == key | RESULT_BIT),
                 _ => false,
             };
-            if slow_done && exact && self.errors.is_empty() {
-                out[0] = self.full.as_ref().map(|f| f.data.clone());
+            if slow_done && exact && self.link.errors.is_empty() {
+                out[0] = self.link.full.as_ref().map(|f| f.data.clone());
             }
         }
         out
@@ -43,7 +43,7 @@ impl LayerPanel {
 
     /// Whether playback or a held key may move on to this frame.
     pub fn frame_ready(&self, f: usize) -> bool {
-        self.before || self.video_key.is_none() || self.video.is_ready(f)
+        self.pick.before || self.runs.video_key.is_none() || self.runs.video.is_ready(f)
     }
 
     /// Whether this stack is processed for the whole video: always, unless it has a slow layer,
@@ -54,20 +54,20 @@ impl LayerPanel {
         if Self::changes_size(layers, &src) {
             return false;
         }
-        !layers.iter().any(|l| l.on && l.filter.slow()) || self.whole.is_some_and(|w| self.whole_key(file) == Some(w))
+        !layers.iter().any(|l| l.on && l.filter.slow()) || self.runs.whole.is_some_and(|w| self.whole_key(file) == Some(w))
     }
 
     /// Stop the background run and forget its frames.
     pub(super) fn stop_video(&mut self) {
-        if self.video_key.take().is_some() {
-            self.video.cancel();
+        if self.runs.video_key.take().is_some() {
+            self.runs.video.cancel();
         }
-        self.video_frame = None;
+        self.runs.video_frame = None;
     }
 
     /// A note beside the frame counter when the whole video can't be kept.
     pub fn video_label(&self) -> String {
-        match self.video_key.and_then(|_| self.video.status()) {
+        match self.runs.video_key.and_then(|_| self.runs.video.status()) {
             Some(st) => st.limit.map_or(String::new(), |n| format!("  (keeps {n} frames)")),
             None => String::new(),
         }
@@ -76,39 +76,39 @@ impl LayerPanel {
     /// Says what is on screen when it isn't the frame asked for. A comparison says so when it is
     /// still on an earlier frame, waiting for all its versions of this one.
     pub fn video_badge(&self, f: usize, cmp: &Compare) -> Option<String> {
-        if self.before {
+        if self.pick.before {
             return None;
         }
         if cmp.probe.is_some() {
-            let stopped = self.video_key.is_some() && self.video.is_paused() && !self.video.is_ready(f);
+            let stopped = self.runs.video_key.is_some() && self.runs.video.is_paused() && !self.runs.video.is_ready(f);
             return cmp.shown_frame().filter(|s| *s != f).map(|s| if stopped { format!("Frame {} not processed  ·  showing {}", f + 1, s + 1) } else { format!("Processing frame {}  ·  showing {}", f + 1, s + 1) });
         }
-        if self.video_key.is_none() {
+        if self.runs.video_key.is_none() {
             return self.slow_note_upto(usize::MAX);
         }
-        if self.video.is_paused() && !self.video.is_ready(f) {
-            return Some(match &self.video_frame {
+        if self.runs.video.is_paused() && !self.runs.video.is_ready(f) {
+            return Some(match &self.runs.video_frame {
                 Some(v) => format!("Frame {} not processed  ·  showing {}", f + 1, v.frame + 1),
                 None => format!("Frame {} not processed", f + 1),
             });
         }
-        match &self.video_frame {
+        match &self.runs.video_frame {
             Some(v) if v.frame == f => None,
             Some(v) => Some(format!("Processing frame {}  ·  showing {}", f + 1, v.frame + 1)),
-            None if self.full.is_some() || self.preview.is_some() => Some(format!("Processing frame {}", f + 1)),
+            None if self.link.full.is_some() || self.link.preview.is_some() => Some(format!("Processing frame {}", f + 1)),
             None => Some(format!("Processing frame {}  ·  showing original", f + 1)),
         }
     }
 
     /// A comparison in view `mode` is taken from the background run of the video, frame by frame.
     pub(super) fn run_compares(&self, mode: ViewMode) -> bool {
-        self.video_key.is_some() && from_run(mode) && self.more.is_empty()
+        self.runs.video_key.is_some() && from_run(mode) && self.pick.more.is_empty()
     }
 
     /// Once a frame, while the background run keeps what the comparison shows: its versions of
     /// frame `f`. Those of the frame before stay on screen until all of frame `f`'s are there.
     pub(super) fn update_pair(&mut self, f: usize, raw: &Arc<Loaded>, cmp: &mut Compare, max_side: usize) {
-        let (Some(key), Some(probe), Some(src)) = (self.video_key.filter(|_| from_run(cmp.mode)), cmp.probe.clone(), self.source.clone()) else {
+        let (Some(key), Some(probe), Some(src)) = (self.runs.video_key.filter(|_| from_run(cmp.mode)), cmp.probe.clone(), self.source.clone()) else {
             cmp.pair = None;
             return;
         };
@@ -124,8 +124,8 @@ impl LayerPanel {
         if cmp.pair.as_ref().is_some_and(|p| p.frame == f) {
             return;
         }
-        let Some(set) = self.video.frame_with_also(f) else { return };
-        let Some(found) = pair_versions(&set, &probe, &end, residual, self.video.stats()) else { return };
+        let Some(set) = self.runs.video.frame_with_also(f) else { return };
+        let Some(found) = pair_versions(&set, &probe, &end, residual, self.runs.video.stats()) else { return };
         let (w, h) = (src.info.w, src.info.h);
         if found.iter().flatten().any(|v| v.0.len() != w * h) {
             return;
@@ -147,7 +147,7 @@ impl LayerPanel {
 
     /// What the first of the lowest `upto` layers with something to say about its slow run says.
     fn slow_note_upto(&self, upto: usize) -> Option<String> {
-        self.active_rows().iter().filter(|l| l.on).take(upto).filter(|l| l.filter.slow()).find_map(|l| slow_note(l.filter.name(), self.engine.run_status(BoxId(l.id)), self.slow_want.contains(&BoxId(l.id))))
+        self.active_rows().iter().filter(|l| l.on).take(upto).filter(|l| l.filter.slow()).find_map(|l| slow_note(l.filter.name(), self.engine.run_status(BoxId(l.id)), self.runs.slow_want.contains(&BoxId(l.id))))
     }
 
     /// What a comparison's label should add for this version: that it is waiting, is a quick
@@ -161,22 +161,22 @@ impl LayerPanel {
         // How many switched-on rows are below the version.
         let out = probe.out_of(w).unwrap_or(&probe.after);
         let upto = self.asking(source).and_then(|a| a.points.iter().position(|o| o == out)).unwrap_or(0);
-        side_note(cmp.state_of(w, source.id), self.waiting_full || self.dirty, self.slow_note_upto(upto))
+        side_note(cmp.state_of(w, source.id), self.link.waiting_full || self.link.dirty, self.slow_note_upto(upto))
     }
 
     /// Finished frames, marked under the frame slider like a video buffer bar.
     pub fn draw_frame_bar(&self, ui: &egui::Ui, slider: &egui::Response, nf: usize, p: &Pal) {
-        if self.video_key.is_none() || nf < 2 {
+        if self.runs.video_key.is_none() || nf < 2 {
             return;
         }
-        let Some(st) = self.video.status() else { return };
+        let Some(st) = self.runs.video.status() else { return };
         let r = slider.rect;
         let inset = r.height() / 2.5;
         let (x0, x1, y) = (r.left() + inset, r.right() - inset, r.bottom() - 1.5);
         let at = |f: f32| x0 + (x1 - x0) * f / (nf - 1) as f32;
         let painter = ui.painter();
         painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], Stroke::new(2.0, p.line2));
-        for (a, b) in self.video.ready_runs() {
+        for (a, b) in self.runs.video.ready_runs() {
             painter.line_segment([Pos2::new(at(a as f32) - 0.5, y), Pos2::new(at(b as f32) + 0.5, y)], Stroke::new(2.0, p.accent));
         }
         if slider.hovered() {
@@ -191,16 +191,16 @@ impl LayerPanel {
     }
 
     pub(super) fn clear_results(&mut self) {
-        self.scan_now = None;
-        self.plot_now = None;
-        self.comp_now = None;
-        self.answered = None;
-        self.full = None;
-        self.full_stats = None;
-        self.pending = None;
-        self.preview = None;
-        self.colour.clear();
-        self.waiting_full = false;
+        self.link.scan_now = None;
+        self.link.plot_now = None;
+        self.link.comp_now = None;
+        self.link.answered = None;
+        self.link.full = None;
+        self.link.full_stats = None;
+        self.link.pending = None;
+        self.link.preview = None;
+        self.link.colour.clear();
+        self.link.waiting_full = false;
     }
 
     /// Takes in a request's results: the list's result, what its rows said, and a comparison.
@@ -208,22 +208,22 @@ impl LayerPanel {
         if let Some((probe, sides, more)) = p.compare.take() {
             cmp.take_with(probe, sides, more, p.full, template, p.source.2, RESULT_BIT);
         }
-        self.errors = p.errors.iter().cloned().collect();
-        self.notes.extend(p.notes.iter().cloned());
-        self.version += 1;
-        self.colour.take(p.colour.clone(), p.full);
-        crate::dev::trace::got(&p, self.version);
+        self.link.errors = p.errors.iter().cloned().collect();
+        self.link.notes.extend(p.notes.iter().cloned());
+        self.link.version += 1;
+        self.link.colour.take(p.colour.clone(), p.full);
+        crate::dev::trace::got(&p, self.link.version);
         let stats = Stats { sorted: Arc::new(p.stats.sorted), hist: Arc::new(p.stats.hist), hist_range: p.stats.hist_range };
         if !p.full {
-            self.preview = Some(Preview { plane: p.plane, rect: p.rect, step: p.step, version: self.version, stats });
+            self.link.preview = Some(Preview { plane: p.plane, rect: p.rect, step: p.step, version: self.link.version, stats });
             return;
         }
-        self.waiting_full = false;
-        self.answered = Some(p.content);
+        self.link.waiting_full = false;
+        self.link.answered = Some(p.content);
         let key = p.key | RESULT_BIT;
-        if self.full.as_ref().is_some_and(|f| f.key == key) {
-            self.preview = None;
-            self.pending = None;
+        if self.link.full.as_ref().is_some_and(|f| f.key == key) {
+            self.link.preview = None;
+            self.link.pending = None;
             return;
         }
         let (small, small_wh) = p.stats.small;
@@ -247,8 +247,8 @@ impl LayerPanel {
             stats_ms: 0.0,
             version: 0,
         };
-        self.pending = Some(Arc::new(l));
-        self.offered = false;
+        self.link.pending = Some(Arc::new(l));
+        self.link.offered = false;
     }
 }
 

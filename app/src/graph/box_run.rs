@@ -33,15 +33,15 @@ impl LayerPanel {
     /// The components of the box that is the 4D view's tool, once the engine has sent them.
     pub(crate) fn comp_now(&self) -> Option<&CompNow> {
         let file = self.source.as_ref()?.id.0;
-        self.comp_now.as_ref().filter(|c| c.file == file)
+        self.link.comp_now.as_ref().filter(|c| c.file == file)
     }
 
     /// Shows component `k` of the box `tool` finds: the picture and the pattern are asked for again.
     pub(crate) fn set_comp(&mut self, tool: BoxId, k: usize) {
-        if self.comp != (tool, k) {
-            self.comp = (tool, k);
-            self.dirty = true;
-            self.released = true;
+        if self.pick.comp != (tool, k) {
+            self.pick.comp = (tool, k);
+            self.link.dirty = true;
+            self.link.released = true;
         }
     }
 
@@ -49,12 +49,12 @@ impl LayerPanel {
     /// map, by the picture they came with). A finished result with none has none to show.
     pub(super) fn take_comps(&mut self, file: u64, parts: &[(usize, Image)], curves: Option<&Arc<Curves>>, full: bool, a: Option<&Asking>) {
         let Some(c) = a.and_then(|a| a.comps()) else {
-            self.comp_now = None;
+            self.link.comp_now = None;
             return;
         };
         if parts.is_empty() && curves.is_none() {
             if full {
-                self.comp_now = None;
+                self.link.comp_now = None;
             }
             return;
         }
@@ -65,16 +65,16 @@ impl LayerPanel {
                 *m = Some(image.clone());
             }
         }
-        let same = self.comp_now.as_ref().is_some_and(|o| o.file == file && o.tool == c.tool && o.frame == c.frame && o.maps.len() == maps.len() && o.maps.iter().zip(&maps).all(|(x, y)| same_image(x, y)) && same_image(&o.pattern, &pattern) && o.curves.as_ref().map(Arc::as_ptr) == curves.map(Arc::as_ptr));
+        let same = self.link.comp_now.as_ref().is_some_and(|o| o.file == file && o.tool == c.tool && o.frame == c.frame && o.maps.len() == maps.len() && o.maps.iter().zip(&maps).all(|(x, y)| same_image(x, y)) && same_image(&o.pattern, &pattern) && o.curves.as_ref().map(Arc::as_ptr) == curves.map(Arc::as_ptr));
         if !same {
-            let seq = self.comp_now.as_ref().map_or(0, |o| o.seq) + 1;
-            self.comp_now = Some(CompNow { file, tool: c.tool, frame: c.frame, pattern, curves: curves.cloned(), maps, seq });
+            let seq = self.link.comp_now.as_ref().map_or(0, |o| o.seq) + 1;
+            self.link.comp_now = Some(CompNow { file, tool: c.tool, frame: c.frame, pattern, curves: curves.cloned(), maps, seq });
         }
     }
 
     /// Starts the boxes whose Run was pressed.
     pub(super) fn start_box_runs(&mut self) {
-        for id in std::mem::take(&mut self.box_run) {
+        for id in std::mem::take(&mut self.runs.box_run) {
             self.engine.run(id);
         }
     }
@@ -86,18 +86,18 @@ impl LayerPanel {
 
     /// What a guess found goes to the box's settings, in one step, once it has run.
     pub(super) fn apply_guesses(&mut self) {
-        let asked: Vec<(BoxId, (u64, u64))> = self.guessing.iter().map(|(id, w)| (*id, *w)).collect();
+        let asked: Vec<(BoxId, (u64, u64))> = self.runs.guessing.iter().map(|(id, w)| (*id, *w)).collect();
         for (id, (file, count)) in asked {
-            let Some(node) = self.recipes.get(&file).and_then(|r| r.graph().node(id)) else {
-                self.guessing.remove(&id);
+            let Some(node) = self.book.recipes.get(&file).and_then(|r| r.graph().node(id)) else {
+                self.runs.guessing.remove(&id);
                 continue;
             };
             let (What::Box(def), v) = (&node.what, node.v.clone()) else {
-                self.guessing.remove(&id);
+                self.runs.guessing.remove(&id);
                 continue;
             };
             let Some((button, _)) = def.button() else {
-                self.guessing.remove(&id);
+                self.runs.guessing.remove(&id);
                 continue;
             };
             let Some((report, _, _)) = self.engine.run_detail(id) else { continue };
@@ -112,10 +112,10 @@ impl LayerPanel {
                     now[*i] = Value::Num(*found);
                 }
             }
-            self.guessing.remove(&id);
+            self.runs.guessing.remove(&id);
             self.set_box(file, id.0, now);
-            self.dirty = true;
-            self.released = true;
+            self.link.dirty = true;
+            self.link.released = true;
         }
     }
 
@@ -148,7 +148,7 @@ impl LayerPanel {
                     let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
                     self.note_rect(format_args!("box_run:{id}"), to_global.map_or(run.rect, |t| t * run.rect));
                     if run.clicked() {
-                        self.box_run.insert(node);
+                        self.runs.box_run.insert(node);
                     }
                 }
             }
@@ -171,7 +171,7 @@ impl LayerPanel {
             if setting < vals.len() && button.clicked() {
                 let n = presses(&vals[setting]) + 1;
                 vals[setting] = Value::Weights(vec![n as f64]);
-                self.guessing.insert(node, (file, n));
+                self.runs.guessing.insert(node, (file, n));
                 t |= Touched::SET;
             }
         }

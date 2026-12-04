@@ -71,7 +71,7 @@ impl LayerPanel {
             t |= self.slow_controls(ui, &p, frames, frame, k, id, &filter.name().to_string(), vals, show == Show::All, runs);
         }
         if show != Show::Bar {
-            if let Some(n) = self.notes.get(&id).filter(|_| !self.errors.contains_key(&id)) {
+            if let Some(n) = self.link.notes.get(&id).filter(|_| !self.link.errors.contains_key(&id)) {
                 ui.add_space(3.0);
                 ui.label(RichText::new(n.as_str()).size(11.5).color(if filter.note_warns() { p.warn } else { p.text2 }));
             }
@@ -88,7 +88,7 @@ impl LayerPanel {
         let h = if show == Show::Bar { 124.0 } else { 84.0 };
         let Some(src) = self.source.clone() else { return Touched::default() };
         let profile = if self.source_stale { self.last_profile() } else { self.profile_for(&src, id) };
-        let named = self.selected == Some(id);
+        let named = self.pick.selected == Some(id);
         response_plot(ui, &env.pal, &plot, profile.as_deref(), id, info, defs, vals, h, &mut |pi, hit| {
             if named {
                 self.note_rect(format_args!("cut{pi}"), hit)
@@ -105,7 +105,7 @@ impl LayerPanel {
         let bar = show == Show::Bar;
         let pairs = filter.range_pairs();
         // The scripted checks find the selected layer's controls by name.
-        let named = self.selected == Some(id);
+        let named = self.pick.selected == Some(id);
         for (pi, d) in defs.iter().enumerate() {
             let wanted = match show {
                 Show::All => true,
@@ -164,7 +164,7 @@ impl LayerPanel {
                 let now = self.row(k, id).and_then(|l| l.with);
                 if let Some(pick) = level_control(ui, &p, d, &choices, now.as_ref(), ("level", id, pi)) {
                     self.set_with(k, id, pick);
-                    self.dirty = true;
+                    self.link.dirty = true;
                 }
                 Touched::default()
             }
@@ -181,7 +181,7 @@ impl LayerPanel {
             Some(to_global) => self.note_rect(format_args!("box_slider:{id}:{pi}"), to_global * r.rect),
             None => self.slider_for_arrows(env, ui, r.rect, id, pi),
         }
-        if self.selected == Some(id) {
+        if self.pick.selected == Some(id) {
             self.note_rect(format_args!("slider{pi}"), r.rect);
         }
         self.open_followed_view(id, filter, pi, r);
@@ -190,7 +190,7 @@ impl LayerPanel {
     /// Starting to drag a setting one of the selected layer's own views follows puts that view on
     /// screen (Patch-PCA's peak settings open Peaks). It stays there after the drag.
     fn open_followed_view(&mut self, id: u64, filter: &Arc<dyn Filter>, pi: usize, r: &egui::Response) {
-        if !r.drag_started() || self.selected != Some(id) {
+        if !r.drag_started() || self.pick.selected != Some(id) {
             return;
         }
         if let Some(v) = filter.views().iter().find(|v| v.follows.contains(&pi)) {
@@ -256,7 +256,7 @@ impl LayerPanel {
         let status = self.engine.run_status(BoxId(id));
         let detail = self.engine.run_detail(BoxId(id));
         let whole_key = self.whole_key(k);
-        let whole = whole_key.is_some() && self.whole == whole_key;
+        let whole = whole_key.is_some() && self.runs.whole == whole_key;
         ui.add_space(3.0);
         let running = status.as_ref().is_some_and(|x| x.running && x.current);
         if !with_run {
@@ -274,8 +274,8 @@ impl LayerPanel {
             ui.horizontal(|ui| {
                 let label = if frames > 1 { format!("Run on frame {}", frame + 1) } else { "Run".to_string() };
                 if ui.add_enabled(runs, egui::Button::new(label).small()).on_disabled_hover_text("Select it to run").clicked() {
-                    self.slow_issued.remove(&BoxId(id));
-                    self.slow_want.insert(BoxId(id));
+                    self.runs.slow_issued.remove(&BoxId(id));
+                    self.runs.slow_want.insert(BoxId(id));
                 }
             });
         }
@@ -285,13 +285,13 @@ impl LayerPanel {
                 if !whole {
                     if ui.add_enabled(runs, egui::Button::new(format!("Run on all {frames} frames")).small()).on_disabled_hover_text("Select it to run").clicked() {
                         self.engine.stop_run(BoxId(id));
-                        self.whole = whole_key;
-                        self.dirty = true;
+                        self.runs.whole = whole_key;
+                        self.link.dirty = true;
                     }
-                } else if self.video.status().is_some_and(|x| !x.finished) {
-                    let paused = self.video.is_paused();
+                } else if self.runs.video.status().is_some_and(|x| !x.finished) {
+                    let paused = self.runs.video.is_paused();
                     if ui.small_button(if paused { "Resume" } else { "Stop" }).clicked() {
-                        self.video.set_paused(!paused);
+                        self.runs.video.set_paused(!paused);
                     }
                 }
             });

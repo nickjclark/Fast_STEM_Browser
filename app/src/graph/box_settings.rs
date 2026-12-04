@@ -38,7 +38,7 @@ impl LayerPanel {
     /// needs. None for a filter's box, the file's own, or a file that is not on screen.
     pub(super) fn plain_box(&self, file: u64, id: u64) -> Option<PlainBox> {
         let src = self.source.clone().filter(|s| s.id.0 == file)?;
-        let g = self.recipes.get(&file)?.graph();
+        let g = self.book.recipes.get(&file)?.graph();
         let node = g.node(BoxId(id))?;
         let What::Box(def) = &node.what else { return None };
         if def.as_filter().is_some() {
@@ -50,7 +50,7 @@ impl LayerPanel {
 
     /// A line for each wire into an input of the box that has settings of its own.
     pub(super) fn wire_lines(&self, file: u64, id: u64) -> Vec<WireLine> {
-        let Some(g) = self.recipes.get(&file).map(|r| r.graph()) else { return Vec::new() };
+        let Some(g) = self.book.recipes.get(&file).map(|r| r.graph()) else { return Vec::new() };
         let Some(What::Box(def)) = g.node(BoxId(id)).map(|n| &n.what) else { return Vec::new() };
         let shapes = self.source.clone().filter(|s| s.id.0 == file).and_then(|s| self.asking(&s)).map(|a| a.shapes()).unwrap_or_default();
         let mut out = Vec::new();
@@ -69,7 +69,7 @@ impl LayerPanel {
 
     /// Changes the settings of the `place`-th wire into an input, in the file's graph.
     pub(crate) fn set_wire(&mut self, file: u64, to: InRef, place: usize, v: Params) {
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         if r.graph().wires_into(to).get(place).is_some() {
             r.edit(|g| g.set_wire(to, place, v));
         }
@@ -142,7 +142,7 @@ impl LayerPanel {
         let used = def.wire_ranges_used(vals);
         for mut line in self.wire_lines(file, id) {
             ui.add_space(3.0);
-            let stats = self.canvas.small_stats(&line.from);
+            let stats = self.pick.canvas.small_stats(&line.from);
             let w = wire_control(ui, p, &line.name, &line.defs, &mut line.v, stats.as_deref().map(|s| (s, used)), &mut |i, r| {
                 self.note_rect(format_args!("wire_setting:{id}:{}:{i}", line.place), place(r));
             });
@@ -158,7 +158,7 @@ impl LayerPanel {
                 fsb_engine::graph::SaveAs::Tiff => "tif",
                 fsb_engine::graph::SaveAs::Png => "png",
             };
-            let g = self.recipes.get(&file)?.graph();
+            let g = self.book.recipes.get(&file)?.graph();
             let (now, hint) = (g.node(BoxId(id))?.label.clone(), g.default_ending(BoxId(id)));
             ui.add_space(3.0);
             name_field(ui, p, (file, id), &now, &hint, ext)
@@ -174,10 +174,10 @@ impl LayerPanel {
             t |= Touched::SET;
         }
         if t.changed {
-            self.dirty = true;
+            self.link.dirty = true;
         }
-        self.dragging_slider |= t.dragging;
-        self.released |= t.released;
+        self.link.dragging_slider |= t.dragging;
+        self.link.released |= t.released;
         t
     }
 }

@@ -75,7 +75,7 @@ impl LayerPanel {
             self.original_row(env, ui, k, info);
             return;
         }
-        let selection = self.selection();
+        let selection = self.pick.selection();
         // What a box that is no filter is set to, in a few words, is told from what it reads.
         let shapes = if line.iter().any(|b| b.def.as_filter().is_none()) { self.source.clone().and_then(|s| self.asking(&s)).map(|a| a.shapes()) } else { None };
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
@@ -90,7 +90,7 @@ impl LayerPanel {
             self.note_rect(format_args!("row{d}"), rect);
             let selected = selection.contains(id);
             let painter = ui.painter();
-            if self.drag_row == Some(*id) {
+            if self.pick.drag_row == Some(*id) {
                 painter.rect_filled(rect, 4.0, p.hover);
             } else if selected {
                 painter.rect_filled(rect, 4.0, p.accent_bg);
@@ -111,7 +111,7 @@ impl LayerPanel {
             }
             self.note_rect(format_args!("eye{d}"), eye);
             // Open or close its settings, without selecting it.
-            let open = self.is_open(k.0, *id);
+            let open = self.book.is_open(k.0, *id);
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
             let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
             triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
@@ -141,8 +141,8 @@ impl LayerPanel {
                     if running {
                         self.engine.stop_run(BoxId(*id));
                     } else {
-                        self.slow_issued.remove(&BoxId(*id));
-                        self.slow_want.insert(BoxId(*id));
+                        self.runs.slow_issued.remove(&BoxId(*id));
+                        self.runs.slow_want.insert(BoxId(*id));
                     }
                 }
                 right = b.left() - 3.0;
@@ -150,20 +150,20 @@ impl LayerPanel {
                 let frames = env.shown.map_or(1, |s| s.nframes);
                 if frames > 1 {
                     let whole_key = self.whole_key(k);
-                    let whole = whole_key.is_some() && self.whole == whole_key;
-                    let going = whole && self.video.status().is_some_and(|x| !x.finished);
-                    let text = if !whole { format!("All {frames}") } else if self.video.is_paused() { "Resume".to_string() } else { "Pause".to_string() };
+                    let whole = whole_key.is_some() && self.runs.whole == whole_key;
+                    let going = whole && self.runs.video.status().is_some_and(|x| !x.finished);
+                    let text = if !whole { format!("All {frames}") } else if self.runs.video.is_paused() { "Resume".to_string() } else { "Pause".to_string() };
                     if !whole || going {
                         let w = if whole { 52.0 } else { 46.0 };
                         let b = Rect::from_min_max(Pos2::new(right - w, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
                         if ui.put(b, egui::Button::new(RichText::new(text).size(11.0))).clicked() {
                             if !whole {
                                 self.engine.stop_run(BoxId(*id));
-                                self.whole = whole_key;
-                                self.dirty = true;
+                                self.runs.whole = whole_key;
+                                self.link.dirty = true;
                             } else {
-                                let paused = self.video.is_paused();
-                                self.video.set_paused(!paused);
+                                let paused = self.runs.video.is_paused();
+                                self.runs.video.set_paused(!paused);
                             }
                         }
                         right = b.left() - 3.0;
@@ -185,10 +185,10 @@ impl LayerPanel {
             let name_w = name.size().x;
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
             let has_run = slow && self.engine.run_status(BoxId(*id)).is_some();
-            let arrival = self.follow.row_note(b.id, on, slow, has_run, self.slow_want.contains(&BoxId(*id)));
+            let arrival = self.follow.row_note(b.id, on, slow, has_run, self.runs.slow_want.contains(&BoxId(*id)));
             let running = slow.then(|| self.engine.run_stage(BoxId(*id))).flatten();
             let queued = slow && self.engine.run_status(BoxId(*id)).is_some_and(|x| x.queued);
-            let (sub, col) = match (self.errors.get(id), arrival, running, &l) {
+            let (sub, col) = match (self.link.errors.get(id), arrival, running, &l) {
                 (Some(e), _, _, _) => (e.clone(), p.warn),
                 (None, Some(t), _, _) => (t.to_string(), p.warn),
                 (None, None, Some((stage, f, took)), _) => (run_text(queued, stage.as_deref(), f, took), p.text2),
@@ -211,17 +211,17 @@ impl LayerPanel {
                 chosen = Some((*id, m.command || m.ctrl, m.shift));
             }
             if row.drag_started() {
-                self.drag_row = Some(*id);
+                self.pick.drag_row = Some(*id);
             }
             if open {
                 if let Some(area) = self.open_row(env, ui, k.0, *id, 12) {
-                    self.open_areas.push(area);
+                    self.pick.open_areas.push(area);
                 }
             }
         }
         self.original_row(env, ui, k, info);
         // Dragging a row: show where it would land, and move it on release.
-        if let Some(id) = self.drag_row {
+        if let Some(id) = self.pick.drag_row {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 let slot = rows.iter().position(|r| pos.y < r.center().y).unwrap_or(rows.len());
                 let y = if slot < rows.len() { rows[slot].top() - 1.0 } else { rows[rows.len() - 1].bottom() + 1.0 };
@@ -233,40 +233,40 @@ impl LayerPanel {
                     let to_disp = if slot > cur { slot - 1 } else { slot };
                     if to_disp != cur {
                         self.move_row(k, id, n - 1 - to_disp);
-                        self.dirty = true;
+                        self.link.dirty = true;
                     }
-                    self.drag_row = None;
+                    self.pick.drag_row = None;
                 }
             }
             if !ui.input(|i| i.pointer.any_down()) {
-                self.drag_row = None;
+                self.pick.drag_row = None;
             }
         }
         if let Some((id, on)) = toggled {
             self.switch_row(k, id, on);
-            self.dirty = true;
+            self.link.dirty = true;
         }
         if let Some(id) = folded {
-            let now = self.is_open(k.0, id);
-            self.set_open(k.0, id, !now);
+            let now = self.book.is_open(k.0, id);
+            self.book.set_open(k.0, id, !now);
         }
         if let Some(id) = deleted {
             self.unpick_node(id);
             self.remove_row(k, id);
-            let left: Vec<u64> = self.selection().into_iter().filter(|x| *x != id).collect();
+            let left: Vec<u64> = self.pick.selection().into_iter().filter(|x| *x != id).collect();
             self.set_selection(left);
-            self.dirty = true;
+            self.link.dirty = true;
         } else if let Some((id, ctrl, shift)) = chosen {
-            if ctrl && !shift && self.has_selection() {
+            if ctrl && !shift && self.pick.has_selection() {
                 // The second of two compared, as on the canvas.
                 if let Some(out) = self.row_output(id) {
                     self.pick_second(out);
                 }
             } else {
-                let (s, anchor) = click_row(&self.selection(), self.anchor, id, ctrl, shift, &ids);
+                let (s, anchor) = click_row(&self.pick.selection(), self.pick.anchor, id, ctrl, shift, &ids);
                 self.unpick();
                 self.select_clicked(s);
-                self.anchor = anchor;
+                self.pick.anchor = anchor;
             }
         }
     }
@@ -282,7 +282,7 @@ impl LayerPanel {
         let output = self.start_output_name(k);
         let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
         self.note_rect("original", rect);
-        let selected = self.original_selected();
+        let selected = self.pick.original_selected();
         let painter = ui.painter();
         if selected {
             painter.rect_filled(rect, 4.0, p.accent_bg);
@@ -310,7 +310,7 @@ impl LayerPanel {
         // A box's row folds out to its settings.
         let mut folded = None;
         if let Some((id, _)) = &start {
-            let open = self.is_open(k.0, *id);
+            let open = self.book.is_open(k.0, *id);
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
             let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
             triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
@@ -320,15 +320,15 @@ impl LayerPanel {
             }
         }
         if let Some((id, open)) = folded {
-            self.set_open(k.0, id, !open);
+            self.book.set_open(k.0, id, !open);
         }
-        if let Some((id, _)) = start.as_ref().filter(|s| self.is_open(k.0, s.0)) {
+        if let Some((id, _)) = start.as_ref().filter(|s| self.book.is_open(k.0, s.0)) {
             if let Some(area) = self.open_row(env, ui, k.0, *id, 12) {
-                self.open_areas.push(area);
+                self.pick.open_areas.push(area);
             }
         }
         if row.clicked() && folded.is_none() {
-            if ui.input(|i| i.modifiers.command) && self.has_selection() && !selected {
+            if ui.input(|i| i.modifiers.command) && self.pick.has_selection() && !selected {
                 if let Some(out) = self.row_output(ORIGINAL) {
                     self.pick_second(out);
                 }
@@ -370,10 +370,10 @@ impl LayerPanel {
         let Some(mut o) = self.box_at(file, id) else { return self.open_plain_row(env, ui, file, id, left) };
         let show = if o.has_more() { Show::Main } else { Show::All };
         let on_box = ui.ctx().layer_transform_to_global(ui.layer_id()).is_some();
-        let label = edit_label(o.filter.as_ref(), &o.vals, &o.info).filter(|_| self.solo() != Some(id));
+        let label = edit_label(o.filter.as_ref(), &o.vals, &o.info).filter(|_| self.pick.solo() != Some(id));
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
             if let Some(label) = label {
-                let on = self.edit == Some(id);
+                let on = self.pick.edit == Some(id);
                 let b = ui.selectable_label(on, label);
                 self.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
@@ -405,10 +405,10 @@ impl LayerPanel {
     fn open_plain_row(&mut self, env: &Around, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
         let PlainBox { def, mut vals, feeds } = self.plain_box(file, id)?;
         let p = env.pal;
-        let label = def.edit_label().filter(|_| self.solo() != Some(id));
+        let label = def.edit_label().filter(|_| self.pick.solo() != Some(id));
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
             if let Some(label) = label {
-                let on = self.edit == Some(id);
+                let on = self.pick.edit == Some(id);
                 let b = ui.selectable_label(on, label);
                 self.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
@@ -422,7 +422,7 @@ impl LayerPanel {
 
     /// The selected layer, with what drawing its settings needs.
     pub(crate) fn open_layer(&self) -> Option<OpenLayer> {
-        self.layer_at(self.in_hand()?)
+        self.layer_at(self.pick.in_hand()?)
     }
 
     /// Layer `id` of the image the panel works on, with what drawing its settings needs.
@@ -468,10 +468,10 @@ impl LayerPanel {
             } else {
                 self.set_box(o.k.0, o.id, o.vals.clone());
             }
-            self.dirty = true;
+            self.link.dirty = true;
         }
-        self.dragging_slider |= t.dragging;
-        self.released |= t.released;
+        self.link.dragging_slider |= t.dragging;
+        self.link.released |= t.released;
     }
 }
 

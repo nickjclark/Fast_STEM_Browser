@@ -57,8 +57,8 @@ impl LayerPanel {
     /// The two outputs the picture compares when they are not a filter's own input and output: the
     /// one selected and the second picked with Ctrl, or what the Compare box selected reads.
     pub(super) fn pair_in(&self, a: &Asking) -> Option<(OutRef, OutRef)> {
-        let sel = self.selection();
-        if let (Some(second), Some(first)) = (&self.second, a.first_of(&sel)) {
+        let sel = self.pick.selection();
+        if let (Some(second), Some(first)) = (&self.pick.second, a.first_of(&sel)) {
             if second != first && a.shapes().iter().any(|s| s.0 == *second) {
                 return Some((first.clone(), second.clone()));
             }
@@ -76,7 +76,7 @@ impl LayerPanel {
     pub(super) fn more_in(&self, a: &Asking) -> Vec<OutRef> {
         let Some((first, second)) = self.pair_in(a) else { return Vec::new() };
         let mut out: Vec<OutRef> = Vec::new();
-        for o in &self.more {
+        for o in &self.pick.more {
             if *o != first && *o != second && !out.contains(o) && a.shapes().iter().any(|s| s.0 == *o) && out.len() < 2 {
                 out.push(o.clone());
             }
@@ -97,44 +97,44 @@ impl LayerPanel {
     /// already picked is taken out again: the last one out goes back to one.
     pub(crate) fn pick_second(&mut self, out: OutRef) {
         let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return };
-        let sel = self.selection();
+        let sel = self.pick.selection();
         let Some(first) = a.first_of(&sel).cloned() else { return };
         if first == out {
             return;
         }
-        let mut picked: Vec<OutRef> = self.second.take().into_iter().chain(self.more.drain(..)).collect();
+        let mut picked: Vec<OutRef> = self.pick.second.take().into_iter().chain(self.pick.more.drain(..)).collect();
         if let Some(i) = picked.iter().position(|o| *o == out) {
             picked.remove(i);
         } else if picked.len() < 3 {
             picked.push(out);
-            self.opens = Some(ViewMode::SplitImage);
+            self.pick.opens = Some(ViewMode::SplitImage);
         } else {
             picked[2] = out;
         }
         self.set_picked(picked);
-        if self.second.is_none() {
-            self.opens = Some(ViewMode::After);
+        if self.pick.second.is_none() {
+            self.pick.opens = Some(ViewMode::After);
         }
-        self.dirty = true;
+        self.link.dirty = true;
     }
 
     /// The outputs picked with Ctrl beside the one selected, in the order they were picked: the
     /// second, then the third and fourth.
     fn set_picked(&mut self, picked: Vec<OutRef>) {
         let mut it = picked.into_iter();
-        self.second = it.next();
-        self.more = it.collect();
+        self.pick.second = it.next();
+        self.pick.more = it.collect();
     }
 
     /// Nothing is picked beside the one selected.
     pub(crate) fn unpick(&mut self) {
-        self.second = None;
-        self.more.clear();
+        self.pick.second = None;
+        self.pick.more.clear();
     }
 
     /// A box is gone: it is no longer one of those picked.
     pub(crate) fn unpick_node(&mut self, node: u64) {
-        let picked: Vec<OutRef> = self.second.take().into_iter().chain(self.more.drain(..)).filter(|o| o.node.0 != node).collect();
+        let picked: Vec<OutRef> = self.pick.second.take().into_iter().chain(self.pick.more.drain(..)).filter(|o| o.node.0 != node).collect();
         self.set_picked(picked);
     }
 
@@ -194,7 +194,7 @@ impl LayerPanel {
         let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return };
         let Some((first, second)) = self.pair_in(&a) else { return };
         let Some(def) = self.boxes.defs.iter().find(|d| d.compares().is_some()).cloned() else { return };
-        let Some(r) = self.recipes.get_mut(&k.0) else { return };
+        let Some(r) = self.book.recipes.get_mut(&k.0) else { return };
         let at = |o: &OutRef| r.graph().node(o.node).map_or([0.0, 0.0], |n| n.pos);
         let (p, q) = (at(&first), at(&second));
         let mut node = Node::new(What::Box(def.clone()), Vec::new());
@@ -212,6 +212,6 @@ impl LayerPanel {
         r.keep_arranged();
         self.unpick();
         self.look_at(k.0, Some(out));
-        self.dirty = true;
+        self.link.dirty = true;
     }
 }

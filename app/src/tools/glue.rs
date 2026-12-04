@@ -404,7 +404,7 @@ impl App {
     /// After, Before, Residual and the splits, centred in `space`. Shown only while a layer is
     /// selected.
     fn view_bar(&mut self, ui: &mut egui::Ui, space: Rect) {
-        if !self.layers.has_selection() || (!self.layers.selected_filters_image() && !self.layers.comparing_pair()) || space.width() <= 0.0 {
+        if !self.layers.pick.has_selection() || (!self.layers.selected_filters_image() && !self.layers.comparing_pair()) || space.width() <= 0.0 {
             return;
         }
         // Centred using the width it took last frame.

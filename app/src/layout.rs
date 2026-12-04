@@ -47,7 +47,7 @@ impl App {
         self.show_side = side;
         self.col.open = column;
         self.col.layers = filters;
-        self.layers.graph_face = graph;
+        self.layers.pick.graph_face = graph;
         self.layers.set_window(l.in_window());
         self.layout_sizes = Some(l);
     }

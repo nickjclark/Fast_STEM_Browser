@@ -1,11 +1,9 @@
 //! The Layers section of the inspector, and what connects it to the image view. The stack and
 //! all image work live in `fsb_engine::filters`; this file only draws controls and shows results.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use fsb_engine::graph::{BoxId, Boxes, DEFAULT_BUDGET, Engine, OnScreen, OutRef, Recipe, RunStatus};
+use fsb_engine::graph::{BoxId, Boxes, DEFAULT_BUDGET, Engine, OutRef, RunStatus};
 use fsb_engine::filters::fft_view::Pixels;
 use fsb_engine::filters::video::{self, Video};
 use fsb_engine::filters::{Filter, ImageInfo, Layer, LayerView, OpensOn, Plane, Registry, ViewKind};
@@ -26,11 +24,14 @@ mod controls;
 pub(crate) use controls::LOG_FROM_ZERO;
 pub(crate) mod filter_ui;
 mod add_menu;
+mod book;
 mod second;
 mod graph_face;
 mod pair;
+mod pick;
 mod recipes;
 mod results;
+mod runs;
 pub(crate) mod rows;
 mod scan_view;
 mod section;
@@ -44,8 +45,9 @@ pub(crate) mod graph_script;
 #[cfg(feature = "dev")]
 pub(crate) mod scripts;
 pub(crate) mod layer_views;
+mod link;
 
-use asking::{Asking, CompNow, Profiles, ScanNow, Sent, Source};
+use asking::{Asking, Source};
 
 /// Which of a layer's settings to draw.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,7 +129,6 @@ pub(crate) struct ReducedFrame {
     pub(crate) step: usize,
 }
 
-
 /// Values behind the contrast limits and the histogram.
 #[derive(Clone)]
 pub struct Stats {
@@ -153,168 +154,31 @@ impl Stats {
     }
 }
 
+/// The filters panel. Its state is in four parts, each in its own file: `book` (each file's
+/// recipe), `link` (what was asked of the engine and what came back), `pick` (the selection and
+/// the canvas) and `runs` (a video's background run, boxes that run on Run).
 pub struct LayerPanel {
+    /// Each file's recipe and what is kept with it, and what to put on the first image (`book.rs`).
+    pub(crate) book: book::Book,
+    /// What was asked of the engine and what came back (`link.rs`).
+    pub(crate) link: link::Link,
+    /// What is selected, and how the canvas stands (`pick.rs`).
+    pub(crate) pick: pick::Pick,
+    /// A video's background run, boxes that run on Run, guesses awaited (`runs.rs`).
+    pub(crate) runs: runs::Runs,
+    /// The image the panel works on: the frame on screen of the file's channel on screen.
+    pub(crate) source: Option<Arc<Source>>,
+    /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
+    pub(crate) source_stale: bool,
     /// Works out what is asked of a file's recipe, in the background.
     pub engine: Engine,
     /// Gives heavy jobs their turns, one at a time: runs, a Batch, an export.
     pub queue: Arc<fsb_engine::lanes::Queue>,
-    /// What is asked about the image on screen, as last made (`asking.rs`).
-    asking: RefCell<Option<Arc<Asking>>>,
-    /// The latest requests sent, newest first: results are read by the request they answer.
-    sent: Vec<Arc<Sent>>,
-    /// The radial FFT of a row's input, for its plot.
-    profiles: Arc<Profiles>,
     pub reg: Registry,
     /// Every box the Add menu on the canvas offers: the filters, then the boxes that join.
     pub boxes: Boxes,
-    /// One recipe per file, by file key: the file's box, and each channel's filters as a line of
-    /// boxes from it. Read and changed through the functions in `recipes.rs`.
-    recipes: HashMap<u64, Recipe>,
-    /// Each file's channel keys in its recipe, in the channels' order.
-    keys: HashMap<u64, Vec<String>>,
-    /// The channel each file's recipe was last looked at on (`look_at`): what it shows is of that
-    /// channel's list.
-    looked: HashMap<u64, usize>,
-    /// For a file whose scan the window holds a rough picture of, which of its channels that is
-    /// (`fsb_engine::reader::scan_channel`): that channel's key is the scan's, and it is no image.
-    scan_channels: HashMap<u64, usize>,
-    /// The numbers of the boxes that make the view's own picture of a 4D scan (true) or a spectrum
-    /// image shown by itself, for each file (`Asking::view_out`): never in a file's graph.
-    view_boxes: RefCell<HashMap<(u64, bool), BoxId>>,
-    /// The live detector of each file's 4D view, as set on the scan by itself: the settings of its
-    /// view box (`view_boxes`), kept by the window and in no file's graph. Counted by `view_set`.
-    view_dets: HashMap<u64, fsb_engine::filters::Params>,
-    view_set: u64,
-    /// What the engine last sent for the scan or spectrum image the picture area draws its own
-    /// pane of, for the file on screen.
-    scan_now: Option<ScanNow>,
-    /// The curves the engine last sent for the picture area's plot (a spectrum, a profile), and
-    /// the file they are of.
-    plot_now: Option<(u64, Arc<fsb_engine::graph::Curves>)>,
-    /// The components of the PCA or NMF box that is the 4D view's tool, as the engine last sent them.
-    comp_now: Option<CompNow>,
-    /// The box that finds components, and the one of them the picture and the pattern show.
-    comp: (BoxId, usize),
-    /// Boxes that run on Run, not filters', to start at the next chance.
-    box_run: HashSet<BoxId>,
-    /// Boxes whose guess is awaited, with their file and the count of guesses asked for: what it finds goes to
-    /// their settings once it has run.
-    guessing: HashMap<BoxId, (u64, u64)>,
-    /// What the last request sent to the engine was identified by.
-    last_asked: u64,
-    /// What the last finished result taken answered.
-    answered: Option<u64>,
-    /// The convergence semi-angle in mrad typed for a file's scan, by its path.
-    convergence: HashMap<std::path::PathBuf, f64>,
-    /// The one selected layer: the views compare it, and the settings bar is for it.
-    selected: Option<u64>,
-    /// The layers selected when there are several. The settings bar isn't shown for them.
-    several: Vec<u64>,
-    /// Where a Shift-click extends from.
-    anchor: Option<u64>,
-    /// The boxes selected together on the canvas, the one clicked last among them (the picture is
-    /// of that one); empty unless there are two or more. Boxes only, the file's included.
-    group: Vec<u64>,
-    /// The box whose tool is beside the picture without it being selected (its Edit button was
-    /// pressed): the settings bar and the tools are its, the picture stays on the selection.
-    edit: Option<u64>,
-    /// The boxes copied on the canvas, for pasting in this file or another's.
-    clip: Option<fsb_engine::graph::Clip>,
-    /// The output Ctrl+click picked as the second of a comparison with the one selected.
-    second: Option<OutRef>,
-    /// The third and fourth outputs picked with Ctrl.
-    more: Vec<OutRef>,
-    /// The Original row is selected: the file's own image is on screen.
-    original: bool,
-    /// The switch at the top of the Filters section says Graph, not List. One choice for the
-    /// program: a file whose filters are a graph shows as Graph whatever it says.
-    pub(crate) graph_face: bool,
-    /// The canvas is in a window of its own: the Filters section holds the list.
-    pub(crate) window_open: bool,
-    /// The canvas window is drawn inside the main window (a saved picture of it).
-    pub(crate) window_embedded: bool,
-    /// The graph's boxes and wires on the canvas: its pan and zoom for each file, the order the
-    /// boxes are drawn in, and a box being dragged.
-    canvas: canvas::Canvas,
-    /// The boxes were laid out again after one was placed by hand: the step is Tidy.
-    tidied: bool,
-    /// The frame the canvas was last drawn in.
-    canvas_seen: u64,
-    /// Small pictures are asked for with this request: the canvas was drawn last frame.
-    small_on: bool,
-    /// The small pictures the canvas last wanted (`small_wanted`), to ask again when they change.
-    small_seen: Vec<(fsb_engine::graph::OutRef, usize, u32)>,
-    /// The file and version the small pictures were last asked for.
-    small_for: Option<(u64, u64)>,
-    /// The files whose filters are a graph, with the stamps of the recipes it was worked out from
-    /// (`graph_files`).
-    graph_marks: RefCell<(Vec<(u64, u64)>, HashSet<u64>)>,
-    /// A fixed graph to put on the first image (`--graph-demo`).
-    #[cfg(feature = "dev")]
-    demo: Option<String>,
-    /// A box was moved by the window itself, to make room for one opened out: not a step of Undo
-    /// (`take_shifted`).
-    shifted: bool,
-    /// Where the open rows' settings are, so that a click there doesn't count as empty space.
-    open_areas: Vec<Rect>,
-    before: bool,
-    pub(crate) source: Option<Arc<Source>>,
-    /// Full-resolution result on screen, and the one still being copied to the GPU.
-    full: Option<Arc<Loaded>>,
-    full_stats: Option<Stats>,
-    pending: Option<Arc<Loaded>>,
-    /// The pending result has been handed to the GPU copier.
-    offered: bool,
-    preview: Option<Preview>,
-    /// The result when it is a colour picture (an Overlay's).
-    pub(crate) colour: crate::picture::colour::ColourShown,
-    raw_stats: Option<((u64, usize, u64), Stats)>,
-    version: u64,
-    /// The stack changed and has to be sent to the engine.
-    pub(crate) dirty: bool,
-    dragging_slider: bool,
-    released: bool,
-    /// An arrow key is held down on a setting (`nudge_held`).
-    nudging: bool,
-    /// Each Patch-PCA filter's left-out list as last taken from a refit (`refit_left_out`).
-    left_out_taken: HashMap<u64, Vec<usize>>,
-    view: Option<OnScreen>,
-    errors: HashMap<u64, String>,
-    /// The files of the graph's second file boxes, and the files being read for one.
-    seconds: second::Seconds,
-    notes: HashMap<u64, String>,
-    waiting_full: bool,
-    drag_row: Option<u64>,
-    start_with: Vec<String>,
-    /// Layers saved last time, waiting for their image.
-    waiting: Option<saved::Waiting>,
-    /// The view to start in once a layer is selected (`--view`).
-    start_view: Option<String>,
-    /// Processes whole videos in the background.
-    video: Video,
-    /// The background run's key: the list's end on every frame of the file (`Asking::whole`).
-    video_key: Option<u64>,
-    video_frame: Option<VideoFrame>,
-    video_version: u64,
-    /// `source` still holds the pixels of an earlier frame: rebuilt when they are needed.
-    pub(crate) source_stale: bool,
-    /// The file's other channels the loader holds, handed to the engine with the image on screen.
-    siblings: Vec<Arc<Source>>,
-    /// Boxes that run on Run to start at the next chance.
-    slow_want: HashSet<BoxId>,
-    /// The request each such box was last started for, and on which frame.
-    slow_issued: HashMap<BoxId, u64>,
-    slow_frame: HashMap<BoxId, usize>,
-    /// The key of the run the user asked for on the whole video (`Asking::whole`).
-    whole: Option<u64>,
-    /// Each image's result size and pixel size when last seen: measurements are kept with the
-    /// size they were made at, and shown only on a picture of that size.
-    result_frames: HashMap<(u64, usize), (usize, usize, Option<f64>)>,
-    /// The optional larger window for the selected layer.
     /// What the selected layer adds outside its settings (`layer_tools.rs`).
     pub(crate) extras: crate::filter_tools::layer_tools::LayerTools,
-    /// A view the picture is to open, as a layer just selected asks (`Filters › opens_on`).
-    pub(crate) opens: Option<ViewMode>,
     /// Filters > Keep filters when changing image.
     pub follow: follow::Follow,
     /// What the panel asks of the rest of the window, done by `glue.rs` after each call.
@@ -329,91 +193,19 @@ impl LayerPanel {
         let cores = fsb_engine::lanes::cores();
         let queue = fsb_engine::lanes::Queue::new();
         LayerPanel {
-            video: Video::with_queue((cores / 2).max(1), video::default_budget(), queue.clone(), Box::new(move || c2.request_repaint())),
-            video_key: None,
-            video_frame: None,
-            video_version: 0,
+            book: book::Book::new(args),
+            link: Default::default(),
+            pick: pick::Pick::new(args),
+            runs: runs::Runs::new(Video::with_queue((cores / 2).max(1), video::default_budget(), queue.clone(), Box::new(move || c2.request_repaint()))),
+            source: None,
             source_stale: false,
-            siblings: Vec::new(),
-            slow_want: HashSet::new(),
-            slow_issued: HashMap::new(),
-            slow_frame: HashMap::new(),
-            whole: None,
-            result_frames: HashMap::new(),
-            extras: Default::default(),
-            opens: None,
-            follow: follow::Follow::new(),
-            events: Vec::new(),
-            graph_face: args.graph,
-            window_open: false,
-            window_embedded: false,
-            canvas: Default::default(),
-            tidied: false,
-            canvas_seen: 0,
-            small_on: false,
-            small_seen: Vec::new(),
-            small_for: None,
-            graph_marks: RefCell::new((Vec::new(), HashSet::new())),
-            #[cfg(feature = "dev")]
-            demo: args.dev.graph_demo.clone(),
             engine: Engine::with_queue(DEFAULT_BUDGET, None, queue.clone(), Box::new(move || c.request_repaint())),
             queue,
-            asking: RefCell::new(None),
-            sent: Vec::new(),
-            profiles: Arc::default(),
             reg: Registry::builtin(),
             boxes: Boxes::builtin(),
-            recipes: HashMap::new(),
-            keys: HashMap::new(),
-            looked: HashMap::new(),
-            scan_channels: HashMap::new(),
-            view_boxes: RefCell::new(HashMap::new()),
-            view_dets: HashMap::new(),
-            view_set: 0,
-            scan_now: None,
-            plot_now: None,
-            comp_now: None,
-            comp: (BoxId(0), 0),
-            box_run: HashSet::new(),
-            guessing: HashMap::new(),
-            last_asked: 0,
-            answered: None,
-            convergence: HashMap::new(),
-            selected: None,
-            several: Vec::new(),
-            anchor: None,
-            group: Vec::new(),
-            edit: None,
-            clip: None,
-            second: None,
-            more: Vec::new(),
-            original: false,
-            shifted: false,
-            open_areas: Vec::new(),
-            before: args.before,
-            source: None,
-            full: None,
-            full_stats: None,
-            pending: None,
-            offered: false,
-            preview: None,
-            colour: Default::default(),
-            raw_stats: None,
-            version: 0,
-            dirty: false,
-            dragging_slider: false,
-            nudging: false,
-            left_out_taken: HashMap::new(),
-            released: false,
-            view: None,
-            errors: HashMap::new(),
-            seconds: Default::default(),
-            notes: HashMap::new(),
-            waiting_full: false,
-            drag_row: None,
-            start_with: args.layers.clone(),
-            waiting: None,
-            start_view: args.view.clone(),
+            extras: Default::default(),
+            follow: follow::Follow::new(),
+            events: Vec::new(),
         }
     }
 
@@ -430,84 +222,34 @@ impl LayerPanel {
 
     /// The one selected layer.
     pub fn selected_one(&self) -> Option<u64> {
-        self.solo()
-    }
-
-    /// The selected layer when it is the only box selected: its settings bar, tools and views.
-    pub(crate) fn solo(&self) -> Option<u64> {
-        self.selected.filter(|_| self.group.is_empty())
-    }
-
-    /// The box the settings bar and the tools are for: the one whose Edit was pressed, else the
-    /// one selected.
-    pub(crate) fn in_hand(&self) -> Option<u64> {
-        self.edit.or_else(|| self.solo())
+        self.pick.solo()
     }
 
     /// Brings a box's tool beside the picture (or puts it away with None). Until another box or
     /// row is clicked.
     pub(crate) fn set_edit(&mut self, id: Option<u64>) {
-        self.edit = id;
-        self.dirty = true;
-    }
-
-    /// The boxes selected together on the canvas, the last one clicked among them; none when one
-    /// or no box is selected.
-    pub(crate) fn group(&self) -> &[u64] {
-        &self.group
-    }
-
-    /// Selects these boxes together. The picture is of the selected layer, which must be the
-    /// one clicked last; fewer than two make no group.
-    pub(crate) fn set_group(&mut self, ids: Vec<u64>) {
-        let any = self.selected.is_some() || self.original;
-        self.group = if any && ids.len() > 1 { ids } else { Vec::new() };
-    }
-
-    /// Back to the one clicked last: the others are no longer selected.
-    pub(crate) fn clear_group(&mut self) {
-        self.group.clear();
+        self.pick.edit = id;
+        self.link.dirty = true;
     }
 
     /// Layer `id`'s row has its settings open in the list, which is its box opened out on the canvas.
     pub fn row_open(&self, id: u64) -> bool {
-        self.source.as_ref().is_some_and(|s| self.is_open(s.id.0, id))
-    }
-
-    /// A box of the file is opened out: it holds its settings, in the list and on the canvas alike
-    /// (`Node::size` is 2).
-    pub(crate) fn is_open(&self, file: u64, id: u64) -> bool {
-        self.recipes.get(&file).and_then(|r| r.graph().node(BoxId(id))).is_some_and(|n| n.size == OPEN)
-    }
-
-    /// Opens a box of the file out, or closes it to its picture. Not a change to the filters.
-    pub(crate) fn set_open(&mut self, file: u64, id: u64, open: bool) {
-        if self.is_open(file, id) == open || self.recipes.get(&file).is_none_or(|r| r.graph().node(BoxId(id)).is_none()) {
-            return;
-        }
-        if let Some(r) = self.recipes.get_mut(&file) {
-            r.arrange(|g| g.set_size(BoxId(id), if open { OPEN } else { 1 }));
-        }
+        self.source.as_ref().is_some_and(|s| self.book.is_open(s.id.0, id))
     }
 
     /// Opens the box of the image on screen out.
     fn open_here(&mut self, id: u64) {
         if let Some(file) = self.source.as_ref().map(|s| s.id.0) {
-            self.set_open(file, id, true);
+            self.book.set_open(file, id, true);
         }
-    }
-
-    /// Boxes were moved by the window to make room: the next change of places is no step.
-    pub(crate) fn take_shifted(&mut self) -> bool {
-        std::mem::take(&mut self.shifted)
     }
 
     /// Select one layer and open its row, and nothing else a selection does: for filters added at
     /// the start and the scripted checks.
     pub(crate) fn select_quietly(&mut self, id: u64) {
-        self.selected = Some(id);
-        self.group.clear();
-        self.edit = None;
+        self.pick.selected = Some(id);
+        self.pick.group.clear();
+        self.pick.edit = None;
         self.open_here(id);
     }
 
@@ -520,63 +262,43 @@ impl LayerPanel {
         self.set_selection(ids);
     }
 
-    /// The selected layers, or [`ORIGINAL`] alone.
-    pub fn selection(&self) -> Vec<u64> {
-        if self.original {
-            return vec![ORIGINAL];
-        }
-        match self.selected {
-            Some(id) => vec![id],
-            None => self.several.clone(),
-        }
-    }
-
-    pub fn has_selection(&self) -> bool {
-        self.selected.is_some() || !self.several.is_empty() || self.original
-    }
-
-    /// The Original row is selected.
-    pub fn original_selected(&self) -> bool {
-        self.original
-    }
-
     /// Select these layers: one newly selected opens its row (other open rows stay open), several
     /// show no settings bar. [`ORIGINAL`] alone shows the file's own image; it is never selected
     /// together with layers.
     pub fn set_selection(&mut self, ids: Vec<u64>) {
-        let was = self.original;
+        let was = self.pick.original;
         self.select_ids(ids);
         // The start of a list that starts at a box is a result of its own to ask for.
-        if was != self.original && self.source.as_ref().and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart || a.start_data) {
-            self.dirty = true;
+        if was != self.pick.original && self.source.as_ref().and_then(|s| self.asking(s)).is_some_and(|a| a.start_apart || a.start_data) {
+            self.link.dirty = true;
         }
     }
 
     fn select_ids(&mut self, mut ids: Vec<u64>) {
-        self.group.clear();
-        self.edit = None;
+        self.pick.group.clear();
+        self.pick.edit = None;
         if ids.len() > 1 {
             ids.retain(|x| *x != ORIGINAL);
         }
-        let changed = ids != self.selection();
+        let changed = ids != self.pick.selection();
         if changed {
-            self.before = false;
+            self.pick.before = false;
             self.unpick();
         }
-        self.original = ids == [ORIGINAL];
-        if self.original {
-            self.selected = None;
-            self.several.clear();
+        self.pick.original = ids == [ORIGINAL];
+        if self.pick.original {
+            self.pick.selected = None;
+            self.pick.several.clear();
             // A line that starts at a 4D scan or a spectrum image shows that by itself, in its
             // own view: there is no Before picture to switch to.
             let data = self.source.as_ref().is_some_and(|s| self.start_output_name((s.id.0, s.id.1)).is_some());
-            self.before = !data;
-            self.opens = Some(ViewMode::After);
+            self.pick.before = !data;
+            self.pick.opens = Some(ViewMode::After);
             return;
         }
         if let [one] = ids.as_slice() {
-            self.selected = Some(*one);
-            self.several.clear();
+            self.pick.selected = Some(*one);
+            self.pick.several.clear();
             // A layer just selected opens its row, and on the view that suits it.
             if changed {
                 // On the canvas, in the panel or its own window, a click picks a box without
@@ -585,17 +307,17 @@ impl LayerPanel {
                     self.open_here(*one);
                 }
                 if let Some(mode) = self.active_rows().iter().find(|l| l.id == *one).map(|l| opens_on(l.filter.as_ref())) {
-                    self.opens = Some(mode);
+                    self.pick.opens = Some(mode);
                 }
             }
         } else {
-            self.selected = None;
-            self.several = ids;
+            self.pick.selected = None;
+            self.pick.several = ids;
         }
-        if self.selected.is_none() && self.several.is_empty() {
-            self.anchor = None;
+        if self.pick.selected.is_none() && self.pick.several.is_empty() {
+            self.pick.anchor = None;
             // Back to the final image, so that nobody is left in a split.
-            self.opens = Some(ViewMode::After);
+            self.pick.opens = Some(ViewMode::After);
         }
     }
 
@@ -614,18 +336,18 @@ impl LayerPanel {
         }
         // The tool of a box that is not the selected one: its input on the FFT beside the picture
         // of the selection.
-        if let Some(edit) = self.edit.filter(|e| self.solo() != Some(*e)) {
+        if let Some(edit) = self.pick.edit.filter(|e| self.pick.solo() != Some(*e)) {
             let a = self.source.as_ref().filter(|s| (s.id.0, s.id.1) == file).and_then(|s| self.asking(s));
             let has_pane = self.fft_beside() || self.box_at(file.0, edit).is_some_and(|o| filter_ui::of(o.filter.as_ref()).is_some_and(|x| x.edit.is_some()));
             if let Some(a) = a.filter(|_| has_pane) {
                 let before = a.input_of(edit)?;
-                let after = a.first_of(&self.selection()).cloned().unwrap_or_else(|| a.picture().clone());
+                let after = a.first_of(&self.pick.selection()).cloned().unwrap_or_else(|| a.picture().clone());
                 return Some(Probe { from_file: a.is_own(&before), before, after, more: Vec::new() });
             }
         }
         // Every box on the list, a filter's or not, has the picture after it.
         let line = self.line(file);
-        let sel = self.selection();
+        let sel = self.pick.selection();
         let on: Vec<bool> = line.iter().map(|l| l.on).collect();
         let selected: Vec<bool> = line.iter().map(|l| sel.contains(&l.id)).collect();
         // One selected layer may show a lower level as its Before (Patch-PCA: where its patches
@@ -653,16 +375,16 @@ impl LayerPanel {
 
     /// The one selected layer is worked on the FFT of its input (Bragg).
     pub fn fft_beside(&self) -> bool {
-        if let Some(file) = self.edit.and(self.source.as_ref()).map(|s| s.id.0) {
-            return self.edit.and_then(|id| self.box_at(file, id)).is_some_and(|o| o.filter.fft_beside());
+        if let Some(file) = self.pick.edit.and(self.source.as_ref()).map(|s| s.id.0) {
+            return self.pick.edit.and_then(|id| self.box_at(file, id)).is_some_and(|o| o.filter.fft_beside());
         }
-        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return false };
+        let Some(id) = self.pick.solo().filter(|_| self.pick.second.is_none()) else { return false };
         self.active_rows().iter().any(|l| l.id == id && l.on && l.filter.fft_beside())
     }
 
     /// The views of the one selected layer's own.
     pub fn layer_views(&self) -> &'static [LayerView] {
-        let Some(id) = self.solo().filter(|_| self.second.is_none()) else { return &[] };
+        let Some(id) = self.pick.solo().filter(|_| self.pick.second.is_none()) else { return &[] };
         self.active_rows().iter().find(|l| l.id == id).map_or(&[], |l| l.filter.views())
     }
 
@@ -677,7 +399,7 @@ impl LayerPanel {
 
     /// Before and After share a contrast unless a selected layer's output is another quantity.
     fn shares_contrast(&self, file: (u64, usize)) -> bool {
-        let sel = self.selection();
+        let sel = self.pick.selection();
         !self.rows(file).iter().any(|l| l.on && sel.contains(&l.id) && l.filter.output_is_other_quantity(&l.params))
     }
 
@@ -711,12 +433,12 @@ impl LayerPanel {
     /// is a box's output.
     /// The picture is a colour one, drawn from its own bytes.
     pub fn colour_picture(&self) -> bool {
-        self.colour.is_shown() && self.showing_result()
+        self.link.colour.is_shown() && self.showing_result()
     }
 
     fn showing_result(&self) -> bool {
         let Some(a) = self.source.as_ref().and_then(|s| self.asking(s)) else { return false };
-        a.lead_start || a.view_out.is_some() || (!self.before && !a.is_own(a.end()))
+        a.lead_start || a.view_out.is_some() || (!self.pick.before && !a.is_own(a.end()))
     }
 
     /// How the image `w` shows is best coloured: as its filter says (`Filter::shading`). The end
@@ -727,7 +449,7 @@ impl LayerPanel {
         let layer = match w {
             Which::Final if self.showing_result() => rows.iter().rev().find(|l| l.on),
             Which::After => {
-                let sel = self.selection();
+                let sel = self.pick.selection();
                 rows.iter().rev().find(|l| l.on && sel.contains(&l.id))
             }
             _ => None,
@@ -738,11 +460,6 @@ impl LayerPanel {
     /// The rows of the image the panel works on.
     fn active_rows(&self) -> Vec<recipes::Row> {
         self.source.as_ref().map_or_else(Vec::new, |s| self.rows((s.id.0, s.id.1)))
-    }
-
-    /// Results that must stay on the GPU.
-    pub fn gpu_ids(&self) -> Vec<(u64, usize)> {
-        self.full.iter().chain(self.pending.iter()).map(|l| (l.key, l.channel)).collect()
     }
 
     /// What is asked about the image the panel works on, if that is `raw`'s channel and it has a
@@ -785,7 +502,7 @@ impl LayerPanel {
     /// The corners of what the selected layer keeps of its input (a crop, a rotate), in its
     /// input's pixels, if it changes the size and `at`, the version on screen, is its input.
     pub fn kept_outline(&self, at: &ImageInfo) -> Option<Vec<[f64; 2]>> {
-        let id = self.in_hand()?;
+        let id = self.pick.in_hand()?;
         let a = self.asking(self.source.as_ref()?)?;
         // A row switched off has no place among the list's points.
         let out = a.points.iter().find(|o| o.node == BoxId(id))?;
@@ -806,7 +523,7 @@ impl LayerPanel {
     /// The image to draw underneath: the latest full result, or the original.
     pub fn base_image(&self, raw: &Arc<Loaded>) -> Arc<Loaded> {
         if self.showing_result() {
-            if let Some(f) = &self.full {
+            if let Some(f) = &self.link.full {
                 return f.clone();
             }
         }
@@ -816,15 +533,15 @@ impl LayerPanel {
     /// Contrast limits and histogram of what is on screen.
     pub fn display_stats(&mut self, image: &Arc<Loaded>) -> Stats {
         if self.showing_result() {
-            if self.video_frame.is_some() {
-                if let Some(v) = self.video.stats() {
+            if self.runs.video_frame.is_some() {
+                if let Some(v) = self.runs.video.stats() {
                     return Stats { sorted: v.sorted, hist: v.hist, hist_range: v.hist_range };
                 }
             }
-            if let Some(p) = &self.preview {
+            if let Some(p) = &self.link.preview {
                 return p.stats.clone();
             }
-            if let (Some(_), Some(s)) = (&self.full, &self.full_stats) {
+            if let (Some(_), Some(s)) = (&self.link.full, &self.link.full_stats) {
                 return s.clone();
             }
         }
@@ -835,10 +552,10 @@ impl LayerPanel {
     fn image_stats(&mut self, image: &Arc<Loaded>) -> Stats {
         // The version too: a 4D-STEM file's image changes with its detector.
         let id = (image.key, image.channel, image.version);
-        if self.raw_stats.as_ref().is_none_or(|r| r.0 != id) {
-            self.raw_stats = Some((id, Stats::of(image)));
+        if self.link.raw_stats.as_ref().is_none_or(|r| r.0 != id) {
+            self.link.raw_stats = Some((id, Stats::of(image)));
         }
-        self.raw_stats.as_ref().unwrap().1.clone()
+        self.link.raw_stats.as_ref().unwrap().1.clone()
     }
 
     /// The preview, placed over the image by adjusting the image's own drawing numbers.
@@ -846,7 +563,7 @@ impl LayerPanel {
         if !self.showing_result() {
             return None;
         }
-        if let Some(v) = &self.video_frame {
+        if let Some(v) = &self.runs.video_frame {
             let source = self.source.as_ref()?;
             let (data, pw, ph, step) = match &v.reduced {
                 Some(r) => (r.data.clone(), r.w, r.h, r.step),
@@ -854,7 +571,7 @@ impl LayerPanel {
             };
             return Some(crate::picture::compare::whole_overlay(u, data, pw, ph, step, v.version | 1 << 63));
         }
-        let p = self.preview.as_ref()?;
+        let p = self.link.preview.as_ref()?;
         let (w, h) = (p.plane.w as u32, p.plane.h as u32);
         let mut o = *u;
         o.origin = [u.origin[0] + p.rect[0] as f32 * px_per_image_px, u.origin[1] + p.rect[1] as f32 * px_per_image_px];
@@ -873,29 +590,6 @@ impl LayerPanel {
         Some(view::Overlay { w: p.plane.w, h: p.plane.h, data: p.plane.data.clone(), version: p.version, u: o })
     }
 
-    /// A layer's setting is being dragged.
-    pub fn is_dragging(&self) -> bool {
-        self.dragging_slider
-    }
-
-    /// Once a frame, before the layers are worked out: an arrow key held on a setting is a drag,
-    /// so each repeat is only previewed; letting it go is the release, as for a slider. Without
-    /// this, every repeat (about 30 a second) started full-resolution work that the next stopped.
-    pub fn nudge_held(&mut self, held: bool) {
-        if held {
-            self.dragging_slider = true;
-        } else if self.nudging {
-            self.released = true;
-        }
-        self.nudging = held;
-    }
-
-    /// Once a frame, before any control is drawn. A drag lasts only while a control still reports
-    /// it, so it ends even if the control that started it is no longer drawn.
-    pub fn begin_controls(&mut self) {
-        self.dragging_slider = false;
-    }
-
     /// The pixels of the final image of this frame, with an identity that changes when they do.
     /// A quick preview counts if it covers the whole image.
     pub fn final_pixels(&self, raw: &Arc<Loaded>, frame: usize) -> (u64, Pixels) {
@@ -903,13 +597,13 @@ impl LayerPanel {
         let at = self.final_info(raw);
         let (w, h, nm_per_px) = (at.w, at.h, at.nm_per_px());
         if self.showing_result() {
-            if let Some(v) = &self.video_frame {
+            if let Some(v) = &self.runs.video_frame {
                 return (v.version | 1 << 62, Pixels { data: v.data.clone(), offset: 0, w, h, step: 1, nm_per_px });
             }
-            if let Some(q) = self.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
+            if let Some(q) = self.link.preview.as_ref().filter(|q| q.step > 1 && q.rect == [0, 0, w, h]) {
                 return (q.version | 1 << 61, Pixels { data: q.plane.data.buffer().0.clone(), offset: q.plane.data.buffer().1, w: q.plane.w, h: q.plane.h, step: q.step, nm_per_px });
             }
-            if let Some(f) = &self.full {
+            if let Some(f) = &self.link.full {
                 return (f.key, Pixels { data: f.data.clone(), offset: 0, w: f.meta.w, h: f.meta.h, step: 1, nm_per_px: nm_of(f) });
             }
         }
@@ -921,16 +615,16 @@ impl LayerPanel {
         if !self.showing_result() {
             return None;
         }
-        if let (Some(v), Some(source)) = (&self.video_frame, &self.source) {
+        if let (Some(v), Some(source)) = (&self.runs.video_frame, &self.source) {
             return v.data.get(y * source.info.w + x).copied().filter(|_| x < source.info.w);
         }
-        if let Some(p) = &self.preview {
+        if let Some(p) = &self.link.preview {
             if x >= p.rect[0] && x < p.rect[2] && y >= p.rect[1] && y < p.rect[3] {
                 let (px, py) = ((x - p.rect[0]) / p.step, (y - p.rect[1]) / p.step);
                 return p.plane.data.get(py * p.plane.w + px).copied();
             }
         }
-        let f = self.full.as_ref().filter(|f| x < f.meta.w && y < f.meta.h)?;
+        let f = self.link.full.as_ref().filter(|f| x < f.meta.w && y < f.meta.h)?;
         f.data.get(y * f.meta.w + x).copied()
     }
 
@@ -941,7 +635,7 @@ impl LayerPanel {
     }
 
     pub fn needs_repaint(&self) -> bool {
-        self.pending.is_some() || self.engine.progress().is_some()
+        self.link.pending.is_some() || self.engine.progress().is_some()
     }
 
     /// A slow layer on this frame is still to start or still working, or its final result has
@@ -950,26 +644,26 @@ impl LayerPanel {
         let Some(src) = &self.source else { return false };
         let rows = self.active_rows();
         let slow: Vec<&recipes::Row> = rows.iter().filter(|l| l.on && l.filter.slow()).collect();
-        if slow.is_empty() || self.video_key.is_some() {
+        if slow.is_empty() || self.runs.video_key.is_some() {
             return false;
         }
         let waiting = slow.iter().any(|l| {
-            self.slow_want.contains(&BoxId(l.id)) || (self.slow_frame.get(&BoxId(l.id)) == Some(&src.id.2) && !self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running))
+            self.runs.slow_want.contains(&BoxId(l.id)) || (self.runs.slow_frame.get(&BoxId(l.id)) == Some(&src.id.2) && !self.engine.run_status(BoxId(l.id)).is_some_and(|x| x.current && !x.running))
         });
-        waiting || self.full.as_ref().is_none_or(|f| self.result_key(src).is_none_or(|key| f.key != key | RESULT_BIT))
+        waiting || self.link.full.as_ref().is_none_or(|f| self.result_key(src).is_none_or(|key| f.key != key | RESULT_BIT))
     }
 
     /// Nothing is on its way: what is on screen is the final result.
     pub fn settled(&self, cmp: &Compare) -> bool {
-        if self.video_key.is_some() {
+        if self.runs.video_key.is_some() {
             let now = self.source.as_ref().map(|x| x.id.2);
             // A comparison taken from the background run: its versions of this frame.
             if cmp.probe.is_some() && self.run_compares(cmp.mode) {
                 return cmp.pair.as_ref().map(|p| p.frame) == now;
             }
-            return !self.showing_result() || self.video_frame.as_ref().map(|v| v.frame) == now;
+            return !self.showing_result() || self.runs.video_frame.as_ref().map(|v| v.frame) == now;
         }
-        !self.showing_result() || (!self.slow_pending() && self.full.is_some() && self.pending.is_none() && self.preview.is_none() && !self.waiting_full && !self.dirty && cmp.settled())
+        !self.showing_result() || (!self.slow_pending() && self.link.full.is_some() && self.link.pending.is_none() && self.link.preview.is_none() && !self.link.waiting_full && !self.link.dirty && cmp.settled())
     }
 
     /// The result of the layers is what is on screen.

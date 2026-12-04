@@ -193,7 +193,7 @@ fn undo_redo(back: &'static str, was: fn(&App, &Store) -> bool, again: &'static 
 /// The view's scale and place, and whether any box has been moved by hand.
 fn unmoved(a: &App) -> Vec<f32> {
     let file = a.layers.source.as_ref().map_or(0, |s| s.id.0);
-    let mut v: Vec<f32> = a.layers.canvas.view_of(file).map_or_else(Vec::new, |v| v.to_vec());
+    let mut v: Vec<f32> = a.layers.pick.canvas.view_of(file).map_or_else(Vec::new, |v| v.to_vec());
     v.push(a.layers.recipe(file).is_some_and(|r| r.arranged()) as u8 as f32);
     v
 }
@@ -214,11 +214,11 @@ fn steps() -> Vec<Act> {
         Plan(|a, _| {
             let Some(file) = a.layers.source.as_ref().map(|s| s.id.0) else { return vec![] };
             let node = Node::new(What::Box(std::sync::Arc::new(Mix)), vec![fsb_engine::filters::Value::Choice(1)]);
-            if let Some(r) = a.layers.recipes.get_mut(&file) {
+            if let Some(r) = a.layers.book.recipes.get_mut(&file) {
                 r.edit(|g| g.add(node));
             }
-            a.layers.canvas.fit(file);
-            a.layers.dirty = true;
+            a.layers.pick.canvas.fit(file);
+            a.layers.link.dirty = true;
             vec![Wait(40)]
         }),
         Check("a Mix with no wire has one free dot", |a, _| find(a, "mix").is_some_and(|m| places::get(&format!("free:{}:{}", m.0, Mix::IN)).is_some())),
@@ -229,7 +229,7 @@ fn steps() -> Vec<Act> {
             let mix = find(a, "mix");
             let mut v = vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), free_at(mix, Mix::IN), true))];
             v.push(Wait(3));
-            v.push(Check("a wire in hand over a Mix's free dot has no reason against it", |a, _| a.layers.canvas.reason().is_none() && a.layers.wire_in_hand()));
+            v.push(Check("a wire in hand over a Mix's free dot has no reason against it", |a, _| a.layers.pick.canvas.reason().is_none() && a.layers.wire_in_hand()));
             v.push(Events(let_go(free_at(mix, Mix::IN))));
             v.push(Wait(15));
             v
@@ -279,10 +279,10 @@ fn steps() -> Vec<Act> {
     // A loop is refused, with the reason on screen.
     v.extend([
         Plan(|a, _| vec![Events(pull(out_at(find(a, "median"), FilterBox::RESULT), in_at(find(a, "wiener"), FilterBox::IMAGE, 0), true)), Wait(4)]),
-        Check("a wire over an input it would make a loop at has its reason on screen", |a, _| a.layers.canvas.reason() == Some("Would make a loop")),
+        Check("a wire over an input it would make a loop at has its reason on screen", |a, _| a.layers.pick.canvas.reason() == Some("Would make a loop")),
         Plan(|a, _| vec![Events(let_go(in_at(find(a, "wiener"), FilterBox::IMAGE, 0))), Wait(12)]),
         Check("and let go there it is not made", |a, _| from_channel(a, find(a, "wiener"))),
-        Check("and the reason goes", |a, _| a.layers.canvas.reason().is_none() && !a.layers.wire_in_hand()),
+        Check("and the reason goes", |a, _| a.layers.pick.canvas.reason().is_none() && !a.layers.wire_in_hand()),
     ]);
     // Esc drops a wire in hand.
     v.extend([
@@ -375,7 +375,7 @@ fn steps() -> Vec<Act> {
             s.insert("at", vec![wire.x, wire.y]);
             vec![Events(pull(on_title(mix), wire, true)), Wait(4)]
         }),
-        Check("a box with wires dragged over a wire does not light it", |a, _| a.layers.canvas.drop_target().is_none()),
+        Check("a box with wires dragged over a wire does not light it", |a, _| a.layers.pick.canvas.drop_target().is_none()),
         Plan(|_, s| {
             let at = s.get("at").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1]));
             vec![Events(let_go(at)), Wait(10)]
@@ -386,7 +386,7 @@ fn steps() -> Vec<Act> {
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
             vec![Events(right_click(p)), Wait(8)]
         }),
-        Check("right-clicking empty canvas opens the menu with a search line", |a, _| a.layers.canvas.menu_open() && places::get("add_search").is_some()),
+        Check("right-clicking empty canvas opens the menu with a search line", |a, _| a.layers.pick.canvas.menu_open() && places::get("add_search").is_some()),
         Events(vec![vec![egui::Event::Text("med".into())]]),
         Wait(6),
         Check("typing finds the box by name", |_, _| places::get("add_hit_median").is_some() && places::get("add_hit_gaussian").is_none()),
@@ -395,9 +395,9 @@ fn steps() -> Vec<Act> {
         Check("Enter adds the first box found, with no wire, where it was clicked, selected", |a, s| {
             let (count, spot) = (s.get("count").cloned().unwrap_or_default(), s.get("spot").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1])));
             let new = find_last(a, "median");
-            box_count(a) as f32 == count[0] + 1.0 && wire_count(a) as f32 == count[1] && new != find(a, "median") && (box_rect(new).min - spot).length() < 3.0 && a.layers.selection() == vec![new.map_or(0, |b| b.0)]
+            box_count(a) as f32 == count[0] + 1.0 && wire_count(a) as f32 == count[1] && new != find(a, "median") && (box_rect(new).min - spot).length() < 3.0 && a.layers.pick.selection() == vec![new.map_or(0, |b| b.0)]
         }),
-        Check("and the menu is closed", |a, _| !a.layers.canvas.menu_open()),
+        Check("and the menu is closed", |a, _| !a.layers.pick.canvas.menu_open()),
         Check("and the boxes stay where they are", |a, _| places_of(a).last() == Some(&1.0)),
     ]);
     v.extend(undo_redo("Undo takes the box away", |a, s| s.get("count").is_some_and(|c| c[0] == box_count(a) as f32), "Redo brings it back", |a, s| s.get("count").is_some_and(|c| c[0] + 1.0 == box_count(a) as f32)));
@@ -409,7 +409,7 @@ fn steps() -> Vec<Act> {
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
             vec![Events(pull(out_at(find(a, "gauss"), FilterBox::RESULT), p, true)), Events(let_go(p)), Wait(8)]
         }),
-        Check("a wire let go on empty canvas opens the menu and is not in hand", |a, _| a.layers.canvas.menu_open() && !a.layers.wire_in_hand()),
+        Check("a wire let go on empty canvas opens the menu and is not in hand", |a, _| a.layers.pick.canvas.menu_open() && !a.layers.wire_in_hand()),
         Events(vec![vec![egui::Event::Text("mix".into())]]),
         Wait(6),
         Events(key(egui::Key::Enter, false)),
@@ -436,7 +436,7 @@ fn steps() -> Vec<Act> {
             s.insert("at", vec![wire.x, wire.y]);
             vec![Events(pull(on_title(find(a, "sobel")), wire, true)), Wait(4)]
         }),
-        Check("a box with no wires dragged over a wire lights the wire", |a, _| a.layers.canvas.drop_target() == Some((InRef { node: find_last(a, "mix").unwrap_or(BoxId(0)), input: Mix::IN }, 0))),
+        Check("a box with no wires dragged over a wire lights the wire", |a, _| a.layers.pick.canvas.drop_target() == Some((InRef { node: find_last(a, "mix").unwrap_or(BoxId(0)), input: Mix::IN }, 0))),
         Plan(|_, s| {
             let at = s.get("at").map_or(Pos2::ZERO, |v| Pos2::new(v[0], v[1]));
             vec![Events(let_go(at)), Wait(15)]
@@ -446,7 +446,7 @@ fn steps() -> Vec<Act> {
             let count = s.get("count").cloned().unwrap_or_default();
             feeds(a, mix, Mix::IN) == result_of(sobel).into_iter().collect::<Vec<_>>() && feeds(a, sobel, FilterBox::IMAGE) == result_of(find(a, "gauss")).into_iter().collect::<Vec<_>>() && wire_count(a) as f32 == count[1] + 1.0
         }),
-        Check("and it is the one selected", |a, _| a.layers.selection() == vec![find(a, "sobel").map_or(0, |b| b.0)]),
+        Check("and it is the one selected", |a, _| a.layers.pick.selection() == vec![find(a, "sobel").map_or(0, |b| b.0)]),
         Check("and the boxes stay where they are", |a, _| places_of(a).last() == Some(&1.0)),
     ]);
     v.extend(undo_redo("Undo takes it out of the wire", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).is_empty(), "Redo puts it in again", |a, _| feeds(a, find(a, "sobel"), FilterBox::IMAGE).len() == 1));
@@ -499,11 +499,11 @@ fn grouped_boxes() -> Vec<Act> {
     let mut v = vec![
         Plan(|a, _| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
-            a.layers.canvas.fit(file);
+            a.layers.pick.canvas.fit(file);
             vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(15), Events(shift_click(box_rect(find(a, "median")).center())), Wait(20)]
         }),
         Check("Shift+click adds a box to the one selected", |a, _| together(a) == sorted(&[find(a, "gauss"), find(a, "median")])),
-        Check("and the picture is of the box clicked last", |a, _| a.layers.selection() == vec![find(a, "median").map_or(0, |b| b.0)]),
+        Check("and the picture is of the box clicked last", |a, _| a.layers.pick.selection() == vec![find(a, "median").map_or(0, |b| b.0)]),
         Check("and with several selected there is no settings bar", |a, _| !a.settings_bar_wanted()),
         Plan(|a, s| {
             let (g, m) = (place_of(a, find(a, "gauss")), place_of(a, find(a, "median")));
@@ -534,7 +534,7 @@ fn grouped_boxes() -> Vec<Act> {
     v.extend([
         Events(key(egui::Key::Escape, false)),
         Wait(10),
-        Check("Esc goes back to the box clicked last", |a, _| a.layers.group().is_empty() && a.layers.selection() == vec![find(a, "median").map_or(0, |b| b.0)]),
+        Check("Esc goes back to the box clicked last", |a, _| a.layers.pick.group().is_empty() && a.layers.pick.selection() == vec![find(a, "median").map_or(0, |b| b.0)]),
         // A rectangle with Shift round two boxes.
         Plan(|a, _| {
             let (g, m) = (box_rect(find(a, "gauss")), box_rect(find(a, "median")));
@@ -545,7 +545,7 @@ fn grouped_boxes() -> Vec<Act> {
             let g = together(a);
             g.contains(&find(a, "gauss").map_or(0, |b| b.0)) && g.contains(&find(a, "median").map_or(0, |b| b.0)) && g.len() >= 2
         }),
-        Check("and pans nothing", |a, s| s.get("places").is_some() && a.layers.canvas.view_of(a.layers.source.as_ref().map_or(0, |x| x.id.0)).is_some()),
+        Check("and pans nothing", |a, s| s.get("places").is_some() && a.layers.pick.canvas.view_of(a.layers.source.as_ref().map_or(0, |x| x.id.0)).is_some()),
         Plan(|a, s| {
             let others = together(a).iter().filter(|b| Some(**b) != file_box(a).map(|f| f.0)).count();
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32, others as f32]);
@@ -564,11 +564,11 @@ fn grouped_boxes() -> Vec<Act> {
             let channel = a.layers.channel_keys(file).first().cloned().unwrap_or_default();
             let from = file_box(a).map(|f| OutRef::new(f, &channel));
             for id in [find(a, "gauss"), find(a, "median")].into_iter().flatten() {
-                if let (Some(from), Some(r)) = (from.clone(), a.layers.recipes.get_mut(&file)) {
+                if let (Some(from), Some(r)) = (from.clone(), a.layers.book.recipes.get_mut(&file)) {
                     r.edit(|g| drop(g.connect(from, fsb_engine::graph::DataKind::Image, InRef { node: id, input: FilterBox::IMAGE })));
                 }
             }
-            a.layers.dirty = true;
+            a.layers.link.dirty = true;
             vec![Wait(20)]
         }),
         Plan(|a, s| {
@@ -584,10 +584,10 @@ fn grouped_boxes() -> Vec<Act> {
             let (p, q) = (place_of(a, find(a, "gauss")), place_of(a, find_last(a, "gauss")));
             (q[0] - p[0] - 40.0).abs() < 0.01 && (q[1] - p[1] - 40.0).abs() < 0.01
         }),
-        Check("and it is the one selected", |a, _| a.layers.selection() == vec![find_last(a, "gauss").map_or(0, |b| b.0)]),
+        Check("and it is the one selected", |a, _| a.layers.pick.selection() == vec![find_last(a, "gauss").map_or(0, |b| b.0)]),
         Plan(|a, _| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
-            a.layers.canvas.fit(file);
+            a.layers.pick.canvas.fit(file);
             vec![Wait(20), Events(ctrl_click(box_rect(find(a, "gauss")).left_top() + Vec2::new(12.0, 8.0))), Wait(25)]
         }),
         Check("Ctrl+click on the first compares the two", |a, _| a.layers.comparing_pair() && probe_of(a).is_some_and(|p| p.0.node == find_last(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "gauss").unwrap_or(BoxId(0)))),
@@ -597,7 +597,7 @@ fn grouped_boxes() -> Vec<Act> {
     v.extend([
         Plan(|a, s| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
-            a.layers.canvas.fit(file);
+            a.layers.pick.canvas.fit(file);
             s.insert("count", vec![box_count(a) as f32, wire_count(a) as f32]);
             vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(15), Events(shift_click(box_rect(find(a, "median")).center())), Wait(15), Events(key(egui::Key::C, true)), Wait(5), Events(key(egui::Key::V, true)), Wait(25)]
         }),
@@ -631,7 +631,7 @@ fn compared_boxes() -> Vec<Act> {
     vec![
         Plan(|a, _| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
-            a.layers.canvas.fit(file);
+            a.layers.pick.canvas.fit(file);
             vec![Wait(20), Events(click_events_stay(box_rect(find(a, "gauss")).center())), Wait(20)]
         }),
         Check("one box clicked compares its own input and output", |a, _| a.layers.selected_one() == find(a, "gauss").map(|b| b.0)),
@@ -670,7 +670,7 @@ fn compared_boxes() -> Vec<Act> {
             a.show_view(ViewMode::SplitImage);
             vec![Wait(5), Events(ctrl_click(box_rect(find(a, "median")).center())), Wait(25)]
         }),
-        Check("Ctrl+click the second again goes back to one", |a, _| a.layers.second.is_none() && !a.layers.comparing_pair()),
+        Check("Ctrl+click the second again goes back to one", |a, _| a.layers.pick.second.is_none() && !a.layers.comparing_pair()),
         // Add Compare makes the box and wires both; clicking it shows them as two compared.
         Plan(|a, _| {
             let k = (a.layers.source.as_ref().map_or(0, |x| x.id.0), a.layers.source.as_ref().map_or(0, |x| x.id.1));
@@ -688,7 +688,7 @@ fn compared_boxes() -> Vec<Act> {
             a.layers.deselect();
             vec![Wait(10), Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(20), Events(click_events_stay(box_rect(find(a, "compare")).center())), Wait(30)]
         }),
-        Check("clicking the Compare box shows its two as two Ctrl+clicked boxes are", |a, _| a.layers.original_selected() && a.pic.cmp.mode == ViewMode::SplitImage && probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "median").unwrap_or(BoxId(0)))),
+        Check("clicking the Compare box shows its two as two Ctrl+clicked boxes are", |a, _| a.layers.pick.original_selected() && a.pic.cmp.mode == ViewMode::SplitImage && probe_of(a).is_some_and(|p| p.0.node == find(a, "gauss").unwrap_or(BoxId(0)) && p.1.node == find(a, "median").unwrap_or(BoxId(0)))),
         Check("and the bar is there for it", |_, _| places::get("view_Divider").is_some()),
     ]
 }
@@ -717,24 +717,24 @@ fn opened_boxes() -> Vec<Act> {
         }),
         Plan(|a, s| {
             let g = find(a, "gauss");
-            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            s.insert("selection", a.layers.pick.selection().iter().map(|x| *x as f32).collect());
             s.insert("shown", a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect());
             vec![Events(click_events_stay(pos(&format!("arrow:{}", g.map_or(0, |i| i.0))))), Wait(15)]
         }),
         Check("the arrow's next step opens the box out", |a, _| size_of(a, find(a, "gauss")) == Some(2)),
-        Check("and opening it picks nothing else", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Check("and opening it picks nothing else", |a, s| s.get("selection") == Some(&a.layers.pick.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
         Plan(|a, s| {
             let g = find(a, "gauss");
             s.insert("params", params_of(a, g).iter().map(|x| *x as f32).collect());
             s.insert("place", places_of(a));
-            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            s.insert("selection", a.layers.pick.selection().iter().map(|x| *x as f32).collect());
             s.insert("shown", a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect());
             let p = box_slider(g);
             vec![Events(pull(p, p + Vec2::new(25.0, 0.0), false)), Wait(20)]
         }),
         Check("a slider on an opened box has a place on screen", |a, _| box_slider(find(a, "gauss")) != Pos2::ZERO),
         Check("dragging it changes the box's setting", |a, s| s.get("params").is_some_and(|p| p.iter().map(|x| *x as f64).collect::<Vec<_>>() != params_of(a, find(a, "gauss")))),
-        Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.pick.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
         Check("nor what the picture shows", |a, s| s.get("shown") == Some(&a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect::<Vec<_>>())),
         Check("nor the box's place", |a, s| s.get("place").is_some_and(|p| p[..p.len() - 1] == places_of(a)[..p.len() - 1])),
         Check("the box is still open", |a, _| size_of(a, find(a, "gauss")) == Some(2)),
@@ -743,15 +743,15 @@ fn opened_boxes() -> Vec<Act> {
     v.push(Plan(|a, _| {
         let file = a.layers.source.as_ref().map_or(0, |s| s.id.0);
         if let Some(id) = find(a, "median") {
-            a.layers.set_open(file, id.0, false);
-            a.layers.set_open(file, id.0, true);
+            a.layers.book.set_open(file, id.0, false);
+            a.layers.book.set_open(file, id.0, true);
         }
-        a.layers.graph_face = false;
+        a.layers.pick.graph_face = false;
         vec![Wait(6)]
     }));
     v.push(Check("a row opened in the list is its box opened out", |a, _| size_of(a, find(a, "median")) == Some(2)));
     v.push(Plan(|a, _| {
-        a.layers.graph_face = true;
+        a.layers.pick.graph_face = true;
         vec![Wait(10)]
     }));
     v.push(Check("and switching to the graph shows it open", |a, _| size_of(a, find(a, "median")) == Some(2) && box_rect(find(a, "median")).height() > box_rect(find(a, "sobel")).height() + 20.0));
@@ -761,19 +761,19 @@ fn opened_boxes() -> Vec<Act> {
     // A Mix opened out: a line for each wire, a weight dragged, Invert ticked, the selection left alone.
     v.push(Plan(|a, s| {
         let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
-        a.layers.canvas.fit(file);
-        s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+        a.layers.pick.canvas.fit(file);
+        s.insert("selection", a.layers.pick.selection().iter().map(|x| *x as f32).collect());
         vec![Wait(20)]
     }));
     v.push(Plan(|a, _| {
         // A second wire, so that there is a line for each of two.
         let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
         if let (Some(mix), Some(from)) = (find(a, "mix"), result_of(find(a, "median"))) {
-            if let Some(r) = a.layers.recipes.get_mut(&file) {
+            if let Some(r) = a.layers.book.recipes.get_mut(&file) {
                 r.edit(|g| drop(g.connect(from, fsb_engine::graph::DataKind::Image, InRef { node: mix, input: Mix::IN })));
             }
         }
-        a.layers.dirty = true;
+        a.layers.link.dirty = true;
         vec![Wait(15)]
     }));
     v.push(Plan(|a, _| {
@@ -788,7 +788,7 @@ fn opened_boxes() -> Vec<Act> {
         wires >= 2 && (0..wires).all(|w| places::get(&format!("wire_setting:{id}:{w}:0")).is_some() && places::get(&format!("wire_setting:{id}:{w}:1")).is_some())
     }));
     v.push(Plan(|a, s| {
-        s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+        s.insert("selection", a.layers.pick.selection().iter().map(|x| *x as f32).collect());
         s.insert("shown", a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect());
         s.insert("place", places_of(a));
         s.insert("weight", vec![wire_setting(a, 0, 0) as f32]);
@@ -802,7 +802,7 @@ fn opened_boxes() -> Vec<Act> {
     }));
     v.push(Check("dragging a weight changes that wire's weight", |a, s| s.get("weight").is_some_and(|w| (w[0] as f64 - wire_setting(a, 0, 0)).abs() > 1e-6)));
     v.push(Check("and not the other wire's", |a, _| wire_setting(a, 1, 0) == 1.0));
-    v.push(Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));
+    v.push(Check("and not the selection", |a, s| s.get("selection") == Some(&a.layers.pick.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));
     v.push(Check("nor what the picture shows", |a, s| s.get("shown") == Some(&a.layers.recipe(a.layers.source.as_ref().map_or(0, |x| x.id.0)).and_then(|r| r.shown().map(|o| o.node.0 as f32)).into_iter().collect::<Vec<_>>())));
     v.push(Check("nor the boxes' places", |a, s| s.get("place").is_some_and(|p| p[..p.len() - 1] == places_of(a)[..p.len() - 1])));
     v.push(Plan(|a, _| {
@@ -811,7 +811,7 @@ fn opened_boxes() -> Vec<Act> {
         vec![Events(click_events_stay(p)), Wait(15)]
     }));
     v.push(Check("ticking Invert sets it for that wire", |a, _| wire_setting(a, 1, 1) == 1.0 && wire_setting(a, 0, 1) == 0.0));
-    v.push(Check("and the selection is still as it was", |a, s| s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));
+    v.push(Check("and the selection is still as it was", |a, s| s.get("selection") == Some(&a.layers.pick.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())));
     v
 }
 
@@ -861,7 +861,7 @@ impl App {
         if !b.started {
             let Some(src) = self.layers.source.clone().filter(|_| self.pending.is_none() && b.t.elapsed().as_secs_f64() > 0.5) else { return false };
             b.started = true;
-            self.layers.graph_face = true;
+            self.layers.pick.graph_face = true;
             self.layers.graph_demo("branches", (src.id.0, src.id.1));
             b.acts = steps().into();
             return false;
@@ -886,7 +886,7 @@ impl App {
                     if !b.fitted {
                         b.fitted = true;
                         if let Some(file) = self.layers.source.as_ref().map(|s| s.id.0) {
-                            self.layers.canvas.fit(file);
+                            self.layers.pick.canvas.fit(file);
                         }
                         b.acts.push_front(Plan(f));
                         b.wait = 6;
@@ -964,31 +964,31 @@ fn edited_box() -> Vec<Act> {
             let def = fsb_engine::graph::Boxes::builtin().get("crop").expect("a Crop box");
             let node = Node::new(What::Box(def.clone()), def.params(&[]).into_iter().map(|d| d.default).collect());
             let id = node.id;
-            if let (Some(f), Some(r)) = (file_box(a), a.layers.recipes.get_mut(&file)) {
+            if let (Some(f), Some(r)) = (file_box(a), a.layers.book.recipes.get_mut(&file)) {
                 r.edit(|g| {
                     g.add(node);
                     drop(g.connect(OutRef::new(f, &channel), fsb_engine::graph::DataKind::Image, InRef { node: id, input: FilterBox::IMAGE }));
                 });
             }
-            a.layers.canvas.fit(file);
-            a.layers.dirty = true;
+            a.layers.pick.canvas.fit(file);
+            a.layers.link.dirty = true;
             vec![Wait(30)]
         }),
         Plan(|a, _| {
             let file = a.layers.source.as_ref().map_or(0, |x| x.id.0);
             if let Some(c) = find(a, "crop") {
-                a.layers.set_open(file, c.0, true);
+                a.layers.book.set_open(file, c.0, true);
             }
             vec![Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(30)]
         }),
         Check("the Crop opened out has an Edit rectangle button", |a, _| places::get(&format!("edit{}", find(a, "crop").map_or(0, |b| b.0))).is_some()),
         Plan(|a, s| {
-            s.insert("selection", a.layers.selection().iter().map(|x| *x as f32).collect());
+            s.insert("selection", a.layers.pick.selection().iter().map(|x| *x as f32).collect());
             vec![Events(click_events_stay(pos(&format!("edit{}", find(a, "crop").map_or(0, |b| b.0))))), Wait(30)]
         }),
-        Check("pressing it brings the Crop's tool in hand and leaves the selection", |a, s| a.layers.in_hand() == find(a, "crop").map(|b| b.0) && s.get("selection") == Some(&a.layers.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
+        Check("pressing it brings the Crop's tool in hand and leaves the selection", |a, s| a.layers.pick.in_hand() == find(a, "crop").map(|b| b.0) && s.get("selection") == Some(&a.layers.pick.selection().iter().map(|x| *x as f32).collect::<Vec<_>>())),
         Check("the Crop's input is beside the picture of the selected box", |a, _| probe_of(a).is_some_and(|p| Some(p.0.node) == file_box(a) && p.1.node == find(a, "sobel").unwrap_or(BoxId(0)))),
         Plan(|a, _| vec![Events(click_events_stay(box_rect(find(a, "sobel")).center())), Wait(20)]),
-        Check("the next click on a box ends it", |a, _| a.layers.in_hand() == a.layers.selected_one()),
+        Check("the next click on a box ends it", |a, _| a.layers.pick.in_hand() == a.layers.selected_one()),
     ]
 }

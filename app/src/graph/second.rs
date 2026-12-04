@@ -104,7 +104,7 @@ impl LayerPanel {
             let outs = read_outputs(&path);
             Some((path, outs))
         });
-        self.seconds.adding.push(Adding { at, replacing: None, task });
+        self.book.seconds.adding.push(Adding { at, replacing: None, task });
     }
 
     /// Asks for a file in a dialog, then as [`LayerPanel::add_file`].
@@ -114,12 +114,12 @@ impl LayerPanel {
             let outs = read_outputs(&p);
             (p, outs)
         }));
-        self.seconds.adding.push(Adding { at, replacing: None, task });
+        self.book.seconds.adding.push(Adding { at, replacing: None, task });
     }
 
     /// Find file…: asks for a file, which then takes the place of the one a second file's box has.
     pub(crate) fn find_file_from_dialog(&mut self, ctx: &egui::Context, file: u64, id: BoxId) {
-        let old = self.recipes.get(&file).and_then(|r| r.graph().node(id)).and_then(|n| if let What::File(FileSpec::Fixed(f)) = &n.what { Some(f.path.clone()) } else { None });
+        let old = self.book.recipes.get(&file).and_then(|r| r.graph().node(id)).and_then(|n| if let What::File(FileSpec::Fixed(f)) = &n.what { Some(f.path.clone()) } else { None });
         let mut dialog = rfd::AsyncFileDialog::new().add_filter("Microscope images", &fsb_engine::formats::extensions()).add_filter("All files", &["*"]);
         if let Some(dir) = old.as_deref().and_then(Path::parent).filter(|d| d.is_dir()).or_else(|| self.source.as_ref().and_then(|s| s.path.parent())) {
             dialog = dialog.set_directory(dir);
@@ -128,14 +128,14 @@ impl LayerPanel {
             let outs = read_outputs(&p);
             (p, outs)
         }));
-        self.seconds.adding.push(Adding { at: None, replacing: Some(id), task });
+        self.book.seconds.adding.push(Adding { at: None, replacing: Some(id), task });
     }
 
     /// A tile from the browser is being dragged with the pointer here: if that is over the canvas,
     /// a mark shows where its box would go.
     pub(crate) fn tile_over(&mut self, ctx: &egui::Context, at: egui::Pos2) {
-        if self.source.is_some() && self.canvas.is_over(ctx, at) {
-            self.canvas.drop_over(ctx, at);
+        if self.source.is_some() && self.pick.canvas.is_over(ctx, at) {
+            self.pick.canvas.drop_over(ctx, at);
         }
     }
 
@@ -143,8 +143,8 @@ impl LayerPanel {
     /// place; anywhere else, nothing happens.
     pub(crate) fn tile_dropped(&mut self, ctx: &egui::Context, path: PathBuf, at: egui::Pos2) {
         let Some(file) = self.source.as_ref().map(|s| s.id.0) else { return };
-        if self.canvas.is_over(ctx, at) {
-            let place = self.canvas.place_of(file, at);
+        if self.pick.canvas.is_over(ctx, at) {
+            let place = self.pick.canvas.place_of(file, at);
             self.add_file(ctx, path, place);
         }
     }
@@ -153,7 +153,7 @@ impl LayerPanel {
     /// without having been read are read.
     pub(super) fn second_step(&mut self, ctx: &egui::Context) {
         let mut done = Vec::new();
-        self.seconds.adding.retain_mut(|a| match a.task.poll() {
+        self.book.seconds.adding.retain_mut(|a| match a.task.poll() {
             Poll::Running => true,
             Poll::Done(read) => {
                 done.push((read, a.at, a.replacing));
@@ -168,16 +168,16 @@ impl LayerPanel {
         }
         // The file on screen: what it gives besides its images, read on a thread of its own.
         if let Some((file, path)) = self.source.as_ref().map(|s| (s.id.0, s.path.clone())) {
-            if !self.seconds.knows_extras(file) && !self.seconds.own_reading.iter().any(|r| r.0 == file) {
+            if !self.book.seconds.knows_extras(file) && !self.book.seconds.own_reading.iter().any(|r| r.0 == file) {
                 if may_have_extras(&path) {
-                    self.seconds.own_reading.push((file, Task::spawn(crate::repaint(ctx), move |_| Some((file, read_extras(&path))))));
+                    self.book.seconds.own_reading.push((file, Task::spawn(crate::repaint(ctx), move |_| Some((file, read_extras(&path))))));
                 } else {
-                    self.seconds.own.insert(file, Vec::new());
+                    self.book.seconds.own.insert(file, Vec::new());
                 }
             }
         }
         let mut read = Vec::new();
-        self.seconds.own_reading.retain_mut(|(file, t)| match t.poll() {
+        self.book.seconds.own_reading.retain_mut(|(file, t)| match t.poll() {
             Poll::Running => true,
             Poll::Done(r) => {
                 read.push((*file, r.map(|r| r.1).unwrap_or_default()));
@@ -189,25 +189,25 @@ impl LayerPanel {
             }
         });
         for (file, outs) in read {
-            self.seconds.know_extras(file, outs);
+            self.book.seconds.know_extras(file, outs);
             self.fit(file);
-            self.dirty = true;
+            self.link.dirty = true;
         }
         // The boxes of the graph on screen whose files nobody has read.
         let wanted: Vec<PathBuf> = self
             .source
             .as_ref()
-            .and_then(|s| self.recipes.get(&s.id.0))
+            .and_then(|s| self.book.recipes.get(&s.id.0))
             .map(|r| r.graph().nodes().iter().filter_map(|n| if let What::File(FileSpec::Fixed(f)) = &n.what { Some(f.path.clone()) } else { None }).collect())
             .unwrap_or_default();
         for path in wanted {
-            if !self.seconds.known.contains_key(&path) && !self.seconds.reading.iter().any(|r| r.0 == path) {
+            if !self.book.seconds.known.contains_key(&path) && !self.book.seconds.reading.iter().any(|r| r.0 == path) {
                 let p = path.clone();
-                self.seconds.reading.push((path, Task::spawn(crate::repaint(ctx), move |_| Some((p.clone(), read_outputs(&p))))));
+                self.book.seconds.reading.push((path, Task::spawn(crate::repaint(ctx), move |_| Some((p.clone(), read_outputs(&p))))));
             }
         }
         let mut arrived = Vec::new();
-        self.seconds.reading.retain_mut(|(path, t)| match t.poll() {
+        self.book.seconds.reading.retain_mut(|(path, t)| match t.poll() {
             Poll::Running => true,
             Poll::Done(read) => {
                 arrived.push((path.clone(), read.map(|r| r.1).unwrap_or_default()));
@@ -219,9 +219,9 @@ impl LayerPanel {
             }
         });
         for (path, outs) in arrived {
-            self.seconds.known.insert(path, outs);
-            self.seconds.version += 1;
-            self.dirty = true;
+            self.book.seconds.known.insert(path, outs);
+            self.book.seconds.version += 1;
+            self.link.dirty = true;
         }
     }
 
@@ -230,26 +230,26 @@ impl LayerPanel {
     fn finish_adding(&mut self, ctx: &egui::Context, path: PathBuf, outs: Outs, at: Option<[f32; 2]>, replacing: Option<BoxId>) {
         let Some(k) = self.source.as_ref().map(|s| (s.id.0, s.id.1)) else { return };
         if !path.exists() {
-            return self.canvas.say(ctx, NOT_FOUND);
+            return self.pick.canvas.say(ctx, NOT_FOUND);
         }
         if outs.is_empty() {
-            return self.canvas.say(ctx, NOT_AN_IMAGE);
+            return self.pick.canvas.say(ctx, NOT_AN_IMAGE);
         }
-        self.seconds.known.insert(path.clone(), outs);
-        self.seconds.version += 1;
+        self.book.seconds.known.insert(path.clone(), outs);
+        self.book.seconds.version += 1;
         let key = fsb_engine::listing::key_of(&path).unwrap_or(0);
         if let Some(id) = replacing {
             // The box keeps its place and wires: one step of Undo puts the old file back.
-            let Some(r) = self.recipes.get_mut(&k.0) else { return };
+            let Some(r) = self.book.recipes.get_mut(&k.0) else { return };
             r.edit(|g| g.set_file(id, FileId { key, path, version: 0 }));
-            self.dirty = true;
+            self.link.dirty = true;
             return;
         }
         let mut node = Node::new(What::File(FileSpec::Fixed(FileId { key, path, version: 0 })), Vec::new());
         if self.open_list(k).is_none() {
             return;
         }
-        let Some(r) = self.recipes.get_mut(&k.0) else { return };
+        let Some(r) = self.book.recipes.get_mut(&k.0) else { return };
         node.pos = at.unwrap_or_else(|| {
             let g = r.graph();
             let x = g.nodes().iter().find(|n| matches!(n.what, What::File(FileSpec::Follow))).map_or(0.0, |n| n.pos[0]);
@@ -259,7 +259,7 @@ impl LayerPanel {
         if at.is_some() {
             r.keep_arranged();
         }
-        self.dirty = true;
+        self.link.dirty = true;
     }
 }
 

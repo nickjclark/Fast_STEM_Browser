@@ -87,11 +87,11 @@ pub(crate) fn filters_from(text: &str, info: &fsb_engine::filters::ImageInfo, ch
 impl LayerPanel {
     /// What to save: the recipe of the image on screen, or the saved one still waiting for its image.
     pub(crate) fn saved_json(&self) -> Json {
-        if let Some(w) = &self.waiting {
+        if let Some(w) = &self.book.waiting {
             return w.raw.clone();
         }
         let Some(src) = self.source.as_ref() else { return Json::Null };
-        self.recipes.get(&src.id.0).map_or(Json::Null, |r| recipe_json(&src.path, r, build_stamp()))
+        self.book.recipes.get(&src.id.0).map_or(Json::Null, |r| recipe_json(&src.path, r, build_stamp()))
     }
 
     /// Filters saved last time, to put back when their image comes on screen. Ignored unless this
@@ -99,7 +99,7 @@ impl LayerPanel {
     pub(crate) fn wait_for(&mut self, raw: &Json) {
         let same_build = build_stamp().is_some_and(|b| raw["build"].as_str() == Some(b.as_str()));
         if let (true, Some(file)) = (same_build, raw["file"].as_str()) {
-            self.waiting = Some(Waiting { file: PathBuf::from(file), raw: raw.clone() });
+            self.book.waiting = Some(Waiting { file: PathBuf::from(file), raw: raw.clone() });
         }
     }
 
@@ -109,12 +109,12 @@ impl LayerPanel {
         let Some(recipe) = recipe_from(raw) else { return false };
         for n in recipe.graph().nodes().iter().filter(|n| n.on) {
             if matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.slow())) {
-                self.slow_want.insert(n.id);
+                self.runs.slow_want.insert(n.id);
             }
         }
-        self.recipes.insert(file, recipe);
+        self.book.recipes.insert(file, recipe);
         self.know_channels(file, channels);
-        self.dirty = true;
+        self.link.dirty = true;
         true
     }
 }
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(raw["file"], json!("x.emd"));
         let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
         q.wait_for(&raw);
-        let w = q.waiting.take().unwrap();
+        let w = q.book.waiting.take().unwrap();
         assert_eq!(w.file, PathBuf::from("x.emd"));
         assert!(q.put_back(1, &w.raw, &info().channels));
         q.source = p.source.clone();
@@ -274,7 +274,7 @@ mod tests {
         let mut r = Recipe::new(g);
         r.show(Some(OutRef::new(m, Mix::RESULT)));
         let print = r.fingerprint();
-        p.recipes.insert(1, r);
+        p.book.recipes.insert(1, r);
         assert!(p.is_graph(1));
         let raw = on_disk(&p.saved_json());
         let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
@@ -295,15 +295,15 @@ mod tests {
         let raw = on_disk(&p.saved_json());
         let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
         q.wait_for(&raw);
-        assert!(q.waiting.is_some());
+        assert!(q.book.waiting.is_some());
         let mut other = raw.clone();
         other["build"] = json!("another-build");
         let mut q = LayerPanel::new(&eframe::egui::Context::default(), &crate::Args::default());
         q.wait_for(&other);
-        assert!(q.waiting.is_none());
+        assert!(q.book.waiting.is_none());
         other["build"] = Json::Null;
         q.wait_for(&other);
-        assert!(q.waiting.is_none());
+        assert!(q.book.waiting.is_none());
         // A list as an earlier build wrote it: no filters, whatever the build.
         let old = json!({ "build": build_stamp(), "file": "x.emd", "layers": [{ "filter": "gaussian", "on": true, "settings": [1.0] }] });
         assert!(recipe_from(&old).is_none());

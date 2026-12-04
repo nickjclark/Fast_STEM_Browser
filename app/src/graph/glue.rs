@@ -64,7 +64,7 @@ impl App {
 
     /// Show view `m` of the picture. It wins over a view a layer selected earlier asked to open.
     pub(crate) fn show_view(&mut self, m: ViewMode) {
-        self.layers.opens = None;
+        self.layers.pick.opens = None;
         self.pic.cmp.mode = m;
     }
 

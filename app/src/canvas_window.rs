@@ -44,7 +44,7 @@ impl App {
     /// in the panel (or drawn inside the main window), else where the canvas window has it, none if
     /// it is not over that window.
     pub(crate) fn canvas_point(&self, at: Pos2) -> Option<Pos2> {
-        if !self.layers.window_open || self.layers.window_embedded {
+        if !self.layers.pick.window_open || self.layers.pick.window_embedded {
             return Some(at);
         }
         hand_off(at, place_of(&self.ctx, ViewportId::ROOT)?, place_of(&self.ctx, window_id())?)
@@ -52,7 +52,7 @@ impl App {
 
     /// Once a frame, at the end of the main window's: draws the canvas window while it is open.
     pub(crate) fn canvas_window(&mut self, ctx: &egui::Context) {
-        if !self.layers.window_open {
+        if !self.layers.pick.window_open {
             self.arrow.window_keys_held = false;
             return;
         }
@@ -67,7 +67,7 @@ impl App {
         let mut closed = false;
         ctx.show_viewport_immediate(window_id(), builder, |ui, class| {
             let embedded = class == ViewportClass::EmbeddedWindow;
-            self.layers.window_embedded = embedded;
+            self.layers.pick.window_embedded = embedded;
             let ctx = ui.ctx().clone();
             if !embedded {
                 self.window_keys(&ctx);
@@ -99,7 +99,7 @@ impl App {
         if keyed {
             self.keys(ctx, true);
         } else if self.arrow.window_keys_held {
-            self.layers.nudge_held(false);
+            self.layers.link.nudge_held(false);
             self.arrow.window_keys_held = false;
         }
     }

@@ -64,7 +64,7 @@ impl LayerPanel {
             Viewer::FourD { scan, tool } => Some(ScanView { scan, tool }),
             Viewer::Image => {
                 let scan = a.view_data().filter(|d| a.kind_of(d) == Some(DataKind::FourD))?;
-                Some(ScanView { scan, tool: self.edit.map(BoxId) })
+                Some(ScanView { scan, tool: self.pick.edit.map(BoxId) })
             }
             _ => None,
         }
@@ -78,7 +78,7 @@ impl LayerPanel {
             Viewer::Spectrum { si, tool } => Some(SpectrumView { si, tool }),
             Viewer::Image => {
                 let si = a.view_data().filter(|d| a.kind_of(d) == Some(DataKind::SpectrumImage))?;
-                Some(SpectrumView { si, tool: self.edit.map(BoxId) })
+                Some(SpectrumView { si, tool: self.pick.edit.map(BoxId) })
             }
             _ => None,
         }
@@ -86,7 +86,7 @@ impl LayerPanel {
 
     /// The energy windows of the file's graph that read `si`, with their settings.
     pub(crate) fn windows_of(&self, file: u64, si: &OutRef) -> Vec<(BoxId, Params)> {
-        let Some(r) = self.recipes.get(&file) else { return Vec::new() };
+        let Some(r) = self.book.recipes.get(&file) else { return Vec::new() };
         let g = r.graph();
         g.nodes()
             .iter()
@@ -105,13 +105,13 @@ impl LayerPanel {
     /// selected, else the one that makes the picture; each if it reads the spectrum image.
     pub(crate) fn window_in_hand(&self, file: u64, view: &SpectrumView) -> Option<(BoxId, Params)> {
         let all = self.windows_of(file, &view.si);
-        let wanted = [self.edit, self.solo(), view.tool.map(|t| t.0)];
+        let wanted = [self.pick.edit, self.pick.solo(), view.tool.map(|t| t.0)];
         wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned())
     }
 
     /// What the box in hand has the spectrum pane mark, if it has marks.
     pub(crate) fn marks_in_hand(&self, file: u64) -> fsb_engine::graph::SpectrumMarks {
-        let node = self.in_hand().zip(self.recipes.get(&file)).and_then(|(id, r)| r.graph().node(BoxId(id)));
+        let node = self.pick.in_hand().zip(self.book.recipes.get(&file)).and_then(|(id, r)| r.graph().node(BoxId(id)));
         match node {
             Some(n) => match &n.what {
                 What::Box(def) => def.spectrum_marks(&n.v),
@@ -121,26 +121,21 @@ impl LayerPanel {
         }
     }
 
-    /// What the box said of its last result ("≈ 104–107 eV" for a rough one).
-    pub(crate) fn note_of(&self, id: BoxId) -> Option<&String> {
-        self.notes.get(&id.0)
-    }
-
     /// What the engine last sent of the scan, for the file on screen.
     pub(crate) fn scan_now(&self) -> Option<&ScanNow> {
         let file = self.source.as_ref()?.id.0;
-        self.scan_now.as_ref().filter(|n| n.file == file)
+        self.link.scan_now.as_ref().filter(|n| n.file == file)
     }
 
     /// The curves the engine last sent for the picture area's plot, for the file on screen.
     pub(crate) fn plot_now(&self) -> Option<&std::sync::Arc<fsb_engine::graph::Curves>> {
         let file = self.source.as_ref()?.id.0;
-        self.plot_now.as_ref().filter(|n| n.0 == file).map(|n| &n.1)
+        self.link.plot_now.as_ref().filter(|n| n.0 == file).map(|n| &n.1)
     }
 
     /// The virtual detectors of the file's graph that read `scan`, with their settings.
     pub(crate) fn detectors_of(&self, file: u64, scan: &OutRef) -> Vec<(BoxId, Params)> {
-        let Some(r) = self.recipes.get(&file) else { return Vec::new() };
+        let Some(r) = self.book.recipes.get(&file) else { return Vec::new() };
         let g = r.graph();
         g.nodes()
             .iter()
@@ -160,7 +155,7 @@ impl LayerPanel {
     /// With the scan shown by itself, the live detector.
     pub(crate) fn detector_in_hand(&self, file: u64, view: &ScanView) -> Option<(BoxId, Params)> {
         let all = self.detectors_of(file, &view.scan);
-        let wanted = [self.edit, self.solo(), view.tool.map(|t| t.0)];
+        let wanted = [self.pick.edit, self.pick.solo(), view.tool.map(|t| t.0)];
         let box_in_hand = wanted.into_iter().flatten().find_map(|id| all.iter().find(|d| d.0 == BoxId(id)).cloned());
         box_in_hand.or_else(|| self.view_detector().filter(|d| d.0 == file && view.tool.is_none()).map(|d| (d.1, d.2)))
     }
@@ -187,16 +182,16 @@ impl LayerPanel {
     /// with it, and nothing is read again.
     pub(crate) fn set_convergence(&mut self, mrad: f64) {
         let Some(path) = self.source.as_ref().map(|s| s.path.clone()) else { return };
-        self.convergence.insert(path, mrad);
-        self.seconds.version += 1;
-        self.dirty = true;
+        self.book.convergence.insert(path, mrad);
+        self.book.seconds.version += 1;
+        self.link.dirty = true;
     }
 
     /// The box the settings bar is for when it is one that is not a filter and draws its own bar.
     pub(crate) fn bar_box(&self) -> Option<(u64, BoxId)> {
         let file = self.source.as_ref()?.id.0;
-        let id = BoxId(self.in_hand()?);
-        let What::Box(def) = &self.recipes.get(&file)?.graph().node(id)?.what else { return None };
+        let id = BoxId(self.pick.in_hand()?);
+        let What::Box(def) = &self.book.recipes.get(&file)?.graph().node(id)?.what else { return None };
         def.bar().then_some((file, id))
     }
 
@@ -208,40 +203,31 @@ impl LayerPanel {
 
     /// The box the bar is for is a virtual detector, whose bar is the choice of detector.
     pub(crate) fn bar_is_detector(&self, file: u64, id: BoxId) -> bool {
-        let Some(r) = self.recipes.get(&file) else { return false };
+        let Some(r) = self.book.recipes.get(&file) else { return false };
         matches!(r.graph().node(id).map(|n| &n.what), Some(What::Box(def)) if def.image_of() == Some(DataKind::FourD))
     }
 
     /// The finished picture on screen, once the engine has made it.
     #[cfg(feature = "dev")]
     pub(crate) fn result_pixels(&self) -> Option<std::sync::Arc<fsb_engine::loader::Loaded>> {
-        self.full.clone()
+        self.link.full.clone()
     }
 
     /// Why the picture is not final, for a check that waits for it.
     #[cfg(feature = "dev")]
     pub(crate) fn why_unsettled(&self) -> String {
-        format!("dragging {} waiting_full {} dirty {} pending {} preview {} full {} released {} slow {}", self.dragging_slider, self.waiting_full, self.dirty, self.pending.is_some(), self.preview.is_some(), self.full.is_some(), self.released, self.slow_pending())
+        format!("dragging {} waiting_full {} dirty {} pending {} preview {} full {} released {} slow {}", self.link.dragging_slider, self.link.waiting_full, self.link.dirty, self.link.pending.is_some(), self.link.preview.is_some(), self.link.full.is_some(), self.link.released, self.slow_pending())
     }
 
     /// What the last request sent to the engine was identified by.
     #[cfg(feature = "dev")]
     pub(crate) fn last_asked(&self) -> u64 {
-        self.last_asked
-    }
-
-    /// A setting was changed from a pane of the picture area, through `set_box`: the picture is
-    /// asked for again. `dragging` while a drag goes on (only quick results are asked for);
-    /// `released` when it ends, or the change is a click.
-    pub(crate) fn pane_changed(&mut self, dragging: bool, released: bool) {
-        self.dirty = true;
-        self.dragging_slider |= dragging;
-        self.released |= released;
+        self.link.last_asked
     }
 
     /// A box's settings as the graph has them now.
     pub(crate) fn box_params(&self, file: u64, id: BoxId) -> Option<Params> {
-        if let Some(n) = self.recipes.get(&file).and_then(|r| r.graph().node(id)) {
+        if let Some(n) = self.book.recipes.get(&file).and_then(|r| r.graph().node(id)) {
             return Some(n.v.clone());
         }
         self.view_detector().filter(|d| d.0 == file && d.1 == id).map(|d| d.2)
@@ -264,7 +250,7 @@ impl LayerPanel {
 
     /// The output of a box that makes the picture: its first.
     pub(crate) fn output_of(&self, file: u64, id: BoxId) -> Option<OutRef> {
-        let node = self.recipes.get(&file)?.graph().node(id)?;
+        let node = self.book.recipes.get(&file)?.graph().node(id)?;
         let What::Box(def) = &node.what else { return None };
         Some(OutRef { node: id, output: def.outputs(&node.v, &[]).first()?.key.clone() })
     }

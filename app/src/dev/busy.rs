@@ -315,7 +315,7 @@ impl App {
                 true
             }
             "click_with_canvas" => {
-                self.layers.graph_face = true;
+                self.layers.pick.graph_face = true;
                 self.layers.graph_demo("twelve", k);
                 true
             }
@@ -664,13 +664,13 @@ impl App {
                 return true;
             };
             self.bench_detector(Some(shape), 0);
-            self.layers.pane_changed(true, false);
+            self.layers.link.pane_changed(true, false);
             let d = &mut b.det;
             d.moves.push((Some(Instant::now()), None));
             d.last_move = Some(Instant::now());
             d.made += 1;
             if d.made == DET_MOVES {
-                self.layers.pane_changed(false, true);
+                self.layers.link.pane_changed(false, true);
                 d.ended = Some(Instant::now());
                 return true;
             }

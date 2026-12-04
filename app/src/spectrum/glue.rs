@@ -15,7 +15,7 @@ impl App {
         for e in std::mem::take(&mut self.spec.events) {
             match e {
                 Event::SetBox(file, id, params) => self.layers.set_box(file, id, params),
-                Event::PaneChanged { dragging, released } => self.layers.pane_changed(dragging, released),
+                Event::PaneChanged { dragging, released } => self.layers.link.pane_changed(dragging, released),
                 Event::SetComp(tool, k) => self.layers.set_comp(tool, k),
             }
         }

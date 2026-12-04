@@ -282,13 +282,13 @@ impl App {
     /// Once a frame: a finished change to the image on screen becomes a step back.
     pub(crate) fn history_step(&mut self, ctx: &egui::Context) {
         let Some(image) = self.history_image() else { return };
-        if waits(self.layers.is_dragging(), ctx.input(|i| i.pointer.any_down()), self.measure_placing()) {
+        if waits(self.layers.link.is_dragging(), ctx.input(|i| i.pointer.any_down()), self.measure_placing()) {
             return;
         }
         let by_hand = self.hand_scales.set_on.take() == Some(image.0);
         let tidied = self.layers.take_tidied();
         // Boxes the window moved to make room for one opened out were not moved by hand.
-        let shifted = self.layers.take_shifted();
+        let shifted = self.layers.pick.take_shifted();
         self.graph_history_step(image, by_hand, tidied, shifted);
     }
 

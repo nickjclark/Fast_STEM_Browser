@@ -76,7 +76,7 @@ impl App {
             }
         }
         self.layers.set_box(file, id.0, params);
-        self.layers.pane_changed(false, false);
+        self.layers.link.pane_changed(false, false);
     }
 
     /// The first box of the file on screen with this id.
@@ -90,7 +90,7 @@ impl App {
         if let Some(mut p) = self.layers.box_params(file, id) {
             p[i] = v;
             self.layers.set_box(file, id.0, p);
-            self.layers.pane_changed(false, true);
+            self.layers.link.pane_changed(false, true);
         }
     }
 
@@ -178,12 +178,12 @@ impl App {
                         return self.bench_4d_finish(ctx, done);
                     };
                     self.bench_detector(Some(shape), 0);
-                    self.layers.pane_changed(true, false);
+                    self.layers.link.pane_changed(true, false);
                     b.moves.push((Instant::now(), None));
                     b.last_move = Some(Instant::now());
                     b.made += 1;
                     if b.made == DRAG_MOVES {
-                        self.layers.pane_changed(false, true);
+                        self.layers.link.pane_changed(false, true);
                         b.seq = seq;
                         b.t = Instant::now();
                     }

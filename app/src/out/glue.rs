@@ -57,7 +57,7 @@ macro_rules! export_source {
     ($s:expr, $ctx:expr) => {{
         let scan_on = $s.fourd_on() || $s.spectrum_on();
         let scan_pending = scan_on && $s.layers.scan_now().is_some_and(|n| !n.full);
-        let colour = if $s.layers.colour_picture() { $s.layers.colour.finished().cloned().map_or(Colour::Pending, Colour::Ready) } else { Colour::Off };
+        let colour = if $s.layers.colour_picture() { $s.layers.link.colour.finished().cloned().map_or(Colour::Pending, Colour::Ready) } else { Colour::Off };
         ExportSource { ctx: $ctx, pal: $s.pal, layers: &$s.layers, pic: &$s.pic, browser: &$s.browser, shown: $s.shown.as_ref(), channel: $s.channel, colour, scan_on, scan_pending }
     }};
 }
@@ -328,7 +328,7 @@ impl App {
             None => (self.layers.base_image(&raw), self.layers.final_pixels(&raw, frame).1),
         };
         // A colour result is drawn from its own bytes, as on screen.
-        let colour = if self.pic.cmp.side(which).is_none() && self.layers.colour_picture() { Some(self.layers.colour.finished().cloned().ok_or(STILL_WORKING)?) } else { None };
+        let colour = if self.pic.cmp.side(which).is_none() && self.layers.colour_picture() { Some(self.layers.link.colour.finished().cloned().ok_or(STILL_WORKING)?) } else { None };
         let d = self.layers.stats_for(which, &image, &self.pic.cmp);
         let colours = self.pic.disp.colours(self.pic.disp.image_limits(&d, which, || self.layers.shading_for(which)));
         // This version's own size and pixel size, which a crop, bin or rotate changes.
@@ -393,7 +393,7 @@ impl App {
         }
         // A colour picture is copied as it is, not drawn again from its brightness.
         if matches!(wanted, Wanted::CopyImage) && self.layers.colour_picture() {
-            self.out.save.copy_colour(self.layers.colour.finished().cloned());
+            self.out.save.copy_colour(self.layers.link.colour.finished().cloned());
             return;
         }
         let source = self.shown.as_ref().map(|s| s.path.clone()).unwrap_or_default();

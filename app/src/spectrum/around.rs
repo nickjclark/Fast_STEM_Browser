@@ -47,7 +47,7 @@ impl Around<'_> {
 
     /// What the box in hand marks on this energy axis, when it has a box in hand.
     pub(super) fn marks_on(&self, file: u64, axis: &EnergyAxis) -> Option<fsb_engine::graph::SpectrumMarks> {
-        let node = self.layers.recipe(file)?.graph().node(BoxId(self.layers.in_hand()?))?;
+        let node = self.layers.recipe(file)?.graph().node(BoxId(self.layers.pick.in_hand()?))?;
         match &node.what {
             fsb_engine::graph::What::Box(def) => Some(def.spectrum_marks_on(&node.v, axis)),
             _ => None,

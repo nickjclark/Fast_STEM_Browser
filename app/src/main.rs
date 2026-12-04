@@ -422,7 +422,7 @@ impl App {
             if let Some(s) = &self.shown {
                 keep.insert(picture::view::gpu_id(s));
             }
-            keep.extend(self.layers.gpu_ids());
+            keep.extend(self.layers.link.gpu_ids());
             keep.extend(self.pic.cmp.gpu_ids());
             keep.extend(self.fft.gpu_ids());
             self.pic.gpu.retain(&keep);
@@ -516,12 +516,12 @@ impl App {
         }
         // Esc closes an open menu first, then drops a wire in hand, and otherwise backs out of the layers.
         if esc && !egui::Popup::is_any_open(ctx) && !self.layers.wire_in_hand() {
-            if self.layers.group().is_empty() {
+            if self.layers.pick.group().is_empty() {
                 self.layers.deselect();
                 self.arrow.on = ArrowsOn::Images;
             } else {
                 // Several selected together: back to the one clicked last.
-                self.layers.clear_group();
+                self.layers.pick.clear_group();
             }
         }
         let n = self.browser.order.len();
@@ -540,7 +540,7 @@ impl App {
         let nudges = |a| matches!(route(a, false, on, video.is_some()), Action::NudgeLess(_) | Action::NudgeMore(_));
         let held = ctx.input(|i| (i.key_down(Key::ArrowLeft) && nudges(Arrow::Left)) || (i.key_down(Key::ArrowRight) && nudges(Arrow::Right)));
         // Held in the canvas window: the main window's frame, which has no key, doesn't let go.
-        self.layers.nudge_held(held || (!in_window && self.arrow.window_keys_held));
+        self.layers.link.nudge_held(held || (!in_window && self.arrow.window_keys_held));
         if in_window {
             self.arrow.window_keys_held = held;
         }
@@ -563,7 +563,7 @@ impl App {
             }
             Action::LayerAbove | Action::LayerBelow => {
                 let order = self.layers.row_order();
-                if let Some(id) = step_selection(&order, &self.layers.selection(), action == Action::LayerAbove) {
+                if let Some(id) = step_selection(&order, &self.layers.pick.selection(), action == Action::LayerAbove) {
                     self.layers.set_selection(vec![id]);
                     // Left and Right then go to the newly selected layer, not to a slider left
                     // open in another row.
@@ -782,7 +782,7 @@ fn curved_arrow(centre: egui::Pos2, r: f32, back: bool) -> (Vec<egui::Pos2>, [eg
 impl App {
     /// What the arrow keys act on now.
     pub(crate) fn arrows_now(&self) -> ArrowsOn {
-        let on = self.arrow.on.now(self.layers.selected_one(), self.layers.has_selection(), |id| self.layers.row_open(id));
+        let on = self.arrow.on.now(self.layers.selected_one(), self.layers.pick.has_selection(), |id| self.layers.row_open(id));
         // With no canvas on screen the arrows can't be on it.
         match on {
             ArrowsOn::Canvas if !self.layers.graph_on_screen() => ArrowsOn::Images,
@@ -819,7 +819,7 @@ impl App {
         self.fft.hover = None;
         self.pic.primary_drawn = false;
         self.pic.drawn.clear();
-        self.layers.begin_controls();
+        self.layers.link.begin_controls();
     }
 }
 

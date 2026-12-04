@@ -92,7 +92,7 @@ impl LayerPanel {
         let wire = from.map(|o| shapes.iter().find(|s| s.0 == *o).map(|s| &s.2));
         let line = self.source.as_ref().filter(|_| on_line).and_then(|s| {
             let k = (s.id.0, s.id.1);
-            Some((self.recipes.get(&k.0)?.graph(), self.add_end(k)?))
+            Some((self.book.recipes.get(&k.0)?.graph(), self.add_end(k)?))
         });
         let reach = |kind: DataKind| match &line {
             Some((g, end)) => g.nearest(end, kind, shapes).is_some(),
@@ -105,10 +105,10 @@ impl LayerPanel {
     /// selected box's line.
     pub(super) fn strip_menu(&mut self, env: &Around, add: &egui::Response, shapes: &Shapes) {
         let entries = self.menu_entries(shapes, None, true);
-        let mut menu = self.canvas.take_strip();
+        let mut menu = self.pick.canvas.take_strip();
         let (mut chosen, mut file) = (None, false);
         egui::Popup::menu(add).show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries, &mut file));
-        self.canvas.put_strip(menu);
+        self.pick.canvas.put_strip(menu);
         if file {
             self.add_file_from_dialog(&env.ctx, None);
         }
@@ -120,7 +120,7 @@ impl LayerPanel {
     /// The menu opened on the canvas, drawn while it is open. The box chosen arrives where it
     /// was asked for, wired from the output a wire was let go from.
     pub(super) fn canvas_menu(&mut self, env: &Around, ui: &egui::Ui, k: (u64, usize), shapes: &Shapes) {
-        let Some(mut menu) = self.canvas.take_menu() else { return };
+        let Some(mut menu) = self.pick.canvas.take_menu() else { return };
         let entries = self.menu_entries(shapes, menu.from.as_ref().map(|f| &f.0), false);
         let (mut open, mut chosen, mut file) = (true, None, false);
         egui::Popup::new(ui.scope_id().with("canvas add menu"), ui.ctx().clone(), egui::PopupAnchor::Position(menu.screen), ui.layer_id())
@@ -134,7 +134,7 @@ impl LayerPanel {
         }
         match chosen {
             Some(d) => self.add_at(k, shapes, d, &menu),
-            None if open => self.canvas.put_menu(menu),
+            None if open => self.pick.canvas.put_menu(menu),
             None => {}
         }
     }
@@ -146,9 +146,9 @@ impl LayerPanel {
     pub(crate) fn kind_in_hand(&self) -> Option<DataKind> {
         let src = self.source.as_ref()?;
         let a = self.asking(src)?;
-        let sel = self.selection();
+        let sel = self.pick.selection();
         let out = match sel.as_slice() {
-            [one] if self.group.is_empty() => a.first_of(&sel).cloned().or_else(|| self.output_of(src.id.0, fsb_engine::graph::BoxId(*one))),
+            [one] if self.pick.group.is_empty() => a.first_of(&sel).cloned().or_else(|| self.output_of(src.id.0, fsb_engine::graph::BoxId(*one))),
             _ => None,
         };
         a.kind_of(&out.unwrap_or_else(|| a.lead().clone()))
@@ -185,8 +185,8 @@ impl LayerPanel {
     /// The one selected box makes its picture from a picture (so its input and its result can be
     /// compared): not the list's bottom row, and not a box that reads a 4D scan or a spectrum image.
     pub(crate) fn selected_filters_image(&self) -> bool {
-        let (Some(id), Some(src)) = (self.selected, self.source.as_ref()) else { return !self.original };
-        let Some(node) = self.recipes.get(&src.id.0).and_then(|r| r.graph().node(fsb_engine::graph::BoxId(id))) else { return true };
+        let (Some(id), Some(src)) = (self.pick.selected, self.source.as_ref()) else { return !self.pick.original };
+        let Some(node) = self.book.recipes.get(&src.id.0).and_then(|r| r.graph().node(fsb_engine::graph::BoxId(id))) else { return true };
         match &node.what {
             What::Box(def) => takes_in(def).is_none_or(|i| i.kind == DataKind::Image),
             _ => false,
@@ -218,7 +218,7 @@ impl LayerPanel {
         let id = node.id;
         if self.add_box_at(k, node, menu.from.clone()) && d.as_filter().is_some_and(|f| f.slow()) && self.on_list(k, id) {
             // One click gives a fully automatic result, on the current frame.
-            self.slow_want.insert(id);
+            self.runs.slow_want.insert(id);
         }
     }
 }

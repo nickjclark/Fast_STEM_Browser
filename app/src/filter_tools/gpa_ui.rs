@@ -357,7 +357,7 @@ impl LayerPanel {
             // Fitted on this image: the filter goes on.
             if off && self.row(o.k, o.id).is_some() {
                 self.switch_row(o.k, o.id, true);
-                self.dirty = true;
+                self.link.dirty = true;
             }
         }
         if let Some(n) = &self.extras.gpa.note {

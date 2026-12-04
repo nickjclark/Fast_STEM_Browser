@@ -163,7 +163,7 @@ fn steps() -> Vec<Act> {
         Settled,
         Check("Add as image makes a row of the list on BF, selected, and its picture", |a, st| {
             let Some(id) = box_of(a, "virtual_detector") else { return false };
-            a.layers.selection() == [id.0] && tool(a) == Some(id) && choice(a) == Some(1) && is_engines(a, st)
+            a.layers.pick.selection() == [id.0] && tool(a) == Some(id) && choice(a) == Some(1) && is_engines(a, st)
         }),
         Events(key(egui::Key::Z, true)),
         Wait(12),
@@ -240,7 +240,7 @@ fn steps() -> Vec<Act> {
         Settled,
         Check("a virtual detector added from the menu is a row of the list, selected, on Sum", |a, _| {
             let (Some(file), Some(id)) = (a.layers.file_on_screen().map(|f| f.0), box_of(a, "virtual_detector")) else { return false };
-            !a.layers.is_graph(file) && a.layers.row_order().first() == Some(&id.0) && a.layers.selection() == [id.0] && choice(a) == Some(0) && tool(a) == Some(id)
+            !a.layers.is_graph(file) && a.layers.row_order().first() == Some(&id.0) && a.layers.pick.selection() == [id.0] && choice(a) == Some(0) && tool(a) == Some(id)
         }),
         Check("and the picture is the engine's for it", is_engines),
         Check("with the detector selected the menus are the image filters'", |a, _| a.layers.data_in_hand().is_none()),
@@ -380,7 +380,7 @@ fn change(a: &mut App, id: BoxId, i: usize, v: Value) {
     if let Some(mut p) = a.layers.box_params(file, id) {
         p[i] = v;
         a.layers.set_box(file, id.0, p);
-        a.layers.pane_changed(false, true);
+        a.layers.link.pane_changed(false, true);
     }
 }
 

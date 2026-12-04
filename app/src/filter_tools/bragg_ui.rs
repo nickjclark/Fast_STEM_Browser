@@ -736,7 +736,7 @@ impl LayerPanel {
         if fitted_now && off {
             if self.row(o.k, o.id).is_some() {
                 self.switch_row(o.k, o.id, true);
-                self.dirty = true;
+                self.link.dirty = true;
             }
         }
         if let Some(n) = &self.extras.bragg.note {
@@ -830,7 +830,7 @@ impl LayerPanel {
         copy.params[OBJECTS] = bragg::flipped(&o.vals[OBJECTS]);
         let id = self.insert_row(o.k, copy, i + 1);
         self.set_selection(vec![id]);
-        self.dirty = true;
+        self.link.dirty = true;
     }
 }
 

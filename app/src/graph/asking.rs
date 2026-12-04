@@ -532,27 +532,17 @@ fn tell_channels(disk: &mut OnDisk, file: &FileId, keys: &[String], extras: &[(O
 }
 
 impl LayerPanel {
-    /// The file's other channels the loader holds now. One that is the same as before is kept as
-    /// it was, so that nothing asked is made again for it.
-    pub(super) fn set_siblings(&mut self, now: Vec<Arc<Source>>) {
-        let same = |o: &Arc<Source>, n: &Arc<Source>| o.id == n.id && o.version == n.version && o.plane.data.same(&n.plane.data);
-        let kept: Vec<Arc<Source>> = now.into_iter().map(|n| self.siblings.iter().find(|o| same(o, &n)).cloned().unwrap_or(n)).collect();
-        if kept.len() != self.siblings.len() || kept.iter().zip(&self.siblings).any(|(a, b)| !Arc::ptr_eq(a, b)) {
-            self.siblings = kept;
-            self.dirty = true;
-        }
-    }
 
     /// What to ask about this image, or None if its channel has no list.
     pub(super) fn asking(&self, src: &Arc<Source>) -> Option<Arc<Asking>> {
         let k = (src.id.0, src.id.1);
-        let r = self.recipes.get(&k.0)?;
+        let r = self.book.recipes.get(&k.0)?;
         let keys = self.channel_keys(k.0);
-        let last = self.asking.borrow().clone();
+        let last = self.link.asking.borrow().clone();
         // The Original row selected on a list that starts at a box, a scan or a spectrum image
         // asks for that start.
-        let start_selected = |apart: bool, data: bool| self.original && (apart || data);
-        if let Some(a) = last.as_ref().filter(|a| a.edit == self.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.comp == self.comp && a.seconds == self.seconds.version && a.view_set == self.view_set && a.siblings.len() == self.siblings.len() && a.siblings.iter().zip(&self.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart, a.start_data)) {
+        let start_selected = |apart: bool, data: bool| self.pick.original && (apart || data);
+        if let Some(a) = last.as_ref().filter(|a| a.edit == self.pick.edit && a.stamp == r.stamp() && Arc::ptr_eq(&a.src, src) && a.keys == keys.len() && a.comp == self.pick.comp && a.seconds == self.book.seconds.version && a.view_set == self.book.view_set && a.siblings.len() == self.link.siblings.len() && a.siblings.iter().zip(&self.link.siblings).all(|(x, y)| Arc::ptr_eq(x, y)) && a.lead_start == start_selected(a.start_apart, a.start_data)) {
             return Some(a.clone());
         }
         let points = self.points(k)?;
@@ -563,15 +553,15 @@ impl LayerPanel {
         let base = last.filter(|a| a.stamp == r.stamp()).map_or_else(|| Arc::new(r.graph().clone()), |a| a.base.clone());
         // A convergence angle typed for the scan makes everything from it afresh, as a pixel size set
         // by hand does for an image: the file is not read again.
-        let typed = self.convergence.get(&src.path).copied();
+        let typed = self.book.convergence.get(&src.path).copied();
         let file = FileId { key: k.0, path: src.path.clone(), version: src.version ^ typed.map_or(0, |m| m.to_bits().rotate_left(13) | 1) };
-        let extras: Vec<(OutputDef, Shape)> = self.seconds.extras(k.0).iter().cloned().map(|(d, mut s)| {
+        let extras: Vec<(OutputDef, Shape)> = self.book.seconds.extras(k.0).iter().cloned().map(|(d, mut s)| {
             if let (Shape::FourD { convergence, .. }, Some(m)) = (&mut s, typed) {
                 *convergence = Some(m);
             }
             (d, s)
         }).collect();
-        let files = on_screen(&file, keys, &extras, typed, src, &self.siblings, &self.seconds.told(&base), self.scan_channel(k.0));
+        let files = on_screen(&file, keys, &extras, typed, src, &self.link.siblings, &self.book.seconds.told(&base), self.scan_channel(k.0));
         let data_kind = |o: &OutRef| base.kind_at(o, &*files, Some(&file)).filter(|kind| matches!(kind, DataKind::FourD | DataKind::SpectrumImage));
         let start_data = has_start && data_kind(&points[0]).is_some();
         let lead_start = has_start && start_selected(start_apart, start_data);
@@ -581,8 +571,8 @@ impl LayerPanel {
             Some(kind) => self.with_view(k.0, &base, lead, kind, &*files, &file),
             None => (base.clone(), None),
         };
-        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.siblings.clone(), base, graph, view_out, files, file, seconds: self.seconds.version, view_set: self.view_set, points, own, start_apart, lead_start, start_data, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.edit, comp: self.comp });
-        *self.asking.borrow_mut() = Some(a.clone());
+        let a = Arc::new(Asking { stamp: r.stamp(), src: src.clone(), keys: keys.len(), siblings: self.link.siblings.clone(), base, graph, view_out, files, file, seconds: self.book.seconds.version, view_set: self.book.view_set, points, own, start_apart, lead_start, start_data, has_start, plain: OnceCell::new(), whole: OnceCell::new(), shapes: OnceCell::new(), viewer: OnceCell::new(), edit: self.pick.edit, comp: self.pick.comp });
+        *self.link.asking.borrow_mut() = Some(a.clone());
         Some(a)
     }
 
@@ -600,11 +590,11 @@ impl LayerPanel {
             feeds[at] = vec![Feed { shape, v: Vec::new() }];
         }
         let mut v: Vec<_> = def.params(&feeds).into_iter().map(|p| p.default).collect();
-        if let Some(set) = self.view_dets.get(&file_key).filter(|s| kind == DataKind::FourD && s.len() == v.len()) {
+        if let Some(set) = self.book.view_dets.get(&file_key).filter(|s| kind == DataKind::FourD && s.len() == v.len()) {
             v = set.clone();
         }
         let mut node = Node::new(What::Box(def.clone()), v);
-        node.id = *self.view_boxes.borrow_mut().entry((file_key, kind == DataKind::FourD)).or_insert_with(BoxId::fresh);
+        node.id = *self.link.view_boxes.borrow_mut().entry((file_key, kind == DataKind::FourD)).or_insert_with(BoxId::fresh);
         let out = OutRef { node: node.id, output: def.leaves_by(&node.v) };
         let mut g = (**base).clone();
         g.add(node);
@@ -630,8 +620,8 @@ impl LayerPanel {
         let keys = self.channel_keys(src.id.0);
         let mut disk = OnDisk::new().reading_ahead();
         let scan = self.scan_channel(src.id.0);
-        tell_channels(&mut disk, &a.file, keys, self.seconds.extras(src.id.0), src, &self.siblings, scan);
-        for (f, outs) in self.seconds.told(&a.graph) {
+        tell_channels(&mut disk, &a.file, keys, self.book.seconds.extras(src.id.0), src, &self.link.siblings, scan);
+        for (f, outs) in self.book.seconds.told(&a.graph) {
             disk.tell(&f, outs);
         }
         if scan != Some(src.id.1) {
@@ -648,31 +638,31 @@ impl LayerPanel {
     /// nothing is asked, if the channel has no list.
     pub(super) fn ask(&mut self, src: &Arc<Source>, settled: bool, probe: Option<Probe>) -> Option<u64> {
         let a = self.asking(src)?;
-        let content = self.engine.submit(a.request(self.view, settled, probe.as_ref()));
+        let content = self.engine.submit(a.request(self.link.view, settled, probe.as_ref()));
         self.ask_small(&a);
         // The comparison is not part of what identifies the rows.
         let plain = a.plain();
-        self.sent.retain(|s| s.content != content);
-        self.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), rows: self.rows((src.id.0, src.id.1)), probe, data_of: a.view_data() }));
-        self.sent.truncate(SENT_KEPT);
+        self.link.sent.retain(|s| s.content != content);
+        self.link.sent.insert(0, Arc::new(Sent { content, plain, src: src.clone(), rows: self.rows((src.id.0, src.id.1)), probe, data_of: a.view_data() }));
+        self.link.sent.truncate(SENT_KEPT);
         Some(plain)
     }
 
     /// Asks the engine, apart from the picture, for the small pictures the canvas wants; for none
     /// when it was not drawn last frame or a file is being passed.
     pub(super) fn ask_small(&mut self, a: &Asking) {
-        let small = if self.small_on { self.small_wanted(a) } else { Vec::new() };
+        let small = if self.link.small_on { self.small_wanted(a) } else { Vec::new() };
         if small.is_empty() {
             self.stop_small();
             return;
         }
-        self.small_for = Some((a.src.id.0, a.src.version));
+        self.link.small_for = Some((a.src.id.0, a.src.version));
         self.engine.submit_small(fsb_engine::graph::SmallRequest { graph: a.graph.clone(), files: a.files.clone(), following: Some(a.file.clone()), small });
     }
 
     /// Stops the small pictures, if any are being asked for.
     pub(super) fn stop_small(&mut self) {
-        if self.small_for.take().is_some() {
+        if self.link.small_for.take().is_some() {
             self.engine.stop_small();
         }
     }
@@ -681,13 +671,13 @@ impl LayerPanel {
     /// the last call.
     pub(super) fn answer_small(&self) -> Option<(u64, Vec<(OutRef, u64, Image)>)> {
         let made = self.engine.poll_small()?;
-        Some((self.small_for?.0, made))
+        Some((self.link.small_for?.0, made))
     }
 
     /// As [`LayerPanel::answer_small`], for the outputs that are colour pictures.
     pub(super) fn answer_small_colour(&self) -> Option<(u64, Vec<(OutRef, u64, Arc<graph::Rgba>)>)> {
         let made = self.engine.poll_small_colour()?;
-        Some((self.small_for?.0, made))
+        Some((self.link.small_for?.0, made))
     }
 
     /// The small pictures the canvas shows for the image on screen: one for each box that is drawn
@@ -695,7 +685,7 @@ impl LayerPanel {
     /// one on screen). All of them, in view or not, so that panning changes nothing asked. Places
     /// and sizes are the recipe's as it is now, which `Asking` does not follow.
     pub(super) fn small_wanted(&self, a: &Asking) -> Vec<(OutRef, usize, u32)> {
-        let Some(g) = self.recipes.get(&a.src.id.0).map(|r| r.graph()) else { return Vec::new() };
+        let Some(g) = self.book.recipes.get(&a.src.id.0).map(|r| r.graph()) else { return Vec::new() };
         let shapes = a.shapes();
         let mut wanted = Vec::new();
         for n in g.nodes().iter().filter(|n| n.size != 0) {
@@ -741,7 +731,7 @@ impl LayerPanel {
     /// the file they are of and the curves.
     pub(super) fn answered_by_engine(&self) -> Option<(Option<Arrived>, Option<u64>, Option<(u64, Arc<Curves>)>)> {
         let r = self.engine.poll()?;
-        let sent = self.sent.iter().find(|s| s.content == r.content)?;
+        let sent = self.link.sent.iter().find(|s| s.content == r.content)?;
         let plain = sent.plain;
         let absent = (!r.shown.is_empty() && !r.shown.iter().any(|s| s.picture == 0 && s.ask == 0)) || r.shown.iter().any(|s| s.picture == 0 && s.ask == 0 && (matches!(&s.data, Err(a) if *a != Absent::Working) || matches!(&s.data, Ok(Data::FourD(_) | Data::Spectrum(_)))));
         let plot = r.shown.iter().find(|s| s.picture == 0 && s.ask == 0).and_then(|s| match &s.data {
@@ -829,12 +819,12 @@ impl LayerPanel {
             return self.last_profile();
         };
         let key = self.engine.name_of(&a.graph, &a.files, Some(&a.file), &input, src.id.2);
-        let found = self.profiles.latest.lock().unwrap().iter().find(|p| p.key == key).cloned();
+        let found = self.link.profiles.latest.lock().unwrap().iter().find(|p| p.key == key).cloned();
         let have = found.clone().or_else(|| self.last_profile());
         if found.is_none() {
             if let Some(plane) = self.held(src, i, key) {
-                if !self.profiles.busy.swap(true, Ordering::AcqRel) {
-                    let (profiles, woken) = (self.profiles.clone(), self.engine.waker());
+                if !self.link.profiles.busy.swap(true, Ordering::AcqRel) {
+                    let (profiles, woken) = (self.link.profiles.clone(), self.engine.waker());
                     self.engine.spawn(move || {
                         let (freq, power) = fsb_engine::filters::spectral::radial_power(&plane.data, plane.w, plane.h);
                         let mut kept = profiles.latest.lock().unwrap();
@@ -852,7 +842,7 @@ impl LayerPanel {
 
     /// The radial FFT most recently worked out.
     pub(super) fn last_profile(&self) -> Option<Arc<Profile>> {
-        self.profiles.latest.lock().unwrap().first().cloned()
+        self.link.profiles.latest.lock().unwrap().first().cloned()
     }
 
     /// Stop the slow rows running on any frame of this file's channel. Their latest results stay

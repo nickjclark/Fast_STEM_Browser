@@ -142,7 +142,7 @@ impl SpecUi {
         let tool = view.tool?;
         let exact = env.layers.scan_now().is_none_or(|n| n.full);
         if !exact {
-            if let Some(n) = env.layers.note_of(tool) {
+            if let Some(n) = env.layers.link.note_of(tool) {
                 return Some(n.clone());
             }
         }

@@ -111,7 +111,7 @@ impl LayerPanel {
         let parked = self.follow.parked_boxes();
         if let Some((print, off, slow)) = self.carry_graph(left.0, &from_info, &file, &ImageInfo::of(s), s.nframes, &parked) {
             self.follow.took_graph(to.0, print, &off, &slow);
-            self.canvas.carry_view(left.0, to.0);
+            self.pick.canvas.carry_view(left.0, to.0);
             history.window_graph(to.0);
         }
     }
@@ -141,7 +141,7 @@ impl LayerPanel {
                 self.stop_video();
             }
             // No image will arrive, so the arrow keys go back to moving between files.
-            if inp.unreadable && self.has_selection() {
+            if inp.unreadable && self.pick.has_selection() {
                 self.deselect();
             }
             return;
@@ -212,7 +212,7 @@ impl LayerPanel {
             let runs_whole = self.has_list((id.0, id.1)) && self.runs_as_video((id.0, id.1), &layers);
             // A comparison needs this frame's pixels, unless the background run keeps what it shows.
             let comparing = compared_here(w.cmp.probe.is_some(), inp.playing, self.run_compares(w.cmp.mode));
-            if same_image && !comparing && frame_copy_avoidable(active, s.complete, self.dragging_slider, runs_whole) {
+            if same_image && !comparing && frame_copy_avoidable(active, s.complete, self.link.dragging_slider, runs_whole) {
                 // Moving through a video with no layers on, or with a background run that has the
                 // frames: don't copy this one. It is copied if a layer needs it later.
                 let mut moved = (**self.source.as_ref().unwrap()).clone();
@@ -222,7 +222,7 @@ impl LayerPanel {
             } else {
                 self.source = Some(Self::layer_source(&s, inp.frame));
                 self.source_stale = false;
-                self.dirty = true;
+                self.link.dirty = true;
             }
             if !same_image {
                 self.clear_results();
@@ -236,14 +236,14 @@ impl LayerPanel {
             }
         }
         let siblings = Self::sibling_sources(&inp.siblings, id.2);
-        self.set_siblings(siblings);
+        self.link.set_siblings(siblings);
         // The Graph face draws the file's own box, which a file with no filters has no recipe for.
-        if (self.graph_face || self.window_open) && !self.has_list((id.0, id.1)) {
+        if (self.pick.graph_face || self.pick.window_open) && !self.has_list((id.0, id.1)) {
             self.begin_list((id.0, id.1));
         }
         // Filters asked for on the command line go on the first image.
-        if !self.start_with.is_empty() {
-            let names = std::mem::take(&mut self.start_with);
+        if !self.book.start_with.is_empty() {
+            let names = std::mem::take(&mut self.book.start_with);
             let info = self.source.as_ref().unwrap().info.clone();
             self.begin_list((id.0, id.1));
             let mut last = None;
@@ -260,21 +260,21 @@ impl LayerPanel {
                 let lid = self.add_row((id.0, id.1), layer);
                 last = Some(lid);
                 if slow {
-                    self.slow_want.insert(BoxId(lid));
+                    self.runs.slow_want.insert(BoxId(lid));
                 }
             }
             // The top one selected, and open.
             if let Some(lid) = last {
                 self.select_quietly(lid);
             }
-            self.dirty = true;
+            self.link.dirty = true;
         }
         #[cfg(feature = "dev")]
-        if let Some(name) = self.demo.take() {
+        if let Some(name) = self.book.demo.take() {
             self.graph_demo(&name, (id.0, id.1));
         }
         // Filters saved last time go back on their image, if it is the first one on screen.
-        if let Some(w) = self.waiting.take() {
+        if let Some(w) = self.book.waiting.take() {
             let src = self.source.clone().unwrap();
             let fresh = self.rows((id.0, id.1)).is_empty() && !self.is_graph(id.0);
             if fresh && src.path == w.file && self.put_back(id.0, &w.raw, &src.info.channels) {
@@ -283,8 +283,8 @@ impl LayerPanel {
             }
         }
         // The view asked for on the command line, once there is a layer to show it for.
-        if self.has_selection() {
-            if let Some(name) = self.start_view.take() {
+        if self.pick.has_selection() {
+            if let Some(name) = self.book.start_view.take() {
                 let own = self.layer_views();
                 let wanted = name.to_lowercase().replace('_', " ");
                 for m in self.view_modes() {
@@ -299,7 +299,7 @@ impl LayerPanel {
             }
         }
         // The view a layer just selected opens on.
-        if let Some(m) = self.opens.take() {
+        if let Some(m) = self.pick.opens.take() {
             w.cmp.mode = m;
         }
         // A view of a layer's own that the selected layer doesn't offer goes back to After.
@@ -314,21 +314,21 @@ impl LayerPanel {
         if probe != w.cmp.probe {
             w.cmp.set_probe(probe);
             w.cmp.shared = self.shares_contrast((id.0, id.1));
-            self.dirty = true;
+            self.link.dirty = true;
         }
         // What the picture shows, with what each output will be.
         *w.shows = self.shows();
         // The selected layer's extras use this frame's pixels and what the layer makes of them.
         // While a video plays they wait instead, as copying every frame would hold up playback.
         let tool_wants_frame = tool_needs_frame(self.layer_tools_active(), inp.playing);
-        if (self.dirty || self.released || tool_wants_frame) && self.source_stale {
+        if (self.link.dirty || self.link.released || tool_wants_frame) && self.source_stale {
             self.source = Some(Self::layer_source(&s, inp.frame));
             self.source_stale = false;
-            self.dirty |= tool_wants_frame;
+            self.link.dirty |= tool_wants_frame;
         }
         // With Keep layers on, layers wait until the image has stayed on screen, so that holding a
         // key starts no work. Off, this is never true.
-        let key_held = self.follow.on && !self.has_selection() && {
+        let key_held = self.follow.on && !self.pick.has_selection() && {
             use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
             // On a video, Up and Down change the frame, not the image.
             let video = s.meta.frames > 1;
@@ -337,9 +337,9 @@ impl LayerPanel {
         };
         let passing = self.follow.passing(Instant::now(), key_held);
         // Small pictures for the canvas only while it was drawn last frame, and not while a file is passed.
-        self.small_on = !passing && self.canvas_seen > 0 && self.canvas_seen + 1 >= super::frame_nr(ctx);
-        if !self.small_on {
-            self.small_seen.clear();
+        self.link.small_on = !passing && self.pick.canvas_seen > 0 && self.pick.canvas_seen + 1 >= super::frame_nr(ctx);
+        if !self.link.small_on {
+            self.link.small_seen.clear();
             self.stop_small();
         }
         let src = self.source.clone().unwrap();
@@ -349,83 +349,83 @@ impl LayerPanel {
         let stack = if active > 0 { stack } else { Vec::new() };
         if passing && active > 0 {
             ctx.request_repaint_after(follow::QUIET);
-        } else if self.dirty || self.released {
+        } else if self.link.dirty || self.link.released {
             if active == 0 {
                 self.clear_results();
                 self.engine.clear();
                 // No row is left with a Stop button for it.
                 self.stop_slow_of((id.0, id.1));
             } else {
-                let settled = !self.dragging_slider;
+                let settled = !self.link.dragging_slider;
                 w.cmp.shared = self.shares_contrast((id.0, id.1));
                 if let Some(content) = self.ask(&src, settled, w.cmp.probe.clone()) {
                     crate::dev::trace::sent(|| content, settled);
                     // The same request again, once its finished result has come (a drag let go
                     // after a pause): the engine sends nothing new for it.
-                    let again = self.last_asked == content && self.answered == Some(content);
-                    self.last_asked = content;
-                    self.waiting_full = !again;
+                    let again = self.link.last_asked == content && self.link.answered == Some(content);
+                    self.link.last_asked = content;
+                    self.link.waiting_full = !again;
                 }
             }
-            self.dirty = false;
-            self.released = false;
+            self.link.dirty = false;
+            self.link.released = false;
         }
         // A video with layers is processed whole in the background. While a layer's slider is
         // being dragged only the current frame is live; the run restarts when the drag stops.
         let has_slow = stack.iter().any(|l| l.on && l.filter.slow());
         // What a request for this image's rows as they are now is identified by.
         let content = if active > 0 { self.asking(&src).map(|a| a.plain()) } else { None };
-        if !passing && !self.dragging_slider && !(has_slow && self.whole.is_some_and(|w| self.whole_key((id.0, id.1)) == Some(w))) {
+        if !passing && !self.link.dragging_slider && !(has_slow && self.runs.whole.is_some_and(|w| self.whole_key((id.0, id.1)) == Some(w))) {
             // Keep a slow layer's result in step with its settings and the layers below it, on
             // the frame it was run on. It never starts by itself on another frame.
             // Slow layers that came with this image's copy start once it has stayed on screen.
             let now = Instant::now();
             let engine = &self.engine;
             for l in self.follow.slow_due((id.0, id.1), &stack, now, &|l| engine.run_status(BoxId(l)).is_some_and(|x| x.complete)) {
-                self.slow_want.insert(BoxId(l));
+                self.runs.slow_want.insert(BoxId(l));
             }
             if let Some(wait) = self.follow.slow_wait(&stack, now) {
                 ctx.request_repaint_after(wait);
             }
             for l in stack.iter().filter(|l| l.on && l.filter.slow()) {
-                let want = self.slow_want.remove(&BoxId(l.id));
+                let want = self.runs.slow_want.remove(&BoxId(l.id));
                 let Some(content) = content else { continue };
-                let follow = self.slow_frame.get(&BoxId(l.id)) == Some(&f) && self.slow_issued.get(&BoxId(l.id)) != Some(&content);
+                let follow = self.runs.slow_frame.get(&BoxId(l.id)) == Some(&f) && self.runs.slow_issued.get(&BoxId(l.id)) != Some(&content);
                 if want || follow {
                     self.engine.run(BoxId(l.id));
-                    self.slow_issued.insert(BoxId(l.id), content);
-                    self.slow_frame.insert(BoxId(l.id), f);
+                    self.runs.slow_issued.insert(BoxId(l.id), content);
+                    self.runs.slow_frame.insert(BoxId(l.id), f);
                 }
             }
         }
         if passing && active > 0 {
             self.stop_video();
-        } else if s.nframes > 1 && s.complete && active > 0 && self.runs_as_video((id.0, id.1), &stack) && self.video_key.is_none() && self.follow.video_waits(Instant::now()) {
+        } else if s.nframes > 1 && s.complete && active > 0 && self.runs_as_video((id.0, id.1), &stack) && self.runs.video_key.is_none() && self.follow.video_waits(Instant::now()) {
             ctx.request_repaint_after(follow::VIDEO_QUIET);
         } else if s.nframes > 1 && s.complete && active > 0 && self.runs_as_video((id.0, id.1), &stack) {
             let key = self.whole_key((id.0, id.1));
-            if self.dragging_slider {
+            if self.link.dragging_slider {
                 self.stop_video();
-            } else if key.is_some() && self.video_key != key {
+            } else if key.is_some() && self.runs.video_key != key {
                 self.stop_video();
                 if let Some(job) = self.video_job(&src, s.data.clone(), s.nframes) {
-                    self.video_key = Some(self.video.start(job, f, has_slow));
+                    self.runs.video_key = Some(self.runs.video.start(job, f, has_slow));
                 }
             }
-            if self.video_key.is_some() {
-                self.video.set_focus(f);
+            if self.runs.video_key.is_some() {
+                self.runs.video.set_focus(f);
             }
         } else {
             self.stop_video();
         }
         // What the run keeps of each frame besides the list's end: what the comparison shows.
-        if self.video_key.is_some() {
+        if self.runs.video_key.is_some() {
             let end = self.asking(&src).map(|a| a.end().clone());
             let also = match (&w.cmp.probe, end) {
                 (Some(probe), Some(end)) if from_run(w.cmp.mode) => pair_asks(probe, &end, w.cmp.mode == ViewMode::Residual),
                 _ => Vec::new(),
             };
-            self.video.set_also(also);
+            self.runs.video.set_also(also);
         }
         // Settings layers take from others in the stack (a Bragg lattice gives Patch-PCA its
         // automatic peak distance).
@@ -438,7 +438,7 @@ impl LayerPanel {
             for (i, setting, want) in fsb_engine::filters::links_due(&layers, &map) {
                 let l = &layers[i];
                 self.set_param((id.0, id.1), l.id, setting, want);
-                self.dirty = true;
+                self.link.dirty = true;
                 if let Some(r) = self.recipe(id.0) {
                     w.history.window_changed(id.0, r);
                 }
@@ -451,10 +451,10 @@ impl LayerPanel {
             for l in self.rows((id.0, id.1)).iter() {
                 let Some(setting) = l.filter.renumbers().filter(|s| *s < l.params.len()) else { continue };
                 let report = self.engine.run_detail(BoxId(l.id)).and_then(|d| d.0.left_out.clone());
-                if let Some(out) = refit_left_out(&mut self.left_out_taken, l.id, report, &l.params[setting].numbers()) {
+                if let Some(out) = refit_left_out(&mut self.runs.left_out_taken, l.id, report, &l.params[setting].numbers()) {
                     let v = Value::Weights(out.iter().map(|n| *n as f64).collect());
                     self.set_param((id.0, id.1), l.id, setting, v);
-                    self.dirty = true;
+                    self.link.dirty = true;
                     if let Some(r) = self.recipe(id.0) {
                         w.history.window_changed(id.0, r);
                     }
@@ -463,24 +463,24 @@ impl LayerPanel {
         }
         while let Some((got, nothing, plot)) = self.answered_by_engine() {
             if let Some((file, curves)) = plot {
-                self.plot_now = Some((file, curves));
+                self.link.plot_now = Some((file, curves));
             }
             if let Some(plain) = nothing {
-                self.waiting_full = false;
-                self.answered = Some(plain);
+                self.link.waiting_full = false;
+                self.link.answered = Some(plain);
             }
             let Some(r) = got else { continue };
             if r.source == id && r.version == s.version && active > 0 {
                 // The window has just computed this frame: the background run needn't.
-                if let (true, Some(key), false) = (r.full, self.video_key, has_slow) {
+                if let (true, Some(key), false) = (r.full, self.runs.video_key, has_slow) {
                     if r.errors.is_empty() && Some(r.content) == content {
                         let st = video::FrameStats { sorted: Arc::new(r.stats.sorted.clone()), hist: Arc::new(r.stats.hist.clone()), hist_range: r.stats.hist_range };
                         // And the comparison's versions, which the run may keep too.
                         let also = r.compare.as_ref().map_or_else(Vec::new, |(probe, sides, _)| offered_versions(probe, sides));
-                        self.video.offer(key, f, r.plane.data.to_arc(), st, also);
+                        self.runs.video.offer(key, f, r.plane.data.to_arc(), st, also);
                     }
                 }
-                self.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full, seq: self.version + 1, content: r.content });
+                self.link.scan_now = (r.data.is_some() || !r.reading.is_empty()).then(|| ScanNow { file: id.0, data: r.data.clone(), data_of: r.data_of.clone(), reading: r.reading.clone(), full: r.full, seq: self.link.version + 1, content: r.content });
                 let asking = self.asking(&src);
                 self.take_comps(id.0, &r.parts, r.curves.as_ref(), r.full, asking.as_deref());
                 self.take(r, &s, w.cmp);
@@ -493,20 +493,20 @@ impl LayerPanel {
         // The small pictures come on their own, as they are made.
         if let Some((file, made)) = self.answer_small() {
             if file == id.0 && active > 0 {
-                self.canvas.keep_small(file, made);
+                self.pick.canvas.keep_small(file, made);
             }
         }
         if let Some((file, made)) = self.answer_small_colour() {
             if file == id.0 && active > 0 {
-                self.canvas.keep_small_colour(file, made);
+                self.pick.canvas.keep_small_colour(file, made);
             }
         }
-        if self.video_key.is_some() {
-            if let Some(d) = self.video.frame(f) {
-                if self.video_frame.as_ref().is_none_or(|v| v.frame != f || !Arc::ptr_eq(&v.data, &d)) {
-                    self.video_version += 1;
+        if self.runs.video_key.is_some() {
+            if let Some(d) = self.runs.video.frame(f) {
+                if self.runs.video_frame.as_ref().is_none_or(|v| v.frame != f || !Arc::ptr_eq(&v.data, &d)) {
+                    self.runs.video_version += 1;
                     let reduced = reduced_for_gpu(&d, s.meta.w, s.meta.h, w.gpu.max_side as usize);
-                    self.video_frame = Some(VideoFrame { frame: f, data: d, version: self.video_version, reduced });
+                    self.runs.video_frame = Some(VideoFrame { frame: f, data: d, version: self.runs.video_version, reduced });
                 }
             }
         }
@@ -516,22 +516,22 @@ impl LayerPanel {
         // crop, bin or rotate added, changed or switched off hides them, and the spot marks go.
         let fin = self.asking(&src).and_then(|a| a.info_of(a.end()).or_else(|| a.info_of(a.picture()))).unwrap_or_else(|| src.info.clone());
         let now = (fin.w, fin.h, fin.scale);
-        if self.result_frames.insert((id.0, id.1), now).is_some_and(|was| was != now) {
+        if self.link.result_frames.insert((id.0, id.1), now).is_some_and(|was| was != now) {
             w.marks.clear((id.0, id.1));
         }
         // Show a full result once its copy on the GPU is complete.
-        if let Some(l) = self.pending.clone() {
+        if let Some(l) = self.link.pending.clone() {
             let lid = (l.key, l.channel);
             if w.gpu.on_gpu(lid) {
                 crate::dev::trace::on_card(l.key);
-                self.full_stats = Some(Stats::of(&l));
-                self.full = Some(l);
-                self.pending = None;
-                if !self.waiting_full {
-                    self.preview = None;
+                self.link.full_stats = Some(Stats::of(&l));
+                self.link.full = Some(l);
+                self.link.pending = None;
+                if !self.link.waiting_full {
+                    self.link.preview = None;
                 }
-            } else if !self.offered {
-                self.offered = true;
+            } else if !self.link.offered {
+                self.link.offered = true;
                 w.gpu.offer(&l);
                 ctx.request_repaint();
             }
@@ -540,7 +540,7 @@ impl LayerPanel {
 
     /// Show view `m` of the picture, which wins over a view a layer selected earlier asked to open.
     fn show_view_in(&mut self, cmp: &mut Compare, m: ViewMode) {
-        self.opens = None;
+        self.pick.opens = None;
         cmp.mode = m;
     }
 
@@ -553,8 +553,8 @@ impl LayerPanel {
             x1: ((rect.right() - origin.x) / z).min(s.meta.w as f32),
             y1: ((rect.bottom() - origin.y) / z).min(s.meta.h as f32),
         };
-        if self.view != Some(v) {
-            self.view = Some(v);
+        if self.link.view != Some(v) {
+            self.link.view = Some(v);
         }
     }
 }
@@ -601,7 +601,7 @@ impl LayerPanel {
             self.follow.opened();
             return None;
         }
-        if !self.seconds.knows_extras(file) {
+        if !self.book.seconds.knows_extras(file) {
             return None;
         }
         self.follow.opened();

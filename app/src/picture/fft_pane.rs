@@ -484,7 +484,7 @@ impl FftPane {
                 }
                 let work: Vec<Job> = jobs.into_iter().map(|j| Job { key: j.0, work: j.2 }).collect();
                 // While a region or a setting is dragged, or a video plays, let each FFT finish.
-                if inn.region.held() || inn.layers.is_dragging() || inn.pic.playing {
+                if inn.region.held() || inn.layers.link.is_dragging() || inn.pic.playing {
                     self.worker.want_live(work);
                 } else {
                     self.worker.want(work);

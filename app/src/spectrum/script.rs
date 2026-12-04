@@ -251,7 +251,7 @@ fn window_steps() -> Vec<Act> {
         Do(|a, _, _| {
             if let Some((file, id, v)) = a.spectrum_hand() {
                 a.layers.set_box(file, id.0, super::with_window(&v, None));
-                a.layers.pane_changed(false, true);
+                a.layers.link.pane_changed(false, true);
             }
         }),
         Wait(10),
@@ -284,7 +284,7 @@ fn change(a: &mut App, id: BoxId, i: usize, v: Value) {
     if let Some(mut p) = a.layers.box_params(file, id) {
         p[i] = v;
         a.layers.set_box(file, id.0, p);
-        a.layers.pane_changed(false, true);
+        a.layers.link.pane_changed(false, true);
     }
 }
 

@@ -142,13 +142,13 @@ impl LayerPanel {
     /// A file's channel names, when it comes on screen. A channel's key is its name as the file
     /// was first seen, and stays that: a list stays with its channel.
     pub(crate) fn know_channels(&mut self, file: u64, names: &[String]) {
-        let keys = self.keys.entry(file).or_default();
+        let keys = self.book.keys.entry(file).or_default();
         if names.len() > keys.len() {
             let all: Vec<String> = keys.iter().chain(&names[keys.len()..]).cloned().collect();
             *keys = channel_keys(&all);
         }
         // The channel that is the rough picture of the file's scan is the scan: it has its key.
-        if let Some(key) = self.scan_channels.get(&file).and_then(|c| keys.get_mut(*c)) {
+        if let Some(key) = self.book.scan_channels.get(&file).and_then(|c| keys.get_mut(*c)) {
             *key = SCAN_KEY.to_string();
         }
         self.fit(file);
@@ -158,14 +158,14 @@ impl LayerPanel {
     /// file comes on screen: told before its channels are ([`LayerPanel::know_channels`]).
     pub(crate) fn know_scan_channel(&mut self, file: u64, path: &std::path::Path, names: &[String]) {
         match fsb_engine::reader::scan_channel(path, names) {
-            Some(c) => drop(self.scan_channels.insert(file, c)),
-            None => drop(self.scan_channels.remove(&file)),
+            Some(c) => drop(self.book.scan_channels.insert(file, c)),
+            None => drop(self.book.scan_channels.remove(&file)),
         }
     }
 
     /// The channel of a file that is the rough picture of its 4D scan, if it has one.
     pub(crate) fn scan_channel(&self, file: u64) -> Option<usize> {
-        self.scan_channels.get(&file).copied()
+        self.book.scan_channels.get(&file).copied()
     }
 
     /// The key of that scan among what the file holds.
@@ -183,20 +183,20 @@ impl LayerPanel {
     /// A file's recipe is fitted to the channels it is known by, so that a later file's
     /// channels can be matched to them by place ([`Recipe::refit`]).
     pub(super) fn fit(&mut self, file: u64) {
-        let (Some(r), Some(keys)) = (self.recipes.get_mut(&file), self.keys.get(&file)) else { return };
+        let (Some(r), Some(keys)) = (self.book.recipes.get_mut(&file), self.book.keys.get(&file)) else { return };
         // A wire from the file's scan or a spectrum image waits until the file has said what it holds.
         let beyond = file_box(r).is_some_and(|b| r.graph().wires().iter().any(|w| w.from.node == b && !keys.contains(&w.from.output)));
-        if beyond && !self.seconds.knows_extras(file) {
+        if beyond && !self.book.seconds.knows_extras(file) {
             return;
         }
         let id = FileId { key: file, path: PathBuf::new(), version: 0 };
         let mut disk = OnDisk::new();
         disk.tell_like(&id, keys, &ImageInfo::default(), 1);
-        disk.tell_also(&id, self.seconds.extras(file));
-        if let Some(key) = self.scan_channels.get(&file).and_then(|c| keys.get(*c)) {
-            disk.tell_as(&id, key, super::asking::scan_told(key, self.seconds.extras(file)));
+        disk.tell_also(&id, self.book.seconds.extras(file));
+        if let Some(key) = self.book.scan_channels.get(&file).and_then(|c| keys.get(*c)) {
+            disk.tell_as(&id, key, super::asking::scan_told(key, self.book.seconds.extras(file)));
         }
-        for (f, outs) in self.seconds.told(r.graph()) {
+        for (f, outs) in self.book.seconds.told(r.graph()) {
             disk.tell(&f, outs);
         }
         r.refit(&disk, Some(&id));
@@ -207,7 +207,7 @@ impl LayerPanel {
     /// switched off because the file can't run them, and the slow ones, which wait; none if it
     /// is the recipe the file has already.
     pub(crate) fn carry_graph(&mut self, from: u64, from_info: &ImageInfo, to: &FileId, info: &ImageInfo, frames: usize, parked: &HashSet<BoxId>) -> Option<(u64, Vec<BoxId>, Vec<BoxId>)> {
-        let r = self.recipes.get(&from)?;
+        let r = self.book.recipes.get(&from)?;
         let left = FileId { key: from, path: PathBuf::new(), version: 0 };
         let then = self.disk_for(&left, from_info, 1, r.graph());
         let old = r.graph().shapes(&then, Some(&left));
@@ -221,12 +221,12 @@ impl LayerPanel {
             }
         }
         let print = carried.recipe.fingerprint();
-        if self.recipes.get(&to.key).is_some_and(|own| own.fingerprint() == print) {
+        if self.book.recipes.get(&to.key).is_some_and(|own| own.fingerprint() == print) {
             return Some((print, Vec::new(), Vec::new()));
         }
         let slow = carried.recipe.graph().nodes().iter().filter(|n| n.on && matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.slow()))).map(|n| n.id).collect();
-        self.recipes.insert(to.key, carried.recipe);
-        self.dirty = true;
+        self.book.recipes.insert(to.key, carried.recipe);
+        self.link.dirty = true;
         Some((print, carried.parked, slow))
     }
 
@@ -236,7 +236,7 @@ impl LayerPanel {
     /// the new line looks and its slow boxes, none if nothing was copied.
     pub(crate) fn copy_line(&mut self, from: (u64, usize), to: (u64, usize)) -> Option<(u64, Vec<BoxId>)> {
         let (from_out, to_out) = (self.channel_out(from)?, self.channel_out(to)?);
-        let r = self.recipes.get_mut(&to.0).filter(|r| !r.is_graph())?;
+        let r = self.book.recipes.get_mut(&to.0).filter(|r| !r.is_graph())?;
         let source = r.end_of(&from_out)?.clone();
         if from == to || r.graph().route(&source).rows.is_empty() {
             return None;
@@ -256,7 +256,7 @@ impl LayerPanel {
         let end = r.copy_route(&source, to_out);
         let print = r.graph().fingerprint_of(&end);
         let slow = r.graph().route(&end).rows.iter().filter_map(|row| r.graph().node(row.node)).filter(|n| n.on && matches!(&n.what, What::Box(d) if d.as_filter().is_some_and(|f| f.slow()))).map(|n| n.id).collect();
-        self.dirty = true;
+        self.link.dirty = true;
         Some((print, slow))
     }
 
@@ -265,9 +265,9 @@ impl LayerPanel {
     fn disk_for(&self, file: &FileId, info: &ImageInfo, frames: usize, graph: &Graph) -> OnDisk {
         let mut disk = OnDisk::new();
         disk.tell_like(file, self.channel_keys(file.key), info, frames);
-        disk.tell_also(file, self.seconds.extras(file.key));
-        self.tell_scan(&mut disk, file, self.seconds.extras(file.key));
-        for (f, outs) in self.seconds.told(graph) {
+        disk.tell_also(file, self.book.seconds.extras(file.key));
+        self.tell_scan(&mut disk, file, self.book.seconds.extras(file.key));
+        for (f, outs) in self.book.seconds.told(graph) {
             disk.tell(&f, outs);
         }
         disk
@@ -275,12 +275,12 @@ impl LayerPanel {
 
     /// Whether the file has any filters: a box that is not the file's.
     pub(crate) fn has_filters(&self, file: u64) -> bool {
-        self.recipes.get(&file).is_some_and(|r| r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))))
+        self.book.recipes.get(&file).is_some_and(|r| r.graph().nodes().iter().any(|n| matches!(n.what, What::Box(_))))
     }
 
     /// The file's filters with the file they are on (`name`, and its outputs), as a filters file keeps it.
     pub(crate) fn made_on(&self, file: &FileId, name: &str, info: &ImageInfo, frames: usize) -> Option<MadeOn> {
-        let r = self.recipes.get(&file.key)?;
+        let r = self.book.recipes.get(&file.key)?;
         let disk = self.disk_for(file, info, frames, r.graph());
         MadeOn::of(r, name, &r.graph().shapes(&disk, Some(file)))
     }
@@ -310,23 +310,23 @@ impl LayerPanel {
             old = recipe.graph().shapes(&now, Some(to));
         }
         let carried = recipe.carried(&now, Some(to), &old, parked);
-        self.recipes.insert(to.key, carried.recipe);
+        self.book.recipes.insert(to.key, carried.recipe);
         self.know_channels(to.key, &info.channels);
-        if let Some(r) = self.recipes.get(&to.key) {
-            if self.selection().iter().any(|id| *id != super::ORIGINAL && r.graph().node(BoxId(*id)).is_none()) {
+        if let Some(r) = self.book.recipes.get(&to.key) {
+            if self.pick.selection().iter().any(|id| *id != super::ORIGINAL && r.graph().node(BoxId(*id)).is_none()) {
                 self.deselect();
             }
         }
-        self.canvas.fit(to.key);
-        self.dirty = true;
+        self.pick.canvas.fit(to.key);
+        self.link.dirty = true;
         Ok(carried.parked)
     }
 
     /// A channel's output of its file's box, from the channel's number. The one place a number
     /// becomes a key. None if the file has no recipe, or the channel no key yet: it has no list.
     pub(super) fn channel_out(&self, k: (u64, usize)) -> Option<OutRef> {
-        let key = self.keys.get(&k.0)?.get(k.1)?;
-        Some(OutRef::new(file_box(self.recipes.get(&k.0)?)?, key))
+        let key = self.book.keys.get(&k.0)?.get(k.1)?;
+        Some(OutRef::new(file_box(self.book.recipes.get(&k.0)?)?, key))
     }
 
     /// What a save of a file's channel works on: the file's graph and the end of the list on
@@ -341,7 +341,7 @@ impl LayerPanel {
                 return (a.graph.clone(), out.clone(), keys);
             }
         }
-        if let Some((r, channel)) = self.recipes.get(&k.0).zip(self.channel_out(k)) {
+        if let Some((r, channel)) = self.book.recipes.get(&k.0).zip(self.channel_out(k)) {
             let out = self.end(k).map_or(channel, |(_, end)| end.clone());
             return (Arc::new(r.graph().clone()), out, keys);
         }
@@ -374,7 +374,7 @@ impl LayerPanel {
             let (node, What::Box(def)) = g.node(id).map(|n| (n, &n.what))? else { return None };
             (!def.outputs(&node.v, &vec![Vec::new(); def.inputs().len()]).is_empty()).then(|| OutRef { node: id, output: def.leaves_by(&node.v) })
         };
-        let mut boxes: Vec<BoxId> = self.selection().into_iter().filter(|id| *id != ORIGINAL).map(BoxId).filter(|id| g.node(*id).is_some_and(|n| matches!(n.what, What::Box(_)))).collect();
+        let mut boxes: Vec<BoxId> = self.pick.selection().into_iter().filter(|id| *id != ORIGINAL).map(BoxId).filter(|id| g.node(*id).is_some_and(|n| matches!(n.what, What::Box(_)))).collect();
         boxes.sort_by_key(|id| rows.iter().position(|r| r.node == *id).unwrap_or(usize::MAX));
         let mut choices: Vec<(String, OutRef)> = Vec::new();
         let mut shown = 0;
@@ -396,7 +396,7 @@ impl LayerPanel {
             shown = 0;
         }
         // Two compared: each of the two, and their difference, from a Compare box added to this copy of the graph.
-        let pair = self.second.as_ref().and_then(|_| self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k)).and_then(|s| self.asking(s)).and_then(|a| self.pair_in(&a).map(|p| (p.clone(), a.same_size(&p.0, &p.1))));
+        let pair = self.pick.second.as_ref().and_then(|_| self.source.as_ref().filter(|s| (s.id.0, s.id.1) == k)).and_then(|s| self.asking(s)).and_then(|a| self.pair_in(&a).map(|p| (p.clone(), a.same_size(&p.0, &p.1))));
         // A third and fourth beside them are offered too, before the difference.
         let more = self.source.as_ref().and_then(|s| self.asking(s)).map_or_else(Vec::new, |a| self.more_in(&a));
         let pair_choices = pair.as_ref().map(|((first, second), _)| [first, second].into_iter().chain(&more).map(|o| (name_of(o), o.clone())).collect::<Vec<_>>());
@@ -423,7 +423,7 @@ impl LayerPanel {
 
     /// A file's channel keys in its recipe, in the channels' order.
     pub(super) fn channel_keys(&self, file: u64) -> &[String] {
-        self.keys.get(&file).map_or(&[], |keys| keys.as_slice())
+        self.book.keys.get(&file).map_or(&[], |keys| keys.as_slice())
     }
 
     /// The image after each switched-on row of the list on screen, where it starts first (the
@@ -441,30 +441,30 @@ impl LayerPanel {
 
     /// A file's recipe.
     pub(crate) fn recipe(&self, file: u64) -> Option<&Recipe> {
-        self.recipes.get(&file)
+        self.book.recipes.get(&file)
     }
 
     /// Whether the file's filters are more than lines ([`Recipe::is_graph`]).
     pub(crate) fn is_graph(&self, file: u64) -> bool {
-        self.recipes.get(&file).is_some_and(Recipe::is_graph)
+        self.book.recipes.get(&file).is_some_and(Recipe::is_graph)
     }
 
     /// For a change: the channel's output, with the file's recipe, the channel's key and its
     /// list made if they weren't there. A channel whose name isn't known is keyed by its place.
     pub(super) fn open_list(&mut self, k: (u64, usize)) -> Option<OutRef> {
-        let keys = self.keys.entry(k.0).or_default();
+        let keys = self.book.keys.entry(k.0).or_default();
         if keys.len() <= k.1 {
             let mut names = keys.clone();
             names.resize(k.1 + 1, String::new());
             *keys = channel_keys(&names);
         }
-        let r = self.recipes.entry(k.0).or_insert_with(new_recipe);
+        let r = self.book.recipes.entry(k.0).or_insert_with(new_recipe);
         if file_box(r).is_none() {
             r.edit(|g| g.add(Node::new(What::File(FileSpec::Follow), Vec::new())));
         }
         self.fit(k.0);
         let channel = self.channel_out(k)?;
-        let r = self.recipes.get_mut(&k.0)?;
+        let r = self.book.recipes.get_mut(&k.0)?;
         if r.end_of(&channel).is_none() {
             r.set_end(channel.clone(), channel.clone());
         }
@@ -480,7 +480,7 @@ impl LayerPanel {
     /// recipe: for the image on screen, what the recipe shows when that is not the end of the
     /// channel's own list; otherwise the end of the channel's list. None if there is no list.
     pub(super) fn end(&self, k: (u64, usize)) -> Option<(&Recipe, &OutRef)> {
-        let r = self.recipes.get(&k.0)?;
+        let r = self.book.recipes.get(&k.0)?;
         if let Some(shown) = r.shown().filter(|_| self.on_screen(k)) {
             return Some((r, shown));
         }
@@ -489,7 +489,7 @@ impl LayerPanel {
 
     /// The size of the picture the image shows, as last seen: width, height and pixel size.
     pub(crate) fn picture_size(&self, k: (u64, usize)) -> Option<(usize, usize, Option<f64>)> {
-        self.result_frames.get(&k).copied()
+        self.link.result_frames.get(&k).copied()
     }
 
     /// The box the image's line starts at, if it starts at a box (a Mix) and not at the file's channel.
@@ -601,7 +601,7 @@ impl LayerPanel {
     fn change_list(&mut self, k: (u64, usize), change: impl FnOnce(&mut Recipe, &OutRef, &OutRef)) {
         let Some(channel) = self.open_list(k) else { return };
         let Some(end) = self.end(k).map(|(_, end)| end.clone()) else { return };
-        let Some(r) = self.recipes.get_mut(&k.0) else { return };
+        let Some(r) = self.book.recipes.get_mut(&k.0) else { return };
         change(r, &channel, &end);
     }
 
@@ -640,7 +640,7 @@ impl LayerPanel {
     pub(super) fn add_end(&self, k: (u64, usize)) -> Option<OutRef> {
         let (r, end) = self.end(k)?;
         let g = r.graph();
-        let chosen = match self.selection().as_slice() {
+        let chosen = match self.pick.selection().as_slice() {
             [one] if *one != ORIGINAL => Some(BoxId(*one)).filter(|id| g.node(*id).is_some_and(|n| matches!(n.what, What::Box(_)))),
             _ => None,
         };
@@ -656,7 +656,7 @@ impl LayerPanel {
     pub(crate) fn add_box_on_line(&mut self, k: (u64, usize), def: Arc<dyn BoxDef>, shapes: &[(OutRef, OutputDef, Shape)]) -> Option<(BoxId, Added)> {
         self.open_list(k)?;
         let end = self.add_end(k)?;
-        let r = self.recipes.get_mut(&k.0)?;
+        let r = self.book.recipes.get_mut(&k.0)?;
         let mut feeds = vec![Vec::new(); def.inputs().len()];
         if let Some(input) = takes_in(&def) {
             let shape = r.graph().nearest(&end, input.kind, shapes).and_then(|o| shapes.iter().find(|s| s.0 == o)).map(|s| s.2.clone());
@@ -666,7 +666,7 @@ impl LayerPanel {
         }
         let mut v: Vec<_> = def.params(&feeds).into_iter().map(|d| d.default).collect();
         // A virtual detector starts as the live detector set on the scan by itself.
-        if let Some(set) = self.view_dets.get(&k.0).filter(|s| def.image_of() == Some(DataKind::FourD) && s.len() == v.len()) {
+        if let Some(set) = self.book.view_dets.get(&k.0).filter(|s| def.image_of() == Some(DataKind::FourD) && s.len() == v.len()) {
             v = set.clone();
         }
         let mut node = Node::new(What::Box(def.clone()), v);
@@ -691,7 +691,7 @@ impl LayerPanel {
             What::Box(def) => takes_in(def).map(|i| i.key),
             What::File(_) => None,
         };
-        let Some(r) = self.recipes.get_mut(&k.0) else { return false };
+        let Some(r) = self.book.recipes.get_mut(&k.0) else { return false };
         r.edit(|g| {
             g.add(node);
             if let (Some((from, kind)), Some(input)) = (wire, to) {
@@ -710,8 +710,8 @@ impl LayerPanel {
             self.look_at(k.0, Some(OutRef { node: id, output }));
         }
         self.set_selection(vec![id.0]);
-        self.before = false;
-        self.dirty = true;
+        self.pick.before = false;
+        self.link.dirty = true;
     }
 
     /// Whether the box is a row of the list on screen.
@@ -774,7 +774,7 @@ impl LayerPanel {
 
     /// A filter's box anywhere in the file's graph, as a row.
     pub(crate) fn box_row(&self, file: u64, id: u64) -> Option<Row> {
-        row_at(self.recipes.get(&file)?.graph(), BoxId(id))
+        row_at(self.book.recipes.get(&file)?.graph(), BoxId(id))
     }
 
     /// The boxes of the list on screen, for choosing at a fork which way the list goes.
@@ -788,13 +788,13 @@ impl LayerPanel {
     pub(crate) fn set_box(&mut self, file: u64, id: u64, params: Params) {
         // The live detector of the scan by itself is the window's, not the graph's.
         if self.view_detector().is_some_and(|d| d.0 == file && d.1 == BoxId(id)) {
-            self.view_dets.insert(file, params);
-            self.view_set += 1;
-            self.dirty = true;
+            self.book.view_dets.insert(file, params);
+            self.book.view_set += 1;
+            self.link.dirty = true;
             return;
         }
         let prefer = self.line_boxes(file);
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         let id = BoxId(id);
         if r.graph().node(id).is_none() {
             return;
@@ -811,7 +811,7 @@ impl LayerPanel {
     /// (setting, value) are then put on it. The box leaves by the output its settings choose.
     pub(crate) fn set_box_def(&mut self, file: u64, id: u64, def: Arc<dyn BoxDef>, set: &[(usize, Value)]) {
         let prefer = self.line_boxes(file);
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         let id = BoxId(id);
         if !r.graph().node(id).is_some_and(|n| matches!(n.what, What::Box(_))) {
             return;
@@ -829,12 +829,12 @@ impl LayerPanel {
         if let Some(end) = r.graph().end_through(id, &prefer) {
             leave_by_choice(r, &end, id);
         }
-        self.dirty = true;
+        self.link.dirty = true;
     }
 
     /// Gives a box anywhere in the file's graph a label (`Node::label`).
     pub(crate) fn set_box_label(&mut self, file: u64, id: u64, label: String) {
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         if r.graph().node(BoxId(id)).is_some_and(|n| n.label != label) {
             r.edit(|g| g.set_label(BoxId(id), label));
         }
@@ -842,7 +842,7 @@ impl LayerPanel {
 
     /// Switches a box anywhere in the file's graph on or off.
     pub(crate) fn switch_box(&mut self, file: u64, id: u64, on: bool) {
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         if r.graph().node(BoxId(id)).is_some() {
             r.edit(|g| g.set_on(BoxId(id), on));
         }
@@ -852,7 +852,7 @@ impl LayerPanel {
     /// "With", "Apply to" or "Patches from" that read it goes with it, and each channel's end
     /// settles where its branch now ends. Nothing is done for the file's box.
     pub(crate) fn remove_box(&mut self, file: u64, id: u64) {
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         let g = r.graph();
         if !g.node(BoxId(id)).is_some_and(|n| matches!(n.what, What::Box(_) | What::File(FileSpec::Fixed(_)))) {
             return;
@@ -865,7 +865,7 @@ impl LayerPanel {
 
     /// Puts a box of the file's graph at `pos` on the canvas. Not a change to the filters.
     pub(crate) fn move_box(&mut self, file: u64, id: u64, pos: [f32; 2]) {
-        if let Some(r) = self.recipes.get_mut(&file) {
+        if let Some(r) = self.book.recipes.get_mut(&file) {
             r.arrange(|g| g.set_pos(BoxId(id), pos));
         }
     }
@@ -873,7 +873,7 @@ impl LayerPanel {
     /// Puts boxes of the file's graph at their places together, as a drag of several does. Not a
     /// change to the filters.
     pub(crate) fn move_boxes(&mut self, file: u64, to: &[(u64, [f32; 2])]) {
-        if let Some(r) = self.recipes.get_mut(&file) {
+        if let Some(r) = self.book.recipes.get_mut(&file) {
             r.arrange(|g| to.iter().for_each(|(id, pos)| g.set_pos(BoxId(*id), *pos)));
         }
     }
@@ -881,27 +881,27 @@ impl LayerPanel {
     /// Copies boxes of the file's graph, with the wires between them, for pasting in this file or
     /// another. Nothing is copied from none.
     pub(crate) fn copy_boxes(&mut self, file: u64, ids: &[BoxId]) {
-        let Some(clip) = self.recipes.get(&file).map(|r| r.graph().copy_of(ids)).filter(|c| !c.is_empty()) else { return };
-        self.clip = Some(clip);
+        let Some(clip) = self.book.recipes.get(&file).map(|r| r.graph().copy_of(ids)).filter(|c| !c.is_empty()) else { return };
+        self.pick.clip = Some(clip);
     }
 
     /// Pastes boxes copied ([`Recipe::paste`]) in the file's graph, where each channel's end
     /// settles as it does for any wire made on the canvas. Gives the new boxes.
     pub(crate) fn paste_boxes(&mut self, file: u64, clip: &fsb_engine::graph::Clip, at: [f32; 2]) -> Vec<BoxId> {
-        let keys = self.keys.get(&file).cloned().unwrap_or_default();
-        let Some(r) = self.recipes.get_mut(&file) else { return Vec::new() };
+        let keys = self.book.keys.get(&file).cloned().unwrap_or_default();
+        let Some(r) = self.book.recipes.get_mut(&file) else { return Vec::new() };
         let made = r.paste(clip, at, &keys);
         if !made.is_empty() {
             r.settle_ends();
             r.keep_arranged();
-            self.dirty = true;
+            self.link.dirty = true;
         }
         made
     }
 
     /// Sets how much of a box is drawn on the canvas (`Node::size`). Not a change to the filters.
     pub(crate) fn set_box_size(&mut self, file: u64, id: u64, size: u8) {
-        if let Some(r) = self.recipes.get_mut(&file) {
+        if let Some(r) = self.book.recipes.get_mut(&file) {
             r.arrange(|g| g.set_size(BoxId(id), size));
         }
     }
@@ -909,7 +909,7 @@ impl LayerPanel {
     /// The boxes under a box in its column move down by `by` (up if negative), as one opened out
     /// grows. Not a change to the filters, and not a move by hand.
     pub(crate) fn shift_below(&mut self, file: u64, id: u64, by: f32) {
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         let Some(top) = r.graph().node(BoxId(id)).map(|n| n.pos) else { return };
         let below: Vec<BoxId> = r.graph().nodes().iter().filter(|n| n.id != BoxId(id) && n.pos[1] > top[1] && (n.pos[0] - top[0]).abs() < super::canvas::BOX_W).map(|n| n.id).collect();
         r.arrange(|g| {
@@ -919,40 +919,40 @@ impl LayerPanel {
                 }
             }
         });
-        self.shifted = true;
+        self.pick.shifted = true;
     }
 
     /// Lays the file's boxes out on the canvas ([`Recipe::tidy`]); `size` gives a box's width and
     /// height.
     pub(crate) fn tidy_boxes(&mut self, file: u64, size: &dyn Fn(&Node) -> [f32; 2]) {
-        if let Some(r) = self.recipes.get_mut(&file) {
+        if let Some(r) = self.book.recipes.get_mut(&file) {
             // The window lays boxes out by itself only while none has been placed by hand.
-            self.tidied |= r.arranged();
+            self.pick.tidied |= r.arranged();
             r.tidy(size);
         }
     }
 
     /// The boxes were tidied since this was last asked, after one was placed by hand.
     pub(crate) fn take_tidied(&mut self) -> bool {
-        std::mem::take(&mut self.tidied)
+        std::mem::take(&mut self.pick.tidied)
     }
 
     /// Where every box of the file sits on the canvas, by number: what undo keeps, since a move
     /// is a step.
     pub(crate) fn places(&self, file: u64) -> Vec<(u64, [f32; 2])> {
-        self.recipes.get(&file).map_or_else(Vec::new, |r| r.graph().nodes().iter().map(|n| (n.id.0, n.pos)).collect())
+        self.book.recipes.get(&file).map_or_else(Vec::new, |r| r.graph().nodes().iter().map(|n| (n.id.0, n.pos)).collect())
     }
 
     /// Whether a box has been placed by hand in the file's graph. Until then the window lays the
     /// boxes out itself.
     pub(crate) fn arranged(&self, file: u64) -> bool {
-        self.recipes.get(&file).is_some_and(|r| r.arranged())
+        self.book.recipes.get(&file).is_some_and(|r| r.arranged())
     }
 
 
     /// The canvas is on screen, in the Filters section or in its own window.
     pub(crate) fn graph_on_screen(&self) -> bool {
-        self.window_open && self.source.is_some() || self.graph_in_panel()
+        self.pick.window_open && self.source.is_some() || self.graph_in_panel()
     }
 
     /// The Graph face is the one drawn in the Filters section for the image on screen.
@@ -962,24 +962,24 @@ impl LayerPanel {
 
     /// Ctrl+E: the switch at the top of the Filters section goes to the other side.
     pub(crate) fn toggle_graph_face(&mut self) {
-        self.graph_face = !self.graph_face;
+        self.pick.graph_face = !self.pick.graph_face;
     }
 
     /// The Graph face is the one drawn in the Filters section for a file: the switch says Graph,
     /// or its filters are a graph. With the canvas in a window of its own the section holds the
     /// list.
     pub(crate) fn graph_shown(&self, file: u64) -> bool {
-        !self.window_open && (self.graph_face || self.is_graph(file))
+        !self.pick.window_open && (self.pick.graph_face || self.is_graph(file))
     }
 
     /// The keys of the files whose filters are a graph this session, for the mark on their tiles.
     /// Made again only when a recipe has changed.
     pub(crate) fn graph_files(&self) -> HashSet<u64> {
-        let mut stamps: Vec<(u64, u64)> = self.recipes.iter().map(|(file, r)| (*file, r.stamp())).collect();
+        let mut stamps: Vec<(u64, u64)> = self.book.recipes.iter().map(|(file, r)| (*file, r.stamp())).collect();
         stamps.sort_unstable();
-        let mut cache = self.graph_marks.borrow_mut();
+        let mut cache = self.book.graph_marks.borrow_mut();
         if cache.0 != stamps {
-            cache.1 = self.recipes.iter().filter(|(_, r)| r.is_graph()).map(|(file, _)| *file).collect();
+            cache.1 = self.book.recipes.iter().filter(|(_, r)| r.is_graph()).map(|(file, _)| *file).collect();
             cache.0 = stamps;
         }
         cache.1.clone()
@@ -992,15 +992,15 @@ impl LayerPanel {
     pub(crate) fn look_at(&mut self, file: u64, out: Option<OutRef>) {
         let Some(src) = self.source.as_ref().filter(|s| s.id.0 == file) else { return };
         let k = (file, src.id.1);
-        let (Some(channel), Some(r)) = (self.channel_out(k), self.recipes.get(&file)) else { return };
+        let (Some(channel), Some(r)) = (self.channel_out(k), self.book.recipes.get(&file)) else { return };
         let own = r.end_of(&channel).cloned();
         let prefer = self.line_boxes(file);
         let shown = out.as_ref().map(|o| r.graph().end_from(o, &prefer)).filter(|end| Some(end) != own.as_ref());
-        let Some(r) = self.recipes.get_mut(&file) else { return };
+        let Some(r) = self.book.recipes.get_mut(&file) else { return };
         if r.shown() != shown.as_ref() {
             r.show(shown);
         }
-        self.looked.insert(file, k.1);
+        self.book.looked.insert(file, k.1);
         let Some(out) = out else { return };
         let Some((r, end)) = self.end(k) else { return };
         let route = r.graph().route(end);
@@ -1011,26 +1011,26 @@ impl LayerPanel {
             self.set_selection(vec![super::ORIGINAL]);
             // A box that compares opens on the two side by side.
             if compares {
-                self.opens = Some(ViewMode::SplitImage);
+                self.pick.opens = Some(ViewMode::SplitImage);
             }
         }
     }
 
     /// A channel was picked: the picture is that channel's own end, and nothing is selected.
     pub(crate) fn picked_channel(&mut self, file: u64) {
-        if let Some(r) = self.recipes.get_mut(&file).filter(|r| r.shown().is_some()) {
+        if let Some(r) = self.book.recipes.get_mut(&file).filter(|r| r.shown().is_some()) {
             r.show(None);
         }
-        self.looked.remove(&file);
+        self.book.looked.remove(&file);
         self.deselect();
     }
 
     /// An image has come on screen: what the file's recipe shows goes if it was looked at on
     /// another channel.
     pub(crate) fn arrived_at(&mut self, k: (u64, usize)) {
-        if self.looked.get(&k.0).is_some_and(|c| *c != k.1) {
-            self.looked.remove(&k.0);
-            if let Some(r) = self.recipes.get_mut(&k.0).filter(|r| r.shown().is_some()) {
+        if self.book.looked.get(&k.0).is_some_and(|c| *c != k.1) {
+            self.book.looked.remove(&k.0);
+            if let Some(r) = self.book.recipes.get_mut(&k.0).filter(|r| r.shown().is_some()) {
                 r.show(None);
             }
         }
@@ -1053,13 +1053,13 @@ impl LayerPanel {
     /// the channels the window lists.
     pub(super) fn is_extra(&self, file: u64, o: &OutRef) -> bool {
         let scan = || self.scan_channel(file).and_then(|c| self.channel_keys(file).get(c)) == Some(&o.output);
-        self.recipes.get(&file).and_then(file_box) == Some(o.node) && (self.seconds.extras(file).iter().any(|e| e.0.key == o.output) || scan())
+        self.book.recipes.get(&file).and_then(file_box) == Some(o.node) && (self.book.seconds.extras(file).iter().any(|e| e.0.key == o.output) || scan())
     }
 
     /// What the file gives besides its images, each with its name: the 4D scan and the spectrum
     /// images, listed after the channels.
     pub(crate) fn extra_outputs(&self, file: u64) -> Vec<(String, String)> {
-        self.seconds.extras(file).iter().map(|e| (e.0.key.clone(), e.0.name.clone())).collect()
+        self.book.seconds.extras(file).iter().map(|e| (e.0.key.clone(), e.0.name.clone())).collect()
     }
 
     /// The scan or spectrum image the list on screen starts at, by its key in the file.
@@ -1086,28 +1086,28 @@ impl LayerPanel {
     /// its line, which is the scan or spectrum image by itself until something reads it. Nothing
     /// is added to the file's graph and nothing is selected. Gives whether the picture went.
     pub(crate) fn pick_output(&mut self, k: (u64, usize), key: &str, names: &[String]) -> bool {
-        if !self.seconds.extras(k.0).iter().any(|e| e.0.key == key) {
+        if !self.book.seconds.extras(k.0).iter().any(|e| e.0.key == key) {
             return false;
         }
         self.know_channels(k.0, names);
         if self.open_list(k).is_none() {
             return false;
         }
-        let Some(file) = self.recipes.get(&k.0).and_then(file_box) else { return false };
+        let Some(file) = self.book.recipes.get(&k.0).and_then(file_box) else { return false };
         let out = OutRef::new(file, key);
         // The picture goes to the end of the line from it.
         let prefer = self.line_boxes(k.0);
         let own = self.channel_out(k);
-        let Some(r) = self.recipes.get_mut(&k.0) else { return false };
+        let Some(r) = self.book.recipes.get_mut(&k.0) else { return false };
         let end = r.graph().end_from(&out, &prefer);
         // The channel on screen's own line needs nothing shown in its place.
         let shown = (Some(&end) != own.as_ref().and_then(|c| r.end_of(c))).then_some(end);
         if r.shown() != shown.as_ref() {
             r.show(shown);
         }
-        self.looked.insert(k.0, k.1);
+        self.book.looked.insert(k.0, k.1);
         self.deselect();
-        self.dirty = true;
+        self.link.dirty = true;
         true
     }
 
@@ -1115,25 +1115,25 @@ impl LayerPanel {
     /// Puts back a file's whole recipe, as undo had it. What the picture shows stays unless its
     /// box is gone: it goes to what that box read, and so does the selection.
     pub(crate) fn set_recipe(&mut self, file: u64, mut recipe: Recipe) {
-        let Some(now) = self.recipes.get(&file) else { return };
+        let Some(now) = self.book.recipes.get(&file) else { return };
         recipe.show(survivor(now, &recipe, now.shown().cloned()));
-        let selected = self.selected.filter(|id| *id != super::ORIGINAL).filter(|id| recipe.graph().node(BoxId(*id)).is_none());
+        let selected = self.pick.selected.filter(|id| *id != super::ORIGINAL).filter(|id| recipe.graph().node(BoxId(*id)).is_none());
         let then = selected.and_then(|id| {
             let node = now.graph().node(BoxId(id))?;
             let What::Box(def) = &node.what else { return None };
             let first = def.outputs(&node.v, &[]).first()?.key.clone();
             survivor(now, &recipe, Some(OutRef { node: BoxId(id), output: first }))
         });
-        let gone = self.selection().iter().any(|id| *id != super::ORIGINAL && recipe.graph().node(BoxId(*id)).is_none());
-        self.recipes.insert(file, recipe);
+        let gone = self.pick.selection().iter().any(|id| *id != super::ORIGINAL && recipe.graph().node(BoxId(*id)).is_none());
+        self.book.recipes.insert(file, recipe);
         if gone {
             match then {
-                Some(o) if self.recipes[&file].graph().node(o.node).is_some_and(|n| matches!(n.what, What::Box(_))) => self.set_selection(vec![o.node.0]),
+                Some(o) if self.book.recipes[&file].graph().node(o.node).is_some_and(|n| matches!(n.what, What::Box(_))) => self.set_selection(vec![o.node.0]),
                 Some(_) => self.set_selection(vec![super::ORIGINAL]),
                 None => self.deselect(),
             }
         }
-        self.dirty = true;
+        self.link.dirty = true;
     }
 
     /// Removes every row of a channel's list. Only the scripted checks do, so far.
