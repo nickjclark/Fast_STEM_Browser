@@ -15,7 +15,9 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use crate::picture::compare::{Compare, Probe, Shows, ViewMode, Which, probe_for_level};
 use crate::{Args, picture::view};
 
+pub(crate) mod around;
 mod canvas;
+pub(crate) mod glue;
 pub(crate) mod asking;
 pub(crate) mod follow;
 mod box_run;
@@ -308,6 +310,8 @@ pub struct LayerPanel {
     pub(crate) opens: Option<ViewMode>,
     /// Filters > Keep filters when changing image.
     pub follow: follow::Follow,
+    /// What the panel asks of the rest of the window, done by `glue.rs` after each call.
+    pub(crate) events: Vec<around::Event>,
 }
 
 impl LayerPanel {
@@ -332,6 +336,7 @@ impl LayerPanel {
             extras: Default::default(),
             opens: None,
             follow: follow::Follow::new(),
+            events: Vec::new(),
             graph_face: args.graph,
             window_open: false,
             window_embedded: false,

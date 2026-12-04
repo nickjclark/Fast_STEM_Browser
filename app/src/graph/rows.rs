@@ -16,7 +16,8 @@ use super::box_settings::PlainBox;
 use super::{ORIGINAL, Show, Touched, draw_eye};
 use crate::column::{Dir, triangle};
 use crate::routing::click_row;
-use crate::App;
+use super::around::Around;
+use super::LayerPanel;
 
 const ROW: f32 = 30.0;
 /// Where a row's name starts, after the grip, the eye and the fold arrow.
@@ -64,26 +65,26 @@ fn run_text(queued: bool, stage: Option<&str>, fraction: f32, took: std::time::D
     t
 }
 
-impl App {
-    pub(super) fn layer_rows(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
-        let p = self.pal;
-        let ids: Vec<u64> = self.layers.rows(k).iter().rev().map(|l| l.id).collect();
+impl LayerPanel {
+    pub(super) fn layer_rows(&mut self, env: &Around, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
+        let p = env.pal;
+        let ids: Vec<u64> = self.rows(k).iter().rev().map(|l| l.id).collect();
         ui.spacing_mut().item_spacing.y = 2.0;
         if ids.is_empty() {
-            self.original_row(ui, k, info);
+            self.original_row(env, ui, k, info);
             return;
         }
-        let selection = self.layers.selection();
+        let selection = self.selection();
         let mut rows: Vec<Rect> = Vec::with_capacity(ids.len());
         let (mut toggled, mut deleted, mut chosen, mut folded) = (None, None, None, None);
         for (d, id) in ids.iter().enumerate() {
-            let Some(l) = self.layers.row(k, *id) else { continue };
+            let Some(l) = self.row(k, *id) else { continue };
             let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click_and_drag());
             rows.push(rect);
-            self.layers.note_rect(format_args!("row{d}"), rect);
+            self.note_rect(format_args!("row{d}"), rect);
             let selected = selection.contains(id);
             let painter = ui.painter();
-            if self.layers.drag_row == Some(*id) {
+            if self.drag_row == Some(*id) {
                 painter.rect_filled(rect, 4.0, p.hover);
             } else if selected {
                 painter.rect_filled(rect, 4.0, p.accent_bg);
@@ -102,16 +103,16 @@ impl App {
             if eye_r.clicked() {
                 toggled = Some((*id, !l.on));
             }
-            self.layers.note_rect(format_args!("eye{d}"), eye);
+            self.note_rect(format_args!("eye{d}"), eye);
             // Open or close its settings, without selecting it.
-            let open = self.layers.is_open(k.0, *id);
+            let open = self.is_open(k.0, *id);
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
             let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
             triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
             if fold_r.clicked() {
                 folded = Some(*id);
             }
-            self.layers.note_rect(format_args!("fold{d}"), fold);
+            self.note_rect(format_args!("fold{d}"), fold);
             // Delete.
             let del = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), egui::vec2(20.0, 20.0));
             let del_r = ui.interact(del, ui.scope_id().with(("del", *id)), Sense::click()).on_hover_text("Delete");
@@ -122,41 +123,41 @@ impl App {
             if del_r.clicked() {
                 deleted = Some(*id);
             }
-            self.layers.note_rect(format_args!("del{d}"), del);
+            self.note_rect(format_args!("del{d}"), del);
             // A slow layer's Run or Stop, and its progress.
             let mut right = del.left() - 3.0;
             if l.filter.slow() {
-                let status = self.layers.engine.run_status(BoxId(*id));
+                let status = self.engine.run_status(BoxId(*id));
                 let running = status.is_some_and(|x| x.running && x.current);
                 let b = Rect::from_min_max(Pos2::new(right - 40.0, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
                 let button = egui::Button::new(RichText::new(if running { "Stop" } else { "Run" }).size(11.0));
                 if ui.put(b, button).clicked() {
                     if running {
-                        self.layers.engine.stop_run(BoxId(*id));
+                        self.engine.stop_run(BoxId(*id));
                     } else {
-                        self.layers.slow_issued.remove(&BoxId(*id));
-                        self.layers.slow_want.insert(BoxId(*id));
+                        self.slow_issued.remove(&BoxId(*id));
+                        self.slow_want.insert(BoxId(*id));
                     }
                 }
                 right = b.left() - 3.0;
                 // On a series: the whole run, beside Run (Run is this frame).
-                let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
+                let frames = env.shown.map_or(1, |s| s.nframes);
                 if frames > 1 {
-                    let whole_key = self.layers.whole_key(k);
-                    let whole = whole_key.is_some() && self.layers.whole == whole_key;
-                    let going = whole && self.layers.video.status().is_some_and(|x| !x.finished);
-                    let text = if !whole { format!("All {frames}") } else if self.layers.video.is_paused() { "Resume".to_string() } else { "Pause".to_string() };
+                    let whole_key = self.whole_key(k);
+                    let whole = whole_key.is_some() && self.whole == whole_key;
+                    let going = whole && self.video.status().is_some_and(|x| !x.finished);
+                    let text = if !whole { format!("All {frames}") } else if self.video.is_paused() { "Resume".to_string() } else { "Pause".to_string() };
                     if !whole || going {
                         let w = if whole { 52.0 } else { 46.0 };
                         let b = Rect::from_min_max(Pos2::new(right - w, rect.center().y - 10.0), Pos2::new(right, rect.center().y + 10.0));
                         if ui.put(b, egui::Button::new(RichText::new(text).size(11.0))).clicked() {
                             if !whole {
-                                self.layers.engine.stop_run(BoxId(*id));
-                                self.layers.whole = whole_key;
-                                self.layers.dirty = true;
+                                self.engine.stop_run(BoxId(*id));
+                                self.whole = whole_key;
+                                self.dirty = true;
                             } else {
-                                let paused = self.layers.video.is_paused();
-                                self.layers.video.set_paused(!paused);
+                                let paused = self.video.is_paused();
+                                self.video.set_paused(!paused);
                             }
                         }
                         right = b.left() - 3.0;
@@ -165,7 +166,7 @@ impl App {
                 if running {
                     // Moving while it runs: it redrew only when the mouse moved.
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-                    let fraction = self.layers.engine.run_detail(BoxId(*id)).map_or(0.0, |x| x.1);
+                    let fraction = self.engine.run_detail(BoxId(*id)).map_or(0.0, |x| x.1);
                     let y = rect.bottom() - 1.0;
                     ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(2.0, p.line2));
                     ui.painter().line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.left() + rect.width() * fraction, y)], Stroke::new(2.0, p.accent));
@@ -177,19 +178,19 @@ impl App {
             let name = clip.layout_no_wrap(l.filter.name().to_string(), egui::FontId::proportional(12.5), if l.on { p.text } else { p.text3 });
             let name_w = name.size().x;
             clip.galley(Pos2::new(x, rect.center().y - name.size().y / 2.0), name, p.text);
-            let has_run = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some();
-            let arrival = self.layers.follow.row_note(l.id, l.on, l.filter.slow(), has_run, self.layers.slow_want.contains(&BoxId(*id)));
-            let running = l.filter.slow().then(|| self.layers.engine.run_stage(BoxId(*id))).flatten();
-            let queued = l.filter.slow() && self.layers.engine.run_status(BoxId(*id)).is_some_and(|x| x.queued);
-            let (sub, col) = match (self.layers.errors.get(id), arrival, running) {
+            let has_run = l.filter.slow() && self.engine.run_status(BoxId(*id)).is_some();
+            let arrival = self.follow.row_note(l.id, l.on, l.filter.slow(), has_run, self.slow_want.contains(&BoxId(*id)));
+            let running = l.filter.slow().then(|| self.engine.run_stage(BoxId(*id))).flatten();
+            let queued = l.filter.slow() && self.engine.run_status(BoxId(*id)).is_some_and(|x| x.queued);
+            let (sub, col) = match (self.errors.get(id), arrival, running) {
                 (Some(e), _, _) => (e.clone(), p.warn),
                 (None, Some(t), _) => (t.to_string(), p.warn),
                 (None, None, Some((stage, f, took))) => (run_text(queued, stage.as_deref(), f, took), p.text2),
                 (None, None, None) => {
-                    let mut text = l.filter.summary(&l.params, &self.layers.layer_input(k, *id, info));
+                    let mut text = l.filter.summary(&l.params, &self.layer_input(k, *id, info));
                     // Blend's With, Mask's Apply to, Patch-PCA's Patches from: the filter read.
                     if let Some(w) = &l.with {
-                        if let Some((name, _)) = self.layers.with_choices(k, *id).into_iter().find(|c| &c.1 == w) {
+                        if let Some((name, _)) = self.with_choices(k, *id).into_iter().find(|c| &c.1 == w) {
                             let name = name.trim_start_matches("After ").trim_end_matches(" (this filter's input)");
                             text = if text.is_empty() { name.to_string() } else { format!("{text} · {name}") };
                         }
@@ -203,17 +204,17 @@ impl App {
                 chosen = Some((*id, m.command || m.ctrl, m.shift));
             }
             if row.drag_started() {
-                self.layers.drag_row = Some(*id);
+                self.drag_row = Some(*id);
             }
             if open {
-                if let Some(area) = self.open_row(ui, k.0, *id, 12) {
-                    self.layers.open_areas.push(area);
+                if let Some(area) = self.open_row(env, ui, k.0, *id, 12) {
+                    self.open_areas.push(area);
                 }
             }
         }
-        self.original_row(ui, k, info);
+        self.original_row(env, ui, k, info);
         // Dragging a row: show where it would land, and move it on release.
-        if let Some(id) = self.layers.drag_row {
+        if let Some(id) = self.drag_row {
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 let slot = rows.iter().position(|r| pos.y < r.center().y).unwrap_or(rows.len());
                 let y = if slot < rows.len() { rows[slot].top() - 1.0 } else { rows[rows.len() - 1].bottom() + 1.0 };
@@ -224,41 +225,41 @@ impl App {
                     let cur = ids.iter().position(|x| *x == id).unwrap_or(0);
                     let to_disp = if slot > cur { slot - 1 } else { slot };
                     if to_disp != cur {
-                        self.layers.move_row(k, id, n - 1 - to_disp);
-                        self.layers.dirty = true;
+                        self.move_row(k, id, n - 1 - to_disp);
+                        self.dirty = true;
                     }
-                    self.layers.drag_row = None;
+                    self.drag_row = None;
                 }
             }
             if !ui.input(|i| i.pointer.any_down()) {
-                self.layers.drag_row = None;
+                self.drag_row = None;
             }
         }
         if let Some((id, on)) = toggled {
-            self.layers.switch_row(k, id, on);
-            self.layers.dirty = true;
+            self.switch_row(k, id, on);
+            self.dirty = true;
         }
         if let Some(id) = folded {
-            let now = self.layers.is_open(k.0, id);
-            self.layers.set_open(k.0, id, !now);
+            let now = self.is_open(k.0, id);
+            self.set_open(k.0, id, !now);
         }
         if let Some(id) = deleted {
-            self.layers.unpick_node(id);
-            self.layers.remove_row(k, id);
-            let left: Vec<u64> = self.layers.selection().into_iter().filter(|x| *x != id).collect();
-            self.layers.set_selection(left);
-            self.layers.dirty = true;
+            self.unpick_node(id);
+            self.remove_row(k, id);
+            let left: Vec<u64> = self.selection().into_iter().filter(|x| *x != id).collect();
+            self.set_selection(left);
+            self.dirty = true;
         } else if let Some((id, ctrl, shift)) = chosen {
-            if ctrl && !shift && self.layers.has_selection() {
+            if ctrl && !shift && self.has_selection() {
                 // The second of two compared, as on the canvas.
-                if let Some(out) = self.layers.row_output(id) {
-                    self.layers.pick_second(out);
+                if let Some(out) = self.row_output(id) {
+                    self.pick_second(out);
                 }
             } else {
-                let (s, anchor) = click_row(&self.layers.selection(), self.layers.anchor, id, ctrl, shift, &ids);
-                self.layers.unpick();
-                self.layers.select_clicked(s);
-                self.layers.anchor = anchor;
+                let (s, anchor) = click_row(&self.selection(), self.anchor, id, ctrl, shift, &ids);
+                self.unpick();
+                self.select_clicked(s);
+                self.anchor = anchor;
             }
         }
     }
@@ -267,14 +268,14 @@ impl App {
     /// can't be switched off, moved or deleted. Selecting it shows the image as it is in the file.
     /// For a line that starts at a box (a Mix) it is that box: its name and summary, its fold
     /// arrow, and its settings under it when open; selecting it shows the box's result.
-    fn original_row(&mut self, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
-        let p = self.pal;
-        let start = self.layers.line_start(k).and_then(|id| Some((id, self.start_name(k.0, id)?)));
+    fn original_row(&mut self, env: &Around, ui: &mut egui::Ui, k: (u64, usize), info: &ImageInfo) {
+        let p = env.pal;
+        let start = self.line_start(k).and_then(|id| Some((id, self.start_name(k.0, id)?)));
         // A line that starts at the file's scan or a spectrum image is named by it.
-        let output = self.layers.start_output_name(k);
+        let output = self.start_output_name(k);
         let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
-        self.layers.note_rect("original", rect);
-        let selected = self.layers.original_selected();
+        self.note_rect("original", rect);
+        let selected = self.original_selected();
         let painter = ui.painter();
         if selected {
             painter.rect_filled(rect, 4.0, p.accent_bg);
@@ -302,32 +303,32 @@ impl App {
         // A box's row folds out to its settings.
         let mut folded = None;
         if let Some((id, _)) = &start {
-            let open = self.layers.is_open(k.0, *id);
+            let open = self.is_open(k.0, *id);
             let fold = Rect::from_center_size(Pos2::new(rect.left() + 47.0, rect.center().y), egui::vec2(14.0, 22.0));
             let fold_r = ui.interact(fold, ui.scope_id().with(("fold", *id)), Sense::click());
             triangle(ui.painter(), fold.center(), if open { Dir::Down } else { Dir::Right }, 3.5, if fold_r.hovered() { p.text } else { p.text2 });
-            self.layers.note_rect("fold_original", fold);
+            self.note_rect("fold_original", fold);
             if fold_r.clicked() {
                 folded = Some((*id, open));
             }
         }
         if let Some((id, open)) = folded {
-            self.layers.set_open(k.0, id, !open);
+            self.set_open(k.0, id, !open);
         }
-        if let Some((id, _)) = start.as_ref().filter(|s| self.layers.is_open(k.0, s.0)) {
-            if let Some(area) = self.open_row(ui, k.0, *id, 12) {
-                self.layers.open_areas.push(area);
+        if let Some((id, _)) = start.as_ref().filter(|s| self.is_open(k.0, s.0)) {
+            if let Some(area) = self.open_row(env, ui, k.0, *id, 12) {
+                self.open_areas.push(area);
             }
         }
         if row.clicked() && folded.is_none() {
-            if ui.input(|i| i.modifiers.command) && self.layers.has_selection() && !selected {
-                if let Some(out) = self.layers.row_output(ORIGINAL) {
-                    self.layers.pick_second(out);
+            if ui.input(|i| i.modifiers.command) && self.has_selection() && !selected {
+                if let Some(out) = self.row_output(ORIGINAL) {
+                    self.pick_second(out);
                 }
             } else {
                 let now = if selected { Vec::new() } else { vec![ORIGINAL] };
-                self.layers.unpick();
-                self.layers.set_selection(now);
+                self.unpick();
+                self.set_selection(now);
             }
         }
     }
@@ -335,14 +336,14 @@ impl App {
     /// What the start of the list on screen is called: the box the line starts at, the scan or
     /// spectrum image it starts at, or the file's own image.
     pub(crate) fn original_label(&self) -> String {
-        let Some(k) = self.layers.source.as_ref().map(|s| (s.id.0, s.id.1)) else { return "Original".to_string() };
-        let boxed = self.layers.line_start(k).and_then(|id| self.start_name(k.0, id));
-        boxed.or_else(|| self.layers.start_output_name(k)).unwrap_or_else(|| "Original".to_string())
+        let Some(k) = self.source.as_ref().map(|s| (s.id.0, s.id.1)) else { return "Original".to_string() };
+        let boxed = self.line_start(k).and_then(|id| self.start_name(k.0, id));
+        boxed.or_else(|| self.start_output_name(k)).unwrap_or_else(|| "Original".to_string())
     }
 
     /// The name of the box a line starts at.
     fn start_name(&self, file: u64, id: u64) -> Option<String> {
-        match &self.layers.recipe(file)?.graph().node(BoxId(id))?.what {
+        match &self.recipe(file)?.graph().node(BoxId(id))?.what {
             fsb_engine::graph::What::Box(def) => Some(def.name().to_string()),
             fsb_engine::graph::What::File(_) => None,
         }
@@ -350,7 +351,7 @@ impl App {
 
     /// What the box a line starts at is set to, in a few words.
     fn start_summary(&self, file: u64, id: u64) -> String {
-        let Some(a) = self.layers.source.clone().and_then(|s| self.layers.asking(&s)) else { return String::new() };
+        let Some(a) = self.source.clone().and_then(|s| self.asking(&s)) else { return String::new() };
         self.box_summary(file, BoxId(id), &a.shapes())
     }
 
@@ -358,31 +359,33 @@ impl App {
     /// the settings bar, otherwise all of them. `left` is the space before them. Changing them
     /// changes that filter only: the selection and the views stay as they are. Gives the area
     /// they take, as the drawing's own coordinates have it.
-    pub(super) fn open_row(&mut self, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
-        let Some(mut o) = self.layers.box_at(file, id) else { return self.open_plain_row(ui, file, id, left) };
+    pub(super) fn open_row(&mut self, env: &Around, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
+        let Some(mut o) = self.box_at(file, id) else { return self.open_plain_row(env, ui, file, id, left) };
         let show = if o.has_more() { Show::Main } else { Show::All };
         let on_box = ui.ctx().layer_transform_to_global(ui.layer_id()).is_some();
-        let label = edit_label(o.filter.as_ref(), &o.vals, &o.info).filter(|_| self.layers.solo() != Some(id));
+        let label = edit_label(o.filter.as_ref(), &o.vals, &o.info).filter(|_| self.solo() != Some(id));
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
             if let Some(label) = label {
-                let on = self.layers.edit == Some(id);
+                let on = self.edit == Some(id);
                 let b = ui.selectable_label(on, label);
-                self.layers.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
+                self.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
-                    self.layers.set_edit(if on { None } else { Some(id) });
+                    self.set_edit(if on { None } else { Some(id) });
                 }
             }
-            let mut t = self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show);
+            let mut t = self.layer_controls(env, ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, show);
             if let Some(buttons) = super::filter_ui::of(o.filter.as_ref()).and_then(|x| x.buttons) {
-                buttons(self, ui, &o);
+                if let Some(e) = buttons(env, ui, &o) {
+                    self.tell(e);
+                }
             }
             // A box on the canvas has no row to hold Run: its settings do.
             if on_box && show == Show::Main && o.filter.slow() {
-                let frames = self.shown.as_ref().map_or(1, |s| s.nframes);
-                let frame = self.pic.frame.min(frames.saturating_sub(1));
-                let runs = self.layers.on_list(o.k, BoxId(id));
-                let pal = self.pal;
-                t |= self.layers.slow_controls(ui, &pal, frames, frame, o.k, id, &o.filter.name().to_string(), &mut o.vals, true, runs);
+                let frames = env.shown.map_or(1, |s| s.nframes);
+                let frame = env.frame.min(frames.saturating_sub(1));
+                let runs = self.on_list(o.k, BoxId(id));
+                let pal = env.pal;
+                t |= self.slow_controls(ui, &pal, frames, frame, o.k, id, &o.filter.name().to_string(), &mut o.vals, true, runs);
             }
             t
         });
@@ -392,61 +395,58 @@ impl App {
 
     /// A box that is not a filter, opened out: its settings, a line for each wire that has settings,
     /// and for a box that saves the ending of its file's name.
-    fn open_plain_row(&mut self, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
-        let PlainBox { def, mut vals, feeds } = self.layers.plain_box(file, id)?;
-        let p = self.pal;
-        let label = def.edit_label().filter(|_| self.layers.solo() != Some(id));
+    fn open_plain_row(&mut self, env: &Around, ui: &mut egui::Ui, file: u64, id: u64, left: i8) -> Option<Rect> {
+        let PlainBox { def, mut vals, feeds } = self.plain_box(file, id)?;
+        let p = env.pal;
+        let label = def.edit_label().filter(|_| self.solo() != Some(id));
         let inner = egui::Frame::NONE.inner_margin(egui::Margin { left, right: 2, top: 2, bottom: 4 }).show(ui, |ui| {
             if let Some(label) = label {
-                let on = self.layers.edit == Some(id);
+                let on = self.edit == Some(id);
                 let b = ui.selectable_label(on, label);
-                self.layers.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
+                self.note_rect(format_args!("edit{id}"), ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(b.rect, |t| t * b.rect));
                 if b.clicked() {
-                    self.layers.set_edit(if on { None } else { Some(id) });
+                    self.set_edit(if on { None } else { Some(id) });
                 }
             }
-            self.layers.box_controls(ui, &p, file, id, &def, &feeds, &mut vals)
+            self.box_controls(ui, &p, file, id, &def, &feeds, &mut vals)
         });
         Some(inner.response.rect)
     }
 
     /// The selected layer, with what drawing its settings needs.
     pub(crate) fn open_layer(&self) -> Option<OpenLayer> {
-        self.layer_at(self.layers.in_hand()?)
+        self.layer_at(self.in_hand()?)
     }
 
     /// Layer `id` of the image the panel works on, with what drawing its settings needs.
     pub(crate) fn layer_at(&self, id: u64) -> Option<OpenLayer> {
         // Its own input's size and pixel size: a crop, bin or rotate below it changes them.
-        self.layers.box_at(self.layers.source.as_ref()?.id.0, id)
+        self.box_at(self.source.as_ref()?.id.0, id)
     }
 
     /// The selected layer has a plot, measurements or tools of its own, so the settings bar shows.
     pub(crate) fn settings_bar_wanted(&self) -> bool {
-        self.open_layer().is_some_and(|o| o.has_more()) || self.layers.bar_box().is_some()
+        self.open_layer().is_some_and(|o| o.has_more()) || self.bar_box().is_some()
     }
 
     /// The settings bar under the main view: the selected layer's settings other than its main
     /// ones, its plot and explanation, side by side.
-    pub(crate) fn settings_bar(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn settings_bar(&mut self, env: &Around, ui: &mut egui::Ui) {
         // A box that is not a filter draws its own bar: the virtual detector's choice, or its settings.
-        if let Some((file, id)) = self.layers.bar_box() {
-            if self.layers.bar_is_detector(file, id) {
-                return self.detector_bar(ui, file, id);
-            }
-            let p = self.pal;
-            egui::ScrollArea::vertical().id_salt("box bar").auto_shrink([false, false]).show(ui, |ui| self.layers.bar_controls(ui, &p, file, id.0));
+        if let Some((file, id)) = self.bar_box() {
+            let p = env.pal;
+            egui::ScrollArea::vertical().id_salt("box bar").auto_shrink([false, false]).show(ui, |ui| self.bar_controls(ui, &p, file, id.0));
             return;
         }
         let Some(mut o) = self.open_layer() else { return };
-        let p = self.pal;
+        let p = env.pal;
         let out = egui::ScrollArea::vertical().id_salt("settings bar").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(RichText::new(o.filter.name()).size(12.5).strong().color(p.text));
             ui.add_space(4.0);
             // After a run, the components first: what is tuned most then.
-            let mut t = self.component_row(ui, &mut o).unwrap_or_default();
-            t |= self.layer_controls(ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Bar);
-            t |= self.layer_tool_extras(ui, &mut o);
+            let mut t = self.component_row(env, ui, &mut o).unwrap_or_default();
+            t |= self.layer_controls(env, ui, o.k, &o.info, o.id, &o.filter, &o.defs, &mut o.vals, Show::Bar);
+            t |= self.layer_tool_extras(env, ui, &mut o);
             t
         });
         self.apply_settings(&o, out.inner);
@@ -454,17 +454,17 @@ impl App {
 
     /// Keep settings changed in the row or the bar.
     pub(crate) fn apply_settings(&mut self, o: &OpenLayer, t: Touched) {
-        if t.changed && self.layers.box_row(o.k.0, o.id).is_some() {
+        if t.changed && self.box_row(o.k.0, o.id).is_some() {
             // A box on the list on screen is changed through the list; any other where it is.
-            if self.layers.on_list(o.k, BoxId(o.id)) {
-                self.layers.set_params(o.k, o.id, o.vals.clone());
+            if self.on_list(o.k, BoxId(o.id)) {
+                self.set_params(o.k, o.id, o.vals.clone());
             } else {
-                self.layers.set_box(o.k.0, o.id, o.vals.clone());
+                self.set_box(o.k.0, o.id, o.vals.clone());
             }
-            self.layers.dirty = true;
+            self.dirty = true;
         }
-        self.layers.dragging_slider |= t.dragging;
-        self.layers.released |= t.released;
+        self.dragging_slider |= t.dragging;
+        self.released |= t.released;
     }
 }
 

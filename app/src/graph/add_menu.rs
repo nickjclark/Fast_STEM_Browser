@@ -10,7 +10,8 @@ use fsb_engine::graph::{BoxDef, DataKind, Feed, Node, OutRef, OutputDef, Shape, 
 use super::canvas::{AddMenu, pos_for_input};
 use super::recipes::takes_in;
 use super::{add_label, filter_ui};
-use crate::App;
+use super::around::{Around, Event};
+use super::LayerPanel;
 
 type Shapes = [(OutRef, OutputDef, Shape)];
 
@@ -82,34 +83,34 @@ fn contents(ui: &mut egui::Ui, search: &mut String, fresh: &mut bool, entries: &
     chosen
 }
 
-impl App {
+impl LayerPanel {
     /// Every box with whether the menu lets it be chosen ([`offered`]). Without a wire, only the
     /// boxes that take something the line of the selected box (or of the list on screen) has an
     /// output of.
     pub(super) fn menu_entries(&self, shapes: &Shapes, from: Option<&OutRef>, on_line: bool) -> Vec<Entry> {
-        let image = self.layers.source.as_ref().map(|s| Shape::Image { info: s.info.clone(), frames: 1, values: Values::counts() });
+        let image = self.source.as_ref().map(|s| Shape::Image { info: s.info.clone(), frames: 1, values: Values::counts() });
         let wire = from.map(|o| shapes.iter().find(|s| s.0 == *o).map(|s| &s.2));
-        let line = self.layers.source.as_ref().filter(|_| on_line).and_then(|s| {
+        let line = self.source.as_ref().filter(|_| on_line).and_then(|s| {
             let k = (s.id.0, s.id.1);
-            Some((self.layers.recipes.get(&k.0)?.graph(), self.layers.add_end(k)?))
+            Some((self.recipes.get(&k.0)?.graph(), self.add_end(k)?))
         });
         let reach = |kind: DataKind| match &line {
             Some((g, end)) => g.nearest(end, kind, shapes).is_some(),
             None => shapes.iter().any(|s| s.1.kind == kind),
         };
-        offered(&self.layers.boxes.defs, wire, image.as_ref(), &reach)
+        offered(&self.boxes.defs, wire, image.as_ref(), &reach)
     }
 
     /// The menu opened by the strip's Add button. The box chosen goes at the end of the
     /// selected box's line.
-    pub(super) fn strip_menu(&mut self, add: &egui::Response, shapes: &Shapes) {
+    pub(super) fn strip_menu(&mut self, env: &Around, add: &egui::Response, shapes: &Shapes) {
         let entries = self.menu_entries(shapes, None, true);
-        let mut menu = self.layers.canvas.take_strip();
+        let mut menu = self.canvas.take_strip();
         let (mut chosen, mut file) = (None, false);
         egui::Popup::menu(add).show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries, &mut file));
-        self.layers.canvas.put_strip(menu);
+        self.canvas.put_strip(menu);
         if file {
-            self.layers.add_file_from_dialog(&self.ctx, None);
+            self.add_file_from_dialog(&env.ctx, None);
         }
         if let Some(d) = chosen {
             self.add_from_menu(d);
@@ -118,8 +119,8 @@ impl App {
 
     /// The menu opened on the canvas, drawn while it is open. The box chosen arrives where it
     /// was asked for, wired from the output a wire was let go from.
-    pub(super) fn canvas_menu(&mut self, ui: &egui::Ui, k: (u64, usize), shapes: &Shapes) {
-        let Some(mut menu) = self.layers.canvas.take_menu() else { return };
+    pub(super) fn canvas_menu(&mut self, env: &Around, ui: &egui::Ui, k: (u64, usize), shapes: &Shapes) {
+        let Some(mut menu) = self.canvas.take_menu() else { return };
         let entries = self.menu_entries(shapes, menu.from.as_ref().map(|f| &f.0), false);
         let (mut open, mut chosen, mut file) = (true, None, false);
         egui::Popup::new(ui.scope_id().with("canvas add menu"), ui.ctx().clone(), egui::PopupAnchor::Position(menu.screen), ui.layer_id())
@@ -128,12 +129,12 @@ impl App {
             .open_bool(&mut open)
             .show(|ui| chosen = contents(ui, &mut menu.search, &mut menu.fresh, &entries, &mut file));
         if file {
-            self.layers.add_file_from_dialog(&self.ctx, Some(menu.at));
+            self.add_file_from_dialog(&env.ctx, Some(menu.at));
             return;
         }
         match chosen {
             Some(d) => self.add_at(k, shapes, d, &menu),
-            None if open => self.layers.canvas.put_menu(menu),
+            None if open => self.canvas.put_menu(menu),
             None => {}
         }
     }
@@ -142,7 +143,7 @@ impl App {
     /// opens that view, as in the Filters menu; any other goes at the end of the line.
     fn add_from_menu(&mut self, d: Arc<dyn BoxDef>) {
         match open_view_of(&d) {
-            Some(open) => open(self),
+            Some(id) => self.tell(Event::OpenView(id)),
             None => drop(self.add_box(d)),
         }
     }
@@ -161,9 +162,9 @@ impl App {
         node.pos = if menu.from.is_some() { pos_for_input(menu.at) } else { menu.at };
         node.size = size_added(&d);
         let id = node.id;
-        if self.layers.add_box_at(k, node, menu.from.clone()) && d.as_filter().is_some_and(|f| f.slow()) && self.layers.on_list(k, id) {
+        if self.add_box_at(k, node, menu.from.clone()) && d.as_filter().is_some_and(|f| f.slow()) && self.on_list(k, id) {
             // One click gives a fully automatic result, on the current frame.
-            self.layers.slow_want.insert(id);
+            self.slow_want.insert(id);
         }
     }
 }
@@ -208,9 +209,9 @@ fn size_added(d: &Arc<dyn BoxDef>) -> u8 {
 }
 
 /// The view a filter is added from, if it is one that is.
-fn open_view_of(d: &Arc<dyn BoxDef>) -> Option<fn(&mut App)> {
+fn open_view_of(d: &Arc<dyn BoxDef>) -> Option<&'static str> {
     let f = d.as_filter().filter(|f| f.added_from_view())?;
-    filter_ui::of(f.as_ref()).and_then(|x| x.open_view)
+    filter_ui::of(f.as_ref()).filter(|x| x.open_view.is_some()).map(|x| x.id)
 }
 
 #[cfg(test)]

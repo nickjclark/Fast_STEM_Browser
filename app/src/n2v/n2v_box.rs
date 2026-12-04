@@ -51,12 +51,12 @@ impl Boxes {
     fn busy(&self, id: u64) -> bool {
         self.jobs.iter().any(|j| j.id == id)
     }
-    /// Asks for a model file for the box `id` of `file`, as Load model… does (the canvas's Find file…).
-    pub(crate) fn ask_for_file(&mut self, file: u64, id: u64) {
-        self.ask = Some((Ask::Load, file, id));
+    /// A button was pressed on the box `id` of `file`.
+    pub(crate) fn asked(&mut self, a: Ask, file: u64, id: u64) {
+        self.ask = Some((a, file, id));
     }
-    /// Under the settings of a Noise2Void row or box.
-    pub(crate) fn rows(&mut self, ui: &mut egui::Ui, o: &OpenLayer, p: Pal) {
+    /// Under the settings of a Noise2Void row or box: what was pressed, if anything.
+    pub(crate) fn rows(&self, ui: &mut egui::Ui, o: &OpenLayer, p: Pal) -> Option<Ask> {
         let (has, busy) = (o.filter.model().is_some(), self.busy(o.id));
         let small = |t: &str| egui::Button::new(RichText::new(t).size(12.0));
         let mut ask = None;
@@ -75,9 +75,7 @@ impl Boxes {
         if let Some(s) = self.says.get(&o.id) {
             ui.label(RichText::new(s.as_str()).size(11.5).color(p.warn));
         }
-        if let Some(a) = ask {
-            self.ask = Some((a, o.k.0, o.id));
-        }
+        ask
     }
 }
 

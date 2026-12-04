@@ -15,10 +15,10 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::filter_tools::tool_plots;
 use super::Touched;
-use crate::App;
+use super::around::Around;
+use super::LayerPanel;
 use crate::colours::contrast_colour;
 use crate::picture::compare::ViewMode;
-use crate::picture::display::Slot;
 
 /// Below this radius on screen, in points, peaks are drawn as dots instead of rings.
 const RING_SMALLEST: f32 = 2.5;
@@ -68,21 +68,21 @@ fn maps_dots_key(maps: ResultId, component: usize, map: Colormap, view: &[u64]) 
     dots_key(&parts)
 }
 
-impl App {
+impl LayerPanel {
     /// The selected layer is switched off, so its own views have nothing current to show.
     fn selected_off(&self) -> bool {
-        let Some(id) = self.layers.selected_one() else { return false };
-        self.layers.active_rows().iter().any(|l| l.id == id && !l.on)
+        let Some(id) = self.selected_one() else { return false };
+        self.active_rows().iter().any(|l| l.id == id && !l.on)
     }
 
     /// The label over the main area in a view of the layer's own, if it is one.
-    pub(crate) fn layer_view_label(&self) -> Option<String> {
-        let ViewMode::Layer(k) = self.pic.cmp.mode else { return None };
-        let id = self.layers.selected_one()?;
+    pub(crate) fn layer_view_label(&self, env: &Around) -> Option<String> {
+        let ViewMode::Layer(k) = env.mode else { return None };
+        let id = self.selected_one()?;
         if self.selected_off() {
             return Some("Filter off".to_string());
         }
-        let data = self.layers.extras.shown_for(id, self.layers.source.as_ref().map(|x| x.id));
+        let data = self.extras.shown_for(id, self.source.as_ref().map(|x| x.id));
         Some(match k {
             ViewKind::Marks => match data.as_ref().and_then(|d| d.data.marks.as_ref()) {
                 Some(m) => m.text.clone(),
@@ -94,25 +94,25 @@ impl App {
     }
 
     /// Over the main area's Before picture: the peaks or a component map, in those views.
-    pub(crate) fn layer_view_draw(&mut self, ui: &egui::Ui, rect: Rect, origin: Pos2, zoom: f32) {
-        let ViewMode::Layer(kind) = self.pic.cmp.mode else { return };
-        let Some(id) = self.layers.selected_one() else { return };
+    pub(crate) fn layer_view_draw(&mut self, env: &Around, ui: &egui::Ui, rect: Rect, origin: Pos2, zoom: f32) {
+        let ViewMode::Layer(kind) = env.mode else { return };
+        let Some(id) = self.selected_one() else { return };
         if self.selected_off() {
             return;
         }
-        let Some(shown) = self.layers.extras.shown_for(id, self.layers.source.as_ref().map(|x| x.id)) else { return };
+        let Some(shown) = self.extras.shown_for(id, self.source.as_ref().map(|x| x.id)) else { return };
         let painter = ui.painter_at(rect);
         let at = |p: [f32; 2]| origin + Vec2::new(p[0] * zoom, p[1] * zoom);
         let ppp = ui.ctx().pixels_per_point();
         let view = [origin.x.to_bits() as u64, origin.y.to_bits() as u64, zoom.to_bits() as u64, rect.min.x.to_bits() as u64, rect.min.y.to_bits() as u64, rect.max.x.to_bits() as u64, rect.max.y.to_bits() as u64, ppp.to_bits() as u64];
         let mut picture = |key: u64, dots: &dyn Fn() -> Vec<(Pos2, f32, Color32)>| {
-            let cached = self.layers.extras.dots.as_ref().filter(|(k, _)| *k == key).map(|(_, t)| t.id());
+            let cached = self.extras.dots.as_ref().filter(|(k, _)| *k == key).map(|(_, t)| t.id());
             let tex = match cached {
                 Some(t) => t,
                 None => {
                     let t = ui.ctx().load_texture("layer view dots", dots_picture(rect, ppp, &dots()), egui::TextureOptions::NEAREST);
                     let id = t.id();
-                    self.layers.extras.dots = Some((key, t));
+                    self.extras.dots = Some((key, t));
                     id
                 }
             };
@@ -121,7 +121,7 @@ impl App {
         match kind {
             ViewKind::Marks => {
                 let Some(m) = &shown.data.marks else { return };
-                let colour = contrast_colour(self.pic.disp.shown(Slot::Image));
+                let colour = contrast_colour(env.map);
                 let inside: Vec<Pos2> = m.points.iter().map(|p| at(*p)).filter(|q| rect.expand(20.0).contains(*q)).collect();
                 let r = m.radius * zoom;
                 if r < RING_SMALLEST {
@@ -164,10 +164,10 @@ impl App {
                 if n == 0 {
                     return;
                 }
-                let c = self.layers.extras.map_component.min(n - 1);
+                let c = self.extras.map_component.min(n - 1);
                 let w = &maps.weights[c];
                 let top = w.iter().fold(0f32, |a, v| a.max(v.abs())).max(1e-12);
-                let map = self.pic.disp.shown(Slot::ImageResidual);
+                let map = env.map_residual;
                 // Zero in the middle of the map, the largest weight at one end.
                 let look = fsb_engine::Look { map, lo: -top, hi: top, gamma: 1.0, mode: fsb_engine::Mode::Diverging };
                 painter.rect_filled(rect, 0.0, Color32::from_black_alpha(120));
@@ -192,18 +192,18 @@ impl App {
     }
 
     /// The controls over a component map: which component, and its picture.
-    pub(crate) fn map_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        if self.pic.cmp.mode != ViewMode::Layer(ViewKind::Maps) {
+    pub(crate) fn map_controls(&mut self, env: &Around, ui: &mut egui::Ui, rect: Rect) {
+        if env.mode != ViewMode::Layer(ViewKind::Maps) {
             return;
         }
-        let Some(id) = self.layers.selected_one() else { return };
-        let Some(shown) = self.layers.extras.shown_for(id, self.layers.source.as_ref().map(|x| x.id)) else { return };
+        let Some(id) = self.selected_one() else { return };
+        let Some(shown) = self.extras.shown_for(id, self.source.as_ref().map(|x| x.id)) else { return };
         let Some(maps) = &shown.data.maps else { return };
         let n = maps.weights.len();
         if n == 0 {
             return;
         }
-        let c = self.layers.extras.map_component.min(n - 1);
+        let c = self.extras.map_component.min(n - 1);
         let picture = shown.tiles.first().and_then(|t| t.get(c)).map(|t| t.id());
         let area = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 58.0), Vec2::new(230.0, if picture.is_some() { 220.0 } else { 40.0 }));
         let mut chosen = c;
@@ -226,19 +226,19 @@ impl App {
                 }
             });
         });
-        self.layers.extras.map_component = chosen;
+        self.extras.map_component = chosen;
     }
 
     /// The Components view: the variance plot, the components and example patches, large.
-    pub(crate) fn tiles_view(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let p = self.pal;
+    pub(crate) fn tiles_view(&mut self, env: &Around, ui: &mut egui::Ui, rect: Rect) {
+        let p = env.pal;
         ui.painter().rect_filled(rect, 0.0, p.bgv);
         let Some(mut o) = self.open_layer() else { return };
-        let shown = self.layers.extras.shown_for(o.id, self.layers.source.as_ref().map(|x| x.id));
+        let shown = self.extras.shown_for(o.id, self.source.as_ref().map(|x| x.id));
         let mut picked = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(14.0)), |ui| {
             egui::ScrollArea::vertical().id_salt("components view").auto_shrink([false, false]).show(ui, |ui| {
-                if let Some((report, _, _)) = self.layers.engine.run_detail(BoxId(o.id)) {
+                if let Some((report, _, _)) = self.engine.run_detail(BoxId(o.id)) {
                     if !report.scree.is_empty() {
                         if let Some(n) = crate::components::scree_plot(ui, &p, &report.scree, report.used, report.suggested, Vec2::new(ui.available_width(), 84.0)) {
                             picked = Some(tool_plots::TilePick::Keep(n));
@@ -256,7 +256,7 @@ impl App {
                 }
                 let kept = {
                     let chosen = o.vals.get(pca_layer::COMPONENTS_PARAM).map_or(f64::NAN, |v| v.num());
-                    if chosen.is_nan() { self.layers.engine.run_detail(BoxId(o.id)).map_or(0, |d| d.0.used) } else { chosen as usize }
+                    if chosen.is_nan() { self.engine.run_detail(BoxId(o.id)).map_or(0, |d| d.0.used) } else { chosen as usize }
                 };
                 for (g, tex) in shown.data.tiles.iter().zip(&shown.tiles) {
                     if let Some(n) = tool_plots::tile_group_sized(ui, &p, g, tex, kept, 220.0) {
