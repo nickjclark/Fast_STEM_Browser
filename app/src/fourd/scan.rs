@@ -2,17 +2,17 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
-use crate::App;
+use super::{Around, FourDUi};
 use crate::picture::pane::PanZoom;
 
-impl App {
+impl FourDUi {
     /// On the scan image (`rect`, pan and zoom `view`): a click picks that position, whose pattern
     /// the pattern pane shows; a drag a rectangle of positions, whose patterns it sums; a click off
     /// the image all of them. True while a drag is picking.
-    pub(crate) fn fourd_scan_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
+    pub(super) fn scan_input(&mut self, env: &Around, ui: &egui::Ui, resp: &egui::Response, rect: Rect, view: &PanZoom) -> bool {
         // From the file's own shape while the patterns are being read.
-        let Some(scan) = self.fourd_scan_dims() else { return false };
-        let f = &mut self.fourd;
+        let Some(scan) = FourDUi::scan_dims(env) else { return false };
+        let f = self;
         let at = |q: Pos2| view.to_image(rect, q);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             f.scan_drag = ui.input(|i| i.pointer.press_origin()).filter(|q| rect.contains(*q)).map(at);
@@ -36,8 +36,8 @@ impl App {
     }
 
     /// The scan positions picked, outlined on the scan image in `rect` (pan and zoom `pz`).
-    pub(crate) fn fourd_scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
-        let Some([y0, x0, y1, x1]) = self.fourd.pick else { return };
+    pub(super) fn scan_draw(&self, ui: &egui::Ui, rect: Rect, pz: &PanZoom) {
+        let Some([y0, x0, y1, x1]) = self.pick else { return };
         let r = Rect::from_min_max(pz.to_screen(rect, Vec2::new(x0 as f32, y0 as f32)), pz.to_screen(rect, Vec2::new(x1 as f32, y1 as f32)));
         outline(&ui.painter_at(rect), r);
     }

@@ -100,11 +100,6 @@ impl App {
         self.layers.original_label()
     }
 
-    /// What a box is set to, in a few words: the picture's name.
-    pub(crate) fn tool_summary(&self, file: u64, id: fsb_engine::graph::BoxId) -> Option<String> {
-        self.layers.tool_summary(file, id)
-    }
-
     /// Adds the box with this id as the Add menu does.
     #[cfg(feature = "dev")]
     pub(crate) fn add_box_named(&mut self, id: &str) -> bool {
